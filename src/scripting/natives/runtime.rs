@@ -55,16 +55,9 @@ mod tests {
         let lua = Lua::new();
         register(&lua, &lua.globals())?;
 
-        lua.load(
-            r#"
-assert(math.type(IsDuplicityVersion()) == "integer")
-assert(IsDuplicityVersion() == 1)
-assert(select('#', IsDuplicityVersion(false, "ignored")) == 1)
-assert(GetGameName() == "fxserver")
-assert(GetGameName("ignored") == "fxserver")
-assert(IsGameEnhancedVersion == nil)
-"#,
-        )
+        lua.load(include_str!(
+            "../../../tests/fixtures/native_parity/server.lua"
+        ))
         .exec()
     }
 
