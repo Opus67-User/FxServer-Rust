@@ -16,6 +16,7 @@ pub(crate) struct ServerConfig {
     pub(crate) mapname: String,
     pub(crate) max_clients: u16,
     pub(crate) resources_dir: PathBuf,
+    pub(crate) start_resources: Vec<String>,
 }
 
 impl Default for ServerConfig {
@@ -27,6 +28,7 @@ impl Default for ServerConfig {
             mapname: String::from("San Andreas"),
             max_clients: 32,
             resources_dir: PathBuf::from("resources"),
+            start_resources: Vec::new(),
         }
     }
 }

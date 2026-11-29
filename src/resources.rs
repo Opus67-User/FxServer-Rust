@@ -64,6 +64,10 @@ impl ResourceCatalog {
         Ok(Self { manifests })
     }
 
+    pub(crate) fn manifest(&self, name: &str) -> Option<&Path> {
+        self.manifests.get(name).map(PathBuf::as_path)
+    }
+
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.manifests.keys().map(String::as_str)
     }

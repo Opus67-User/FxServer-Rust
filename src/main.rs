@@ -1,5 +1,6 @@
 mod config;
 mod resources;
+mod scripting;
 mod server;
 
 use std::{env, path::Path};

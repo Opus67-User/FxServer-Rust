@@ -16,11 +16,15 @@ struct StatusResponses {
     dynamic: Bytes,
 }
 
-pub(super) fn router(config: &ServerConfig, discovered_resources: &[String]) -> Router {
+pub(super) fn router(
+    config: &ServerConfig,
+    discovered_resources: &[&str],
+    started_resources: &[&str],
+) -> Router {
     let max_clients = config.max_clients.to_string();
     let info = json!({
         "server": concat!("FxServer-Rust ", env!("CARGO_PKG_VERSION")),
-        "resources": [],
+        "resources": started_resources,
         "discoveredResources": discovered_resources,
         "vars": { "sv_maxClients": max_clients },
     });

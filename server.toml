@@ -6,3 +6,6 @@ max_clients = 32
 
 # A relative path is resolved from this configuration file.
 resources_dir = "resources"
+
+# Set to ["example"] to run the bundled Lua resource on startup.
+start_resources = []

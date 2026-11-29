@@ -1,13 +1,14 @@
 # FxServer-Rust
 
 FxServer-Rust is a Rust foundation for a FiveM server implementation. The current
-milestone provides an asynchronous HTTP status service, TOML configuration, and
-resource discovery. FiveM client connections, game synchronization, and script
-execution are future milestones.
+milestone provides an asynchronous HTTP status service, resource discovery,
+and opt-in startup for Lua 5.4 server scripts. FiveM client connections and game
+synchronization are future milestones.
 
 ## Run locally
 
-From the repository root, run the following command with the stable Rust toolchain.
+Build with stable Rust and a C toolchain for your target. The build compiles the
+bundled Lua 5.4 sources. Run this command from the repository root.
 
 ```sh
 cargo run --locked
@@ -39,11 +40,33 @@ startup to fail with an error.
 | `mapname` | `San Andreas` | Map label in the status response. |
 | `max_clients` | `32` | Player capacity advertised by the status endpoints. |
 | `resources_dir` | `resources` | Existing directory containing resource folders. Relative paths are resolved from the config file's directory. |
+| `start_resources` | `[]` | Names of local resources to start in the order listed. |
 
 Resource discovery looks for `fxmanifest.lua` or the legacy `__resource.lua` in
 resource folders directly below the root or inside bracketed category folders
 such as `[local]`. The server lists resource names in sorted order and reports
 both paths if a name occurs twice. Discovery uses file metadata. [Cfx.re resource manifest reference](https://docs.fivem.net/docs/scripting-reference/resource-manifest/resource-manifest/).
+
+## Lua resource startup
+
+Set `start_resources` in [`server.toml`](server.toml) to enable the bundled
+example.
+
+```toml
+start_resources = ["example"]
+```
+
+Run `cargo run --locked` again. The example calls `GetCurrentResourceName()`
+from its startup script. After successful startup, `GET /info.json` includes
+`example` in the `resources` array.
+
+The runtime reads the chosen manifest in a separate Lua VM. It runs
+`server_script`, `server_scripts`, `shared_script`, and `shared_scripts`
+entries in declaration order. Use explicit paths to Lua source files within the
+resource directory. Each VM has a 16 MiB memory limit and a one-million-instruction
+budget. Each Lua source file may be up to 1 MiB, with up to 128 script declarations
+per manifest. The runtime executes top-level code at startup. Timers, events,
+and additional script runtimes are future milestones.
 
 ## HTTP endpoints
 
@@ -53,7 +76,7 @@ All four routes return JSON. The three `.json` routes use FiveM endpoint names.
 | Route | Response |
 | --- | --- |
 | `GET /healthz` | `{"status":"ok"}` when the HTTP service responds. |
-| `GET /info.json` | Server version, advertised capacity, and discovered resource names. The `resources` array is reserved for running resources and is empty in this milestone. |
+| `GET /info.json` | Server version, advertised capacity, and discovered resource names. The `resources` array lists successfully started resources. |
 | `GET /dynamic.json` | Server name, game mode, map label, advertised capacity, and player count. The prototype reports zero connected players. |
 | `GET /players.json` | An empty JSON array in this milestone. |
 
@@ -72,9 +95,11 @@ Invoke-RestMethod http://127.0.0.1:30120/info.json
 | [`src/resources.rs`](src/resources.rs) | Filesystem discovery of resource manifests. |
 | [`src/server/mod.rs`](src/server/mod.rs) | Server startup, listener binding, and shutdown. |
 | [`src/server/status.rs`](src/server/status.rs) | HTTP routes and JSON status responses. |
+| [`src/scripting/`](src/scripting/) | Lua startup, manifest execution, and server native bindings. |
 | [`resources/`](resources/) | Sample resource directory referenced by the default configuration. |
 
-The server discovers resources and prepares the status responses at startup.
+The server discovers resources, runs configured scripts, and prepares the status
+responses at startup.
 HTTP requests reuse the serialized responses.
 
 ## Development checks
@@ -86,7 +111,8 @@ cargo test --locked
 ```
 
 The tests cover configuration validation, relative resource paths, discovery
-through category folders, and duplicate resource names.
+through category folders, duplicate resource names, manifest script ordering,
+Lua path validation, and startup instruction limits.
 
 ## License
 

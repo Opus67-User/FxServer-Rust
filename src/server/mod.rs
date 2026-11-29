@@ -3,15 +3,17 @@ mod status;
 use anyhow::{Context, Result};
 use tokio::{net::TcpListener, sync::oneshot};
 
-use crate::{config::ServerConfig, resources::ResourceCatalog};
+use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let catalog = ResourceCatalog::discover(&config.resources_dir)?;
-    let discovered_resources: Vec<_> = catalog.names().map(str::to_owned).collect();
-    let app = status::router(config, &discovered_resources);
+    let discovered_resources: Vec<_> = catalog.names().collect();
     let listener = TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("could not bind HTTP listener to {}", config.bind))?;
+    let scripts = ScriptRuntime::start(&catalog, &config.start_resources)?;
+    let started_resources: Vec<_> = scripts.names().collect();
+    let app = status::router(config, &discovered_resources, &started_resources);
     let address = listener
         .local_addr()
         .context("could not read listener address")?;
