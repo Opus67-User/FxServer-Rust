@@ -1,11 +1,12 @@
 mod config;
 mod resources;
-mod status;
+mod server;
 
-use std::{env, path::PathBuf};
+use std::{env, path::Path};
 
-use anyhow::{Context, Result, ensure};
-use tokio::net::TcpListener;
+use anyhow::{Result, ensure};
+
+use crate::config::ServerConfig;
 
 const USAGE: &str = "Usage: fxserver-rust [CONFIG_PATH] (default: server.toml)";
 
@@ -19,32 +20,6 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let config = config::load(&PathBuf::from(config_path))?;
-    let resources = resources::discover(&config.resources_dir)?;
-    let resource_count = resources.len();
-    let app = status::router(&config, resources)?;
-    let listener = TcpListener::bind(config.bind)
-        .await
-        .with_context(|| format!("could not bind HTTP listener to {}", config.bind))?;
-    let address = listener
-        .local_addr()
-        .context("could not read listener address")?;
-    println!(
-        "FxServer-Rust HTTP status listening on http://{address} ({resource_count} resources discovered)"
-    );
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, app).with_graceful_shutdown(async {
-        let _ = shutdown_rx.await;
-    });
-    let mut server = std::pin::pin!(server.into_future());
-
-    tokio::select! {
-        result = &mut server => result.context("HTTP server failed"),
-        result = tokio::signal::ctrl_c() => {
-            result.context("could not listen for Ctrl+C")?;
-            let _ = shutdown_tx.send(());
-            server.await.context("HTTP server failed during shutdown")
-        }
-    }
+    let config = ServerConfig::load(Path::new(&config_path))?;
+    server::run(&config).await
 }

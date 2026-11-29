@@ -32,6 +32,23 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    pub(crate) fn load(path: &Path) -> Result<Self> {
+        let contents = fs::read_to_string(path)
+            .with_context(|| format!("cannot read configuration {}", path.display()))?;
+        let mut config: Self = toml::from_str(&contents)
+            .with_context(|| format!("cannot parse configuration {}", path.display()))?;
+        config
+            .validate()
+            .with_context(|| format!("invalid configuration {}", path.display()))?;
+
+        if config.resources_dir.is_relative() {
+            let directory = path.parent().unwrap_or_else(|| Path::new("."));
+            config.resources_dir = directory.join(&config.resources_dir);
+        }
+
+        Ok(config)
+    }
+
     fn validate(&self) -> Result<()> {
         for (field, value) in [
             ("hostname", self.hostname.as_str()),
@@ -53,23 +70,6 @@ impl ServerConfig {
     }
 }
 
-pub(crate) fn load(path: &Path) -> Result<ServerConfig> {
-    let contents = fs::read_to_string(path)
-        .with_context(|| format!("cannot read configuration {}", path.display()))?;
-    let mut config: ServerConfig = toml::from_str(&contents)
-        .with_context(|| format!("cannot parse configuration {}", path.display()))?;
-    config
-        .validate()
-        .with_context(|| format!("invalid configuration {}", path.display()))?;
-
-    if config.resources_dir.is_relative() {
-        let directory = path.parent().unwrap_or_else(|| Path::new("."));
-        config.resources_dir = directory.join(&config.resources_dir);
-    }
-
-    Ok(config)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,7 +80,7 @@ mod tests {
         let path = directory.path().join("server.toml");
         fs::write(&path, "bind = '127.0.0.1:0'\nresources_dir = 'content'")?;
 
-        let config = load(&path)?;
+        let config = ServerConfig::load(&path)?;
 
         assert_eq!(config.bind.port(), 0);
         assert_eq!(config.resources_dir, directory.path().join("content"));
@@ -103,7 +103,7 @@ mod tests {
             ("max_clents = 32", "max_clents"),
         ] {
             fs::write(&path, contents)?;
-            let error = load(&path).expect_err("invalid configuration should fail");
+            let error = ServerConfig::load(&path).expect_err("invalid configuration should fail");
             assert!(format!("{error:#}").contains(field), "{error:#}");
         }
 

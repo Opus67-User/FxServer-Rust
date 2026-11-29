@@ -1,4 +1,3 @@
-use anyhow::Result;
 use axum::{
     Router,
     body::Bytes,
@@ -12,48 +11,50 @@ use serde_json::json;
 use crate::config::ServerConfig;
 
 #[derive(Clone)]
-struct Status {
+struct StatusResponses {
     info: Bytes,
     dynamic: Bytes,
 }
 
-pub(crate) fn router(config: &ServerConfig, discovered_resources: Vec<String>) -> Result<Router> {
+pub(super) fn router(config: &ServerConfig, discovered_resources: &[String]) -> Router {
     let max_clients = config.max_clients.to_string();
-    let info = serde_json::to_vec(&json!({
+    let info = json!({
         "server": concat!("FxServer-Rust ", env!("CARGO_PKG_VERSION")),
         "resources": [],
         "discoveredResources": discovered_resources,
         "vars": { "sv_maxClients": max_clients },
-    }))?;
-    let dynamic = serde_json::to_vec(&json!({
+    });
+    let dynamic = json!({
         "hostname": config.hostname,
         "gametype": config.gametype,
         "mapname": config.mapname,
         "clients": 0,
         "sv_maxclients": max_clients,
-    }))?;
+    });
 
-    Ok(Router::new()
+    Router::new()
         .route(
             "/healthz",
             get(|| async { json_response(Bytes::from_static(b"{\"status\":\"ok\"}")) }),
         )
         .route(
             "/info.json",
-            get(|State(status): State<Status>| async { json_response(status.info) }),
+            get(|State(responses): State<StatusResponses>| async { json_response(responses.info) }),
         )
         .route(
             "/dynamic.json",
-            get(|State(status): State<Status>| async { json_response(status.dynamic) }),
+            get(|State(responses): State<StatusResponses>| async {
+                json_response(responses.dynamic)
+            }),
         )
         .route(
             "/players.json",
             get(|| async { json_response(Bytes::from_static(b"[]")) }),
         )
-        .with_state(Status {
-            info: Bytes::from(info),
-            dynamic: Bytes::from(dynamic),
-        }))
+        .with_state(StatusResponses {
+            info: Bytes::from(info.to_string()),
+            dynamic: Bytes::from(dynamic.to_string()),
+        })
 }
 
 fn json_response(body: Bytes) -> Response {
