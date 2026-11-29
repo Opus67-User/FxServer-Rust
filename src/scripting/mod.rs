@@ -31,7 +31,39 @@ struct StartedResource {
     _lua: Lua,
 }
 
-type ResourceStates = HashMap<String, Cell<ResourceState>>;
+struct ScriptResources {
+    states: HashMap<Rc<str>, Cell<ResourceState>>,
+    names: Vec<Rc<str>>,
+    has_snapshot: Cell<bool>,
+}
+
+impl ScriptResources {
+    fn new(catalog: &ResourceCatalog) -> Self {
+        let names: Vec<Rc<str>> = catalog.names().map(Rc::from).collect();
+        let states = names
+            .iter()
+            .map(|name| (Rc::clone(name), Cell::new(ResourceState::Stopped)))
+            .collect();
+        Self {
+            states,
+            names,
+            has_snapshot: Cell::new(false),
+        }
+    }
+
+    fn snapshot_count(&self) -> i32 {
+        // The catalog is fixed for this runtime, so refreshing reuses the same names.
+        self.has_snapshot.set(true);
+        self.names.len() as i32
+    }
+
+    fn snapshot_name(&self, index: usize) -> Option<&str> {
+        if !self.has_snapshot.get() {
+            return None;
+        }
+        self.names.get(index).map(Rc::as_ref)
+    }
+}
 
 #[derive(Clone, Copy)]
 enum ResourceState {
@@ -71,17 +103,12 @@ impl ScriptRuntime {
             manifests.push((name, path));
         }
 
-        let states: Rc<ResourceStates> = Rc::new(
-            catalog
-                .names()
-                .map(|name| (name.to_owned(), Cell::new(ResourceState::Stopped)))
-                .collect(),
-        );
+        let script_resources = Rc::new(ScriptResources::new(catalog));
         let mut resources = Vec::with_capacity(manifests.len());
         for (name, path) in manifests {
-            let state = &states[name.as_str()];
+            let state = &script_resources.states[name.as_str()];
             state.set(ResourceState::Starting);
-            let lua = start_resource(name, path, Rc::clone(&states))
+            let lua = start_resource(name, path, Rc::clone(&script_resources))
                 .with_context(|| format!("could not start resource {name:?}"))?;
             state.set(ResourceState::Started);
             resources.push(StartedResource {
@@ -97,7 +124,7 @@ impl ScriptRuntime {
     }
 }
 
-fn start_resource(name: &str, path: &Path, states: Rc<ResourceStates>) -> Result<Lua> {
+fn start_resource(name: &str, path: &Path, resources: Rc<ScriptResources>) -> Result<Lua> {
     let root = path
         .parent()
         .context("manifest has no resource directory")?
@@ -112,7 +139,7 @@ fn start_resource(name: &str, path: &Path, states: Rc<ResourceStates>) -> Result
     let scripts = manifest::read(&path)?;
 
     let lua = new_vm()?;
-    natives::register(&lua, name, states)?;
+    natives::register(&lua, name, resources)?;
     for script in scripts {
         let file = resolve_file(&root, &root.join(script))?;
         exec_file(&lua, &file)?;
@@ -297,6 +324,59 @@ assert(GetResourceState('idle') == 'stopped')
             ._lua
             .load("assert(GetResourceState('second') == 'started')")
             .exec()?;
+        Ok(())
+    }
+
+    #[test]
+    fn enumerates_the_same_resource_snapshot_across_script_vms() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for (name, script) in [
+            (
+                "first",
+                r#"
+assert(GetResourceByFindIndex(0) == nil)
+assert(GetResourceByFindIndex() == nil)
+local count = GetNumResources()
+assert(count == 3 and math.type(count) == 'integer')
+"#,
+            ),
+            (
+                "second",
+                r#"
+for index, name in ipairs({'first', 'idle', 'second'}) do
+    assert(GetResourceByFindIndex(index - 1) == name)
+end
+assert(GetResourceState('idle') == 'stopped')
+assert(GetResourceByFindIndex(nil) == 'first')
+assert(GetResourceByFindIndex(false) == 'first')
+assert(GetResourceByFindIndex(true) == 'idle')
+assert(GetResourceByFindIndex(0.0) == 'first')
+assert(GetResourceByFindIndex(-0.0) == nil)
+assert(GetResourceByFindIndex(1.0) == nil)
+assert(GetResourceByFindIndex('1') == nil)
+assert(GetResourceByFindIndex(0x100000001) == 'idle')
+assert(GetResourceByFindIndex({__data = 2}) == 'second')
+assert(GetResourceByFindIndex(setmetatable({}, {__data = function() return 1 end})) == 'idle')
+assert(GetResourceByFindIndex(-1) == nil)
+assert(GetResourceByFindIndex(3) == nil)
+assert(GetResourceByFindIndex(math.maxinteger) == nil)
+"#,
+            ),
+        ] {
+            let directory = root.path().join(name);
+            fs::create_dir(&directory)?;
+            fs::write(
+                directory.join("fxmanifest.lua"),
+                "server_script 'server.lua'",
+            )?;
+            fs::write(directory.join("server.lua"), script)?;
+        }
+        let idle = root.path().join("idle");
+        fs::create_dir(&idle)?;
+        fs::write(idle.join("fxmanifest.lua"), "")?;
+
+        let catalog = ResourceCatalog::discover(root.path())?;
+        ScriptRuntime::start(&catalog, &["first".into(), "second".into()])?;
         Ok(())
     }
 

@@ -76,9 +76,14 @@ and additional script runtimes are future milestones.
 | --- | --- |
 | `GetCurrentResourceName()` | Name of the resource that owns the running script. |
 | `GetResourceState(name)` | `starting` while the named resource runs its startup scripts, `started` after successful startup, `stopped` for a discovered resource that has yet to start, or `missing` for an unknown name. |
+| `GetNumResources()` | Count of all discovered resources, including stopped resources. Refreshes the enumeration snapshot shared by resource Lua VMs. |
+| `GetResourceByFindIndex(index)` | Name at a zero-based index in that snapshot. Returns `nil` before the first refresh or when the index is out of range. |
 
-The native names and state values follow the corresponding Cfx.re resource
-functions. [Cfx.re native implementation reference](https://github.com/citizenfx/fivem/blob/master/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp)
+FxServer-Rust enumerates its startup catalog by resource name. FXServer build
+38781 enumerates its live resource registry in container iteration order. The
+verified behavior here covers named Lua calls on the startup catalog. Live
+registry changes and a stock executable comparison remain pending.
+[Cfx.re resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp) · [Cfx.re resource manager](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceManager.cpp)
 
 ### Server runtime natives
 
@@ -144,7 +149,8 @@ cargo test --locked
 
 The tests cover configuration validation, relative resource paths, discovery
 through category folders, duplicate resource names, manifest script ordering,
-Lua path validation, startup instruction limits, and resource state during startup.
+Lua path validation, startup instruction limits, resource state during startup,
+and resource enumeration shared across Lua VMs.
 
 ## License
 
