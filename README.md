@@ -29,7 +29,7 @@ cargo run --locked --release -- path/to/server.toml
 ## Configuration
 
 The server reads [`server.toml`](server.toml) at startup. Omitted settings use the
-defaults below. Unknown keys, blank text values, and a zero player limit cause
+defaults below. Unknown top-level keys, blank server labels, and a zero player limit cause
 startup to fail with an error.
 
 | Setting | Default | Purpose |
@@ -41,6 +41,7 @@ startup to fail with an error.
 | `max_clients` | `32` | Player capacity advertised by the status endpoints. |
 | `resources_dir` | `resources` | Existing directory containing resource folders. Relative paths are resolved from the config file's directory. |
 | `start_resources` | `[]` | Names of local resources to start in the order listed. |
+| `convars` | `{}` | Startup variables exposed to resource scripts as string values. |
 
 Resource discovery looks for `fxmanifest.lua` or the legacy `__resource.lua` in
 resource folders directly below the root or inside bracketed category folders
@@ -84,6 +85,32 @@ FxServer-Rust enumerates its startup catalog by resource name. FXServer build
 verified behavior here covers named Lua calls on the startup catalog. Live
 registry changes and a stock executable comparison remain pending.
 [Cfx.re resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp) · [Cfx.re resource manager](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceManager.cpp)
+
+### Console variable natives
+
+Use the optional `[convars]` table to expose values to startup resource scripts.
+
+```toml
+[convars]
+feature_enabled = "true"
+custom_limit = "24"
+```
+
+Names are ASCII case-insensitive. The server populates `sv_hostname`,
+`gametype`, `mapname`, and `sv_maxclients` from the corresponding top-level
+settings, which take precedence over entries in the `[convars]` table. Every
+started resource reads the same startup values.
+
+| Native | Lua result |
+| --- | --- |
+| `GetConvar(name, default)` | The configured string or the default converted to a string. A missing variable with an omitted default returns `nil`. |
+| `GetConvarInt(name, default)` | The signed 32-bit decimal prefix of the value, or the default if the value is missing, invalid, or out of range. The strings `true` and `false` map to `1` and `0`. |
+| `GetConvarBool(name, default)` | Lua `false` for zero and the integer `1` for a nonzero parsed value or true default, following the reference Lua return convention. |
+
+The implementation covers named Lua getters on the startup table. Interactive
+console changes, listeners, per-resource access controls, and an executable
+comparison with the stock server remain pending.
+[Cfx.re console native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp) · [Cfx.re Lua return conversion](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/include/ScriptInvoker.h)
 
 ### Server runtime natives
 
@@ -150,7 +177,7 @@ cargo test --locked
 The tests cover configuration validation, relative resource paths, discovery
 through category folders, duplicate resource names, manifest script ordering,
 Lua path validation, startup instruction limits, resource state during startup,
-and resource enumeration shared across Lua VMs.
+resource enumeration shared across Lua VMs, and startup console variable reads.
 
 ## License
 
