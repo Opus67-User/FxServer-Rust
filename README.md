@@ -56,8 +56,8 @@ example.
 start_resources = ["example"]
 ```
 
-Run `cargo run --locked` again. The example calls `GetCurrentResourceName()`
-from its startup script. After successful startup, `GET /info.json` includes
+Run `cargo run --locked` again. The example logs its name and state using
+`GetCurrentResourceName()` and `GetResourceState()` from its startup script. After successful startup, `GET /info.json` includes
 `example` in the `resources` array.
 
 The runtime reads the chosen manifest in a separate Lua VM. It runs
@@ -69,6 +69,16 @@ per manifest. Tables can use metatables with regular metamethods. Garbage-collec
 finalizers are disabled to keep Lua callbacks within the instruction budget. The
 runtime executes top-level code at startup. Timers, events,
 and additional script runtimes are future milestones.
+
+### Resource natives
+
+| Native | Result |
+| --- | --- |
+| `GetCurrentResourceName()` | Name of the resource that owns the running script. |
+| `GetResourceState(name)` | `starting` while the named resource runs its startup scripts, `started` after successful startup, `stopped` for a discovered resource that has yet to start, or `missing` for an unknown name. |
+
+The native names and state values follow the corresponding Cfx.re resource
+functions. [Cfx.re native implementation reference](https://github.com/citizenfx/fivem/blob/master/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp)
 
 ## HTTP endpoints
 
@@ -114,7 +124,7 @@ cargo test --locked
 
 The tests cover configuration validation, relative resource paths, discovery
 through category folders, duplicate resource names, manifest script ordering,
-Lua path validation, and startup instruction limits.
+Lua path validation, startup instruction limits, and resource state during startup.
 
 ## License
 

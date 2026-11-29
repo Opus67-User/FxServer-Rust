@@ -3,10 +3,11 @@ mod natives;
 
 use std::{
     cell::Cell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -30,8 +31,33 @@ struct StartedResource {
     _lua: Lua,
 }
 
+type ResourceStates = HashMap<String, Cell<ResourceState>>;
+
+#[derive(Clone, Copy)]
+enum ResourceState {
+    Stopped,
+    Starting,
+    Started,
+}
+
+impl ResourceState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Starting => "starting",
+            Self::Started => "started",
+        }
+    }
+}
+
 impl ScriptRuntime {
     pub(crate) fn start(catalog: &ResourceCatalog, requested: &[String]) -> Result<Self> {
+        if requested.is_empty() {
+            return Ok(Self {
+                resources: Vec::new(),
+            });
+        }
+
         let mut seen = HashSet::new();
         let mut manifests = Vec::with_capacity(requested.len());
         for name in requested {
@@ -45,10 +71,19 @@ impl ScriptRuntime {
             manifests.push((name, path));
         }
 
+        let states: Rc<ResourceStates> = Rc::new(
+            catalog
+                .names()
+                .map(|name| (name.to_owned(), Cell::new(ResourceState::Stopped)))
+                .collect(),
+        );
         let mut resources = Vec::with_capacity(manifests.len());
         for (name, path) in manifests {
-            let lua = start_resource(name, path)
+            let state = &states[name.as_str()];
+            state.set(ResourceState::Starting);
+            let lua = start_resource(name, path, Rc::clone(&states))
                 .with_context(|| format!("could not start resource {name:?}"))?;
+            state.set(ResourceState::Started);
             resources.push(StartedResource {
                 name: name.clone(),
                 _lua: lua,
@@ -62,7 +97,7 @@ impl ScriptRuntime {
     }
 }
 
-fn start_resource(name: &str, path: &Path) -> Result<Lua> {
+fn start_resource(name: &str, path: &Path, states: Rc<ResourceStates>) -> Result<Lua> {
     let root = path
         .parent()
         .context("manifest has no resource directory")?
@@ -77,7 +112,7 @@ fn start_resource(name: &str, path: &Path) -> Result<Lua> {
     let scripts = manifest::read(&path)?;
 
     let lua = new_vm()?;
-    natives::register(&lua, name)?;
+    natives::register(&lua, name, states)?;
     for script in scripts {
         let file = resolve_file(&root, &root.join(script))?;
         exec_file(&lua, &file)?;
@@ -216,6 +251,49 @@ assert(load == nil and dofile == nil and loadfile == nil and coroutine == nil)",
                 .next()
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn resource_state_native_tracks_startup_and_keeps_the_final_state() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for (name, script) in [
+            (
+                "first",
+                r#"
+assert(GetResourceState('first') == 'starting')
+assert(GetResourceState('second') == 'stopped')
+assert(GetResourceState('idle') == 'stopped')
+assert(GetResourceState('unknown') == 'missing')
+"#,
+            ),
+            (
+                "second",
+                r#"
+assert(GetResourceState('first') == 'started')
+assert(GetResourceState('second') == 'starting')
+assert(GetResourceState('idle') == 'stopped')
+"#,
+            ),
+        ] {
+            let directory = root.path().join(name);
+            fs::create_dir(&directory)?;
+            fs::write(
+                directory.join("fxmanifest.lua"),
+                "server_script 'server.lua'",
+            )?;
+            fs::write(directory.join("server.lua"), script)?;
+        }
+        let idle = root.path().join("idle");
+        fs::create_dir(&idle)?;
+        fs::write(idle.join("fxmanifest.lua"), "")?;
+
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let runtime = ScriptRuntime::start(&catalog, &["first".into(), "second".into()])?;
+        runtime.resources[0]
+            ._lua
+            .load("assert(GetResourceState('second') == 'started')")
+            .exec()?;
         Ok(())
     }
 

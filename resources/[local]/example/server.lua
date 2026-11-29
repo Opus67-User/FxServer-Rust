@@ -1,2 +1,3 @@
 local resourceName = GetCurrentResourceName()
-print(("[FxServer-Rust] Started resource %s"):format(resourceName))
+local resourceState = GetResourceState(resourceName)
+print(("[FxServer-Rust] Resource %s is %s"):format(resourceName, resourceState))
