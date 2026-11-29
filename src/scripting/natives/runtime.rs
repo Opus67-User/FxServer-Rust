@@ -56,6 +56,10 @@ mod tests {
         register(&lua, &lua.globals())?;
 
         lua.load(include_str!(
+            "../../../tests/fixtures/native_parity/trace.lua"
+        ))
+        .exec()?;
+        lua.load(include_str!(
             "../../../tests/fixtures/native_parity/server.lua"
         ))
         .exec()

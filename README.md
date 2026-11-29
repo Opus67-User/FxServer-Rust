@@ -143,9 +143,18 @@ set fxserver_rust_parity_value "-17suffix"
 ensure native_parity
 ```
 
-Each passing group prints a line beginning with `[native-parity] passed`.
-The [compatibility inventory](docs/native-compatibility.md) tracks the Lua
-bindings and the reference build.
+Capture each server's console output as a separate UTF-8 log. Use the same
+resource registry on both servers for the raw resource count and index-zero
+lookups. The probe logs the Lua type and value of each scenario. It encodes
+string values as hexadecimal bytes so their content survives console logging.
+
+```sh
+python tools/native_parity.py stock.log rust.log
+```
+
+The comparison checks completeness and equality across the recorded scenarios.
+The [compatibility inventory](docs/native-compatibility.md) tracks the full
+Lua surface and the reference build.
 
 ## HTTP endpoints
 
