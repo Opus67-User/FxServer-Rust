@@ -3,10 +3,11 @@ mod status;
 use anyhow::{Context, Result};
 use tokio::{net::TcpListener, sync::oneshot};
 
-use crate::{config::ServerConfig, resources};
+use crate::{config::ServerConfig, resources::ResourceCatalog};
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
-    let discovered_resources = resources::discover(&config.resources_dir)?;
+    let catalog = ResourceCatalog::discover(&config.resources_dir)?;
+    let discovered_resources: Vec<_> = catalog.names().map(str::to_owned).collect();
     let app = status::router(config, &discovered_resources);
     let listener = TcpListener::bind(config.bind)
         .await
