@@ -1,0 +1,8 @@
+bind = "127.0.0.1:30120"
+hostname = "FxServer-Rust"
+gametype = "Freeroam"
+mapname = "San Andreas"
+max_clients = 32
+
+# A relative path is resolved from this configuration file.
+resources_dir = "resources"
