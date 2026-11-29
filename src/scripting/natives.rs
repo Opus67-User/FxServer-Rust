@@ -1,3 +1,5 @@
+mod runtime;
+
 use std::rc::Rc;
 
 use mlua::{Lua, LuaString};
@@ -6,6 +8,8 @@ use super::ResourceStates;
 
 pub(super) fn register(lua: &Lua, resource: &str, states: Rc<ResourceStates>) -> mlua::Result<()> {
     let globals = lua.globals();
+    runtime::register(lua, &globals)?;
+
     let resource = resource.to_owned();
     globals.raw_set(
         "GetCurrentResourceName",

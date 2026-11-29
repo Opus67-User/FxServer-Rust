@@ -80,6 +80,20 @@ and additional script runtimes are future milestones.
 The native names and state values follow the corresponding Cfx.re resource
 functions. [Cfx.re native implementation reference](https://github.com/citizenfx/fivem/blob/master/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp)
 
+### Server runtime natives
+
+| Native | Lua result on FXServer |
+| --- | --- |
+| `IsDuplicityVersion()` | Integer `1`, which is truthy in Lua. |
+| `GetGameName()` | String `"fxserver"`. |
+| `GetHashKey(model)` | Signed 32-bit Jenkins one-at-a-time hash of the model name, with ASCII case folding and C-string termination. |
+
+The Lua test expectations are derived from the generated wrappers in Windows
+FXServer artifact 38781 and the corresponding Cfx.re source. The tests cover
+server return types, input coercion, null argument errors, signed hash results,
+and non-ASCII bytes. A live comparison with the stock executable remains pending.
+[FXServer artifact](https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z) · [Cfx.re source revision](https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08)
+
 ## HTTP endpoints
 
 All four routes return JSON. The three `.json` routes use FiveM endpoint names.

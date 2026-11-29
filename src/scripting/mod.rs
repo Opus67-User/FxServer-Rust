@@ -219,6 +219,9 @@ server_scripts {'scripts/server.lua', 'scripts/check.lua'}",
             first.join("scripts/shared.lua"),
             "assert(manifest_only == nil)
 assert(GetCurrentResourceName() == 'first')
+assert(IsDuplicityVersion() == 1)
+assert(GetGameName() == 'fxserver')
+assert(GetHashKey('ADDER') == -1216765807)
 sequence = 'shared'",
         )?;
         fs::write(
