@@ -11,7 +11,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let listener = TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("could not bind HTTP listener to {}", config.bind))?;
-    let scripts = ScriptRuntime::start(&catalog, &config.start_resources)?;
+    let scripts = ScriptRuntime::start(&catalog, config)?;
     let started_resources: Vec<_> = scripts.names().collect();
     let app = status::router(config, &discovered_resources, &started_resources);
     let address = listener

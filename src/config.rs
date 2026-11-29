@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
@@ -17,6 +18,7 @@ pub(crate) struct ServerConfig {
     pub(crate) max_clients: u16,
     pub(crate) resources_dir: PathBuf,
     pub(crate) start_resources: Vec<String>,
+    convars: BTreeMap<String, String>,
 }
 
 impl Default for ServerConfig {
@@ -29,6 +31,7 @@ impl Default for ServerConfig {
             max_clients: 32,
             resources_dir: PathBuf::from("resources"),
             start_resources: Vec::new(),
+            convars: BTreeMap::new(),
         }
     }
 }
@@ -51,6 +54,24 @@ impl ServerConfig {
         Ok(config)
     }
 
+    pub(crate) fn startup_convars(&self) -> HashMap<String, String> {
+        let mut variables: HashMap<_, _> = self
+            .convars
+            .iter()
+            .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
+            .collect();
+        variables.extend(
+            [
+                ("sv_hostname", self.hostname.clone()),
+                ("gametype", self.gametype.clone()),
+                ("mapname", self.mapname.clone()),
+                ("sv_maxclients", self.max_clients.to_string()),
+            ]
+            .map(|(name, value)| (name.to_owned(), value)),
+        );
+        variables
+    }
+
     fn validate(&self) -> Result<()> {
         for (field, value) in [
             ("hostname", self.hostname.as_str()),
@@ -68,6 +89,19 @@ impl ServerConfig {
             !self.resources_dir.to_string_lossy().trim().is_empty(),
             "resources_dir cannot be blank"
         );
+
+        let mut names = HashSet::new();
+        for name in self.convars.keys() {
+            ensure!(
+                !name.contains('\0'),
+                "convar name {name:?} contains a NUL byte"
+            );
+            ensure!(
+                names.insert(name.to_ascii_lowercase()),
+                "duplicate convar {name:?}: names are case-insensitive"
+            );
+        }
+
         Ok(())
     }
 }
@@ -103,6 +137,8 @@ mod tests {
             ("mapname = ''", "mapname"),
             ("resources_dir = ''", "resources_dir"),
             ("max_clents = 32", "max_clents"),
+            ("[convars]\nfoo = 32", "expected a string"),
+            ("[convars]\nTest = 'one'\ntest = 'two'", "duplicate convar"),
         ] {
             fs::write(&path, contents)?;
             let error = ServerConfig::load(&path).expect_err("invalid configuration should fail");
