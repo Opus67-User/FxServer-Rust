@@ -65,7 +65,9 @@ The runtime reads the chosen manifest in a separate Lua VM. It runs
 entries in declaration order. Use explicit paths to Lua source files within the
 resource directory. Each VM has a 16 MiB memory limit and a one-million-instruction
 budget. Each Lua source file may be up to 1 MiB, with up to 128 script declarations
-per manifest. The runtime executes top-level code at startup. Timers, events,
+per manifest. Tables can use metatables with regular metamethods. Garbage-collection
+finalizers are disabled to keep Lua callbacks within the instruction budget. The
+runtime executes top-level code at startup. Timers, events,
 and additional script runtimes are future milestones.
 
 ## HTTP endpoints

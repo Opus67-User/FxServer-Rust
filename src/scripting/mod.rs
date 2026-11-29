@@ -10,7 +10,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use mlua::{HookTriggers, Lua, LuaOptions, StdLib, Value, VmState, chunk::ChunkMode};
+use mlua::{
+    Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState, chunk::ChunkMode,
+};
 
 use crate::resources::ResourceCatalog;
 
@@ -104,6 +106,20 @@ fn new_vm() -> Result<Lua> {
     for key in ["dofile", "loadfile", "load", "pcall", "xpcall"] {
         globals.raw_set(key, Value::Nil)?;
     }
+
+    // Lua pauses instruction hooks when running garbage-collection finalizers.
+    let set_metatable: Function = globals.raw_get("setmetatable")?;
+    globals.raw_set(
+        "setmetatable",
+        lua.create_function(move |_, (object, metatable): (Table, Option<Table>)| {
+            if let Some(table) = &metatable
+                && !matches!(table.raw_get::<Value>("__gc")?, Value::Nil)
+            {
+                return Err(mlua::Error::runtime("Lua table finalizers are disabled"));
+            }
+            set_metatable.call::<Table>((object, metatable))
+        })?,
+    )?;
 
     let remaining = Cell::new(MAX_INSTRUCTIONS);
     lua.set_hook(
@@ -220,6 +236,24 @@ assert(load == nil and dofile == nil and loadfile == nil and coroutine == nil)",
                 .context("invalid start order was accepted")?;
             assert!(error.to_string().contains(expected), "{error:#}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn allows_table_metatables_without_finalizers() -> Result<()> {
+        let lua = new_vm()?;
+        lua.load("assert(setmetatable({}, {__index = { value = 42 }}).value == 42)")
+            .exec()?;
+
+        let error = lua
+            .load("setmetatable({}, { __gc = function() end })")
+            .exec()
+            .expect_err("the restricted VM must reject table finalizers");
+        assert!(
+            error
+                .to_string()
+                .contains("Lua table finalizers are disabled")
+        );
         Ok(())
     }
 
