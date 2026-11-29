@@ -33,21 +33,28 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-At the Rust baseline `e9f0808`, **2 of 385** canonical natives have partial
-implementations and **0 of 385** have verified behavioral parity against the
-reference build. The remaining 383 are pending.
+The Rust server has named Lua bindings for **10 of 385** canonical natives in
+the startup runtime. The other 375 are pending. Full behavioral parity against
+the stock FXServer executable is pending for all ten bindings.
 
-| Lua native | Status | Behavior currently covered |
-| --- | --- | --- |
-| `GetCurrentResourceName` | Partial | Returns the owning resource name during Lua startup. Invocation outside the current script context and the hash-call path still need comparison. |
-| `GetResourceState` | Partial | Reports discovery and startup states. Runtime stop and restart transitions, edge cases, and the hash-call path still need comparison. |
+| Lua natives | Behavior covered locally |
+| --- | --- |
+| `GetCurrentResourceName`, `GetResourceState` | Owning resource and discovery and startup states. Runtime stop and restart transitions remain pending. |
+| `IsDuplicityVersion`, `GetGameName`, `GetHashKey` | Server identity and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
+| `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration and the snapshot shared across Lua VMs. Rust uses name order for its fixed startup catalog, while the reference iterates its live, unordered registry. |
+| `GetConvar`, `GetConvarInt`, `GetConvarBool` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
+
+The [native parity probe](../tests/fixtures/native_parity/) exercises named Lua
+calls through real resource startup. The same probe can run on the pinned
+stock build using the setup in the [README](../README.md#native-parity-probe).
 
 A parity result should identify the upstream build and exercise input
 conversion, return values and types, errors, side effects, and state
 transitions where applicable. Native families that interact with clients,
 entities, state bags, or OneSync RPC need coverage in those environments as
-well as standalone tests.
-[Native handlers for both partial ports](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp)
+well as standalone tests. Hash-based invocation also needs separate coverage.
+[Cfx.re resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp) · [Cfx.re console variable handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp)
+
 
 ## Verify or regenerate
 

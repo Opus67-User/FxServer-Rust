@@ -126,11 +126,26 @@ server return types, input coercion, null argument errors, signed hash results,
 and non-ASCII bytes. A live comparison with the stock executable remains pending.
 [FXServer artifact](https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z) · [Cfx.re source revision](https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08)
 
-The [native parity probe](tests/fixtures/native_parity/) can run in either
-server. Run it locally with `cargo run --locked -- tests/native-parity.toml`.
-For a stock FXServer comparison, place the `native_parity` fixture in the server's
-resources directory and start it with `ensure native_parity`. A passing run
-prints the same `[native-parity] passed` line in either server.
+### Native parity probe
+
+The [native parity probe](tests/fixtures/native_parity/) exercises server
+identity, hashing, resource enumeration, and console variable reads.
+
+```sh
+cargo run --locked -- tests/native-parity.toml
+```
+
+For the same probe on stock FXServer build 38781, place `native_parity` in its
+resources directory and run the following server commands in order.
+
+```text
+set fxserver_rust_parity_value "-17suffix"
+ensure native_parity
+```
+
+Each passing group prints a line beginning with `[native-parity] passed`.
+The [compatibility inventory](docs/native-compatibility.md) tracks the Lua
+bindings and the reference build.
 
 ## HTTP endpoints
 

@@ -1,3 +1,6 @@
 bind = "127.0.0.1:0"
 resources_dir = "fixtures"
 start_resources = ["native_parity"]
+
+[convars]
+fxserver_rust_parity_value = "-17suffix"
