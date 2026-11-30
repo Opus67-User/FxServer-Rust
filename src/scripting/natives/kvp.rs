@@ -1,6 +1,8 @@
+mod journal;
+
 use std::{
-    cell::{Cell, Ref, RefCell},
-    collections::HashMap,
+    cell::{Ref, RefCell},
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -12,6 +14,25 @@ use rusqlite::{Connection, params, types::ValueRef};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::config::{SharedStartupState, StartupState};
+
+use journal::Journal;
+
+const UPSERT: &str = "INSERT INTO kvp (key, value) VALUES (?1, ?2)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+const DELETE: &str = "DELETE FROM kvp WHERE key = ?1";
+
+struct Database {
+    sql: Connection,
+    journal: RefCell<Journal>,
+}
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        if let Err(error) = self.journal.get_mut().checkpoint(&self.sql) {
+            eprintln!("Could not checkpoint KVP on shutdown: {error:#}");
+        }
+    }
+}
 
 const MAX_CACHED_KEYS: usize = 1024;
 const MAX_CACHED_KEY_BYTES: usize = 1024;
@@ -49,8 +70,7 @@ struct FindSnapshot {
 pub(crate) struct KvpStore {
     server_root: PathBuf,
     state: SharedStartupState,
-    connection: RefCell<Option<Connection>>,
-    synchronous: Cell<bool>,
+    connection: RefCell<Option<Database>>,
     read_cache: RefCell<ReadCache>,
     find_snapshot: RefCell<Option<FindSnapshot>>,
     handles: RefCell<Vec<Option<FindHandle>>>,
@@ -62,14 +82,13 @@ impl KvpStore {
             server_root: server_root.to_path_buf(),
             state,
             connection: RefCell::new(None),
-            synchronous: Cell::new(true),
             read_cache: RefCell::new(ReadCache::default()),
             find_snapshot: RefCell::new(None),
             handles: RefCell::new((0..64).map(|_| None).collect()),
         }
     }
 
-    fn open_connection(&self) -> Result<Connection> {
+    fn open_connection(&self) -> Result<Database> {
         let root = self.server_root.canonicalize().with_context(|| {
             format!("cannot resolve server root {}", self.server_root.display())
         })?;
@@ -113,7 +132,9 @@ impl KvpStore {
             "KVP directory is outside the server root"
         );
         let database_file = resolved_root.join("kvp.sqlite3");
+        let journal_path = resolved_root.join("kvp.redo-v1");
         for file in [
+            journal_path.clone(),
             database_file.clone(),
             resolved_root.join("kvp.sqlite3-wal"),
             resolved_root.join("kvp.sqlite3-shm"),
@@ -151,25 +172,23 @@ impl KvpStore {
                  COMMIT;",
             )
             .context("cannot initialize resource KVP database")?;
-        Ok(connection)
+        let mut journal = Journal::open(&journal_path).context("cannot open KVP journal")?;
+        journal
+            .checkpoint(&connection)
+            .context("cannot recover resource KVP journal")?;
+        Ok(Database {
+            sql: connection,
+            journal: RefCell::new(journal),
+        })
     }
 
-    fn connection(&self) -> Result<Ref<'_, Connection>> {
+    fn connection(&self) -> Result<Ref<'_, Database>> {
         if self.connection.borrow().is_none() {
             *self.connection.borrow_mut() = Some(self.open_connection()?);
         }
         let connection = Ref::map(self.connection.borrow(), |connection| {
             connection.as_ref().expect("KVP database initialized")
         });
-        Ok(connection)
-    }
-
-    fn write_connection(&self, sync: bool) -> Result<Ref<'_, Connection>> {
-        let connection = self.connection()?;
-        if self.synchronous.get() != sync {
-            connection.pragma_update(None, "synchronous", if sync { "FULL" } else { "NORMAL" })?;
-            self.synchronous.set(sync);
-        }
         Ok(connection)
     }
 
@@ -189,15 +208,24 @@ impl KvpStore {
     }
 
     fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
+        self.mutate(resource, key, Some(value), sync)
+            .context("could not write resource KVP")
+    }
+
+    fn mutate(&self, resource: &str, key: &[u8], value: Option<&[u8]>, sync: bool) -> Result<()> {
         let full_key = Self::full_key(resource, key);
-        let connection = self.write_connection(sync)?;
-        let result = connection
-            .prepare_cached(
-                "INSERT INTO kvp (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            )
-            .and_then(|mut statement| statement.execute(params![full_key, value]));
-        result.context("could not write resource KVP")?;
+        let db = self.connection()?;
+        let mut journal = db.journal.borrow_mut();
+        if sync || !journal.record(&db.sql, &full_key, value)? {
+            journal.checkpoint(&db.sql)?;
+            if let Some(value) = value {
+                db.sql
+                    .prepare_cached(UPSERT)?
+                    .execute(params![full_key, value])?;
+            } else {
+                db.sql.prepare_cached(DELETE)?.execute([&full_key])?;
+            }
+        }
         self.invalidate(&full_key);
         Ok(())
     }
@@ -222,7 +250,18 @@ impl KvpStore {
             mlua::Error::external(anyhow::Error::new(error).context("could not read resource KVP"))
         };
         let connection = self.connection().map_err(mlua::Error::external)?;
+        let full_key = key.as_ref().unwrap_or(&cache.key);
+        if let Some(pending) = connection.journal.borrow().pending.get(full_key) {
+            if let Some(value) = pending {
+                if key.is_none() {
+                    cache.insert(value);
+                }
+                return decode(value).map(Some);
+            }
+            return Ok(None);
+        }
         let mut read = connection
+            .sql
             .prepare_cached("SELECT value FROM kvp WHERE key = ?1")
             .map_err(sql_error)?;
         let mut rows = read
@@ -247,14 +286,8 @@ impl KvpStore {
     }
 
     fn delete(&self, resource: &str, key: &[u8], sync: bool) -> Result<()> {
-        let full_key = Self::full_key(resource, key);
-        let connection = self.write_connection(sync)?;
-        let result = connection
-            .prepare_cached("DELETE FROM kvp WHERE key = ?1")
-            .and_then(|mut statement| statement.execute(params![full_key]));
-        result.context("could not delete resource KVP")?;
-        self.invalidate(&full_key);
-        Ok(())
+        self.mutate(resource, key, None, sync)
+            .context("could not delete resource KVP")
     }
 
     fn invalidate(&self, key: &[u8]) {
@@ -297,8 +330,9 @@ impl KvpStore {
 
     fn collect_keys(&self, prefix: &[u8]) -> Result<Rc<[Vec<u8>]>> {
         let connection = self.connection()?;
-        let mut statement =
-            connection.prepare_cached("SELECT key FROM kvp WHERE key >= ?1 ORDER BY key")?;
+        let mut statement = connection
+            .sql
+            .prepare_cached("SELECT key FROM kvp WHERE key >= ?1 ORDER BY key")?;
         let rows = statement.query_map(params![prefix], |row| row.get::<_, Vec<u8>>(0))?;
         let mut keys = Vec::new();
         for row in rows {
@@ -307,6 +341,26 @@ impl KvpStore {
                 break;
             }
             keys.push(key);
+        }
+        let journal = connection.journal.borrow();
+        let mut changes = journal
+            .pending
+            .range::<[u8], _>((
+                std::ops::Bound::Included(prefix),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|(key, _)| key.starts_with(prefix))
+            .peekable();
+        if changes.peek().is_some() {
+            let mut merged: BTreeSet<_> = keys.into_iter().collect();
+            for (key, value) in changes {
+                if value.is_some() {
+                    merged.insert(key.clone());
+                } else {
+                    merged.remove(key);
+                }
+            }
+            keys = merged.into_iter().collect();
         }
         Ok(keys.into())
     }
@@ -337,19 +391,11 @@ impl KvpStore {
     }
 
     fn flush(&self) -> Result<()> {
-        self.write_connection(true)?
+        let db = self.connection()?;
+        db.journal.borrow_mut().checkpoint(&db.sql)?;
+        db.sql
             .execute_batch("PRAGMA wal_checkpoint(FULL);")
             .context("could not flush resource KVP database")
-    }
-}
-
-impl Drop for KvpStore {
-    fn drop(&mut self) {
-        if !self.synchronous.get()
-            && let Some(connection) = self.connection.get_mut().as_ref()
-        {
-            let _ = connection.pragma_update(None, "synchronous", "FULL");
-        }
     }
 }
 
@@ -772,24 +818,90 @@ mod tests {
     }
 
     #[test]
-    fn selects_sqlite_sync_mode_before_each_write_or_flush() -> Result<()> {
+    fn synchronized_writes_and_flush_checkpoint_pending_mutations() -> Result<()> {
         let root = tempfile::tempdir()?;
         let store = test_store(root.path());
-        let mode = || {
-            store
+        let stored = || -> Result<Vec<u8>> {
+            Ok(store
                 .connection()?
-                .pragma_query_value(None, "synchronous", |row| row.get::<_, i32>(0))
-                .context("could not inspect KVP synchronization mode")
+                .sql
+                .query_row("SELECT value FROM kvp", [], |row| row.get(0))?)
         };
 
         store.put("probe", b"key", &[1], false)?;
-        assert_eq!(mode()?, 1);
-        store.put("probe", b"key", &[2], true)?;
-        assert_eq!(mode()?, 2);
-        store.delete("probe", b"key", false)?;
-        assert_eq!(mode()?, 1);
+        assert!(!store.connection()?.journal.borrow().pending.is_empty());
+        store.put("probe", b"other", &[2], true)?;
+        assert!(store.connection()?.journal.borrow().pending.is_empty());
+        store.delete("probe", b"other", false)?;
         store.flush()?;
-        assert_eq!(mode()?, 2);
+        assert_eq!(stored()?, vec![1]);
+        assert!(store.connection()?.journal.borrow().pending.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_replays_complete_records_and_rejects_a_bad_checksum() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("redo");
+        let sql = Connection::open_in_memory()?;
+        sql.execute_batch("CREATE TABLE kvp(key BLOB PRIMARY KEY, value BLOB NOT NULL)")?;
+        {
+            let mut journal = Journal::open(&path)?;
+            journal.record(&sql, b"deleted", Some(b"first"))?;
+            journal.record(&sql, b"deleted", None)?;
+            journal.record(&sql, b"kept", Some(b"\xff\0"))?;
+        }
+        let complete = fs::read(&path)?;
+        for tail in [&complete[..3], &complete[..15]] {
+            fs::write(&path, [complete.as_slice(), tail].concat())?;
+            let mut recovered = Journal::open(&path)?;
+            assert_eq!(fs::read(&path)?, complete);
+            recovered.checkpoint(&sql)?;
+            assert_eq!(fs::metadata(&path)?.len(), 0);
+            let value: Vec<u8> =
+                sql.query_row("SELECT value FROM kvp WHERE key = ?1", [b"kept"], |row| {
+                    row.get(0)
+                })?;
+            assert_eq!(value, b"\xff\0");
+            assert_eq!(
+                sql.query_row("SELECT count(*) FROM kvp", [], |row| row.get::<_, i32>(0))?,
+                1
+            );
+        }
+        let mut corrupt = complete;
+        corrupt[8] ^= 1;
+        fs::write(&path, &corrupt)?;
+        assert!(Journal::open(&path).is_err());
+        assert_eq!(fs::read(path)?, corrupt);
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoints_bounded_batches_and_retries_a_failed_transaction() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        let large = vec![0x23; 600_000];
+        store.put("probe", b"a", &large, false)?;
+        let db = store.connection()?;
+        db.sql.execute_batch("CREATE TEMP TRIGGER refuse BEFORE INSERT ON kvp BEGIN SELECT RAISE(ABORT, 'refused'); END;")?;
+        assert!(store.put("probe", b"b", &large, false).is_err());
+        assert_eq!(
+            store.get("probe", b"a", |v| Ok(v.len()))?,
+            Some(large.len())
+        );
+        assert_eq!(store.get("probe", b"b", |v| Ok(v.len()))?, None);
+        db.sql.execute_batch("DROP TRIGGER refuse")?;
+        store.put("probe", b"b", &large, false)?;
+        let oversized = vec![0x52; 1_100_000];
+        store.put("probe", b"c", &oversized, false)?;
+        assert!(db.journal.borrow().pending.is_empty());
+        for (key, size) in [
+            (b"a", large.len()),
+            (b"b", large.len()),
+            (b"c", oversized.len()),
+        ] {
+            assert_eq!(store.get("probe", key, |v| Ok(v.len()))?, Some(size));
+        }
         Ok(())
     }
 

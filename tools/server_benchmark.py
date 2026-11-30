@@ -3,7 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import http.client
 import json
 import os
@@ -31,6 +31,7 @@ class LuaWorkload:
     operation: str
     iterations: int = OPERATIONS
     setup: str = ""
+    finish: str = ""
 
 
 PROBES = {
@@ -164,6 +165,7 @@ def write_fixtures(root, probes):
                 f"for i = 1, {workload.iterations} do\n"
                 f"    sum = (sum + {workload.operation}) % 2147483647\n"
                 "end\n"
+                f"{workload.finish}"
                 f"print(('[server-bench] {name} end %d'):format(sum))\n",
                 encoding="utf-8",
             )
@@ -368,7 +370,9 @@ def main():
     parser.add_argument("--rust", type=Path, default=REPO / "target/release/fxserver-rust.exe")
     parser.add_argument("--output", type=Path, required=True, help="write raw measurements as JSON")
     parser.add_argument("--reverse-order", action="store_true", help="start Rust before stock")
-    parser.add_argument("--dispatch-only", action="store_true", help="compare implicit and explicit integer results")
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--dispatch-only", action="store_true", help="compare implicit and explicit integer results")
+    suites.add_argument("--kvp-flush", action="store_true", help="time KVP mutations including a final flush")
     args = parser.parse_args()
     key = os.environ.get("CFX_BENCH_LICENSE_KEY", "")
     if not re.fullmatch(r"cfxk_[A-Za-z0-9_-]+", key):
@@ -381,6 +385,7 @@ def main():
         stock_root = root / "stock"
         rust_root = root / "rust"
         probes = PROBES
+        focused = args.dispatch_only or args.kvp_flush
         if args.dispatch_only:
             probes = {
                 label: LuaWorkload(
@@ -389,6 +394,24 @@ def main():
                     setup="local invoke=Citizen.InvokeNative\nlocal marker=Citizen.ResultAsInteger()\n",
                 )
                 for label, suffix in (("plain", ""), ("typed", ", marker"))
+            }
+        elif args.kvp_flush:
+            flush = "FlushResourceKvp()\n"
+            probes = {
+                "mutationflush": replace(PROBES["kvpmutation"], finish=flush),
+                "retainedflush": LuaWorkload(
+                    "write(i)",
+                    iterations=2_000,
+                    setup=(
+                        "local keys = {}\n"
+                        "for i = 1, 2000 do keys[i] = 'entry_' .. i end\n"
+                        "local function write(i)\n"
+                        "    SetResourceKvpIntNoSync(keys[i], i)\n"
+                        "    return GetResourceKvpInt(keys[i])\n"
+                        "end\n"
+                    ),
+                    finish=flush,
+                ),
             }
         names = write_fixtures(stock_root, probes)
         write_fixtures(rust_root, probes)
@@ -405,7 +428,11 @@ def main():
             stock_samples = servers["stock"].lua_samples(label)
             rust_samples = servers["rust"].lua_samples(label)
             checksums = {checksum for _, checksum in stock_samples + rust_samples}
-            if len(checksums) != 1 or (args.dispatch_only and checksums != {48_000}):
+            if (
+                len(checksums) != 1
+                or (args.dispatch_only and checksums != {48_000})
+                or (args.kvp_flush and checksums != {2_001_000})
+            ):
                 raise RuntimeError(f"Unexpected Lua checksums for {label}: {sorted(checksums)}")
             lua[label] = {
                 "stock": [elapsed for elapsed, _ in stock_samples],
@@ -415,11 +442,11 @@ def main():
             }
 
         result = {
-            "http": {} if args.dispatch_only else run_http(servers, order),
+            "http": {} if focused else run_http(servers, order),
             "http_body_bytes": body_sizes,
             "launch_order": order,
             "lua_ms": lua,
-            "lua_operations_per_batch": 2_000 if args.dispatch_only else OPERATIONS,
+            "lua_operations_per_batch": 2_000 if focused else OPERATIONS,
         }
 
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

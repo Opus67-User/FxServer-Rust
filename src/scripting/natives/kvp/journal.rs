@@ -1,0 +1,149 @@
+use std::{
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, params};
+
+use super::{DELETE, UPSERT};
+
+const MAX_BYTES: usize = 1024 * 1024;
+const HEADER: usize = 12;
+const DELETED: u32 = u32::MAX;
+
+pub(super) struct Journal {
+    file: File,
+    size: usize,
+    usable: bool,
+    frame: Vec<u8>,
+    pub(super) pending: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+}
+
+impl Journal {
+    pub(super) fn open(path: &Path) -> Result<Self> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .create(true)
+            .open(path)?;
+        ensure!(
+            file.metadata()?.len() <= MAX_BYTES as u64,
+            "oversized KVP journal"
+        );
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let mut pending = BTreeMap::new();
+        let mut size = 0;
+        while bytes.len() - size >= HEADER {
+            let frame = &bytes[size..];
+            let key_len = u32::from_le_bytes(frame[..4].try_into()?) as usize;
+            let value_len = u32::from_le_bytes(frame[4..8].try_into()?);
+            let payload = if value_len == DELETED {
+                0
+            } else {
+                value_len as usize
+            };
+            let len = HEADER as u64 + key_len as u64 + payload as u64;
+            ensure!(len <= MAX_BYTES as u64, "invalid KVP journal frame length");
+            let Some(record) = frame.get(..len as usize) else {
+                break;
+            };
+            let end = record.len() - 4;
+            ensure!(
+                crc32fast::hash(&record[..end]).to_le_bytes() == record[end..],
+                "invalid KVP journal checksum"
+            );
+            let key = &record[8..8 + key_len];
+            let value = (value_len != DELETED).then(|| record[8 + key_len..end].to_vec());
+            pending.insert(key.to_vec(), value);
+            size += record.len();
+        }
+        if size != bytes.len() {
+            file.set_len(size as u64)?;
+            file.seek(SeekFrom::Start(size as u64))?;
+            file.sync_all()?;
+        }
+        Ok(Self {
+            file,
+            size,
+            usable: true,
+            frame: Vec::new(),
+            pending,
+        })
+    }
+
+    pub(super) fn record(
+        &mut self,
+        db: &Connection,
+        key: &[u8],
+        value: Option<&[u8]>,
+    ) -> Result<bool> {
+        let size = HEADER + key.len() + value.map_or(0, <[u8]>::len);
+        if size > MAX_BYTES {
+            return Ok(false);
+        }
+        if self.size + size > MAX_BYTES {
+            self.checkpoint(db)?;
+        }
+        ensure!(self.usable, "KVP journal requires recovery");
+        self.frame.clear();
+        self.frame
+            .extend_from_slice(&(key.len() as u32).to_le_bytes());
+        self.frame
+            .extend_from_slice(&value.map_or(DELETED, |v| v.len() as u32).to_le_bytes());
+        self.frame.extend_from_slice(key);
+        if let Some(value) = value {
+            self.frame.extend_from_slice(value);
+        }
+        let checksum = crc32fast::hash(&self.frame);
+        self.frame.extend_from_slice(&checksum.to_le_bytes());
+        if let Err(error) = self.file.write_all(&self.frame) {
+            self.usable = self
+                .file
+                .set_len(self.size as u64)
+                .and_then(|()| {
+                    self.file
+                        .seek(SeekFrom::Start(self.size as u64))
+                        .map(|_| ())
+                })
+                .and_then(|()| self.file.sync_all())
+                .is_ok();
+            return Err(error).context("cannot append KVP journal");
+        }
+        self.size += size;
+        self.pending.insert(key.to_vec(), value.map(<[u8]>::to_vec));
+        Ok(true)
+    }
+
+    pub(super) fn checkpoint(&mut self, db: &Connection) -> Result<()> {
+        ensure!(self.usable, "KVP journal requires recovery");
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let transaction = db.unchecked_transaction()?;
+        {
+            let mut put = transaction.prepare_cached(UPSERT)?;
+            let mut delete = transaction.prepare_cached(DELETE)?;
+            for (key, value) in &self.pending {
+                if let Some(value) = value {
+                    put.execute(params![key, value])?;
+                } else {
+                    delete.execute([key])?;
+                }
+            }
+        }
+        transaction.commit()?;
+        self.usable = false;
+        self.file.set_len(0)?;
+        self.file.rewind()?;
+        self.file.sync_all()?;
+        self.size = 0;
+        self.pending.clear();
+        self.usable = true;
+        Ok(())
+    }
+}

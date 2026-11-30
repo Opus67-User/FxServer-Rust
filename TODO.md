@@ -70,7 +70,8 @@ tracked by the release gates below. See the
 - [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
 - [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
 - [x] Reopen typed resource KVP in a new server process after synchronized writes and an explicit `FlushResourceKvp`. Verify `*NoSync` readback and deletion of persisted keys. [Server KVP handlers][upstream-kvp]
-- [ ] Verify KVP behavior during live resource stop and restart and compare interrupted writes before an explicit flush. [Server KVP handlers][upstream-kvp]
+- [x] Compare acknowledged no-sync inserts, overwrites and deletes after abrupt process termination before a flush. [Three-launch recovery probe](tests/kvp_recovery/probe.lua)
+- [ ] Verify KVP behavior during live resource stop and restart. [Server KVP handlers][upstream-kvp]
 - [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
 
 ## Client sessions and resource delivery

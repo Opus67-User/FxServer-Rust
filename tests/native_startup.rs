@@ -94,6 +94,57 @@ fn shares_startup_setters_across_vms_and_http_status_through_the_cli() -> Result
     })
 }
 
+#[test]
+fn recovers_acknowledged_no_sync_mutations_after_process_termination() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let resource = root.path().join("resources/kvp_recovery");
+    fs::create_dir_all(&resource)?;
+    for file in ["fxmanifest.lua", "probe.lua"] {
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/kvp_recovery")
+                .join(file),
+            resource.join(file),
+        )?;
+    }
+    let config = root.path().join("server.toml");
+    for phase in 1..=3 {
+        fs::write(
+            &config,
+            format!(
+                "bind = '127.0.0.1:0'\nstart_resources = ['kvp_recovery']\n[convars]\nrecovery_phase = '{phase}'\n"
+            ),
+        )?;
+        let log = root.path().join(format!("phase-{phase}.log"));
+        let output = File::create(&log)?;
+        let mut server = ServerProcess(
+            Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+                .arg(&config)
+                .current_dir(root.path())
+                .stdin(Stdio::null())
+                .stdout(output.try_clone()?)
+                .stderr(output)
+                .spawn()?,
+        );
+        let marker = format!("KVP_RECOVERY_DONE_{phase}");
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        loop {
+            let contents = fs::read_to_string(&log)?;
+            if contents.contains(&marker) {
+                break;
+            }
+            ensure!(
+                server.0.try_wait()?.is_none() && Instant::now() < deadline,
+                "KVP recovery failed at phase {phase}: {contents}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        server.0.kill()?;
+        server.0.wait()?;
+    }
+    Ok(())
+}
+
 fn verify_startup_status(server: &mut Child, stdout_path: &Path) -> Result<()> {
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     let address = loop {

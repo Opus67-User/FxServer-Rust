@@ -195,14 +195,33 @@ The running server owns that database exclusively for the lifetime of the
 KVP store, following stock's single-owner database model. Maintenance with
 a separate SQLite connection requires a stopped server. The bounded read
 cache is shared by the resource VMs and invalidates the affected key after
-a committed write or deletion, including the no-sync variants.
+a successful write or deletion, including the no-sync variants.
 The store also reuses the most recent small prefix snapshot across search
 handles. A write or deletion under that prefix invalidates the cached
 snapshot for the next search. Open handles continue to enumerate the keys
 captured when they were opened.
-Stock uses RocksDB, so existing stock database files require a separate
-migration. Live resource restart and unflushed interruption behavior remain
-open for comparison.
+Small no-sync writes and deletes append one checksummed record to
+`kvp.redo-v1` in the same directory. The OS receives the record before the
+native returns. Reads and new prefix searches include pending changes.
+The journal holds up to 1 MiB. A full journal, a synchronous mutation,
+an explicit flush or an orderly shutdown applies pending keys in one
+SQLite transaction. Records larger than the journal limit go straight to
+SQLite after pending records are committed. On reopen, complete records
+are replayed and an incomplete trailing record is discarded. A complete
+record with an invalid checksum reports an error. After an interrupted
+shutdown, keep the whole database directory together and run this version
+once before opening it with an older release or SQLite maintenance tool.
+
+The [recovery probe](../tests/kvp_recovery/probe.lua) matched 12
+observations over three launches of each server. Set `recovery_phase` to
+1, 2 and 3 on successive launches of the same server directory. Terminate
+the process after each `KVP_RECOVERY_DONE_<phase>` marker. Both servers
+recovered an unflushed insert, overwrite and deletion with the same
+types and enumeration order. They also agreed after a synchronous
+overwrite, a flushed delete and a later unflushed insert. The updated
+Rust release passed the same restart sequence with its first phase run
+by the previous SQLite-based release. Power loss and live resource restart
+remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
