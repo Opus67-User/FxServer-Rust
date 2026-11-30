@@ -26,13 +26,16 @@ the explicit result marker outside the loop. Both versions returned the
 expected checksum of 48,000 in every measured batch. This particular
 convar returns a nonzero integer on both runtimes.
 
-1. **KVP storage.** A separate SQLite-only pilot measured 71.8 ms with
-   4 KiB pages and 37.1 ms with 1 KiB pages on the synthetic mutation
-   loop at approximately the same 4 MiB WAL budget. Test this on fresh
-   databases through the actual server before changing a default. Include
-   existing databases, large values, prefix scans, synchronization,
-   checkpoint latency and crash recovery. Smaller pages may have different
-   costs on larger data. [SQLite page size](https://www.sqlite.org/pragma.html#pragma_page_size)
+1. **KVP storage.** A SQLite-only pilot with 4 KiB pages measured
+   71.93 ms with a 1,000-frame WAL autocheckpoint
+   versus 59.17 ms with 2,000 frames, including a final full checkpoint.
+   This roughly doubles the WAL budget and can defer persistence for
+   no-sync writes. Test the tradeoff through the actual server, including
+   flush latency and crash recovery. In a separate experiment, reducing
+   page size to 1 KiB sped up the short-value mutation loop, but updating
+   2,048 retained 32 KiB values took 2,599 ms versus 1,098 ms with 4 KiB
+   pages. These results favor testing checkpoint frequency first.
+   [SQLite WAL behavior](https://www.sqlite.org/wal.html#performance_considerations)
 2. **Implicit native results.** The unmarked call falls through to the
    Lua dispatcher, which builds two argument tables. Prototype a direct
    route for exact-arity integer results and compare it with the marked
