@@ -8,12 +8,13 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-const COMPLETION_GROUPS: [&str; 5] = [
+const COMPLETION_GROUPS: [&str; 6] = [
     "IsDuplicityVersion, GetGameName, GetHashKey",
     "GetNumResources, GetResourceByFindIndex",
     "GetConvar, GetConvarInt, GetConvarBool",
     "GetGameBuildNumber, GetConvarFloat",
     "GetNumResourceMetadata, GetResourceMetadata",
+    "GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile",
 ];
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 

@@ -164,8 +164,8 @@ probe matched the stock executable.
 ### Native parity probe
 
 The [native parity probe](tests/fixtures/native_parity/) exercises server
-identity, hashing, resource enumeration, resource metadata, and console
-variable reads.
+identity, hashing, the timer, Lua instance IDs, resource enumeration,
+metadata and file reads, and console variable reads.
 
 ```sh
 cargo run --locked -- tests/native-parity.toml

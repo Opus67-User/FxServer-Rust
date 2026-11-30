@@ -80,7 +80,7 @@ the stock `citizen/system_resources` directory for discovery.
 
 | Comparison | Result |
 | --- | --- |
-| Checked-in startup fixture | 50 of 50 typed outcomes and all completion markers matched. |
+| Checked-in startup fixture | 62 of 62 typed outcomes and all completion markers matched. The fixture checks timer and instance ID properties, resource paths, and reads from active and stopped resources. |
 | Extended startup fixture | 39 of 39 typed outcomes matched, including full six-resource ordering, aliases, manifest metadata, path spelling, and binary file operations. |
 | Registry growth | Both runtimes enumerated 73 resources in the same order. |
 | Lua binding errors and coercion | 14 of 14 values and errors matched in the stock startup VM and an isolated Rust binding VM with protected calls enabled. |

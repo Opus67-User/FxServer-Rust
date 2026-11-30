@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 18 of 385 named Lua bindings. The other 367 are pending.** The native
+**The startup runtime exposes 19 of 385 named Lua bindings. The other 366 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -17,9 +17,10 @@ tracked by the release gates below. See the
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 18 named Lua natives during resource startup. Each is checked individually in the inventory below.
-- [x] Compare all 50 checked-in Lua scenarios with equivalent resource registries against the reference executable.
+- [x] Expose 19 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Compare all 62 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
+- [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
 - [x] Compare resource enumeration in stock registry order with identical startup inputs, including a 73-resource cohort.
 - [x] Verify the upstream native inventory against the pinned FXServer artifact.
 - [x] Run the 23-case Lua probe against the actual reference executable and reproduce the resource count and ordering differences.
@@ -278,7 +279,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetHeliThrottleControl`
 - [ ] `GetHeliYawControl`
 - [ ] `GetHostId`
-- [ ] `GetInstanceId`
+- [x] `GetInstanceId`
 - [ ] `GetInvokingResource`
 - [ ] `GetIsHeliEngineRunning`
 - [ ] `GetIsVehicleEngineRunning`
