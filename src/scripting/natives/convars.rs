@@ -131,75 +131,22 @@ fn parse_float(value: &str) -> Option<f32> {
             special
         });
     }
-    let (radix, prefix_len) = if lower.starts_with("0x") {
-        (16, 2)
-    } else {
-        (10, 0)
-    };
-    let mut end = sign_len + prefix_len;
+    if let Some(hex) = unsigned
+        .strip_prefix("0x")
+        .or_else(|| unsigned.strip_prefix("0X"))
+    {
+        let parsed = parse_hex_float(hex)?;
+        return Some(if bytes.first() == Some(&b'-') {
+            -parsed
+        } else {
+            parsed
+        });
+    }
+    let mut end = sign_len;
     let mut digits = 0;
-    while bytes.get(end).is_some_and(|byte| match radix {
-        16 => byte.is_ascii_hexdigit(),
-        _ => byte.is_ascii_digit(),
-    }) {
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
         end += 1;
         digits += 1;
-    }
-    if radix == 16 {
-        let mut significand = 0.0f64;
-        for byte in &bytes[sign_len + prefix_len..end] {
-            significand = significand * 16.0 + f64::from((*byte as char).to_digit(16)?);
-        }
-        let mut fractional_digits = 0i32;
-        if bytes.get(end) == Some(&b'.') {
-            end += 1;
-            let fraction_start = end;
-            while bytes.get(end).is_some_and(u8::is_ascii_hexdigit) {
-                significand = significand * 16.0 + f64::from((bytes[end] as char).to_digit(16)?);
-                end += 1;
-            }
-            fractional_digits = i32::try_from(end - fraction_start).ok()?;
-        }
-        if digits == 0 && fractional_digits == 0 {
-            return None;
-        }
-        let mut exponent = -4 * fractional_digits;
-        if matches!(bytes.get(end), Some(b'p') | Some(b'P')) {
-            end += 1;
-            let sign = if bytes.get(end) == Some(&b'-') {
-                end += 1;
-                -1
-            } else {
-                if bytes.get(end) == Some(&b'+') {
-                    end += 1;
-                }
-                1
-            };
-            let exponent_digits_start = end;
-            while bytes.get(end).is_some_and(u8::is_ascii_digit) {
-                end += 1;
-            }
-            if exponent_digits_start != end {
-                exponent = exponent.saturating_add(
-                    sign * value[exponent_digits_start..end]
-                        .parse::<i32>()
-                        .unwrap_or(i32::MAX),
-                );
-            }
-        }
-        let result = if significand == 0.0 {
-            0.0
-        } else {
-            (significand * 2.0f64.powi(exponent)) as f32
-        };
-        if !result.is_finite() || (result == 0.0 && significand != 0.0) {
-            return None;
-        }
-        return Some(if bytes.first() == Some(&b'-') {
-            -result
-        } else {
-            result
-        });
     }
     if bytes.get(end) == Some(&b'.') {
         end += 1;
@@ -236,9 +183,105 @@ fn parse_float(value: &str) -> Option<f32> {
     Some(parsed)
 }
 
+fn parse_hex_float(value: &str) -> Option<f32> {
+    let mut leading = 0_u32;
+    let mut discarded_nibbles = 0_i64;
+    let mut discarded_nonzero = false;
+    let mut fractional_nibbles = 0_i64;
+    let mut has_point = false;
+    let mut suffix = "";
+    for (index, byte) in value.bytes().enumerate() {
+        if byte == b'.' && !has_point {
+            has_point = true;
+            continue;
+        }
+        let Some(digit) = char::from(byte).to_digit(16) else {
+            suffix = &value[index..];
+            break;
+        };
+        if has_point {
+            fractional_nibbles += 1;
+        }
+        if leading <= u32::MAX >> 4 {
+            leading = (leading << 4) | digit;
+        } else {
+            discarded_nibbles += 1;
+            discarded_nonzero |= digit != 0;
+        }
+    }
+
+    if leading == 0 {
+        return Some(0.0);
+    }
+
+    let bit_count = u32::BITS - leading.leading_zeros();
+    let exponent = parse_hex_exponent(suffix)
+        .saturating_add(4 * (discarded_nibbles - fractional_nibbles))
+        .saturating_add(i64::from(bit_count) - 1);
+    if !(-150..=127).contains(&exponent) {
+        return None;
+    }
+
+    let precision = (exponent + 150).min(24) as u32;
+    let rounded = if bit_count <= precision {
+        leading << (precision - bit_count)
+    } else {
+        let shift = bit_count - precision;
+        let leading = u64::from(leading);
+        let kept = (leading >> shift) as u32;
+        let remainder = leading & ((1 << shift) - 1);
+        let halfway = 1 << (shift - 1);
+        let round_up =
+            remainder > halfway || (remainder == halfway && (discarded_nonzero || kept & 1 != 0));
+        kept + u32::from(round_up)
+    };
+
+    let exponent_bits = (exponent + 126).max(0) as u32;
+    let bits = (exponent_bits << 23) + rounded;
+    (bits != 0 && bits < f32::INFINITY.to_bits()).then(|| f32::from_bits(bits))
+}
+
+fn parse_hex_exponent(suffix: &str) -> i64 {
+    let Some(exponent) = suffix.strip_prefix(['p', 'P']) else {
+        return 0;
+    };
+    let negative = exponent.starts_with('-');
+    let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+    let magnitude = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0_i64, |value, digit| {
+            value
+                .saturating_mul(10)
+                .saturating_add(i64::from(digit - b'0'))
+        });
+    if negative { -magnitude } else { magnitude }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_float_rounds_once_to_the_stock_f32_bits() {
+        let cases = [
+            ("0x1.000001p0", Some(0x3f80_0000)),
+            ("0x1.00000100000000000001p0", Some(0x3f80_0001)),
+            ("0x1.000003p0", Some(0x3f80_0002)),
+            ("0x1p-150", None),
+            ("0x1.000000000000000001p-150", Some(0x0000_0001)),
+            ("0x1.fffffep127", Some(0x7f7f_ffff)),
+            ("0x1.ffffffp127", None),
+            ("-0x0p99999999999999", Some(0x8000_0000)),
+            ("-0xjunk", Some(0x8000_0000)),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(parse_float(input).map(f32::to_bits), expected, "{input}");
+        }
+
+        let long = format!("0x1{}p-1120", "0".repeat(280));
+        assert_eq!(parse_float(&long), Some(1.0));
+    }
 
     #[test]
     fn uses_stock_string_coercion_defaults_and_return_types() -> mlua::Result<()> {
