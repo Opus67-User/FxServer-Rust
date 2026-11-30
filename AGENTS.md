@@ -96,12 +96,32 @@ when reporting performance. Check the workload checksums and disclose
 regressions and measurement limits. Keep measured results and reproduction
 steps in the English README.
 
+## Working ledger
+
+Read the latest `origin/main:WORKING.md` before claiming work. An active
+entry covers its task and listed files or subsystem. Coordinate with the
+listed owner before overlapping an active scope.
+
+Before editing task files or delegating work, add an entry to `WORKING.md`
+on `main` with the task, requester, agent or owner, working branch, status,
+date, and scope. Leave the feature work on its own branch. Update the entry
+on `main` when scope changes, work is blocked or ready for review, and when
+it lands. Link the branch, commit, or review and summarize what was verified.
+Mark abandoned work as released so another agent can pick it up.
+
+Ledger-only updates are authorized for `WORKING.md` on `main`. The explicit
+permission rule below still applies to every push that includes any other
+changes. Fetch before editing the ledger, preserve other entries, and push
+without force. If another change wins the race, fetch again, check for a new
+overlapping claim, then reapply your ledger update on the latest `main`.
+
+
 ## Git and collaboration
 
 Never push to `main` without the user's explicit permission for that push.
 This applies to direct pushes and any operation that updates the remote
 `main` ref. General permission to commit and push applies to the working
-branch.
+branch. The ledger-only exception above applies to `WORKING.md` updates.
 
 Work on a separate branch. Fetch `origin` and branch from the current
 `origin/main`, or reuse an existing branch for the task. Before reusing a
