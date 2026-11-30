@@ -48,7 +48,8 @@ tracked by the release gates below. See the
 - [ ] Implement hash-based `Citizen.InvokeNative` dispatch with the pinned server hashes and aliases.
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
-- [ ] Complete typed convar reads for live console values when live console support is available.
+- [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
+- [ ] Verify remaining floating-point conversion cases and complete typed reads for live console values.
 - [ ] Implement `SetConvar()`, `SetConvarReplicated()`, `SetConvarServerInfo()`, and convar listener registration and removal. Test the appropriate console permissions, notifications, and visibility.
 - [ ] Port console and ACL behavior with tests for successful and denied operations.
 - [ ] Implement resource KVP storage with typed values, enumeration, deletion, flushing, and persistence across restarts.

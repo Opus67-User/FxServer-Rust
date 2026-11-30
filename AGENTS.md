@@ -54,11 +54,10 @@ binary strings and NUL bytes, state transitions, and side effects. Reuse the
 native argument conversion helpers where their behavior matches. Register
 a binding only when the required server behavior exists.
 
-Use equivalent fixtures and configuration for both runtimes. The stock
-registry includes built-in resources and enumerates them in a different
-order from the current Rust startup catalog. Keep those differences visible
-in the comparison. Use real client and entity contexts for any claim about
-networking or OneSync.
+Use equivalent fixtures and configuration for both runtimes. Include the
+reference system resources and reproduce the same discovery order for
+Windows registry comparisons. Keep any measured differences visible.
+Use real client and entity contexts for any claim about networking or OneSync.
 
 Mark the `TODO.md` binding checkbox when the named Lua entry point is
 available. Record which actual stock scenarios matched in the compatibility
@@ -97,13 +96,45 @@ when reporting performance. Check the workload checksums and disclose
 regressions and measurement limits. Keep measured results and reproduction
 steps in the English README.
 
+## Working ledger
+
+Read the latest `origin/main:WORKING.md` before claiming work. An active
+entry covers its task and listed files or subsystem. Coordinate with the
+listed owner before overlapping an active scope.
+
+Before editing task files or delegating work, add an entry to `WORKING.md`
+on `main` with the task, requester, agent or owner, working branch, status,
+date, and scope. Leave the feature work on its own branch. Update the entry
+on `main` when scope changes, work is blocked or ready for review, and when
+it lands. Link the branch, commit, or review and summarize what was verified.
+Mark abandoned work as released so another agent can pick it up.
+
+Ledger-only updates are authorized for `WORKING.md` on `main`. The explicit
+permission rule below still applies to every push that includes any other
+changes. Fetch before editing the ledger, preserve other entries, and push
+without force. If another change wins the race, fetch again, check for a new
+overlapping claim, then reapply your ledger update on the latest `main`.
+
+
 ## Git and collaboration
 
-Keep user changes intact and review the final diff. When work is delegated,
-give each agent a separate branch and worktree, define ownership, and verify
-the combined result. Commit tested changes with the configured Git identity
-and push them to the intended branch. Obtain explicit approval before
-rewriting published history.
+Never push to `main` without the user's explicit permission for that push.
+This applies to direct pushes and any operation that updates the remote
+`main` ref. General permission to commit and push applies to the working
+branch. The ledger-only exception above applies to `WORKING.md` updates.
+
+Work on a separate branch. Fetch `origin` and branch from the current
+`origin/main`, or reuse an existing branch for the task. Before reusing a
+branch, check the working tree and compare it with the fetched `origin/main`.
+Bring a stale branch up to date before continuing. Fast-forward when possible,
+merge `origin/main` into a published working branch when histories diverge,
+and rebase only unpublished work. Preserve user changes and obtain explicit
+approval before rewriting published history.
+
+When work is delegated, give each agent a separate branch and worktree.
+Define ownership and verify the combined result. Review the final diff,
+commit tested changes with the configured Git identity, and push the
+working branch.
 
 Keep FXServer registration keys out of source, commits, logs, and reports.
 Use the benchmark's `CFX_BENCH_LICENSE_KEY` environment variable and

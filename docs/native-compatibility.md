@@ -90,7 +90,10 @@ The Lua state snapshot remains shared across resource VMs, and each VM's
 prepared own-state slot updates at the Lua memory limit.
 [Cfx.re resource manager](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceManager.cpp) · [MSVC STL hash container](https://github.com/microsoft/STL/blob/vs-2022-17.14/stl/inc/xhash)
 
-The checked-in fixture covers integer build number and result count, float
+### Expanded typed probe
+
+The first expansion covered 45 typed outcomes with equivalent resource
+registries. The integrated 50-case fixture covers integer build number and result count, float
 convar prefixes and defaults, and metadata from a stopped resource. The stock
 build returned integer zero with both the default enforced game build and
 `sv_enforceGameBuild 3258`. The float probe includes signed zero, NaN,
@@ -98,6 +101,15 @@ infinity, underflow, subnormal values and values on either side of a
 rounding midpoint. A separate float comparison matched the 32-bit results of
 15 boundary inputs, including a long hexadecimal significand.
 [Console variable conversion](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp#L135-L203) · [Game build native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp#L322-L325)
+
+### Hexadecimal convar rounding
+
+Ten additional inputs matched FXServer 38781 bit for bit when read through
+`GetConvarFloat()` with a default of 9.25. The main-branch comparison covers
+normal halfway rounding, the smallest subnormal's rounding boundary, the
+maximum finite value, overflow and underflow defaults, signed zero, and a long
+significand with a compensating exponent. The Rust parser retains the leading
+bits and a sticky bit, then rounds directly to f32.
 
 ## Verify or regenerate
 

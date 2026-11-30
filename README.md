@@ -313,6 +313,39 @@ The runner creates temporary loopback servers and identical Lua workloads.
 The JSON files contain the individual samples.
 
 
+### Regression benchmark after the native compatibility batch
+
+The release build on `native/parity-roadmap` was benchmarked after integration
+with `999ebe2`. The Lua workload, sampling protocol, and Windows setup above
+were reused. Both branch and stock returned a 127-byte status payload.
+A separate same-order run measured the earlier Rust baseline `8b5860a`.
+Together these runs measured **57,344 HTTP requests**
+and **2.7 million native calls**. All workload checksums matched.
+
+| Lua workload (median per 25,000 operations) | FXServer (ms) | Earlier Rust (ms) | Integrated Rust (ms) |
+| --- | ---: | ---: | ---: |
+| Integer arithmetic and modulo | 0.159 | 0.301 | 0.295 |
+| `GetHashKey()` with repeated model names | 2.867 | 2.603 | 2.531 |
+| `GetConvarInt()` with a decimal prefix | 10.116 | 6.952 | 7.777 |
+| `GetResourceState()` for the calling resource | 3.917 | 2.703 | 2.616 |
+
+| Connection mode | Workers | FXServer req/s | Integrated Rust req/s | FXServer / Rust p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Keep-alive requested | 1 | 694 | 6,316 | 14.505 / 0.141 |
+| Keep-alive requested | 8 | 10,767 | 14,534 | 1.610 / 1.000 |
+| Keep-alive requested | 32 | 10,750 | 12,810 | 6.542 / 4.832 |
+| New TCP per request | 1 | 155 | 139 | 15.869 / 16.145 |
+| New TCP per request | 8 | 4,547 | 4,316 | 2.216 / 2.264 |
+| New TCP per request | 32 | 4,535 | 5,516 | 9.276 / 8.948 |
+
+The integrated build beat FXServer in the three timed native workloads.
+FXServer led in arithmetic and new TCP connections at one and eight workers.
+HTTP throughput is the median of seven trials per condition. Lua timings
+are medians of nine measured batches. This benchmark covers the existing
+native workloads and loopback HTTP status. The new native bindings and
+live client sessions have separate performance requirements.
+
+
 ## Repository layout
 
 | Path | Responsibility |
