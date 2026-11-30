@@ -1,5 +1,70 @@
 # FXServer performance benchmarks
 
+## Markerless Citizen.InvokeNative
+
+The focused workload calls `Citizen.InvokeNative(0x935C0AB2, name, 0)`
+2,000 times per batch. The convar contains `24units`. A second workload
+adds a cached `Citizen.ResultAsInteger()` and otherwise runs the same loop.
+All measured batches produced 48,000 on Windows FXServer 38781 and both
+Rust releases. The baseline release was built from `308e36a67` and the
+updated release from `19cd2b629` on the same Intel Core i7-13700H host.
+
+| Workload | Previous Rust (ms) | FXServer (ms) | Updated Rust (ms) |
+| --- | ---: | ---: | ---: |
+| Implicit result | 3.093 | 0.714 | 0.421 |
+| Explicit integer result | 0.437 | 0.721 | 0.414 |
+
+Each median pools nine measured batches per launch order after warm-up.
+For the markerless call, stock-first medians were 0.722 ms on FXServer and
+0.430 ms on Rust. Rust-first medians were 0.704 ms and 0.418 ms respectively.
+The timer includes delivery of the two console messages around each loop.
+These measurements cover the integer convar workload. The separate
+[compatibility probes](native-compatibility.md#startup-native-hash-dispatch)
+also exercise other argument and result types.
+
+The full benchmark used the same 13 workloads as the preceding KVP
+benchmark. Checksums matched across both release builds, FXServer and
+both launch orders. The following medians are milliseconds per batch.
+
+| Lua workload | Previous Rust | FXServer | Updated Rust | Checksum |
+| --- | ---: | ---: | ---: | ---: |
+| Integer arithmetic | 0.292 | 0.211 | 0.330 | 1097952912 |
+| Repeated model hash | 2.984 | 2.954 | 3.182 | 249328651 |
+| Decimal-prefix integer convar | 8.070 | 10.527 | 8.640 | 600000 |
+| Own-resource state | 2.845 | 4.095 | 3.049 | 25000 |
+| Mixed Lua arithmetic | 2.053 | 1.278 | 2.211 | 1420646235 |
+| Eight mixed natives by name | 0.987 | 1.094 | 1.002 | 735157013 |
+| Eight mixed natives by hash with markers | 0.766 | 0.772 | 0.773 | 735157513 |
+| Resource registry, paths and metadata | 24.523 | 33.072 | 25.352 | 155000 |
+| Typed KVP reads | 4.217 | 12.199 | 4.439 | 165000 |
+| KVP no-sync write, read and delete | 59.024 | 17.381 | 63.015 | 2001000 |
+| Repeated KVP prefix scans | 2.537 | 3.080 | 2.824 | 1493693568 |
+| Binary resource file reads | 135.743 | 178.376 | 140.023 | 22000 |
+| Bcrypt verification | 268.208 | 298.053 | 301.543 | 3 |
+
+All 13 updated Rust medians were higher than the baseline in the full
+suite, including named natives and arithmetic. The eight-native hash
+loop uses explicit markers throughout. Its 0.001 ms gap to stock is
+small relative to console and scheduling variation. KVP mutation still
+took 3.63 times as long as stock.
+
+Each completed build comparison issued 57,344 measured HTTP requests.
+Each cell below summarizes 14 trials across the two launch orders. The
+latencies are medians of the per-trial percentiles. An initial baseline
+attempt timed out opening a new TCP connection and was rerun in full.
+
+| Connection mode / workers | Previous Rust req/s | FXServer req/s | Updated Rust req/s | FXServer p50 / p95 (ms) | Updated Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Keep-alive / 1 | 6,544 | 403 | 4,882 | 0.368 / 17.415 | 0.068 / 0.250 |
+| Keep-alive / 8 | 14,038 | 9,439 | 14,188 | 0.561 / 1.728 | 0.420 / 1.019 |
+| Keep-alive / 32 | 12,169 | 10,751 | 13,485 | 2.148 / 6.560 | 1.708 / 4.942 |
+| New TCP / 1 | 75 | 76 | 73 | 14.889 / 25.500 | 14.894 / 25.681 |
+| New TCP / 8 | 4,802 | 3,992 | 5,296 | 1.118 / 2.083 | 1.102 / 1.783 |
+| New TCP / 32 | 4,583 | 6,054 | 6,874 | 4.416 / 7.418 | 4.251 / 7.209 |
+
+The [README commands](../README.md#performance-benchmark) reproduce the
+full suite and the isolated dispatch comparison.
+
 ## Performance investigation after the KVP changes
 
 Three independent reviews examined KVP mutations, Lua execution and

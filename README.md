@@ -55,30 +55,34 @@ comparisons](docs/native-compatibility.md).
 ## Performance benchmark
 
 Windows release measurements against **FXServer 38781** on November 30,
-2026, using Rust revision `f47a549`. The Lua results are medians over 18
+2026, using Rust revision `19cd2b629`. The Lua results are medians over 18
 measured batches per runtime across both server launch orders.
 
-| Lua workload | FXServer | Rust |
-| --- | ---: | ---: |
-| Eight mixed natives by name, 4,000 calls | 1.164 ms | 0.957 ms |
-| Eight mixed natives by hash, 4,000 calls | 0.815 ms | 0.756 ms |
-| Typed KVP reads, 15,000 calls | 9.315 ms | 4.360 ms |
-| KVP no-sync write, read and delete, 2,000 iterations | 15.993 ms | 62.109 ms |
-| Repeated KVP prefix scans, 300 scans of 32 keys | 3.102 ms | 2.627 ms |
-| Mixed Lua arithmetic, 25,000 iterations | 1.393 ms | 2.034 ms |
+| Lua workload | Previous Rust | FXServer | Updated Rust |
+| --- | ---: | ---: | ---: |
+| `GetConvarInt` by hash, implicit result, 2,000 calls | 3.093 ms | 0.714 ms | 0.421 ms |
+| Same hash with `ResultAsInteger()`, 2,000 calls | 0.437 ms | 0.721 ms | 0.414 ms |
+| Eight mixed natives by name, 4,000 calls | 0.987 ms | 1.094 ms | 1.002 ms |
+| Eight mixed natives by hash with markers, 4,000 calls | 0.766 ms | 0.772 ms | 0.773 ms |
+| Typed KVP reads, 15,000 calls | 4.217 ms | 12.199 ms | 4.439 ms |
+| KVP no-sync write, read and delete, 2,000 iterations | 59.024 ms | 17.381 ms | 63.015 ms |
+| Repeated KVP prefix scans, 300 scans of 32 keys | 2.537 ms | 3.080 ms | 2.824 ms |
+| Mixed Lua arithmetic, 25,000 iterations | 2.053 ms | 1.278 ms | 2.211 ms |
 
-With eight keep-alive workers, Rust reached **12,741 req/s** and FXServer
-reached **6,244 req/s** on `/dynamic.json`. These are startup Lua and
-loopback HTTP measurements. The [full benchmark record](docs/benchmarks.md)
-includes the other workloads, latency, host details, checksums, and earlier
-runs.
+Markerless integer dispatch took **41% less time than FXServer** and 86%
+less time than the previous Rust version. Every measured dispatch batch
+returned the expected checksum of 48,000. The mixed marked workload was
+within 0.001 ms of stock. With eight keep-alive workers on `/dynamic.json`,
+Rust reached 14,188 req/s with 1.019 ms p95 latency, and FXServer reached
+9,439 req/s with 1.728 ms p95 latency. [All 13 workloads, HTTP results and measurement limits](docs/benchmarks.md#markerless-citizeninvokenative)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
-benchmark. Repeat with `--reverse-order`.
+benchmark. Repeat each command with `--reverse-order` and a new output filename.
 
 ```powershell
 cargo build --release --locked
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --output benchmark.json
+python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --dispatch-only --output dispatch.json
 ```
 
 ## Development
