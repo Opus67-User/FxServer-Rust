@@ -1,5 +1,6 @@
 mod arguments;
 mod convars;
+mod invoke;
 pub(super) mod kvp;
 mod passwords;
 mod resource_files;
@@ -27,5 +28,6 @@ pub(super) fn register(
     passwords::register(lua, &globals)?;
     resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     resource_files::register(lua, &globals, resource, resources, write_permissions)?;
-    kvp::register(lua, &globals, resource, kvp_store)
+    kvp::register(lua, &globals, resource, kvp_store)?;
+    invoke::register(lua, &globals)
 }

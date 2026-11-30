@@ -195,6 +195,30 @@ Stock uses RocksDB, so existing stock database files require a separate
 migration. Live resource restart and unflushed interruption behavior remain
 open for comparison.
 
+### Startup native hash dispatch
+
+`Citizen.InvokeNative` exposes 13 existing runtime, resource, and convar
+getters by their pinned hashes. The dispatcher uses the same implementations
+as named Lua calls. It recognizes `ResultAsInteger`, `ResultAsLong`,
+`ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
+
+The Windows FXServer 38781 comparison matched all 40 recorded startup
+observations. It covered Lua result types and counts, default return slots,
+string arguments and nulls, `__data` conversion, shared resource state, and
+unknown hashes. Five additional error cases are checked against stock
+messages in Rust. [Native argument and result handling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/include/ScriptInvoker.h) · [Lua invoker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptNatives.cpp)
+
+```sh
+cargo run --locked -- tests/native-invoke.toml
+```
+
+To compare with stock, copy `tests/native_invoke/hash_probe` into its
+resources directory. Set `mixed` to `-17suffix` and `decimal` to `1.25`
+before `ensure hash_probe`, then compare the `HASH-PROBE` records.
+
+Output pointers, vector and object results, and dispatch for the other native
+families are tracked in the [roadmap](../TODO.md).
+
 ## Reproduce the native parity probe
 
 The [native parity probe](../tests/fixtures/native_parity/) exercises server

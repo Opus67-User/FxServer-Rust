@@ -30,12 +30,7 @@ pub(super) fn scalar_argument(lua: &Lua, hash: u32) -> mlua::Result<Function> {
             _ => None,
         })
     })?;
-    let get_metafield = lua.create_function(|_, table: Table| {
-        table
-            .metatable()
-            .map(|metatable| metatable.raw_get::<Value>("__data"))
-            .transpose()
-    })?;
+    let get_metafield = data_metafield(lua)?;
 
     lua.load(
         r#"
@@ -66,4 +61,13 @@ end
     )
     .set_name("Native scalar argument")
     .call((scalar_slot, get_metafield, format!("native {hash:016x}: ")))
+}
+
+pub(super) fn data_metafield(lua: &Lua) -> mlua::Result<Function> {
+    lua.create_function(|_, table: Table| {
+        table
+            .metatable()
+            .map(|metatable| metatable.raw_get::<Value>("__data"))
+            .transpose()
+    })
 }

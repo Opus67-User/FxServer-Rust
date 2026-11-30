@@ -40,7 +40,8 @@ and globs such as `scripts/**/*.lua`.
 ## Lua startup and HTTP status
 
 Startup natives cover resource queries and files, runtime identity, hashing,
-convars and status setters, password hashing, and resource KVP. See the
+convars and status setters, password hashing, and resource KVP. Lua can also
+call supported startup getters through `Citizen.InvokeNative`. See the
 [checked bindings](TODO.md#native-by-native-checklist) and [FXServer 38781
 comparisons](docs/native-compatibility.md).
 

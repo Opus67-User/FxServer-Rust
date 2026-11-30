@@ -58,7 +58,8 @@ tracked by the release gates below. See the
 
 ## Native call bridge, console, and storage
 
-- [ ] Implement hash-based `Citizen.InvokeNative` dispatch with the pinned server hashes and aliases.
+- [x] Dispatch 13 existing startup natives by their pinned hashes through `Citizen.InvokeNative` and verify scalar and string results with FXServer 38781.
+- [ ] Extend hash dispatch across the remaining implemented bindings, the pinned aliases, and pointer, vector, and object results.
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
 - [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
