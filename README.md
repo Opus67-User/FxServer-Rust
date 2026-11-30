@@ -132,7 +132,7 @@ started resource reads the same startup values.
 | --- | --- |
 | `GetConvar(name, default)` | The configured string or the default converted to a string. A missing variable with an omitted default returns `nil`. |
 | `GetConvarInt(name, default)` | The signed 32-bit decimal prefix of the value, or the default if the value is missing, invalid, or out of range. The strings `true` and `false` map to `1` and `0`. |
-| `GetConvarFloat(name, default)` | The configured f32 value or default widened to Lua's number type. |
+| `GetConvarFloat(name, default)` | A decimal or hexadecimal floating-point prefix rounded to 32 bits and returned as a Lua float. Missing or unparseable values and range errors use the float default. An omitted default yields `0.0`. |
 | `GetConvarBool(name, default)` | Lua `false` for zero and integer `1` for a nonzero parsed value. A missing or invalid value uses the low byte of the default argument, returning `false` for zero or that byte as an integer. |
 
 The implementation covers named Lua getters on the startup table. All
@@ -146,8 +146,9 @@ remain pending.
 | Native | Lua result on FXServer |
 | --- | --- |
 | `IsDuplicityVersion()` | Integer `1`, which is truthy in Lua. |
-| `GetGameBuildNumber()` | Integer `0` in the tested Windows FXServer 38781 configurations. |
+| `GetGameBuildNumber()` | Integer `0` in Windows FXServer build 38781, including with `sv_enforceGameBuild 3258`. |
 | `GetGameName()` | String `"fxserver"`. |
+| `GetGameTimer()` | Elapsed server time as a Lua integer in milliseconds. Resource VMs read the same monotonic clock. |
 | `GetHashKey(model)` | Signed 32-bit Jenkins one-at-a-time hash of the model name, with ASCII case folding and C-string termination. |
 
 The Lua test expectations are derived from the generated wrappers in Windows
@@ -160,20 +161,25 @@ probe matched the stock executable.
 ### Native parity probe
 
 The [native parity probe](tests/fixtures/native_parity/) exercises server
-identity, hashing, resource enumeration, metadata, and console variable reads.
+identity, hashing, resource enumeration, resource metadata, and console
+variable reads.
 
 ```sh
 cargo run --locked -- tests/native-parity.toml
 ```
 
-For the same probe on stock FXServer build 38781, place `native_parity` in its
-resources directory alongside the `native_parity_stopped` fixture. Run the
-following server commands in order.
+For the same probe on stock FXServer build 38781, place `native_parity` and
+`native_parity_stopped` in its resources directory. Run the following server
+commands in order.
 
 ```text
 set fxserver_rust_parity_value "-17suffix"
 set parity_decimal "  -12.5suffix"
 set parity_hex "0x1.8p+2suffix"
+set parity_hex_invalid "0x"
+set parity_hex_negative_zero "-0x.z"
+set parity_hex_above_midpoint "0x1.00000100000000000001p0"
+set parity_hex_below_midpoint "0x1.000002ffffffffffffffp0"
 set parity_underflow "1e-60"
 set parity_subnormal "1e-44"
 set parity_overflow "1e80"

@@ -11,6 +11,7 @@ assert(record("metadata.nul_value", GetResourceMetadata(resource, "description",
 assert(record("metadata.custom", GetResourceMetadata(resource, "custom_key", 0)) == "custom")
 assert(record("metadata.missing_resource", GetNumResourceMetadata("fxserver_rust_missing_metadata", "author")) == 0)
 assert(record("metadata.stopped", GetResourceMetadata("native_parity_stopped", "description", 0)) == "available while stopped")
+assert(record("metadata.stopped_state", GetResourceState("native_parity_stopped")) == "stopped")
 assert(record("metadata.missing_null_key", GetResourceMetadata("fxserver_rust_missing_metadata", nil, 0)) == nil)
 
 print("[native-parity] passed GetNumResourceMetadata, GetResourceMetadata")

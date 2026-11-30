@@ -1,6 +1,6 @@
 use mlua::{Function, Lua, LuaString, Table};
 
-use crate::hash::rage_hash;
+use crate::{SERVER_START, hash::rage_hash};
 
 use super::arguments::c_string;
 
@@ -48,6 +48,10 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
         "GetGameBuildNumber",
         lua.create_function(|_, ()| Ok(0_i64))?,
     )?;
+    globals.raw_set(
+        "GetGameTimer",
+        lua.create_function(|_, ()| Ok(SERVER_START.elapsed().as_millis() as i64))?,
+    )?;
 
     let get_hash_key = lua
         .load(HASH_KEY_WRAPPER)
@@ -66,6 +70,8 @@ fn hash_model_name(model: &[u8]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use std::{thread, time::Duration};
+
     use super::*;
 
     #[test]
@@ -97,6 +103,32 @@ assert(math.type(build) == "integer" and build == 0)
 "##,
         )
         .exec()
+    }
+
+    #[test]
+    fn uses_one_advancing_integer_game_timer_for_multiple_lua_vms() -> mlua::Result<()> {
+        let first = Lua::new();
+        register(&first, &first.globals())?;
+        let initial = first
+            .load(
+                r##"
+local timer = GetGameTimer("ignored")
+assert(math.type(timer) == "integer")
+assert(select("#", GetGameTimer()) == 1)
+return timer
+"##,
+            )
+            .eval::<i64>()?;
+        assert!(initial >= 0);
+
+        thread::sleep(Duration::from_millis(20));
+
+        let second = Lua::new();
+        register(&second, &second.globals())?;
+        let later = second.load("return GetGameTimer()").eval::<i64>()?;
+        assert!(later >= initial + 20);
+        assert!(first.load("return GetGameTimer()").eval::<i64>()? >= later);
+        Ok(())
     }
 
     #[test]

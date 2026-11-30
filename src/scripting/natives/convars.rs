@@ -114,34 +114,30 @@ fn parse_integer(value: &str) -> Option<i32> {
 fn parse_float(value: &str) -> Option<f32> {
     let value = value.trim_start_matches(|ch| matches!(ch, '\x09'..='\x0d' | ' '));
     let bytes = value.as_bytes();
-    let sign_len = usize::from(matches!(bytes.first(), Some(b'+') | Some(b'-')));
+    let sign_len = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
     let unsigned = &value[sign_len..];
-    let lower = unsigned.to_ascii_lowercase();
-    if lower.starts_with("nan") || lower.starts_with("inf") {
-        let special = if lower.starts_with("nan") {
-            f32::NAN
-        } else if lower.starts_with("infinity") || lower.starts_with("inf") {
-            f32::INFINITY
+    let with_sign = |number: f32| {
+        if bytes.first() == Some(&b'-') {
+            -number
         } else {
-            return None;
-        };
-        return Some(if bytes.first() == Some(&b'-') {
-            -special
-        } else {
-            special
-        });
+            number
+        }
+    };
+    if let Some(prefix) = unsigned.as_bytes().get(..3) {
+        if prefix.eq_ignore_ascii_case(b"nan") {
+            return Some(with_sign(f32::NAN));
+        }
+        if prefix.eq_ignore_ascii_case(b"inf") {
+            return Some(with_sign(f32::INFINITY));
+        }
     }
     if let Some(hex) = unsigned
         .strip_prefix("0x")
         .or_else(|| unsigned.strip_prefix("0X"))
     {
-        let parsed = parse_hex_float(hex)?;
-        return Some(if bytes.first() == Some(&b'-') {
-            -parsed
-        } else {
-            parsed
-        });
+        return parse_hex_float(hex).map(with_sign);
     }
+
     let mut end = sign_len;
     let mut digits = 0;
     while bytes.get(end).is_some_and(u8::is_ascii_digit) {
@@ -159,10 +155,10 @@ fn parse_float(value: &str) -> Option<f32> {
         return None;
     }
     let significand_end = end;
-    if matches!(bytes.get(end), Some(b'e') | Some(b'E')) {
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
         let exponent_start = end;
         end += 1;
-        if matches!(bytes.get(end), Some(b'+') | Some(b'-')) {
+        if matches!(bytes.get(end), Some(b'+' | b'-')) {
             end += 1;
         }
         let exponent_digits_start = end;
@@ -177,10 +173,7 @@ fn parse_float(value: &str) -> Option<f32> {
     let is_zero_literal = value[..significand_end]
         .bytes()
         .all(|byte| !byte.is_ascii_digit() || byte == b'0');
-    if parsed.is_infinite() || (parsed == 0.0 && !is_zero_literal) {
-        return None;
-    }
-    Some(parsed)
+    (parsed.is_finite() && (parsed != 0.0 || is_zero_literal)).then_some(parsed)
 }
 
 fn parse_hex_float(value: &str) -> Option<f32> {
@@ -216,7 +209,7 @@ fn parse_hex_float(value: &str) -> Option<f32> {
 
     let bit_count = u32::BITS - leading.leading_zeros();
     let exponent = parse_hex_exponent(suffix)
-        .saturating_add(4 * (discarded_nibbles - fractional_nibbles))
+        .saturating_add((discarded_nibbles - fractional_nibbles).saturating_mul(4))
         .saturating_add(i64::from(bit_count) - 1);
     if !(-150..=127).contains(&exponent) {
         return None;
@@ -267,6 +260,7 @@ mod tests {
         let cases = [
             ("0x1.000001p0", Some(0x3f80_0000)),
             ("0x1.00000100000000000001p0", Some(0x3f80_0001)),
+            ("0x1.000002ffffffffffffffp0", Some(0x3f80_0001)),
             ("0x1.000003p0", Some(0x3f80_0002)),
             ("0x1p-150", None),
             ("0x1.000000000000000001p-150", Some(0x0000_0001)),
@@ -280,6 +274,8 @@ mod tests {
         }
 
         let long = format!("0x1{}p-1120", "0".repeat(280));
+        assert_eq!(parse_float(&long), Some(1.0));
+        let long = format!("0x{}p-1200", "f".repeat(300));
         assert_eq!(parse_float(&long), Some(1.0));
     }
 

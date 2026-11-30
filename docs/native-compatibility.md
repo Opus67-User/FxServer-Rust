@@ -33,13 +33,14 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **17 of 385** canonical natives in
-the startup runtime. The other 368 are pending.
+The Rust server has named Lua bindings for **18 of 385** canonical natives in
+the startup runtime. The other 367 are pending.
 
 | Lua natives | Behavior covered locally |
 | --- | --- |
 | `GetCurrentResourceName`, `GetResourceState` | Owning resource, startup states, and manifest `provide` aliases. Runtime stop and restart transitions remain pending. |
-| `IsDuplicityVersion`, `GetGameName`, `GetGameBuildNumber`, `GetHashKey` | Server identity and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
+| `IsDuplicityVersion`, `GetGameName`, `GetGameBuildNumber`, `GetHashKey` | Server identity, build and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
+| `GetGameTimer` | Elapsed monotonic server time in integer milliseconds, shared across Lua resource VMs. |
 | `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration in Windows registry order and a snapshot shared across Lua VMs. |
 | `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
@@ -56,6 +57,19 @@ entities, state bags, or OneSync RPC need coverage in those environments as
 well as standalone tests. Hash-based invocation also needs separate coverage.
 [Resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp) · [Console variable handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp) · [Metadata and file handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp)
 
+## Script host coverage
+
+The 385-name inventory measures generated server Lua native entry points.
+The runtime facilities below have their own compatibility status.
+
+| Facility | Reference FXServer | FxServer-Rust |
+| --- | --- | --- |
+| Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | Named Rust bindings are registered as Lua globals. The scheduler, event and export helpers, and hash invocation are pending. |
+| JavaScript host | Node.js server resource runtime. | Pending. |
+| C# host | Mono server resource runtime. | Pending. |
+
+[Lua scheduler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua) · [Lua native loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/natives_loader.lua) · [Node.js host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-node/src/NodeScriptRuntime.cpp) · [C# host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-mono-v2/src/MonoScriptRuntime.cpp)
 
 ## Live comparison on Windows
 
@@ -65,7 +79,7 @@ the stock `citizen/system_resources` directory for discovery.
 
 | Comparison | Result |
 | --- | --- |
-| Checked-in startup fixture | 23 of 23 typed outcomes and all completion markers matched. |
+| Checked-in startup fixture | 50 of 50 typed outcomes and all completion markers matched. |
 | Extended startup fixture | 39 of 39 typed outcomes matched, including full six-resource ordering, aliases, manifest metadata, path spelling, and binary file operations. |
 | Registry growth | Both runtimes enumerated 73 resources in the same order. |
 | Lua binding errors and coercion | 14 of 14 values and errors matched in the stock startup VM and an isolated Rust binding VM with protected calls enabled. |
@@ -92,22 +106,35 @@ prepared own-state slot updates at the Lua memory limit.
 
 ### Expanded typed probe
 
-The expanded Lua fixture matched all **45 of 45** typed cases on stock FXServer
-38781 and the Rust integration build with matching local fixtures and the stock
-system resource directory. The 22 added cases cover the game-build return type
-and count, float convar conversion and defaults, and resource metadata
-including lookup of a stopped resource. Stock returned integer zero from
-GetGameBuildNumber with the default settings and with the enforced build
-set to 3258. Further convar and manifest edge cases remain open.
+The first expansion covered 45 typed outcomes with equivalent resource
+registries. The integrated 50-case fixture covers integer build number and result count, float
+convar prefixes and defaults, and metadata from a stopped resource. The stock
+build returned integer zero with both the default enforced game build and
+`sv_enforceGameBuild 3258`. The float probe includes signed zero, NaN,
+infinity, underflow, subnormal values and values on either side of a
+rounding midpoint. A separate float comparison matched the 32-bit results of
+15 boundary inputs, including a long hexadecimal significand.
+[Console variable conversion](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp#L135-L203) · [Game build native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp#L322-L325)
 
 ### Hexadecimal convar rounding
 
 Ten additional inputs matched FXServer 38781 bit for bit when read through
-`GetConvarFloat()` with a default of 9.25. The cases cover normal halfway
-rounding, the smallest subnormal's rounding boundary, the maximum finite
-value, overflow and underflow defaults, signed zero, and a long significand
-with a compensating exponent. The Rust parser retains the leading bits and a
-sticky bit, then rounds directly to f32.
+`GetConvarFloat()` with a default of 9.25. The main-branch comparison covers
+normal halfway rounding, the smallest subnormal's rounding boundary, the
+maximum finite value, overflow and underflow defaults, signed zero, and a long
+significand with a compensating exponent. The Rust parser retains the leading
+bits and a sticky bit, then rounds directly to f32.
+
+### Game timer
+
+The same two-resource startup probe ran through Windows FXServer 38781 and
+the Rust executable. Both returned one nonnegative Lua integer per call,
+accepted extra arguments, and advanced monotonically in milliseconds
+within and across the two Lua VMs. The tested readings reflect each
+process's own startup timeline. Rust initializes the shared monotonic clock
+at its entry point. Stock initializes its clock on the first internal timer
+read.
+[Stock native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/scripting-server/src/ScriptEngine.cpp#L35-L45) · [Stock server timer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-instance/src/ServerTime.cpp)
 
 ## Verify or regenerate
 
