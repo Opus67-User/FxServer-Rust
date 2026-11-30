@@ -1161,6 +1161,87 @@ void luaV_finishOp (lua_State *L) {
 #define vmbreak		break
 
 
+enum {
+  AccumulateLoopSize = 7,
+  AccumulateInstructionCount = 4,
+  AccumulateMaxBatch = 256
+};
+
+
+static const Instruction *integerforaccumulate (lua_State *L, CallInfo *ci,
+                               StkId base, StkId loop, const TValue *k,
+                               const Instruction *pc, lua_Unsigned count) {
+  const Instruction *body = pc - AccumulateLoopSize;
+  Instruction mul = body[0];
+  Instruction add = body[2];
+  Instruction mod = body[4];
+  int control = cast_int(loop - base) + 3;
+  int product = GETARG_A(mul), subtotal = GETARG_A(add);
+  int accumulator = GETARG_A(mod);
+  TValue *total;
+  const TValue *factor, *divisor;
+  int hookcount = L->hookcount;
+  lua_Unsigned batch, done = 0;
+  lua_Integer index, step, multiplier, modulus, sum, multiplied, added;
+  int continues;
+  if (hookcount <= AccumulateInstructionCount ||
+      GET_OPCODE(mul) != OP_MULK || GET_OPCODE(add) != OP_ADD ||
+      GET_OPCODE(mod) != OP_MODK || GETARG_B(mul) != control ||
+      product <= control || accumulator >= control - 3 ||
+      (subtotal <= control && subtotal != accumulator) ||
+      GETARG_B(mod) != subtotal ||
+      !((GETARG_B(add) == accumulator && GETARG_C(add) == product) ||
+        (GETARG_C(add) == accumulator && GETARG_B(add) == product)))
+    return NULL;
+  total = s2v(base + accumulator);
+  factor = k + GETARG_C(mul);
+  divisor = k + GETARG_C(mod);
+  if (!ttisinteger(total) || !ttisinteger(factor) || !ttisinteger(divisor) ||
+      ivalue(divisor) <= 0)
+    return NULL;
+  batch = cast_uint(hookcount - 1) / AccumulateInstructionCount;
+  if (batch > AccumulateMaxBatch)
+    batch = AccumulateMaxBatch;
+  if (batch > count)
+    batch = count;
+  index = ivalue(s2v(loop));
+  step = ivalue(s2v(loop + 2));
+  multiplier = ivalue(factor);
+  modulus = ivalue(divisor);
+  sum = ivalue(total);
+  do {
+    index = intop(+, index, step);
+    multiplied = intop(*, index, multiplier);
+    added = intop(+, sum, multiplied);
+    if (added >= 0 && l_castS2U(added) < l_castS2U(modulus))
+      sum = added;
+    else if (added >= 0 && l_castS2U(added) - l_castS2U(modulus) <
+                           l_castS2U(modulus))
+      sum = added - modulus;
+    else
+      sum = luaV_mod(L, added, modulus);
+    ++done;
+  } while (done < batch && L->hookmask == LUA_MASKCOUNT);
+  if (L->hookcount == hookcount)
+    L->hookcount -= cast_int(done * AccumulateInstructionCount);
+  count -= done;
+  setivalue(s2v(base + product), multiplied);
+  setivalue(s2v(base + subtotal), added);
+  setivalue(total, sum);
+  continues = count != 0;
+  if (continues) {
+    --count;
+    index = intop(+, index, step);
+  }
+  chgivalue(s2v(loop + 1), l_castU2S(count));
+  chgivalue(s2v(loop), index);
+  setivalue(s2v(loop + 3), index);
+  L->top.p = ci->top.p;
+  ci->u.l.savedpc = pc;
+  return continues ? body : pc;
+}
+
+
 void luaV_execute (lua_State *L, CallInfo *ci) {
   LClosure *cl;
   TValue *k;
@@ -1838,6 +1919,18 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         StkId ra = RA(i);
         if (ttisinteger(s2v(ra + 2))) {  /* integer loop? */
           lua_Unsigned count = l_castS2U(ivalue(s2v(ra + 1)));
+          if (count > 1 && GETARG_Bx(i) == AccumulateLoopSize &&
+              pc - cl->p->code >= AccumulateLoopSize && trap &&
+              L->hookmask == LUA_MASKCOUNT &&
+              L->hookcount > AccumulateInstructionCount) {
+            const Instruction *nextpc =
+                integerforaccumulate(L, ci, base, ra, k, pc, count);
+            if (nextpc != NULL) {
+              pc = nextpc;
+              updatetrap(ci);
+              vmbreak;
+            }
+          }
           if (count > 0) {  /* still more iterations? */
             lua_Integer step = ivalue(s2v(ra + 2));
             lua_Integer idx = ivalue(s2v(ra));  /* internal index */

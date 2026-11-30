@@ -21,3 +21,11 @@ ordinary dispatch when the second instruction would call a hook.
 It can also evaluate one-argument numeric calls to the original
 `math.floor` and `math.sqrt` functions without creating a C call frame.
 Other callable values and call or return hooks use ordinary dispatch.
+
+Integer numeric loops can batch iterations of an accumulation with a
+constant multiplier and a positive constant remainder. The interpreter
+checks the loop's register dependencies and operand tags before running
+the batch. Each iteration charges four executed instructions. Batches
+end before the next count hook and restore the loop, accumulator and
+temporary registers before normal dispatch resumes. Other hook masks and
+unmatched operands and loop bodies use ordinary dispatch.

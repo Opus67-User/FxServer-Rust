@@ -914,6 +914,75 @@ fixture_verified = true
     }
 
     #[test]
+    fn integer_loop_batches_preserve_count_hook_locals() -> Result<()> {
+        type Frame = (Option<usize>, [Option<i64>; 8]);
+
+        fn run(source: &str, interval: u32, trace_calls: bool) -> Result<(i64, Vec<Frame>)> {
+            let lua = Lua::new();
+            let reserve_callback_error = lua.create_function(|_, ()| Ok(()))?;
+            reserve_callback_error.call::<()>(())?;
+            let observations = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let observed = observations.clone();
+            let mut triggers = HookTriggers::new().every_nth_instruction(interval);
+            if trace_calls {
+                triggers = triggers.on_calls();
+            }
+            lua.set_hook(triggers, move |lua, debug| {
+                if debug.event() == DebugEvent::Count {
+                    let values = lua.exec_raw_lua(|raw| unsafe {
+                        use mlua::ffi;
+
+                        let state = raw.state();
+                        let mut frame = std::mem::MaybeUninit::uninit();
+                        if ffi::lua_getstack(state, 0, frame.as_mut_ptr()) == 0 {
+                            return [None; 8];
+                        }
+                        std::array::from_fn(|index| {
+                            let name = ffi::lua_getlocal(state, frame.as_ptr(), index as i32 + 1);
+                            if name.is_null() {
+                                return None;
+                            }
+                            let value = (ffi::lua_isinteger(state, -1) != 0)
+                                .then(|| ffi::lua_tointeger(state, -1));
+                            ffi::lua_pop(state, 1);
+                            value
+                        })
+                    });
+                    observed.borrow_mut().push((debug.current_line(), values));
+                }
+                Ok(VmState::Continue)
+            })?;
+            let result = lua.load(source).eval::<i64>()?;
+            let observations = observations.borrow().clone();
+            Ok((result, observations))
+        }
+
+        for source in [
+            "local sum = 3\nfor i = 1, 2000 do\n sum = (sum + i * 31) % 739\nend\nreturn sum",
+            "local sum = -7\nfor i = 2000, -2000, -7 do\n sum = (i * -19 + sum) % 97\nend\nreturn sum",
+            "local sum = math.maxinteger\nfor i = 1, 500, 3 do\n sum = (sum + i * 7456758678679864752) % 5000000003\nend\nreturn sum",
+            "local sum = 2.5\nfor i = 1, 200 do\n sum = (sum + i * 4) % 997\nend\nreturn math.floor(sum)",
+            "local sum = 0\nfor i = 1.5, 200 do\n sum = (sum + i * 4) % 997\nend\nreturn math.floor(sum)",
+        ] {
+            for interval in [1, 4, 5, 7, 8, 9, 15, 16, 17, 61, 1000, 2047] {
+                let (batched, batched_frames) = run(source, interval, false)?;
+                let (scalar, scalar_frames) = run(source, interval, true)?;
+                assert_eq!(batched, scalar, "interval {interval}, source {source}");
+                assert_eq!(batched_frames.len(), scalar_frames.len());
+                for (index, (batched, scalar)) in
+                    batched_frames.iter().zip(scalar_frames.iter()).enumerate()
+                {
+                    assert_eq!(
+                        batched, scalar,
+                        "interval {interval}, frame {index}, source {source}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn numeric_math_calls_expose_call_and_return_hooks() -> Result<()> {
         let lua = Lua::new();
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
