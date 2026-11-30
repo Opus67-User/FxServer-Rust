@@ -2,6 +2,40 @@ use std::ffi::c_char;
 
 use mlua::{Function, Lua, LuaString, Table};
 
+const HASH_CACHE_ENTRIES: usize = 256;
+const HASH_CACHE_KEY_BYTES: usize = 128;
+
+// Cache the converted text so tostring still runs for every call. A hit keeps
+// the hashing on the Lua side of the boundary, and a full cache is discarded
+// as a batch to avoid eviction bookkeeping on hits.
+const HASH_KEY_WRAPPER: &str = r#"
+local hash_bytes, entry_limit, key_limit = ...
+local as_string, value_type, fail = tostring, type, error
+local hashes, entries = {}, 0
+
+return function(model)
+    if not model or model == 0 then
+        fail("native 0000000098eff6f1: Argument at index 0 was null.", 0)
+    end
+
+    local text = as_string(model)
+    local hit = hashes[text]
+    if hit ~= nil then
+        return hit
+    end
+
+    local hash = hash_bytes(text)
+    if value_type(text) == "string" and #text <= key_limit then
+        if entries == entry_limit then
+            hashes, entries = {}, 0
+        end
+        hashes[text] = hash
+        entries = entries + 1
+    end
+    return hash
+end
+"#;
+
 pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
     globals.raw_set(
         "IsDuplicityVersion",
@@ -9,26 +43,14 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
     )?;
     globals.raw_set("GetGameName", lua.create_function(|_, ()| Ok("fxserver"))?)?;
 
-    // Keep the Lua wrapper's coercion and error result at the Lua boundary.
     let get_hash_key = lua
-        .load(
-            r#"
-local hash_bytes = ...
-local as_string = tostring
-local fail = error
-
-return function(model)
-    if model == nil or model == false or model == 0 then
-        fail("native 0000000098eff6f1: Argument at index 0 was null.", 0)
-    end
-    return hash_bytes(as_string(model))
-end
-"#,
-        )
+        .load(HASH_KEY_WRAPPER)
         .set_name("GetHashKey")
-        .call::<Function>(
+        .call::<Function>((
             lua.create_function(|_, model: LuaString| Ok(hash_model_name(&model.as_bytes())))?,
-        )?;
+            HASH_CACHE_ENTRIES,
+            HASH_CACHE_KEY_BYTES,
+        ))?;
     globals.raw_set("GetHashKey", get_hash_key)
 }
 
@@ -62,6 +84,60 @@ mod tests {
         lua.load(include_str!(
             "../../../tests/fixtures/native_parity/server.lua"
         ))
+        .exec()
+    }
+
+    #[test]
+    fn bounds_cached_model_names_and_reuses_integer_results() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let globals = lua.globals();
+        let (hash_bytes, hash_calls) = lua
+            .load(
+                r#"
+local calls = 0
+return function(text)
+    calls = calls + 1
+    return #text
+end, function() return calls end
+"#,
+            )
+            .eval::<(Function, Function)>()?;
+        globals.raw_set("HashCalls", hash_calls)?;
+        globals.raw_set("CacheEntries", HASH_CACHE_ENTRIES)?;
+        globals.raw_set("CacheKeyBytes", HASH_CACHE_KEY_BYTES)?;
+        globals.raw_set(
+            "GetHashKey",
+            lua.load(HASH_KEY_WRAPPER).call::<Function>((
+                hash_bytes,
+                HASH_CACHE_ENTRIES,
+                HASH_CACHE_KEY_BYTES,
+            ))?,
+        )?;
+
+        lua.load(
+            r#"
+assert(GetHashKey("") == 0)
+assert(GetHashKey("") == 0)
+assert(HashCalls() == 1)
+
+local long = string.rep("a", CacheKeyBytes + 1)
+assert(GetHashKey(long) == #long)
+assert(GetHashKey(long) == #long)
+assert(HashCalls() == 3)
+
+for i = 1, CacheEntries - 1 do
+    local name = "model" .. i
+    assert(GetHashKey(name) == #name)
+end
+assert(GetHashKey("") == 0)
+assert(HashCalls() == CacheEntries + 2)
+
+assert(GetHashKey("new") == 3)
+assert(GetHashKey("new") == 3)
+assert(GetHashKey("") == 0)
+assert(HashCalls() == CacheEntries + 4)
+"#,
+        )
         .exec()
     }
 
@@ -105,9 +181,24 @@ assert_null(false)
 assert_null(0)
 assert_null(-0.0)
 
-local model = setmetatable({}, {__tostring = function() return "adder" end})
+local conversions, name = 0, "adder"
+local model = setmetatable({}, {__tostring = function()
+    conversions = conversions + 1
+    return name
+end})
 tostring = function() error("wrapper must keep the original tostring") end
 assert(GetHashKey(model) == -1216765807)
+assert(GetHashKey(model) == -1216765807)
+assert(conversions == 2)
+name = "a/b"
+assert(GetHashKey(model) == -1999067001)
+assert(conversions == 3)
+
+local string_metatable = getmetatable("")
+string_metatable.__tostring = function() return "a/b" end
+assert(GetHashKey("adder") == -1999067001)
+string_metatable.__tostring = nil
+assert(GetHashKey("adder") == -1216765807)
 "#,
         )
         .exec()
