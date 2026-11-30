@@ -11,3 +11,6 @@ hook case inline. Each fetch still decrements the counter and saves the
 next instruction pointer. The full hook handler still runs when the
 counter expires or the hook mask differs. The build helper marks the
 source directory as an input so Cargo recompiles these files after edits.
+
+The math library reads an already-numeric first argument from its stack
+slot. All other inputs use Lua's original conversion and argument errors.

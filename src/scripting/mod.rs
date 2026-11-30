@@ -832,6 +832,29 @@ fixture_verified = true
     }
 
     #[test]
+    fn math_library_accepts_numbers_and_preserves_argument_conversion() -> Result<()> {
+        let lua = new_vm()?;
+        lua.load(
+            r#"
+            assert(math.sqrt(9, false) == 3.0 and math.type(math.sqrt(9)) == "float")
+            assert(math.sqrt("0x10") == 4.0)
+            assert(math.floor("-1.25") == -2 and math.ceil(-1.25) == -1)
+            assert(math.floor(math.maxinteger) == math.maxinteger)
+            assert(math.floor(math.huge) == math.huge)
+            assert(1 / math.sqrt(-0.0) == -math.huge)
+            local nan = math.sqrt(-1)
+            assert(nan ~= nan)
+        "#,
+        )
+        .exec()?;
+        for call in ["math.sqrt()", "math.sqrt({})", "math.floor(false)"] {
+            let error = lua.load(call).exec().expect_err("invalid math argument");
+            assert!(error.to_string().contains("number expected"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn counts_instructions_across_chunks_and_metamethod_calls() -> Result<()> {
         let lua = new_vm()?;
         lua.set_app_data(InstructionBudget(Cell::new(HOOK_INTERVAL)));
