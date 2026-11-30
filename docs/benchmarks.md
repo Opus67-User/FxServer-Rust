@@ -1,5 +1,70 @@
 # FXServer performance benchmarks
 
+## Integer loop batching and connection experiments
+
+Windows FXServer 38781 and Rust release `30d5c33e9` ran on the same host. The previous Rust runtime was `96e232521`. Lua timings are medians of 18 measured startup batches per runtime. HTTP rates are medians of 14 trials per condition. Both launch orders are represented.
+
+| Target workload | Previous Rust | FXServer | Updated Rust | Rust speed relative to stock |
+| --- | ---: | ---: | ---: | ---: |
+| Lua integer arithmetic | 0.462 ms | 0.439 ms | 0.049 ms | 9.05× |
+| Mixed Lua arithmetic | 3.419 ms | 2.610 ms | 2.723 ms | 0.96× |
+| Three cost-11 bcrypt verifications | 457.230 ms | 365.376 ms | 389.727 ms | 0.94× |
+| New TCP, one worker | 359 req/s | 132 req/s | 126 req/s | 0.95× |
+| New TCP, 32 workers | 2,613 req/s | 3,043 req/s | 3,082 req/s | 1.01× |
+
+1 of the five workloads reached 1.5× in both launch orders. Ratios use unrounded medians. Each benchmark uses the original instruction budget, bcrypt cost and HTTP connection policy.
+
+| Target | Stock first | Rust first |
+| --- | ---: | ---: |
+| Lua integer arithmetic | 8.88× | 9.95× |
+| Mixed Lua arithmetic | 1.06× | 1.07× |
+| Three cost-11 bcrypt verifications | 0.95× | 0.95× |
+| New TCP, one worker | 1.05× | 0.92× |
+| New TCP, 32 workers | 1.00× | 1.02× |
+
+The integer workload passed the 1.5× threshold in both launch orders.
+The mixed arithmetic pooled ratio was 0.96× even though Rust's median was
+slightly lower within each order. The sample distributions differed across
+orders, so the launch-order medians are listed separately.
+
+The integer loop pilot ran the unchanged arithmetic workload in alternating binary order. The earlier prototype reached 0.125 and 0.122 ms against stock's 0.537 and 0.573 ms in the two launch orders. The final implementation recognizes a bounded multiply, add and positive-constant remainder loop. It charges each executed instruction and resumes ordinary dispatch before the next count hook. The final Lua comparison includes ascending and descending loops, wide integer divisors, wraparound, zero and one iteration, float fallback and metamethod calls.
+
+Four bcrypt candidates preserved the full cost and passed 68 differential checks each. AVX2 gather and vectorized gather took 1,544 to 1,663 ms per three cost-11 calls versus a 534 ms reference. The two scalar scheduling variants improved thread CPU on some runs, while elapsed-time results reversed across pinned cores. The production verifier retains its existing implementation.
+
+The TCP pilot completed 19,712 requests with the original client and 13 matching Lua checksums. Inline dispatch improved the pooled one-worker median from 191 to 209 req/s while falling from 2,136 to 2,098 at 32 workers. ACK frequency tuning lifted the pooled 32-worker median to 2,256 req/s while cutting the one-worker median to 158 req/s. Both apparent gains reversed with trial order. Conditional accept, changes to send and receive buffers, and TCP Fast Open also fell short. The production listener retains the existing HTTP stack.
+
+| Lua suite / workload (ms) | Previous Rust | FXServer | Updated Rust | Checksum |
+| --- | ---: | ---: | ---: | ---: |
+| full / arithmetic | 0.462 | 0.439 | 0.049 | 1097952912 |
+| full / hash | 3.377 | 5.813 | 2.433 | 249328651 |
+| full / convar | 18.648 | 21.198 | 13.214 | 600000 |
+| full / state | 6.117 | 7.412 | 4.618 | 25000 |
+| full / simulation | 3.419 | 2.610 | 2.723 | 1420646235 |
+| full / named | 2.249 | 2.875 | 1.454 | 735157013 |
+| full / hashed | 1.659 | 2.016 | 1.179 | 735157513 |
+| full / registry | 62.553 | 58.176 | 47.378 | 155000 |
+| full / kvp | 7.335 | 23.166 | 5.214 | 165000 |
+| full / kvpmutation | 29.384 | 48.241 | 24.070 | 2001000 |
+| full / kvpscan | 5.594 | 5.894 | 4.243 | 1493693568 |
+| full / files | 578.159 | 567.922 | 424.222 | 22000 |
+| full / password | 457.230 | 365.376 | 389.727 | 3 |
+| flush / mutationflush | 21.005 | 26.677 | 13.785 | 2001000 |
+| flush / retainedflush | 11.866 | 13.002 | 8.334 | 2001000 |
+| dispatch / plain | 0.623 | 0.987 | 0.525 | 48000 |
+| dispatch / typed | 0.685 | 0.950 | 0.577 | 48000 |
+| misses / absent | 0.769 | 1.666 | 0.506 | 0 |
+
+| HTTP workers / mode | Previous Rust req/s | FXServer req/s | Updated Rust req/s | FXServer p50 / p95 (ms) | Updated Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| keep_alive/1 | 4,077 | 780 | 5,694 | 0.244 / 12.550 | 0.153 / 0.235 |
+| keep_alive/8 | 4,439 | 4,779 | 5,633 | 1.348 / 3.435 | 1.190 / 2.682 |
+| keep_alive/32 | 3,570 | 4,996 | 5,798 | 5.062 / 13.590 | 4.191 / 11.548 |
+| new_tcp/1 | 359 | 132 | 126 | 1.024 / 16.117 | 11.569 / 16.053 |
+| new_tcp/8 | 2,747 | 3,189 | 3,029 | 2.328 / 3.533 | 2.291 / 3.486 |
+| new_tcp/32 | 2,613 | 3,043 | 3,082 | 9.472 / 15.959 | 9.479 / 15.584 |
+
+Each full build comparison includes 57,344 measured requests. Results include client scheduling, connection establishment and console delivery. Other host activity and experimental builds overlapped part of the baseline campaign. Absolute timing differences between campaigns include that variability. All Lua checksums matched across binaries, runtimes and launch orders.
+
 ## Lua fusion and fresh TCP follow-up
 
 Windows FXServer 38781 and Rust release `ffe0bed84` ran on the same host. The previous Rust runtime was `8b0bddd06`. Lua timings are medians of 18 measured startup batches per runtime. HTTP rates are medians of 14 trials per condition. Both launch orders are represented.
