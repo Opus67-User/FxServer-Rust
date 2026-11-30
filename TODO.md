@@ -30,10 +30,12 @@ tracked by the release gates below. See the
 
 ## Resolve differences already measured
 
-- [ ] Define which stock built-ins the server distribution must provide and test their lifecycle. Windows parity tests supply the stock system resource directory for discovery.
+- [x] Identify the stock system resources and document their roles, discovery, and source-backed startup conditions. [System resources](docs/native-compatibility.md#bundled-system-resources)
+- [ ] Decide which stock built-ins to ship and verify their lifecycle. Windows parity tests supply the stock system resource directory for discovery.
 - [ ] Match indexed enumeration and snapshot refresh timing after live resource registry changes.
 - [ ] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes as each becomes usable.
-- [ ] Profile concurrent HTTP runs where the optimized build lost throughput. Repeat on the same host and retain both independent HTTP results and the native timing results.
+- [x] Repeat the concurrent HTTP and native workloads on one host with the old optimized and current releases. [Repeat benchmark](README.md#repeat-benchmark-on-the-same-windows-host)
+- [ ] Profile the observed concurrent HTTP drops to isolate their cause.
 
 ## Resource lifecycle and script hosting
 
@@ -48,7 +50,7 @@ tracked by the release gates below. See the
 - [ ] Emit stock resource lifecycle events, including cancellable `onResourceStarting` and start and stop notifications. Compare event order and visible resource state from a separate resource during startup, rejection, stop, and restart. [Resource lifecycle][upstream-resource-lifecycle] · [Server resource commands][upstream-resources]
 - [ ] Implement manifest and runtime exports with cross-resource function references. Compare argument and return values across VMs, missing exports, and invalidation of references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
 - [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
-- [ ] Add CfxLua compatibility fixtures for vectors, MessagePack and JSON conversion, script loading, and error traces. Verify these through resources that exercise the Lua host. [Lua host][upstream-lua-host]
+- [x] Run a standalone CfxLua host fixture for vectors, MessagePack and JSON conversion, script loading, and error traces. Record the observed differences against stock. [Host probe](docs/native-compatibility.md#cfxlua-host-probe)
 
 ## Server configuration and administration
 

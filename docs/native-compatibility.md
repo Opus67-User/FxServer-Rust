@@ -76,6 +76,29 @@ The runtime facilities below have their own compatibility status.
 
 [Lua scheduler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua) · [Lua native loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/natives_loader.lua) · [Node.js host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-node/src/NodeScriptRuntime.cpp) · [C# host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-mono-v2/src/MonoScriptRuntime.cpp)
 
+### CfxLua host probe
+
+The [host fixture](../tests/fixtures/cfxlua_host_probe/) ran on Windows
+FXServer 38781 and the Rust startup executable. Both produced all 23
+observations. Four matched and 19 reflected the runtime differences below.
+
+| Area | Stock observation | Rust observation |
+| --- | --- | --- |
+| Manifest scripts | Shared code ran before server code and the native reported the current resource name. | Both observations matched. |
+| Vectors | `vector3` was available, reported its Cfx type, and supported component arithmetic. | The constructor was absent. |
+| JSON | The runtime module round-tripped a boolean, an integer, and a string. | The module was absent in the resource VM. |
+| MessagePack | The runtime module round-tripped an integer, `false`, and a string containing a NUL byte. | The module was absent in the resource VM. |
+| Loading | `load` evaluated a text chunk. `loadfile` and `dofile` were absent. | All three functions were absent. The two file-loader observations matched. |
+| Errors | `xpcall` caught the original message and `debug.traceback` included the stack heading and the script name. | `xpcall` and `debug` were absent. |
+
+Run `cargo run --locked -- tests/cfxlua-host-probe.toml` locally. For the
+stock comparison, put the same `cfxlua_host_probe` directory under
+`resources` and run `ensure cfxlua_host_probe`. Capture the
+`[cfxlua-host] value` records through the completion marker on both servers.
+The fixture prints value types and hex-encodes strings to preserve binary
+observations.
+[Stock Lua library registration and bootstrap](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
+
 ## Bundled system resources
 
 The Windows 38781 artifact ships four resources under

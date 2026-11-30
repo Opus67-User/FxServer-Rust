@@ -353,6 +353,57 @@ native workloads and loopback HTTP status. The new native bindings and
 live client sessions have separate performance requirements.
 
 
+### Repeat benchmark on the same Windows host
+
+The unchanged benchmark runner compared two Rust releases and official
+FXServer Windows build 38781 on an AMD Ryzen 5 5500 (6 cores, 12 threads)
+running Windows 11 Pro build 26300. The Rust baseline was `380ff48` and the
+later build was `ee136a2`. Both used rustc 1.100.1 and
+`cargo build --release --locked`. The loopback client used Python 3.12.14.
+Each Rust build ran twice with the stock server, once in each launch order.
+The four campaigns completed 114,688 measured HTTP requests. The checked
+status fields matched, and response sizes were 109 bytes for the baseline,
+127 bytes for the later build, and 126–127 bytes for stock.
+
+Each cell shows median requests per second, then the medians of the
+per-trial p50 and p95 latencies in milliseconds. Each Rust cell covers 14
+trials and each stock cell covers 28.
+
+| Connection mode | Workers | FXServer req/s · p50 / p95 | Rust `380ff48` req/s · p50 / p95 | Rust `ee136a2` req/s · p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Keep-alive requested | 1 | 2,953 · 0.167 / 0.481 | 7,386 · 0.108 / 0.157 | 7,723 · 0.117 / 0.165 |
+| Keep-alive requested | 8 | 7,565 · 0.934 / 1.891 | 9,066 · 0.777 / 1.502 | 8,738 · 0.831 / 1.545 |
+| Keep-alive requested | 32 | 7,265 · 3.738 / 8.106 | 8,487 · 3.187 / 6.887 | 8,141 · 3.275 / 7.254 |
+| New TCP per request | 1 | 1,369 · 0.414 / 0.582 | 2,205 · 0.374 / 0.479 | 2,075 · 0.364 / 0.468 |
+| New TCP per request | 8 | 4,973 · 1.544 / 2.143 | 5,233 · 1.472 / 2.040 | 5,031 · 1.507 / 2.147 |
+| New TCP per request | 32 | 4,869 · 6.070 / 9.390 | 5,081 · 5.871 / 9.099 | 5,136 · 5.840 / 8.949 |
+
+The later Rust build served 3.6% fewer requests per second with 8 keep-alive
+workers and 4.1% fewer with 32. Both launch orders showed those decreases.
+At 32 workers with a new TCP connection per request, the pooled throughput
+was 1.1% higher and the direction reversed between launch orders. The stock
+server closed 32, 48, and 64 connections in the median keep-alive trials at
+1, 8, and 32 workers respectively. Both Rust builds kept those connections
+open until the client closed them. The end-to-end measurements include
+different payloads and connection behavior. Server CPU cost and the cause
+of the earlier Intel-host result remain open.
+
+Each Lua batch contains 25,000 operations. The table reports median
+milliseconds from 18 batches per Rust build and 36 stock batches per
+workload. Checksums matched in every campaign.
+
+| Lua workload | FXServer (ms) | Rust `380ff48` (ms) | Rust `ee136a2` (ms) | Checksum |
+| --- | ---: | ---: | ---: | ---: |
+| Integer arithmetic and modulo | 0.455 | 0.490 | 0.561 | 1097952912 |
+| `GetHashKey()` | 4.778 | 3.747 | 3.825 | 249328651 |
+| `GetConvarInt()` | 16.230 | 10.476 | 12.724 | 600000 |
+| `GetResourceState()` | 6.005 | 3.849 | 4.218 | 25000 |
+
+To repeat this comparison, build the two commits in separate worktrees with
+separate Cargo target directories. Use the unchanged runner and the
+Windows reproduction commands above, substituting each executable in
+turn and keeping the results from both launch orders.
+
 ## Repository layout
 
 | Path | Responsibility |
