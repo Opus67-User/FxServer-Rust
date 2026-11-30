@@ -3,6 +3,7 @@ use std::{
     fs,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
+    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -26,11 +27,114 @@ pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("sv_scriptHookAllowed", "false"),
 ];
 
+pub(crate) type SharedStartupState = Arc<RwLock<StartupState>>;
+
+pub(crate) struct StartupState {
+    convars: HashMap<Vec<u8>, Vec<u8>>,
+    server_info: HashMap<Vec<u8>, Vec<u8>>,
+}
+
+impl StartupState {
+    pub(crate) fn new(config: &ServerConfig) -> SharedStartupState {
+        let convars = config
+            .startup_convars()
+            .into_iter()
+            .map(|(name, value)| (name.into_bytes(), value.into_bytes()))
+            .collect();
+        let server_info = SERVER_INFO_CONVARS
+            .into_iter()
+            .map(|(name, _)| {
+                (
+                    name.as_bytes().to_ascii_lowercase(),
+                    name.as_bytes().to_vec(),
+                )
+            })
+            .collect();
+        Arc::new(RwLock::new(Self {
+            convars,
+            server_info,
+        }))
+    }
+
+    pub(crate) fn read(state: &SharedStartupState) -> RwLockReadGuard<'_, Self> {
+        state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn write(state: &SharedStartupState) -> RwLockWriteGuard<'_, Self> {
+        state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn convar(&self, name: &[u8]) -> Option<&[u8]> {
+        let value = if name.iter().any(u8::is_ascii_uppercase) {
+            self.convars.get(&name.to_ascii_lowercase())
+        } else {
+            self.convars.get(name)
+        };
+        value.map(Vec::as_slice)
+    }
+
+    pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) {
+        let normalized = name.to_ascii_lowercase();
+        let value = match normalized.as_slice() {
+            b"sv_enhancedhostsupport" | b"sv_enforcesteamauth" | b"resources_usesystemchat" => {
+                let boolean = console_bool(&String::from_utf8_lossy(value));
+                boolean.to_string().into_bytes()
+            }
+            b"sv_maxclients" => {
+                let Some(clients) = console_decimal(value) else {
+                    return;
+                };
+                if !(1..=i32::from(MAX_CLIENTS)).contains(&clients) {
+                    return;
+                }
+                clients.to_string().into_bytes()
+            }
+            _ => value.to_vec(),
+        };
+        self.convars.insert(normalized, value);
+    }
+
+    pub(crate) fn set_server_info(&mut self, name: &[u8], value: &[u8]) {
+        let normalized = name.to_ascii_lowercase();
+        self.set_convar(name, value);
+        self.server_info
+            .entry(normalized)
+            .or_insert_with(|| name.to_vec());
+    }
+
+    pub(crate) fn server_info(&self) -> BTreeMap<String, String> {
+        self.server_info
+            .iter()
+            .filter_map(|(normalized, name)| {
+                self.convars.get(normalized).map(|value| {
+                    (
+                        String::from_utf8_lossy(name).into_owned(),
+                        String::from_utf8_lossy(value).into_owned(),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn text_convar(&self, name: &str) -> String {
+        self.convar(name.as_bytes())
+            .map(String::from_utf8_lossy)
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
     pub(crate) bind: SocketAddr,
     pub(crate) resources_dir: PathBuf,
+    #[serde(skip)]
+    pub(crate) server_root: PathBuf,
     pub(crate) start_resources: Vec<String>,
     pub(crate) resource_write_permissions: BTreeMap<String, Vec<String>>,
     hostname: String,
@@ -49,6 +153,7 @@ impl Default for ServerConfig {
             mapname: None,
             max_clients: 30,
             resources_dir: PathBuf::from("resources"),
+            server_root: PathBuf::from("."),
             start_resources: Vec::new(),
             resource_write_permissions: BTreeMap::new(),
             convars: BTreeMap::new(),
@@ -66,8 +171,15 @@ impl ServerConfig {
             .validate()
             .with_context(|| format!("invalid configuration {}", path.display()))?;
 
+        let directory = path
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        config.server_root = directory
+            .canonicalize()
+            .with_context(|| format!("cannot resolve server directory {}", directory.display()))?;
+
         if config.resources_dir.is_relative() {
-            let directory = path.parent().unwrap_or_else(|| Path::new("."));
             config.resources_dir = directory.join(&config.resources_dir);
         }
 
@@ -145,6 +257,22 @@ fn console_bool(value: &str) -> bool {
     unsigned[..digits]
         .parse::<u64>()
         .is_ok_and(|value| value != 0)
+}
+
+pub(crate) fn console_decimal(value: &[u8]) -> Option<i32> {
+    let start = value
+        .iter()
+        .position(|byte| !matches!(byte, b'\x09'..=b'\x0d' | b' '))?;
+    let value = &value[start..];
+    let sign = usize::from(matches!(value.first(), Some(b'+' | b'-')));
+    let digits = value[sign..]
+        .iter()
+        .take_while(|digit| digit.is_ascii_digit())
+        .count();
+    std::str::from_utf8(&value[..sign + digits])
+        .ok()?
+        .parse()
+        .ok()
 }
 
 #[cfg(test)]

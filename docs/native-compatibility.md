@@ -152,6 +152,49 @@ pattern to 4096 bytes, 4096 matches, an expansion depth of 256, and 100,000
 directory entries and expansion steps combined. Directory reads and source
 loading enforce canonical resource-root containment.
 
+### Password hashing
+
+The Windows FXServer 38781 and Rust startup probes matched the `$2a$11$`
+hash format, independent salts, verification against a fixed hash, Lua
+integer `1` for a match, Lua boolean `false` for a mismatch, C-string
+termination, and the 72-byte bcrypt input boundary. Verification accepts
+`$2a$`, `$2b$`, and `$2y$`. The tests also cover the pinned build's handling
+of null arguments, invalid work factors, malformed salts, and malformed
+digests. [Password native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PasswordScriptFunctions.cpp)
+
+### Startup status and convar setters
+
+`SetGameType`, `SetMapName`, `EnableEnhancedHostSupport`, `SetConvar`, and
+`SetConvarServerInfo` update the shared startup state. Stock FXServer 38781
+and Rust matched 22 Lua observations and the selected `/dynamic.json` and
+`/info.json` fields. The cases cover a second resource reading the same
+values, server-info visibility, string coercion, NUL truncation, binary
+values, and the single boolean `false` returned by each setter. Protected
+stock calls and native unit tests also cover null argument errors. A separate
+12-case probe matched the boolean and integral convar assignment forms.
+
+The HTTP status is serialized after startup scripts finish. Replication,
+listeners, and changes made from post-startup callbacks require the live
+console and resource runtime. [Server resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
+
+### Resource key-value storage
+
+All 15 inventoried resource KVP bindings are available at Lua startup.
+The Windows comparison with FXServer 38781 matched 55 observations across
+typed reads and writes, NUL termination and binary values, missing keys,
+deletion, iterator snapshots and slot reuse, cross-resource isolation,
+and reopening flushed values in a second server process. The numeric
+cases include integer and float argument slots, integral float storage,
+and negative-zero normalization. [Server KVP handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerKVScriptFunctions.cpp) · [Pinned MessagePack float encoder](https://github.com/msgpack/msgpack-c/blob/8824c626b4c05698ec94ed77ababd64457f5574e/include/msgpack/v1/pack.hpp#L1055-L1073)
+
+Rust opens an SQLite database on the first KVP operation, in
+`db/<sv_kvsName>/kvp.sqlite3` relative to the server configuration directory.
+The startup probe confirmed that a Lua assignment before the first KVP call
+selects the database and that later assignments keep the open database.
+Stock uses RocksDB, so existing stock database files require a separate
+migration. Live resource restart and unflushed interruption behavior remain
+open for comparison.
+
 ## Verify or regenerate
 
 Use Python 3.11 or newer. The offline check verifies the checked-in snapshot

@@ -1,12 +1,15 @@
 use std::{
     fs::{self, File},
-    path::Path,
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
 
 const COMPLETION_GROUPS: [&str; 5] = [
     "IsDuplicityVersion, GetGameName, GetHashKey",
@@ -57,6 +60,128 @@ fn runs_the_multi_native_lua_resource_through_the_server_cli() -> Result<()> {
             read_log(&stderr_path),
         )
     })
+}
+
+#[test]
+fn shares_startup_setters_across_vms_and_http_status_through_the_cli() -> Result<()> {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/startup-status-parity.toml");
+    let logs = tempfile::tempdir()?;
+    let stdout_path = logs.path().join("stdout.log");
+    let stderr_path = logs.path().join("stderr.log");
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(&config)
+            .current_dir(logs.path())
+            .stdin(Stdio::null())
+            .stdout(File::create(&stdout_path)?)
+            .stderr(File::create(&stderr_path)?)
+            .spawn()
+            .context("could not launch the FXServer Rust executable")?,
+    );
+
+    let result = verify_startup_status(&mut server.0, &stdout_path);
+    drop(server);
+    result.with_context(|| {
+        let read_log = |path: PathBuf| match fs::read(path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(error) => format!("<could not read log: {error}>"),
+        };
+        format!(
+            "startup status integration failed\nstdout:\n{}\nstderr:\n{}",
+            read_log(stdout_path),
+            read_log(stderr_path),
+        )
+    })
+}
+
+fn verify_startup_status(server: &mut Child, stdout_path: &Path) -> Result<()> {
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    let address = loop {
+        if let Some(status) = server.try_wait()? {
+            bail!("server exited before startup completed with {status}");
+        }
+        let stdout = String::from_utf8_lossy(&fs::read(stdout_path)?).into_owned();
+        if stdout.contains("STARTUP_STATUS_CONVARS_DONE")
+            && stdout.contains("STARTUP_STATUS_OBSERVER_DONE")
+            && let Some(line) = stdout
+                .lines()
+                .find(|line| line.starts_with("FxServer-Rust HTTP status listening on "))
+        {
+            let address = line
+                .split("http://")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+                .context("listener line did not contain its bound address")?
+                .parse::<SocketAddr>()?;
+            break address;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "server did not report status startup within {STARTUP_TIMEOUT:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = String::from_utf8_lossy(&fs::read(stdout_path)?).into_owned();
+    for expected in [
+        "[startup-status-probe] set_gametype_result boolean false",
+        "[startup-status-probe] set_mapname_result boolean false",
+        "[startup-status-probe] set_enhanced_false_result boolean false",
+        "[startup-status-probe] set_enhanced_true_result boolean false",
+        "[startup-status-probe] setconvar_result boolean false",
+        "[startup-status-probe] setconvar_serverinfo_result boolean false",
+        "[startup-status-probe] set_public_convar_result boolean false",
+        "[startup-status-probe] set_private_convar_result boolean false",
+        "[startup-status-probe] serverinfo_convar_readback string 0x7075626c697368",
+        "[startup-status-probe] nul_gametype_readback string 0x70726f62652d74797065",
+        "[startup-status-probe] mapname_coercion_readback string 0x74727565",
+        "[startup-status-probe] convar_coercion_readback string 0x636f6572636564",
+        "[startup-status-probe] nul_key_readback string 0x6e756c5f76616c7565",
+        "[startup-status-probe] binary_value_readback string 0xff62797465",
+        "[startup-status-probe] observer_gametype string 0x70726f62652d74797065",
+        "[startup-status-probe] observer_mapname string 0x70726f62652d6d6170",
+        "[startup-status-probe] observer_enhanced string 0x74727565",
+        "[startup-status-probe] observer_convar string 0x66697273742d76616c7565",
+        "[startup-status-probe] observer_public_convar string 0x75706461746564",
+        "[startup-status-probe] observer_private_convar string 0x70726976617465",
+    ] {
+        ensure!(
+            stdout.contains(expected),
+            "missing startup result {expected}"
+        );
+    }
+
+    let info = read_status_json(address, "/info.json")?;
+    let dynamic = read_status_json(address, "/dynamic.json")?;
+    ensure!(
+        info["enhancedHostSupport"] == true,
+        "enhancedHostSupport field changed"
+    );
+    ensure!(info["vars"]["sv_enhancedHostSupport"] == "true");
+    ensure!(info["vars"]["ProbePublic"] == "updated");
+    ensure!(info["vars"].get("plain_only").is_none());
+    ensure!(dynamic["gametype"] == "probe-type");
+    ensure!(dynamic["mapname"] == "probe-map");
+    ensure!(dynamic["iv"] == info["version"].as_u64().unwrap().to_string());
+    Ok(())
+}
+
+fn read_status_json(address: SocketAddr, path: &str) -> Result<Value> {
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: rockstargames.com\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .context("invalid HTTP response")?;
+    ensure!(
+        headers.starts_with("HTTP/1.1 200 OK"),
+        "status endpoint failed: {headers}"
+    );
+    Ok(serde_json::from_str(body)?)
 }
 
 fn verify_startup(server: &mut Child, stdout_path: &Path) -> Result<()> {
