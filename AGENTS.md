@@ -1,0 +1,110 @@
+# AGENTS.md
+
+## Priorities
+
+Correctness, maintainability, and verified FXServer behavior come before speed
+of delivery, patch size, and performance. Take the time to understand the call
+path and prove the result. Optimize after establishing correct behavior and a
+measured baseline.
+
+Start with the user's request, the relevant source, and `git status`. Use
+`TODO.md` for current work, `README.md` for setup and benchmark results, and
+`docs/native-compatibility.md` for the pinned reference and known differences.
+Work on the requested behavior and keep unrelated changes out of the patch.
+
+## Code style
+
+- Write new handwritten Rust, Lua, and Python code without line comments, block comments, Rust doc comments, or explanatory Python docstrings. Use descriptive names, types, tests, and direct control flow to explain behavior. Put compatibility reasoning and measurements in Markdown.
+- Preserve mandatory headers and tool directives. Leave existing comments alone when they are outside the requested change.
+- Prefer the simplest working design. Reuse existing types, helpers, and module boundaries. Extract a helper when it removes meaningful duplication or makes an invariant easier to check.
+- Use the least visibility needed. Add dependencies or abstractions only when they solve a concrete problem that the existing code cannot handle cleanly.
+- Design for real inputs, including configurations already in use, and handle failures with context. Keep state consistent after a failed operation. Use focused regression tests when existing coverage misses the behavior.
+
+## Where changes belong
+
+| Area | Files and responsibilities |
+| --- | --- |
+| CLI and configuration | `src/main.rs` handles arguments. `src/config.rs` owns TOML defaults, validation, relative paths, and startup convars. |
+| Discovery and lifecycle | `src/resources.rs` discovers manifests. `src/scripting/mod.rs` owns resource startup, VM lifetime, and shared resource state. |
+| Manifests and native calls | `src/scripting/manifest.rs` reads script declarations. `src/scripting/natives.rs` registers native families, and the modules in `src/scripting/natives/` implement their behavior. |
+| HTTP | `src/server/mod.rs` binds and shuts down the listener. `src/server/status.rs` owns routes and serialized startup status. |
+| Evidence | `tests/fixtures/native_parity/` runs on both servers. `tools/native_parity.py` compares logs, `tools/native_inventory.py` verifies the inventory, and `tools/server_benchmark.py` measures HTTP and Lua workloads. |
+
+Keep Lua handles in their owning VM. Update lifecycle state through the
+shared owner so a resource's private Lua state slot and other resource VMs
+observe the same transition. Preserve the ability to update the prepared slot
+at the Lua memory ceiling. Keep port `0` available for isolated tests.
+
+Preserve resource containment, text-only Lua loading, and the VM's source,
+memory, and instruction limits. Treat manifest and script paths as resource
+inputs. Verify canonical paths before accessing them. Do not expose host
+environment values or credentials to scripts.
+
+## FXServer compatibility
+
+Use stock Windows FXServer build 38781 as the reference unless the task
+explicitly changes the target. Look up names, hashes, aliases, and RPC mappings
+in `docs/server-native-inventory.csv`. Use the pinned declarations, generated
+Lua wrappers, native handlers, and executable behavior to establish the
+contract. Implement that contract in original Rust or Lua.
+
+Check the behavior callers can observe, including arguments and defaults,
+Lua result types and counts, error messages, coercion and metamethod calls,
+binary strings and NUL bytes, state transitions, and side effects. Reuse the
+native argument conversion helpers where their behavior matches. Register
+a binding only when the required server behavior exists.
+
+Use equivalent fixtures and configuration for both runtimes. The stock
+registry includes built-in resources and enumerates them in a different
+order from the current Rust startup catalog. Keep those differences visible
+in the comparison. Use real client and entity contexts for any claim about
+networking or OneSync.
+
+Mark the `TODO.md` binding checkbox when the named Lua entry point is
+available. Record which actual stock scenarios matched in the compatibility
+notes. A source review, a passing unit test, or a registered name alone is
+insufficient evidence for a 1:1 claim.
+
+## Verification and performance
+
+For Rust behavior changes, run the relevant tests through the normal startup
+or native entry point and run the standard checks.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo test --release --locked
+```
+
+For parity tooling and inventory changes, run the relevant Python checks.
+
+```sh
+python -B -m unittest discover -s tests -p test_native_parity.py
+python -B tools/native_inventory.py
+```
+
+Use `cargo run --locked -- tests/native-parity.toml` for a local Lua smoke
+test. For a stock comparison, capture separate logs and run
+`python -B tools/native_parity.py stock.log rust.log`. Keep the expected
+scenario IDs, fixture output, and comparator tests in sync. Report the actual
+differences and name any checks that could not be run.
+
+When optimizing, compare release builds on the same host with comparable
+inputs and repeated trials. Run the existing benchmark before and after
+the change. Include Lua native timings alongside HTTP throughput and latency
+when reporting performance. Check the workload checksums and disclose
+regressions and measurement limits. Keep measured results and reproduction
+steps in the English README.
+
+## Git and collaboration
+
+Keep user changes intact and review the final diff. When work is delegated,
+give each agent a separate branch and worktree, define ownership, and verify
+the combined result. Commit tested changes with the configured Git identity
+and push them to the intended branch. Obtain explicit approval before
+rewriting published history.
+
+Keep FXServer registration keys out of source, commits, logs, and reports.
+Use the benchmark's `CFX_BENCH_LICENSE_KEY` environment variable and
+temporary configuration outside the repository.
