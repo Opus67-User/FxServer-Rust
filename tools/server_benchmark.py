@@ -1,0 +1,306 @@
+"""Measure the same loopback HTTP and Lua workloads on two Windows server builds."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import statistics
+import subprocess
+import tempfile
+import threading
+import time
+
+
+REPO = Path(__file__).resolve().parents[1]
+PATH = "/dynamic.json"
+HTTP_ROUNDS = 7
+LUA_ROUNDS = 9
+OPERATIONS = 25_000
+VARIABLE = "fxserver_rust_bench"
+MARKER = re.compile(r"\[server-bench\] ([a-z]+_\d+) (begin|end)(?: (-?\d+))?")
+PROBES = {
+    "arithmetic": "i * 31",
+    "hash": "GetHashKey(models[(i % 2) + 1])",
+    "convar": f"GetConvarInt('{VARIABLE}', 0)",
+    "state": "(GetResourceState(resource) == 'starting' and 1 or 0)",
+}
+
+
+def free_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+def write_fixtures(root):
+    names = []
+    for index in range(LUA_ROUNDS + 1):
+        for label, operation in PROBES.items():
+            name = f"{label}_{index:02}"
+            folder = root / "resources" / name
+            folder.mkdir(parents=True)
+            (folder / "fxmanifest.lua").write_text(
+                "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'\n",
+                encoding="utf-8",
+            )
+            (folder / "server.lua").write_text(
+                "local models = {'adder', 'sultan'}\n"
+                "local resource = GetCurrentResourceName()\n"
+                "local sum = 0\n"
+                f"print('[server-bench] {name} begin')\n"
+                f"for i = 1, {OPERATIONS} do\n"
+                f"    sum = (sum + {operation}) % 2147483647\n"
+                "end\n"
+                f"print(('[server-bench] {name} end %d'):format(sum))\n",
+                encoding="utf-8",
+            )
+            names.append(name)
+    return names
+
+
+class Server:
+    def __init__(self, command, root, names, port, key):
+        self.port = port
+        self.names = names
+        self.key = key
+        self.events = {}
+        self.lines = []
+        self.changed = threading.Condition()
+        self.process = subprocess.Popen(
+            command,
+            cwd=root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env={k: v for k, v in os.environ.items() if k != "CFX_BENCH_LICENSE_KEY"},
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        self.reader = threading.Thread(target=self.read_output, daemon=True)
+        self.reader.start()
+
+    def read_output(self):
+        for line in self.process.stdout:
+            stamp = time.perf_counter_ns()
+            marker = MARKER.search(line)
+            with self.changed:
+                if marker:
+                    name, event, checksum = marker.groups()
+                    self.events[name, event] = stamp, checksum
+                self.lines.append(line.replace(self.key, "[redacted]"))
+                if len(self.lines) > 40:
+                    del self.lines[0]
+                self.changed.notify_all()
+
+    def ready(self):
+        deadline = time.monotonic() + 90
+        endpoint_keys = ("hostname", "gametype", "mapname", "clients", "sv_maxclients")
+        while time.monotonic() < deadline:
+            with self.changed:
+                if self.process.poll() is not None:
+                    break
+                ready = all((name, "end") in self.events for name in self.names)
+                if not ready:
+                    self.changed.wait(timeout=0.15)
+            if ready:
+                try:
+                    with_http = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
+                    try:
+                        with_http.request("GET", PATH)
+                        response = with_http.getresponse()
+                        body = response.read()
+                        if response.status == 200:
+                            data = json.loads(body)
+                            observed = tuple(str(data[key]) for key in endpoint_keys)
+                            if observed != ("Parity benchmark", "Freeroam", "San Andreas", "0", "8"):
+                                raise RuntimeError(f"Unexpected endpoint state: {observed}")
+                            return len(body)
+                    finally:
+                        with_http.close()
+                except (OSError, http.client.HTTPException):
+                    time.sleep(0.1)
+        raise RuntimeError("Server did not reach the benchmark state:\n" + "".join(self.lines))
+
+    def lua_samples(self, label):
+        samples = []
+        for index in range(1, LUA_ROUNDS + 1):
+            name = f"{label}_{index:02}"
+            start, _ = self.events[name, "begin"]
+            end, checksum = self.events[name, "end"]
+            samples.append(((end - start) / 1e6, int(checksum)))
+        return samples
+
+    def close(self):
+        try:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+        finally:
+            self.process.stdin.close()
+            self.reader.join(timeout=5)
+            self.process.stdout.close()
+
+
+def launch(stack, binary, root, names, key, stock):
+    port = free_port()
+    if stock:
+        config = root / "benchmark.cfg"
+        config.write_text(
+            f'set sv_licenseKey "{key}"\nsv_lan true\n'
+            f'endpoint_add_tcp "127.0.0.1:{port}"\n'
+            f'endpoint_add_udp "127.0.0.1:{port}"\n'
+            'sv_hostname "Parity benchmark"\nset gametype "Freeroam"\nset mapname "San Andreas"\n'
+            'sv_maxclients 8\nsv_registerMulticastDns false\n'
+            + f'set {VARIABLE} "24units"\n'
+            + "".join(f"ensure {name}\n" for name in names),
+            encoding="utf-8",
+        )
+        command = [str(binary), "+exec", config.name]
+    else:
+        config = root / "benchmark.toml"
+        config.write_text(
+            f'bind = "127.0.0.1:{port}"\nhostname = "Parity benchmark"\n'
+            'max_clients = 8\n'
+            f"start_resources = {json.dumps(names)}\n"
+            f'[convars]\n{VARIABLE} = "24units"\n',
+            encoding="utf-8",
+        )
+        command = [str(binary), config.name]
+
+    stack.callback(config.unlink, missing_ok=True)
+    server = Server(command, root, names, port, key)
+    stack.callback(server.close)
+    body_bytes = server.ready()
+    try:
+        config.unlink()
+    except PermissionError:
+        # Windows can hold the config open briefly after the server is ready.
+        # The exit stack removes it after the process closes.
+        pass
+    return server, body_bytes
+
+
+def http_trial(port, workers, per_worker, close_connections):
+    barrier = threading.Barrier(workers + 1)
+
+    def worker():
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        latencies = []
+        closed = 0
+        headers = {"Connection": "close"} if close_connections else {}
+        try:
+            barrier.wait()
+            for _ in range(per_worker):
+                start = time.perf_counter_ns()
+                connection.request("GET", PATH, headers=headers)
+                response = connection.getresponse()
+                body = response.read()
+                end = time.perf_counter_ns()
+                if response.status != 200 or not body.startswith(b"{"):
+                    raise RuntimeError(f"{PATH} returned HTTP {response.status} or an invalid body")
+                closed += response.will_close
+                if close_connections:
+                    connection.close()
+                latencies.append((end - start) / 1e6)
+        finally:
+            connection.close()
+        return latencies, closed
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        jobs = [pool.submit(worker) for _ in range(workers)]
+        start = time.perf_counter_ns()
+        barrier.wait()
+        results = [job.result() for job in jobs]
+        elapsed = (time.perf_counter_ns() - start) / 1e9
+
+    latencies = sorted(sample for samples, _ in results for sample in samples)
+    p95_index = (95 * len(latencies) + 99) // 100 - 1
+    return {
+        "requests": len(latencies),
+        "connections_closed": sum(closed for _, closed in results),
+        "req_per_sec": len(latencies) / elapsed,
+        "p50_ms": statistics.median(latencies),
+        "p95_ms": latencies[p95_index],
+    }
+
+
+def run_http(servers, order):
+    measured = {}
+    for mode, request_close in (("keep_alive", False), ("new_tcp", True)):
+        for workers, per_worker in ((1, 192), (8, 40), (32, 16)):
+            rounds = {name: [] for name in servers}
+            for server in servers.values():
+                http_trial(server.port, workers, min(per_worker, 8), request_close)
+            for index in range(HTTP_ROUNDS):
+                trial_order = order if index % 2 == 0 else order[::-1]
+                for name in trial_order:
+                    result = http_trial(servers[name].port, workers, per_worker, request_close)
+                    rounds[name].append(result)
+            measured[f"{mode}/{workers}"] = rounds
+            print(f"Measured {mode} with {workers} connections", flush=True)
+    return measured
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stock", type=Path, required=True, help="original FXServer.exe")
+    parser.add_argument("--rust", type=Path, default=REPO / "target/release/fxserver-rust.exe")
+    parser.add_argument("--output", type=Path, required=True, help="write raw measurements as JSON")
+    parser.add_argument("--reverse-order", action="store_true", help="start Rust before stock")
+    args = parser.parse_args()
+    key = os.environ.get("CFX_BENCH_LICENSE_KEY", "")
+    if not re.fullmatch(r"cfxk_[A-Za-z0-9_-]+", key):
+        parser.error("set CFX_BENCH_LICENSE_KEY to a valid FXServer registration key")
+    if not args.stock.is_file() or not args.rust.is_file():
+        parser.error("supply both server executables and build the Rust release first")
+
+    with tempfile.TemporaryDirectory(prefix="fxserver-bench-") as scratch, ExitStack() as stack:
+        root = Path(scratch)
+        stock_root = root / "stock"
+        rust_root = root / "rust"
+        names = write_fixtures(stock_root)
+        write_fixtures(rust_root)
+        order = ("rust", "stock") if args.reverse_order else ("stock", "rust")
+        inputs = {"stock": (args.stock.resolve(), stock_root), "rust": (args.rust.resolve(), rust_root)}
+        servers = {}
+        body_sizes = {}
+        for name in order:
+            binary, data = inputs[name]
+            servers[name], body_sizes[name] = launch(stack, binary, data, names, key, name == "stock")
+            print(f"{name}: Lua batches captured", flush=True)
+        lua = {}
+        for label in PROBES:
+            stock_samples = servers["stock"].lua_samples(label)
+            rust_samples = servers["rust"].lua_samples(label)
+            if len({checksum for _, checksum in stock_samples + rust_samples}) != 1:
+                raise RuntimeError(f"Lua batch outputs differ for {label}")
+            lua[label] = {
+                "stock": [elapsed for elapsed, _ in stock_samples],
+                "rust": [elapsed for elapsed, _ in rust_samples],
+                "checksum": stock_samples[0][1],
+            }
+
+        result = {
+            "http": run_http(servers, order),
+            "http_body_bytes": body_sizes,
+            "launch_order": order,
+            "lua_ms": lua,
+            "lua_operations_per_batch": OPERATIONS,
+        }
+
+    args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
