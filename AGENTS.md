@@ -138,14 +138,15 @@ listed owner before overlapping an active scope.
 Before editing task files or delegating work, add an entry to `WORKING.md`
 on `main` with the task, requester, agent or owner, working branch, status,
 date, and scope. Leave the feature work on its own branch. Update the entry
-on `main` when scope changes, work is blocked or ready for review, and when
-it lands. Link the branch, commit, or review and summarize what was verified.
+on `main` when scope changes or work becomes blocked or ready for review.
+Link the branch, commit, or review and summarize what was verified.
 Mark abandoned work as released so another agent can pick it up.
 
-Mark landed tasks `Merged` and link their landing commit. You may remove
-individual `Merged` entries after verifying that the work is on
-`origin/main`. When cleaning the ledger, use the `Status` column and preserve
-all other rows. Keep `WORKING.md` and its active entries.
+After verifying that a task's merge has landed on `origin/main`, immediately
+remove its row from `WORKING.md` and publish the ledger update. Include the
+landing commit in the handoff. For legacy rows with `Merged` in the `Status`
+column, verify their landing commits and remove those rows too. Preserve the
+file and all other rows.
 
 Ledger-only updates are authorized for `WORKING.md` on `main`. The explicit
 permission rule below still applies to every push that includes any other
@@ -179,7 +180,8 @@ from its saved branch and rerun checks on the recovered checkout.
 Keep commits scoped to verified changes and use the configured Git identity.
 Push completed commits to the working branch as each milestone passes. For an
 authorized merge, check that the intended work is in the merge and verify the
-remote branch after pushing. Record the landing commit in the ledger.
+remote branch after pushing. Then remove the completed task's ledger row as
+described in the working ledger rules.
 
 Keep FXServer registration keys out of source, commits, logs, and reports.
 Use the benchmark's `CFX_BENCH_LICENSE_KEY` environment variable and
