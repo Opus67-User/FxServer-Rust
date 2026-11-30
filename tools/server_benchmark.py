@@ -81,6 +81,43 @@ PROBES = {
             "SetResourceKvpNoSync('label', 'parity')\n"
         ),
     ),
+    "kvpmutation": LuaWorkload(
+        "mutate(i)",
+        iterations=2_000,
+        setup=(
+            "local keys = {}\n"
+            "for i = 1, 32 do keys[i] = 'entry_' .. i end\n"
+            "local function mutate(i)\n"
+            "    local key = keys[(i % #keys) + 1]\n"
+            "    SetResourceKvpIntNoSync(key, i)\n"
+            "    local value = GetResourceKvpInt(key)\n"
+            "    DeleteResourceKvpNoSync(key)\n"
+            "    assert(GetResourceKvpInt(key) == 0)\n"
+            "    return value\n"
+            "end\n"
+        ),
+    ),
+    "kvpscan": LuaWorkload(
+        "scan()",
+        iterations=300,
+        setup=(
+            "for i = 1, 32 do SetResourceKvpIntNoSync(('scan_%02d'):format(i), i) end\n"
+            "local function scan()\n"
+            "    local handle = StartFindKvp('scan_')\n"
+            "    assert(handle >= 0)\n"
+            "    local count, sum = 0, 0\n"
+            "    while true do\n"
+            "        local key = FindKvp(handle)\n"
+            "        if key == nil then break end\n"
+            "        count = count + 1\n"
+            "        sum = sum * 31 + string.byte(key, -1)\n"
+            "    end\n"
+            "    EndFindKvp(handle)\n"
+            "    assert(count == 32)\n"
+            "    return sum % 2147483647\n"
+            "end\n"
+        ),
+    ),
     "files": LuaWorkload(
         "#LoadResourceFile(resource, 'payload.bin') + #invoke(0x76A9EE1F, resource, 'payload.bin', string_result)",
         iterations=1_000,

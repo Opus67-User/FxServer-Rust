@@ -1,5 +1,5 @@
 use std::{
-    cell::{Ref, RefCell},
+    cell::{Cell, Ref, RefCell},
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
+use mlua::{Function, Lua, LuaString, Table, Value};
 use rusqlite::{Connection, params, types::ValueRef};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
@@ -16,6 +16,8 @@ use crate::config::{SharedStartupState, StartupState};
 const MAX_CACHED_KEYS: usize = 1024;
 const MAX_CACHED_KEY_BYTES: usize = 1024;
 const MAX_CACHED_VALUE_BYTES: usize = 4096;
+const MAX_CACHED_SCAN_KEYS: usize = 128;
+const MAX_CACHED_SCAN_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
 struct ReadCache {
@@ -35,16 +37,22 @@ impl ReadCache {
 }
 
 struct FindHandle {
-    prefix: Vec<u8>,
-    keys: Vec<Vec<u8>>,
+    keys: Rc<[Vec<u8>]>,
     next: usize,
+}
+
+struct FindSnapshot {
+    prefix: Vec<u8>,
+    keys: Rc<[Vec<u8>]>,
 }
 
 pub(crate) struct KvpStore {
     server_root: PathBuf,
     state: SharedStartupState,
     connection: RefCell<Option<Connection>>,
+    synchronous: Cell<bool>,
     read_cache: RefCell<ReadCache>,
+    find_snapshot: RefCell<Option<FindSnapshot>>,
     handles: RefCell<Vec<Option<FindHandle>>>,
 }
 
@@ -54,7 +62,9 @@ impl KvpStore {
             server_root: server_root.to_path_buf(),
             state,
             connection: RefCell::new(None),
+            synchronous: Cell::new(true),
             read_cache: RefCell::new(ReadCache::default()),
+            find_snapshot: RefCell::new(None),
             handles: RefCell::new((0..64).map(|_| None).collect()),
         }
     }
@@ -154,7 +164,17 @@ impl KvpStore {
         Ok(connection)
     }
 
+    fn write_connection(&self, sync: bool) -> Result<Ref<'_, Connection>> {
+        let connection = self.connection()?;
+        if self.synchronous.get() != sync {
+            connection.pragma_update(None, "synchronous", if sync { "FULL" } else { "NORMAL" })?;
+            self.synchronous.set(sync);
+        }
+        Ok(connection)
+    }
+
     fn full_key(resource: &str, key: &[u8]) -> Vec<u8> {
+        let key = c_string(key);
         let mut full_key = Vec::with_capacity(5 + resource.len() + key.len());
         Self::write_key(&mut full_key, resource, key);
         full_key
@@ -165,23 +185,20 @@ impl KvpStore {
         destination.extend_from_slice(b"res:");
         destination.extend_from_slice(resource.as_bytes());
         destination.push(b':');
-        destination.extend_from_slice(c_string(key));
+        destination.extend_from_slice(key);
     }
 
     fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
         let full_key = Self::full_key(resource, key);
-        let connection = self.connection()?;
-        connection.pragma_update(None, "synchronous", if sync { "FULL" } else { "NORMAL" })?;
-        let result = connection.execute(
-            "INSERT INTO kvp (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![full_key, value],
-        );
-        if !sync {
-            let _ = connection.pragma_update(None, "synchronous", "FULL");
-        }
+        let connection = self.write_connection(sync)?;
+        let result = connection
+            .prepare_cached(
+                "INSERT INTO kvp (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .and_then(|mut statement| statement.execute(params![full_key, value]));
         result.context("could not write resource KVP")?;
-        self.read_cache.borrow_mut().values.remove(&full_key);
+        self.invalidate(&full_key);
         Ok(())
     }
 
@@ -193,7 +210,7 @@ impl KvpStore {
     ) -> mlua::Result<Option<T>> {
         let mut cache = self.read_cache.borrow_mut();
         let key = if key.len() <= MAX_CACHED_KEY_BYTES {
-            Self::write_key(&mut cache.key, resource, key);
+            Self::write_key(&mut cache.key, resource, c_string(key));
             if let Some(value) = cache.values.get(&cache.key) {
                 return decode(value).map(Some);
             }
@@ -231,58 +248,86 @@ impl KvpStore {
 
     fn delete(&self, resource: &str, key: &[u8], sync: bool) -> Result<()> {
         let full_key = Self::full_key(resource, key);
-        let connection = self.connection()?;
-        connection.pragma_update(None, "synchronous", if sync { "FULL" } else { "NORMAL" })?;
-        let result = connection.execute("DELETE FROM kvp WHERE key = ?1", params![full_key]);
-        if !sync {
-            let _ = connection.pragma_update(None, "synchronous", "FULL");
-        }
+        let connection = self.write_connection(sync)?;
+        let result = connection
+            .prepare_cached("DELETE FROM kvp WHERE key = ?1")
+            .and_then(|mut statement| statement.execute(params![full_key]));
         result.context("could not delete resource KVP")?;
-        self.read_cache.borrow_mut().values.remove(&full_key);
+        self.invalidate(&full_key);
         Ok(())
     }
 
-    fn start_find(&self, resource: &str, prefix: &[u8]) -> Result<i32> {
-        let mut full_prefix = format!("res:{resource}:").into_bytes();
-        full_prefix.extend_from_slice(c_string(prefix));
-        let connection = self.connection()?;
-        let mut statement =
-            connection.prepare("SELECT key FROM kvp WHERE key >= ?1 ORDER BY key")?;
-        let rows = statement.query_map(params![&full_prefix], |row| row.get::<_, Vec<u8>>(0))?;
-        let mut keys = Vec::new();
-        for row in rows {
-            let key = row?;
-            if !key.starts_with(&full_prefix) {
-                break;
-            }
-            keys.push(key);
+    fn invalidate(&self, key: &[u8]) {
+        self.read_cache.borrow_mut().values.remove(key);
+        let mut snapshot = self.find_snapshot.borrow_mut();
+        if snapshot
+            .as_ref()
+            .is_some_and(|entry| key.starts_with(&entry.prefix))
+        {
+            *snapshot = None;
         }
-        drop(statement);
-        drop(connection);
+    }
+
+    fn start_find(&self, resource: &str, prefix: &[u8]) -> Result<i32> {
+        let full_prefix = Self::full_key(resource, prefix);
+        let mut snapshot = self.find_snapshot.borrow_mut();
+        let keys = match snapshot.as_ref() {
+            Some(entry) if entry.prefix == full_prefix => Rc::clone(&entry.keys),
+            _ => {
+                let keys = self.collect_keys(&full_prefix)?;
+                if keys.len() <= MAX_CACHED_SCAN_KEYS
+                    && full_prefix.len() <= MAX_CACHED_KEY_BYTES
+                    && keys.iter().map(Vec::len).sum::<usize>() <= MAX_CACHED_SCAN_BYTES
+                {
+                    *snapshot = Some(FindSnapshot {
+                        prefix: full_prefix,
+                        keys: Rc::clone(&keys),
+                    });
+                }
+                keys
+            }
+        };
         let mut handles = self.handles.borrow_mut();
         let Some(index) = handles.iter().position(Option::is_none) else {
             return Ok(-1);
         };
-        handles[index] = Some(FindHandle {
-            prefix: full_prefix,
-            keys,
-            next: 0,
-        });
+        handles[index] = Some(FindHandle { keys, next: 0 });
         Ok(index as i32)
     }
 
-    fn find(&self, index: i32, caller_resource: &str) -> Option<Option<Vec<u8>>> {
-        let mut handles = self.handles.borrow_mut();
-        let handle = handles.get_mut(index as usize)?.as_mut()?;
-        let Some(key) = handle.keys.get(handle.next) else {
-            return Some(None);
-        };
-        if !key.starts_with(&handle.prefix) {
-            return Some(None);
+    fn collect_keys(&self, prefix: &[u8]) -> Result<Rc<[Vec<u8>]>> {
+        let connection = self.connection()?;
+        let mut statement =
+            connection.prepare_cached("SELECT key FROM kvp WHERE key >= ?1 ORDER BY key")?;
+        let rows = statement.query_map(params![prefix], |row| row.get::<_, Vec<u8>>(0))?;
+        let mut keys = Vec::new();
+        for row in rows {
+            let key = row?;
+            if !key.starts_with(prefix) {
+                break;
+            }
+            keys.push(key);
         }
+        Ok(keys.into())
+    }
+
+    fn find(
+        &self,
+        lua: &Lua,
+        index: i32,
+        caller_resource: &str,
+    ) -> mlua::Result<Option<LuaString>> {
+        let mut handles = self.handles.borrow_mut();
+        let Some(handle) = handles.get_mut(index as usize).and_then(Option::as_mut) else {
+            return Ok(None);
+        };
+        let Some(key) = handle.keys.get(handle.next) else {
+            return Ok(None);
+        };
         handle.next += 1;
-        let key_offset = format!("res:{caller_resource}:").len();
-        Some(Some(key[key_offset.min(key.len())..].to_vec()))
+        let key_offset = 5 + caller_resource.len();
+        lua.create_string(&key[key_offset.min(key.len())..])
+            .map(Some)
     }
 
     fn end_find(&self, index: i32) {
@@ -292,9 +337,19 @@ impl KvpStore {
     }
 
     fn flush(&self) -> Result<()> {
-        self.connection()?
+        self.write_connection(true)?
             .execute_batch("PRAGMA wal_checkpoint(FULL);")
             .context("could not flush resource KVP database")
+    }
+}
+
+impl Drop for KvpStore {
+    fn drop(&mut self) {
+        if !self.synchronous.get()
+            && let Some(connection) = self.connection.get_mut().as_ref()
+        {
+            let _ = connection.pragma_update(None, "synchronous", "FULL");
+        }
     }
 }
 
@@ -538,15 +593,8 @@ pub(super) fn register(
     })?;
     let find_store = Rc::clone(&store);
     let find_resource = resource.to_owned();
-    let find = lua.create_function(move |lua, index: i32| {
-        let mut result = MultiValue::new();
-        let value = find_store.find(index, &find_resource);
-        result.push_back(match value {
-            Some(Some(key)) => Value::String(lua.create_string(key)?),
-            Some(None) | None => Value::Nil,
-        });
-        Ok(result)
-    })?;
+    let find =
+        lua.create_function(move |lua, index: i32| find_store.find(lua, index, &find_resource))?;
     let end_find_store = Rc::clone(&store);
     let end_find = lua.create_function(move |_, index: i32| {
         end_find_store.end_find(index);
@@ -720,6 +768,54 @@ mod tests {
         let count =
             competing.query_row("SELECT count(*) FROM kvp", [], |row| row.get::<_, i32>(0))?;
         assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn selects_sqlite_sync_mode_before_each_write_or_flush() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        let mode = || {
+            store
+                .connection()?
+                .pragma_query_value(None, "synchronous", |row| row.get::<_, i32>(0))
+                .context("could not inspect KVP synchronization mode")
+        };
+
+        store.put("probe", b"key", &[1], false)?;
+        assert_eq!(mode()?, 1);
+        store.put("probe", b"key", &[2], true)?;
+        assert_eq!(mode()?, 2);
+        store.delete("probe", b"key", false)?;
+        assert_eq!(mode()?, 1);
+        store.flush()?;
+        assert_eq!(mode()?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn prefix_snapshots_refresh_after_mutation_without_moving_open_handles() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        let lua = Lua::new();
+        register(&lua, &lua.globals(), "probe", store)?;
+        lua.load(
+            r#"
+SetResourceKvpInt('pre_a', 1)
+local old = StartFindKvp('pre_')
+local peer = StartFindKvp('pre_')
+SetResourceKvpIntNoSync('pre_b', 2)
+DeleteResourceKvp('pre_a')
+local updated = StartFindKvp('pre_')
+assert(FindKvp(old) == 'pre_a' and FindKvp(peer) == 'pre_a')
+assert(FindKvp(old) == nil and FindKvp(peer) == nil)
+assert(FindKvp(updated) == 'pre_b' and FindKvp(updated) == nil)
+EndFindKvp(old)
+EndFindKvp(peer)
+EndFindKvp(updated)
+"#,
+        )
+        .exec()?;
         Ok(())
     }
 

@@ -76,6 +76,18 @@ check("kvp-delete-no-sync", false, 0x04152C90, "hash_unsynced_string")
 check("kvp-get-deleted", nil, 0x5240DA5A, "hash_synced_string", string_result)
 check("kvp-get-deleted-no-sync", nil, 0x5240DA5A, "hash_unsynced_string", string_result)
 
+check("kvp-snapshot-seed", false, 0x26AEB707, "hash_snapshot_a", 1)
+local before_write = invoke(0xDD379006, "hash_snapshot_", integer)
+assert(math.type(before_write) == "integer" and before_write >= 0)
+check("kvp-snapshot-new-key", false, 0x26AEB707, "hash_snapshot_b", 2)
+check("kvp-snapshot-delete-old-key", false, 0x04152C90, "hash_snapshot_a")
+local after_write = invoke(0xDD379006, "hash_snapshot_", integer)
+assert(math.type(after_write) == "integer" and after_write >= 0)
+check("kvp-snapshot-open-handle", "hash_snapshot_a", 0xBD7BEBC5, before_write, string_result)
+check("kvp-snapshot-new-handle", "hash_snapshot_b", 0xBD7BEBC5, after_write, string_result)
+check("kvp-snapshot-close-old", false, 0xB3210203, before_write)
+check("kvp-snapshot-close-new", false, 0xB3210203, after_write)
+
 local password = "hash-probe-synthetic-password"
 local digest = table.pack(invoke(0x23473EA4, password, string_result))
 assert(digest.n == 1 and type(digest[1]) == "string" and #digest[1] == 60 and digest[1]:sub(1, 7) == "$2a$11$")
