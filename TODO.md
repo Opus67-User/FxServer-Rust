@@ -38,7 +38,8 @@ tracked by the release gates below. See the
 
 - [ ] Add a live resource registry with refresh, start, stop, restart, removal, and failed-start cleanup. Match the observable state transitions.
 - [ ] Resolve dependency order and dependency failures. Verify startup behavior when more than one resource supplies the same alias.
-- [ ] Extend manifest handling for globbing, cross-resource script paths, and file packaging.
+- [x] Expand local Lua script globs from `shared_script` and `server_script` at startup and verify the execution order against stock.
+- [ ] Resolve cross-resource script paths and implement resource file packaging.
 - [ ] Match the relevant `server.cfg` startup commands and resource controls. Test their interaction with configuration and runtime transitions.
 - [ ] Add a scheduler for Lua threads, timers, and waits with deterministic cleanup on resource stop.
 - [ ] Implement local event registration and dispatch, cancellation, resource lifecycle events, exports, and cross-resource function references.

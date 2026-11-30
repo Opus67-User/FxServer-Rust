@@ -69,7 +69,9 @@ Resource discovery reads each manifest in a separate Lua VM. Startup runs the
 `shared_script` and `shared_scripts` entries first, then the `server_script`
 and `server_scripts` entries, preserving declaration order within each group.
 The runtime logs script errors and attempts the subsequent scripts. Use
-explicit paths to Lua source files within the resource directory.
+explicit local paths or patterns such as `scripts/*.lua`, `scripts/a?.lua`,
+and `scripts/**/*.lua`. Each pattern expands in lexical path order. A file
+matched by separate declarations runs once for each declaration.
 Each VM has a 16 MiB memory limit and a one-million-instruction
 budget. Each Lua source file may be up to 1 MiB, with up to 128 script declarations
 per manifest. Tables can use metatables with regular metamethods. Garbage-collection
