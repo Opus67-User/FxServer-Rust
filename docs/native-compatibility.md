@@ -33,16 +33,16 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **10 of 385** canonical natives in
-the startup runtime. The other 375 are pending. The live comparison below
+The Rust server has named Lua bindings for **14 of 385** canonical natives in
+the startup runtime. The other 371 are pending. The live comparison below
 records matches at the scenario level. Full behavioral parity remains open.
 
 | Lua natives | Behavior covered locally |
 | --- | --- |
 | `GetCurrentResourceName`, `GetResourceState` | Owning resource and discovery and startup states. Runtime stop and restart transitions remain pending. |
-| `IsDuplicityVersion`, `GetGameName`, `GetHashKey` | Server identity and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
+| `IsDuplicityVersion`, `GetGameName`, `GetGameBuildNumber`, `GetHashKey` | Server identity and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
 | `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration and the snapshot shared across Lua VMs. Rust uses name order for its fixed startup catalog, while the reference iterates its live, unordered registry. |
-| `GetConvar`, `GetConvarInt`, `GetConvarBool` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
+| `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
 
 The [native parity probe](../tests/fixtures/native_parity/) exercises named Lua
 calls through real resource startup. The same probe can run on the pinned
@@ -71,6 +71,20 @@ The second run supplied manifest-only fixtures to Rust for the four stock
 resource names. It tested enumeration with the same names. The stock resource
 scripts and their behavior were outside that comparison. These results cover
 specific calls and inputs from the probe.
+
+### Expanded native probe
+
+The extended fixture produced **45 typed results** on both servers. All **22 new
+cases** matched, including integer game build results, f32 defaults and values,
+metadata declaration order, case-sensitive keys, embedded NULs, and reads
+from a stopped resource. The sole mismatch was the existing default registry
+count difference. Stock reported six resources and Rust reported two.
+
+The stock Windows build returned integer zero from `GetGameBuildNumber()` both
+with default settings and with `sv_enforceGameBuild` set to 3258. The Rust
+metadata reader parses stopped manifests on demand. Stock reads them during
+discovery. Full manifest DSL compatibility, metadata refresh, and validation
+of hexadecimal float rounding at extreme inputs remain open.
 
 ## Verify or regenerate
 

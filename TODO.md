@@ -1,11 +1,11 @@
 # FxServer-Rust TODO
 
-Status checked on `main` at `7d1d1b7`. The reference is the official Windows
+Status checked on `native/parity-roadmap` after the first native compatibility batch. The reference is the official Windows
 FXServer build **38781**. The [native inventory](docs/server-native-inventory.csv)
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 10 of 385 named Lua bindings. The other 375 are pending.** The native
+**The startup runtime exposes 14 of 385 named Lua bindings. The other 371 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -17,12 +17,14 @@ tracked by the release gates below. See the
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local server and shared Lua scripts in declaration order, with a separate VM per resource and bounded startup execution.
-- [x] Expose ten named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose fourteen named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Verify the upstream native inventory against the pinned FXServer artifact.
 - [x] Run the 23-case Lua probe against the actual reference executable and reproduce the resource count and ordering differences.
 - [x] Compare 16 live edge cases for `GetHashKey()` and `GetResourceState()`, including coercion, embedded NUL bytes, signed hashes, and case-sensitive names.
 - [x] Re-run the same HTTP and Lua benchmark after optimizing both natives. In the repeated-name and own-resource workloads, Rust was 1.73× and 1.82× faster, respectively, than the prior Rust release build.
-- [x] Pass all 17 Rust release tests and 4 Python parity-comparator tests on this snapshot.
+- [x] Pass all 20 Rust release tests and 4 Python parity-comparator tests on this snapshot.
+
+- [x] Bind `GetGameBuildNumber()`, `GetConvarFloat()`, `GetNumResourceMetadata()`, and `GetResourceMetadata()`. All 22 new live cases matched the reference. The existing registry count difference remains open.
 
 ## Resolve differences already measured
 
@@ -35,7 +37,7 @@ tracked by the release gates below. See the
 
 - [ ] Add a live resource registry with refresh, start, stop, restart, removal, and failed-start cleanup. Match the observable state transitions.
 - [ ] Resolve dependency order, dependency failures, and `provide` aliases. Test their effects on resource lookup, state, metadata, and startup order.
-- [ ] Extend manifest handling for metadata, globbing, cross-resource paths, and resource files. Port `GetNumResourceMetadata()`, `GetResourceMetadata()`, and `GetResourcePath()`.
+- [ ] Finish manifest metadata compatibility, including `_extra`, globbing, cross-resource paths, and resource files. Port `GetResourcePath()` and compare it with the stock server.
 - [ ] Add resource file access and packaging with script-visible permissions. Test path resolution, containment, and missing-file behavior.
 - [ ] Match the relevant `server.cfg` startup commands and resource controls. Test their interaction with configuration and runtime transitions.
 - [ ] Add a scheduler for Lua threads, timers, and waits with deterministic cleanup on resource stop.
@@ -45,7 +47,8 @@ tracked by the release gates below. See the
 
 - [ ] Implement hash-based `Citizen.InvokeNative` dispatch with the pinned server hashes and aliases.
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
-- [ ] Add `GetConvarFloat()` and complete the typed conversion rules for startup and live console values.
+- [x] Add `GetConvarFloat()` for configured startup values and compare the standard decimal, hexadecimal, special-value and default cases with FXServer 38781.
+- [ ] Close remaining float conversion edge cases and verify typed reads of live console values.
 - [ ] Implement `SetConvar()`, `SetConvarReplicated()`, `SetConvarServerInfo()`, and convar listener registration and removal. Test the appropriate console permissions, notifications, and visibility.
 - [ ] Port console and ACL behavior with tests for successful and denied operations.
 - [ ] Implement resource KVP storage with typed values, enumeration, deletion, flushing, and persistence across restarts.
@@ -160,7 +163,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetConsoleBuffer`
 - [x] `GetConvar`
 - [x] `GetConvarBool`
-- [ ] `GetConvarFloat`
+- [x] `GetConvarFloat`
 - [x] `GetConvarInt`
 - [ ] `GetCurrentPedWeapon`
 - [x] `GetCurrentResourceName`
@@ -183,7 +186,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntitySpeed`
 - [ ] `GetEntityType`
 - [ ] `GetEntityVelocity`
-- [ ] `GetGameBuildNumber`
+- [x] `GetGameBuildNumber`
 - [x] `GetGameName`
 - [ ] `GetGamePool`
 - [ ] `GetGameTimer`
@@ -216,7 +219,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetNumPlayerIdentifiers`
 - [ ] `GetNumPlayerIndices`
 - [ ] `GetNumPlayerTokens`
-- [ ] `GetNumResourceMetadata`
+- [x] `GetNumResourceMetadata`
 - [x] `GetNumResources`
 - [ ] `GetPasswordHash`
 - [ ] `GetPedArmour`
@@ -265,7 +268,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetResourceKvpFloat`
 - [ ] `GetResourceKvpInt`
 - [ ] `GetResourceKvpString`
-- [ ] `GetResourceMetadata`
+- [x] `GetResourceMetadata`
 - [ ] `GetResourcePath`
 - [x] `GetResourceState`
 - [ ] `GetSeatPedIsUsing`

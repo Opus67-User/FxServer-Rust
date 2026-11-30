@@ -4,3 +4,10 @@ start_resources = ["native_parity"]
 
 [convars]
 fxserver_rust_parity_value = "-17suffix"
+parity_decimal = "  -12.5suffix"
+parity_hex = "0x1.8p+2suffix"
+parity_underflow = "1e-60"
+parity_subnormal = "1e-44"
+parity_overflow = "1e80"
+parity_nan = "NaN(payload)"
+parity_infinity = "-Infinitytail"

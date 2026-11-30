@@ -138,10 +138,18 @@ cargo run --locked -- tests/native-parity.toml
 ```
 
 For the same probe on stock FXServer build 38781, place `native_parity` in its
-resources directory and run the following server commands in order.
+resources directory alongside the `native_parity_stopped` fixture. Run the
+following server commands in order.
 
 ```text
 set fxserver_rust_parity_value "-17suffix"
+set parity_decimal "  -12.5suffix"
+set parity_hex "0x1.8p+2suffix"
+set parity_underflow "1e-60"
+set parity_subnormal "1e-44"
+set parity_overflow "1e80"
+set parity_nan "NaN(payload)"
+set parity_infinity "-Infinitytail"
 ensure native_parity
 ```
 
