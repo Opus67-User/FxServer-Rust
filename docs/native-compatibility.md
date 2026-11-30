@@ -162,6 +162,20 @@ termination, and the 72-byte bcrypt input boundary. Verification accepts
 of null arguments, invalid work factors, malformed salts, and malformed
 digests. [Password native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PasswordScriptFunctions.cpp)
 
+### Startup status and convar setters
+
+`SetGameType`, `SetMapName`, `EnableEnhancedHostSupport`, `SetConvar`, and
+`SetConvarServerInfo` update the shared startup state. Stock FXServer 38781
+and Rust matched 22 Lua observations and the selected `/dynamic.json` and
+`/info.json` fields. The cases cover a second resource reading the same
+values, server-info visibility, string coercion, NUL truncation, binary
+values, and the single boolean `false` returned by each setter. Protected
+stock calls and native unit tests also cover null argument errors.
+
+The HTTP status is serialized after startup scripts finish. Replication,
+listeners, and changes made from post-startup callbacks require the live
+console and resource runtime. [Server resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
+
 ## Verify or regenerate
 
 Use Python 3.11 or newer. The offline check verifies the checked-in snapshot

@@ -8,6 +8,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -17,7 +18,7 @@ use mlua::{
 };
 
 use crate::{
-    config::ServerConfig,
+    config::{ServerConfig, SharedStartupState},
     resources::{ResourceCatalog, ResourceDefinition},
 };
 
@@ -171,7 +172,16 @@ impl ResourceState {
 }
 
 impl ScriptRuntime {
+    #[cfg(test)]
     pub(crate) fn start(catalog: &ResourceCatalog, config: &ServerConfig) -> Result<Self> {
+        Self::start_with_state(catalog, config, crate::config::StartupState::new(config))
+    }
+
+    pub(crate) fn start_with_state(
+        catalog: &ResourceCatalog,
+        config: &ServerConfig,
+        state: SharedStartupState,
+    ) -> Result<Self> {
         let requested = &config.start_resources;
         if requested.is_empty() {
             return Ok(Self {
@@ -192,7 +202,6 @@ impl ScriptRuntime {
             );
         }
 
-        let convars = Rc::new(config.startup_convars());
         let write_permissions = Rc::new(config.resource_write_permissions.clone());
         let mut resources = HashMap::with_capacity(requested.len());
         for requested_name in requested {
@@ -207,7 +216,7 @@ impl ScriptRuntime {
                 name,
                 &resource.definition,
                 Rc::clone(&script_resources),
-                Rc::clone(&convars),
+                Arc::clone(&state),
                 Rc::clone(&write_permissions),
             )
             .with_context(|| format!("could not start resource {name:?}"))?;
@@ -237,11 +246,11 @@ fn start_resource(
     name: &str,
     definition: &ResourceDefinition,
     resources: Rc<ScriptResources>,
-    convars: Rc<HashMap<String, String>>,
+    state: SharedStartupState,
     write_permissions: Rc<BTreeMap<String, Vec<String>>>,
 ) -> Result<Lua> {
     let lua = new_vm()?;
-    natives::register(&lua, name, resources, convars, write_permissions)?;
+    natives::register(&lua, name, resources, state, write_permissions)?;
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()

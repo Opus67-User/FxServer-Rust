@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -11,7 +9,7 @@ use axum::{
 use serde_json::json;
 
 use crate::{
-    config::{SERVER_INFO_CONVARS, ServerConfig},
+    config::{SharedStartupState, StartupState},
     hash::rage_hash,
 };
 
@@ -22,13 +20,7 @@ struct StatusResponses {
 }
 
 impl StatusResponses {
-    fn new(config: &ServerConfig, started_resources: &[&str]) -> Self {
-        let convars = config.startup_convars();
-        let variable = |name: &str| convars.get(name).map_or("", String::as_str);
-        let advertised = SERVER_INFO_CONVARS
-            .into_iter()
-            .map(|(name, _)| (name, variable(&name.to_ascii_lowercase())))
-            .collect::<BTreeMap<_, _>>();
+    fn new(state: SharedStartupState, started_resources: &[&str]) -> Self {
         let resources = std::iter::once("hardcap")
             .chain(
                 started_resources
@@ -37,25 +29,25 @@ impl StatusResponses {
                     .filter(|&name| name != "hardcap"),
             )
             .collect::<Vec<_>>();
+        let state = StartupState::read(&state);
         let mut info = json!({
             "server": concat!("FxServer-Rust ", env!("CARGO_PKG_VERSION")),
             "enhancedHostSupport": true,
-            "enforceSteamAuth": variable("sv_enforcesteamauth") == "true",
+            "enforceSteamAuth": state.text_convar("sv_enforcesteamauth") == "true",
             "resources": resources,
-            "vars": advertised,
+            "vars": state.server_info(),
             "version": 0,
         });
         let version = rage_hash(info.to_string().bytes()) & 0x7fff_ffff;
         info["version"] = json!(version);
         let dynamic = json!({
-            "hostname": variable("sv_hostname"),
-            "gametype": variable("gametype"),
-            "mapname": variable("mapname"),
+            "hostname": state.text_convar("sv_hostname"),
+            "gametype": state.text_convar("gametype"),
+            "mapname": state.text_convar("mapname"),
             "clients": 0,
             "iv": version.to_string(),
-            "sv_maxclients": variable("sv_maxclients"),
+            "sv_maxclients": state.text_convar("sv_maxclients"),
         });
-
         Self {
             info: Bytes::from(info.to_string()),
             dynamic: Bytes::from(dynamic.to_string()),
@@ -63,7 +55,7 @@ impl StatusResponses {
     }
 }
 
-pub(super) fn router(config: &ServerConfig, started_resources: &[&str]) -> Router {
+pub(super) fn router(state: SharedStartupState, started_resources: &[&str]) -> Router {
     Router::new()
         .route(
             "/healthz",
@@ -75,7 +67,7 @@ pub(super) fn router(config: &ServerConfig, started_resources: &[&str]) -> Route
             }),
         )
         .fallback(stock_status)
-        .with_state(StatusResponses::new(config, started_resources))
+        .with_state(StatusResponses::new(state, started_resources))
 }
 
 async fn stock_status(
@@ -143,8 +135,9 @@ mod tests {
 
     #[test]
     fn serializes_fxserver_status_and_links_the_version_fields() -> anyhow::Result<()> {
-        let config = ServerConfig::default();
-        let responses = StatusResponses::new(&config, &["beta", "hardcap", "alpha"]);
+        let config = crate::config::ServerConfig::default();
+        let responses =
+            StatusResponses::new(StartupState::new(&config), &["beta", "hardcap", "alpha"]);
         let mut info: Value = serde_json::from_slice(&responses.info)?;
         let dynamic: Value = serde_json::from_slice(&responses.dynamic)?;
 
@@ -178,7 +171,8 @@ mod tests {
     async fn serves_case_insensitive_status_prefixes_with_stock_framing() -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
-        let app = router(&ServerConfig::default(), &[]);
+        let config = crate::config::ServerConfig::default();
+        let app = router(StartupState::new(&config), &[]);
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let response = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             let mut stream = TcpStream::connect(address)?;

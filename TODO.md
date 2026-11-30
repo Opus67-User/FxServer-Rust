@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 20 of 385 named Lua bindings. The other 365 are pending.** The native
+**The startup runtime exposes 25 of 385 named Lua bindings. The other 360 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -17,7 +17,7 @@ tracked by the release gates below. See the
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 20 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 25 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 50 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare resource enumeration in stock registry order with identical startup inputs, including a 73-resource cohort.
@@ -63,6 +63,7 @@ tracked by the release gates below. See the
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
 - [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
 - [ ] Verify remaining floating-point conversion cases and complete typed reads for live console values.
+- [x] Share startup changes from `SetGameType`, `SetMapName`, `EnableEnhancedHostSupport`, `SetConvar`, and `SetConvarServerInfo` across Lua resources and publish the resulting HTTP status.
 - [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
 - [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
 - [ ] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, type mismatches, and iteration handle cleanup. [Server KVP handlers][upstream-kvp]
@@ -206,7 +207,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `DoesTrainStopAtStations`
 - [ ] `DropPlayer`
 - [ ] `DuplicateFunctionReference`
-- [ ] `EnableEnhancedHostSupport`
+- [x] `EnableEnhancedHostSupport`
 - [ ] `EndFindKvp`
 - [ ] `EnsureEntityStateBag`
 - [ ] `ExecuteCommand`
@@ -480,9 +481,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `ScheduleResourceTick`
 - [ ] `SetBlipSprite`
 - [ ] `SetColshapeEntityType`
-- [ ] `SetConvar`
+- [x] `SetConvar`
 - [ ] `SetConvarReplicated`
-- [ ] `SetConvarServerInfo`
+- [x] `SetConvarServerInfo`
 - [ ] `SetCurrentPedWeapon`
 - [ ] `SetEntityCoords`
 - [ ] `SetEntityDistanceCullingRadius`
@@ -493,9 +494,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetEntityRotation`
 - [ ] `SetEntityRoutingBucket`
 - [ ] `SetEntityVelocity`
-- [ ] `SetGameType`
+- [x] `SetGameType`
 - [ ] `SetHttpHandler`
-- [ ] `SetMapName`
+- [x] `SetMapName`
 - [ ] `SetPedAmmo`
 - [ ] `SetPedArmour`
 - [ ] `SetPedCanRagdoll`

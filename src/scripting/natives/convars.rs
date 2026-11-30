@@ -1,41 +1,44 @@
-use std::{collections::HashMap, rc::Rc};
+use std::sync::Arc;
 
 use mlua::{Function, Lua, LuaString, Table, Value};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
+use crate::config::{SharedStartupState, StartupState, console_decimal};
 
-pub(super) fn register(
-    lua: &Lua,
-    globals: &Table,
-    variables: Rc<HashMap<String, String>>,
-) -> mlua::Result<()> {
-    let string_vars = Rc::clone(&variables);
+pub(super) fn register(lua: &Lua, globals: &Table, state: SharedStartupState) -> mlua::Result<()> {
+    let string_state = Arc::clone(&state);
     let get_string = lua.create_function(
         move |lua, (name, default): (LuaString, Option<LuaString>)| {
             let name = name.as_bytes();
             let default = default.as_ref().map(LuaString::as_bytes);
-            let value = lookup(&string_vars, &name)
-                .map(str::as_bytes)
-                .or(default.as_deref());
+            let state = StartupState::read(&string_state);
+            let value = state.convar(c_string(&name)).or(default.as_deref());
             value
                 .map(|value| lua.create_string(c_string(value)))
                 .transpose()
         },
     )?;
-    let int_vars = Rc::clone(&variables);
+    let int_state = Arc::clone(&state);
     let get_int = lua.create_function(move |_, (name, default): (LuaString, i32)| {
-        Ok(lookup(&int_vars, &name.as_bytes())
+        let state = StartupState::read(&int_state);
+        Ok(state
+            .convar(c_string(&name.as_bytes()))
             .and_then(parse_integer)
             .unwrap_or(default))
     })?;
-    let float_vars = Rc::clone(&variables);
+    let float_state = Arc::clone(&state);
     let get_float = lua.create_function(move |_, (name, default): (LuaString, i32)| {
-        Ok(lookup(&float_vars, &name.as_bytes())
+        let state = StartupState::read(&float_state);
+        Ok(state
+            .convar(c_string(&name.as_bytes()))
             .and_then(parse_float)
             .unwrap_or_else(|| f32::from_bits(default as u32)))
     })?;
+    let bool_state = Arc::clone(&state);
     let get_bool = lua.create_function(move |_, (name, default): (LuaString, i32)| {
-        let value = lookup(&variables, &name.as_bytes())
+        let state = StartupState::read(&bool_state);
+        let value = state
+            .convar(c_string(&name.as_bytes()))
             .and_then(parse_integer)
             .map_or(default as u8, |value| u8::from(value != 0));
         Ok(if value == 0 {
@@ -82,36 +85,112 @@ return wrap(get_string, "000000006ccd2564", native_string),
     globals.raw_set("GetConvar", get_string)?;
     globals.raw_set("GetConvarInt", get_int)?;
     globals.raw_set("GetConvarBool", get_bool)?;
-    globals.raw_set("GetConvarFloat", get_float)
+    globals.raw_set("GetConvarFloat", get_float)?;
+
+    register_setters(lua, globals, state)
 }
 
-fn lookup<'a>(variables: &'a HashMap<String, String>, name: &[u8]) -> Option<&'a str> {
-    let name = std::str::from_utf8(c_string(name)).ok()?;
-    let value = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        variables.get(&name.to_ascii_lowercase())
-    } else {
-        variables.get(name)
-    };
-    value.map(String::as_str)
+fn register_setters(lua: &Lua, globals: &Table, state: SharedStartupState) -> mlua::Result<()> {
+    let set_game_type_state = Arc::clone(&state);
+    let set_game_type = lua.create_function(move |_, value: LuaString| {
+        StartupState::write(&set_game_type_state)
+            .set_convar(b"gametype", c_string(&value.as_bytes()));
+        Ok(false)
+    })?;
+    let set_map_name_state = Arc::clone(&state);
+    let set_map_name = lua.create_function(move |_, value: LuaString| {
+        StartupState::write(&set_map_name_state)
+            .set_convar(b"mapname", c_string(&value.as_bytes()));
+        Ok(false)
+    })?;
+    let set_enhanced_state = Arc::clone(&state);
+    let set_enhanced = lua.create_function(move |_, enabled: i32| {
+        StartupState::write(&set_enhanced_state).set_convar(
+            b"sv_enhancedHostSupport",
+            if enabled as u8 != 0 {
+                b"true"
+            } else {
+                b"false"
+            },
+        );
+        Ok(false)
+    })?;
+    let set_convar_state = Arc::clone(&state);
+    let set_convar = lua.create_function(move |_, (name, value): (LuaString, LuaString)| {
+        StartupState::write(&set_convar_state)
+            .set_convar(c_string(&name.as_bytes()), c_string(&value.as_bytes()));
+        Ok(false)
+    })?;
+    let set_server_info =
+        lua.create_function(move |_, (name, value): (LuaString, LuaString)| {
+            StartupState::write(&state)
+                .set_server_info(c_string(&name.as_bytes()), c_string(&value.as_bytes()));
+            Ok(false)
+        })?;
+
+    let (set_game_type, set_map_name, set_enhanced, set_convar, set_server_info) = lua
+        .load(
+            r#"
+local set_game_type, set_map_name, set_enhanced, set_convar, set_server_info, native_string, native_scalar = ...
+local fail = error
+
+local function string_argument(native, hash, count)
+    local prefix = "native " .. hash .. ": "
+    return function(...)
+        local arguments = table.pack(...)
+        for index = 1, count do
+            arguments[index] = native_string(arguments[index])
+            if arguments[index] == nil then
+                fail(prefix .. "Argument at index " .. (index - 1) .. " was null.", 0)
+            end
+        end
+        return native(table.unpack(arguments, 1, count))
+    end
+end
+
+return string_argument(set_game_type, "00000000f90b7469", 1),
+    string_argument(set_map_name, "00000000b7ba82dc", 1),
+    function(value) return set_enhanced(native_scalar(value)) end,
+    string_argument(set_convar, "00000000341b16d2", 2),
+    string_argument(set_server_info, "000000009338d547", 2)
+"#,
+        )
+        .set_name("Startup console variable setters")
+        .call::<(Function, Function, Function, Function, Function)>(
+            (
+                set_game_type,
+                set_map_name,
+                set_enhanced,
+                set_convar,
+                set_server_info,
+                string_argument(lua)?,
+                scalar_argument(lua, 0xf97b_1c93)?,
+            ),
+        )?;
+
+    globals.raw_set("SetGameType", set_game_type)?;
+    globals.raw_set("SetMapName", set_map_name)?;
+    globals.raw_set("EnableEnhancedHostSupport", set_enhanced)?;
+    globals.raw_set("SetConvar", set_convar)?;
+    globals.raw_set("SetConvarServerInfo", set_server_info)
 }
 
-fn parse_integer(value: &str) -> Option<i32> {
-    if value.eq_ignore_ascii_case("true") {
+fn parse_integer(value: &[u8]) -> Option<i32> {
+    if value.eq_ignore_ascii_case(b"true") {
         return Some(1);
     }
-    if value.eq_ignore_ascii_case("false") {
+    if value.eq_ignore_ascii_case(b"false") {
         return Some(0);
     }
 
-    // std::stoi in the reference server accepts a signed decimal prefix.
-    let value = value.trim_start_matches(|ch| matches!(ch, '\x09'..='\x0d' | ' '));
-    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
-    let consumed = digits.bytes().take_while(u8::is_ascii_digit).count();
-    let sign = value.len() - digits.len();
-    value[..sign + consumed].parse().ok()
+    console_decimal(value)
 }
 
-fn parse_float(value: &str) -> Option<f32> {
+fn parse_float(value: &[u8]) -> Option<f32> {
+    let value = match std::str::from_utf8(value) {
+        Ok(value) => value,
+        Err(error) => std::str::from_utf8(&value[..error.valid_up_to()]).ok()?,
+    };
     let value = value.trim_start_matches(|ch| matches!(ch, '\x09'..='\x0d' | ' '));
     let bytes = value.as_bytes();
     let sign_len = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
@@ -254,6 +333,9 @@ fn parse_hex_exponent(suffix: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    use crate::config::ServerConfig;
 
     #[test]
     fn hex_float_rounds_once_to_the_stock_f32_bits() {
@@ -270,19 +352,23 @@ mod tests {
             ("-0xjunk", Some(0x8000_0000)),
         ];
         for (input, expected) in cases {
-            assert_eq!(parse_float(input).map(f32::to_bits), expected, "{input}");
+            assert_eq!(
+                parse_float(input.as_bytes()).map(f32::to_bits),
+                expected,
+                "{input}"
+            );
         }
 
         let long = format!("0x1{}p-1120", "0".repeat(280));
-        assert_eq!(parse_float(&long), Some(1.0));
+        assert_eq!(parse_float(long.as_bytes()), Some(1.0));
         let long = format!("0x{}p-1200", "f".repeat(300));
-        assert_eq!(parse_float(&long), Some(1.0));
+        assert_eq!(parse_float(long.as_bytes()), Some(1.0));
     }
 
     #[test]
     fn uses_stock_string_coercion_defaults_and_return_types() -> mlua::Result<()> {
         let lua = Lua::new();
-        let values = HashMap::from([
+        let values: HashMap<String, String> = HashMap::from([
             ("case_test".into(), "Mixed Case".into()),
             ("binary_text".into(), "head\0tail".into()),
             ("yes".into(), "TRUE".into()),
@@ -306,7 +392,11 @@ mod tests {
             ("float_nan".into(), "nan(payload)".into()),
             ("float_infinity".into(), "-infinity".into()),
         ]);
-        register(&lua, &lua.globals(), Rc::new(values))?;
+        let state = StartupState::new(&ServerConfig::default());
+        for (name, value) in values {
+            StartupState::write(&state).set_convar(name.as_bytes(), value.as_bytes());
+        }
+        register(&lua, &lua.globals(), state)?;
         lua.load(
             r#"
 assert(GetConvar("CASE_TEST\0ignored", false) == "Mixed Case")
@@ -387,6 +477,33 @@ for _, pair in ipairs({
     local ok, message = pcall(pair[1], nil)
     assert(not ok and message == "native " .. pair[2] .. ": Argument at index 0 was null.")
 end
+
+assert(SetGameType("game_type\0ignored") == false)
+assert(GetConvar("gametype") == "game_type")
+assert(SetMapName(true) == false)
+assert(GetConvar("mapname") == "true")
+assert(SetConvar("mixed_case", setmetatable({}, {__tostring = function() return "coerced" end})) == false)
+assert(GetConvar("MIXED_CASE") == "coerced")
+assert(SetConvar("nul_name\0ignored", "nul_value\0ignored") == false)
+assert(GetConvar("nul_name") == "nul_value")
+assert(SetConvar("binary_value", "\255byte") == false)
+assert(GetConvar("binary_value") == "\255byte")
+assert(SetConvarServerInfo("NativePublic", "registered") == false)
+assert(GetConvar("nativepublic") == "registered")
+assert(SetConvar("NativePublic", "updated") == false)
+assert(GetConvar("nativepublic") == "updated")
+assert(SetConvar("private_only", "private") == false)
+assert(GetConvar("private_only") == "private")
+
+local function assert_setter_error(expected, callback, ...)
+    local ok, message = pcall(callback, ...)
+    assert(not ok and message == expected, tostring(message))
+end
+
+assert_setter_error("native 00000000f90b7469: Argument at index 0 was null.", SetGameType)
+assert_setter_error("native 00000000b7ba82dc: Argument at index 0 was null.", SetMapName, false)
+assert_setter_error("native 00000000341b16d2: Argument at index 1 was null.", SetConvar, "missing_value")
+assert_setter_error("native 000000009338d547: Argument at index 1 was null.", SetConvarServerInfo, "missing_public")
 "#,
         )
         .exec()
