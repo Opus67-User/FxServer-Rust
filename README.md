@@ -148,6 +148,7 @@ remain pending.
 | `IsDuplicityVersion()` | Integer `1`, which is truthy in Lua. |
 | `GetGameBuildNumber()` | Integer `0` in Windows FXServer build 38781, including with `sv_enforceGameBuild 3258`. |
 | `GetGameName()` | String `"fxserver"`. |
+| `GetGameTimer()` | Elapsed server time as a Lua integer in milliseconds. Resource VMs read the same monotonic clock. |
 | `GetHashKey(model)` | Signed 32-bit Jenkins one-at-a-time hash of the model name, with ASCII case folding and C-string termination. |
 
 The Lua test expectations are derived from the generated wrappers in Windows

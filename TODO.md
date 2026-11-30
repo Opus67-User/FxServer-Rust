@@ -5,7 +5,7 @@ FXServer build **38781**. The [native inventory](docs/server-native-inventory.cs
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 17 of 385 named Lua bindings. The other 368 are pending.** The native
+**The startup runtime exposes 18 of 385 named Lua bindings. The other 367 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -17,7 +17,7 @@ tracked by the release gates below. See the
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 17 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 18 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 50 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare resource enumeration in stock registry order with identical startup inputs, including a 73-resource cohort.
@@ -25,7 +25,7 @@ tracked by the release gates below. See the
 - [x] Run the 23-case Lua probe against the actual reference executable and reproduce the resource count and ordering differences.
 - [x] Compare 16 live edge cases for `GetHashKey()` and `GetResourceState()`, including coercion, embedded NUL bytes, signed hashes, and case-sensitive names.
 - [x] Re-run the same HTTP and Lua benchmark after optimizing both natives. In the repeated-name and own-resource workloads, Rust was 1.73× and 1.82× faster, respectively, than the prior Rust release build.
-- [x] Pass all 28 Rust tests in debug and release, plus the 5 Python parity-comparator tests.
+- [x] Pass all 30 Rust tests in debug and release on Windows, plus the 5 Python parity-comparator tests.
 
 ## Resolve differences already measured
 
@@ -63,7 +63,7 @@ tracked by the release gates below. See the
 - [ ] Implement state bags, change handlers, replication, entity handles and ownership, and routing buckets.
 - [ ] Make the 78 inventoried OneSync RPC entries callable through the appropriate client or entity context. Verify their return values, failure paths, synchronization, and side effects using real connected clients.
 - [ ] Validate status responses as players connect and resources change. The current prototype publishes startup data.
-- [ ] Track Cfx Lua runtime helpers and any JavaScript and C# host compatibility separately from the named Lua native count.
+- [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
 
 ## Release gates
 
@@ -190,7 +190,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetGameBuildNumber`
 - [x] `GetGameName`
 - [ ] `GetGamePool`
-- [ ] `GetGameTimer`
+- [x] `GetGameTimer`
 - [x] `GetHashKey`
 - [ ] `GetHeliBodyHealth`
 - [ ] `GetHeliDisableExplodeFromBodyDamage`
