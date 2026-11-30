@@ -334,7 +334,10 @@ mod tests {
                 expected
             );
         }
-        assert_eq!(parse_float("-0e999999999").map(f32::to_bits), Some(0x8000_0000));
+        assert_eq!(
+            parse_float("-0e999999999").map(f32::to_bits),
+            Some(0x8000_0000)
+        );
     }
 
     #[test]
