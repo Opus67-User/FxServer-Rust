@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 25 of 385 named Lua bindings. The other 360 are pending.** The native
+**The startup runtime exposes 40 of 385 named Lua bindings. The other 345 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -17,7 +17,7 @@ tracked by the release gates below. See the
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 25 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 40 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 50 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare resource enumeration in stock registry order with identical startup inputs, including a 73-resource cohort.
@@ -66,8 +66,9 @@ tracked by the release gates below. See the
 - [x] Share startup changes from `SetGameType`, `SetMapName`, `EnableEnhancedHostSupport`, `SetConvar`, and `SetConvarServerInfo` across Lua resources and publish the resulting HTTP status.
 - [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
 - [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
-- [ ] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, type mismatches, and iteration handle cleanup. [Server KVP handlers][upstream-kvp]
-- [ ] Verify durable KVP writes, `*NoSync` writes, and `FlushResourceKvp` across resource and server restarts. Compare synchronized writes, explicit flushes, and deletion of previously persisted keys. [Server KVP handlers][upstream-kvp]
+- [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
+- [x] Reopen typed resource KVP in a new server process after synchronized writes and an explicit `FlushResourceKvp`. Verify `*NoSync` readback and deletion of persisted keys. [Server KVP handlers][upstream-kvp]
+- [ ] Verify KVP behavior during live resource stop and restart and compare interrupted writes before an explicit flush. [Server KVP handlers][upstream-kvp]
 - [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
 
 ## Client sessions and resource delivery
@@ -195,8 +196,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `DeleteColshape`
 - [ ] `DeleteEntity`
 - [ ] `DeleteFunctionReference`
-- [ ] `DeleteResourceKvp`
-- [ ] `DeleteResourceKvpNoSync`
+- [x] `DeleteResourceKvp`
+- [x] `DeleteResourceKvpNoSync`
 - [ ] `DeleteTrain`
 - [ ] `DoesBoatSinkWhenWrecked`
 - [ ] `DoesColshapeExist`
@@ -208,12 +209,12 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `DropPlayer`
 - [ ] `DuplicateFunctionReference`
 - [x] `EnableEnhancedHostSupport`
-- [ ] `EndFindKvp`
+- [x] `EndFindKvp`
 - [ ] `EnsureEntityStateBag`
 - [ ] `ExecuteCommand`
-- [ ] `FindKvp`
+- [x] `FindKvp`
 - [ ] `FlagServerAsPrivate`
-- [ ] `FlushResourceKvp`
+- [x] `FlushResourceKvp`
 - [ ] `FormatStackTrace`
 - [ ] `FreezeEntityPosition`
 
@@ -338,9 +339,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetRegisteredCommands`
 - [x] `GetResourceByFindIndex`
 - [ ] `GetResourceCommands`
-- [ ] `GetResourceKvpFloat`
-- [ ] `GetResourceKvpInt`
-- [ ] `GetResourceKvpString`
+- [x] `GetResourceKvpFloat`
+- [x] `GetResourceKvpInt`
+- [x] `GetResourceKvpString`
 - [x] `GetResourceMetadata`
 - [x] `GetResourcePath`
 - [x] `GetResourceState`
@@ -523,12 +524,12 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetPlayerName`
 - [ ] `SetPlayerRoutingBucket`
 - [ ] `SetPlayerWantedLevel`
-- [ ] `SetResourceKvp`
-- [ ] `SetResourceKvpFloat`
-- [ ] `SetResourceKvpFloatNoSync`
-- [ ] `SetResourceKvpInt`
-- [ ] `SetResourceKvpIntNoSync`
-- [ ] `SetResourceKvpNoSync`
+- [x] `SetResourceKvp`
+- [x] `SetResourceKvpFloat`
+- [x] `SetResourceKvpFloatNoSync`
+- [x] `SetResourceKvpInt`
+- [x] `SetResourceKvpIntNoSync`
+- [x] `SetResourceKvpNoSync`
 - [ ] `SetRoutingBucketEntityLockdownMode`
 - [ ] `SetRoutingBucketPopulationEnabled`
 - [ ] `SetStateBagValue`
@@ -542,7 +543,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetVehicleDoorBroken`
 - [ ] `SetVehicleDoorsLocked`
 - [ ] `SetVehicleNumberPlateText`
-- [ ] `StartFindKvp`
+- [x] `StartFindKvp`
 - [ ] `StartResource`
 - [ ] `StateBagHasKey`
 - [ ] `StopResource`

@@ -170,11 +170,30 @@ and Rust matched 22 Lua observations and the selected `/dynamic.json` and
 `/info.json` fields. The cases cover a second resource reading the same
 values, server-info visibility, string coercion, NUL truncation, binary
 values, and the single boolean `false` returned by each setter. Protected
-stock calls and native unit tests also cover null argument errors.
+stock calls and native unit tests also cover null argument errors. A separate
+12-case probe matched the boolean and integral convar assignment forms.
 
 The HTTP status is serialized after startup scripts finish. Replication,
 listeners, and changes made from post-startup callbacks require the live
 console and resource runtime. [Server resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
+
+### Resource key-value storage
+
+All 15 inventoried resource KVP bindings are available at Lua startup.
+The Windows comparison with FXServer 38781 matched 55 observations across
+typed reads and writes, NUL termination and binary values, missing keys,
+deletion, iterator snapshots and slot reuse, cross-resource isolation,
+and reopening flushed values in a second server process. The numeric
+cases include integer and float argument slots, integral float storage,
+and negative-zero normalization. [Server KVP handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerKVScriptFunctions.cpp) · [Pinned MessagePack float encoder](https://github.com/msgpack/msgpack-c/blob/8824c626b4c05698ec94ed77ababd64457f5574e/include/msgpack/v1/pack.hpp#L1055-L1073)
+
+Rust opens an SQLite database on the first KVP operation, in
+`db/<sv_kvsName>/kvp.sqlite3` relative to the server configuration directory.
+The startup probe confirmed that a Lua assignment before the first KVP call
+selects the database and that later assignments keep the open database.
+Stock uses RocksDB, so existing stock database files require a separate
+migration. Live resource restart and unflushed interruption behavior remain
+open for comparison.
 
 ## Verify or regenerate
 

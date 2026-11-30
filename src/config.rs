@@ -133,6 +133,8 @@ impl StartupState {
 pub(crate) struct ServerConfig {
     pub(crate) bind: SocketAddr,
     pub(crate) resources_dir: PathBuf,
+    #[serde(skip)]
+    pub(crate) server_root: PathBuf,
     pub(crate) start_resources: Vec<String>,
     pub(crate) resource_write_permissions: BTreeMap<String, Vec<String>>,
     hostname: String,
@@ -151,6 +153,7 @@ impl Default for ServerConfig {
             mapname: None,
             max_clients: 30,
             resources_dir: PathBuf::from("resources"),
+            server_root: PathBuf::from("."),
             start_resources: Vec::new(),
             resource_write_permissions: BTreeMap::new(),
             convars: BTreeMap::new(),
@@ -168,8 +171,15 @@ impl ServerConfig {
             .validate()
             .with_context(|| format!("invalid configuration {}", path.display()))?;
 
+        let directory = path
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        config.server_root = directory
+            .canonicalize()
+            .with_context(|| format!("cannot resolve server directory {}", directory.display()))?;
+
         if config.resources_dir.is_relative() {
-            let directory = path.parent().unwrap_or_else(|| Path::new("."));
             config.resources_dir = directory.join(&config.resources_dir);
         }
 

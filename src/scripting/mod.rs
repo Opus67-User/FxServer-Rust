@@ -22,6 +22,8 @@ use crate::{
     resources::{ResourceCatalog, ResourceDefinition},
 };
 
+use self::natives::kvp::KvpStore;
+
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
 const MAX_INSTRUCTIONS: u32 = 1_000_000;
@@ -203,6 +205,7 @@ impl ScriptRuntime {
         }
 
         let write_permissions = Rc::new(config.resource_write_permissions.clone());
+        let kvp_store = Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state)));
         let mut resources = HashMap::with_capacity(requested.len());
         for requested_name in requested {
             let (name, resource) = script_resources
@@ -218,6 +221,7 @@ impl ScriptRuntime {
                 Rc::clone(&script_resources),
                 Arc::clone(&state),
                 Rc::clone(&write_permissions),
+                Rc::clone(&kvp_store),
             )
             .with_context(|| format!("could not start resource {name:?}"))?;
             resource.status.set(ResourceState::Started)?;
@@ -248,9 +252,10 @@ fn start_resource(
     resources: Rc<ScriptResources>,
     state: SharedStartupState,
     write_permissions: Rc<BTreeMap<String, Vec<String>>>,
+    kvp_store: Rc<KvpStore>,
 ) -> Result<Lua> {
     let lua = new_vm()?;
-    natives::register(&lua, name, resources, state, write_permissions)?;
+    natives::register(&lua, name, resources, state, write_permissions, kvp_store)?;
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
