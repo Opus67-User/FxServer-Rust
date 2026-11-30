@@ -54,19 +54,19 @@ comparisons](docs/native-compatibility.md).
 
 ## Performance benchmark
 
-The previous Rust build (`18761fb22`) and the journal-flush build (`8ca2e8350`) ran on the same Windows host against FXServer 38781. Each median pools nine measured batches per launch order after warm-up.
+Windows release measurements compare the previous Rust build (`49d75df1c`), the optimized build (`130620722`) and stock FXServer 38781. Each Lua median pools nine measured batches per launch order after warm-up.
 
 | Lua workload | Previous Rust (ms) | FXServer (ms) | Updated Rust (ms) |
 | --- | ---: | ---: | ---: |
-| Write and read 2,000 retained integer keys, including flush | 13.935 | 9.706 | 7.421 |
-| Write, read, delete and verify, including flush | 11.121 | 18.241 | 11.704 |
-| Write, read, delete and verify | 9.600 | 16.378 | 9.527 |
-| Typed KVP reads | 4.632 | 10.597 | 4.229 |
-| Repeated KVP prefix scans | 2.639 | 2.905 | 2.556 |
-| Markerless integer convar by hash | 0.442 | 0.698 | 0.421 |
-| Eight mixed natives by hash | 0.767 | 0.763 | 0.759 |
+| Write, read, delete and verify, including flush | 11.643 | 17.870 | 10.640 |
+| Write and read 2,000 retained integer keys, including flush | 7.362 | 9.512 | 6.515 |
+| Write, read, delete and verify | 9.714 | 15.231 | 8.715 |
+| Typed KVP reads | 4.424 | 8.959 | 4.268 |
+| Repeated KVP prefix scans | 2.562 | 2.954 | 2.494 |
+| Markerless integer convar by hash | 0.422 | 0.693 | 0.424 |
+| Eight mixed natives by hash | 0.764 | 0.809 | 0.756 |
 
-Rust took **24% less time than FXServer** to write, read and flush 2,000 retained keys. Rust led in both launch orders. The mutation-and-delete case with flush was 5% slower than the previous Rust build. After forced process termination, both servers recovered all 2,000 values. [Full Lua and HTTP timings](docs/benchmarks.md#flush-with-2000-retained-keys) · [Recovery probe](docs/native-compatibility.md#resource-key-value-storage)
+The write/delete loop including flush improved by **8.6%** from the freshly measured Rust baseline. Stock-first Rust medians fell from 11.635 to 10.855 ms and Rust-first medians fell from 11.651 to 10.607 ms. The 2,000 retained keys also flushed faster in both launch orders. Every flush batch yielded 2,001,000. [Full native and HTTP timings](docs/benchmarks.md#kvp-mutation-reads-and-flush)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.

@@ -1,5 +1,42 @@
 # FXServer performance benchmarks
 
+## KVP mutation reads and flush
+
+Windows release measurements compare the previous Rust build (`49d75df1c`), the optimized build (`130620722`) and stock FXServer 38781. Each Lua median pools nine measured batches per launch order after warm-up.
+
+| Lua workload | Previous Rust (ms) | FXServer (ms) | Updated Rust (ms) |
+| --- | ---: | ---: | ---: |
+| Write, read, delete and verify, including flush | 11.643 | 17.870 | 10.640 |
+| Write and read 2,000 retained integer keys, including flush | 7.362 | 9.512 | 6.515 |
+| Markerless integer convar by hash | 0.422 | 0.693 | 0.424 |
+| Convar by hash with an integer marker | 0.434 | 0.709 | 0.435 |
+| Integer arithmetic | 0.312 | 0.183 | 0.359 |
+| Repeated model hash | 2.959 | 2.820 | 2.869 |
+| Integer convar | 7.986 | 10.169 | 7.797 |
+| Resource state | 2.893 | 3.918 | 2.836 |
+| Mixed Lua arithmetic | 2.037 | 1.302 | 2.035 |
+| Eight mixed natives by name | 0.934 | 1.129 | 0.939 |
+| Eight mixed natives by hash | 0.764 | 0.809 | 0.756 |
+| Resource registry | 24.654 | 28.570 | 24.917 |
+| Typed KVP reads | 4.424 | 8.959 | 4.268 |
+| Write, read, delete and verify | 9.714 | 15.231 | 8.715 |
+| Repeated KVP prefix scans | 2.562 | 2.954 | 2.494 |
+| Binary file reads | 137.114 | 164.321 | 130.981 |
+| Bcrypt verification | 271.894 | 250.164 | 264.645 |
+
+The write/delete loop including flush improved by **8.6%** from the freshly measured Rust baseline. Stock-first Rust medians fell from 11.635 to 10.855 ms and Rust-first medians fell from 11.651 to 10.607 ms. The 2,000 retained keys also flushed faster in both launch orders. Every flush batch yielded 2,001,000. Short mutations reuse the key buffer. Reads of the last successfully appended journal record can use its existing bytes, including the deletion marker. Integer writes encode the same MessagePack representation in a five-byte stack buffer. The journal still receives each record before the native returns. Both servers matched all 13 recovery observations, including independent readback of all 2,000 retained keys following process termination.
+
+The full suite measured 57,344 loopback requests per build comparison. The HTTP table reports medians of 14 trials per runtime and condition. The standard release and stock runs used the same host and inputs. Some build and verification activity overlapped the baseline full suite; small differences outside the isolated flush workloads can include scheduling noise. All Lua checksums matched.
+
+| Mode/workers | FXServer req/s | Rust req/s | FXServer p50 / p95 (ms) | Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| keep_alive/1 | 553 | 6,458 | 0.307 / 13.830 | 0.057 / 0.112 |
+| keep_alive/8 | 7,584 | 14,523 | 0.531 / 1.625 | 0.441 / 1.029 |
+| keep_alive/32 | 10,483 | 14,123 | 2.092 / 6.802 | 1.643 / 4.547 |
+| new_tcp/1 | 83 | 78 | 14.295 / 25.411 | 14.994 / 25.181 |
+| new_tcp/8 | 4,023 | 5,810 | 1.132 / 1.965 | 1.113 / 1.896 |
+| new_tcp/32 | 6,574 | 6,082 | 4.473 / 7.378 | 4.294 / 7.233 |
+
 ## Flush with 2,000 retained keys
 
 The previous Rust build (`18761fb22`) and the journal-flush build (`8ca2e8350`) ran on the same Windows host against FXServer 38781. Each median pools nine measured batches per launch order after warm-up.
