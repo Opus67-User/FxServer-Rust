@@ -1,0 +1,7 @@
+bind = "127.0.0.1:0"
+resources_dir = "native_invoke"
+start_resources = ["hash_probe"]
+
+[convars]
+mixed = "-17suffix"
+decimal = "1.25"
