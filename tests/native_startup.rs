@@ -14,7 +14,7 @@ const COMPLETION_GROUPS: [&str; 6] = [
     "GetConvar, GetConvarInt, GetConvarBool",
     "GetGameBuildNumber, GetConvarFloat",
     "GetNumResourceMetadata, GetResourceMetadata",
-    "GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile",
+    "GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile, SaveResourceFile",
 ];
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 

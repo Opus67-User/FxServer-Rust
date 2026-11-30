@@ -36,6 +36,10 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 The Rust server has named Lua bindings for **19 of 385** canonical natives in
 the startup runtime. The other 366 are pending.
 
+The startup test checks that every canonical name marked in the TODO
+checklist resolves to a Lua function and that every registered canonical
+entry is marked.
+
 | Lua natives | Behavior covered locally |
 | --- | --- |
 | `GetCurrentResourceName`, `GetResourceState` | Owning resource, startup states, and manifest `provide` aliases. Runtime stop and restart transitions remain pending. |
@@ -80,7 +84,7 @@ the stock `citizen/system_resources` directory for discovery.
 
 | Comparison | Result |
 | --- | --- |
-| Checked-in startup fixture | 62 of 62 typed outcomes and all completion markers matched. The fixture checks timer and instance ID properties, resource paths, and reads from active and stopped resources. |
+| Checked-in startup fixture | 63 of 63 typed outcomes and all completion markers matched across the 19 bound names. The fixture checks timer and instance ID properties, resource paths, reads from active and stopped resources, and the write result for a missing resource. |
 | Extended startup fixture | 39 of 39 typed outcomes matched, including full six-resource ordering, aliases, manifest metadata, path spelling, and binary file operations. |
 | Registry growth | Both runtimes enumerated 73 resources in the same order. |
 | Lua binding errors and coercion | 14 of 14 values and errors matched in the stock startup VM and an isolated Rust binding VM with protected calls enabled. |

@@ -23,6 +23,7 @@ CASE_IDS = frozenset({
     "file.contents",
     "file.missing",
     "file.stopped_resource_read",
+    "file.missing_resource_write",
     "convar.float_decimal",
     "convar.float_hex",
     "convar.float_hex_invalid",
@@ -73,7 +74,7 @@ CASE_IDS = frozenset({
     "convar.true_default",
 })
 PASS_GROUPS = frozenset({
-    "GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile",
+    "GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile, SaveResourceFile",
     "GetGameBuildNumber, GetConvarFloat",
     "GetNumResourceMetadata, GetResourceMetadata",
     "IsDuplicityVersion, GetGameName, GetHashKey",

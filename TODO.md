@@ -18,7 +18,7 @@ tracked by the release gates below. See the
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
 - [x] Expose 19 named Lua natives during resource startup. Each is checked individually in the inventory below.
-- [x] Compare all 62 checked-in Lua scenarios with equivalent resource registries against the reference executable.
+- [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
 - [x] Compare resource enumeration in stock registry order with identical startup inputs, including a 73-resource cohort.
@@ -101,7 +101,9 @@ tracked by the release gates below. See the
 
 ## Release gates
 
-- [ ] Bind every canonical name and all four aliases in the pinned inventory. Run a runtime audit for missing names.
+- [x] Audit the checked canonical names against the functions registered in a startup Lua VM.
+- [x] Exercise all 19 currently implemented names in the checked-in stock startup comparison.
+- [ ] Bind every canonical name and all four aliases in the pinned inventory. Audit the full Lua surface.
 - [ ] Maintain a live comparison case for every implemented native. Cover ordinary input, edge input, and state transitions or client effects where applicable.
 - [ ] Pass the full reference comparison with equivalent configuration, resource registry, and client scenarios. Record the exact FXServer build, Rust revision, platform, and comparison output.
 - [ ] Keep a repeatable two-client test session for the shipped protocol and OneSync modes. Record the client build, fixtures, settings, and which normal and failure scenarios passed against stock.

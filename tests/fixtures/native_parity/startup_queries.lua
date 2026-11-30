@@ -21,5 +21,6 @@ assert(record("file.contents", content) == "fxserver-parity\n" or content == "fx
 assert(record("file.missing", LoadResourceFile(resource, "missing-probe-data.txt")) == nil)
 local stopped_manifest = LoadResourceFile("native_parity_stopped", "fxmanifest.lua")
 assert(record("file.stopped_resource_read", stopped_manifest:find("available while stopped", 1, true) ~= nil))
+assert(record("file.missing_resource_write", SaveResourceFile("fxserver_rust_missing_path", "unused.txt", "data", -1)) == false)
 
-print("[native-parity] passed GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile")
+print("[native-parity] passed GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile, SaveResourceFile")
