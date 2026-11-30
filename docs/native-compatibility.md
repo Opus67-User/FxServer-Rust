@@ -100,6 +100,15 @@ including lookup of a stopped resource. Stock returned integer zero from
 GetGameBuildNumber with the default settings and with the enforced build
 set to 3258. Further convar and manifest edge cases remain open.
 
+### Hexadecimal convar rounding
+
+Ten additional inputs matched FXServer 38781 bit for bit when read through
+`GetConvarFloat()` with a default of 9.25. The cases cover normal halfway
+rounding, the smallest subnormal's rounding boundary, the maximum finite
+value, overflow and underflow defaults, signed zero, and a long significand
+with a compensating exponent. The Rust parser retains the leading bits and a
+sticky bit, then rounds directly to f32.
+
 ## Verify or regenerate
 
 Use Python 3.11 or newer. The offline check verifies the checked-in snapshot
