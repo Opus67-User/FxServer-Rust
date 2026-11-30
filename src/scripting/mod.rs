@@ -832,6 +832,35 @@ fixture_verified = true
     }
 
     #[test]
+    fn counts_instructions_across_chunks_and_metamethod_calls() -> Result<()> {
+        let lua = new_vm()?;
+        lua.set_app_data(InstructionBudget(Cell::new(HOOK_INTERVAL)));
+        lua.load("local total = 0; for _ = 1, 100 do total = total + 1 end; first = total")
+            .exec()?;
+        let error = lua
+            .load(
+                r#"
+                    local arg = setmetatable({}, { __add = function(_, value)
+                        executed = value
+                        return 0
+                    end })
+                    for i = 1, 1000 do
+                        local result = arg + i
+                    end
+                "#,
+            )
+            .exec()
+            .expect_err("instruction budget must carry across Lua chunks");
+        assert!(
+            format!("{error:#}").contains("Lua instruction budget exceeded"),
+            "{error:#}"
+        );
+        assert_eq!(lua.globals().get::<i64>("first")?, 100);
+        assert_eq!(lua.globals().get::<i64>("executed")?, 130);
+        Ok(())
+    }
+
+    #[test]
     fn continues_with_later_scripts_after_a_lua_failure() -> Result<()> {
         let root = tempfile::tempdir()?;
         let directory = root.path().join("broken");

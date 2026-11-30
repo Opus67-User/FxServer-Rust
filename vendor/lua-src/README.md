@@ -1,0 +1,13 @@
+# Vendored Lua 5.4.9
+
+FxServer-Rust uses the Lua 5.4.9 sources and build helper from the
+`lua-src` 551.1.1 crate. The original crates.io archive has SHA-256
+`fc850974ab58b3b4bb65ac2415a077861a1c16b087629ee01cd04ccb9c82be61`.
+This copy includes the sources for the Lua version selected by the server.
+The upstream license and source headers accompany the copy.
+
+In `lua-5.4.9/lvm.c`, the fetch loop handles the most common count-only
+hook case inline. Each fetch still decrements the counter and saves the
+next instruction pointer. The full hook handler still runs when the
+counter expires or the hook mask differs. The build helper marks the
+source directory as an input so Cargo recompiles these files after edits.

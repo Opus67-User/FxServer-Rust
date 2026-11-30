@@ -23,3 +23,6 @@ tempfile = "3"
 
 [build-dependencies]
 cc = "1"
+
+[patch.crates-io]
+lua-src = { path = "vendor/lua-src" }
