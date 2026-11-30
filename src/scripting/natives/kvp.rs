@@ -212,21 +212,44 @@ impl KvpStore {
             .context("could not write resource KVP")
     }
 
+    fn put_int(&self, resource: &str, key: &[u8], value: i32, sync: bool) -> Result<()> {
+        let mut buffer = std::io::Cursor::new([0; 5]);
+        rmp_serde::encode::write(&mut buffer, &value)?;
+        self.put(
+            resource,
+            key,
+            &buffer.get_ref()[..buffer.position() as usize],
+            sync,
+        )
+    }
+
     fn mutate(&self, resource: &str, key: &[u8], value: Option<&[u8]>, sync: bool) -> Result<()> {
-        let full_key = Self::full_key(resource, key);
+        let mut cache = self.read_cache.borrow_mut();
+        let ReadCache {
+            key: full_key,
+            values,
+        } = &mut *cache;
+        let mut large_key = Vec::new();
+        let full_key = if key.len() > MAX_CACHED_KEY_BYTES {
+            &mut large_key
+        } else {
+            full_key
+        };
+        Self::write_key(full_key, resource, c_string(key));
         let db = self.connection()?;
         let mut journal = db.journal.borrow_mut();
-        if sync || !journal.record(&db.sql, &full_key, value)? {
+        if sync || !journal.record(&db.sql, full_key, value)? {
             journal.checkpoint(&db.sql)?;
             if let Some(value) = value {
                 db.sql
                     .prepare_cached(UPSERT)?
-                    .execute(params![full_key, value])?;
+                    .execute(params![&*full_key, value])?;
             } else {
-                db.sql.prepare_cached(DELETE)?.execute([&full_key])?;
+                db.sql.prepare_cached(DELETE)?.execute([&*full_key])?;
             }
         }
-        self.invalidate(&full_key);
+        values.remove(full_key);
+        self.invalidate_snapshot(full_key);
         Ok(())
     }
 
@@ -251,7 +274,11 @@ impl KvpStore {
         };
         let connection = self.connection().map_err(mlua::Error::external)?;
         let full_key = key.as_ref().unwrap_or(&cache.key);
-        if let Some(pending) = connection.journal.borrow().pending.get(full_key) {
+        let journal = connection.journal.borrow();
+        if let Some(latest) = journal.latest(full_key) {
+            return latest.map(decode).transpose();
+        }
+        if let Some(pending) = journal.pending.get(full_key) {
             if let Some(value) = pending {
                 if key.is_none() {
                     cache.insert(value);
@@ -290,8 +317,7 @@ impl KvpStore {
             .context("could not delete resource KVP")
     }
 
-    fn invalidate(&self, key: &[u8]) {
-        self.read_cache.borrow_mut().values.remove(key);
+    fn invalidate_snapshot(&self, key: &[u8]) {
         let mut snapshot = self.find_snapshot.borrow_mut();
         if snapshot
             .as_ref()
@@ -536,12 +562,7 @@ pub(super) fn register(
     let set_int_resource = resource.to_owned();
     let set_int = lua.create_function(move |_, (key, value): (LuaString, i32)| {
         set_int_store
-            .put(
-                &set_int_resource,
-                &key.as_bytes(),
-                &rmp_serde::to_vec(&value).map_err(mlua::Error::external)?,
-                true,
-            )
+            .put_int(&set_int_resource, &key.as_bytes(), value, true)
             .map_err(mlua::Error::external)?;
         Ok(Value::Boolean(false))
     })?;
@@ -549,12 +570,7 @@ pub(super) fn register(
     let set_int_no_resource = resource.to_owned();
     let set_int_no_sync = lua.create_function(move |_, (key, value): (LuaString, i32)| {
         set_int_no_store
-            .put(
-                &set_int_no_resource,
-                &key.as_bytes(),
-                &rmp_serde::to_vec(&value).map_err(mlua::Error::external)?,
-                false,
-            )
+            .put_int(&set_int_no_resource, &key.as_bytes(), value, false)
             .map_err(mlua::Error::external)?;
         Ok(Value::Boolean(false))
     })?;
@@ -837,6 +853,36 @@ mod tests {
             journal.pending.get(b"res:probe:other".as_slice()),
             Some(&None)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn integer_reads_follow_the_latest_frame_and_subsequent_sql_writes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        for value in [
+            i32::MIN,
+            -32769,
+            -129,
+            -33,
+            -32,
+            0,
+            127,
+            128,
+            256,
+            65536,
+            i32::MAX,
+        ] {
+            store.put_int("probe", b"key", value, false)?;
+            let encoded = store.get("probe", b"key", |v| Ok(v.to_vec()))?;
+            assert_eq!(encoded, Some(rmp_serde::to_vec(&value)?));
+        }
+        store.put_int("probe", b"key", 9, true)?;
+        assert_eq!(store.get("probe", b"key", decode_native_int)?, Some(9));
+        store.delete("probe", b"key", false)?;
+        assert_eq!(store.get("probe", b"key", decode_native_int)?, None);
+        store.put_int("probe", b"key", -7, true)?;
+        assert_eq!(store.get("probe", b"key", decode_native_int)?, Some(-7));
         Ok(())
     }
 

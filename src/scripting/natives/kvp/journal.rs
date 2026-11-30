@@ -78,6 +78,18 @@ impl Journal {
         })
     }
 
+    pub(super) fn latest(&self, key: &[u8]) -> Option<Option<&[u8]>> {
+        let header = self.frame.get(..8)?;
+        let key_end = 8 + key.len();
+        if header[..4] != (key.len() as u32).to_le_bytes() || self.frame.get(8..key_end)? != key {
+            return None;
+        }
+        Some(
+            (header[4..] != DELETED.to_le_bytes())
+                .then(|| &self.frame[key_end..self.frame.len() - 4]),
+        )
+    }
+
     pub(super) fn record(
         &mut self,
         db: &Connection,
@@ -104,6 +116,7 @@ impl Journal {
         let checksum = crc32fast::hash(&self.frame);
         self.frame.extend_from_slice(&checksum.to_le_bytes());
         if let Err(error) = self.file.write_all(&self.frame) {
+            self.frame.clear();
             self.usable = self
                 .file
                 .set_len(self.size as u64)
@@ -130,6 +143,7 @@ impl Journal {
     }
 
     pub(super) fn checkpoint(&mut self, db: &Connection) -> Result<()> {
+        self.frame.clear();
         ensure!(self.usable, "KVP journal requires recovery");
         if self.pending.is_empty() {
             return Ok(());
