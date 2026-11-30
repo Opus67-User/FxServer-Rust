@@ -71,6 +71,39 @@ The runtime facilities below have their own compatibility status.
 
 [Lua scheduler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua) · [Lua native loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/natives_loader.lua) · [Node.js host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-node/src/NodeScriptRuntime.cpp) · [C# host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-mono-v2/src/MonoScriptRuntime.cpp)
 
+## Bundled system resources
+
+The Windows 38781 artifact ships four resources under
+`citizen/system_resources`. A server launched with `+exec` scans the instance's
+`resources` directory first and then its bundled system directory. The extended
+stock parity run enumerated all four and reported startup for its two local
+fixtures.
+[Windows packaging](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/tools/ci/psm1/cfxPackServer.psm1#L17-L20) · [Registry scan](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp#L159-L171)
+
+| Resource | Role | Stock startup |
+| --- | --- | --- |
+| `chat` | Baseline in-game NUI chat with client and server Lua scripts. | Starts on a resource request such as `ensure chat`. The scan selects bundled `chat` by default and selects local `chat` when `resources_useSystemChat` is false. [Chat manifest](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/resources/chat/fxmanifest.lua) · [Scan filters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResourceList.cpp#L37-L100) |
+| `monitor` | txAdmin 8.1.2, the web and in-game server management platform. | For normal launches without `+exec`, the launcher selects the dedicated monitor component, which sets `monitorMode` and starts the bundled resource directly. For the game-server launch, the presence of `txAdminServerMode` in the global console context triggers `start monitor` before the configured command list executes. [Pinned txAdmin artifact](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/manifest.json) · [Launcher](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/server/launcher/src/Server.cpp#L53-L63) · [Dedicated monitor](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-monitor/src/MonitorInstance.cpp#L199-L203) · [Monitor startup](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-monitor/src/MonitorInstance.cpp#L275-L291) · [Game-server startup](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-main/src/ServerInstance.cpp#L230-L255) |
+| `yarn` | Registers a JavaScript build task that installs a resource's `package.json` dependencies when the installation marker is missing or stale. | Starts on a resource request or as a manifest dependency, including when `webpack` starts. [Yarn build task](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/resources/yarn/yarn_builder.js) |
+| `webpack` | Registers a JavaScript build task that builds assets identified by `webpack_config` metadata. | Starts on a resource request or as a manifest dependency. Its manifest declares `yarn`, which the dependency loader starts first. [Webpack build task](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/resources/webpack/webpack_builder.js) · [Webpack manifest](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/resources/webpack/fxmanifest.lua) · [Dependency loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceDependencyLoader.cpp#L25-L88) |
+
+The bundled `monitor/entrypoint.js` loads the txAdmin dashboard when
+`monitorMode` is `true` and loads the game server's heap reporter when
+`txAdminServerMode` is `true`. The startup trigger in the game-server source
+checks for the entry's presence. The scan reserves `yarn` and `webpack` for the
+system directory, and their registered build tasks can run when a resource
+starts.
+[Scan filters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResourceList.cpp#L83-L101) · [Resource build tasks](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceBuildTasks.cpp#L171-L199)
+
+FxServer-Rust discovers these manifests when the supplied resource directory
+has a sibling `citizen` directory containing `system_resources`. It applies the
+same chat selection and builder name filters. The Windows comparison covers ordinary
+discovery with the externally supplied stock files. Distribution of the
+bundled assets, txAdmin startup modes, chat with a connected client, and
+dependency-driven startup and JavaScript builds remain pending.
+[Rust discovery](../src/resources.rs) · [Rust startup](../src/scripting/mod.rs)
+
+
 ## Live comparison on Windows
 
 The Windows parity audit used the original FXServer build 38781 and the Rust
