@@ -53,7 +53,7 @@ tracked by the release gates below. See the
 - [ ] Implement `SetConvar()`, `SetConvarReplicated()`, `SetConvarServerInfo()`, and convar listener registration and removal. Test the appropriate console permissions, notifications, and visibility.
 - [ ] Port console and ACL behavior with tests for successful and denied operations.
 - [ ] Implement resource KVP storage with typed values, enumeration, deletion, flushing, and persistence across restarts.
-- [ ] Add smoke tests for real scripts that exercise multiple native families in the same resource.
+- [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
 
 ## Client networking and OneSync
 
