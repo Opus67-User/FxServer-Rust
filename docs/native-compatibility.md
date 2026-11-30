@@ -48,7 +48,7 @@ the startup runtime. The other 367 are pending.
 
 The [native parity probe](../tests/fixtures/native_parity/) exercises named Lua
 calls through real resource startup. The same probe can run on the pinned
-stock build using the setup in the [README](../README.md#native-parity-probe).
+stock build using the [reproduction steps](#reproduce-the-native-parity-probe).
 
 A parity result should identify the upstream build and exercise input
 conversion, return values and types, errors, side effects, and state
@@ -194,6 +194,49 @@ selects the database and that later assignments keep the open database.
 Stock uses RocksDB, so existing stock database files require a separate
 migration. Live resource restart and unflushed interruption behavior remain
 open for comparison.
+
+## Reproduce the native parity probe
+
+The [native parity probe](../tests/fixtures/native_parity/) exercises server
+identity, hashing, resource enumeration, resource metadata, and console
+variable reads.
+
+```sh
+cargo run --locked -- tests/native-parity.toml
+```
+
+For the same probe on stock FXServer build 38781, place `native_parity` and
+`native_parity_stopped` in its resources directory. Run the following server
+commands in order.
+
+```text
+set fxserver_rust_parity_value "-17suffix"
+set parity_decimal "  -12.5suffix"
+set parity_hex "0x1.8p+2suffix"
+set parity_hex_invalid "0x"
+set parity_hex_negative_zero "-0x.z"
+set parity_hex_above_midpoint "0x1.00000100000000000001p0"
+set parity_hex_below_midpoint "0x1.000002ffffffffffffffp0"
+set parity_underflow "1e-60"
+set parity_subnormal "1e-44"
+set parity_overflow "1e80"
+set parity_nan "NaN(payload)"
+set parity_infinity "-Infinitytail"
+ensure native_parity
+```
+
+Capture each server's console output as a separate UTF-8 log. For a matched
+registry, create a temporary Rust data directory with `native_parity` and
+`native_parity_stopped` inside `resources` and copy the reference build's
+`citizen/system_resources` directory alongside `resources`. Copy
+`tests/native-parity.toml` there, change its `resources_dir` to `"resources"`,
+and pass that copy as the Rust server's configuration path. The probe logs
+the Lua type and value of each scenario. It encodes
+string values as hexadecimal bytes so their content survives console logging.
+
+```sh
+python tools/native_parity.py stock.log rust.log
+```
 
 ## Verify or regenerate
 
