@@ -34,6 +34,8 @@ struct StartedResource {
 
 struct ScriptResources {
     states: HashMap<Rc<str>, ResourceStatus>,
+    manifests: HashMap<String, PathBuf>,
+    metadata: std::cell::RefCell<HashMap<String, Rc<manifest::Metadata>>>,
     names: Vec<Rc<str>>,
     has_snapshot: Cell<bool>,
 }
@@ -47,9 +49,33 @@ impl ScriptResources {
             .collect();
         Self {
             states,
+            manifests: names
+                .iter()
+                .filter_map(|name| {
+                    catalog
+                        .manifest(name)
+                        .map(|path| (name.to_string(), path.to_path_buf()))
+                })
+                .collect(),
+            metadata: std::cell::RefCell::new(HashMap::new()),
             names,
             has_snapshot: Cell::new(false),
         }
+    }
+
+    fn metadata(&self, name: &str) -> anyhow::Result<Option<Rc<manifest::Metadata>>> {
+        if let Some(metadata) = self.metadata.borrow().get(name) {
+            return Ok(Some(Rc::clone(metadata)));
+        }
+        let Some(path) = self.manifests.get(name) else {
+            return Ok(None);
+        };
+        let (_, path) = resolve_manifest(path)?;
+        let metadata = Rc::new(manifest::read_metadata(&path)?);
+        self.metadata
+            .borrow_mut()
+            .insert(name.to_owned(), Rc::clone(&metadata));
+        Ok(Some(metadata))
     }
 
     fn snapshot_count(&self) -> i32 {
@@ -182,22 +208,16 @@ fn start_resource(
     resources: Rc<ScriptResources>,
     convars: Rc<HashMap<String, String>>,
 ) -> Result<Lua> {
-    let root = path
-        .parent()
-        .context("manifest has no resource directory")?
-        .canonicalize()
-        .with_context(|| {
-            format!(
-                "could not resolve resource directory for {}",
-                path.display()
-            )
-        })?;
-    let path = resolve_file(&root, path)?;
-    let scripts = manifest::read(&path)?;
+    let (root, path) = resolve_manifest(path)?;
+    let manifest = manifest::read(&path)?;
+    resources
+        .metadata
+        .borrow_mut()
+        .insert(name.to_owned(), Rc::new(manifest.metadata));
 
     let lua = new_vm()?;
     natives::register(&lua, name, resources, convars)?;
-    for script in scripts {
+    for script in manifest.scripts {
         let file = resolve_file(&root, &root.join(script))?;
         exec_file(&lua, &file)?;
     }
@@ -214,6 +234,21 @@ fn resolve_file(root: &Path, path: &Path) -> Result<PathBuf> {
         path.display()
     );
     Ok(resolved)
+}
+
+fn resolve_manifest(path: &Path) -> Result<(PathBuf, PathBuf)> {
+    let root = path
+        .parent()
+        .context("manifest has no resource directory")?
+        .canonicalize()
+        .with_context(|| {
+            format!(
+                "could not resolve resource directory for {}",
+                path.display()
+            )
+        })?;
+    let path = resolve_file(&root, path)?;
+    Ok((root, path))
 }
 
 fn new_vm() -> Result<Lua> {
@@ -390,6 +425,42 @@ assert(load == nil and dofile == nil and loadfile == nil and coroutine == nil)",
 
         assert!(runtime.names().eq(["second", "first"]));
         assert!(start_scripts(&catalog, &[])?.names().next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn exposes_loaded_resource_metadata_and_zero_based_values() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let resource = root.path().join("first");
+        fs::create_dir(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "author 'Ada'\nauthor 'Grace'\nserver_script 'server.lua'\ncustom 'custom'\nvalue 'prefix\\0suffix'\nbinary '\\255'",
+        )?;
+        let stopped = root.path().join("stopped");
+        fs::create_dir(&stopped)?;
+        fs::write(
+            stopped.join("fxmanifest.lua"),
+            "custom 'available while stopped'",
+        )?;
+        fs::write(
+            resource.join("server.lua"),
+            "assert(GetNumResourceMetadata('first', 'author') == 2)\n\
+             assert(GetResourceMetadata('first', 'author', 0) == 'Ada')\n\
+             assert(GetResourceMetadata('first', 'author', 1) == 'Grace')\n\
+             assert(GetResourceMetadata('first', 'author', 2) == nil)\n\
+             assert(GetResourceMetadata('first', 'AUTHOR', 0) == nil)\n\
+             assert(GetResourceMetadata('first', 'author\\0suffix', false) == 'Ada')\n\
+             assert(GetNumResourceMetadata('missing', 'author') == 0)\n\
+             assert(GetResourceMetadata('stopped', 'custom', 0) == 'available while stopped')\n\
+             assert(GetResourceMetadata('first', 'custom', 0) == 'custom')\n\
+             assert(GetResourceMetadata('first', 'value', 0) == 'prefix')\n\
+             assert(string.byte(GetResourceMetadata('first', 'binary', 0)) == 255)\n\
+             assert(GetResourceMetadata(1, 'author', 0) == nil)",
+        )?;
+
+        let catalog = ResourceCatalog::discover(root.path())?;
+        start_scripts(&catalog, &["first"])?;
         Ok(())
     }
 
