@@ -241,7 +241,13 @@ fn start_resource(
     write_permissions: Rc<BTreeMap<String, Vec<String>>>,
 ) -> Result<Lua> {
     let lua = new_vm()?;
-    natives::register(&lua, name, resources, convars, write_permissions)?;
+    natives::register(
+        &lua,
+        name,
+        Rc::clone(&resources),
+        convars,
+        write_permissions,
+    )?;
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
@@ -255,9 +261,8 @@ fn start_resource(
         if !script.contains(".lua") && !script.contains(['*', '?']) {
             continue;
         }
-        let root = &definition.root;
-        let paths = match manifest::script_paths(root, script) {
-            Ok(paths) => paths,
+        let (root, paths) = match startup_script_paths(&resources, &definition.root, script) {
+            Ok(source) => source,
             Err(error) => {
                 eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
                 continue;
@@ -267,6 +272,7 @@ fn start_resource(
             eprintln!("resource {name:?} could not load script {script:?}: no files matched");
             continue;
         }
+        let reference = script.starts_with('@').then_some(script);
         for relative in paths {
             if !relative.to_string_lossy().contains(".lua") {
                 continue;
@@ -277,14 +283,40 @@ fn start_resource(
             {
                 break;
             }
-            let result =
-                resolve_file(root, &root.join(relative)).and_then(|file| exec_file(&lua, &file));
+            let result = resolve_file(root, &root.join(relative))
+                .and_then(|file| exec_file(&lua, &file, reference));
             if let Err(error) = result {
                 eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
             }
         }
     }
     Ok(lua)
+}
+
+fn startup_script_paths<'a>(
+    resources: &'a ScriptResources,
+    resource_root: &'a Path,
+    script: &str,
+) -> Result<(&'a Path, Vec<PathBuf>)> {
+    let Some(reference) = script.strip_prefix('@') else {
+        return Ok((
+            resource_root,
+            manifest::script_paths(resource_root, script)?,
+        ));
+    };
+    let (target_name, relative) = reference
+        .split_once('/')
+        .filter(|(name, path)| !name.is_empty() && !path.is_empty())
+        .context("expected a resource script reference in the form @resource/path")?;
+    ensure!(
+        !relative.contains(['*', '?']),
+        "resource script references require an explicit path"
+    );
+    let path = manifest::script_path(relative)?;
+    let (_, target) = resources
+        .find(target_name)
+        .with_context(|| format!("referenced resource {target_name:?} was not found"))?;
+    Ok((&target.definition.root, vec![path]))
 }
 
 fn resolve_file(root: &Path, path: &Path) -> Result<PathBuf> {
@@ -341,7 +373,7 @@ fn new_vm() -> Result<Lua> {
     Ok(lua)
 }
 
-fn exec_file(lua: &Lua, path: &Path) -> Result<()> {
+fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
     let metadata = fs::metadata(path)
         .with_context(|| format!("could not inspect Lua file {}", path.display()))?;
     ensure!(
@@ -361,8 +393,12 @@ fn exec_file(lua: &Lua, path: &Path) -> Result<()> {
         path.display()
     );
 
+    let chunk_name = match reference {
+        Some(reference) => format!("@{reference}"),
+        None => format!("@{}", path.display()),
+    };
     lua.load(source)
-        .set_name(format!("@{}", path.display()))
+        .set_name(chunk_name)
         .set_mode(ChunkMode::Text)
         .exec()
         .with_context(|| format!("could not execute Lua file {}", path.display()))
@@ -496,6 +532,64 @@ fixture_verified = true",
         assert!(runtime.names().eq(catalog.registry_names()));
         verify_resource_assertions(&runtime)?;
         assert!(start_scripts(&catalog, &[])?.names().next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn loads_explicit_resource_scripts_in_the_consuming_vm() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for (relative, contents) in [
+            ("provider/fxmanifest.lua", "provide 'provider_alias'"),
+            (
+                "provider/scripts/shared.lua",
+                "assert(GetCurrentResourceName() == 'consumer')
+assert(GetResourceState('provider') == 'stopped')
+sequence = 'shared'",
+            ),
+            (
+                "provider/scripts/server.lua",
+                "assert(GetCurrentResourceName() == 'consumer')
+assert(sequence == 'shared')
+sequence = 'server'",
+            ),
+            (
+                "provider/@scripts/aliased.lua",
+                "assert(sequence == 'server')
+sequence = 'aliased'",
+            ),
+            ("provider/globbed/unexpected.lua", "unexpected = true"),
+            (
+                "consumer/fxmanifest.lua",
+                "server_script '@provider/scripts/server.lua'
+shared_script '@provider/scripts/shared.lua'
+server_scripts {
+    '@provider/missing.lua',
+    '@unregistered/missing.lua',
+    '@provider/globbed/*.lua',
+    '@provider/../consumer/unexpected.lua',
+    '@provider_alias/@scripts/aliased.lua',
+    'verify.lua',
+}",
+            ),
+            ("consumer/unexpected.lua", "unexpected = true"),
+            (
+                "consumer/verify.lua",
+                "assert(sequence == 'aliased')
+assert(GetResourceState('provider') == 'stopped')
+assert(unexpected == nil)
+fixture_verified = true",
+            ),
+        ] {
+            let path = root.path().join(relative);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, contents)?;
+        }
+
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let runtime = start_scripts(&catalog, &["consumer"])?;
+
+        assert!(runtime.names().eq(["consumer"]));
+        verify_resource_assertions(&runtime)?;
         Ok(())
     }
 
