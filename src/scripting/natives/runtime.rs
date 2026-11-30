@@ -1,21 +1,23 @@
-use mlua::{Function, Lua, LuaString, Table};
+use mlua::{Function, Lua, LuaString, Table, ffi};
 
 use crate::{SERVER_START, hash::rage_hash};
 
 use super::arguments::c_string;
 
+unsafe extern "C-unwind" {
+    fn fxserver_new_cached_hash(state: *mut ffi::lua_State) -> std::ffi::c_int;
+}
+
 const HASH_CACHE_ENTRIES: usize = 256;
 const HASH_CACHE_KEY_BYTES: usize = 128;
 
-// Cache the converted text so tostring still runs for every call. A hit keeps
-// the hashing on the Lua side of the boundary, and a full cache is discarded
-// as a batch to avoid eviction bookkeeping on hits.
 const HASH_KEY_WRAPPER: &str = r#"
 local hash_bytes, entry_limit, key_limit = ...
 local as_string, value_type, fail = tostring, type, error
-local hashes, entries = {}, 0
+local cache, entries = {{}}, 0
 
 local function hash_text(text)
+    local hashes = cache[1]
     local hit = hashes[text]
     if hit ~= nil then
         return hit
@@ -25,6 +27,7 @@ local function hash_text(text)
     if value_type(text) == "string" and #text <= key_limit then
         if entries == entry_limit then
             hashes, entries = {}, 0
+            cache[1] = hashes
         end
         hashes[text] = hash
         entries = entries + 1
@@ -37,7 +40,7 @@ return function(model)
         fail("native 0000000098eff6f1: Argument at index 0 was null.", 0)
     end
     return hash_text(as_string(model))
-end, hash_text
+end, hash_text, cache
 "#;
 
 pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<Function> {
@@ -53,16 +56,24 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<Function> {
         lua.create_function(|_, ()| Ok(SERVER_START.elapsed().as_millis() as i64))?,
     )?;
 
-    let (get_hash_key, hash_text) =
+    let hash_bytes =
+        lua.create_function(|_, model: LuaString| Ok(hash_model_name(&model.as_bytes())))?;
+    let (get_hash_key, hash_text) = hash_bindings(lua, hash_bytes)?;
+    globals.raw_set("GetHashKey", get_hash_key)?;
+    Ok(hash_text)
+}
+
+fn hash_bindings(lua: &Lua, hash_bytes: Function) -> mlua::Result<(Function, Function)> {
+    let (named, hash_text, cache) =
         lua.load(HASH_KEY_WRAPPER)
             .set_name("GetHashKey")
-            .call::<(Function, Function)>((
-                lua.create_function(|_, model: LuaString| Ok(hash_model_name(&model.as_bytes())))?,
+            .call::<(Function, Function, Table)>((
+                hash_bytes,
                 HASH_CACHE_ENTRIES,
                 HASH_CACHE_KEY_BYTES,
             ))?;
-    globals.raw_set("GetHashKey", get_hash_key)?;
-    Ok(hash_text)
+    let make_cached_hash = unsafe { lua.create_c_function(fxserver_new_cached_hash)? };
+    Ok((make_cached_hash.call((named, cache))?, hash_text))
 }
 
 fn hash_model_name(model: &[u8]) -> i32 {
@@ -150,14 +161,8 @@ end, function() return calls end
         globals.raw_set("HashCalls", hash_calls)?;
         globals.raw_set("CacheEntries", HASH_CACHE_ENTRIES)?;
         globals.raw_set("CacheKeyBytes", HASH_CACHE_KEY_BYTES)?;
-        globals.raw_set(
-            "GetHashKey",
-            lua.load(HASH_KEY_WRAPPER).call::<Function>((
-                hash_bytes,
-                HASH_CACHE_ENTRIES,
-                HASH_CACHE_KEY_BYTES,
-            ))?,
-        )?;
+        let (get_hash_key, _) = hash_bindings(&lua, hash_bytes)?;
+        globals.raw_set("GetHashKey", get_hash_key)?;
 
         lua.load(
             r#"

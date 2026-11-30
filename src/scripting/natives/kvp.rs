@@ -2,20 +2,25 @@ mod journal;
 
 use std::{
     cell::{Ref, RefCell},
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, hash_map::RandomState},
     fs,
+    hash::BuildHasher,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 use anyhow::{Context, Result, ensure};
-use mlua::{Function, Lua, LuaString, Table, Value};
+use mlua::{Function, Lua, LuaString, Table, Value, ffi};
 use rusqlite::{Connection, params, types::ValueRef};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::config::{SharedStartupState, StartupState};
 
 use journal::Journal;
+
+unsafe extern "C-unwind" {
+    fn fxserver_new_string_getter(state: *mut ffi::lua_State) -> std::ffi::c_int;
+}
 
 const UPSERT: &str = "INSERT INTO kvp (key, value) VALUES (?1, ?2)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value";
@@ -39,6 +44,67 @@ const MAX_CACHED_KEY_BYTES: usize = 1024;
 const MAX_CACHED_VALUE_BYTES: usize = 4096;
 const MAX_CACHED_SCAN_KEYS: usize = 128;
 const MAX_CACHED_SCAN_BYTES: usize = 64 * 1024;
+const KEY_FILTER_WORDS: usize = 4096;
+const KEY_FILTER_SEED_LIMIT: usize = 32 * 1024;
+
+struct KeyFilter {
+    hasher: RandomState,
+    words: Box<[u64]>,
+    empty: bool,
+}
+
+impl KeyFilter {
+    fn load(connection: &Connection) -> rusqlite::Result<Option<Self>> {
+        if connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'kvp' COLLATE NOCASE
+            )",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        let mut filter = Self {
+            hasher: RandomState::new(),
+            words: vec![0; KEY_FILTER_WORDS].into_boxed_slice(),
+            empty: true,
+        };
+        let mut select = connection.prepare("SELECT key FROM kvp")?;
+        let mut rows = select.query([])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            if count == KEY_FILTER_SEED_LIMIT {
+                return Ok(None);
+            }
+            if let ValueRef::Blob(key) = row.get_ref(0)? {
+                filter.insert(key);
+            }
+            count += 1;
+        }
+        Ok(Some(filter))
+    }
+
+    fn slot(&self, key: &[u8]) -> (usize, u64) {
+        let hash = self.hasher.hash_one(key);
+        let mask =
+            (1 << ((hash >> 12) & 63)) | (1 << ((hash >> 18) & 63)) | (1 << ((hash >> 24) & 63));
+        (hash as usize % KEY_FILTER_WORDS, mask)
+    }
+
+    fn insert(&mut self, key: &[u8]) {
+        let (index, mask) = self.slot(key);
+        self.words[index] |= mask;
+        self.empty = false;
+    }
+
+    fn may_contain(&self, key: &[u8]) -> bool {
+        if self.empty {
+            return false;
+        }
+        let (index, mask) = self.slot(key);
+        self.words[index] & mask == mask
+    }
+}
 
 #[derive(Default)]
 struct ReadCache {
@@ -176,6 +242,7 @@ impl KvpStore {
         journal
             .checkpoint(&connection)
             .context("cannot recover resource KVP journal")?;
+        journal.initialize_key_filter(&connection);
         Ok(Database {
             sql: connection,
             journal: RefCell::new(journal),
@@ -244,6 +311,7 @@ impl KvpStore {
                 db.sql
                     .prepare_cached(UPSERT)?
                     .execute(params![&*full_key, value])?;
+                journal.note_sql_write(full_key);
             } else {
                 db.sql.prepare_cached(DELETE)?.execute([&*full_key])?;
             }
@@ -285,6 +353,9 @@ impl KvpStore {
                 }
                 return decode(value).map(Some);
             }
+            return Ok(None);
+        }
+        if !journal.may_contain_sql_key(full_key) {
             return Ok(None);
         }
         let mut read = connection
@@ -690,12 +761,16 @@ pub(super) fn register(
         ),
         ("native_find_int", scalar_argument(lua, 0xbd7b_ebc5)?),
         ("native_end_find_int", scalar_argument(lua, 0xb321_0203)?),
+        ("make_string_getter", unsafe {
+            lua.create_c_function(fxserver_new_string_getter)?
+        }),
     ])?;
     let (set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush) = lua.load(
         r#"
 local bindings = ...
 local set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush = bindings.set_string, bindings.set_string_no_sync, bindings.set_int, bindings.set_int_no_sync, bindings.set_float, bindings.set_float_no_sync, bindings.get_string, bindings.get_int, bindings.get_float, bindings.delete, bindings.delete_no_sync, bindings.start_find, bindings.find, bindings.end_find, bindings.flush
 local native_string = bindings.native_string
+local make_string_getter = bindings.make_string_getter
 local fail = error
 local function wrap(fn, hash, second, required_second)
     local null_name = "native " .. hash .. ": Argument at index 0 was null."
@@ -717,9 +792,9 @@ return wrap(set_string, "0000000021c7a35b", native_string, true),
     wrap(set_int_no_sync, "0000000026aeb707", bindings.native_set_int_no_sync),
     wrap(set_float, "000000009add2938", bindings.native_set_float),
     wrap(set_float_no_sync, "000000003517bfbe", bindings.native_set_float_no_sync),
-    wrap(get_string, "000000005240da5a"),
-    wrap(get_int, "00000000557b586a"),
-    wrap(get_float, "0000000035bdceea"),
+    make_string_getter(wrap(get_string, "000000005240da5a"), get_string),
+    make_string_getter(wrap(get_int, "00000000557b586a"), get_int),
+    make_string_getter(wrap(get_float, "0000000035bdceea"), get_float),
     wrap(delete, "000000007389b5df"),
     wrap(delete_no_sync, "0000000004152c90"),
     wrap(start_find, "00000000dd379006"),
@@ -796,9 +871,25 @@ mod tests {
         register(&writer, &writer.globals(), "probe", Rc::clone(&store))?;
         register(&reader, &reader.globals(), "probe", Rc::clone(&store))?;
 
+        reader
+            .load(
+                "assert(GetResourceKvpInt('key') == 0 and GetResourceKvpString('pending') == nil)",
+            )
+            .exec()?;
         writer.load("SetResourceKvpInt('key', 17)").exec()?;
         reader
             .load("assert(GetResourceKvpInt('key') == 17)")
+            .exec()?;
+        reader
+            .load(
+                r#"
+local mt = getmetatable("")
+mt.__tostring = function() return "key" end
+assert(GetResourceKvpInt("redirected") == 17)
+mt.__tostring = nil
+assert(GetResourceKvpInt("redirected") == 0)
+"#,
+            )
             .exec()?;
         let competing = Connection::open(root.path().join("db/default/kvp.sqlite3"))?;
         competing.busy_timeout(std::time::Duration::ZERO)?;
@@ -811,14 +902,14 @@ mod tests {
         );
 
         writer
-            .load("SetResourceKvpFloatNoSync('key\0suffix', 18.0)")
+            .load("SetResourceKvpNoSync('pending\0suffix', 'visible'); SetResourceKvpFloatNoSync('key\0suffix', 18.0)")
             .exec()?;
-        reader.load("assert(GetResourceKvpFloat('key') == 18.0); assert(GetResourceKvpInt('key') == 18)").exec()?;
+        reader.load("assert(GetResourceKvpString('pending') == 'visible'); assert(GetResourceKvpFloat('key') == 18.0); assert(GetResourceKvpInt('key') == 18)").exec()?;
         writer
-            .load("DeleteResourceKvpNoSync('key'); FlushResourceKvp()")
+            .load("DeleteResourceKvpNoSync('key'); DeleteResourceKvpNoSync('pending'); FlushResourceKvp()")
             .exec()?;
         reader
-            .load("assert(GetResourceKvpString('key') == nil and GetResourceKvpInt('key') == 0)")
+            .load("assert(GetResourceKvpString('key') == nil and GetResourceKvpInt('key') == 0 and GetResourceKvpString('pending') == nil)")
             .exec()?;
         drop(writer);
         drop(reader);
@@ -845,6 +936,7 @@ mod tests {
         assert!(!store.connection()?.journal.borrow().pending.is_empty());
         store.put("probe", b"other", &[2], true)?;
         assert!(store.connection()?.journal.borrow().pending.is_empty());
+        assert_eq!(store.get("probe", b"key", decode_native_int)?, Some(1));
         store.delete("probe", b"other", false)?;
         store.flush()?;
         assert_eq!(stored()?, vec![1]);

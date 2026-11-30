@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 
-use super::{DELETE, UPSERT};
+use super::{DELETE, KeyFilter, UPSERT};
 
 const MAX_BYTES: usize = 1024 * 1024;
 const HEADER: usize = 12;
@@ -20,6 +20,7 @@ pub(super) struct Journal {
     usable: bool,
     frame: Vec<u8>,
     pub(super) pending: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    sql_keys: Option<KeyFilter>,
 }
 
 impl Journal {
@@ -75,6 +76,7 @@ impl Journal {
             usable: true,
             frame: Vec::new(),
             pending,
+            sql_keys: None,
         })
     }
 
@@ -142,6 +144,22 @@ impl Journal {
         Ok(())
     }
 
+    pub(super) fn initialize_key_filter(&mut self, db: &Connection) {
+        self.sql_keys = KeyFilter::load(db).ok().flatten();
+    }
+
+    pub(super) fn note_sql_write(&mut self, key: &[u8]) {
+        if let Some(filter) = self.sql_keys.as_mut() {
+            filter.insert(key);
+        }
+    }
+
+    pub(super) fn may_contain_sql_key(&self, key: &[u8]) -> bool {
+        self.sql_keys
+            .as_ref()
+            .is_none_or(|keys| keys.may_contain(key))
+    }
+
     pub(super) fn checkpoint(&mut self, db: &Connection) -> Result<()> {
         self.frame.clear();
         ensure!(self.usable, "KVP journal requires recovery");
@@ -161,6 +179,13 @@ impl Journal {
             }
         }
         transaction.commit()?;
+        if let Some(filter) = self.sql_keys.as_mut() {
+            for (key, value) in &self.pending {
+                if value.is_some() {
+                    filter.insert(key);
+                }
+            }
+        }
         self.usable = false;
         self.file.set_len(0)?;
         self.file.rewind()?;
