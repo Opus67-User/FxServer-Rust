@@ -1,0 +1,3 @@
+bind = "127.0.0.1:0"
+resources_dir = "startup_status_resources"
+start_resources = ["startup_status_probe", "startup_status_observer"]

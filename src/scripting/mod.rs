@@ -8,6 +8,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -17,9 +18,11 @@ use mlua::{
 };
 
 use crate::{
-    config::ServerConfig,
+    config::{ServerConfig, SharedStartupState},
     resources::{ResourceCatalog, ResourceDefinition},
 };
+
+use self::natives::kvp::KvpStore;
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
@@ -171,7 +174,16 @@ impl ResourceState {
 }
 
 impl ScriptRuntime {
+    #[cfg(test)]
     pub(crate) fn start(catalog: &ResourceCatalog, config: &ServerConfig) -> Result<Self> {
+        Self::start_with_state(catalog, config, crate::config::StartupState::new(config))
+    }
+
+    pub(crate) fn start_with_state(
+        catalog: &ResourceCatalog,
+        config: &ServerConfig,
+        state: SharedStartupState,
+    ) -> Result<Self> {
         let requested = &config.start_resources;
         if requested.is_empty() {
             return Ok(Self {
@@ -192,8 +204,8 @@ impl ScriptRuntime {
             );
         }
 
-        let convars = Rc::new(config.startup_convars());
         let write_permissions = Rc::new(config.resource_write_permissions.clone());
+        let kvp_store = Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state)));
         let mut resources = HashMap::with_capacity(requested.len());
         for requested_name in requested {
             let (name, resource) = script_resources
@@ -207,8 +219,9 @@ impl ScriptRuntime {
                 name,
                 &resource.definition,
                 Rc::clone(&script_resources),
-                Rc::clone(&convars),
+                Arc::clone(&state),
                 Rc::clone(&write_permissions),
+                Rc::clone(&kvp_store),
             )
             .with_context(|| format!("could not start resource {name:?}"))?;
             resource.status.set(ResourceState::Started)?;
@@ -237,11 +250,12 @@ fn start_resource(
     name: &str,
     definition: &ResourceDefinition,
     resources: Rc<ScriptResources>,
-    convars: Rc<HashMap<String, String>>,
+    state: SharedStartupState,
     write_permissions: Rc<BTreeMap<String, Vec<String>>>,
+    kvp_store: Rc<KvpStore>,
 ) -> Result<Lua> {
     let lua = new_vm()?;
-    natives::register(&lua, name, resources, convars, write_permissions)?;
+    natives::register(&lua, name, resources, state, write_permissions, kvp_store)?;
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
