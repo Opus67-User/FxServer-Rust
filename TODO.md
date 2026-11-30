@@ -60,6 +60,7 @@ tracked by the release gates below. See the
 
 - [x] Dispatch all 40 existing startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer, vector, and object results.
+- [ ] Close the measured stock performance gaps in mixed hash dispatch and typed KVP reads. Preserve argument coercion, KVP durability, and read visibility. Re-run both launch orders and verify all workload checksums. [Benchmark results](docs/benchmarks.md#hash-dispatch-and-kvp-optimization)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
 - [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.

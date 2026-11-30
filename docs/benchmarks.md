@@ -1,5 +1,57 @@
 # FXServer performance benchmarks
 
+## Hash dispatch and KVP optimization
+
+Rust revision `bdeeac8` was built with `cargo build --release --locked`
+and measured against Windows FXServer 38781 on the same host and with
+the same runner, workloads, and two launch orders as the baseline below.
+Each Lua row pools 18 measured batches per runtime. The checksums
+matched the baseline on all 11 workloads.
+
+For common calls with fixed arity and explicit result markers, the hash
+dispatcher calls the existing handler directly without packing arguments
+into tables. Other calls continue through the general dispatcher, including
+calls with unusual argument types or result-marker placement. KVP reads
+reuse a prepared SQLite statement and decode the SQLite row's borrowed
+bytes before releasing the statement. Reads still query the database.
+
+| Lua workload | Rust baseline (ms) | Rust optimized (ms) | Stock repeat (ms) |
+| --- | ---: | ---: | ---: |
+| Integer arithmetic and modulo | 0.309 | 0.296 | 0.208 |
+| Repeated `GetHashKey()` | 2.661 | 2.585 | 2.949 |
+| Decimal-prefix `GetConvarInt()` | 8.399 | 7.966 | 10.398 |
+| Own-resource `GetResourceState()` | 2.817 | 2.681 | 3.943 |
+| Lua square roots, powers and bit operations | 2.097 | 2.007 | 1.284 |
+| Eight mixed natives by name | 1.016 | 1.019 | 1.089 |
+| Eight mixed natives via `Citizen.InvokeNative` | 5.159 | 1.963 | 0.771 |
+| Resource registry, paths and metadata | 26.222 | 25.659 | 28.543 |
+| Typed KVP reads | 48.435 | 32.917 | 8.402 |
+| Binary resource file reads | 140.043 | 136.486 | 173.291 |
+| Bcrypt password verification | 267.735 | 280.016 | 279.654 |
+
+Rust reduced the hash-dispatch median by 62% and the typed KVP median by
+32% versus its baseline. Stock remains 2.55× and 3.92× faster on those
+workloads. Stock also remains ahead in the two pure Lua loops. The
+bcrypt medians were within 0.2% in the repeat.
+
+The repeat included 57,344 measured HTTP requests. The worker counts
+and aggregation match the baseline below. The timing variation across
+runs includes changes in the stock measurements. This patch changed
+neither HTTP handling nor the Lua interpreter.
+
+| Connection mode | Workers | FXServer req/s | Rust req/s | FXServer p50 / p95 (ms) | Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Keep-alive requested | 1 | 412 | 7,854 | 0.362 / 17.842 | 0.065 / 0.194 |
+| Keep-alive requested | 8 | 7,698 | 13,747 | 0.556 / 1.790 | 0.454 / 1.030 |
+| Keep-alive requested | 32 | 10,753 | 13,688 | 2.157 / 6.448 | 1.658 / 4.918 |
+| New TCP per request | 1 | 76 | 72 | 14.576 / 26.147 | 14.988 / 25.971 |
+| New TCP per request | 8 | 3,412 | 4,210 | 1.209 / 2.065 | 1.174 / 2.007 |
+| New TCP per request | 32 | 5,700 | 6,421 | 4.786 / 8.091 | 4.482 / 7.624 |
+
+The optimized Rust release matched the 91 recorded startup native
+observations from FXServer 38781. The debug and release suites each
+passed 43 tests.
+
 ## Mixed startup workloads, November 30, 2026
 
 The reference was official Windows FXServer build **38781**. The Rust
