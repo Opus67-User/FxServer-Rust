@@ -152,6 +152,16 @@ pattern to 4096 bytes, 4096 matches, an expansion depth of 256, and 100,000
 directory entries and expansion steps combined. Directory reads and source
 loading enforce canonical resource-root containment.
 
+### Password hashing
+
+The Windows FXServer 38781 and Rust startup probes matched the `$2a$11$`
+hash format, independent salts, verification against a fixed hash, Lua
+integer `1` for a match, Lua boolean `false` for a mismatch, C-string
+termination, and the 72-byte bcrypt input boundary. Verification accepts
+`$2a$`, `$2b$`, and `$2y$`. The tests also cover the pinned build's handling
+of null arguments, invalid work factors, malformed salts, and malformed
+digests. [Password native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PasswordScriptFunctions.cpp)
+
 ## Verify or regenerate
 
 Use Python 3.11 or newer. The offline check verifies the checked-in snapshot

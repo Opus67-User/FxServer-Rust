@@ -1,5 +1,6 @@
 mod arguments;
 mod convars;
+mod passwords;
 mod resource_files;
 mod resources;
 mod runtime;
@@ -23,6 +24,7 @@ pub(super) fn register(
     let globals = lua.globals();
     runtime::register(lua, &globals)?;
     convars::register(lua, &globals, variables)?;
+    passwords::register(lua, &globals)?;
     resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     resource_files::register(lua, &globals, resource, resources, write_permissions)
 }
