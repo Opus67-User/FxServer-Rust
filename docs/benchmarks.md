@@ -1,5 +1,80 @@
 # FXServer performance benchmarks
 
+## Five remaining performance targets
+
+Windows FXServer 38781 and Rust release `e18a98feb` ran on the same host. The previous Rust runtime was `32dfaf9bd`. Lua timings are medians of 18 measured startup batches per runtime. HTTP rates are medians of 14 trials per condition. Both launch orders are represented.
+
+| Target workload | Previous Rust | FXServer | Updated Rust | Rust speed relative to stock |
+| --- | ---: | ---: | ---: | ---: |
+| Lua integer arithmetic | 0.234 ms | 0.262 ms | 0.241 ms | 1.09× |
+| Mixed Lua arithmetic | 2.133 ms | 1.681 ms | 2.026 ms | 0.83× |
+| Three cost-11 bcrypt verifications | 345.817 ms | 338.626 ms | 335.387 ms | 1.01× |
+| New TCP, one worker | 102 req/s | 102 req/s | 105 req/s | 1.03× |
+| New TCP, 32 workers | 3,710 req/s | 2,782 req/s | 2,911 req/s | 1.05× |
+
+0 of the five workloads reached 1.5× in both launch orders. Ratios use unrounded medians. Each benchmark uses the original instruction budget, bcrypt cost and HTTP connection policy.
+
+| Target | Stock first | Rust first |
+| --- | ---: | ---: |
+| Lua integer arithmetic | 0.98× | 1.11× |
+| Mixed Lua arithmetic | 0.82× | 0.84× |
+| Three cost-11 bcrypt verifications | 1.03× | 1.03× |
+| New TCP, one worker | 0.97× | 0.86× |
+| New TCP, 32 workers | 1.07× | 0.98× |
+
+The focused math-library pilot used the standard Lua arithmetic loops in alternating binary order. Reading numeric arguments directly reduced the mixed batch from 2.294 to 2.181 ms in one campaign and from 2.141 to 2.053 ms in a second. A more complex rounding variant reached 2.032 ms in that second campaign. The shipped math routines keep the original rounding operations. The two server executables matched all seven live math checks for types, coercion, limits, signed zero and NaN.
+
+The bcrypt pilot verified the full cost on every call. In one pinned-core comparison, three verifications took 330.442 ms with the existing Rust verifier, 317.321 ms with portable Zig, 365.667 ms with CPU-specific Zig and 319.520 ms with a BMI2 candidate. Each candidate matched 68 differential observations on synthetic inputs. Different trial orders changed their ranking; none established the required lead. Production keeps the existing verifier.
+
+Fresh TCP pilots varied the Tokio runtime, socket backlog and TCP_NODELAY. Across seven repeat trials at one worker, the baseline served 84.3 req/s, a single-thread runtime 96.2 and the maximum backlog 100.9. At 32 workers those rates were 3,409, 3,341 and 3,448 req/s. Increasing the backlog raised 32-worker p95 from 13.634 to 14.972 ms. These Rust-only experiments left the production listener unchanged.
+
+| Lua suite / workload (ms) | Previous Rust | FXServer | Updated Rust | Checksum |
+| --- | ---: | ---: | ---: | ---: |
+| full / arithmetic | 0.234 | 0.262 | 0.241 | 1097952912 |
+| full / hash | 1.595 | 3.754 | 1.546 | 249328651 |
+| full / convar | 10.276 | 15.215 | 10.330 | 600000 |
+| full / state | 3.485 | 5.551 | 3.475 | 25000 |
+| full / simulation | 2.133 | 1.681 | 2.026 | 1420646235 |
+| full / named | 1.166 | 1.437 | 1.158 | 735157013 |
+| full / hashed | 0.922 | 1.012 | 0.949 | 735157513 |
+| full / registry | 36.732 | 43.495 | 35.106 | 155000 |
+| full / kvp | 4.334 | 13.829 | 4.348 | 165000 |
+| full / kvpmutation | 12.658 | 23.688 | 12.272 | 2001000 |
+| full / kvpscan | 3.230 | 4.326 | 3.169 | 1493693568 |
+| full / files | 209.767 | 251.557 | 186.939 | 22000 |
+| full / password | 345.817 | 338.626 | 335.387 | 3 |
+| flush / mutationflush | 13.170 | 24.413 | 13.006 | 2001000 |
+| flush / retainedflush | 7.612 | 12.349 | 7.742 | 2001000 |
+| dispatch / plain | 0.471 | 0.820 | 0.502 | 48000 |
+| dispatch / typed | 0.484 | 0.858 | 0.516 | 48000 |
+| focus / insert | 7.797 | 7.415 | 5.657 | 0 |
+| focus / delete | 6.438 | 8.698 | 4.967 | 0 |
+| focus / absent | 0.617 | 1.155 | 0.508 | 0 |
+| misses / absent | 0.406 | 1.705 | 0.412 | 0 |
+
+| HTTP workers / mode | Previous Rust req/s | FXServer req/s | Updated Rust req/s | FXServer p50 / p95 (ms) | Updated Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| keep_alive/1 | 4,452 | 637 | 6,594 | 0.194 / 13.516 | 0.094 / 0.217 |
+| keep_alive/8 | 7,683 | 6,628 | 9,007 | 0.873 / 2.406 | 0.653 / 1.736 |
+| keep_alive/32 | 7,318 | 7,394 | 9,120 | 3.120 / 9.617 | 2.452 / 7.524 |
+| new_tcp/1 | 102 | 102 | 105 | 13.465 / 16.293 | 14.311 / 16.321 |
+| new_tcp/8 | 2,996 | 2,447 | 2,334 | 2.538 / 4.167 | 2.453 / 3.926 |
+| new_tcp/32 | 3,710 | 2,782 | 2,911 | 9.310 / 15.724 | 9.905 / 16.835 |
+
+Each full build comparison includes 57,344 measured requests. Results include client scheduling, connection establishment and console delivery. All Lua checksums matched across binaries, runtimes and launch orders.
+
+The integer arithmetic median rose from 0.234 to 0.241 ms. The mixed
+arithmetic median fell from 2.133 to 2.026 ms. Other interpreter pilots
+tested reciprocal remainder, deferred stack-base reloads, MSVC forced
+inlining and an inline probe for short string table keys. The first three
+failed to improve both arithmetic workloads. The table probe's mixed
+workload improvement ranged from 0.3% to 4.0% and was comparable to the
+variation in its integer control.
+
+All 52 Rust tests passed in debug and release. Stock matched 114 hash
+dispatch observations and 13 KVP recovery observations, including
+readback of all 2,000 retained values.
+
 ## Seven performance targets
 
 Windows release measurements compare Rust runtime `633a8e291` with stock FXServer 38781. Each Lua median pools 18 measured batches across both launch orders. HTTP throughput is the median of 14 trials per condition. The previous Rust binary was built from the runtime at `33714a99a`. The same host ran both binaries. Earlier measurements and work on this host show substantial scheduling variability. Ratios use unrounded medians.
