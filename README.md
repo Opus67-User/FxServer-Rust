@@ -54,21 +54,23 @@ comparisons](docs/native-compatibility.md).
 
 ## Performance benchmark
 
-Historical Windows release measurements against **FXServer 38781**. The Rust
-revision is the integrated `native/parity-roadmap` build measured after
-`999ebe2`.
+Windows release measurements against **FXServer 38781** on November 30,
+2026, using Rust revision `cb63468`. The Lua results are medians over 18
+measured batches per runtime across both server launch orders.
 
-| Lua median per 25,000 calls | FXServer | Rust |
+| Lua workload | FXServer | Rust |
 | --- | ---: | ---: |
-| `GetHashKey()`, repeated names | 2.867 ms | 2.531 ms |
-| `GetConvarInt()`, decimal prefix | 10.116 ms | 7.777 ms |
-| `GetResourceState()`, own resource | 3.917 ms | 2.616 ms |
+| Eight mixed natives by name, 4,000 calls | 1.171 ms | 1.016 ms |
+| Eight mixed natives by hash, 4,000 calls | 0.819 ms | 5.159 ms |
+| Own-resource state, 25,000 calls | 3.928 ms | 2.817 ms |
+| Typed KVP reads, 15,000 calls | 8.625 ms | 48.435 ms |
+| Mixed Lua arithmetic, 25,000 iterations | 1.289 ms | 2.097 ms |
 
-With eight keep-alive workers, Rust reached **14,534 req/s** versus
-**10,767 req/s** for FXServer on `/dynamic.json`. With a new TCP connection
-per request at eight workers, FXServer reached **4,547 req/s** versus
-**4,316 req/s** for Rust. The [full benchmark record](docs/benchmarks.md)
-includes latency, trial counts, host details, checksums, and earlier runs.
+With eight keep-alive workers, Rust reached **15,223 req/s** and FXServer
+reached **11,582 req/s** on `/dynamic.json`. These are startup Lua and
+loopback HTTP measurements. The [full benchmark record](docs/benchmarks.md)
+includes the other workloads, latency, host details, checksums, and earlier
+runs.
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat with `--reverse-order`.

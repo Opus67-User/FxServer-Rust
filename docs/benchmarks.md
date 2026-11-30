@@ -1,5 +1,77 @@
 # FXServer performance benchmarks
 
+## Mixed startup workloads, November 30, 2026
+
+The reference was official Windows FXServer build **38781**. The Rust
+runtime source was at `cb63468` and built with `cargo build --release --locked`.
+The host was an Intel Core i7-13700H (14 cores, 20 logical processors)
+running Windows 11 Pro build 26300, with Rust 1.100.1 and Python 3.12.10.
+The two runs reversed the server launch order.
+
+The [runner](../tools/server_benchmark.py) installed the same temporary
+Lua resources on both servers. Each workload ran one warm-up batch and nine
+measured batches per launch order, for 18 measured batches per runtime.
+Each batch had its own resource and VM. The runner measured wall-clock
+time between Lua console markers, including console delivery and scheduling
+noise. Rust ran with its normal VM instruction budget. KVP seeding and
+writing the binary payload happened before the timing marker.
+
+The timed batches made **4,680,108 native calls** across 19 distinct
+natives and ran **1,800,000** additional Lua-only iterations. The
+repeated-name, convar and own-state rows each call one native per
+iteration. The mixed rows call the same eight natives per iteration,
+covering model hashes, typed convars and resource identity. Their checksums
+differ by one per iteration because the hash workload's resource name is
+one character longer. The registry row makes six calls per iteration,
+the KVP row three, and the binary file row two (one named and one by hash).
+The bcrypt row uses the same fixed cost-11 digest and synthetic password
+on both servers. All workload checksums matched between runtimes and
+launch orders.
+
+| Workload | Iterations per batch | FXServer median (ms) | Rust median (ms) | FXServer time / Rust time | Checksum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Integer arithmetic and modulo | 25,000 | 0.229 | 0.309 | 0.74 | 1097952912 |
+| Repeated `GetHashKey()` | 25,000 | 2.876 | 2.661 | 1.08 | 249328651 |
+| Decimal-prefix `GetConvarInt()` | 25,000 | 10.254 | 8.399 | 1.22 | 600000 |
+| Own-resource `GetResourceState()` | 25,000 | 3.928 | 2.817 | 1.39 | 25000 |
+| Lua square roots, powers and bit operations | 25,000 | 1.289 | 2.097 | 0.61 | 1420646235 |
+| Eight mixed natives by name | 500 | 1.171 | 1.016 | 1.15 | 735157013 |
+| Eight mixed natives via `Citizen.InvokeNative` | 500 | 0.819 | 5.159 | 0.16 | 735157513 |
+| Resource registry, paths and metadata | 5,000 | 27.103 | 26.222 | 1.03 | 155000 |
+| Typed KVP reads | 5,000 | 8.625 | 48.435 | 0.18 | 165000 |
+| Binary resource file reads | 1,000 | 164.226 | 140.043 | 1.17 | 22000 |
+| Bcrypt password verification | 3 | 251.915 | 267.735 | 0.94 | 3 |
+
+FXServer took about one-sixth of Rust's time on the mixed hash-dispatch
+workload and one-fifth on the KVP reads. The direction of both differences
+was consistent across launch orders. The registry medians were within 7%
+of each other in each launch order.
+
+### Loopback HTTP
+
+The client made **57,344 measured requests** to `/dynamic.json`, excluding
+warm-up. Each row pools 14 trials per runtime, with the request order
+alternating. Throughput is the trial median. The p50 and p95 columns show
+the median of the respective per-trial latency values. Both runtimes
+returned HTTP 200 with matching checked status fields. Response sizes were
+126–127 bytes for FXServer and 125 bytes for Rust.
+
+| Connection mode | Workers | FXServer req/s | Rust req/s | FXServer p50 / p95 (ms) | Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Keep-alive requested | 1 | 452 | 5,857 | 0.226 / 14.510 | 0.067 / 0.206 |
+| Keep-alive requested | 8 | 11,582 | 15,223 | 0.505 / 1.509 | 0.410 / 0.848 |
+| Keep-alive requested | 32 | 11,591 | 14,334 | 2.013 / 6.146 | 1.601 / 4.661 |
+| New TCP per request | 1 | 89 | 84 | 15.157 / 16.196 | 15.204 / 16.309 |
+| New TCP per request | 8 | 3,959 | 4,500 | 1.275 / 2.109 | 1.182 / 1.892 |
+| New TCP per request | 32 | 5,280 | 5,207 | 5.513 / 9.707 | 5.397 / 9.477 |
+
+These are synthetic startup-script and loopback HTTP measurements. They
+cover startup Lua, the native bridge and local storage paths. The test
+does not exercise connected FiveM clients, OneSync, or the live gameplay
+tick. Use the [Windows benchmark commands](#reproduce-on-windows) to run
+the current suite in both launch orders.
+
+## Historical optimization results
 
 On the Windows release builds, repeated `GetHashKey()` lookups ran
 **1.73× faster** after the optimization. `GetResourceState()` lookups for the
