@@ -1,7 +1,7 @@
 # FxServer-Rust TODO
 
 The reference is the official Windows
-FXServer build **38781**. The [native inventory](docs/server-native-inventory.csv)
+FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [native inventory](docs/server-native-inventory.csv)
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
@@ -25,7 +25,7 @@ tracked by the release gates below. See the
 - [x] Run the 23-case Lua probe against the actual reference executable and reproduce the resource count and ordering differences.
 - [x] Compare 16 live edge cases for `GetHashKey()` and `GetResourceState()`, including coercion, embedded NUL bytes, signed hashes, and case-sensitive names.
 - [x] Re-run the same HTTP and Lua benchmark after optimizing both natives. In the repeated-name and own-resource workloads, Rust was 1.73× and 1.82× faster, respectively, than the prior Rust release build.
-- [x] Pass all 30 Rust tests in debug and release on Windows, plus the 5 Python parity-comparator tests.
+- [x] Pass the Rust tests in debug and release on Windows and the Python parity-comparator suite.
 
 ## Resolve differences already measured
 
@@ -36,13 +36,25 @@ tracked by the release gates below. See the
 
 ## Resource lifecycle and script hosting
 
-- [ ] Add a live resource registry with refresh, start, stop, restart, removal, and failed-start cleanup. Match the observable state transitions.
-- [ ] Resolve dependency order and dependency failures. Verify startup behavior when more than one resource supplies the same alias.
+- [ ] Add live discovery and lifecycle commands for `refresh`, `start`, `ensure`, `stop`, and `restart`. Compare named resources and categories, removal after a refresh, and resource state during successful and failed starts. [Server resource commands][upstream-resources]
+- [ ] Resolve `dependency` and `provide` across start, stop, and restart. Compare dependency order, missing or cyclic dependencies, and selection when multiple resources provide the same alias. [Dependency loader][upstream-dependencies]
+- [ ] Enforce manifest `game` and `fx_version` requirements and the `/server`, `/onesync`, `/gameBuild`, and `/native` dependency constraints. Compare why accepted and rejected resources do or do not start. [Resource admission rules][upstream-resources]
 - [x] Expand local Lua script globs from `shared_script` and `server_script` at startup and verify the execution order against stock.
-- [ ] Resolve cross-resource script paths and implement resource file packaging.
-- [ ] Match the relevant `server.cfg` startup commands and resource controls. Test their interaction with configuration and runtime transitions.
-- [ ] Add a scheduler for Lua threads, timers, and waits with deterministic cleanup on resource stop.
-- [ ] Implement local event registration and dispatch, cancellation, resource lifecycle events, exports, and cross-resource function references.
+- [ ] Resolve local `@resource/path` script references across resources. Compare execution in the consuming VM, resource names and export context, and how startup reports missing resources and files. [Script loader][upstream-script-loader]
+- [ ] Support resource build-task factories and gate startup on their callbacks. Verify when generated files become visible, how failed builds affect startup, and whether stopping the provider unregisters its factories. [Resource build tasks][upstream-build-tasks]
+- [ ] Add `Citizen.CreateThread`, `Wait`, and `SetTimeout` to the live Lua scheduler. Compare same-tick ordering, error handling, and cancellation of pending work on stop or restart. [Lua scheduler][upstream-scheduler]
+- [ ] Implement local event registration, removal, dispatch, and cancellation. Compare argument types, `source`, handler order, and which handlers continue after an error. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
+- [ ] Emit stock resource lifecycle events, including cancellable `onResourceStarting` and start and stop notifications. Compare event order and visible resource state from a separate resource during startup, rejection, stop, and restart. [Resource lifecycle][upstream-resource-lifecycle] · [Server resource commands][upstream-resources]
+- [ ] Implement manifest and runtime exports with cross-resource function references. Compare argument and return values across VMs, missing exports, and invalidation of references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
+- [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
+- [ ] Add CfxLua compatibility fixtures for vectors, MessagePack and JSON conversion, script loading, and error traces. Verify these through resources that exercise the Lua host. [Lua host][upstream-lua-host]
+
+## Server configuration and administration
+
+- [ ] Load `+exec server.cfg` and command-line `+set` inputs using stock command ordering and startup phases. Compare quoting, nested `exec`, duplicated values, early settings, and missing config files. [Server startup][upstream-server-startup]
+- [ ] Bind config-defined TCP and UDP endpoints and report binding errors at startup. Compare multiple listening endpoints and graceful `quit` with a reason. [Server startup][upstream-server-startup] · [Game server][upstream-game-server]
+- [ ] Implement the live console and resource-owned `RegisterCommand`, `ExecuteCommand`, and command enumeration. Compare callback source and arguments for console and authorized player commands, and command cleanup when a resource stops. [Console dispatcher][upstream-console] · [Resource natives][upstream-resource-natives]
+- [ ] Implement ACE entries and principal inheritance for console users, resources, and players. Test authorization after adding and removing grants, including command checks for all three caller types. [Access-control implementation][upstream-ace]
 
 ## Native call bridge, console, and storage
 
@@ -51,26 +63,47 @@ tracked by the release gates below. See the
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
 - [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
 - [ ] Verify remaining floating-point conversion cases and complete typed reads for live console values.
-- [ ] Implement `SetConvar()`, `SetConvarReplicated()`, `SetConvarServerInfo()`, and convar listener registration and removal. Test the appropriate console permissions, notifications, and visibility.
-- [ ] Port console and ACL behavior with tests for successful and denied operations.
-- [ ] Implement resource KVP storage with typed values, enumeration, deletion, flushing, and persistence across restarts.
+- [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
+- [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
+- [ ] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, type mismatches, and iteration handle cleanup. [Server KVP handlers][upstream-kvp]
+- [ ] Verify durable KVP writes, `*NoSync` writes, and `FlushResourceKvp` across resource and server restarts. Compare synchronized writes, explicit flushes, and deletion of previously persisted keys. [Server KVP handlers][upstream-kvp]
 - [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
 
-## Client networking and OneSync
+## Client sessions and resource delivery
 
-- [ ] Implement the FiveM client handshake, connection and disconnection lifecycle, resource downloads, and session cleanup. Verify them with real clients.
-- [ ] Implement the player registry and server-side player natives. Test connected and disconnected handles, identifiers, and permissions.
-- [ ] Add network event delivery with correct event scope, ordering, payload handling, peer validation, and rate limits.
-- [ ] Implement state bags, change handlers, replication, entity handles and ownership, and routing buckets.
+- [ ] Establish a FiveM session from `initConnect` through the game transport using a real client. Compare admission, incompatible build or protocol responses, and cleanup when a client cancels or loses the connection during setup. [Connection method][upstream-connect] · [Game server][upstream-game-server]
+- [ ] Implement `playerConnecting` deferrals and cancellation. Compare accept and reject outcomes, multi-resource progress, handover data, and the transition from a temporary `source` to the joined player ID. [Connection method][upstream-connect] · [Deferrals][upstream-deferrals]
+- [ ] Maintain the player registry and its natives across join, normal exit, server drop, and reconnect. With two real clients, verify `playerJoining` and `playerDropped` ordering, player enumeration, identifiers, and cleanup. [Game server][upstream-game-server] · [Player natives][upstream-player-natives]
+- [ ] Build resource packages from manifest `files`, shared scripts, and client scripts. Compare the package contents and download manifest with stock, including `server_only` exclusions and refresh after a resource change. [Resource packages][upstream-package] · [Client configuration][upstream-client-config]
+- [ ] Serve resource downloads and streamed assets. Run a real client through a clean download, a cached reconnect, and a reconnect after a resource update. Compare file hashes and the handling of missing assets. [Download handler][upstream-downloads] · [Streaming assets][upstream-streams]
+- [ ] Support per-resource file server selection and invalidation on configuration changes. Compare the advertised URLs after adding and removing `fileserver` mappings. [Client configuration][upstream-client-config]
+
+## Network events and OneSync
+
+- [ ] Deliver registered client/server events and preserve MessagePack types, sender context, target lists, and broadcast behavior. Verify ordering, registration requirements, and rate limits with two real clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
+- [ ] Deliver latent events with throttling and reassembly. Compare delivery of a large payload, the disabled-reassembly result, and cleanup when a recipient disconnects. [Event reassembly][upstream-reassembly] · [Server event routing][upstream-resources]
+- [ ] Compare entity creation, network IDs, scope, and ownership migration with two clients. Cover which operations are available under the stock OneSync modes and what changes when the owner disconnects. [OneSync state][upstream-onesync]
+- [ ] Implement state bag replication and change-handler lifecycle for global, player, and entity state. Compare recipients, callback arguments, and cleanup when handlers are removed or resources restart. [State bag implementation][upstream-state-bags]
+- [ ] Implement routing buckets and their population and entity lockdown settings. Compare scope when moving players and entities between buckets with two real clients. [OneSync natives][upstream-onesync-natives]
 - [ ] Make the 78 inventoried OneSync RPC entries callable through the appropriate client or entity context. Verify their return values, failure paths, synchronization, and side effects using real connected clients.
-- [ ] Validate status responses as players connect and resources change. The current prototype publishes startup data.
-- [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
+- [ ] Integrate the built-in Mumble server with player sessions. Compare channel creation, mute changes, and reconnect cleanup with two voice-enabled clients. [Voice server natives][upstream-voice]
+
+## Script HTTP, public status, and diagnostics
+
+- [ ] Implement resource-scoped `SetHttpHandler`. Use a local client to compare request metadata, text and binary bodies, cancellation, response headers, and cleanup when a resource stops. [Resource HTTP handler][upstream-resource-http]
+- [ ] Implement outbound script HTTP requests and callback delivery. Use a local HTTP fixture for redirects, binary responses, connection errors, and callbacks during resource stop. [HTTP script natives][upstream-outbound-http]
+- [ ] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Compare the version fields and the public versus authenticated player views, including `sv_playersToken` behavior. [Public status routes][upstream-status]
+- [ ] Match server listing heartbeat, privacy settings, and fallback status data through supported Cfx registration. Compare the payload with a controlled receiver before checking normal listing visibility with an authorized test server. [Listing heartbeat][upstream-game-server]
+- [ ] Implement profiler recording and export, including script scopes and `/profileData.json`. Verify that a capture attributes a known Lua workload to its resource and opens as a trace. [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
+- [ ] Add tick and resource metrics plus the `/perf` endpoint. Compare metric output and optional authentication against stock. [Performance endpoint][upstream-perf]
+- [ ] Report stalled server loops, the active resource or callback, and watchdog shutdown behavior. Verify diagnostics with a controlled stall in an isolated test run. [Server watchdog][upstream-watchdog]
 
 ## Release gates
 
 - [ ] Bind every canonical name and all four aliases in the pinned inventory. Run a runtime audit for missing names.
 - [ ] Maintain a live comparison case for every implemented native. Cover ordinary input, edge input, and state transitions or client effects where applicable.
 - [ ] Pass the full reference comparison with equivalent configuration, resource registry, and client scenarios. Record the exact FXServer build, Rust revision, platform, and comparison output.
+- [ ] Keep a repeatable two-client test session for the shipped protocol and OneSync modes. Record the client build, fixtures, settings, and which normal and failure scenarios passed against stock.
 - [ ] Pass formatting, Clippy, debug and release tests, and an end-to-end startup check on each supported platform.
 - [ ] Re-run the unchanged status and Lua benchmark after performance work. Publish native timings, HTTP throughput, latency, checksums, and any regressions in the English README.
 - [ ] Assign each native family to an isolated development branch, review its evidence, and commit and push each verified change.
@@ -84,6 +117,43 @@ cargo test --release --locked
 python -B -m unittest discover -s tests -p test_native_parity.py
 python -B tools/native_inventory.py
 ```
+
+[upstream]: https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08
+[upstream-resources]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp
+[upstream-dependencies]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceDependencyLoader.cpp
+[upstream-script-loader]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptingComponent.cpp
+[upstream-build-tasks]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceBuildTasks.cpp
+[upstream-scheduler]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua
+[upstream-resource-events]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceEventComponent.cpp
+[upstream-resource-lifecycle]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/Resource.cpp
+[upstream-lua-host]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp
+[upstream-server-startup]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-main/src/ServerInstance.cpp
+[upstream-console]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/citicore/console/Console.Commands.cpp
+[upstream-resource-natives]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp
+[upstream-ace]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/citicore/se/Security.cpp
+[upstream-convars]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/citicore/console/Console.Variables.cpp
+[upstream-convar-replication]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerConsoleReplication.cpp
+[upstream-console-natives]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp
+[upstream-kvp]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerKVScriptFunctions.cpp
+[upstream-connect]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp
+[upstream-deferrals]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ClientDeferral.cpp
+[upstream-player-natives]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp
+[upstream-game-server]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp
+[upstream-package]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceFilesComponent.cpp
+[upstream-client-config]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GetConfigurationMethod.cpp
+[upstream-downloads]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/FilesHttpHandler.cpp
+[upstream-streams]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceStreamComponent.cpp
+[upstream-reassembly]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/EventReassemblyComponent.cpp
+[upstream-onesync]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp
+[upstream-onesync-natives]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp
+[upstream-state-bags]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/StateBagComponent.cpp
+[upstream-voice]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/ServerMumbleVoice.cpp
+[upstream-resource-http]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceHttpHandler.cpp
+[upstream-outbound-http]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/HttpScriptFunctions.cpp
+[upstream-status]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InfoHttpHandler.cpp
+[upstream-profiler]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/Profiler.cpp
+[upstream-perf]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp
+[upstream-watchdog]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerWatchdog.cpp
 
 ## Native-by-native checklist
 
