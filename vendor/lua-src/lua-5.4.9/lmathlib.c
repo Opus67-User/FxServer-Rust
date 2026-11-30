@@ -21,6 +21,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "lstate.h"
+#include "lvm.h"
 
 static lua_Number first_number (lua_State *L) {
   StkId arg = L->ci->func.p + 1;
@@ -164,6 +165,36 @@ static int math_modf (lua_State *L) {
 static int math_sqrt (lua_State *L) {
   lua_pushnumber(L, l_mathop(sqrt)(first_number(L)));
   return 1;
+}
+
+
+int luaV_fastmath (TValue *function, const TValue *argument) {
+  lua_CFunction f;
+  if (!ttislcf(function) || !ttisnumber(argument))
+    return 0;
+  f = fvalue(function);
+  if (f == math_sqrt) {
+    lua_Number result = l_mathop(sqrt)(nvalue(argument));
+    setfltvalue(function, result);
+    return 1;
+  }
+  if (f == math_floor) {
+    if (ttisinteger(argument)) {
+      setivalue(function, ivalue(argument));
+    }
+    else {
+      lua_Number result = l_mathop(floor)(fltvalue(argument));
+      lua_Integer integer;
+      if (lua_numbertointeger(result, &integer)) {
+        setivalue(function, integer);
+      }
+      else {
+        setfltvalue(function, result);
+      }
+    }
+    return 1;
+  }
+  return 0;
 }
 
 

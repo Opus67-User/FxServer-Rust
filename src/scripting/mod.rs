@@ -384,6 +384,8 @@ fn exec_file(lua: &Lua, path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use mlua::debug::DebugEvent;
+
     use super::*;
 
     fn start_scripts(catalog: &ResourceCatalog, requested: &[&str]) -> Result<ScriptRuntime> {
@@ -844,6 +846,16 @@ fixture_verified = true
             assert(1 / math.sqrt(-0.0) == -math.huge)
             local nan = math.sqrt(-1)
             assert(nan ~= nan)
+            local sqrt, floor = math.sqrt, math.floor
+            local function evaluate(value)
+                return math.floor(math.sqrt(value)) + 1
+            end
+            assert(evaluate(16) == 5)
+            math.sqrt = function(value) return value + 1.5 end
+            assert(evaluate(16) == 18)
+            math.floor = function(value) return value * 2 end
+            assert(evaluate(16) == 36)
+            math.sqrt, math.floor = sqrt, floor
         "#,
         )
         .exec()?;
@@ -851,6 +863,91 @@ fixture_verified = true
             let error = lua.load(call).exec().expect_err("invalid math argument");
             assert!(error.to_string().contains("number expected"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn consecutive_arithmetic_preserves_count_hook_positions() -> Result<()> {
+        fn run(interval: u32, trace_lines: bool) -> Result<Vec<(Option<usize>, i64)>> {
+            let lua = Lua::new();
+            lua.globals().set("observed", 0)?;
+            let observations = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let observed = observations.clone();
+            let mut triggers = HookTriggers::new().every_nth_instruction(interval);
+            if trace_lines {
+                triggers = triggers.every_line();
+            }
+            lua.set_hook(triggers, move |lua, debug| {
+                if debug.event() == DebugEvent::Count {
+                    observed
+                        .borrow_mut()
+                        .push((debug.current_line(), lua.globals().get("observed")?));
+                }
+                Ok(VmState::Continue)
+            })?;
+            let result = lua
+                .load(
+                    r#"
+                    local sum = -7500000000
+                    for i = 1, 41 do
+                        sum = (sum + i * 31) % 5000000003
+                        observed = sum
+                    end
+                    return sum
+                    "#,
+                )
+                .eval::<i64>()?;
+            assert_eq!(result, 2_500_026_697);
+            let observations = observations.borrow().clone();
+            assert!(!observations.is_empty());
+            Ok(observations)
+        }
+
+        for interval in 1..=16 {
+            assert_eq!(
+                run(interval, false)?,
+                run(interval, true)?,
+                "interval {interval}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_math_calls_expose_call_and_return_hooks() -> Result<()> {
+        let lua = Lua::new();
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = events.clone();
+        lua.set_hook(HookTriggers::ON_CALLS.on_returns(), move |_, debug| {
+            if let Some(name) = debug.names().name
+                && matches!(name.as_ref(), "sqrt" | "floor")
+            {
+                observed
+                    .borrow_mut()
+                    .push((name.into_owned(), debug.event()));
+            }
+            Ok(VmState::Continue)
+        })?;
+        let result = lua
+            .load(
+                r#"
+                local sum = 0
+                for i = 1, 4 do
+                    sum = sum + math.floor(math.sqrt(i))
+                end
+                return sum
+                "#,
+            )
+            .eval::<i64>()?;
+        assert_eq!(result, 5);
+        let expected = ["sqrt", "floor"]
+            .repeat(4)
+            .into_iter()
+            .flat_map(|name| {
+                [DebugEvent::Call, DebugEvent::Ret].map(|event| (name.to_owned(), event))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(*events.borrow(), expected);
         Ok(())
     }
 

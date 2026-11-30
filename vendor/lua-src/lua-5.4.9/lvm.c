@@ -1471,7 +1471,35 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         vmbreak;
       }
       vmcase(OP_ADD) {
-        op_arith(L, l_addi, luai_numadd);
+        TValue *left = vRB(i);
+        TValue *right = vRC(i);
+        StkId ra = RA(i);
+        if (ttisinteger(left) && ttisinteger(right)) {
+          lua_Integer value = intop(+, ivalue(left), ivalue(right));
+          Instruction next = *(++pc);
+          setivalue(s2v(ra), value);
+          if (GET_OPCODE(next) == OP_MODK && GETARG_B(next) == GETARG_A(i) &&
+              (!trap || (L->hookmask == LUA_MASKCOUNT && L->hookcount > 1))) {
+            const TValue *divisor = KC(next);
+            if (ttisinteger(divisor) && ivalue(divisor) > 0) {
+              lua_Integer modulus = ivalue(divisor);
+              lua_Integer result;
+              if (l_castS2U(value) < l_castS2U(modulus))
+                result = value;
+              else if (value >= 0 && l_castS2U(value | modulus) <= UINT_MAX)
+                result = cast_uint(value) % cast_uint(modulus);
+              else
+                result = luaV_mod(L, value, modulus);
+              if (trap)
+                L->hookcount--;
+              pc++;
+              savestate(L, ci);
+              setivalue(s2v(RA(next)), result);
+              pc++;
+            }
+          }
+        }
+        else op_arithf_aux(L, left, right, luai_numadd);
         vmbreak;
       }
       vmcase(OP_SUB) {
@@ -1688,6 +1716,18 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         CallInfo *newci;
         int b = GETARG_B(i);
         int nresults = GETARG_C(i) - 1;
+#if !defined(HARDSTACKTESTS)
+        if (b == 2 && nresults == 1 &&
+            (L->hookmask & ~LUA_MASKCOUNT) == 0 &&
+            ci->next != NULL && L->stack_last.p - (ra + 2) > LUA_MINSTACK &&
+            luaV_fastmath(s2v(ra), s2v(ra + 1))) {
+          savepc(L);
+          if (L->hookmask)
+            L->oldpc = pcRel(pc, cl->p);
+          L->top.p = ra + 1;
+          vmbreak;
+        }
+#endif
         if (b != 0)  /* fixed number of arguments? */
           L->top.p = ra + b;  /* top signals number of arguments */
         /* else previous instruction set top */
