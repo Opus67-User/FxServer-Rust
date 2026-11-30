@@ -197,9 +197,9 @@ open for comparison.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 13 existing runtime, resource, and convar
-getters by their pinned hashes. The dispatcher uses the same implementations
-as named Lua calls. It recognizes `ResultAsInteger`, `ResultAsLong`,
+`Citizen.InvokeNative` exposes all 40 startup natives by their pinned hashes.
+The dispatcher uses the same implementations as named Lua calls. It
+recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
 
 The Windows FXServer 38781 comparison matched all 40 recorded startup
@@ -215,6 +215,24 @@ cargo run --locked -- tests/native-invoke.toml
 To compare with stock, copy `tests/native_invoke/hash_probe` into its
 resources directory. Set `mixed` to `-17suffix` and `decimal` to `1.25`
 before `ensure hash_probe`, then compare the `HASH-PROBE` records.
+
+The extended probe covers the 27 additional hashes. Its 51 recorded
+observations matched between Windows FXServer 38781 and the Rust release
+build. It checks metadata and paths, binary resource file round trips,
+convar and status setters, typed KVP operations and result coercion, and
+bcrypt hashing and verification. In a separate observation, stock crashed
+when a completed KVP search handle was reused after closing it. Rust returns
+`nil` for a closed handle. The shared probe ends iteration after closing
+the handle.
+
+Run `cargo test --locked invokes_startup_mutations_and_reads_by_hash` for
+the isolated Rust test. To compare both executables, copy
+`tests/native_invoke/hash_extended_probe` into the resources directory of
+each temporary server instance. Run `ensure hash_extended_probe` on stock
+and set `start_resources = ["hash_extended_probe"]` in the Rust instance's
+TOML configuration. Compare the `HASH-EXTRA` rows and check that both runs
+emit `HASH_EXTENDED_DONE`. The probe writes a file and resource KVP data
+inside each test instance.
 
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).

@@ -1,0 +1,5 @@
+fx_version 'cerulean'
+game 'gta5'
+server_only 'yes'
+description 'Extended native hash probe'
+server_script 'probe.lua'

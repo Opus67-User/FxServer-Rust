@@ -3,6 +3,12 @@ use mlua::{Function, Lua, Table, UserData};
 use super::arguments::data_metafield;
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
+    (0x7389_b5df, "DeleteResourceKvp", "s", "int32"),
+    (0x0415_2c90, "DeleteResourceKvpNoSync", "s", "int32"),
+    (0xf97b_1c93, "EnableEnhancedHostSupport", "n", "int32"),
+    (0xb321_0203, "EndFindKvp", "n", "int32"),
+    (0xbd7b_ebc5, "FindKvp", "n", "string"),
+    (0xe27c_97a0, "FlushResourceKvp", "", "int32"),
     (0x6ccd_2564, "GetConvar", "ss", "string"),
     (0x7e8e_bfe5, "GetConvarBool", "sn", "int32"),
     (0x009e_666d, "GetConvarFloat", "sn", "float"),
@@ -12,10 +18,31 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xe8ea_a18b, "GetGameName", "", "string"),
     (0xa4ea_0691, "GetGameTimer", "", "int64"),
     (0x98ef_f6f1, "GetHashKey", "s", "int32"),
+    (0x0776_e864, "GetNumResourceMetadata", "ss", "int32"),
     (0x0863_f27b, "GetNumResources", "", "int32"),
+    (0x2347_3ea4, "GetPasswordHash", "s", "string"),
     (0x3872_46b7, "GetResourceByFindIndex", "n", "string"),
+    (0x35bd_ceea, "GetResourceKvpFloat", "s", "float"),
+    (0x557b_586a, "GetResourceKvpInt", "s", "int32"),
+    (0x5240_da5a, "GetResourceKvpString", "s", "string"),
+    (0x964b_ab1d, "GetResourceMetadata", "ssn", "string"),
+    (0x61dc_f017, "GetResourcePath", "s", "string"),
     (0x4039_b485, "GetResourceState", "s", "string"),
     (0xcf24_c52e, "IsDuplicityVersion", "", "int32"),
+    (0x76a9_ee1f, "LoadResourceFile", "ss", "string"),
+    (0xa09e_7e7b, "SaveResourceFile", "sssn", "int32"),
+    (0x341b_16d2, "SetConvar", "ss", "int32"),
+    (0x9338_d547, "SetConvarServerInfo", "ss", "int32"),
+    (0xf90b_7469, "SetGameType", "s", "int32"),
+    (0xb7ba_82dc, "SetMapName", "s", "int32"),
+    (0x21c7_a35b, "SetResourceKvp", "ss", "int32"),
+    (0x9add_2938, "SetResourceKvpFloat", "sn", "int32"),
+    (0x3517_bfbe, "SetResourceKvpFloatNoSync", "sn", "int32"),
+    (0x06a2_b1e8, "SetResourceKvpInt", "sn", "int32"),
+    (0x26ae_b707, "SetResourceKvpIntNoSync", "sn", "int32"),
+    (0x0cf9_a2ff, "SetResourceKvpNoSync", "ss", "int32"),
+    (0xdd37_9006, "StartFindKvp", "s", "int32"),
+    (0x2e31_0acd, "VerifyPasswordHash", "ss", "int32"),
 ];
 
 struct ResultMarker;
@@ -46,6 +73,7 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::Path;
 
     use anyhow::{Context, Result, ensure};
@@ -106,6 +134,40 @@ mod tests {
                 .expect_err("invalid native call succeeded");
             ensure!(actual.to_string().contains(error), "{actual}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn invokes_startup_mutations_and_reads_by_hash() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let name = "hash_extended_probe";
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/native_invoke")
+            .join(name);
+        let fixture = directory.path().join("resources").join(name);
+        fs::create_dir_all(&fixture)?;
+        for file in ["fxmanifest.lua", "probe.lua"] {
+            fs::copy(source.join(file), fixture.join(file))?;
+        }
+        let config_path = directory.path().join("server.toml");
+        fs::write(
+            &config_path,
+            "bind = \"127.0.0.1:0\"\nstart_resources = [\"hash_extended_probe\"]\n",
+        )?;
+        let config = ServerConfig::load(&config_path)?;
+        let catalog = ResourceCatalog::discover(&config.resources_dir)?;
+        let runtime = ScriptRuntime::start(&catalog, &config)?;
+        let resource = runtime
+            .resources
+            .first()
+            .context("extended hash probe did not start")?;
+        ensure!(
+            resource
+                ._lua
+                .globals()
+                .get::<bool>("hash_extended_passed")?,
+            "extended hash probe did not finish"
+        );
         Ok(())
     }
 }
