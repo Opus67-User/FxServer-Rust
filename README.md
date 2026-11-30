@@ -178,78 +178,92 @@ Invoke-RestMethod http://127.0.0.1:30120/info.json
 
 ## Performance benchmark
 
-On the measured Windows host, the Rust server handled the status endpoint
-faster with keep-alive requested. The result was mixed when each request
-opened a new TCP connection. Rust was faster in the `GetConvarInt()` batch.
-FXServer was faster in the arithmetic, `GetHashKey()`, and
-`GetResourceState()` batches.
+On the Windows release builds, repeated `GetHashKey()` lookups ran
+**1.73× faster** after the optimization. `GetResourceState()` lookups for the
+calling resource ran **1.82× faster**. Both also had lower median times than
+the original FXServer for those workloads. See the HTTP results below for
+the independent status-path measurements.
 
 The reference was the official **FXServer Windows build 38781**. The Rust
-binary was built from commit `5c92458` with `cargo build --release --locked`
-using rustc 1.100.1. Both ran on the same Intel Core i7-13700H host
-(14 cores, 20 logical processors) with Windows 11 Pro build 26300 and a
-Python 3.12.10 client on loopback. Two campaigns reversed server launch
-order. HTTP trials alternated which server went first.
+release builds were `1de0afa` before the changes and `380ff48` after them,
+both built with `cargo build --release --locked` using rustc 1.100.1.
+The host was an Intel Core i7-13700H (14 cores, 20 logical processors) running
+Windows 11 Pro build 26300 with a Python 3.12.10 loopback client. The
+[benchmark runner](tools/server_benchmark.py) was identical for all four
+campaigns. Each Rust build ran twice, once in each server launch order.
+HTTP trials also alternated which server went first.
 
-### HTTP status
+### Lua native workloads
 
-The client made **57,344 measured GET requests** to `/dynamic.json`.
-All returned HTTP 200. Each row uses 14 trials per server after warm-up.
-The table shows the median throughput and the medians of per-trial p50
-and p95 latencies. The responses contained the same checked status fields.
-The payload was 126–127 bytes on FXServer and 109 bytes on Rust.
-
-| Connection mode | Workers | FXServer req/s | Rust req/s | FXServer p50 / p95 (ms) | Rust p50 / p95 (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Keep-alive requested | 1 | 613 | 5,250 | 0.200 / 14.119 | 0.104 / 0.273 |
-| Keep-alive requested | 8 | 7,153 | 8,415 | 0.845 / 2.412 | 0.761 / 1.918 |
-| Keep-alive requested | 32 | 6,536 | 7,487 | 3.581 / 10.611 | 3.100 / 9.035 |
-| New TCP per request | 1 | 113 | 107 | 13.466 / 16.045 | 14.092 / 16.073 |
-| New TCP per request | 8 | 3,422 | 3,184 | 1.929 / 3.010 | 1.888 / 2.896 |
-| New TCP per request | 32 | 3,724 | 3,753 | 7.849 / 13.112 | 7.582 / 12.914 |
-
-The largest throughput difference was **8.57×** with one worker requesting
-keep-alive. In the median one-worker trial, FXServer marked 32 of 192
-responses to close the connection and Rust marked zero. With 8 and 32
-workers and keep-alive requested, Rust delivered 18% and 15% more requests
-per second. With 32 workers opening a new connection on every request, the
-median throughputs were within 1% and the lead changed between campaigns.
-
-### Lua startup workload
-
-Each workload ran **18 measured batches per server** after warm-up, with
-25,000 operations per batch and **3.6 million timed operations** across
-both servers. The checksums matched for every workload. Times are medians
-of wall-clock intervals between console markers observed by the harness.
-Console delivery and host scheduling affect these intervals, especially
+Each batch ran **25,000 operations** inside a startup Lua script. Each Rust
+build ran 18 measured batches per workload and the original server ran 36,
+after warm-up. This produced **5.4 million timed native calls** and
+**1.8 million arithmetic iterations**. The checksums matched across all
+four campaigns. The harness measures wall-clock intervals between
+console markers. Console delivery and host scheduling are most noticeable
 for the sub-millisecond arithmetic batch. The Rust runtime kept its
 regular instruction limit active.
 
-| Workload | FXServer (ms) | Rust (ms) | Lower median |
-| --- | ---: | ---: | --- |
-| Integer arithmetic and modulo | 0.197 | 0.296 | FXServer |
-| `GetHashKey()` | 2.974 | 4.997 | FXServer |
-| `GetConvarInt()` with a decimal prefix | 11.156 | 7.114 | Rust |
-| `GetResourceState()` for the current resource | 4.192 | 5.688 | FXServer |
+| Workload | FXServer 38781 (ms) | Rust before (ms) | Rust optimized (ms) |
+| --- | ---: | ---: | ---: |
+| Integer arithmetic and modulo | 0.195 | 0.297 | 0.295 |
+| `GetHashKey()` with repeated model names | 2.916 | 4.576 | 2.650 |
+| `GetConvarInt()` with a decimal prefix | 10.316 | 6.545 | 7.005 |
+| `GetResourceState()` for the calling resource | 4.039 | 5.117 | 2.813 |
 
-These measurements cover the HTTP status endpoint and Lua startup workloads.
-Player connections, gameplay, entity synchronization, and OneSync are outside
-the measured scope.
+The optimized `GetHashKey()` was **1.10× faster** than FXServer for the
+repeated-name workload. It caches converted Lua strings with a bounded
+per-VM table. `GetResourceState()` was **1.44× faster** than FXServer for
+self-lookups. The owning VM reads a synchronized Lua slot and cross-resource
+lookups use the shared registry. These measurements cover repeated hash
+inputs and the own-resource state path.
+
+A separate live run matched all 16 edge-probe results against FXServer,
+including conversion side effects, signed hashes, embedded NUL bytes and
+case-sensitive resource names. The existing 23-case probe still showed
+its known default resource-count difference. [Compatibility status](docs/native-compatibility.md)
+
+### HTTP status
+
+The client made **114,688 measured GET requests** to `/dynamic.json`.
+All returned HTTP 200. Each row uses 14 trials per Rust build and 28 for
+FXServer after warm-up. Throughput is the median across trials. Latencies
+are medians of the per-trial p50 and p95 values. The checked status fields
+agreed. The payload was 126 bytes on FXServer and
+109 bytes on Rust.
+
+| Connection mode | Workers | FXServer req/s | Rust before req/s | Rust optimized req/s | FXServer p50 / p95 (ms) | Rust before p50 / p95 (ms) | Rust optimized p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Keep-alive requested | 1 | 542 | 6,506 | 6,517 | 0.146 / 14.583 | 0.060 / 0.131 | 0.059 / 0.139 |
+| Keep-alive requested | 8 | 5,824 | 12,798 | 7,625 | 0.709 / 2.353 | 0.463 / 1.160 | 0.906 / 2.195 |
+| Keep-alive requested | 32 | 7,697 | 10,083 | 8,115 | 3.055 / 9.126 | 2.346 / 6.910 | 2.839 / 8.372 |
+| New TCP per request | 1 | 94 | 91 | 94 | 14.891 / 16.222 | 15.026 / 16.210 | 14.979 / 16.209 |
+| New TCP per request | 8 | 4,250 | 4,504 | 3,290 | 1.258 / 2.133 | 1.265 / 2.054 | 1.369 / 2.220 |
+| New TCP per request | 32 | 4,487 | 5,898 | 3,890 | 6.409 / 11.215 | 5.009 / 8.573 | 7.040 / 12.041 |
+
+The optimized build was ahead of stock in the three keep-alive medians.
+In the median one-worker keep-alive trial, FXServer marked 32 of 192
+responses to close, while both Rust builds marked zero. The optimized
+build's concurrent HTTP throughput was lower than the baseline in this
+run. These trials measured that difference without isolating its cause.
+The measured scope covers loopback HTTP status requests and Lua startup
+scripts.
 
 ### Reproduce on Windows
 
-Build the Rust binary and set `CFX_BENCH_LICENSE_KEY` in the process environment
-to an FXServer registration key. Pass the original build's executable to the
-benchmark runner.
+Build each Rust revision in its own checkout and set
+`CFX_BENCH_LICENSE_KEY` in the process environment to an FXServer
+registration key. Run the command pair once per Rust binary. Use
+`--reverse-order` to reverse server launch order.
 
 ```powershell
 cargo build --release --locked
-python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --output benchmark.json
-python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --output benchmark-reverse.json --reverse-order
+python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust C:\path\to\fxserver-rust.exe --output benchmark.json
+python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust C:\path\to\fxserver-rust.exe --output benchmark-reverse.json --reverse-order
 ```
 
 The runner creates temporary loopback servers and identical Lua workloads.
-The JSON files contain each measured sample.
+The JSON files contain the individual samples.
 
 
 ## Repository layout
