@@ -17,10 +17,28 @@ of delivery, patch size, and performance. Take the time to understand the call
 path and prove the result. Optimize after establishing correct behavior and a
 measured baseline.
 
-Start with the user's request, the relevant source, and `git status`. Use
-`TODO.md` for current work, `README.md` for setup and benchmark results, and
+Use the repository as the handoff between chats and models. Confirm branch
+heads, claims, and test evidence before relying on a previous summary. Use
+`TODO.md` to find work, `README.md` for setup and benchmark summaries,
+`docs/benchmarks.md` for historical measurements, and
 `docs/native-compatibility.md` for the pinned reference and known differences.
 Work on the requested behavior and keep unrelated changes out of the patch.
+When asked to continue the port without a specific target, choose an unclaimed
+TODO item whose prerequisites are available. Check reviewed branches for
+existing work on that item before starting a new implementation.
+
+## Communication and handoff
+
+Reply in the requester's language. Write repository documentation and commit
+messages in English. Keep the README focused on setup, current capabilities,
+and verified benchmark results. Keep detailed evidence in `docs/` so later
+agents can reproduce it.
+
+Take requested changes through verification, commit, and push on the working
+branch. Resolve routine test failures and Git conflicts within scope.
+For a handoff, record the branch and commit, the checks that actually passed,
+and any known differences or work still open. Keep the ledger entry current
+so another chat can pick up the same branch and evidence.
 
 ## Code style
 
@@ -74,6 +92,11 @@ available. Record which actual stock scenarios matched in the compatibility
 notes. A source review, a passing unit test, or a registered name alone is
 insufficient evidence for a 1:1 claim.
 
+Track named bindings, `Citizen.InvokeNative` hash coverage, and stock parity
+independently. For each verified milestone, report the observable behavior
+tested and the actual number of matched cases. Note remaining prerequisites
+for wider compatibility in `TODO.md`.
+
 ## Verification and performance
 
 For Rust behavior changes, run the relevant tests through the normal startup
@@ -121,7 +144,8 @@ Mark abandoned work as released so another agent can pick it up.
 
 Mark landed tasks `Merged` and link their landing commit. You may remove
 individual `Merged` entries after verifying that the work is on
-`origin/main`. Keep `WORKING.md` and its active entries.
+`origin/main`. When cleaning the ledger, use the `Status` column and preserve
+all other rows. Keep `WORKING.md` and its active entries.
 
 Ledger-only updates are authorized for `WORKING.md` on `main`. The explicit
 permission rule below still applies to every push that includes any other
@@ -135,7 +159,8 @@ overlapping claim, then reapply your ledger update on the latest `main`.
 Never push to `main` without the user's explicit permission for that push.
 This applies to direct pushes and any operation that updates the remote
 `main` ref. General permission to commit and push applies to the working
-branch. The ledger-only exception above applies to `WORKING.md` updates.
+branch. Recheck the scope of the approval before merging stacked branches.
+The ledger-only exception above applies to `WORKING.md` updates.
 
 Work on a separate branch. Fetch `origin` and branch from the current
 `origin/main`, or reuse an existing branch for the task. Before reusing a
@@ -146,9 +171,15 @@ and rebase only unpublished work. Preserve user changes and obtain explicit
 approval before rewriting published history.
 
 When work is delegated, give each agent a separate branch and worktree.
-Define ownership and verify the combined result. Review the final diff,
-commit tested changes with the configured Git identity, and push the
-working branch.
+Choose lightweight models for focused tasks when they have the needed tools.
+Define ownership, review each commit, and verify the combined result. Check
+that the worktree still exists before reusing it. Recover a missing worktree
+from its saved branch and rerun checks on the recovered checkout.
+
+Keep commits scoped to verified changes and use the configured Git identity.
+Push completed commits to the working branch as each milestone passes. For an
+authorized merge, check that the intended work is in the merge and verify the
+remote branch after pushing. Record the landing commit in the ledger.
 
 Keep FXServer registration keys out of source, commits, logs, and reports.
 Use the benchmark's `CFX_BENCH_LICENSE_KEY` environment variable and
