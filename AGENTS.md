@@ -99,11 +99,23 @@ steps in the English README.
 
 ## Git and collaboration
 
-Keep user changes intact and review the final diff. When work is delegated,
-give each agent a separate branch and worktree, define ownership, and verify
-the combined result. Commit tested changes with the configured Git identity
-and push them to the intended branch. Obtain explicit approval before
-rewriting published history.
+Never push to `main` without the user's explicit permission for that push.
+This applies to direct pushes and any operation that updates the remote
+`main` ref. General permission to commit and push applies to the working
+branch.
+
+Work on a separate branch. Fetch `origin` and branch from the current
+`origin/main`, or reuse an existing branch for the task. Before reusing a
+branch, check the working tree and compare it with the fetched `origin/main`.
+Bring a stale branch up to date before continuing. Fast-forward when possible,
+merge `origin/main` into a published working branch when histories diverge,
+and rebase only unpublished work. Preserve user changes and obtain explicit
+approval before rewriting published history.
+
+When work is delegated, give each agent a separate branch and worktree.
+Define ownership and verify the combined result. Review the final diff,
+commit tested changes with the configured Git identity, and push the
+working branch.
 
 Keep FXServer registration keys out of source, commits, logs, and reports.
 Use the benchmark's `CFX_BENCH_LICENSE_KEY` environment variable and
