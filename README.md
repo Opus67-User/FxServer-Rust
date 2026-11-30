@@ -54,17 +54,17 @@ comparisons](docs/native-compatibility.md).
 
 ## Performance benchmark
 
-Windows FXServer 38781 and Rust release `e18a98feb` ran on the same host. The previous Rust runtime was `32dfaf9bd`. Lua timings are medians of 18 measured startup batches per runtime. HTTP rates are medians of 14 trials per condition. Both launch orders are represented.
+Windows FXServer 38781 and Rust release `ffe0bed84` ran on the same host. The previous Rust runtime was `8b0bddd06`. Lua timings are medians of 18 measured startup batches per runtime. HTTP rates are medians of 14 trials per condition. Both launch orders are represented.
 
 | Target workload | Previous Rust | FXServer | Updated Rust | Rust speed relative to stock |
 | --- | ---: | ---: | ---: | ---: |
-| Lua integer arithmetic | 0.234 ms | 0.262 ms | 0.241 ms | 1.09× |
-| Mixed Lua arithmetic | 2.133 ms | 1.681 ms | 2.026 ms | 0.83× |
-| Three cost-11 bcrypt verifications | 345.817 ms | 338.626 ms | 335.387 ms | 1.01× |
-| New TCP, one worker | 102 req/s | 102 req/s | 105 req/s | 1.03× |
-| New TCP, 32 workers | 3,710 req/s | 2,782 req/s | 2,911 req/s | 1.05× |
+| Lua integer arithmetic | 0.694 ms | 0.433 ms | 0.437 ms | 0.99× |
+| Mixed Lua arithmetic | 4.833 ms | 2.961 ms | 2.850 ms | 1.04× |
+| Three cost-11 bcrypt verifications | 571.540 ms | 385.929 ms | 414.502 ms | 0.93× |
+| New TCP, one worker | 190 req/s | 184 req/s | 167 req/s | 0.91× |
+| New TCP, 32 workers | 2,290 req/s | 2,832 req/s | 2,952 req/s | 1.04× |
 
-0 of the five workloads reached 1.5× in both launch orders. Ratios use unrounded medians. Each benchmark uses the original instruction budget, bcrypt cost and HTTP connection policy. [All Lua workloads, HTTP latency and pilot results](docs/benchmarks.md#five-remaining-performance-targets)
+0 of the five workloads reached 1.5× in both launch orders. Ratios use unrounded medians. Each benchmark uses the original instruction budget, bcrypt cost and HTTP connection policy. [All Lua workloads, HTTP latency and pilot results](docs/benchmarks.md#lua-fusion-and-fresh-tcp-follow-up)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.

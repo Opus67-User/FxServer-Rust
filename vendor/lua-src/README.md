@@ -14,3 +14,10 @@ source directory as an input so Cargo recompiles these files after edits.
 
 The math library reads an already-numeric first argument from its stack
 slot. All other inputs use Lua's original conversion and argument errors.
+
+The VM can execute an integer addition and its following positive-constant
+remainder together. It still charges both executed instructions and uses
+ordinary dispatch when the second instruction would call a hook.
+It can also evaluate one-argument numeric calls to the original
+`math.floor` and `math.sqrt` functions without creating a C call frame.
+Other callable values and call or return hooks use ordinary dispatch.
