@@ -196,6 +196,10 @@ KVP store, following stock's single-owner database model. Maintenance with
 a separate SQLite connection requires a stopped server. The bounded read
 cache is shared by the resource VMs and invalidates the affected key after
 a committed write or deletion, including the no-sync variants.
+The store also reuses the most recent small prefix snapshot across search
+handles. A write or deletion under that prefix invalidates the cached
+snapshot for the next search. Open handles continue to enumerate the keys
+captured when they were opened.
 Stock uses RocksDB, so existing stock database files require a separate
 migration. Live resource restart and unflushed interruption behavior remain
 open for comparison.
@@ -228,7 +232,7 @@ To compare with stock, copy `tests/native_invoke/hash_probe` into its
 resources directory. Set `mixed` to `-17suffix` and `decimal` to `1.25`
 before `ensure hash_probe`, then compare the `HASH-PROBE` records.
 
-The extended probe covers the 27 additional hashes. Its 51 recorded
+The extended probe covers the 27 additional hashes. Its 58 recorded
 observations matched between Windows FXServer 38781 and the Rust release
 build. It checks metadata and paths, binary resource file round trips,
 convar and status setters, typed KVP operations and result coercion, and

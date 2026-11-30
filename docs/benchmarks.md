@@ -1,5 +1,89 @@
 # FXServer performance benchmarks
 
+## KVP mutation and prefix scans
+
+The expanded Windows benchmark keeps the original 11 workloads and adds
+two KVP cases. A mutation batch performs 2,000 iterations. Each iteration
+writes an integer without synchronization, reads it, deletes it without
+synchronization, and verifies that the deleted key reads as zero. A scan
+batch enumerates a 32-key prefix 300 times. It verifies the key count and
+includes the order of keys in the checksum.
+
+Both Rust builds used `cargo build --release --locked` and ran against
+FXServer 38781 on the same host. Each paired campaign ran once with stock
+starting first and once with Rust starting first. The Rust change reuses
+prepared SQLite statements for writes, deletes, and prefix queries.
+The connection changes synchronization mode only when required.
+Synchronous writes, explicit flushes, and normal shutdown use the full
+synchronization setting. [SQLite WAL behavior](https://sqlite.org/wal.html#performance_considerations)
+
+The iterator creates the Lua string from the saved key bytes directly.
+The most recent small prefix snapshot can be reused by multiple find
+handles. Successful writes under that prefix invalidate it for new
+handles. Already-open handles retain their original view. The mutation
+case measures the no-sync API, and the scan case measures repeated scans
+of an unchanged prefix.
+
+The baseline was `69d9bdf` and the updated runtime was `f47a549`.
+All 13 workload checksums matched across both runtimes, both builds, and
+both launch orders. Lua results pool 18 measured batches per build.
+
+| Lua workload | Previous Rust (ms) | Current FXServer (ms) | Current Rust (ms) |
+| --- | ---: | ---: | ---: |
+| Integer arithmetic and modulo | 0.297 | 0.189 | 0.323 |
+| Repeated `GetHashKey()` | 2.966 | 2.932 | 2.983 |
+| Decimal-prefix `GetConvarInt()` | 8.224 | 10.573 | 8.537 |
+| Own-resource `GetResourceState()` | 2.840 | 4.080 | 2.929 |
+| Lua square roots, powers and bit operations | 2.096 | 1.393 | 2.034 |
+| Eight mixed natives by name | 0.930 | 1.164 | 0.957 |
+| Eight mixed natives via `Citizen.InvokeNative` | 0.705 | 0.815 | 0.756 |
+| Resource registry, paths and metadata | 25.705 | 29.156 | 25.256 |
+| Typed KVP reads | 4.200 | 9.315 | 4.360 |
+| KVP no-sync write, read and delete | 78.131 | 15.993 | 62.109 |
+| Repeated KVP prefix scans | 7.094 | 3.102 | 2.627 |
+| Binary resource file reads | 144.432 | 178.731 | 139.225 |
+| Bcrypt password verification | 310.931 | 291.733 | 312.094 |
+
+The Rust scan median fell 63%, giving a 1.18× lead over stock in the
+pooled results. Rust also led in both launch orders. The mutation median
+fell 21%. Stock is still 3.88× faster on that workload. Repeated typed KVP
+reads and mixed hash dispatch remained faster than stock in this run,
+with slightly higher Rust medians than the baseline campaigns. The
+dispatcher and typed KVP decoding algorithms are unchanged.
+
+Both runtimes matched all 99 live startup observations, including seven
+new checks covering the original and refreshed search views during writes
+and deletes. Rust passed 46 tests in debug and release.
+
+The final run issued 57,344 measured loopback requests. Latencies are
+medians of per-trial percentiles. The HTTP implementation was unchanged.
+
+| Connection mode | Workers | FXServer req/s | Rust req/s | FXServer p50 / p95 (ms) | Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Keep-alive requested | 1 | 482 | 5,674 | 0.332 / 15.860 | 0.063 / 0.244 |
+| Keep-alive requested | 8 | 6,244 | 12,741 | 0.628 / 2.001 | 0.463 / 1.243 |
+| Keep-alive requested | 32 | 10,720 | 13,686 | 2.112 / 6.646 | 1.772 / 4.801 |
+| New TCP per request | 1 | 80 | 73 | 14.556 / 24.797 | 15.102 / 25.426 |
+| New TCP per request | 8 | 4,589 | 3,624 | 1.194 / 2.070 | 1.107 / 1.906 |
+| New TCP per request | 32 | 5,091 | 5,594 | 5.304 / 9.041 | 4.978 / 8.182 |
+
+### Release compiler profile experiment
+
+A separate Lua-only run on the baseline source compared Cargo's default
+release profile with ThinLTO and one codegen unit, using both launch
+orders. All original workload checksums matched. The resulting executable
+was 4,274,688 bytes versus 4,393,472 bytes for the baseline.
+
+| Lua workload | Default (ms) | ThinLTO (ms) |
+| --- | ---: | ---: |
+| Mixed explicit-result hash dispatch | 0.763 | 0.734 |
+| Decimal-prefix convar reads | 8.031 | 8.332 |
+| Mixed Lua arithmetic | 2.043 | 2.225 |
+| Repeated typed KVP reads | 4.201 | 4.256 |
+
+The default release profile is retained because the small hash-dispatch
+gain came with higher times in the other workloads.
+
 ## Direct hash dispatch and cached KVP reads
 
 Windows Rust release revision `e0ae053` ran the same benchmark against
