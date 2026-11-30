@@ -274,6 +274,40 @@ The runner creates temporary loopback servers and identical Lua workloads.
 The JSON files contain the individual samples.
 
 
+### Regression benchmark after the native compatibility batch
+
+The same runner compared the release build from `2f8d00b` with FXServer
+38781. A separate run measured the Rust baseline `8b5860a` against the same
+stock build with the same launch order. Both runs completed on the Windows
+host above. Together they measured **57,344
+HTTP requests** and **2.7 million Lua native calls**. All workload checksums
+agreed. Each Lua median uses nine batches of 25,000 operations. Each HTTP row
+uses seven trials per server and connection mode.
+
+| Lua workload | FXServer (ms) | Rust baseline (ms) | Rust branch (ms) |
+| --- | ---: | ---: | ---: |
+| Integer arithmetic and modulo | 0.180 | 0.301 | 0.291 |
+| `GetHashKey()` with repeated model names | 2.897 | 2.603 | 2.535 |
+| `GetConvarInt()` with a decimal prefix | 10.468 | 6.952 | 6.540 |
+| `GetResourceState()` for the calling resource | 4.083 | 2.703 | 2.620 |
+
+| Connection mode | Workers | FXServer req/s | Rust baseline req/s | Rust branch req/s | FXServer / Rust branch p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Keep-alive requested | 1 | 621 | 7,273 | 12,520 | 14.441 / 0.097 |
+| Keep-alive requested | 8 | 9,108 | 12,939 | 12,517 | 1.676 / 0.915 |
+| Keep-alive requested | 32 | 7,485 | 8,466 | 11,616 | 9.623 / 5.769 |
+| New TCP per request | 1 | 101 | 114 | 97 | 16.079 / 16.139 |
+| New TCP per request | 8 | 3,493 | 3,617 | 5,903 | 2.123 / 2.080 |
+| New TCP per request | 32 | 5,665 | 4,502 | 5,898 | 8.702 / 8.287 |
+
+Stock columns use the run paired with the branch. The branch beat FXServer
+in all three timed native workloads. FXServer remained faster in the
+arithmetic batch and in one-worker throughput when every request opened a
+new TCP connection. HTTP medians varied between campaigns. These
+measurements concern the existing benchmark workloads and do not establish
+the speed of the new natives or of a live client session.
+
+
 ## Repository layout
 
 | Path | Responsibility |
