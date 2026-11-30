@@ -34,8 +34,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 ## Port status
 
 The Rust server has named Lua bindings for **10 of 385** canonical natives in
-the startup runtime. The other 375 are pending. Full behavioral parity against
-the stock FXServer executable is pending for all ten bindings.
+the startup runtime. The other 375 are pending. The live comparison below
+records matches at the scenario level. Full behavioral parity remains open.
 
 | Lua natives | Behavior covered locally |
 | --- | --- |
@@ -55,6 +55,22 @@ entities, state bags, or OneSync RPC need coverage in those environments as
 well as standalone tests. Hash-based invocation also needs separate coverage.
 [Cfx.re resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp) · [Cfx.re console variable handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp)
 
+
+## Live comparison on Windows
+
+The 23-case probe ran against the original FXServer build 38781 and
+FxServer-Rust at `445b518`. Both runs emitted all 23 typed results and all
+three completion markers.
+
+| Setup | Matching results | Difference |
+| --- | ---: | --- |
+| Default probe setup | 22 of 23 | `GetNumResources()` returned 5 on FXServer and 1 on Rust. FXServer registered `yarn`, `chat`, `monitor`, and `webpack` alongside the probe. |
+| Same five names in both registries | 22 of 23 | `GetResourceByFindIndex(0)` returned `native_parity` on FXServer and `chat` on Rust. Rust sorts by name. |
+
+The second run supplied manifest-only fixtures to Rust for the four stock
+resource names. It tested enumeration with the same names. The stock resource
+scripts and their behavior were outside that comparison. These results cover
+specific calls and inputs from the probe.
 
 ## Verify or regenerate
 

@@ -81,9 +81,9 @@ and additional script runtimes are future milestones.
 | `GetResourceByFindIndex(index)` | Name at a zero-based index in that snapshot. Returns `nil` before the first refresh or when the index is out of range. |
 
 FxServer-Rust enumerates its startup catalog by resource name. FXServer build
-38781 enumerates its live resource registry in container iteration order. The
-verified behavior here covers named Lua calls on the startup catalog. Live
-registry changes and a stock executable comparison remain pending.
+38781 enumerates its live resource registry in container iteration order. Live comparison found
+different counts in the default setup and different ordering with the same
+registry names. [Live comparison results](docs/native-compatibility.md#live-comparison-on-windows)
 [Cfx.re resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp) · [Cfx.re resource manager](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceManager.cpp)
 
 ### Console variable natives
@@ -107,9 +107,10 @@ started resource reads the same startup values.
 | `GetConvarInt(name, default)` | The signed 32-bit decimal prefix of the value, or the default if the value is missing, invalid, or out of range. The strings `true` and `false` map to `1` and `0`. |
 | `GetConvarBool(name, default)` | Lua `false` for zero and the integer `1` for a nonzero parsed value or true default, following the reference Lua return convention. |
 
-The implementation covers named Lua getters on the startup table. Interactive
-console changes, listeners, per-resource access controls, and an executable
-comparison with the stock server remain pending.
+The implementation covers named Lua getters on the startup table. All
+console variable scenarios in the live probe matched the stock executable.
+Interactive console changes, listeners, and per-resource access controls
+remain pending.
 [Cfx.re console native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp) · [Cfx.re Lua return conversion](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/include/ScriptInvoker.h)
 
 ### Server runtime natives
@@ -123,7 +124,8 @@ comparison with the stock server remain pending.
 The Lua test expectations are derived from the generated wrappers in Windows
 FXServer artifact 38781 and the corresponding Cfx.re source. The tests cover
 server return types, input coercion, null argument errors, signed hash results,
-and non-ASCII bytes. A live comparison with the stock executable remains pending.
+and non-ASCII bytes. All runtime identity and hash scenarios in the live
+probe matched the stock executable.
 [FXServer artifact](https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z) · [Cfx.re source revision](https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08)
 
 ### Native parity probe
