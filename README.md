@@ -72,6 +72,9 @@ The runtime logs script errors and attempts the subsequent scripts. Use
 explicit local paths or patterns such as `scripts/*.lua`, `scripts/a?.lua`,
 and `scripts/**/*.lua`. Each pattern expands in lexical path order. A file
 matched by separate declarations runs once for each declaration.
+An explicit reference such as `@other_resource/scripts/init.lua` loads a Lua
+file from a discovered resource into the declaring resource's VM. The
+referenced resource can be stopped.
 Each VM has a 16 MiB memory limit and a one-million-instruction
 budget. Each Lua source file may be up to 1 MiB, with up to 128 script declarations
 per manifest. Tables can use metatables with regular metamethods. Garbage-collection

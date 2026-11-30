@@ -41,7 +41,7 @@ tracked by the release gates below. See the
 - [ ] Resolve `dependency` and `provide` across start, stop, and restart. Compare dependency order, missing or cyclic dependencies, and selection when multiple resources provide the same alias. [Dependency loader][upstream-dependencies]
 - [ ] Enforce manifest `game` and `fx_version` requirements and the `/server`, `/onesync`, `/gameBuild`, and `/native` dependency constraints. Compare why accepted and rejected resources do or do not start. [Resource admission rules][upstream-resources]
 - [x] Expand local Lua script globs from `shared_script` and `server_script` at startup and verify the execution order against stock.
-- [ ] Resolve local `@resource/path` script references across resources. Compare execution in the consuming VM, resource names and export context, and how startup reports missing resources and files. [Script loader][upstream-script-loader]
+- [x] Load explicit local `@resource/path` Lua scripts into the consuming VM. Compare shared and server script order, resource identity, alias lookup, and continuation after a missing resource or file. [Script loader][upstream-script-loader]
 - [ ] Support resource build-task factories and gate startup on their callbacks. Verify when generated files become visible, how failed builds affect startup, and whether stopping the provider unregisters its factories. [Resource build tasks][upstream-build-tasks]
 - [ ] Add `Citizen.CreateThread`, `Wait`, and `SetTimeout` to the live Lua scheduler. Compare same-tick ordering, error handling, and cancellation of pending work on stop or restart. [Lua scheduler][upstream-scheduler]
 - [ ] Implement local event registration, removal, dispatch, and cancellation. Compare argument types, `source`, handler order, and which handlers continue after an error. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
@@ -63,7 +63,8 @@ tracked by the release gates below. See the
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
 - [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
-- [ ] Verify remaining floating-point conversion cases and complete typed reads for live console values.
+- [x] Compare decimal startup convar boundaries, including long significands, exponent limits, signed zero, and rounding ties.
+- [ ] Complete typed convar reads for live console values and verify their conversion cases.
 - [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
 - [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
 - [ ] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, type mismatches, and iteration handle cleanup. [Server KVP handlers][upstream-kvp]

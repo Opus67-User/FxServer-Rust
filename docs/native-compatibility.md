@@ -95,9 +95,9 @@ can also advertise a license-derived value and redirect the root route using
 Cfx registration. Stock and Rust use different HTTP HEAD framing and
 connection limits. `/healthz` is a Rust extension. [Stock status routes](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InfoHttpHandler.cpp)
 
-The startup runtime covers local Lua scripts selected by explicit paths or
-manifest globs and uses a restricted VM. Cross-resource script loading, resource
-dependencies and lifecycle events, dynamic refresh, stock console commands,
+The startup runtime covers local Lua scripts selected by explicit paths,
+manifest globs, and explicit `@resource/path` references in a restricted VM.
+Resource dependencies and lifecycle events, dynamic refresh, stock console commands,
 additional script runtimes, client connections and synchronization remain
 pending. Enumeration for identical discovery sequences uses the Windows
 registry rules. Other filesystems can supply a different discovery sequence.
@@ -129,6 +129,26 @@ normal halfway rounding, the smallest subnormal's rounding boundary, the
 maximum finite value, overflow and underflow defaults, signed zero, and a long
 significand with a compensating exponent. The Rust parser retains the leading
 bits and a sticky bit, then rounds directly to f32.
+
+### Decimal convar boundaries
+
+Two startup probes compared 46 typed results bit for bit with Windows
+FXServer 38781. The inputs cover signs, decimal prefixes, rounding ties,
+subnormals, overflow, underflow, long significands, and explicit exponents.
+The Windows reference retains the first 768 significant digits and accepts
+explicit exponents from -5200 through 5200 for nonzero decimal inputs. A
+digit beyond that precision changed one halfway result before the fix.
+[Stock console conversion](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp#L135-L203)
+
+### Explicit resource script references
+
+Both runtimes loaded shared and server scripts from a stopped provider
+into the declaring resource's Lua VM. The probes matched script ordering,
+the consuming resource identity, discovery through a `provide` alias, and
+continuation after reporting a missing file or resource. Rust keeps the
+same text-only loading, quotas, and canonical directory boundary for these
+paths. Cross-resource exports remain a separate milestone.
+[Stock manifest entries](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceMetaDataComponent.cpp#L444) · [Stock loading order](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptingComponent.cpp#L310-L345)
 
 ### Game timer
 
