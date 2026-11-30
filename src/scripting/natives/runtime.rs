@@ -44,6 +44,10 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
         lua.create_function(|_, ()| Ok(1_i32))?,
     )?;
     globals.raw_set("GetGameName", lua.create_function(|_, ()| Ok("fxserver"))?)?;
+    globals.raw_set(
+        "GetGameBuildNumber",
+        lua.create_function(|_, ()| Ok(0_i64))?,
+    )?;
 
     let get_hash_key = lua
         .load(HASH_KEY_WRAPPER)
@@ -76,6 +80,22 @@ mod tests {
         lua.load(include_str!(
             "../../../tests/fixtures/native_parity/server.lua"
         ))
+        .exec()
+    }
+
+    #[test]
+    fn reports_the_pinned_stock_game_build_number() -> mlua::Result<()> {
+        let lua = Lua::new();
+        register(&lua, &lua.globals())?;
+
+        lua.load(
+            r##"
+local result_count = select("#", GetGameBuildNumber("ignored"))
+local build = GetGameBuildNumber()
+assert(result_count == 1)
+assert(math.type(build) == "integer" and build == 0)
+"##,
+        )
         .exec()
     }
 

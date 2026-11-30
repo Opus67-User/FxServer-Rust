@@ -5,7 +5,7 @@ FXServer build **38781**. The [native inventory](docs/server-native-inventory.cs
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 15 of 385 named Lua bindings. The other 370 are pending.** The native
+**The startup runtime exposes 17 of 385 named Lua bindings. The other 368 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -17,15 +17,15 @@ tracked by the release gates below. See the
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 15 named Lua natives during resource startup. Each is checked individually in the inventory below.
-- [x] Compare all 23 checked-in Lua scenarios with equivalent resource registries against the reference executable.
+- [x] Expose 17 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Compare all 50 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare resource enumeration in stock registry order with identical startup inputs, including a 73-resource cohort.
 - [x] Verify the upstream native inventory against the pinned FXServer artifact.
 - [x] Run the 23-case Lua probe against the actual reference executable and reproduce the resource count and ordering differences.
 - [x] Compare 16 live edge cases for `GetHashKey()` and `GetResourceState()`, including coercion, embedded NUL bytes, signed hashes, and case-sensitive names.
 - [x] Re-run the same HTTP and Lua benchmark after optimizing both natives. In the repeated-name and own-resource workloads, Rust was 1.73× and 1.82× faster, respectively, than the prior Rust release build.
-- [x] Pass all 26 Rust tests in debug and release, plus the 4 Python parity-comparator tests.
+- [x] Pass all 28 Rust tests in debug and release, plus the 5 Python parity-comparator tests.
 
 ## Resolve differences already measured
 
@@ -47,7 +47,8 @@ tracked by the release gates below. See the
 
 - [ ] Implement hash-based `Citizen.InvokeNative` dispatch with the pinned server hashes and aliases.
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
-- [ ] Add `GetConvarFloat()` and complete the typed conversion rules for startup and live console values.
+- [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
+- [ ] Complete typed convar reads for live console values when live console support is available.
 - [ ] Implement `SetConvar()`, `SetConvarReplicated()`, `SetConvarServerInfo()`, and convar listener registration and removal. Test the appropriate console permissions, notifications, and visibility.
 - [ ] Port console and ACL behavior with tests for successful and denied operations.
 - [ ] Implement resource KVP storage with typed values, enumeration, deletion, flushing, and persistence across restarts.
@@ -162,7 +163,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetConsoleBuffer`
 - [x] `GetConvar`
 - [x] `GetConvarBool`
-- [ ] `GetConvarFloat`
+- [x] `GetConvarFloat`
 - [x] `GetConvarInt`
 - [ ] `GetCurrentPedWeapon`
 - [x] `GetCurrentResourceName`
@@ -185,7 +186,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntitySpeed`
 - [ ] `GetEntityType`
 - [ ] `GetEntityVelocity`
-- [ ] `GetGameBuildNumber`
+- [x] `GetGameBuildNumber`
 - [x] `GetGameName`
 - [ ] `GetGamePool`
 - [ ] `GetGameTimer`

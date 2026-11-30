@@ -33,15 +33,15 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **15 of 385** canonical natives in
-the startup runtime. The other 370 are pending.
+The Rust server has named Lua bindings for **17 of 385** canonical natives in
+the startup runtime. The other 368 are pending.
 
 | Lua natives | Behavior covered locally |
 | --- | --- |
 | `GetCurrentResourceName`, `GetResourceState` | Owning resource, startup states, and manifest `provide` aliases. Runtime stop and restart transitions remain pending. |
-| `IsDuplicityVersion`, `GetGameName`, `GetHashKey` | Server identity and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
+| `IsDuplicityVersion`, `GetGameName`, `GetGameBuildNumber`, `GetHashKey` | Server identity, build and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
 | `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration in Windows registry order and a snapshot shared across Lua VMs. |
-| `GetConvar`, `GetConvarInt`, `GetConvarBool` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
+| `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 
@@ -65,7 +65,7 @@ the stock `citizen/system_resources` directory for discovery.
 
 | Comparison | Result |
 | --- | --- |
-| Checked-in startup fixture | 23 of 23 typed outcomes and all completion markers matched. |
+| Checked-in startup fixture | 50 of 50 typed outcomes and all completion markers matched. |
 | Extended startup fixture | 39 of 39 typed outcomes matched, including full six-resource ordering, aliases, manifest metadata, path spelling, and binary file operations. |
 | Registry growth | Both runtimes enumerated 73 resources in the same order. |
 | Lua binding errors and coercion | 14 of 14 values and errors matched in the stock startup VM and an isolated Rust binding VM with protected calls enabled. |
@@ -89,6 +89,15 @@ slot during discovery and can trigger bucket growth before it is removed.
 The Lua state snapshot remains shared across resource VMs, and each VM's
 prepared own-state slot updates at the Lua memory limit.
 [Cfx.re resource manager](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceManager.cpp) · [MSVC STL hash container](https://github.com/microsoft/STL/blob/vs-2022-17.14/stl/inc/xhash)
+
+The checked-in fixture covers integer build number and result count, float
+convar prefixes and defaults, and metadata from a stopped resource. The stock
+build returned integer zero with both the default enforced game build and
+`sv_enforceGameBuild 3258`. The float probe includes signed zero, NaN,
+infinity, underflow, subnormal values and values on either side of a
+rounding midpoint. A separate float comparison matched the 32-bit results of
+15 boundary inputs, including a long hexadecimal significand.
+[Console variable conversion](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp#L135-L203) · [Game build native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp#L322-L325)
 
 ## Verify or regenerate
 

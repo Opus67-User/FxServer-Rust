@@ -56,6 +56,20 @@ class NativeParityComparatorTests(unittest.TestCase):
             ],
         )
 
+    def test_distinguishes_signed_zero_and_accepts_nonfinite_float_results(self):
+        values = {
+            "convar.float_nan": "float nan",
+            "convar.float_infinity": "float -inf",
+            "convar.float_hex_negative_zero": "float -0.0",
+        }
+        stock = native_parity.parse_trace(complete_log(values), "stock")
+        values["convar.float_hex_negative_zero"] = "float 0.0"
+        rust = native_parity.parse_trace(complete_log(values), "rust")
+        self.assertEqual(
+            list(native_parity.compare(stock, rust)),
+            ["convar.float_hex_negative_zero: stock float -0.0, Rust float 0.0"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
