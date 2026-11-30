@@ -214,7 +214,7 @@ dispatcher. The explicit string slots in the tested raw hash, console
 variable, and resource-state calls bypass Lua string `__tostring`,
 matching stock. The named wrappers retain their normal conversion.
 
-The Windows FXServer 38781 comparison matched all 40 recorded startup
+The Windows FXServer 38781 comparison matched all 41 recorded startup
 observations. It covered Lua result types and counts, default return slots,
 string arguments and nulls, `__data` conversion, shared resource state, and
 unknown hashes. Five additional error cases are checked against stock

@@ -1,5 +1,51 @@
 # FXServer performance benchmarks
 
+## Direct hash dispatch and cached KVP reads
+
+Windows Rust release revision `e0ae053` ran the same benchmark against
+FXServer 38781 on the same host in both launch orders. All 11 workload
+checksums matched the prior run and both engines. Each Lua median pools
+18 measured batches per engine.
+
+| Lua workload | Previous Rust (ms) | Stock (ms) | Current Rust (ms) |
+| --- | ---: | ---: | ---: |
+| Integer arithmetic and modulo | 0.296 | 0.242 | 0.283 |
+| Repeated `GetHashKey()` | 2.585 | 2.962 | 2.969 |
+| Decimal-prefix `GetConvarInt()` | 7.966 | 10.684 | 8.107 |
+| Own-resource `GetResourceState()` | 2.681 | 4.017 | 2.836 |
+| Lua square roots, powers and bit operations | 2.007 | 1.382 | 2.020 |
+| Eight mixed natives by name | 1.019 | 1.117 | 0.964 |
+| Eight mixed natives via `Citizen.InvokeNative` | 1.963 | 0.772 | 0.744 |
+| Resource registry, paths and metadata | 25.659 | 28.565 | 25.456 |
+| Typed KVP reads | 32.917 | 8.628 | 4.336 |
+| Binary resource file reads | 136.486 | 175.337 | 135.311 |
+| Bcrypt password verification | 280.016 | 287.353 | 271.529 |
+
+The pooled Rust median was **1.04× faster than stock** for mixed hash
+dispatch and **1.99× faster** for repeated typed KVP reads. The hash
+speedups were 1.067× and 1.004× in the individual launch orders, a narrow
+margin relative to console-marker and scheduling noise. KVP speedups
+were 1.95× and 1.99× in the respective orders. The KVP workload measures
+repeated reads of three keys following untimed setup. Cold reads, writes,
+and prefix scans have different costs.
+
+Both executables matched all **92 startup native observations**, including
+the new raw-string metamethod case. Rust's 44 tests passed in each profile.
+The KVP regression test verifies cache visibility across Lua VMs,
+committed writes and deletes, and reading the database after shutdown.
+
+The same HTTP runner made **57,344 measured requests** to `/dynamic.json`.
+Latency values are medians of the per-trial percentiles.
+
+| Connection mode | Workers | FXServer req/s | Rust req/s | FXServer p50 / p95 (ms) | Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Keep-alive requested | 1 | 414 | 5,356 | 0.394 / 17.385 | 0.074 / 0.238 |
+| Keep-alive requested | 8 | 8,789 | 14,192 | 0.530 / 1.779 | 0.429 / 1.045 |
+| Keep-alive requested | 32 | 10,679 | 13,508 | 2.161 / 6.720 | 1.681 / 4.754 |
+| New TCP per request | 1 | 74 | 72 | 14.921 / 26.352 | 15.012 / 26.109 |
+| New TCP per request | 8 | 4,811 | 5,046 | 1.218 / 1.987 | 1.168 / 1.878 |
+| New TCP per request | 32 | 5,452 | 6,096 | 4.884 / 8.201 | 4.580 / 7.650 |
+
 ## Hash dispatch and KVP optimization
 
 Rust revision `bdeeac8` was built with `cargo build --release --locked`
