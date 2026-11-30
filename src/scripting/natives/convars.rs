@@ -2,7 +2,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use mlua::{Function, Lua, LuaString, Table, Value};
 
-use super::arguments::scalar_slot;
+use super::arguments::{c_string, scalar_argument, string_argument};
 
 pub(super) fn register(
     lua: &Lua,
@@ -23,60 +23,56 @@ pub(super) fn register(
         },
     )?;
     let int_vars = Rc::clone(&variables);
-    let get_int = lua.create_function(move |_, (name, default): (LuaString, Value)| {
-        let default = scalar_slot(default, 0x935c_0ab2)?;
+    let get_int = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         Ok(lookup(&int_vars, &name.as_bytes())
             .and_then(parse_integer)
             .unwrap_or(default))
     })?;
-    let get_bool = lua.create_function(move |_, (name, default): (LuaString, Value)| {
-        let default = scalar_slot(default, 0x7e8e_bfe5)? as u8 != 0;
+    let get_bool = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         let value = lookup(&variables, &name.as_bytes())
             .and_then(parse_integer)
-            .map_or(default, |value| value != 0);
-        Ok(if value {
-            Value::Integer(1)
-        } else {
+            .map_or(default as u8, |value| u8::from(value != 0));
+        Ok(if value == 0 {
             Value::Boolean(false)
+        } else {
+            Value::Integer(i64::from(value))
         })
     })?;
 
     let (get_string, get_int, get_bool) = lua
         .load(
             r#"
-local get_string, get_int, get_bool = ...
-local stringify, fail = tostring, error
+local get_string, get_int, get_bool, native_string, native_int, native_bool = ...
+local fail = error
 
-local function native_string(value)
-    if value == 0 or not value then return nil end
-    return stringify(value)
-end
-
-local function wrap(getter, hash, string_default)
+local function wrap(getter, hash, convert_default)
     local null_name = "native " .. hash .. ": Argument at index 0 was null."
     return function(name, default)
         name = native_string(name)
-        if string_default then default = native_string(default) end
+        default = convert_default(default)
         if name == nil then fail(null_name, 0) end
         return getter(name, default)
     end
 end
 
-return wrap(get_string, "000000006ccd2564", true),
-    wrap(get_int, "00000000935c0ab2", false),
-    wrap(get_bool, "000000007e8ebfe5", false)
+return wrap(get_string, "000000006ccd2564", native_string),
+    wrap(get_int, "00000000935c0ab2", native_int),
+    wrap(get_bool, "000000007e8ebfe5", native_bool)
 "#,
         )
         .set_name("Console variable natives")
-        .call::<(Function, Function, Function)>((get_string, get_int, get_bool))?;
+        .call::<(Function, Function, Function)>((
+            get_string,
+            get_int,
+            get_bool,
+            string_argument(lua)?,
+            scalar_argument(lua, 0x935c_0ab2)?,
+            scalar_argument(lua, 0x7e8e_bfe5)?,
+        ))?;
 
     globals.raw_set("GetConvar", get_string)?;
     globals.raw_set("GetConvarInt", get_int)?;
     globals.raw_set("GetConvarBool", get_bool)
-}
-
-fn c_string(bytes: &[u8]) -> &[u8] {
-    bytes.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
 fn lookup<'a>(variables: &'a HashMap<String, String>, name: &[u8]) -> Option<&'a str> {
@@ -156,6 +152,28 @@ assert(GetConvarBool("prefix", false) == 1)
 assert(GetConvarBool("invalid", true) == 1)
 assert(GetConvarBool("missing", false) == false)
 assert(GetConvarBool("missing") == false)
+assert(GetConvarBool("missing", 2) == 2)
+assert(GetConvarBool("missing", 256) == false)
+assert(GetConvarBool("invalid", -1) == 255)
+
+local prefix = "native 00000000935c0ab2: "
+local function assert_error(expected, name, default)
+    local ok, message = pcall(GetConvarInt, name, default)
+    assert(not ok and message == expected, tostring(message))
+end
+
+assert_error(prefix .. "invalid lua type: function", nil, function() end)
+assert_error(prefix .. "invalid table argument", "yes", {})
+assert_error(prefix .. "invalid lua type in __data", "yes", setmetatable({}, {__data = {}}))
+local marker = {}
+local wrapped = setmetatable({}, {
+    __metatable = false,
+    __data = function() error(marker, 0) end,
+})
+assert_error(marker, nil, wrapped)
+assert(GetConvarInt("missing", setmetatable({__data = false}, {
+    __data = function() error("raw field must take precedence") end,
+})) == 0)
 
 for _, pair in ipairs({
     {GetConvar, "000000006ccd2564"},

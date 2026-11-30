@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
-use mlua::{Function, Lua, LuaString, Table, Value};
+use mlua::{Function, Lua, LuaString, Table};
 
 use crate::scripting::ScriptResources;
 
-use super::arguments::scalar_slot;
+use super::arguments::{c_string, scalar_argument};
 
 pub(super) fn register(
     lua: &Lua,
@@ -18,22 +18,35 @@ pub(super) fn register(
         lua.create_function(move |lua, ()| lua.create_string(&resource_name))?,
     )?;
 
-    // A resource can read its own state directly in Lua. Lifecycle transitions
-    // update this slot, and reads of other resources use the shared registry.
-    let own_state = resources.states[resource].bind_own_lua_slot(lua)?;
+    let own_state = resources.entries[resource].status.bind_own_lua_slot(lua)?;
     let states = Rc::clone(&resources);
-    let lookup = lua.create_function(move |_, name: LuaString| {
-        let name = name.as_bytes();
-        let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
-        Ok(std::str::from_utf8(name)
+    let get_state = lua.create_function(move |_, name: LuaString| {
+        let state = std::str::from_utf8(c_string(&name.as_bytes()))
             .ok()
-            .and_then(|name| states.states.get(name))
-            .map_or("missing", |status| status.state.get().as_str()))
+            .and_then(|name| states.find(name))
+            .map_or("missing", |(_, resource)| {
+                resource.status.state.get().as_str()
+            });
+        Ok(state)
     })?;
-    let get_resource_state = lua
+
+    let enumeration = Rc::clone(&resources);
+    globals.raw_set(
+        "GetNumResources",
+        lua.create_function(move |_, ()| Ok(enumeration.snapshot_count()))?,
+    )?;
+    let by_index = lua.create_function(move |lua, index: i32| {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| resources.snapshot_name(index))
+            .map(|name| lua.create_string(name))
+            .transpose()
+    })?;
+
+    let (get_state, by_index) = lua
         .load(
             r#"
-local own_name, own_state, lookup = ...
+local own_name, own_state, get_state, by_index, index_argument = ...
 local as_string, fail = tostring, error
 
 return function(name)
@@ -45,28 +58,20 @@ return function(name)
     if name == own_name then
         return own_state[1]
     end
-    return lookup(name)
+    return get_state(name)
+end, function(index)
+    return by_index(index_argument(index))
 end
 "#,
         )
-        .set_name("GetResourceState")
-        .call::<Function>((resource, own_state, lookup))?;
-    globals.raw_set("GetResourceState", get_resource_state)?;
-
-    let enumeration = Rc::clone(&resources);
-    globals.raw_set(
-        "GetNumResources",
-        lua.create_function(move |_, ()| Ok(enumeration.snapshot_count()))?,
-    )?;
-    globals.raw_set(
-        "GetResourceByFindIndex",
-        lua.create_function(move |lua, index: Value| {
-            let index = usize::try_from(scalar_slot(index, 0x3872_46b7)?).ok();
-            index
-                .and_then(|index| resources.snapshot_name(index))
-                .map(|name| lua.create_string(name))
-                .transpose()
-        })?,
-    )?;
-    Ok(())
+        .set_name("Resource natives")
+        .call::<(Function, Function)>((
+            resource,
+            own_state,
+            get_state,
+            by_index,
+            scalar_argument(lua, 0x3872_46b7)?,
+        ))?;
+    globals.raw_set("GetResourceState", get_state)?;
+    globals.raw_set("GetResourceByFindIndex", by_index)
 }

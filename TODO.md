@@ -1,11 +1,11 @@
 # FxServer-Rust TODO
 
-Status checked on `main` at `7d1d1b7`. The reference is the official Windows
+The reference is the official Windows
 FXServer build **38781**. The [native inventory](docs/server-native-inventory.csv)
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 10 of 385 named Lua bindings. The other 375 are pending.** The native
+**The startup runtime exposes 15 of 385 named Lua bindings. The other 370 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -16,27 +16,29 @@ tracked by the release gates below. See the
 - [x] Run the Rust server with TOML configuration, a configurable loopback listener, and Ctrl+C shutdown.
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
-- [x] Run opted-in local server and shared Lua scripts in declaration order, with a separate VM per resource and bounded startup execution.
-- [x] Expose ten named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
+- [x] Expose 15 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Compare all 23 checked-in Lua scenarios with equivalent resource registries against the reference executable.
+- [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
+- [x] Compare resource enumeration in stock registry order with identical startup inputs, including a 73-resource cohort.
 - [x] Verify the upstream native inventory against the pinned FXServer artifact.
 - [x] Run the 23-case Lua probe against the actual reference executable and reproduce the resource count and ordering differences.
 - [x] Compare 16 live edge cases for `GetHashKey()` and `GetResourceState()`, including coercion, embedded NUL bytes, signed hashes, and case-sensitive names.
 - [x] Re-run the same HTTP and Lua benchmark after optimizing both natives. In the repeated-name and own-resource workloads, Rust was 1.73× and 1.82× faster, respectively, than the prior Rust release build.
-- [x] Pass all 17 Rust release tests and 4 Python parity-comparator tests on this snapshot.
+- [x] Pass all 26 Rust tests in debug and release, plus the 4 Python parity-comparator tests.
 
 ## Resolve differences already measured
 
-- [ ] Reproduce the stock default resource registry. The live probe counted five resources on FXServer and one on Rust. The four stock entries were `yarn`, `chat`, `monitor`, and `webpack`. Define which built-ins the server must provide and test their registration and lifecycle.
-- [ ] Match resource enumeration for the same registry creation and mutation sequence. With five identical names, index 0 returned `native_parity` on stock and `chat` on Rust. Test the initial snapshot, refresh timing, and indexed results after resource changes.
+- [ ] Define which stock built-ins the server distribution must provide and test their lifecycle. Windows parity tests supply the stock system resource directory for discovery.
+- [ ] Match indexed enumeration and snapshot refresh timing after live resource registry changes.
 - [ ] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes as each becomes usable.
 - [ ] Profile concurrent HTTP runs where the optimized build lost throughput. Repeat on the same host and retain both independent HTTP results and the native timing results.
 
 ## Resource lifecycle and script hosting
 
 - [ ] Add a live resource registry with refresh, start, stop, restart, removal, and failed-start cleanup. Match the observable state transitions.
-- [ ] Resolve dependency order, dependency failures, and `provide` aliases. Test their effects on resource lookup, state, metadata, and startup order.
-- [ ] Extend manifest handling for metadata, globbing, cross-resource paths, and resource files. Port `GetNumResourceMetadata()`, `GetResourceMetadata()`, and `GetResourcePath()`.
-- [ ] Add resource file access and packaging with script-visible permissions. Test path resolution, containment, and missing-file behavior.
+- [ ] Resolve dependency order and dependency failures. Verify startup behavior when more than one resource supplies the same alias.
+- [ ] Extend manifest handling for globbing, cross-resource script paths, and file packaging.
 - [ ] Match the relevant `server.cfg` startup commands and resource controls. Test their interaction with configuration and runtime transitions.
 - [ ] Add a scheduler for Lua threads, timers, and waits with deterministic cleanup on resource stop.
 - [ ] Implement local event registration and dispatch, cancellation, resource lifecycle events, exports, and cross-resource function references.
@@ -216,7 +218,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetNumPlayerIdentifiers`
 - [ ] `GetNumPlayerIndices`
 - [ ] `GetNumPlayerTokens`
-- [ ] `GetNumResourceMetadata`
+- [x] `GetNumResourceMetadata`
 - [x] `GetNumResources`
 - [ ] `GetPasswordHash`
 - [ ] `GetPedArmour`
@@ -265,8 +267,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetResourceKvpFloat`
 - [ ] `GetResourceKvpInt`
 - [ ] `GetResourceKvpString`
-- [ ] `GetResourceMetadata`
-- [ ] `GetResourcePath`
+- [x] `GetResourceMetadata`
+- [x] `GetResourcePath`
 - [x] `GetResourceState`
 - [ ] `GetSeatPedIsUsing`
 - [ ] `GetSelectedPedWeapon`
@@ -367,7 +369,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsVehicleWindowIntact`
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
-- [ ] `LoadResourceFile`
+- [x] `LoadResourceFile`
 - [ ] `MumbleCreateChannel`
 - [ ] `MumbleIsPlayerMuted`
 - [ ] `MumbleSetPlayerMuted`
@@ -400,7 +402,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 <details>
 <summary>S–Z (92 natives)</summary>
 
-- [ ] `SaveResourceFile`
+- [x] `SaveResourceFile`
 - [ ] `ScanResourceRoot`
 - [ ] `ScheduleResourceTick`
 - [ ] `SetBlipSprite`

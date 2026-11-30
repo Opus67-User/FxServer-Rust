@@ -1,6 +1,8 @@
-use std::ffi::c_char;
-
 use mlua::{Function, Lua, LuaString, Table};
+
+use crate::hash::rage_hash;
+
+use super::arguments::c_string;
 
 const HASH_CACHE_ENTRIES: usize = 256;
 const HASH_CACHE_KEY_BYTES: usize = 128;
@@ -55,17 +57,7 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
 }
 
 fn hash_model_name(model: &[u8]) -> i32 {
-    let mut hash = 0_u32;
-    for byte in model.iter().copied().take_while(|&byte| byte != 0) {
-        // The server's C-string hash uses ASCII folding and C char signedness.
-        let byte = byte.to_ascii_lowercase() as c_char;
-        hash = hash.wrapping_add(byte as u32);
-        hash = hash.wrapping_mul(1025);
-        hash ^= hash >> 6;
-    }
-    hash = hash.wrapping_mul(9);
-    hash ^= hash >> 11;
-    hash.wrapping_mul(32769) as i32
+    rage_hash(c_string(model).iter().map(u8::to_ascii_lowercase)) as i32
 }
 
 #[cfg(test)]
@@ -146,13 +138,6 @@ assert(HashCalls() == CacheEntries + 4)
         let lua = Lua::new();
         let globals = lua.globals();
         register(&lua, &globals)?;
-        let high_byte_hash = if c_char::MIN == 0 {
-            -944_632_035
-        } else {
-            -1_369_070_444
-        };
-        globals.set("high_byte_hash", high_byte_hash)?;
-
         lua.load(
             r#"
 assert(math.type(GetHashKey("adder")) == "integer")
@@ -161,7 +146,7 @@ assert(GetHashKey("ADDER", "ignored") == -1216765807)
 assert(GetHashKey("WEAPON_PISTOL") == 453432689)
 assert(GetHashKey("") == 0)
 assert(GetHashKey("adder\0ignored") == -1216765807)
-assert(GetHashKey("\255") == high_byte_hash)
+assert(GetHashKey("\255") == -1369070444)
 assert(GetHashKey("a/b") == -1999067001)
 assert(GetHashKey("a\\b") == -2044149260)
 assert(GetHashKey('"adder"') == -933239872)

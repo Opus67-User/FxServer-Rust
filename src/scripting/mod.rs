@@ -1,9 +1,9 @@
-mod manifest;
+pub(crate) mod manifest;
 mod natives;
 
 use std::{
     cell::{Cell, OnceCell},
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
@@ -16,12 +16,17 @@ use mlua::{
     chunk::ChunkMode,
 };
 
-use crate::{config::ServerConfig, resources::ResourceCatalog};
+use crate::{
+    config::ServerConfig,
+    resources::{ResourceCatalog, ResourceDefinition},
+};
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
 const MAX_INSTRUCTIONS: u32 = 1_000_000;
 const HOOK_INTERVAL: u32 = 1_000;
+
+struct InstructionBudget(Cell<u32>);
 
 pub(crate) struct ScriptRuntime {
     resources: Vec<StartedResource>,
@@ -33,37 +38,15 @@ struct StartedResource {
 }
 
 struct ScriptResources {
-    states: HashMap<Rc<str>, ResourceStatus>,
+    entries: HashMap<Rc<str>, ScriptResource>,
+    providers: HashMap<String, Vec<Rc<str>>>,
     names: Vec<Rc<str>>,
     has_snapshot: Cell<bool>,
 }
 
-impl ScriptResources {
-    fn new(catalog: &ResourceCatalog) -> Self {
-        let names: Vec<Rc<str>> = catalog.names().map(Rc::from).collect();
-        let states = names
-            .iter()
-            .map(|name| (Rc::clone(name), ResourceStatus::new()))
-            .collect();
-        Self {
-            states,
-            names,
-            has_snapshot: Cell::new(false),
-        }
-    }
-
-    fn snapshot_count(&self) -> i32 {
-        // The catalog is fixed for this runtime, so refreshing reuses the same names.
-        self.has_snapshot.set(true);
-        self.names.len() as i32
-    }
-
-    fn snapshot_name(&self, index: usize) -> Option<&str> {
-        if !self.has_snapshot.get() {
-            return None;
-        }
-        self.names.get(index).map(Rc::as_ref)
-    }
+struct ScriptResource {
+    definition: Rc<ResourceDefinition>,
+    status: ResourceStatus,
 }
 
 struct ResourceStatus {
@@ -103,7 +86,6 @@ impl ResourceStatus {
 
     fn set(&self, state: ResourceState) -> mlua::Result<()> {
         if let Some(own) = self.own_lua_state.get() {
-            // The prepared slot and string handles need no Lua allocation here.
             own.slot.raw_set(1, &own.names[state as usize])?;
         }
         self.state.set(state);
@@ -111,7 +93,68 @@ impl ResourceStatus {
     }
 }
 
-#[derive(Clone, Copy)]
+impl ScriptResources {
+    fn new(catalog: &ResourceCatalog) -> Self {
+        let names: Vec<Rc<str>> = catalog.registry_names().map(Rc::from).collect();
+        let mut providers: HashMap<String, Vec<Rc<str>>> = HashMap::new();
+        let entries = names
+            .iter()
+            .map(|name| {
+                let definition = Rc::clone(catalog.resource(name).expect("catalog registry entry"));
+                for provided in definition.metadata.entries(b"provide") {
+                    if let Ok(provided) = std::str::from_utf8(provided) {
+                        providers
+                            .entry(provided.to_owned())
+                            .or_default()
+                            .push(Rc::clone(name));
+                    }
+                }
+                (
+                    Rc::clone(name),
+                    ScriptResource {
+                        definition,
+                        status: ResourceStatus::new(),
+                    },
+                )
+            })
+            .collect();
+        Self {
+            entries,
+            providers,
+            names,
+            has_snapshot: Cell::new(false),
+        }
+    }
+
+    fn find(&self, name: &str) -> Option<(&str, &ScriptResource)> {
+        let exact = self.entries.get_key_value(name);
+        if exact.is_none_or(|(_, resource)| resource.status.state.get() == ResourceState::Stopped)
+            && let Some(providers) = self.providers.get(name)
+        {
+            for provider in providers {
+                let resource = &self.entries[provider];
+                if exact.is_none() || resource.status.state.get() == ResourceState::Started {
+                    return Some((provider, resource));
+                }
+            }
+        }
+        exact.map(|(name, resource)| (name.as_ref(), resource))
+    }
+
+    fn snapshot_count(&self) -> i32 {
+        self.has_snapshot.set(true);
+        self.names.len() as i32
+    }
+
+    fn snapshot_name(&self, index: usize) -> Option<&str> {
+        if !self.has_snapshot.get() {
+            return None;
+        }
+        self.names.get(index).map(Rc::as_ref)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum ResourceState {
     Stopped,
@@ -136,38 +179,52 @@ impl ScriptRuntime {
             });
         }
 
+        let script_resources = Rc::new(ScriptResources::new(catalog));
         let mut seen = HashSet::new();
-        let mut manifests = Vec::with_capacity(requested.len());
         for name in requested {
             ensure!(
                 seen.insert(name.as_str()),
                 "start_resources contains duplicate resource {name:?}"
             );
-            let path = catalog
-                .manifest(name)
-                .with_context(|| format!("start_resources refers to unknown resource {name:?}"))?;
-            manifests.push((name, path));
+            ensure!(
+                script_resources.find(name).is_some(),
+                "start_resources refers to unknown resource {name:?}"
+            );
         }
 
-        let script_resources = Rc::new(ScriptResources::new(catalog));
         let convars = Rc::new(config.startup_convars());
-        let mut resources = Vec::with_capacity(manifests.len());
-        for (name, path) in manifests {
-            let state = &script_resources.states[name.as_str()];
-            state.set(ResourceState::Starting)?;
+        let write_permissions = Rc::new(config.resource_write_permissions.clone());
+        let mut resources = HashMap::with_capacity(requested.len());
+        for requested_name in requested {
+            let (name, resource) = script_resources
+                .find(requested_name)
+                .expect("validated resource");
+            if resource.status.state.get() == ResourceState::Started {
+                continue;
+            }
+            resource.status.set(ResourceState::Starting)?;
             let lua = start_resource(
                 name,
-                path,
+                &resource.definition,
                 Rc::clone(&script_resources),
                 Rc::clone(&convars),
+                Rc::clone(&write_permissions),
             )
             .with_context(|| format!("could not start resource {name:?}"))?;
-            state.set(ResourceState::Started)?;
-            resources.push(StartedResource {
-                name: name.clone(),
-                _lua: lua,
-            });
+            resource.status.set(ResourceState::Started)?;
+            resources.insert(
+                name,
+                StartedResource {
+                    name: name.to_owned(),
+                    _lua: lua,
+                },
+            );
         }
+
+        let resources = catalog
+            .registry_names()
+            .filter_map(|name| resources.remove(name))
+            .collect();
         Ok(Self { resources })
     }
 
@@ -178,28 +235,35 @@ impl ScriptRuntime {
 
 fn start_resource(
     name: &str,
-    path: &Path,
+    definition: &ResourceDefinition,
     resources: Rc<ScriptResources>,
     convars: Rc<HashMap<String, String>>,
+    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
 ) -> Result<Lua> {
-    let root = path
-        .parent()
-        .context("manifest has no resource directory")?
-        .canonicalize()
-        .with_context(|| {
-            format!(
-                "could not resolve resource directory for {}",
-                path.display()
-            )
-        })?;
-    let path = resolve_file(&root, path)?;
-    let scripts = manifest::read(&path)?;
-
     let lua = new_vm()?;
-    natives::register(&lua, name, resources, convars)?;
-    for script in scripts {
-        let file = resolve_file(&root, &root.join(script))?;
-        exec_file(&lua, &file)?;
+    natives::register(&lua, name, resources, convars, write_permissions)?;
+    for script in definition.metadata.scripts() {
+        if lua
+            .app_data_ref::<InstructionBudget>()
+            .is_some_and(|budget| budget.0.get() == 0)
+        {
+            break;
+        }
+        let Ok(script) = std::str::from_utf8(script) else {
+            continue;
+        };
+        if !script.contains(".lua") {
+            continue;
+        }
+        let root = &definition.root;
+        let result = (|| {
+            let relative = manifest::script_path(script)?;
+            let file = resolve_file(root, &root.join(relative))?;
+            exec_file(&lua, &file)
+        })();
+        if let Err(error) = result {
+            eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
+        }
     }
     Ok(lua)
 }
@@ -240,12 +304,15 @@ fn new_vm() -> Result<Lua> {
         })?,
     )?;
 
-    let remaining = Cell::new(MAX_INSTRUCTIONS);
+    lua.set_app_data(InstructionBudget(Cell::new(MAX_INSTRUCTIONS)));
     lua.set_hook(
         HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
-        move |_, _| {
-            let budget = remaining.get().saturating_sub(HOOK_INTERVAL);
-            remaining.set(budget);
+        |lua, _| {
+            let remaining = lua
+                .app_data_ref::<InstructionBudget>()
+                .expect("VM instruction budget");
+            let budget = remaining.0.get().saturating_sub(HOOK_INTERVAL);
+            remaining.0.set(budget);
             if budget == 0 {
                 return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
             }
@@ -294,6 +361,21 @@ mod tests {
         ScriptRuntime::start(catalog, &config)
     }
 
+    fn verify_resource_assertions(runtime: &ScriptRuntime) -> Result<()> {
+        for resource in &runtime.resources {
+            ensure!(
+                resource
+                    ._lua
+                    .globals()
+                    .get::<bool>("fixture_verified")
+                    .unwrap_or(false),
+                "Lua checks did not finish in {:?}",
+                resource.name
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn exposes_configured_convars_and_server_settings_across_resource_vms() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -332,6 +414,7 @@ assert(GetConvarInt('sv_maxclients', 0) == 64)
 assert(GetConvar('mixedcase', '') == 'TRUE')
 assert(GetConvarBool('MIXEDCASE', false) == 1)
 assert(GetConvar('PATH', 'unset') == 'unset')
+fixture_verified = true
 "#,
             )?;
         }
@@ -339,7 +422,8 @@ assert(GetConvar('PATH', 'unset') == 'unset')
         let config = ServerConfig::load(&config_path)?;
         let catalog = ResourceCatalog::discover(&config.resources_dir)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
-        assert!(runtime.names().eq(["first", "second"]));
+        assert!(runtime.names().eq(catalog.registry_names()));
+        verify_resource_assertions(&runtime)?;
         Ok(())
     }
 
@@ -353,8 +437,8 @@ assert(GetConvar('PATH', 'unset') == 'unset')
             "fx_version 'cerulean'
 game 'gta5'
 manifest_only = true
-shared_script 'scripts/shared.lua'
-server_scripts {'scripts/server.lua', 'scripts/check.lua'}",
+server_scripts {'scripts/server.lua', 'scripts/check.lua'}
+shared_script 'scripts/shared.lua'",
         )?;
         fs::write(
             first.join("scripts/shared.lua"),
@@ -372,7 +456,8 @@ sequence = 'server'",
         )?;
         fs::write(
             first.join("scripts/check.lua"),
-            "assert(sequence == 'server')",
+            "assert(sequence == 'server')
+fixture_verified = true",
         )?;
         let second = root.path().join("second");
         fs::create_dir(&second)?;
@@ -382,13 +467,15 @@ sequence = 'server'",
             "assert(GetCurrentResourceName() == 'second')
 assert(sequence == nil)
 assert(io == nil and os == nil and package == nil and debug == nil)
-assert(load == nil and dofile == nil and loadfile == nil and coroutine == nil)",
+assert(load == nil and dofile == nil and loadfile == nil and coroutine == nil)
+fixture_verified = true",
         )?;
 
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["second", "first"])?;
 
-        assert!(runtime.names().eq(["second", "first"]));
+        assert!(runtime.names().eq(catalog.registry_names()));
+        verify_resource_assertions(&runtime)?;
         assert!(start_scripts(&catalog, &[])?.names().next().is_none());
         Ok(())
     }
@@ -417,6 +504,8 @@ assert(load == nil and dofile == nil and loadfile == nil and coroutine == nil)",
                 "first",
                 r#"
 assert(GetResourceState('first') == 'starting')
+assert(GetResourceState('first\0ignored') == 'starting')
+assert(GetResourceState(12) == 'missing')
 assert(GetResourceState('second') == 'stopped')
 assert(GetResourceState('idle') == 'stopped')
 assert(GetResourceState('unknown') == 'missing')
@@ -444,6 +533,7 @@ end
 assert(GetResourceState('first') == 'stopped')
 string_meta.__tostring = nil
 assert(GetResourceState('first') == 'starting')
+fixture_verified = true
 "#,
             ),
             (
@@ -452,6 +542,7 @@ assert(GetResourceState('first') == 'starting')
 assert(GetResourceState('first') == 'started')
 assert(GetResourceState('second') == 'starting')
 assert(GetResourceState('idle') == 'stopped')
+fixture_verified = true
 "#,
             ),
         ] {
@@ -471,14 +562,22 @@ assert(GetResourceState('idle') == 'stopped')
 
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["first", "second"])?;
-        let lua = &runtime.resources[0]._lua;
-        lua.load(
-            "assert(GetResourceState('first') == 'started')\n\
+        verify_resource_assertions(&runtime)?;
+        let first = runtime
+            .resources
+            .iter()
+            .find(|resource| resource.name == "first")
+            .context("first resource did not start")?;
+        first
+            ._lua
+            .load(
+                "assert(GetResourceState('first') == 'started')\n\
              assert(GetResourceState('second') == 'started')",
-        )
-        .exec()?;
+            )
+            .exec()?;
         for invalid in ["", "nil", "false", "0", "-0.0"] {
-            let error = lua
+            let error = first
+                ._lua
                 .load(format!("GetResourceState({invalid})"))
                 .exec()
                 .expect_err("null resource names must fail");
@@ -503,28 +602,30 @@ assert(GetResourceByFindIndex(0) == nil)
 assert(GetResourceByFindIndex() == nil)
 local count = GetNumResources()
 assert(count == 3 and math.type(count) == 'integer')
+fixture_verified = true
 "#,
             ),
             (
                 "second",
                 r#"
-for index, name in ipairs({'first', 'idle', 'second'}) do
-    assert(GetResourceByFindIndex(index - 1) == name)
-end
+local zero, one, two = GetResourceByFindIndex(0), GetResourceByFindIndex(1), GetResourceByFindIndex(2)
+local names = {[zero] = true, [one] = true, [two] = true}
+assert(names.first and names.idle and names.second)
 assert(GetResourceState('idle') == 'stopped')
-assert(GetResourceByFindIndex(nil) == 'first')
-assert(GetResourceByFindIndex(false) == 'first')
-assert(GetResourceByFindIndex(true) == 'idle')
-assert(GetResourceByFindIndex(0.0) == 'first')
+assert(GetResourceByFindIndex(nil) == zero)
+assert(GetResourceByFindIndex(false) == zero)
+assert(GetResourceByFindIndex(true) == one)
+assert(GetResourceByFindIndex(0.0) == zero)
 assert(GetResourceByFindIndex(-0.0) == nil)
 assert(GetResourceByFindIndex(1.0) == nil)
 assert(GetResourceByFindIndex('1') == nil)
-assert(GetResourceByFindIndex(0x100000001) == 'idle')
-assert(GetResourceByFindIndex({__data = 2}) == 'second')
-assert(GetResourceByFindIndex(setmetatable({}, {__data = function() return 1 end})) == 'idle')
+assert(GetResourceByFindIndex(0x100000001) == one)
+assert(GetResourceByFindIndex({__data = 2}) == two)
+assert(GetResourceByFindIndex(setmetatable({}, {__data = function() return 1 end})) == one)
 assert(GetResourceByFindIndex(-1) == nil)
 assert(GetResourceByFindIndex(3) == nil)
 assert(GetResourceByFindIndex(math.maxinteger) == nil)
+fixture_verified = true
 "#,
             ),
         ] {
@@ -541,7 +642,55 @@ assert(GetResourceByFindIndex(math.maxinteger) == nil)
         fs::write(idle.join("fxmanifest.lua"), "")?;
 
         let catalog = ResourceCatalog::discover(root.path())?;
-        start_scripts(&catalog, &["first", "second"])?;
+        let runtime = start_scripts(&catalog, &["first", "second"])?;
+        verify_resource_assertions(&runtime)?;
+        Ok(())
+    }
+
+    #[test]
+    fn looks_up_resource_providers_and_stock_string_arguments() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for name in ["real", "replaced", "passive"] {
+            fs::create_dir(root.path().join(name))?;
+        }
+        fs::write(
+            root.path().join("real/fxmanifest.lua"),
+            "provide 'alias'
+provide 'replaced'
+server_script 'server.lua'",
+        )?;
+        fs::write(root.path().join("replaced/fxmanifest.lua"), "")?;
+        fs::write(
+            root.path().join("passive/fxmanifest.lua"),
+            "provide 'inactive_alias'",
+        )?;
+        fs::write(
+            root.path().join("real/server.lua"),
+            r#"
+assert(GetCurrentResourceName() == "real")
+assert(GetResourceState("alias") == "starting")
+assert(GetResourceState("replaced") == "stopped")
+assert(GetResourceState("inactive_alias") == "stopped")
+assert(GetResourceState(setmetatable({}, {__tostring = function() return "alias" end})) == "starting")
+fixture_verified = true
+"#,
+        )?;
+
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let runtime = start_scripts(&catalog, &["alias"])?;
+        verify_resource_assertions(&runtime)?;
+        let lua = &runtime.resources[0]._lua;
+        lua.load("assert(GetResourceState('replaced') == 'started')")
+            .exec()?;
+        let error = lua
+            .load("return GetResourceState(false)")
+            .eval::<String>()
+            .expect_err("false is a null native string argument");
+        assert!(
+            error
+                .to_string()
+                .contains("native 000000004039b485: Argument at index 0 was null.")
+        );
         Ok(())
     }
 
@@ -550,7 +699,11 @@ assert(GetResourceByFindIndex(math.maxinteger) == nil)
         let root = tempfile::tempdir()?;
         let directory = root.path().join("test");
         fs::create_dir(&directory)?;
-        fs::write(directory.join("fxmanifest.lua"), "error('must not run')")?;
+        fs::write(
+            directory.join("fxmanifest.lua"),
+            "server_script 'server.lua'",
+        )?;
+        fs::write(directory.join("server.lua"), "error('must not run')")?;
         let catalog = ResourceCatalog::discover(root.path())?;
 
         for (name, expected) in [
@@ -585,22 +738,36 @@ assert(GetResourceByFindIndex(math.maxinteger) == nil)
 
     #[test]
     fn stops_resource_scripts_that_exhaust_the_instruction_budget() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let directory = root.path().join("loop");
-        fs::create_dir(&directory)?;
-        fs::write(
-            directory.join("fxmanifest.lua"),
-            "server_script 'server.lua'",
-        )?;
-        fs::write(directory.join("server.lua"), "while true do end")?;
-        let catalog = ResourceCatalog::discover(root.path())?;
-
-        let error = start_scripts(&catalog, &["loop"])
-            .err()
-            .context("infinite Lua script was accepted")?;
+        let lua = new_vm()?;
+        let error = lua
+            .load("while true do end")
+            .exec()
+            .expect_err("infinite script");
         assert!(
             format!("{error:#}").contains("Lua instruction budget exceeded"),
             "{error:#}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn continues_with_later_scripts_after_a_lua_failure() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("broken");
+        fs::create_dir(&directory)?;
+        fs::write(
+            directory.join("fxmanifest.lua"),
+            "server_scripts {'first.lua', 'second.lua'}",
+        )?;
+        fs::write(directory.join("first.lua"), "error('first script failed')")?;
+        fs::write(directory.join("second.lua"), "second_ran = true")?;
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let runtime = start_scripts(&catalog, &["broken"])?;
+        assert!(
+            runtime.resources[0]
+                ._lua
+                .globals()
+                .get::<bool>("second_ran")?
         );
         Ok(())
     }

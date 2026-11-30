@@ -1,52 +1,69 @@
-use mlua::{Table, Value};
+use mlua::{Function, Lua, Table, Value};
 
-pub(super) fn scalar_slot(value: Value, hash: u32) -> mlua::Result<i32> {
-    let value = match value {
-        Value::Table(table) => table_data(table, hash)?,
-        value => value,
-    };
-    match value {
-        Value::Nil | Value::Boolean(false) => Ok(0),
-        Value::Boolean(true) => Ok(1),
-        Value::Integer(value) => Ok(value as i32),
-        Value::Number(value) => Ok((value as f32).to_bits() as i32),
-        // The stock Lua bridge replaces unexpected string pointers with a dummy scalar.
-        Value::String(_) => Ok(0x7fed_cafe),
-        other => Err(argument_error(
-            hash,
-            &format!("invalid lua type: {}", other.type_name()),
-        )),
-    }
+pub(super) fn string_argument(lua: &Lua) -> mlua::Result<Function> {
+    lua.load(
+        r#"
+local stringify = tostring
+
+return function(value)
+    if value == 0 or not value then return nil end
+    return stringify(value)
+end
+"#,
+    )
+    .set_name("Native string argument")
+    .eval()
 }
 
-fn table_data(table: Table, hash: u32) -> mlua::Result<Value> {
-    fn is_scalar(value: &Value) -> bool {
-        matches!(
-            value,
-            Value::Integer(_) | Value::Number(_) | Value::Boolean(_) | Value::String(_)
-        )
-    }
-
-    let field = table.raw_get::<Value>("__data")?;
-    if is_scalar(&field) {
-        return Ok(field);
-    }
-
-    if let Some(metatable) = table.metatable() {
-        let value = match metatable.raw_get::<Value>("__data")? {
-            Value::Nil => return Err(argument_error(hash, "invalid table argument")),
-            Value::Function(callback) => callback.call::<Value>(table)?,
-            value => value,
-        };
-        if is_scalar(&value) {
-            return Ok(value);
-        }
-        return Err(argument_error(hash, "invalid lua type in __data"));
-    }
-
-    Err(argument_error(hash, "invalid table argument"))
+pub(super) fn c_string(bytes: &[u8]) -> &[u8] {
+    bytes.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
-fn argument_error(hash: u32, message: &str) -> mlua::Error {
-    mlua::Error::runtime(format!("native {hash:016x}: {message}"))
+pub(super) fn scalar_argument(lua: &Lua, hash: u32) -> mlua::Result<Function> {
+    let scalar_slot = lua.create_function(|_, value: Value| {
+        Ok(match value {
+            Value::Boolean(false) => Some(0),
+            Value::Boolean(true) => Some(1),
+            Value::Integer(value) => Some(value as i32),
+            Value::Number(value) => Some((value as f32).to_bits() as i32),
+            Value::String(_) => Some(0x7fed_cafe),
+            _ => None,
+        })
+    })?;
+    let get_metafield = lua.create_function(|_, table: Table| {
+        table
+            .metatable()
+            .map(|metatable| metatable.raw_get::<Value>("__data"))
+            .transpose()
+    })?;
+
+    lua.load(
+        r#"
+local scalar_slot, get_metafield, prefix = ...
+local kind, raw_field, fail = type, rawget, error
+
+return function(value)
+    if value == nil then return 0 end
+    local slot = scalar_slot(value)
+    if slot ~= nil then return slot end
+
+    if kind(value) ~= "table" then
+        fail(prefix .. "invalid lua type: " .. kind(value), 0)
+    end
+
+    slot = scalar_slot(raw_field(value, "__data"))
+    if slot ~= nil then return slot end
+
+    local data = get_metafield(value)
+    if data == nil then fail(prefix .. "invalid table argument", 0) end
+    if kind(data) == "function" then data = data(value) end
+
+    slot = scalar_slot(data)
+    if slot == nil then fail(prefix .. "invalid lua type in __data", 0) end
+    return slot
+end
+"#,
+    )
+    .set_name("Native scalar argument")
+    .call((scalar_slot, get_metafield, format!("native {hash:016x}: ")))
 }

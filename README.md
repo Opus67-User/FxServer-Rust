@@ -16,8 +16,8 @@ cargo run --locked
 
 The default listener is `127.0.0.1:30120`. Open the
 [server information endpoint](http://127.0.0.1:30120/info.json) while the server
-is running. The bundled sample resource appears as `example` under
-`discoveredResources`. Press Ctrl+C to stop the server.
+is running. Set `start_resources = ["example"]` to run the bundled sample and
+list it in the response. Press Ctrl+C to stop the server.
 
 To select a different configuration, pass its path after Cargo's argument
 separator. Add `--release` for an optimized build.
@@ -29,24 +29,28 @@ cargo run --locked --release -- path/to/server.toml
 ## Configuration
 
 The server reads [`server.toml`](server.toml) at startup. Omitted settings use the
-defaults below. Unknown top-level keys, blank server labels, and a zero player limit cause
+defaults below. Unknown top-level keys and player limits outside 1–2049 cause
 startup to fail with an error.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `bind` | `127.0.0.1:30120` | IP address and TCP port for the HTTP listener. Use port `0` to let the operating system choose a free port. |
-| `hostname` | `FxServer-Rust` | Server name in the status response. |
-| `gametype` | `Freeroam` | Game mode label in the status response. |
-| `mapname` | `San Andreas` | Map label in the status response. |
-| `max_clients` | `32` | Player capacity advertised by the status endpoints. |
-| `resources_dir` | `resources` | Existing directory containing resource folders. Relative paths are resolved from the config file's directory. |
+| `hostname` | `default FXServer` | Server name in the status response. |
+| `gametype` | Unset | Game mode label in the status response, empty when unset. |
+| `mapname` | Unset | Map label in the status response, empty when unset. |
+| `max_clients` | `30` | Player capacity advertised by the status endpoints. |
+| `resources_dir` | `resources` | Directory containing resource folders. Relative paths are resolved from the config file's directory. |
 | `start_resources` | `[]` | Names of local resources to start in the order listed. |
 | `convars` | `{}` | Startup variables exposed to resource scripts as string values. |
+| `resource_write_permissions` | `{}` | Explicit cross-resource write grants. Each key is the calling resource and each value lists writable target resources. |
 
 Resource discovery looks for `fxmanifest.lua` or the legacy `__resource.lua` in
 resource folders directly below the root or inside bracketed category folders
-such as `[local]`. The server lists resource names in sorted order and reports
-both paths if a name occurs twice. Discovery uses file metadata. [Cfx.re resource manifest reference](https://docs.fivem.net/docs/scripting-reference/resource-manifest/resource-manifest/).
+such as `[local]`. The scan visits categories breadth first. If a resource
+name appears twice in one scan root, the first directory takes precedence and
+the server logs both paths. The server also scans an existing
+`citizen/system_resources` directory next to the configured resource root.
+[Cfx.re resource scanner](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResourceList.cpp)
 
 ## Lua resource startup
 
@@ -61,10 +65,12 @@ Run `cargo run --locked` again. The example logs its name and state using
 `GetCurrentResourceName()` and `GetResourceState()` from its startup script. After successful startup, `GET /info.json` includes
 `example` in the `resources` array.
 
-The runtime reads the chosen manifest in a separate Lua VM. It runs
-`server_script`, `server_scripts`, `shared_script`, and `shared_scripts`
-entries in declaration order. Use explicit paths to Lua source files within the
-resource directory. Each VM has a 16 MiB memory limit and a one-million-instruction
+Resource discovery reads each manifest in a separate Lua VM. Startup runs the
+`shared_script` and `shared_scripts` entries first, then the `server_script`
+and `server_scripts` entries, preserving declaration order within each group.
+The runtime logs script errors and attempts the subsequent scripts. Use
+explicit paths to Lua source files within the resource directory.
+Each VM has a 16 MiB memory limit and a one-million-instruction
 budget. Each Lua source file may be up to 1 MiB, with up to 128 script declarations
 per manifest. Tables can use metatables with regular metamethods. Garbage-collection
 finalizers are disabled to keep Lua callbacks within the instruction budget. The
@@ -76,15 +82,36 @@ and additional script runtimes are future milestones.
 | Native | Result |
 | --- | --- |
 | `GetCurrentResourceName()` | Name of the resource that owns the running script. |
-| `GetResourceState(name)` | `starting` while the named resource runs its startup scripts, `started` after successful startup, `stopped` for a discovered resource that has yet to start, or `missing` for an unknown name. |
+| `GetResourceState(name)` | `starting` while the named resource runs its startup scripts, `started` after startup, `stopped` for a discovered resource that has yet to start, or `missing` for an unknown name. Resolves `provide` aliases. |
 | `GetNumResources()` | Count of all discovered resources, including stopped resources. Refreshes the enumeration snapshot shared by resource Lua VMs. |
 | `GetResourceByFindIndex(index)` | Name at a zero-based index in that snapshot. Returns `nil` before the first refresh or when the index is out of range. |
 
-FxServer-Rust enumerates its startup catalog by resource name. FXServer build
-38781 enumerates its live resource registry in container iteration order. Live comparison found
-different counts in the default setup and different ordering with the same
-registry names. [Live comparison results](docs/native-compatibility.md#live-comparison-on-windows)
+Resource enumeration follows the Windows 38781 registry iteration order for
+the same discovery sequence. [Live comparison results](docs/native-compatibility.md#live-comparison-on-windows)
 [Cfx.re resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp) · [Cfx.re resource manager](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceManager.cpp)
+
+### Resource metadata and files
+
+| Native | Lua result |
+| --- | --- |
+| `GetNumResourceMetadata(name, key)` | Number of entries for the exact metadata key. Returns `0` for an unknown resource or key. |
+| `GetResourceMetadata(name, key, index)` | Metadata string at the zero-based index, or `nil` if absent. |
+| `GetResourcePath(name)` | Physical resource directory path, or `nil` for an unknown resource. |
+| `LoadResourceFile(name, file)` | File contents as a binary Lua string, or `nil` if unavailable. |
+| `SaveResourceFile(name, file, data, length)` | Integer `1` on success or `false` on failure. A length of `-1` or `0` writes the bytes before the first NUL. Positive lengths can write embedded NUL bytes. |
+
+Scripts can read files in discovered resources and write files in their own
+resource. To grant `resource_a` write access to `resource_b`, add this table to
+the startup configuration.
+
+```toml
+[resource_write_permissions]
+resource_a = ["resource_b"]
+```
+
+File access is confined to the resolved resource directory. Writes require an
+existing parent directory. Reads are bounded by the Lua memory limit.
+[Cfx.re metadata and file native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp)
 
 ### Console variable natives
 
@@ -105,7 +132,7 @@ started resource reads the same startup values.
 | --- | --- |
 | `GetConvar(name, default)` | The configured string or the default converted to a string. A missing variable with an omitted default returns `nil`. |
 | `GetConvarInt(name, default)` | The signed 32-bit decimal prefix of the value, or the default if the value is missing, invalid, or out of range. The strings `true` and `false` map to `1` and `0`. |
-| `GetConvarBool(name, default)` | Lua `false` for zero and the integer `1` for a nonzero parsed value or true default, following the reference Lua return convention. |
+| `GetConvarBool(name, default)` | Lua `false` for zero and integer `1` for a nonzero parsed value. A missing or invalid value uses the low byte of the default argument, returning `false` for zero or that byte as an integer. |
 
 The implementation covers named Lua getters on the startup table. All
 console variable scenarios in the live probe matched the stock executable.
@@ -145,9 +172,13 @@ set fxserver_rust_parity_value "-17suffix"
 ensure native_parity
 ```
 
-Capture each server's console output as a separate UTF-8 log. Use the same
-resource registry on both servers for the raw resource count and index-zero
-lookups. The probe logs the Lua type and value of each scenario. It encodes
+Capture each server's console output as a separate UTF-8 log. For a matched
+registry, create a temporary Rust data directory with only `native_parity`
+inside `resources` and copy the reference build's
+`citizen/system_resources` directory alongside `resources`. Copy
+`tests/native-parity.toml` there, change its `resources_dir` to `"resources"`,
+and pass that copy as the Rust server's configuration path. The probe logs
+the Lua type and value of each scenario. It encodes
 string values as hexadecimal bytes so their content survives console logging.
 
 ```sh
@@ -166,8 +197,8 @@ All four routes return JSON. The three `.json` routes use FiveM endpoint names.
 | Route | Response |
 | --- | --- |
 | `GET /healthz` | `{"status":"ok"}` when the HTTP service responds. |
-| `GET /info.json` | Server version, advertised capacity, and discovered resource names. The `resources` array lists successfully started resources. |
-| `GET /dynamic.json` | Server name, game mode, map label, advertised capacity, and player count. The prototype reports zero connected players. |
+| `GET /info.json` | Build identity, advertised convars, version checksum, and a resource list containing `hardcap` and started resources. |
+| `GET /dynamic.json` | Server name, game mode, map label, advertised capacity, player count, and `iv` matching the info version. The prototype reports zero connected players. |
 | `GET /players.json` | An empty JSON array in this milestone. |
 
 You can also query the server from PowerShell.
@@ -218,10 +249,11 @@ self-lookups. The owning VM reads a synchronized Lua slot and cross-resource
 lookups use the shared registry. These measurements cover repeated hash
 inputs and the own-resource state path.
 
-A separate live run matched all 16 edge-probe results against FXServer,
-including conversion side effects, signed hashes, embedded NUL bytes and
-case-sensitive resource names. The existing 23-case probe still showed
-its known default resource-count difference. [Compatibility status](docs/native-compatibility.md)
+A separate live run at the optimized revision matched all 16 edge-probe
+results against FXServer, including conversion side effects, signed hashes,
+embedded NUL bytes and case-sensitive resource names. A later Windows audit
+matched all 23 checked-in scenarios with equivalent registries.
+[Compatibility status](docs/native-compatibility.md)
 
 ### HTTP status
 
@@ -288,6 +320,7 @@ HTTP requests reuse the serialized responses.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo test --release --locked
 ```
 
 The tests cover configuration validation, relative resource paths, discovery

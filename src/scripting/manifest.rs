@@ -1,100 +1,197 @@
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 use anyhow::Result;
-use mlua::{Error, Table, Value};
+use mlua::{Error, LuaString, Table, Value};
+use serde_json::Value as JsonValue;
 
 use super::{exec_file, new_vm};
 
 const MAX_SCRIPTS: usize = 128;
+const MAX_METADATA_ENTRIES: usize = 4096;
+const MAX_METADATA_BYTES: usize = 1024 * 1024;
+const MAX_JSON_DEPTH: usize = 32;
 
-pub(super) fn read(path: &Path) -> Result<Vec<PathBuf>> {
-    let lua = new_vm()?;
-    let globals = lua.globals();
-    let scripts = Rc::new(RefCell::new(Vec::new()));
-
-    for key in ["server_script", "shared_script"] {
-        let scripts = Rc::clone(&scripts);
-        globals.raw_set(
-            key,
-            lua.create_function(move |_, name: String| {
-                push_script(&mut scripts.borrow_mut(), &name)
-            })?,
-        )?;
-    }
-    for key in ["server_scripts", "shared_scripts"] {
-        let scripts = Rc::clone(&scripts);
-        globals.raw_set(
-            key,
-            lua.create_function(move |_, entries: Table| {
-                let mut scripts = scripts.borrow_mut();
-                let count = entries.raw_len();
-                if count > MAX_SCRIPTS - scripts.len() {
-                    return Err(too_many_scripts());
-                }
-                let mut keys = 0;
-                for entry in entries.pairs::<Value, Value>() {
-                    let (key, _) = entry?;
-                    if !matches!(key, Value::Integer(index) if index > 0 && index <= count as i64) {
-                        return Err(Error::runtime(
-                            "script list must be a sequence of file names",
-                        ));
-                    }
-                    keys += 1;
-                }
-                if keys != count {
-                    return Err(Error::runtime(
-                        "script list must be a sequence of file names",
-                    ));
-                }
-                for index in 1..=count {
-                    push_script(&mut scripts, &entries.raw_get::<String>(index)?)?;
-                }
-                Ok(())
-            })?,
-        )?;
-    }
-
-    let metadata = lua.create_function(|_, _: Value| Ok(()))?;
-    for key in [
-        "fx_version",
-        "resource_manifest_version",
-        "game",
-        "games",
-        "author",
-        "description",
-        "version",
-        "lua54",
-        "client_script",
-        "client_scripts",
-        "file",
-        "files",
-        "server_only",
-    ] {
-        globals.raw_set(key, metadata.clone())?;
-    }
-    exec_file(&lua, path)?;
-    Ok(std::mem::take(&mut *scripts.borrow_mut()))
+#[derive(Debug, Default)]
+pub(crate) struct Manifest {
+    entries: HashMap<Vec<u8>, Vec<Vec<u8>>>,
 }
 
-fn push_script(scripts: &mut Vec<PathBuf>, name: &str) -> mlua::Result<()> {
-    if scripts.len() == MAX_SCRIPTS {
-        return Err(too_many_scripts());
+impl Manifest {
+    pub(crate) fn entries(&self, key: &[u8]) -> &[Vec<u8>] {
+        self.entries.get(key).map_or(&[], Vec::as_slice)
     }
-    scripts.push(script_path(name)?);
+
+    pub(super) fn scripts(&self) -> impl Iterator<Item = &[u8]> {
+        self.entries(b"shared_script")
+            .iter()
+            .chain(self.entries(b"server_script"))
+            .map(Vec::as_slice)
+    }
+}
+
+pub(crate) fn read(path: &Path) -> Result<Manifest> {
+    let lua = new_vm()?;
+    let metadata = Rc::new(RefCell::new(Manifest::default()));
+    let entries = Rc::clone(&metadata);
+    let mut count = 0;
+    let mut size = 0;
+    let mut script_count = 0;
+    let record = lua.create_function_mut(move |_, (key, value): (LuaString, LuaString)| {
+        let key_bytes = key.as_bytes();
+        let value_bytes = value.as_bytes();
+        let key = c_string(&key_bytes);
+        let value = c_string(&value_bytes);
+        if key.eq_ignore_ascii_case(b"is_cfxv2") {
+            return Ok(());
+        }
+        count += 1;
+        size += key.len() + value.len();
+        if count > MAX_METADATA_ENTRIES || size > MAX_METADATA_BYTES {
+            return Err(Error::runtime("resource manifest metadata limit exceeded"));
+        }
+        if matches!(key, b"server_script" | b"shared_script") {
+            script_count += 1;
+            if script_count > MAX_SCRIPTS {
+                return Err(Error::runtime(format!(
+                    "manifest declares more than {MAX_SCRIPTS} Lua scripts"
+                )));
+            }
+        }
+        entries
+            .borrow_mut()
+            .entries
+            .entry(key.to_vec())
+            .or_default()
+            .push(value.to_vec());
+        Ok(())
+    })?;
+    let json = lua.create_table()?;
+    json.raw_set(
+        "encode",
+        lua.create_function(|_, value: Value| {
+            let mut budget = MAX_METADATA_BYTES;
+            let value = json_value(value, 0, &mut budget)?;
+            serde_json::to_string(&value).map_err(Error::external)
+        })?,
+    )?;
+    lua.globals().raw_set("json", json)?;
+    lua.globals().raw_set("AddMetaData", record)?;
+
+    lua.load(
+        r#"
+local record, globals = AddMetaData, _G
+local type, ipairs, setmetatable = type, ipairs, setmetatable
+
+setmetatable(globals, {
+    __index = function(_, key)
+        return function(value)
+            local entry = key
+            if type(value) == "table" then
+                if key:sub(-1) == "s" then entry = key:sub(1, -2) end
+                for _, item in ipairs(value) do record(entry, item) end
+            else
+                record(entry, value)
+            end
+            return function(extra)
+                record(entry .. "_extra", globals.json.encode(extra))
+            end
+        end
+    end
+})
+"#,
+    )
+    .set_name("resource manifest metadata")
+    .exec()?;
+
+    exec_file(&lua, path)?;
+    let mut manifest = std::mem::take(&mut *metadata.borrow_mut());
+    if path
+        .file_name()
+        .is_some_and(|name| name == "fxmanifest.lua")
+    {
+        manifest
+            .entries
+            .insert(b"is_cfxv2".to_vec(), vec![b"true".to_vec()]);
+    }
+    Ok(manifest)
+}
+
+fn c_string(value: &[u8]) -> &[u8] {
+    value.split(|&byte| byte == 0).next().unwrap_or_default()
+}
+
+fn json_value(value: Value, depth: usize, budget: &mut usize) -> mlua::Result<JsonValue> {
+    if depth == MAX_JSON_DEPTH {
+        return Err(Error::runtime("resource manifest JSON limit exceeded"));
+    }
+    consume_json_budget(budget, 32)?;
+    match value {
+        Value::Nil => Ok(JsonValue::Null),
+        Value::Boolean(value) => Ok(value.into()),
+        Value::Integer(value) => Ok(value.into()),
+        Value::Number(value) => Ok(value.into()),
+        Value::String(value) => {
+            let value = value.to_str()?;
+            consume_json_budget(budget, value.len())?;
+            Ok(value.to_string().into())
+        }
+        Value::Table(table) => json_table(table, depth + 1, budget),
+        value => Err(Error::runtime(format!(
+            "cannot encode {} as manifest JSON",
+            value.type_name()
+        ))),
+    }
+}
+
+fn json_table(table: Table, depth: usize, budget: &mut usize) -> mlua::Result<JsonValue> {
+    let count = table.raw_len();
+    if count > MAX_METADATA_ENTRIES {
+        return Err(Error::runtime("resource manifest JSON limit exceeded"));
+    }
+    let shape = table
+        .metatable()
+        .map(|metatable| metatable.raw_get::<Option<LuaString>>("__jsontype"))
+        .transpose()?
+        .flatten();
+    let is_array = match shape.as_ref().map(LuaString::as_bytes).as_deref() {
+        Some(b"array") => true,
+        Some(b"object") => false,
+        _ => count != 0,
+    };
+    if is_array {
+        let mut values = Vec::new();
+        for index in 1..=count {
+            values.push(json_value(table.raw_get::<Value>(index)?, depth, budget)?);
+        }
+        return Ok(JsonValue::Array(values));
+    }
+
+    let mut values = serde_json::Map::new();
+    for entry in table.pairs::<Value, Value>() {
+        let (key, value) = entry?;
+        let Value::String(key) = key else {
+            continue;
+        };
+        let key = key.to_str()?;
+        consume_json_budget(budget, key.len())?;
+        values.insert(key.to_string(), json_value(value, depth, budget)?);
+    }
+    Ok(JsonValue::Object(values))
+}
+
+fn consume_json_budget(budget: &mut usize, bytes: usize) -> mlua::Result<()> {
+    *budget = budget
+        .checked_sub(bytes)
+        .ok_or_else(|| Error::runtime("resource manifest JSON limit exceeded"))?;
     Ok(())
 }
 
-fn too_many_scripts() -> Error {
-    Error::runtime(format!(
-        "manifest declares more than {MAX_SCRIPTS} Lua scripts"
-    ))
-}
-
-fn script_path(name: &str) -> mlua::Result<PathBuf> {
+pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
     if name.starts_with('@') {
         return Err(Error::runtime(format!(
             "cross-resource script {name:?} is unsupported"
@@ -116,11 +213,7 @@ fn script_path(name: &str) -> mlua::Result<PathBuf> {
             path.push(segment);
         }
     }
-    if !path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("lua"))
-    {
+    if !name.contains(".lua") {
         return Err(Error::runtime(format!(
             "script {name:?} must be a .lua file"
         )));
@@ -131,6 +224,45 @@ fn script_path(name: &str) -> mlua::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_manifest_entries_and_groups_shared_scripts_before_server_scripts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("fxmanifest.lua");
+        std::fs::write(
+            &path,
+            r#"
+server_script 'server.lua'
+custom('first')
+shared_scripts {'shared.lua', 'more.lua', comment = 'ignored'}
+customs {'second', 3}
+data_file 'DLC_FILE' {'one', 'two', extra = 'ignored'}
+AddMetaData('custom', 'last\0ignored')
+is_cfxv2('forged')
+"#,
+        )?;
+        let metadata = read(&path)?;
+        assert_eq!(
+            metadata.entries(b"custom"),
+            [
+                b"first".to_vec(),
+                b"second".to_vec(),
+                b"3".to_vec(),
+                b"last".to_vec()
+            ]
+        );
+        assert_eq!(
+            metadata.entries(b"data_file_extra"),
+            [br#"["one","two"]"#.to_vec()]
+        );
+        assert_eq!(metadata.entries(b"is_cfxv2"), [b"true".to_vec()]);
+        assert!(
+            metadata
+                .scripts()
+                .eq([b"shared.lua".as_slice(), b"more.lua", b"server.lua",])
+        );
+        Ok(())
+    }
 
     #[test]
     fn rejects_non_local_paths_and_unsupported_script_types() {

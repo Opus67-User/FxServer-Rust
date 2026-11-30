@@ -1,0 +1,320 @@
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use mlua::{Function, Lua, LuaString, Table, Value};
+
+use crate::{
+    resources::ResourceDefinition,
+    scripting::{MAX_LUA_MEMORY, ScriptResources},
+};
+
+use super::arguments::{c_string, scalar_argument, string_argument};
+
+pub(super) fn register(
+    lua: &Lua,
+    globals: &Table,
+    resource: &str,
+    resources: Rc<ScriptResources>,
+    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
+) -> mlua::Result<()> {
+    let resource_exists = Rc::clone(&resources);
+    let exists = lua.create_function(move |_, name: LuaString| {
+        Ok(find_resource(&resource_exists, &name).is_some())
+    })?;
+    let resource_metadata = Rc::clone(&resources);
+    let metadata_count = lua.create_function(move |_, (name, key): (LuaString, LuaString)| {
+        let key = key.as_bytes();
+        Ok(
+            find_resource(&resource_metadata, &name).map_or(0, |(_, resource)| {
+                resource.metadata.entries(c_string(&key)).len()
+            }),
+        )
+    })?;
+    let resource_metadata = Rc::clone(&resources);
+    let metadata_value = lua.create_function(
+        move |lua, (name, key, index): (LuaString, LuaString, i32)| {
+            let key = key.as_bytes();
+            usize::try_from(index)
+                .ok()
+                .and_then(|index| {
+                    let (_, resource) = find_resource(&resource_metadata, &name)?;
+                    resource.metadata.entries(c_string(&key)).get(index)
+                })
+                .map(|value| lua.create_string(c_string(value)))
+                .transpose()
+        },
+    )?;
+    let resource_paths = Rc::clone(&resources);
+    let get_path = lua.create_function(move |lua, name: LuaString| {
+        find_resource(&resource_paths, &name)
+            .map(|(_, resource)| lua.create_string(&resource.display_path))
+            .transpose()
+    })?;
+    let resource_paths = Rc::clone(&resources);
+    let load_file = lua.create_function(move |lua, (name, path): (LuaString, LuaString)| {
+        let bytes = path.as_bytes();
+        let data = find_resource(&resource_paths, &name)
+            .zip(std::str::from_utf8(c_string(&bytes)).ok())
+            .and_then(|((_, resource), path)| read_file(&resource.root, path));
+        data.map(|data| lua.create_string(data)).transpose()
+    })?;
+    let caller = resource.to_owned();
+    let save_file = lua.create_function(
+        move |_, (name, path, data, length): (LuaString, LuaString, Option<LuaString>, i32)| {
+            let Some((target, resource)) = find_resource(&resources, &name) else {
+                return Ok(Value::Boolean(false));
+            };
+            let granted = target == caller
+                || write_permissions
+                    .get(&caller)
+                    .is_some_and(|targets| targets.iter().any(|name| name == target));
+            if !granted {
+                return Ok(Value::Boolean(false));
+            }
+            let bytes = path.as_bytes();
+            let output = std::str::from_utf8(c_string(&bytes))
+                .ok()
+                .and_then(|path| writable_file(&resource.root, path));
+            let Some((output, create)) = output else {
+                return Ok(Value::Boolean(false));
+            };
+            let Some(data) = data else {
+                return Ok(Value::Nil);
+            };
+            let bytes = data.as_bytes();
+            let selected = match length {
+                -1 | 0 => Some(c_string(&bytes)),
+                length => usize::try_from(length)
+                    .ok()
+                    .and_then(|length| bytes.get(..length)),
+            };
+            let saved = selected.is_some_and(|bytes| {
+                let mut options = OpenOptions::new();
+                options.write(true);
+                if create {
+                    options.create_new(true);
+                } else {
+                    options.truncate(true);
+                }
+                options
+                    .open(&output)
+                    .and_then(|mut file| file.write_all(bytes))
+                    .is_ok()
+            });
+            Ok(if saved {
+                Value::Integer(1)
+            } else {
+                Value::Boolean(false)
+            })
+        },
+    )?;
+
+    let bindings = lua
+        .load(
+            r#"
+local exists, count, metadata, get_path, load_file, save_file, str, metadata_index, data_length = ...
+local fail = error
+
+local function check(value, hash, index)
+    if value == nil then
+        fail("native " .. hash .. ": Argument at index " .. index .. " was null.", 0)
+    end
+end
+
+return {
+    GetNumResourceMetadata = function(name, key)
+        name, key = str(name), str(key)
+        check(name, "000000000776e864", 0)
+        if key == nil and not exists(name) then return 0 end
+        check(key, "000000000776e864", 1)
+        return count(name, key)
+    end,
+    GetResourceMetadata = function(name, key, index)
+        name, key, index = str(name), str(key), metadata_index(index)
+        check(name, "00000000964bab1d", 0)
+        if key == nil and not exists(name) then return nil end
+        check(key, "00000000964bab1d", 1)
+        return metadata(name, key, index)
+    end,
+    GetResourcePath = function(name)
+        name = str(name)
+        check(name, "0000000061dcf017", 0)
+        return get_path(name)
+    end,
+    LoadResourceFile = function(name, path)
+        name, path = str(name), str(path)
+        check(path, "0000000076a9ee1f", 1)
+        check(name, "0000000076a9ee1f", 0)
+        return load_file(name, path)
+    end,
+    SaveResourceFile = function(name, path, data, length)
+        name, path, data, length = str(name), str(path), str(data), data_length(length)
+        check(name, "00000000a09e7e7b", 0)
+        if path == nil and not exists(name) then return false end
+        check(path, "00000000a09e7e7b", 1)
+        local result = save_file(name, path, data, length)
+        check(result, "00000000a09e7e7b", 2)
+        return result
+    end
+}
+"#,
+        )
+        .set_name("Resource metadata and file natives")
+        .call::<Table>((
+            exists,
+            metadata_count,
+            metadata_value,
+            get_path,
+            load_file,
+            save_file,
+            string_argument(lua)?,
+            scalar_argument(lua, 0x964b_ab1d)?,
+            scalar_argument(lua, 0xa09e_7e7b)?,
+        ))?;
+    for entry in bindings.pairs::<LuaString, Function>() {
+        let (name, function) = entry?;
+        globals.raw_set(name, function)?;
+    }
+    Ok(())
+}
+
+fn find_resource<'a>(
+    resources: &'a ScriptResources,
+    name: &LuaString,
+) -> Option<(&'a str, &'a ResourceDefinition)> {
+    let bytes = name.as_bytes();
+    let name = std::str::from_utf8(c_string(&bytes)).ok()?;
+    resources
+        .find(name)
+        .map(|(name, resource)| (name, resource.definition.as_ref()))
+}
+
+fn resource_path(root: &Path, requested: &str) -> Option<PathBuf> {
+    let requested = requested.trim_start_matches(['/', '\\']);
+    if requested.is_empty() || requested.contains(':') {
+        return None;
+    }
+
+    let requested = if cfg!(windows) || !requested.contains('\\') {
+        Cow::Borrowed(requested)
+    } else {
+        Cow::Owned(requested.replace('\\', "/"))
+    };
+    let relative = Path::new(requested.as_ref());
+    relative.is_relative().then(|| root.join(relative))
+}
+
+fn read_file(root: &Path, requested: &str) -> Option<Vec<u8>> {
+    let path = resource_path(root, requested)?.canonicalize().ok()?;
+    if !path.starts_with(root) || !path.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_LUA_MEMORY as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_LUA_MEMORY).then_some(bytes)
+}
+
+fn writable_file(root: &Path, requested: &str) -> Option<(PathBuf, bool)> {
+    let path = resource_path(root, requested)?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let path = path.canonicalize().ok()?;
+            (path.starts_with(root) && path.is_file()).then_some((path, false))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent()?.canonicalize().ok()?;
+            let filename = path.file_name()?;
+            parent
+                .starts_with(root)
+                .then(|| (parent.join(filename), true))
+        }
+        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+
+    use super::*;
+    use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
+
+    #[test]
+    fn reads_manifest_metadata_and_enforces_file_permissions_at_resource_startup() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resources = directory.path();
+        for name in ["probe", "peer", "readonly"] {
+            fs::create_dir(resources.join(name))?;
+        }
+        fs::write(
+            resources.join("probe/fxmanifest.lua"),
+            "provide 'probe_alias'\ntags {'one', 'two'}\ntag 'three' { text = 'value' }\nserver_script 'server.lua'",
+        )?;
+        fs::write(resources.join("probe/seed.bin"), b"A\0B\xff\n")?;
+        fs::write(resources.join("peer/fxmanifest.lua"), "description 'Peer'")?;
+        fs::write(
+            resources.join("readonly/fxmanifest.lua"),
+            "description 'Read only'",
+        )?;
+        fs::write(resources.join("readonly/seed.txt"), "readable")?;
+        fs::write(
+            resources.join("probe/server.lua"),
+            r#"
+local current = GetCurrentResourceName()
+assert(GetNumResourceMetadata(current, "tag") == 3)
+assert(GetNumResourceMetadata(current, "TAG") == 0)
+assert(GetNumResourceMetadata("unknown", nil) == 0)
+assert(GetResourceMetadata(current, "tag", 0) == "one")
+assert(GetResourceMetadata("probe_alias", "tag", 2) == "three")
+assert(GetResourceMetadata(current, "tag", -1) == nil)
+assert(GetResourceMetadata(current, "tag", 3) == nil)
+assert(GetResourceMetadata(current, "tag_extra", 0) == '{"text":"value"}')
+assert(GetResourceMetadata("peer", "description", 0) == "Peer")
+assert(GetResourcePath(current):match("/probe$"))
+assert(GetResourcePath("unknown") == nil)
+
+assert(LoadResourceFile(current, "/seed.bin") == "A\0B\255\n")
+assert(LoadResourceFile(current, "absent.bin") == nil)
+assert(LoadResourceFile("readonly", "seed.txt") == "readable")
+assert(SaveResourceFile(current, "payload.bin", "x\0y", 3) == 1)
+assert(LoadResourceFile(current, "payload.bin") == "x\0y")
+assert(SaveResourceFile(current, "payload.bin", "p\0q", -1) == 1)
+assert(LoadResourceFile(current, "payload.bin") == "p")
+assert(SaveResourceFile(current, "payload.bin", "", 0) == 1)
+assert(LoadResourceFile(current, "payload.bin") == "")
+assert(SaveResourceFile(current, "invalid.bin", "data", 9) == false)
+assert(SaveResourceFile(current, "nonexistent/data.bin", "data", -1) == false)
+assert(SaveResourceFile("unknown", "data.bin", "data", -1) == false)
+assert(SaveResourceFile("readonly", "denied.bin", "data", -1) == false)
+assert(SaveResourceFile(current, "../readonly/denied.bin", "data", -1) == false)
+assert(SaveResourceFile("peer", "granted.bin", "data", -1) == 1)
+file_tests_done = true
+"#,
+        )?;
+
+        let mut config = ServerConfig::default();
+        config.start_resources.push("probe".into());
+        config
+            .resource_write_permissions
+            .insert("probe".into(), vec!["peer".into()]);
+        let catalog = ResourceCatalog::discover(resources)?;
+        let runtime = ScriptRuntime::start(&catalog, &config)?;
+        let globals = runtime.resources[0]._lua.globals();
+        assert!(globals.get::<bool>("file_tests_done")?);
+        assert_eq!(fs::read(resources.join("probe/payload.bin"))?, b"");
+        assert_eq!(fs::read(resources.join("peer/granted.bin"))?, b"data");
+        assert!(!resources.join("readonly/denied.bin").exists());
+        assert!(!resources.join("probe/invalid.bin").exists());
+        Ok(())
+    }
+}
