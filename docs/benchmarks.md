@@ -1,5 +1,62 @@
 # FXServer performance benchmarks
 
+## Seven performance targets
+
+Windows release measurements compare Rust runtime `633a8e291` with stock FXServer 38781. Each Lua median pools 18 measured batches across both launch orders. HTTP throughput is the median of 14 trials per condition. The previous Rust binary was built from the runtime at `33714a99a`. The same host ran both binaries. Earlier measurements and work on this host show substantial scheduling variability. Ratios use unrounded medians.
+
+| Target workload | FXServer | Rust | Rust speed relative to stock |
+| --- | ---: | ---: | ---: |
+| Repeated model hash | 4.260 ms | 1.860 ms | 2.29× |
+| 2,000 distinct missing KVP reads, historical fixture | 1.055 ms | 0.518 ms | 2.04× |
+| Integer Lua arithmetic | 0.328 ms | 0.275 ms | 1.19× |
+| Mixed Lua arithmetic | 1.912 ms | 2.122 ms | 0.90× |
+| Three bcrypt verifications at cost 11 | 344.692 ms | 368.543 ms | 0.94× |
+| New TCP, one worker | 97 req/s | 96 req/s | 0.98× |
+| New TCP, 32 workers | 3,445 req/s | 3,655 req/s | 1.06× |
+
+| Lua batch (ms) | Previous Rust | FXServer | Updated Rust | Checksum |
+| --- | ---: | ---: | ---: | ---: |
+| full / arithmetic | 0.395 | 0.328 | 0.275 | 1097952912 |
+| full / hash | 3.846 | 4.260 | 1.860 | 249328651 |
+| full / convar | 10.799 | 17.029 | 10.717 | 600000 |
+| full / state | 4.168 | 6.167 | 3.515 | 25000 |
+| full / simulation | 2.726 | 1.912 | 2.122 | 1420646235 |
+| full / named | 1.216 | 1.693 | 1.239 | 735157013 |
+| full / hashed | 0.918 | 1.080 | 0.941 | 735157513 |
+| full / registry | 36.594 | 47.427 | 40.801 | 155000 |
+| full / kvp | 6.022 | 15.002 | 4.423 | 165000 |
+| full / kvpmutation | 12.086 | 27.510 | 13.490 | 2001000 |
+| full / kvpscan | 3.368 | 5.087 | 3.248 | 1493693568 |
+| full / files | 173.897 | 335.366 | 206.610 | 22000 |
+| full / password | 328.061 | 344.692 | 368.543 | 3 |
+| focus / insert | 5.822 | 7.271 | 5.527 | 0 |
+| focus / delete | 5.211 | 8.075 | 5.111 | 0 |
+| focus / absent | 2.132 | 1.055 | 0.518 | 0 |
+| misses / absent | 2.013 | 1.560 | 0.395 | 0 |
+| flush / mutationflush | 13.357 | 24.794 | 13.180 | 2001000 |
+| flush / retainedflush | 8.008 | 12.327 | 8.000 | 2001000 |
+| dispatch / plain | 0.488 | 0.902 | 0.526 | 48000 |
+| dispatch / typed | 0.488 | 0.932 | 0.560 | 48000 |
+
+The historical miss probe precomputes 2,000 distinct names and opens the database before timing. The new `--kvp-misses` suite also persists 2,000 other integers in the resource before timing. In stock-first and Rust-first order the historical miss speedups were 2.00× and 2.06×. Repeated model hashing reached 2.56× and 1.90×. File reads, registry and mutation medians increased relative to the previous Rust run, while both flush workloads stayed faster than stock.
+
+| Connection mode / workers | Previous Rust req/s | FXServer req/s | Updated Rust req/s | FXServer p50 / p95 (ms) | Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| keep_alive/1 | 4,803 | 495 | 5,267 | 0.249 / 15.976 | 0.118 / 0.251 |
+| keep_alive/8 | 5,823 | 4,915 | 6,673 | 1.230 / 3.278 | 1.000 / 2.575 |
+| keep_alive/32 | 5,812 | 6,559 | 7,275 | 3.507 / 11.065 | 3.151 / 9.626 |
+| new_tcp/1 | 243 | 97 | 96 | 12.718 / 23.765 | 12.723 / 23.757 |
+| new_tcp/8 | 2,184 | 2,841 | 2,925 | 1.721 / 3.173 | 2.005 / 3.318 |
+| new_tcp/32 | 3,361 | 3,445 | 3,655 | 8.006 / 14.052 | 7.501 / 14.023 |
+
+Each full build comparison measured 57,344 requests. Scheduling Axum on a runtime worker and sending a single body frame each produced inconsistent fresh-connection throughput across paired launches. A separate phase probe attributed a median 91.9% of one-worker request time to client connection setup. With 32 workers the median connection share was 52.3%. The production listener, canonical client and host settings were preserved.
+
+The Lua interpreter inlines the common count-only hook path. A regression test verifies the exhaustion boundary across chunks and metamethod execution. Additional computed-goto and whole-program compiler pilots made small or mixed differences. The named hash path consults the bounded cache for ordinary strings and retains Lua conversion when a string metamethod is present. The KVP reader checks cached and pending values before a 32 KiB SQLite membership filter. For databases above the startup seeding limit of 32,768 rows, or with persistent KVP triggers, it falls back to SQLite.
+
+Bcrypt tests used the existing cost-11 vector. Separate single-threaded pilots tried two Rust compiler profiles, CPU-specific compilation and Openwall's implementation compiled with MSVC and Clang. None demonstrated 1.5× over stock. The native still performs a full bcrypt verification per call. [Openwall bcrypt](https://www.openwall.com/crypt/)
+
+All measured Lua checksums matched. The integrated build matched the stock executable on 114 hash-invocation observations and the 13-observation process recovery fixture, including all 2,000 retained keys after forced termination. These Windows startup and loopback measurements do not cover live player sessions.
+
 ## KVP mutation reads and flush
 
 Windows release measurements compare the previous Rust build (`49d75df1c`), the optimized build (`130620722`) and stock FXServer 38781. Each Lua median pools nine measured batches per launch order after warm-up.

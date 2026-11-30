@@ -13,6 +13,17 @@ tracked by the release gates below. See the
 
 ## Available and tested
 
+### Remaining 1.5× benchmark targets
+
+Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#seven-performance-targets)
+
+- [x] Repeated model-name hashing and reads of distinct absent resource KVP keys.
+- [ ] Integer Lua arithmetic and mixed Lua arithmetic with the normal instruction budget.
+- [ ] Synchronous bcrypt verification at the original work factor.
+- [ ] Fresh TCP throughput with one worker and with 32 workers.
+
+### Startup capabilities
+
 - [x] Run the Rust server with TOML configuration, a configurable loopback listener, and Ctrl+C shutdown.
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.

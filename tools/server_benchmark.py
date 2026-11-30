@@ -373,6 +373,7 @@ def main():
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--dispatch-only", action="store_true", help="compare implicit and explicit integer results")
     suites.add_argument("--kvp-flush", action="store_true", help="time KVP mutations including a final flush")
+    suites.add_argument("--kvp-misses", action="store_true", help="read distinct missing keys from a populated KVP store")
     args = parser.parse_args()
     key = os.environ.get("CFX_BENCH_LICENSE_KEY", "")
     if not re.fullmatch(r"cfxk_[A-Za-z0-9_-]+", key):
@@ -385,7 +386,7 @@ def main():
         stock_root = root / "stock"
         rust_root = root / "rust"
         probes = PROBES
-        focused = args.dispatch_only or args.kvp_flush
+        focused = args.dispatch_only or args.kvp_flush or args.kvp_misses
         if args.dispatch_only:
             probes = {
                 label: LuaWorkload(
@@ -394,6 +395,22 @@ def main():
                     setup="local invoke=Citizen.InvokeNative\nlocal marker=Citizen.ResultAsInteger()\n",
                 )
                 for label, suffix in (("plain", ""), ("typed", ", marker"))
+            }
+        elif args.kvp_misses:
+            probes = {
+                "absent": LuaWorkload(
+                    "GetResourceKvpInt(keys[i])",
+                    iterations=2_000,
+                    setup=(
+                        "local keys = {}\n"
+                        "for i = 1, 2000 do\n"
+                        "    SetResourceKvpIntNoSync('kept_' .. i, i)\n"
+                        "    keys[i] = 'missing_' .. i\n"
+                        "end\n"
+                        "FlushResourceKvp()\n"
+                        "SetResourceKvpInt('ready', 1)\n"
+                    ),
+                )
             }
         elif args.kvp_flush:
             flush = "FlushResourceKvp()\n"
@@ -432,6 +449,7 @@ def main():
                 len(checksums) != 1
                 or (args.dispatch_only and checksums != {48_000})
                 or (args.kvp_flush and checksums != {2_001_000})
+                or (args.kvp_misses and checksums != {0})
             ):
                 raise RuntimeError(f"Unexpected Lua checksums for {label}: {sorted(checksums)}")
             lua[label] = {

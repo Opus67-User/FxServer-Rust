@@ -54,19 +54,19 @@ comparisons](docs/native-compatibility.md).
 
 ## Performance benchmark
 
-Windows release measurements compare the previous Rust build (`49d75df1c`), the optimized build (`130620722`) and stock FXServer 38781. Each Lua median pools nine measured batches per launch order after warm-up.
+Windows release measurements compare Rust runtime `633a8e291` with stock FXServer 38781. Each Lua median pools 18 measured batches across both launch orders. HTTP throughput is the median of 14 trials per condition.
 
-| Lua workload | Previous Rust (ms) | FXServer (ms) | Updated Rust (ms) |
+| Target workload | FXServer | Rust | Rust speed relative to stock |
 | --- | ---: | ---: | ---: |
-| Write, read, delete and verify, including flush | 11.643 | 17.870 | 10.640 |
-| Write and read 2,000 retained integer keys, including flush | 7.362 | 9.512 | 6.515 |
-| Write, read, delete and verify | 9.714 | 15.231 | 8.715 |
-| Typed KVP reads | 4.424 | 8.959 | 4.268 |
-| Repeated KVP prefix scans | 2.562 | 2.954 | 2.494 |
-| Markerless integer convar by hash | 0.422 | 0.693 | 0.424 |
-| Eight mixed natives by hash | 0.764 | 0.809 | 0.756 |
+| Repeated model hash | 4.260 ms | 1.860 ms | 2.29× |
+| 2,000 distinct missing KVP reads, historical fixture | 1.055 ms | 0.518 ms | 2.04× |
+| Integer Lua arithmetic | 0.328 ms | 0.275 ms | 1.19× |
+| Mixed Lua arithmetic | 1.912 ms | 2.122 ms | 0.90× |
+| Three bcrypt verifications at cost 11 | 344.692 ms | 368.543 ms | 0.94× |
+| New TCP, one worker | 97 req/s | 96 req/s | 0.98× |
+| New TCP, 32 workers | 3,445 req/s | 3,655 req/s | 1.06× |
 
-The write/delete loop including flush improved by **8.6%** from the freshly measured Rust baseline. Stock-first Rust medians fell from 11.635 to 10.855 ms and Rust-first medians fell from 11.651 to 10.607 ms. The 2,000 retained keys also flushed faster in both launch orders. Every flush batch yielded 2,001,000. [Full native and HTTP timings](docs/benchmarks.md#kvp-mutation-reads-and-flush)
+Two of the seven target workloads exceeded 1.5× in both launch orders. A separate populated-store miss test measured 1.560 ms on stock and 0.395 ms on Rust. At 32 new-TCP workers, p95 latency was 14.052 ms on stock and 14.023 ms on Rust. [All workloads, parity checks and pilot results](docs/benchmarks.md#seven-performance-targets)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.
@@ -75,6 +75,7 @@ benchmark. Repeat each command with `--reverse-order` and a new output filename.
 cargo build --release --locked
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --output benchmark.json
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --kvp-flush --output kvp-flush.json
+python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --kvp-misses --output kvp-misses.json
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --dispatch-only --output dispatch.json
 ```
 
