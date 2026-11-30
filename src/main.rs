@@ -1,4 +1,5 @@
 mod config;
+mod hash;
 mod resources;
 mod scripting;
 mod server;

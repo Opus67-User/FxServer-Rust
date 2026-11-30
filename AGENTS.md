@@ -54,11 +54,10 @@ binary strings and NUL bytes, state transitions, and side effects. Reuse the
 native argument conversion helpers where their behavior matches. Register
 a binding only when the required server behavior exists.
 
-Use equivalent fixtures and configuration for both runtimes. The stock
-registry includes built-in resources and enumerates them in a different
-order from the current Rust startup catalog. Keep those differences visible
-in the comparison. Use real client and entity contexts for any claim about
-networking or OneSync.
+Use equivalent fixtures and configuration for both runtimes. Include the
+reference system resources and reproduce the same discovery order for
+Windows registry comparisons. Keep any measured differences visible.
+Use real client and entity contexts for any claim about networking or OneSync.
 
 Mark the `TODO.md` binding checkbox when the named Lua entry point is
 available. Record which actual stock scenarios matched in the compatibility

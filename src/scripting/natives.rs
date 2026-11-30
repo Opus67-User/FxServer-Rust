@@ -1,9 +1,13 @@
 mod arguments;
 mod convars;
+mod resource_files;
 mod resources;
 mod runtime;
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 use mlua::Lua;
 
@@ -14,9 +18,11 @@ pub(super) fn register(
     resource: &str,
     resources: Rc<ScriptResources>,
     variables: Rc<HashMap<String, String>>,
+    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
     runtime::register(lua, &globals)?;
     convars::register(lua, &globals, variables)?;
-    resources::register(lua, &globals, resource, resources)
+    resources::register(lua, &globals, resource, Rc::clone(&resources))?;
+    resource_files::register(lua, &globals, resource, resources, write_permissions)
 }

@@ -33,16 +33,17 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **14 of 385** canonical natives in
-the startup runtime. The other 371 are pending. The live comparison below
-records matches at the scenario level. Full behavioral parity remains open.
+The Rust server has named Lua bindings for **17 of 385** canonical natives in
+the startup runtime. The other 368 are pending.
 
 | Lua natives | Behavior covered locally |
 | --- | --- |
-| `GetCurrentResourceName`, `GetResourceState` | Owning resource and discovery and startup states. Runtime stop and restart transitions remain pending. |
+| `GetCurrentResourceName`, `GetResourceState` | Owning resource, startup states, and manifest `provide` aliases. Runtime stop and restart transitions remain pending. |
 | `IsDuplicityVersion`, `GetGameName`, `GetGameBuildNumber`, `GetHashKey` | Server identity and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
-| `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration and the snapshot shared across Lua VMs. Rust uses name order for its fixed startup catalog, while the reference iterates its live, unordered registry. |
+| `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration in Windows registry order and a snapshot shared across Lua VMs. |
 | `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
+| `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
+| `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 
 The [native parity probe](../tests/fixtures/native_parity/) exercises named Lua
 calls through real resource startup. The same probe can run on the pinned
@@ -53,38 +54,51 @@ conversion, return values and types, errors, side effects, and state
 transitions where applicable. Native families that interact with clients,
 entities, state bags, or OneSync RPC need coverage in those environments as
 well as standalone tests. Hash-based invocation also needs separate coverage.
-[Cfx.re resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp) · [Cfx.re console variable handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp)
+[Resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp) · [Console variable handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp) · [Metadata and file handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp)
 
 
 ## Live comparison on Windows
 
-The 23-case probe ran against the original FXServer build 38781 and
-FxServer-Rust at `445b518`. Both runs emitted all 23 typed results and all
-three completion markers.
+The Windows parity audit used the original FXServer build 38781 and the Rust
+runtime with matching local resource directories. The Rust test setup included
+the stock `citizen/system_resources` directory for discovery.
 
-| Setup | Matching results | Difference |
-| --- | ---: | --- |
-| Default probe setup | 22 of 23 | `GetNumResources()` returned 5 on FXServer and 1 on Rust. FXServer registered `yarn`, `chat`, `monitor`, and `webpack` alongside the probe. |
-| Same five names in both registries | 22 of 23 | `GetResourceByFindIndex(0)` returned `native_parity` on FXServer and `chat` on Rust. Rust sorts by name. |
+| Comparison | Result |
+| --- | --- |
+| Checked-in startup fixture | 23 of 23 typed outcomes and all completion markers matched. |
+| Extended startup fixture | 39 of 39 typed outcomes matched, including full six-resource ordering, aliases, manifest metadata, path spelling, and binary file operations. |
+| Registry growth | Both runtimes enumerated 73 resources in the same order. |
+| Lua binding errors and coercion | 14 of 14 values and errors matched in the stock startup VM and an isolated Rust binding VM with protected calls enabled. |
+| HTTP status | Public JSON values and ordering matched with the build identity, per-response checksum and stock license-derived field excluded. HTTP/1.1 GET and POST used chunked framing without a content type. Uppercase route names and suffixes were accepted. HEAD returned 200 and an empty body. |
 
-The second run supplied manifest-only fixtures to Rust for the four stock
-resource names. It tested enumeration with the same names. The stock resource
-scripts and their behavior were outside that comparison. These results cover
-specific calls and inputs from the probe.
+The runtime emits the Rust build identity and derives its own checksum. Stock
+can also advertise a license-derived value and redirect the root route using
+Cfx registration. Stock and Rust use different HTTP HEAD framing and
+connection limits. `/healthz` is a Rust extension. [Stock status routes](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InfoHttpHandler.cpp)
 
-### Expanded native probe
+The startup runtime covers local Lua scripts with explicit paths and a
+restricted VM. Manifest globs, cross-resource script loading, resource
+dependencies and lifecycle events, dynamic refresh, stock console commands,
+additional script runtimes, client connections and synchronization remain
+pending. Enumeration for identical discovery sequences uses the Windows
+registry rules. Other filesystems can supply a different discovery sequence.
 
-The extended fixture produced **45 typed results** on both servers. All **22 new
-cases** matched, including integer game build results, f32 defaults and values,
-metadata declaration order, case-sensitive keys, embedded NULs, and reads
-from a stopped resource. The sole mismatch was the existing default registry
-count difference. Stock reported six resources and Rust reported two.
+The Windows registry uses 64-bit FNV-1a string hashes and groups entries by
+MSVC hash-table bucket iteration order. A failed manifest mount occupies a
+slot during discovery and can trigger bucket growth before it is removed.
+The Lua state snapshot remains shared across resource VMs, and each VM's
+prepared own-state slot updates at the Lua memory limit.
+[Cfx.re resource manager](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceManager.cpp) · [MSVC STL hash container](https://github.com/microsoft/STL/blob/vs-2022-17.14/stl/inc/xhash)
 
-The stock Windows build returned integer zero from `GetGameBuildNumber()` both
-with default settings and with `sv_enforceGameBuild` set to 3258. The Rust
-metadata reader parses stopped manifests on demand. Stock reads them during
-discovery. Full manifest DSL compatibility, metadata refresh, and validation
-of hexadecimal float rounding at extreme inputs remain open.
+### Expanded typed probe
+
+The expanded Lua fixture matched all **45 of 45** typed cases on stock FXServer
+38781 and the Rust integration build with matching local fixtures and the stock
+system resource directory. The 22 added cases cover the game-build return type
+and count, float convar conversion and defaults, and resource metadata
+including lookup of a stopped resource. Stock returned integer zero from
+GetGameBuildNumber with the default settings and with the enforced build
+set to 3258. Further convar and manifest edge cases remain open.
 
 ## Verify or regenerate
 

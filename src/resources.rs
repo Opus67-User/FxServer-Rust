@@ -1,26 +1,87 @@
+mod registry_order;
+
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, VecDeque, btree_map::Entry},
     fs, io,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, ensure};
+
+use crate::scripting::manifest::{self, Manifest};
+
+use self::registry_order::RegistryOrder;
 
 #[derive(Debug)]
 pub(crate) struct ResourceCatalog {
-    manifests: BTreeMap<String, PathBuf>,
+    resources: BTreeMap<String, Rc<ResourceDefinition>>,
+    registry_names: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ResourceDefinition {
+    pub(crate) root: PathBuf,
+    pub(crate) metadata: Manifest,
+    pub(crate) display_path: String,
 }
 
 impl ResourceCatalog {
+    #[cfg(test)]
     pub(crate) fn discover(root: &Path) -> Result<Self> {
-        let mut categories = vec![root.to_path_buf()];
-        let mut manifests = BTreeMap::<String, PathBuf>::new();
+        Self::discover_with_chat(root, true)
+    }
 
-        while let Some(category) = categories.pop() {
-            let entries = fs::read_dir(&category).with_context(|| {
-                format!("could not read resource directory {}", category.display())
-            })?;
+    pub(crate) fn discover_with_chat(root: &Path, use_system_chat: bool) -> Result<Self> {
+        let root = std::path::absolute(root).context("could not resolve resources directory")?;
+        let system_root = root
+            .parent()
+            .map(|parent| parent.join("citizen").join("system_resources"));
+        let mut order = RegistryOrder::new();
+        let mut catalog = Self {
+            resources: BTreeMap::new(),
+            registry_names: Vec::new(),
+        };
+        catalog.scan(&root, false, use_system_chat, &mut order)?;
+        if let Some(system_root) = system_root {
+            catalog.scan(&system_root, true, use_system_chat, &mut order)?;
+        }
+        catalog.registry_names = order.into_names();
+        Ok(catalog)
+    }
 
+    pub(crate) fn resource(&self, name: &str) -> Option<&Rc<ResourceDefinition>> {
+        self.resources.get(name)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.resources.keys().map(String::as_str)
+    }
+
+    pub(crate) fn registry_names(&self) -> impl Iterator<Item = &str> {
+        self.registry_names.iter().map(String::as_str)
+    }
+
+    fn scan(
+        &mut self,
+        root: &Path,
+        system_root: bool,
+        use_system_chat: bool,
+        order: &mut RegistryOrder,
+    ) -> Result<()> {
+        let mut categories = VecDeque::from([root.to_path_buf()]);
+        let mut seen = BTreeMap::<String, PathBuf>::new();
+
+        while let Some(category) = categories.pop_front() {
+            let entries = match fs::read_dir(&category) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("could not read resource directory {}", category.display())
+                    });
+                }
+            };
             for entry in entries {
                 let entry = entry.with_context(|| {
                     format!(
@@ -35,46 +96,87 @@ impl ResourceCatalog {
                 if !file_type.is_dir() {
                     continue;
                 }
-
-                let folder = entry.file_name();
-                if let Some(manifest) = find_manifest(&path)? {
-                    let name = folder.into_string().map_err(|_| {
-                        anyhow::anyhow!("resource name is not UTF-8: {}", path.display())
-                    })?;
-                    match manifests.entry(name) {
-                        Entry::Vacant(entry) => {
-                            entry.insert(manifest);
-                        }
-                        Entry::Occupied(entry) => bail!(
-                            "duplicate resource name {:?}: {} and {}",
-                            entry.key(),
-                            entry.get().display(),
-                            manifest.display()
-                        ),
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                if name.starts_with('.') || name.eq_ignore_ascii_case("txadmin") {
+                    continue;
+                }
+                if name.starts_with('[') && name.ends_with(']') {
+                    if find_manifest(&path)?.is_some() {
+                        eprintln!("resource category {name:?} contains a manifest");
                     }
-                } else if folder
-                    .to_str()
-                    .is_some_and(|name| name.starts_with('[') && name.ends_with(']'))
+                    categories.push_back(path);
+                    continue;
+                }
+                if (name == "chat" && use_system_chat != system_root)
+                    || (matches!(name.as_str(), "yarn" | "webpack") && !system_root)
                 {
-                    categories.push(path);
+                    continue;
+                }
+                match seen.entry(name.clone()) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(path.clone());
+                    }
+                    Entry::Occupied(entry) => {
+                        eprintln!(
+                            "duplicate resource name {:?}: keeping {}, ignoring {}",
+                            name,
+                            entry.get().display(),
+                            path.display()
+                        );
+                        continue;
+                    }
+                }
+
+                if self.resources.remove(&name).is_some() {
+                    order.remove(&name);
+                }
+                order.insert(name.clone());
+                let Some(manifest) = find_manifest(&path)? else {
+                    order.remove(&name);
+                    continue;
+                };
+                match Self::load_resource(root, &path, &manifest) {
+                    Ok(resource) => {
+                        self.resources.insert(name, Rc::new(resource));
+                    }
+                    Err(error) => {
+                        order.remove(&name);
+                        eprintln!("resource {name:?} failed to load: {error:#}");
+                    }
                 }
             }
         }
-
-        Ok(Self { manifests })
+        Ok(())
     }
 
-    pub(crate) fn manifest(&self, name: &str) -> Option<&Path> {
-        self.manifests.get(name).map(PathBuf::as_path)
-    }
-
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        self.manifests.keys().map(String::as_str)
+    fn load_resource(scan_root: &Path, path: &Path, manifest: &Path) -> Result<ResourceDefinition> {
+        let root = path
+            .canonicalize()
+            .with_context(|| format!("could not resolve resource directory {}", path.display()))?;
+        let manifest = manifest
+            .canonicalize()
+            .with_context(|| format!("could not resolve manifest {}", manifest.display()))?;
+        ensure!(
+            manifest.starts_with(&root),
+            "manifest is outside the resource directory"
+        );
+        let scan_path = scan_root.to_string_lossy().replace('\\', "/");
+        let relative = path
+            .strip_prefix(scan_root)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let display_path = format!("{}//{relative}", scan_path.trim_end_matches('/'));
+        Ok(ResourceDefinition {
+            root,
+            metadata: manifest::read(&manifest)?,
+            display_path,
+        })
     }
 }
 
 fn find_manifest(directory: &Path) -> Result<Option<PathBuf>> {
-    // Prefer the current manifest format when both files exist.
     for filename in ["fxmanifest.lua", "__resource.lua"] {
         let path = directory.join(filename);
         match fs::symlink_metadata(&path) {
@@ -104,37 +206,84 @@ mod tests {
         write_manifest(root.path(), "zeta/fxmanifest.lua");
         write_manifest(root.path(), "zeta/__resource.lua");
         write_manifest(root.path(), "zeta/[nested]/ignored/fxmanifest.lua");
+        write_manifest(root.path(), "[local]/fxmanifest.lua");
         write_manifest(root.path(), "[local]/[nested]/alpha/__resource.lua");
         write_manifest(root.path(), "ordinary-folder/ignored/fxmanifest.lua");
+        write_manifest(root.path(), ".hidden/fxmanifest.lua");
+        write_manifest(root.path(), "txADMIN/fxmanifest.lua");
         fs::create_dir_all(root.path().join("invalid/fxmanifest.lua")).unwrap();
 
         let catalog = ResourceCatalog::discover(root.path()).unwrap();
         assert!(catalog.names().eq(["alpha", "zeta"]));
-        assert_eq!(
-            catalog.manifests["alpha"],
-            root.path().join("[local]/[nested]/alpha/__resource.lua")
+        assert!(
+            catalog
+                .resource("alpha")
+                .unwrap()
+                .metadata
+                .entries(b"is_cfxv2")
+                .is_empty()
         );
         assert_eq!(
-            catalog.manifests["zeta"],
-            root.path().join("zeta/fxmanifest.lua")
+            catalog
+                .resource("zeta")
+                .unwrap()
+                .metadata
+                .entries(b"is_cfxv2"),
+            [b"true".to_vec()]
         );
     }
 
     #[test]
-    fn reports_both_paths_for_duplicate_names() {
+    fn keeps_the_first_duplicate_in_breadth_first_scan_order() {
         let root = tempfile::tempdir().unwrap();
-        write_manifest(root.path(), "[one]/shared/fxmanifest.lua");
+        write_manifest(root.path(), "[one]/[nested]/shared/fxmanifest.lua");
         write_manifest(root.path(), "[two]/shared/__resource.lua");
 
-        let message = ResourceCatalog::discover(root.path())
-            .unwrap_err()
-            .to_string();
+        let catalog = ResourceCatalog::discover(root.path()).unwrap();
+        assert!(catalog.names().eq(["shared"]));
+        assert!(
+            catalog
+                .resource("shared")
+                .unwrap()
+                .root
+                .ends_with("[two]/shared")
+        );
+    }
 
-        assert!(message.contains("duplicate resource name"));
-        for (category, manifest) in [("[one]", "fxmanifest.lua"), ("[two]", "__resource.lua")] {
-            let path = root.path().join(category).join("shared").join(manifest);
-            assert!(message.contains(&path.display().to_string()));
+    #[test]
+    fn scans_system_resources_after_the_local_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("resources");
+        let system = temp.path().join("citizen").join("system_resources");
+        for resource in ["native_parity", "chat", "webpack", "yarn"] {
+            write_manifest(&local, &format!("{resource}/fxmanifest.lua"));
         }
+        for resource in ["chat", "monitor", "webpack", "yarn"] {
+            write_manifest(&system, &format!("{resource}/fxmanifest.lua"));
+        }
+        let catalog = ResourceCatalog::discover(&local).unwrap();
+        assert!(
+            catalog
+                .names()
+                .eq(["chat", "monitor", "native_parity", "webpack", "yarn"])
+        );
+        assert_eq!(catalog.registry_names().next(), Some("native_parity"));
+        assert!(
+            catalog
+                .resource("chat")
+                .unwrap()
+                .root
+                .starts_with(system.canonicalize().unwrap())
+        );
+
+        let catalog = ResourceCatalog::discover_with_chat(&local, false).unwrap();
+        assert!(
+            catalog
+                .resource("chat")
+                .unwrap()
+                .root
+                .starts_with(local.canonicalize().unwrap())
+        );
     }
 
     #[cfg(unix)]

@@ -6,20 +6,20 @@ use tokio::{net::TcpListener, sync::oneshot};
 use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
-    let catalog = ResourceCatalog::discover(&config.resources_dir)?;
-    let discovered_resources: Vec<_> = catalog.names().collect();
+    let catalog =
+        ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
     let listener = TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("could not bind HTTP listener to {}", config.bind))?;
     let scripts = ScriptRuntime::start(&catalog, config)?;
     let started_resources: Vec<_> = scripts.names().collect();
-    let app = status::router(config, &discovered_resources, &started_resources);
+    let app = status::router(config, &started_resources);
     let address = listener
         .local_addr()
         .context("could not read listener address")?;
     println!(
         "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
-        discovered_resources.len()
+        catalog.names().count()
     );
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();

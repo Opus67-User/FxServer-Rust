@@ -171,6 +171,7 @@ def launch(stack, binary, root, names, key, stock):
         config = root / "benchmark.toml"
         config.write_text(
             f'bind = "127.0.0.1:{port}"\nhostname = "Parity benchmark"\n'
+            'gametype = "Freeroam"\nmapname = "San Andreas"\n'
             'max_clients = 8\n'
             f"start_resources = {json.dumps(names)}\n"
             f'[convars]\n{VARIABLE} = "24units"\n',
