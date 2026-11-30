@@ -203,8 +203,9 @@ captured when they were opened.
 Small no-sync writes and deletes append one checksummed record to
 `kvp.redo-v1` in the same directory. The OS receives the record before the
 native returns. Reads and new prefix searches include pending changes.
-The journal holds up to 1 MiB. A full journal, a synchronous mutation,
-an explicit flush or an orderly shutdown applies pending keys in one
+An explicit flush synchronizes the journal file before returning. SQLite
+uses FULL synchronization for its own commits. The journal holds up to
+1 MiB. A full journal, a synchronous mutation or an orderly shutdown applies pending keys in one
 SQLite transaction. Records larger than the journal limit go straight to
 SQLite after pending records are committed. On reopen, complete records
 are replayed and an incomplete trailing record is discarded. A complete
@@ -212,13 +213,15 @@ record with an invalid checksum reports an error. After an interrupted
 shutdown, keep the whole database directory together and run this version
 once before opening it with an older release or SQLite maintenance tool.
 
-The [recovery probe](../tests/kvp_recovery/probe.lua) matched 12
+The [recovery probe](../tests/kvp_recovery/probe.lua) matched 13
 observations over three launches of each server. Set `recovery_phase` to
 1, 2 and 3 on successive launches of the same server directory. Terminate
 the process after each `KVP_RECOVERY_DONE_<phase>` marker. Both servers
 recovered an unflushed insert, overwrite and deletion with the same
 types and enumeration order. They also agreed after a synchronous
-overwrite, a flushed delete and a later unflushed insert. The updated
+overwrite, a flushed delete and a later unflushed insert. Each of 2,000
+distinct integers written before the flush was checked after process
+termination and restart, yielding a checksum of 2,001,000. The updated
 Rust release passed the same restart sequence with its first phase run
 by the previous SQLite-based release. Power loss and live resource restart
 remain untested. Existing stock RocksDB files require a separate migration.

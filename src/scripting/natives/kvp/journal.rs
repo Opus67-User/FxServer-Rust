@@ -30,6 +30,8 @@ impl Journal {
             .truncate(false)
             .create(true)
             .open(path)?;
+        #[cfg(unix)]
+        File::open(path.parent().context("missing KVP journal directory")?)?.sync_all()?;
         ensure!(
             file.metadata()?.len() <= MAX_BYTES as u64,
             "oversized KVP journal"
@@ -117,6 +119,14 @@ impl Journal {
         self.size += size;
         self.pending.insert(key.to_vec(), value.map(<[u8]>::to_vec));
         Ok(true)
+    }
+
+    pub(super) fn flush(&self) -> Result<()> {
+        ensure!(self.usable, "KVP journal requires recovery");
+        if self.size != 0 {
+            self.file.sync_all().context("cannot flush KVP journal")?;
+        }
+        Ok(())
     }
 
     pub(super) fn checkpoint(&mut self, db: &Connection) -> Result<()> {

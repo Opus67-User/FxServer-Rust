@@ -32,9 +32,17 @@ elseif phase == 2 then
     SetResourceKvpNoSync("rec_barrier", "before")
     SetResourceKvp("rec_barrier", "after")
     DeleteResourceKvpNoSync("rec_new")
+    for i = 1, 2000 do SetResourceKvpIntNoSync("kept_" .. i, i) end
     FlushResourceKvp()
     SetResourceKvpIntNoSync("rec_late", 33)
 elseif phase == 3 then
+    local sum = 0
+    for i = 1, 2000 do
+        local value = GetResourceKvpInt("kept_" .. i)
+        assert(value == i)
+        sum = sum + value
+    end
+    check("retained", sum, 2001000)
     check("barrier", GetResourceKvpString("rec_barrier"), "after")
     check("flushed-delete", GetResourceKvpFloat("rec_new"), 0.0)
     check("late", GetResourceKvpInt("rec_late"), 33)

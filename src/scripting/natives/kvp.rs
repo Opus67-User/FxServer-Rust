@@ -391,11 +391,7 @@ impl KvpStore {
     }
 
     fn flush(&self) -> Result<()> {
-        let db = self.connection()?;
-        db.journal.borrow_mut().checkpoint(&db.sql)?;
-        db.sql
-            .execute_batch("PRAGMA wal_checkpoint(FULL);")
-            .context("could not flush resource KVP database")
+        self.connection()?.journal.borrow().flush()
     }
 }
 
@@ -818,14 +814,15 @@ mod tests {
     }
 
     #[test]
-    fn synchronized_writes_and_flush_checkpoint_pending_mutations() -> Result<()> {
+    fn synchronous_writes_checkpoint_and_flush_keeps_the_journal_replayable() -> Result<()> {
         let root = tempfile::tempdir()?;
         let store = test_store(root.path());
         let stored = || -> Result<Vec<u8>> {
-            Ok(store
-                .connection()?
-                .sql
-                .query_row("SELECT value FROM kvp", [], |row| row.get(0))?)
+            Ok(store.connection()?.sql.query_row(
+                "SELECT value FROM kvp WHERE key = ?1",
+                [b"res:probe:key"],
+                |row| row.get(0),
+            )?)
         };
 
         store.put("probe", b"key", &[1], false)?;
@@ -835,7 +832,11 @@ mod tests {
         store.delete("probe", b"other", false)?;
         store.flush()?;
         assert_eq!(stored()?, vec![1]);
-        assert!(store.connection()?.journal.borrow().pending.is_empty());
+        let journal = Journal::open(&root.path().join("db/default/kvp.redo-v1"))?;
+        assert_eq!(
+            journal.pending.get(b"res:probe:other".as_slice()),
+            Some(&None)
+        );
         Ok(())
     }
 
