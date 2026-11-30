@@ -152,6 +152,7 @@ remain pending.
 | `GetGameName()` | String `"fxserver"`. |
 | `GetGameTimer()` | Elapsed server time as a Lua integer in milliseconds. Resource VMs read the same monotonic clock. |
 | `GetHashKey(model)` | Signed 32-bit Jenkins one-at-a-time hash of the model name, with ASCII case folding and C-string termination. |
+| `GetInstanceId()` | Opaque integer from 0 through 32767, fixed for the lifetime of the Lua resource VM. |
 
 The Lua test expectations are derived from the generated wrappers in Windows
 FXServer artifact 38781 and the corresponding Cfx.re source. The tests cover

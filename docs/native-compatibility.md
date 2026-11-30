@@ -33,14 +33,15 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **18 of 385** canonical natives in
-the startup runtime. The other 367 are pending.
+The Rust server has named Lua bindings for **19 of 385** canonical natives in
+the startup runtime. The other 366 are pending.
 
 | Lua natives | Behavior covered locally |
 | --- | --- |
 | `GetCurrentResourceName`, `GetResourceState` | Owning resource, startup states, and manifest `provide` aliases. Runtime stop and restart transitions remain pending. |
 | `IsDuplicityVersion`, `GetGameName`, `GetGameBuildNumber`, `GetHashKey` | Server identity, build and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
 | `GetGameTimer` | Elapsed monotonic server time in integer milliseconds, shared across Lua resource VMs. |
+| `GetInstanceId` | Opaque pseudorandom integer per Lua resource VM, using the Windows reference range of 0 through 32767. |
 | `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration in Windows registry order and a snapshot shared across Lua VMs. |
 | `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
@@ -151,6 +152,26 @@ Rust uses its own startup diagnostics for unmatched globs. It limits each
 pattern to 4096 bytes, 4096 matches, an expansion depth of 256, and 100,000
 directory entries and expansion steps combined. Directory reads and source
 loading enforce canonical resource-root containment.
+
+### Lua instance IDs
+
+Both Windows FXServer 38781 and the Rust startup executable returned one Lua
+integer from 0 through 32767 in two resource VMs across two test
+configurations. Repeated calls returned the VM's original value, and extra
+arguments left the result intact. The streams of generated values differed
+between runtimes. The ID range permits collisions.
+[Lua runtime initialization](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/include/LuaScriptRuntime.h#L205) · [Native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp#L237) · [Windows CRT range](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/rand?view=msvc-170)
+
+### Resource file write grants
+
+The same three-resource fixture produced 16 matching typed outcomes on
+Windows FXServer 38781 and Rust. With default permissions, both rejected
+writes to a separate resource by either its name or its alias and preserved
+the original file bytes. With an explicit write grant to the target by its
+name, both accepted writes through the name and alias and preserved an
+embedded NUL in the resulting bytes. Both configurations allowed writing
+through the caller's own alias and denied writes to an unrelated resource.
+[Stock filesystem permissions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/FilesystemPermissions.cpp) · [Stock file native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp#L255)
 
 ## Verify or regenerate
 
