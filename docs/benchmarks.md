@@ -1,5 +1,58 @@
 # FXServer performance benchmarks
 
+## Performance investigation after the KVP changes
+
+Three independent reviews examined KVP mutations, Lua execution and
+native dispatch at runtime revision `f47a549`. Two focused probes ran the
+release executable and Windows FXServer 38781 on the benchmark host.
+Each median pools 18 startup Lua batches per engine, nine in each launch
+order after warm-up. The timings use the existing console-marker runner.
+
+| Workload, 2,000 calls per batch | FXServer (ms) | Rust (ms) |
+| --- | ---: | ---: |
+| Insert distinct integer keys with `SetResourceKvpIntNoSync` | 5.553 | 39.000 |
+| Delete prepopulated keys with `DeleteResourceKvpNoSync` | 6.015 | 28.507 |
+| Read distinct absent integer keys | 0.856 | 1.575 |
+| Invoke `GetConvarInt` by hash with implicit result | 0.725 | 3.164 |
+| Invoke the same hash with `ResultAsInteger()` | 0.716 | 0.421 |
+
+For the storage probes, precompute 2,000 distinct key names. Seed the
+deletion keys before timing, and open the database before timing absent
+reads. Check every inserted value and deleted key after its batch. These
+measurements isolate the operations using different key cardinalities from
+the 32-key mutation benchmark below. For the dispatch pair, call
+`0x935C0AB2` with the same decimal-prefix convar and zero default, caching
+the explicit result marker outside the loop. Both versions returned the
+expected checksum of 48,000 in every measured batch. This particular
+convar returns a nonzero integer on both runtimes.
+
+1. **KVP storage.** A separate SQLite-only pilot measured 71.8 ms with
+   4 KiB pages and 37.1 ms with 1 KiB pages on the synthetic mutation
+   loop at approximately the same 4 MiB WAL budget. Test this on fresh
+   databases through the actual server before changing a default. Include
+   existing databases, large values, prefix scans, synchronization,
+   checkpoint latency and crash recovery. Smaller pages may have different
+   costs on larger data. [SQLite page size](https://www.sqlite.org/pragma.html#pragma_page_size)
+2. **Implicit native results.** The unmarked call falls through to the
+   Lua dispatcher, which builds two argument tables. Prototype a direct
+   route for exact-arity integer results and compare it with the marked
+   control. Check zero, negative integers, result counts, argument errors
+   and metamethod side effects against stock before broadening coverage.
+   [Dispatcher](../src/scripting/natives/invoke.lua)
+3. **Lua instruction accounting.** Profile the vendored interpreter's
+   per-opcode count-hook path during the arithmetic workload. The Rust
+   callback fires every 1,000 instructions, while Lua checks the counter
+   at every traced instruction. Its contribution to the observed gap is
+   unmeasured. Verify exhaustion at the same instruction boundary across
+   multiple scripts sharing a VM. [Startup VM](../src/scripting/mod.rs)
+
+Two lower-priority experiments are caching integer parsing alongside
+each shared convar value and comparing C compiler dispatch strategies for
+the vendored Lua interpreter. The former needs cross-VM overwrite tests
+and unchanged default coercion. The latter needs an isolated Lua-only
+build comparison with matching floating-point and instruction-budget
+settings. Neither has a measured server speedup.
+
 ## KVP mutation and prefix scans
 
 The expanded Windows benchmark keeps the original 11 workloads and adds
