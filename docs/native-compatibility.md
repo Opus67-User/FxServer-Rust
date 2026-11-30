@@ -191,6 +191,11 @@ Rust opens an SQLite database on the first KVP operation, in
 `db/<sv_kvsName>/kvp.sqlite3` relative to the server configuration directory.
 The startup probe confirmed that a Lua assignment before the first KVP call
 selects the database and that later assignments keep the open database.
+The running server owns that database exclusively for the lifetime of the
+KVP store, following stock's single-owner database model. Maintenance with
+a separate SQLite connection requires a stopped server. The bounded read
+cache is shared by the resource VMs and invalidates the affected key after
+a committed write or deletion, including the no-sync variants.
 Stock uses RocksDB, so existing stock database files require a separate
 migration. Live resource restart and unflushed interruption behavior remain
 open for comparison.
@@ -201,6 +206,13 @@ open for comparison.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
+
+The dispatcher checks fixed-arity calls with explicit result markers on
+the Lua C stack. Its registry key encodes the 32-bit native hash, argument
+shape, and requested result type. Other calls use the general Lua
+dispatcher. The explicit string slots in the tested raw hash, console
+variable, and resource-state calls bypass Lua string `__tostring`,
+matching stock. The named wrappers retain their normal conversion.
 
 The Windows FXServer 38781 comparison matched all 40 recorded startup
 observations. It covered Lua result types and counts, default return slots,

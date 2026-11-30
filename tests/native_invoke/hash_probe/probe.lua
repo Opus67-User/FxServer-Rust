@@ -63,5 +63,29 @@ GetHashKey = function() return -1 end
 check("native-registry", "integer", -1216765807, 0x98EFF6F1, "adder", integer)
 GetHashKey = named
 
+local string_metatable = getmetatable("")
+local original_tostring = string_metatable.__tostring
+local tostring_calls = 0
+string_metatable.__tostring = function(text)
+    tostring_calls = tostring_calls + 1
+    if text == "adder" then return "sultan" end
+    if text == "mixed" then return "missing_probe" end
+    if text == "hash_probe" then return "missing_probe" end
+    return text
+end
+local named_hash = GetHashKey("adder")
+local named_convar = GetConvar("mixed", "fallback")
+local named_state = GetResourceState("hash_probe")
+local named_calls = tostring_calls
+tostring_calls = 0
+local raw_hash = invoke(0x98EFF6F1, "adder", integer)
+local raw_convar = invoke(0x6CCD2564, "mixed", "fallback", string_result)
+local raw_state = invoke(0x4039B485, "hash_probe", string_result)
+string_metatable.__tostring = original_tostring
+assert(named_hash == GetHashKey("sultan") and named_convar == "fallback" and named_state == "missing")
+assert(named_calls > 0 and tostring_calls == 0)
+assert(raw_hash == -1216765807 and raw_convar == "-17suffix" and raw_state == "starting")
+print("HASH-PROBE|direct-string-metamethod|boolean=true")
+
 hash_dispatch_passed = true
 print("HASH_PROBE_DONE")

@@ -1,5 +1,6 @@
 use std::{
     cell::{Ref, RefCell},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -12,6 +13,27 @@ use rusqlite::{Connection, params, types::ValueRef};
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::config::{SharedStartupState, StartupState};
 
+const MAX_CACHED_KEYS: usize = 1024;
+const MAX_CACHED_KEY_BYTES: usize = 1024;
+const MAX_CACHED_VALUE_BYTES: usize = 4096;
+
+#[derive(Default)]
+struct ReadCache {
+    values: HashMap<Vec<u8>, Vec<u8>>,
+    key: Vec<u8>,
+}
+
+impl ReadCache {
+    fn insert(&mut self, value: &[u8]) {
+        if self.key.len() <= MAX_CACHED_KEY_BYTES && value.len() <= MAX_CACHED_VALUE_BYTES {
+            if self.values.len() == MAX_CACHED_KEYS {
+                self.values.clear();
+            }
+            self.values.insert(self.key.clone(), value.to_vec());
+        }
+    }
+}
+
 struct FindHandle {
     prefix: Vec<u8>,
     keys: Vec<Vec<u8>>,
@@ -22,6 +44,7 @@ pub(crate) struct KvpStore {
     server_root: PathBuf,
     state: SharedStartupState,
     connection: RefCell<Option<Connection>>,
+    read_cache: RefCell<ReadCache>,
     handles: RefCell<Vec<Option<FindHandle>>>,
 }
 
@@ -31,6 +54,7 @@ impl KvpStore {
             server_root: server_root.to_path_buf(),
             state,
             connection: RefCell::new(None),
+            read_cache: RefCell::new(ReadCache::default()),
             handles: RefCell::new((0..64).map(|_| None).collect()),
         }
     }
@@ -106,12 +130,15 @@ impl KvpStore {
             Connection::open(database_file).context("cannot open resource KVP database")?;
         connection
             .execute_batch(
-                "PRAGMA journal_mode = WAL;
+                "PRAGMA locking_mode = EXCLUSIVE;
+                 PRAGMA journal_mode = WAL;
                  PRAGMA synchronous = FULL;
+                 BEGIN IMMEDIATE;
                  CREATE TABLE IF NOT EXISTS kvp (
                      key BLOB PRIMARY KEY NOT NULL,
                      value BLOB NOT NULL
-                 ) WITHOUT ROWID;",
+                 ) WITHOUT ROWID;
+                 COMMIT;",
             )
             .context("cannot initialize resource KVP database")?;
         Ok(connection)
@@ -128,9 +155,17 @@ impl KvpStore {
     }
 
     fn full_key(resource: &str, key: &[u8]) -> Vec<u8> {
-        let mut full_key = format!("res:{resource}:").into_bytes();
-        full_key.extend_from_slice(c_string(key));
+        let mut full_key = Vec::with_capacity(5 + resource.len() + key.len());
+        Self::write_key(&mut full_key, resource, key);
         full_key
+    }
+
+    fn write_key(destination: &mut Vec<u8>, resource: &str, key: &[u8]) {
+        destination.clear();
+        destination.extend_from_slice(b"res:");
+        destination.extend_from_slice(resource.as_bytes());
+        destination.push(b':');
+        destination.extend_from_slice(c_string(key));
     }
 
     fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
@@ -145,7 +180,9 @@ impl KvpStore {
         if !sync {
             let _ = connection.pragma_update(None, "synchronous", "FULL");
         }
-        result.map(|_| ()).context("could not write resource KVP")
+        result.context("could not write resource KVP")?;
+        self.read_cache.borrow_mut().values.remove(&full_key);
+        Ok(())
     }
 
     fn get<T>(
@@ -154,6 +191,16 @@ impl KvpStore {
         key: &[u8],
         decode: impl FnOnce(&[u8]) -> mlua::Result<T>,
     ) -> mlua::Result<Option<T>> {
+        let mut cache = self.read_cache.borrow_mut();
+        let key = if key.len() <= MAX_CACHED_KEY_BYTES {
+            Self::write_key(&mut cache.key, resource, key);
+            if let Some(value) = cache.values.get(&cache.key) {
+                return decode(value).map(Some);
+            }
+            None
+        } else {
+            Some(Self::full_key(resource, key))
+        };
         let sql_error = |error| {
             mlua::Error::external(anyhow::Error::new(error).context("could not read resource KVP"))
         };
@@ -162,13 +209,18 @@ impl KvpStore {
             .prepare_cached("SELECT value FROM kvp WHERE key = ?1")
             .map_err(sql_error)?;
         let mut rows = read
-            .query(params![Self::full_key(resource, key)])
+            .query(params![key.as_ref().unwrap_or(&cache.key)])
             .map_err(sql_error)?;
         let Some(row) = rows.next().map_err(sql_error)? else {
             return Ok(None);
         };
         match row.get_ref(0).map_err(sql_error)? {
-            ValueRef::Blob(value) => decode(value).map(Some),
+            ValueRef::Blob(value) => {
+                if key.is_none() {
+                    cache.insert(value);
+                }
+                decode(value).map(Some)
+            }
             value => Err(sql_error(rusqlite::Error::InvalidColumnType(
                 0,
                 "value".to_owned(),
@@ -178,16 +230,16 @@ impl KvpStore {
     }
 
     fn delete(&self, resource: &str, key: &[u8], sync: bool) -> Result<()> {
+        let full_key = Self::full_key(resource, key);
         let connection = self.connection()?;
         connection.pragma_update(None, "synchronous", if sync { "FULL" } else { "NORMAL" })?;
-        let result = connection.execute(
-            "DELETE FROM kvp WHERE key = ?1",
-            params![Self::full_key(resource, key)],
-        );
+        let result = connection.execute("DELETE FROM kvp WHERE key = ?1", params![full_key]);
         if !sync {
             let _ = connection.pragma_update(None, "synchronous", "FULL");
         }
-        result.map(|_| ()).context("could not delete resource KVP")
+        result.context("could not delete resource KVP")?;
+        self.read_cache.borrow_mut().values.remove(&full_key);
+        Ok(())
     }
 
     fn start_find(&self, resource: &str, prefix: &[u8]) -> Result<i32> {
@@ -626,6 +678,48 @@ mod tests {
         register(&lua, &lua.globals(), "first", reopened)?;
         lua.load("assert(GetResourceKvpString('text') == 'hi'); assert(GetResourceKvpString('binary') == string.char(255)); assert(GetResourceKvpInt('number') == -17); assert(GetResourceKvpFloat('decimal') == 1.25)").exec()?;
         assert!(root.path().join("db/default/kvp.sqlite3").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn cached_reads_follow_committed_writes_and_deletes_across_vms() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        let writer = Lua::new();
+        let reader = Lua::new();
+        register(&writer, &writer.globals(), "probe", Rc::clone(&store))?;
+        register(&reader, &reader.globals(), "probe", Rc::clone(&store))?;
+
+        writer.load("SetResourceKvpInt('key', 17)").exec()?;
+        reader
+            .load("assert(GetResourceKvpInt('key') == 17)")
+            .exec()?;
+        let competing = Connection::open(root.path().join("db/default/kvp.sqlite3"))?;
+        competing.busy_timeout(std::time::Duration::ZERO)?;
+        let error = competing
+            .query_row("SELECT count(*) FROM kvp", [], |row| row.get::<_, i32>(0))
+            .expect_err("a second connection must not access the owned database");
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+
+        writer
+            .load("SetResourceKvpFloatNoSync('key\0suffix', 18.0)")
+            .exec()?;
+        reader.load("assert(GetResourceKvpFloat('key') == 18.0); assert(GetResourceKvpInt('key') == 18)").exec()?;
+        writer
+            .load("DeleteResourceKvpNoSync('key'); FlushResourceKvp()")
+            .exec()?;
+        reader
+            .load("assert(GetResourceKvpString('key') == nil and GetResourceKvpInt('key') == 0)")
+            .exec()?;
+        drop(writer);
+        drop(reader);
+        drop(store);
+        let count =
+            competing.query_row("SELECT count(*) FROM kvp", [], |row| row.get::<_, i32>(0))?;
+        assert_eq!(count, 0);
         Ok(())
     }
 

@@ -1,4 +1,8 @@
-use mlua::{Function, Lua, Table, UserData};
+use mlua::{Function, Lua, Table, UserData, ffi};
+
+unsafe extern "C-unwind" {
+    fn fxserver_new_native_dispatch(state: *mut ffi::lua_State) -> std::ffi::c_int;
+}
 
 use super::arguments::data_metafield;
 
@@ -49,25 +53,47 @@ struct ResultMarker;
 
 impl UserData for ResultMarker {}
 
-pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
+pub(super) fn register(lua: &Lua, globals: &Table, direct_bindings: &Table) -> mlua::Result<()> {
     let natives = lua.create_table()?;
+    let fast = lua.create_table()?;
+    let markers = lua.create_sequence_from(
+        (0..5)
+            .map(|_| lua.create_userdata(ResultMarker))
+            .collect::<mlua::Result<Vec<_>>>()?,
+    )?;
     for &(hash, name, argument_types, result_type) in BINDINGS {
         let binding = globals.raw_get::<Function>(name)?;
+        let direct = direct_bindings.raw_get::<Option<Function>>(hash)?;
+        let shape = match argument_types {
+            "" => Some(0),
+            "s" => Some(1),
+            "ss" => Some(2),
+            "sn" if direct.is_some() => Some(2 | 4),
+            _ => None,
+        };
+        let result = match result_type {
+            "int32" => Some(0),
+            "float" => Some(8),
+            "string" => Some(16),
+            _ => None,
+        };
+        if let (Some(shape), Some(result)) = (shape, result) {
+            fast.raw_set(
+                hash * 32 + shape + result,
+                direct.unwrap_or_else(|| binding.clone()),
+            )?;
+        }
         let entry = lua.create_table_with_capacity(3, 0)?;
         entry.raw_set(1, binding)?;
         entry.raw_set(2, argument_types)?;
         entry.raw_set(3, result_type)?;
         natives.raw_set(hash, entry)?;
     }
-    let markers = lua.create_sequence_from(
-        (0..5)
-            .map(|_| lua.create_userdata(ResultMarker))
-            .collect::<mlua::Result<Vec<_>>>()?,
-    )?;
+    let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
     let citizen: Table = lua
         .load(include_str!("invoke.lua"))
         .set_name("Startup native invoker")
-        .call((natives, markers, data_metafield(lua)?))?;
+        .call((natives, markers, data_metafield(lua)?, make_dispatch, fast))?;
     globals.raw_set("Citizen", citizen)
 }
 

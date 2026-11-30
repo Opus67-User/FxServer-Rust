@@ -5,7 +5,11 @@ use mlua::{Function, Lua, LuaString, Table, Value};
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::config::{SharedStartupState, StartupState, console_decimal};
 
-pub(super) fn register(lua: &Lua, globals: &Table, state: SharedStartupState) -> mlua::Result<()> {
+pub(super) fn register(
+    lua: &Lua,
+    globals: &Table,
+    state: SharedStartupState,
+) -> mlua::Result<Table> {
     let string_state = Arc::clone(&state);
     let get_string = lua.create_function(
         move |lua, (name, default): (LuaString, Option<LuaString>)| {
@@ -48,6 +52,12 @@ pub(super) fn register(lua: &Lua, globals: &Table, state: SharedStartupState) ->
         })
     })?;
 
+    let direct = lua.create_table_from([
+        (0x6ccd_2564_i64, get_string.clone()),
+        (0x935c_0ab2, get_int.clone()),
+        (0x7e8e_bfe5, get_bool.clone()),
+        (0x009e_666d, get_float.clone()),
+    ])?;
     let (get_string, get_int, get_bool, get_float) = lua
         .load(
             r#"
@@ -87,7 +97,8 @@ return wrap(get_string, "000000006ccd2564", native_string),
     globals.raw_set("GetConvarBool", get_bool)?;
     globals.raw_set("GetConvarFloat", get_float)?;
 
-    register_setters(lua, globals, state)
+    register_setters(lua, globals, state)?;
+    Ok(direct)
 }
 
 fn register_setters(lua: &Lua, globals: &Table, state: SharedStartupState) -> mlua::Result<()> {

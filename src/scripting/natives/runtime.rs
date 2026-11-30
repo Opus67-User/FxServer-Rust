@@ -15,12 +15,7 @@ local hash_bytes, entry_limit, key_limit = ...
 local as_string, value_type, fail = tostring, type, error
 local hashes, entries = {}, 0
 
-return function(model)
-    if not model or model == 0 then
-        fail("native 0000000098eff6f1: Argument at index 0 was null.", 0)
-    end
-
-    local text = as_string(model)
+local function hash_text(text)
     local hit = hashes[text]
     if hit ~= nil then
         return hit
@@ -36,32 +31,38 @@ return function(model)
     end
     return hash
 end
+
+return function(model)
+    if not model or model == 0 then
+        fail("native 0000000098eff6f1: Argument at index 0 was null.", 0)
+    end
+    return hash_text(as_string(model))
+end, hash_text
 "#;
 
-pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
-    globals.raw_set(
-        "IsDuplicityVersion",
-        lua.create_function(|_, ()| Ok(1_i32))?,
-    )?;
-    globals.raw_set("GetGameName", lua.create_function(|_, ()| Ok("fxserver"))?)?;
-    globals.raw_set(
-        "GetGameBuildNumber",
-        lua.create_function(|_, ()| Ok(0_i64))?,
-    )?;
+pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<Function> {
+    let (is_server, game_name, build_number) = lua
+        .load("return function() return 1 end, function() return 'fxserver' end, function() return 0 end")
+        .set_name("Startup runtime identity")
+        .eval::<(Function, Function, Function)>()?;
+    globals.raw_set("IsDuplicityVersion", is_server)?;
+    globals.raw_set("GetGameName", game_name)?;
+    globals.raw_set("GetGameBuildNumber", build_number)?;
     globals.raw_set(
         "GetGameTimer",
         lua.create_function(|_, ()| Ok(SERVER_START.elapsed().as_millis() as i64))?,
     )?;
 
-    let get_hash_key = lua
-        .load(HASH_KEY_WRAPPER)
-        .set_name("GetHashKey")
-        .call::<Function>((
-            lua.create_function(|_, model: LuaString| Ok(hash_model_name(&model.as_bytes())))?,
-            HASH_CACHE_ENTRIES,
-            HASH_CACHE_KEY_BYTES,
-        ))?;
-    globals.raw_set("GetHashKey", get_hash_key)
+    let (get_hash_key, hash_text) =
+        lua.load(HASH_KEY_WRAPPER)
+            .set_name("GetHashKey")
+            .call::<(Function, Function)>((
+                lua.create_function(|_, model: LuaString| Ok(hash_model_name(&model.as_bytes())))?,
+                HASH_CACHE_ENTRIES,
+                HASH_CACHE_KEY_BYTES,
+            ))?;
+    globals.raw_set("GetHashKey", get_hash_key)?;
+    Ok(hash_text)
 }
 
 fn hash_model_name(model: &[u8]) -> i32 {
