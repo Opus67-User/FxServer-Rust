@@ -54,27 +54,27 @@ comparisons](docs/native-compatibility.md).
 
 ## Performance benchmark
 
-Windows release measurements against **FXServer 38781** on November 30,
-2026, using Rust revision `19cd2b629`. The Lua results are medians over 18
-measured batches per runtime across both server launch orders.
+Windows release measurements against FXServer 38781 on November 30, 2026.
+Each Lua timing is the median of 18 measured batches across both server
+launch orders. The previous Rust release was measured again on the same host.
 
-| Lua workload | Previous Rust | FXServer | Updated Rust |
+| Lua workload | Previous Rust | FXServer | Updated Rust (`c09087dbe`) |
 | --- | ---: | ---: | ---: |
-| `GetConvarInt` by hash, implicit result, 2,000 calls | 3.093 ms | 0.714 ms | 0.421 ms |
-| Same hash with `ResultAsInteger()`, 2,000 calls | 0.437 ms | 0.721 ms | 0.414 ms |
-| Eight mixed natives by name, 4,000 calls | 0.987 ms | 1.094 ms | 1.002 ms |
-| Eight mixed natives by hash with markers, 4,000 calls | 0.766 ms | 0.772 ms | 0.773 ms |
-| Typed KVP reads, 15,000 calls | 4.217 ms | 12.199 ms | 4.439 ms |
-| KVP no-sync write, read and delete, 2,000 iterations | 59.024 ms | 17.381 ms | 63.015 ms |
-| Repeated KVP prefix scans, 300 scans of 32 keys | 2.537 ms | 3.080 ms | 2.824 ms |
-| Mixed Lua arithmetic, 25,000 iterations | 2.053 ms | 1.278 ms | 2.211 ms |
+| KVP no-sync write, read, delete and verify, 2,000 iterations | 67.177 ms | 16.301 ms | **9.683 ms** |
+| Same workload including a final flush | 56.845 ms | 17.583 ms | **10.842 ms** |
+| Write and read 2,000 distinct retained keys, including flush | 39.090 ms | **9.378 ms** | 13.282 ms |
+| Typed KVP reads, 15,000 calls | 4.375 ms | 9.690 ms | 4.346 ms |
+| Repeated KVP prefix scans, 300 scans of 32 keys | 2.738 ms | 3.089 ms | 2.696 ms |
+| Markerless `GetConvarInt` by hash, 2,000 calls | 0.414 ms | 0.726 ms | 0.437 ms |
+| Eight mixed natives by hash with markers, 4,000 calls | 0.764 ms | 0.796 ms | 0.770 ms |
 
-Markerless integer dispatch took **41% less time than FXServer** and 86%
-less time than the previous Rust version. Every measured dispatch batch
-returned the expected checksum of 48,000. The mixed marked workload was
-within 0.001 ms of stock. With eight keep-alive workers on `/dynamic.json`,
-Rust reached 14,188 req/s with 1.019 ms p95 latency, and FXServer reached
-9,439 req/s with 1.728 ms p95 latency. [All 13 workloads, HTTP results and measurement limits](docs/benchmarks.md#markerless-citizeninvokenative)
+Rust took **41% less time than stock** in the original KVP mutation loop
+and led in both launch orders. In separate 2,000-key tests, no-sync
+insertion took 4.339 ms on Rust versus 5.519 ms on stock. Deletion took
+3.753 ms versus 5.970 ms. Stock retained the lead when all 2,000 new keys
+had to be flushed. With eight keep-alive workers on `/dynamic.json`, Rust
+served 14,362 req/s at 0.991 ms p95 and FXServer served 7,808 req/s at
+1.734 ms p95. [All workloads and timings](docs/benchmarks.md#no-sync-kvp-writes-and-deletes) · [Process recovery results](docs/native-compatibility.md#resource-key-value-storage)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.
@@ -82,6 +82,7 @@ benchmark. Repeat each command with `--reverse-order` and a new output filename.
 ```powershell
 cargo build --release --locked
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --output benchmark.json
+python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --kvp-flush --output kvp-flush.json
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --dispatch-only --output dispatch.json
 ```
 

@@ -1,5 +1,74 @@
 # FXServer performance benchmarks
 
+## No-sync KVP writes and deletes
+
+On November 30, 2026, the baseline Rust release (`28522e1bc`, runtime
+`19cd2b629`) and updated release (`c09087dbe`) each ran against Windows
+FXServer 38781 on the same Intel Core i7-13700H. The default 13 workloads
+and HTTP trials used the same inputs as the previous run. Each Lua median
+pools nine measured batches per launch order after warm-up. The benchmark
+times delivery of console markers around each Lua loop.
+
+| Lua batch | Previous Rust (ms) | FXServer (ms) | Updated Rust (ms) | Checksum |
+| --- | ---: | ---: | ---: | ---: |
+| Integer arithmetic | 0.351 | 0.201 | 0.335 | 1097952912 |
+| Repeated model hash | 3.467 | 2.892 | 3.158 | 249328651 |
+| Decimal-prefix integer convar | 8.570 | 10.442 | 8.271 | 600000 |
+| Own-resource state | 3.068 | 4.087 | 3.007 | 25000 |
+| Mixed Lua arithmetic | 2.202 | 1.338 | 2.064 | 1420646235 |
+| Eight mixed natives by name | 1.017 | 1.154 | 0.964 | 735157013 |
+| Eight mixed natives by hash with markers | 0.764 | 0.796 | 0.770 | 735157513 |
+| Resource registry, paths and metadata | 24.680 | 30.765 | 25.691 | 155000 |
+| Typed KVP reads | 4.375 | 9.690 | 4.346 | 165000 |
+| No-sync write, read, delete and verify | 67.177 | 16.301 | 9.683 | 2001000 |
+| Repeated KVP prefix scans | 2.738 | 3.089 | 2.696 | 1493693568 |
+| Binary resource file reads | 137.724 | 177.742 | 137.296 | 22000 |
+| Bcrypt verification | 295.586 | 288.073 | 282.733 | 3 |
+
+The original mutation loop cycles over 32 keys for 2,000 iterations.
+Stock-first medians were 21.405 ms on FXServer and 9.612 ms on Rust.
+Rust-first medians were 16.123 ms and 9.818 ms respectively. Every
+measured batch returned 2,001,000. The older Rust release committed each
+no-sync operation separately to SQLite. The new release appends records
+to an OS-backed journal and commits the final value or deletion for each
+pending key in batches. [Storage and recovery](native-compatibility.md#resource-key-value-storage)
+
+| Focused workload, 2,000 iterations | Previous Rust (ms) | FXServer (ms) | Updated Rust (ms) |
+| --- | ---: | ---: | ---: |
+| Insert 2,000 distinct integers, no sync | 36.013 | 5.519 | 4.339 |
+| Delete 2,000 prepopulated integers, no sync | 25.895 | 5.970 | 3.753 |
+| Read 2,000 distinct absent keys | 1.588 | 0.813 | 1.592 |
+| Original mutation loop plus final flush | 56.845 | 17.583 | 10.842 |
+| Write and read 2,000 retained integer keys plus final flush | 39.090 | 9.378 | 13.282 |
+| Markerless integer convar by hash | 0.414 | 0.726 | 0.437 |
+| Same convar with an integer marker | 0.433 | 0.733 | 0.449 |
+
+The isolated insert and delete probes used the [previous audit's setup](#performance-investigation-after-the-kvp-changes)
+and verified all 2,000 keys after timing. In the two `--kvp-flush` cases,
+the timer includes `FlushResourceKvp()` after the loop. Both cases returned
+2,001,000 across both builds and both launch orders. Leaving all 2,000
+keys present costs more at the Rust checkpoint, and stock led by 1.42×
+on that workload. Stock also led on absent reads. The mixed marked
+dispatch and registry medians increased slightly relative to the previous
+Rust binary. Console delivery and host scheduling contribute to these timings.
+
+Each full build comparison measured 57,344 loopback HTTP requests. The
+table pools 14 trials per condition and reports medians of per-trial
+throughput and percentiles. Response bodies were 126 bytes on Rust and
+126–127 bytes on stock.
+
+| Connection mode / workers | Previous Rust req/s | FXServer req/s | Updated Rust req/s | FXServer p50 / p95 (ms) | Updated Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Keep-alive / 1 | 6,977 | 440 | 5,354 | 0.365 / 18.134 | 0.071 / 0.248 |
+| Keep-alive / 8 | 14,322 | 7,808 | 14,362 | 0.531 / 1.734 | 0.425 / 0.991 |
+| Keep-alive / 32 | 12,520 | 10,482 | 13,609 | 2.203 / 6.751 | 1.699 / 4.911 |
+| New TCP / 1 | 81 | 83 | 80 | 14.542 / 23.977 | 14.731 / 24.303 |
+| New TCP / 8 | 4,029 | 4,217 | 4,507 | 1.162 / 2.224 | 1.093 / 1.938 |
+| New TCP / 32 | 6,332 | 6,089 | 6,385 | 4.803 / 8.061 | 4.505 / 7.679 |
+
+Use the [README commands](../README.md#performance-benchmark) for the
+standard suite, the flush-inclusive workloads and the dispatch control.
+
 ## Markerless Citizen.InvokeNative
 
 The focused workload calls `Citizen.InvokeNative(0x935C0AB2, name, 0)`
