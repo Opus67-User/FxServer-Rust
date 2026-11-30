@@ -1,5 +1,15 @@
 # AGENTS.md
 
+## Before every request
+
+At the start of every repository request, including follow-ups and resumed
+work, run `git status` and fetch `origin` before planning, editing, or
+delegating. Check `AGENTS.md` and `WORKING.md` for local changes and changes
+on `origin/main`. If you read either file earlier in the conversation,
+check for changes since that reading. Read the current instructions and
+the latest `origin/main:WORKING.md` before proceeding. Preserve any local
+edits while reconciling differences.
+
 ## Priorities
 
 Correctness, maintainability, and verified FXServer behavior come before speed
@@ -108,6 +118,10 @@ date, and scope. Leave the feature work on its own branch. Update the entry
 on `main` when scope changes, work is blocked or ready for review, and when
 it lands. Link the branch, commit, or review and summarize what was verified.
 Mark abandoned work as released so another agent can pick it up.
+
+Mark landed tasks `Merged` and link their landing commit. You may remove
+individual `Merged` entries after verifying that the work is on
+`origin/main`. Keep `WORKING.md` and its active entries.
 
 Ledger-only updates are authorized for `WORKING.md` on `main`. The explicit
 permission rule below still applies to every push that includes any other
