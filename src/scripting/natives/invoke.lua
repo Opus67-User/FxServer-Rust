@@ -3,6 +3,7 @@ local result_integer, result_long, result_float, result_string, return_anyway = 
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
 local pack_args, unpack_args = table.pack, table.unpack
 local pack_bytes, unpack_bytes, format, sub = string.pack, string.unpack, string.format, string.sub
+local argument_count = select
 
 local function native_error(hash, message)
     fail(format("native %016x: %s", hash, message), 0)
@@ -69,8 +70,7 @@ local function convert_result(hash, result, declared_type, requested_type)
     return low
 end
 
-local function invoke(hash, ...)
-    hash = to_integer(hash) or 0
+local function invoke_general(hash, entry, ...)
     local raw = pack_args(...)
     local args, count = {}, 0
     local requested_type
@@ -85,7 +85,6 @@ local function invoke(hash, ...)
         end
     end
 
-    local entry = natives[hash]
     if entry == nil then return convert_result(hash, nil, nil, requested_type) end
     local handler, argument_types, result_type = unpack_args(entry)
     for index = 1, #argument_types do
@@ -95,6 +94,44 @@ local function invoke(hash, ...)
     end
     local result = handler(unpack_args(args, 1, #argument_types))
     return convert_result(hash, result, result_type, requested_type)
+end
+
+local function invoke(hash, ...)
+    if number_kind(hash) ~= "integer" then hash = to_integer(hash) or 0 end
+    local entry = natives[hash]
+    if entry then
+        local signature = entry[2]
+        local count = argument_count("#", ...)
+        local first, second, third = ...
+        if signature == "" and count == 1 then
+            if first == result_string and entry[3] == "string" then
+                return (entry[1]())
+            end
+            if first == result_integer then
+                return convert_result(hash, entry[1](), entry[3], first)
+            end
+        elseif count == 2 and signature == "s" and kind(first) == "string" then
+            if second == result_string and entry[3] == "string" then
+                return (entry[1](first))
+            end
+            if second == result_integer then
+                return convert_result(hash, entry[1](first), entry[3], second)
+            end
+        elseif count == 3 and kind(first) == "string" then
+            if signature == "ss" and third == result_string and entry[3] == "string" and kind(second) == "string" then
+                return (entry[1](first, second))
+            end
+            if signature == "sn" and (kind(second) == "number" or kind(second) == "boolean") then
+                if third == result_float and entry[3] == "float" then
+                    return (entry[1](first, second))
+                end
+                if third == result_integer then
+                    return convert_result(hash, entry[1](first, second), entry[3], third)
+                end
+            end
+        end
+    end
+    return invoke_general(hash, entry, ...)
 end
 
 return {

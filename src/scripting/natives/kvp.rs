@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params, types::ValueRef};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::config::{SharedStartupState, StartupState};
@@ -148,15 +148,33 @@ impl KvpStore {
         result.map(|_| ()).context("could not write resource KVP")
     }
 
-    fn get(&self, resource: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.connection()?
-            .query_row(
-                "SELECT value FROM kvp WHERE key = ?1",
-                params![Self::full_key(resource, key)],
-                |row| row.get(0),
-            )
-            .optional()
-            .context("could not read resource KVP")
+    fn get<T>(
+        &self,
+        resource: &str,
+        key: &[u8],
+        decode: impl FnOnce(&[u8]) -> mlua::Result<T>,
+    ) -> mlua::Result<Option<T>> {
+        let sql_error = |error| {
+            mlua::Error::external(anyhow::Error::new(error).context("could not read resource KVP"))
+        };
+        let connection = self.connection().map_err(mlua::Error::external)?;
+        let mut read = connection
+            .prepare_cached("SELECT value FROM kvp WHERE key = ?1")
+            .map_err(sql_error)?;
+        let mut rows = read
+            .query(params![Self::full_key(resource, key)])
+            .map_err(sql_error)?;
+        let Some(row) = rows.next().map_err(sql_error)? else {
+            return Ok(None);
+        };
+        match row.get_ref(0).map_err(sql_error)? {
+            ValueRef::Blob(value) => decode(value).map(Some),
+            value => Err(sql_error(rusqlite::Error::InvalidColumnType(
+                0,
+                "value".to_owned(),
+                value.data_type(),
+            ))),
+        }
     }
 
     fn delete(&self, resource: &str, key: &[u8], sync: bool) -> Result<()> {
@@ -423,34 +441,24 @@ pub(super) fn register(
     let get_string_store = Rc::clone(&store);
     let get_string_resource = resource.to_owned();
     let get_string = lua.create_function(move |lua, key: LuaString| {
-        get_string_store
-            .get(&get_string_resource, &key.as_bytes())
-            .map_err(mlua::Error::external)?
-            .map(|value| {
-                unpack_string(&value)
-                    .map_err(|_| mlua::Error::runtime("native 000000005240da5a: bad cast"))
-                    .and_then(|value| lua.create_string(value))
-            })
-            .transpose()
+        get_string_store.get(&get_string_resource, &key.as_bytes(), |value| {
+            unpack_string(value)
+                .map_err(|_| mlua::Error::runtime("native 000000005240da5a: bad cast"))
+                .and_then(|value| lua.create_string(value))
+        })
     })?;
     let get_int_store = Rc::clone(&store);
     let get_int_resource = resource.to_owned();
     let get_int = lua.create_function(move |_, key: LuaString| {
         Ok(get_int_store
-            .get(&get_int_resource, &key.as_bytes())
-            .map_err(mlua::Error::external)?
-            .map(|value| decode_native_int(&value))
-            .transpose()?
+            .get(&get_int_resource, &key.as_bytes(), decode_native_int)?
             .unwrap_or_default())
     })?;
     let get_float_store = Rc::clone(&store);
     let get_float_resource = resource.to_owned();
     let get_float = lua.create_function(move |_, key: LuaString| {
         Ok(get_float_store
-            .get(&get_float_resource, &key.as_bytes())
-            .map_err(mlua::Error::external)?
-            .map(|value| decode_native_float(&value))
-            .transpose()?
+            .get(&get_float_resource, &key.as_bytes(), decode_native_float)?
             .unwrap_or_default())
     })?;
     let delete_store = Rc::clone(&store);
@@ -674,9 +682,10 @@ mod tests {
             .exec()?;
         lua.load("SetResourceKvpFloat('integer_float', 1); SetResourceKvpFloat('whole_float', 1.0); SetResourceKvpInt('float_integer', 1.0); SetResourceKvpFloat('negative_zero', -0.0); assert(GetResourceKvpFloat('integer_float') == math.ldexp(1.0, -149)); assert(GetResourceKvpFloat('whole_float') == 1.0); assert(GetResourceKvpInt('whole_float') == 1); assert(GetResourceKvpInt('negative_zero') == 0); assert(GetResourceKvpInt('float_integer') == 1065353216); assert(1.0 / GetResourceKvpFloat('negative_zero') == math.huge)")
             .exec()?;
-        assert_eq!(store.get("probe", b"integer_float")?.unwrap()[0], 0xca);
-        assert_eq!(store.get("probe", b"whole_float")?.unwrap(), [0x01]);
-        assert_eq!(store.get("probe", b"negative_zero")?.unwrap(), [0x00]);
+        let read_bytes = |key: &[u8]| store.get("probe", key, |value| Ok(value.to_vec()));
+        assert_eq!(read_bytes(b"integer_float")?.unwrap()[0], 0xca);
+        assert_eq!(read_bytes(b"whole_float")?.unwrap(), [0x01]);
+        assert_eq!(read_bytes(b"negative_zero")?.unwrap(), [0x00]);
         lua.load("SetResourceKvp('wrong_type', 'text')").exec()?;
         let error = lua
             .load("return GetResourceKvpInt('wrong_type')")
