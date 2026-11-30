@@ -2,7 +2,7 @@ mod manifest;
 mod natives;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::Read,
@@ -12,7 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use mlua::{
-    Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState, chunk::ChunkMode,
+    Function, HookTriggers, Lua, LuaOptions, LuaString, StdLib, Table, Value, VmState,
+    chunk::ChunkMode,
 };
 
 use crate::{config::ServerConfig, resources::ResourceCatalog};
@@ -32,7 +33,7 @@ struct StartedResource {
 }
 
 struct ScriptResources {
-    states: HashMap<Rc<str>, Cell<ResourceState>>,
+    states: HashMap<Rc<str>, ResourceStatus>,
     names: Vec<Rc<str>>,
     has_snapshot: Cell<bool>,
 }
@@ -42,7 +43,7 @@ impl ScriptResources {
         let names: Vec<Rc<str>> = catalog.names().map(Rc::from).collect();
         let states = names
             .iter()
-            .map(|name| (Rc::clone(name), Cell::new(ResourceState::Stopped)))
+            .map(|name| (Rc::clone(name), ResourceStatus::new()))
             .collect();
         Self {
             states,
@@ -65,7 +66,53 @@ impl ScriptResources {
     }
 }
 
+struct ResourceStatus {
+    state: Cell<ResourceState>,
+    own_lua_state: OnceCell<Box<OwnLuaState>>,
+}
+
+struct OwnLuaState {
+    slot: Table,
+    names: [LuaString; 3],
+}
+
+impl ResourceStatus {
+    fn new() -> Self {
+        Self {
+            state: Cell::new(ResourceState::Stopped),
+            own_lua_state: OnceCell::new(),
+        }
+    }
+
+    fn bind_own_lua_slot(&self, lua: &Lua) -> mlua::Result<Table> {
+        let [stopped, starting, started] = ResourceState::NAMES;
+        let names = [
+            lua.create_string(stopped)?,
+            lua.create_string(starting)?,
+            lua.create_string(started)?,
+        ];
+        let slot = lua.create_sequence_from([&names[self.state.get() as usize]])?;
+        self.own_lua_state
+            .set(Box::new(OwnLuaState {
+                slot: slot.clone(),
+                names,
+            }))
+            .map_err(|_| mlua::Error::runtime("resource already has a Lua state slot"))?;
+        Ok(slot)
+    }
+
+    fn set(&self, state: ResourceState) -> mlua::Result<()> {
+        if let Some(own) = self.own_lua_state.get() {
+            // The prepared slot and string handles need no Lua allocation here.
+            own.slot.raw_set(1, &own.names[state as usize])?;
+        }
+        self.state.set(state);
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
+#[repr(u8)]
 enum ResourceState {
     Stopped,
     Starting,
@@ -73,12 +120,10 @@ enum ResourceState {
 }
 
 impl ResourceState {
+    const NAMES: [&str; 3] = ["stopped", "starting", "started"];
+
     fn as_str(self) -> &'static str {
-        match self {
-            Self::Stopped => "stopped",
-            Self::Starting => "starting",
-            Self::Started => "started",
-        }
+        Self::NAMES[self as usize]
     }
 }
 
@@ -109,7 +154,7 @@ impl ScriptRuntime {
         let mut resources = Vec::with_capacity(manifests.len());
         for (name, path) in manifests {
             let state = &script_resources.states[name.as_str()];
-            state.set(ResourceState::Starting);
+            state.set(ResourceState::Starting)?;
             let lua = start_resource(
                 name,
                 path,
@@ -117,7 +162,7 @@ impl ScriptRuntime {
                 Rc::clone(&convars),
             )
             .with_context(|| format!("could not start resource {name:?}"))?;
-            state.set(ResourceState::Started);
+            state.set(ResourceState::Started)?;
             resources.push(StartedResource {
                 name: name.clone(),
                 _lua: lua,
@@ -349,6 +394,22 @@ assert(load == nil and dofile == nil and loadfile == nil and coroutine == nil)",
     }
 
     #[test]
+    fn updates_lua_resource_state_at_the_memory_ceiling() -> Result<()> {
+        let lua = new_vm()?;
+        let status = ResourceStatus::new();
+        status.set(ResourceState::Starting)?;
+        let slot = status.bind_own_lua_slot(&lua)?;
+        lua.set_memory_limit(lua.used_memory())?;
+
+        status.set(ResourceState::Started)?;
+
+        lua.set_memory_limit(MAX_LUA_MEMORY)?;
+        assert_eq!(slot.raw_get::<String>(1)?, "started");
+        assert_eq!(status.state.get().as_str(), "started");
+        Ok(())
+    }
+
+    #[test]
     fn resource_state_native_tracks_startup_and_keeps_the_final_state() -> Result<()> {
         let root = tempfile::tempdir()?;
         for (name, script) in [
@@ -359,6 +420,30 @@ assert(GetResourceState('first') == 'starting')
 assert(GetResourceState('second') == 'stopped')
 assert(GetResourceState('idle') == 'stopped')
 assert(GetResourceState('unknown') == 'missing')
+assert(GetResourceState('first\0\255') == 'starting')
+assert(GetResourceState('FIRST') == 'missing')
+assert(GetResourceState('\255') == 'missing')
+assert(GetResourceState('') == 'missing')
+assert(GetResourceState(true) == 'stopped')
+assert(GetResourceState(17) == 'stopped')
+
+local calls = 0
+local resource = setmetatable({}, {__tostring = function()
+    calls = calls + 1
+    return 'first'
+end})
+assert(GetResourceState(resource) == 'starting')
+assert(GetResourceState(resource) == 'starting')
+assert(calls == 2)
+
+local string_meta = getmetatable('')
+string_meta.__tostring = function(name)
+    if name == 'first' then return 'idle' end
+    return name
+end
+assert(GetResourceState('first') == 'stopped')
+string_meta.__tostring = nil
+assert(GetResourceState('first') == 'starting')
 "#,
             ),
             (
@@ -378,16 +463,32 @@ assert(GetResourceState('idle') == 'stopped')
             )?;
             fs::write(directory.join("server.lua"), script)?;
         }
-        let idle = root.path().join("idle");
-        fs::create_dir(&idle)?;
-        fs::write(idle.join("fxmanifest.lua"), "")?;
+        for name in ["idle", "17", "true"] {
+            let directory = root.path().join(name);
+            fs::create_dir(&directory)?;
+            fs::write(directory.join("fxmanifest.lua"), "")?;
+        }
 
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["first", "second"])?;
-        runtime.resources[0]
-            ._lua
-            .load("assert(GetResourceState('second') == 'started')")
-            .exec()?;
+        let lua = &runtime.resources[0]._lua;
+        lua.load(
+            "assert(GetResourceState('first') == 'started')\n\
+             assert(GetResourceState('second') == 'started')",
+        )
+        .exec()?;
+        for invalid in ["", "nil", "false", "0", "-0.0"] {
+            let error = lua
+                .load(format!("GetResourceState({invalid})"))
+                .exec()
+                .expect_err("null resource names must fail");
+            assert!(
+                error
+                    .to_string()
+                    .contains("native 000000004039b485: Argument at index 0 was null."),
+                "{error}"
+            );
+        }
         Ok(())
     }
 

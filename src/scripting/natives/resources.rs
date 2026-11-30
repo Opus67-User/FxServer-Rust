@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use mlua::{Lua, LuaString, Table, Value};
+use mlua::{Function, Lua, LuaString, Table, Value};
 
 use crate::scripting::ScriptResources;
 
@@ -12,23 +12,46 @@ pub(super) fn register(
     resource: &str,
     resources: Rc<ScriptResources>,
 ) -> mlua::Result<()> {
-    let resource = resource.to_owned();
+    let resource_name = resource.to_owned();
     globals.raw_set(
         "GetCurrentResourceName",
-        lua.create_function(move |lua, ()| lua.create_string(&resource))?,
+        lua.create_function(move |lua, ()| lua.create_string(&resource_name))?,
     )?;
+
+    // A resource can read its own state directly in Lua. Lifecycle transitions
+    // update this slot, and reads of other resources use the shared registry.
+    let own_state = resources.states[resource].bind_own_lua_slot(lua)?;
     let states = Rc::clone(&resources);
-    globals.raw_set(
-        "GetResourceState",
-        lua.create_function(move |_, name: LuaString| {
-            let state = name
-                .to_str()
-                .ok()
-                .and_then(|name| states.states.get(name.as_ref()))
-                .map_or("missing", |state| state.get().as_str());
-            Ok(state)
-        })?,
-    )?;
+    let lookup = lua.create_function(move |_, name: LuaString| {
+        let name = name.as_bytes();
+        let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+        Ok(std::str::from_utf8(name)
+            .ok()
+            .and_then(|name| states.states.get(name))
+            .map_or("missing", |status| status.state.get().as_str()))
+    })?;
+    let get_resource_state = lua
+        .load(
+            r#"
+local own_name, own_state, lookup = ...
+local as_string, fail = tostring, error
+
+return function(name)
+    if not name or name == 0 then
+        fail("native 000000004039b485: Argument at index 0 was null.", 0)
+    end
+
+    name = as_string(name)
+    if name == own_name then
+        return own_state[1]
+    end
+    return lookup(name)
+end
+"#,
+        )
+        .set_name("GetResourceState")
+        .call::<Function>((resource, own_state, lookup))?;
+    globals.raw_set("GetResourceState", get_resource_state)?;
 
     let enumeration = Rc::clone(&resources);
     globals.raw_set(
