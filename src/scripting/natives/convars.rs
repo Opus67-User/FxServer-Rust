@@ -29,6 +29,13 @@ pub(super) fn register(
             .and_then(parse_integer)
             .unwrap_or(default))
     })?;
+    let float_vars = Rc::clone(&variables);
+    let get_float = lua.create_function(move |_, (name, default): (LuaString, Value)| {
+        let default = f32::from_bits(scalar_slot(default, 0x009e_666d)? as u32);
+        Ok(lookup(&float_vars, &name.as_bytes())
+            .and_then(parse_float)
+            .unwrap_or(default))
+    })?;
     let get_bool = lua.create_function(move |_, (name, default): (LuaString, Value)| {
         let default = scalar_slot(default, 0x7e8e_bfe5)? as u8 != 0;
         let value = lookup(&variables, &name.as_bytes())
@@ -41,10 +48,10 @@ pub(super) fn register(
         })
     })?;
 
-    let (get_string, get_int, get_bool) = lua
+    let (get_string, get_int, get_bool, get_float) = lua
         .load(
             r#"
-local get_string, get_int, get_bool = ...
+local get_string, get_int, get_bool, get_float = ...
 local stringify, fail = tostring, error
 
 local function native_string(value)
@@ -64,15 +71,19 @@ end
 
 return wrap(get_string, "000000006ccd2564", true),
     wrap(get_int, "00000000935c0ab2", false),
-    wrap(get_bool, "000000007e8ebfe5", false)
+    wrap(get_bool, "000000007e8ebfe5", false),
+    wrap(get_float, "00000000009e666d", false)
 "#,
         )
         .set_name("Console variable natives")
-        .call::<(Function, Function, Function)>((get_string, get_int, get_bool))?;
+        .call::<(Function, Function, Function, Function)>((
+            get_string, get_int, get_bool, get_float,
+        ))?;
 
     globals.raw_set("GetConvar", get_string)?;
     globals.raw_set("GetConvarInt", get_int)?;
-    globals.raw_set("GetConvarBool", get_bool)
+    globals.raw_set("GetConvarBool", get_bool)?;
+    globals.raw_set("GetConvarFloat", get_float)
 }
 
 fn c_string(bytes: &[u8]) -> &[u8] {
@@ -105,6 +116,131 @@ fn parse_integer(value: &str) -> Option<i32> {
     value[..sign + consumed].parse().ok()
 }
 
+fn parse_float(value: &str) -> Option<f32> {
+    let value = value.trim_start_matches(|ch| matches!(ch, '\x09'..='\x0d' | ' '));
+    let bytes = value.as_bytes();
+    let sign_len = usize::from(matches!(bytes.first(), Some(b'+') | Some(b'-')));
+    let unsigned = &value[sign_len..];
+    let lower = unsigned.to_ascii_lowercase();
+    if lower.starts_with("nan") || lower.starts_with("inf") {
+        let special = if lower.starts_with("nan") {
+            f32::NAN
+        } else if lower.starts_with("infinity") || lower.starts_with("inf") {
+            f32::INFINITY
+        } else {
+            return None;
+        };
+        return Some(if bytes.first() == Some(&b'-') {
+            -special
+        } else {
+            special
+        });
+    }
+    let (radix, prefix_len) = if lower.starts_with("0x") {
+        (16, 2)
+    } else {
+        (10, 0)
+    };
+    let mut end = sign_len + prefix_len;
+    let mut digits = 0;
+    while bytes.get(end).is_some_and(|byte| match radix {
+        16 => byte.is_ascii_hexdigit(),
+        _ => byte.is_ascii_digit(),
+    }) {
+        end += 1;
+        digits += 1;
+    }
+    if radix == 16 {
+        let mut significand = 0.0f64;
+        for byte in &bytes[sign_len + prefix_len..end] {
+            significand = significand * 16.0 + f64::from((*byte as char).to_digit(16)?);
+        }
+        let mut fractional_digits = 0i32;
+        if bytes.get(end) == Some(&b'.') {
+            end += 1;
+            let fraction_start = end;
+            while bytes.get(end).is_some_and(u8::is_ascii_hexdigit) {
+                significand = significand * 16.0 + f64::from((bytes[end] as char).to_digit(16)?);
+                end += 1;
+            }
+            fractional_digits = i32::try_from(end - fraction_start).ok()?;
+        }
+        if digits == 0 && fractional_digits == 0 {
+            return None;
+        }
+        let mut exponent = -4 * fractional_digits;
+        if matches!(bytes.get(end), Some(b'p') | Some(b'P')) {
+            end += 1;
+            let sign = if bytes.get(end) == Some(&b'-') {
+                end += 1;
+                -1
+            } else {
+                if bytes.get(end) == Some(&b'+') {
+                    end += 1;
+                }
+                1
+            };
+            let exponent_digits_start = end;
+            while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            }
+            if exponent_digits_start != end {
+                exponent = exponent.saturating_add(
+                    sign * value[exponent_digits_start..end]
+                        .parse::<i32>()
+                        .unwrap_or(i32::MAX),
+                );
+            }
+        }
+        let result = if significand == 0.0 {
+            0.0
+        } else {
+            (significand * 2.0f64.powi(exponent)) as f32
+        };
+        if !result.is_finite() || (result == 0.0 && significand != 0.0) {
+            return None;
+        }
+        return Some(if bytes.first() == Some(&b'-') {
+            -result
+        } else {
+            result
+        });
+    }
+    if bytes.get(end) == Some(&b'.') {
+        end += 1;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    let significand_end = end;
+    if matches!(bytes.get(end), Some(b'e') | Some(b'E')) {
+        let exponent_start = end;
+        end += 1;
+        if matches!(bytes.get(end), Some(b'+') | Some(b'-')) {
+            end += 1;
+        }
+        let exponent_digits_start = end;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        if exponent_digits_start == end {
+            end = exponent_start;
+        }
+    }
+    let parsed = value[..end].parse::<f32>().ok()?;
+    let is_zero_literal = value[..significand_end]
+        .bytes()
+        .all(|byte| !byte.is_ascii_digit() || byte == b'0');
+    if parsed.is_infinite() || (parsed == 0.0 && !is_zero_literal) {
+        return None;
+    }
+    Some(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +259,18 @@ mod tests {
             ("overflow".into(), "2147483648".into()),
             ("invalid".into(), "true suffix".into()),
             ("hex".into(), "0x16".into()),
+            ("float_prefix".into(), " \t-1.25e2tail".into()),
+            ("float_fraction".into(), ".375suffix".into()),
+            ("float_bad_exponent".into(), "2e+suffix".into()),
+            ("float_invalid".into(), "not-a-number".into()),
+            ("float_hex".into(), "0x6".into()),
+            ("float_hex_fraction".into(), "0x1.8p+2".into()),
+            ("float_zero".into(), "-0".into()),
+            ("float_underflow".into(), "1e-60".into()),
+            ("float_subnormal".into(), "1e-44".into()),
+            ("float_overflow".into(), "1e60".into()),
+            ("float_nan".into(), "nan(payload)".into()),
+            ("float_infinity".into(), "-infinity".into()),
         ]);
         register(&lua, &lua.globals(), Rc::new(values))?;
         lua.load(
@@ -157,10 +305,28 @@ assert(GetConvarBool("invalid", true) == 1)
 assert(GetConvarBool("missing", false) == false)
 assert(GetConvarBool("missing") == false)
 
+assert(GetConvarFloat("float_prefix", 8) == -125)
+assert(GetConvarFloat("float_fraction", 8) == 0.375)
+assert(GetConvarFloat("float_bad_exponent", 8) == 2)
+assert(GetConvarFloat("float_invalid", 8.5) == 8.5)
+assert(GetConvarFloat("missing", 1.1) == 1.1000000238418579)
+assert(GetConvarFloat("missing", {__data = 1.0}) == 1)
+assert(GetConvarFloat("missing") == 0)
+assert(GetConvarFloat("float_hex", 9) == 6)
+assert(GetConvarFloat("float_hex_fraction", 9) == 6)
+assert(GetConvarFloat("float_zero", 9) == 0 and 1 / GetConvarFloat("float_zero", 9) == -math.huge)
+assert(GetConvarFloat("float_underflow", 9.25) == 9.25)
+assert(GetConvarFloat("float_subnormal", 9) > 0)
+assert(GetConvarFloat("float_overflow", 9.25) == 9.25)
+assert(GetConvarFloat("float_nan", 9) ~= GetConvarFloat("float_nan", 9))
+assert(GetConvarFloat("float_infinity", 9) == -math.huge)
+assert(GetConvarFloat("missing", 1) == 1.401298464324817e-45)
+
 for _, pair in ipairs({
     {GetConvar, "000000006ccd2564"},
     {GetConvarInt, "00000000935c0ab2"},
     {GetConvarBool, "000000007e8ebfe5"},
+    {GetConvarFloat, "00000000009e666d"},
 }) do
     local ok, message = pcall(pair[1], nil)
     assert(not ok and message == "native " .. pair[2] .. ": Argument at index 0 was null.")
