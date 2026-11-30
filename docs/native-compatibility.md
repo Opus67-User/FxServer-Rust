@@ -211,18 +211,24 @@ The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
 
-The dispatcher checks fixed-arity calls with explicit result markers on
-the Lua C stack. Its registry key encodes the 32-bit native hash, argument
-shape, and requested result type. Other calls use the general Lua
-dispatcher. The explicit string slots in the tested raw hash, console
-variable, and resource-state calls bypass Lua string `__tostring`,
+The dispatcher checks eligible fixed-arity calls on the Lua C stack, with
+or without a trailing result marker. Its registry key encodes the 32-bit
+native hash, argument shape, and result mode. Without a marker, the low
+32 bits of the result yield a signed Lua integer when nonzero and boolean
+`false` when zero. Float results use their single-precision bit pattern.
+A non-null string result yields `0x7fedcafe`. Other call shapes use the
+general Lua dispatcher. String arguments in the tested raw hash,
+console-variable and resource-state calls bypass Lua string `__tostring`,
 matching stock. The named wrappers retain their normal conversion.
 
-The Windows FXServer 38781 comparison matched all 41 recorded startup
+The Windows FXServer 38781 comparison matched all 56 recorded startup
 observations. It covered Lua result types and counts, default return slots,
 string arguments and nulls, `__data` conversion, shared resource state, and
-unknown hashes. Five additional error cases are checked against stock
-messages in Rust. [Native argument and result handling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/include/ScriptInvoker.h) · [Lua invoker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptNatives.cpp)
+unknown hashes. The markerless cases include negative and zero convars,
+integer truncation, signed float zero, string hits and misses, an extra
+argument, and a table with a protected metatable. The probe also checks
+a result marker placed before the arguments. Rust tests check five
+additional errors against stock messages. [Native argument and result handling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/include/ScriptInvoker.h) · [Lua invoker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptNatives.cpp)
 
 ```sh
 cargo run --locked -- tests/native-invoke.toml

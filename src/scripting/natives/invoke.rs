@@ -78,10 +78,9 @@ pub(super) fn register(lua: &Lua, globals: &Table, direct_bindings: &Table) -> m
             _ => None,
         };
         if let (Some(shape), Some(result)) = (shape, result) {
-            fast.raw_set(
-                hash * 32 + shape + result,
-                direct.unwrap_or_else(|| binding.clone()),
-            )?;
+            let handler = direct.unwrap_or_else(|| binding.clone());
+            fast.raw_set(hash * 32 + shape + result, &handler)?;
+            fast.raw_set(hash * 32 + shape + 24, handler)?;
         }
         let entry = lua.create_table_with_capacity(3, 0)?;
         entry.raw_set(1, binding)?;

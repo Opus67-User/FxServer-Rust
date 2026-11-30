@@ -144,10 +144,10 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def write_fixtures(root):
+def write_fixtures(root, probes):
     names = []
     for index in range(LUA_ROUNDS + 1):
-        for label, workload in PROBES.items():
+        for label, workload in probes.items():
             name = f"{label}_{index:02}"
             folder = root / "resources" / name
             folder.mkdir(parents=True)
@@ -368,6 +368,7 @@ def main():
     parser.add_argument("--rust", type=Path, default=REPO / "target/release/fxserver-rust.exe")
     parser.add_argument("--output", type=Path, required=True, help="write raw measurements as JSON")
     parser.add_argument("--reverse-order", action="store_true", help="start Rust before stock")
+    parser.add_argument("--dispatch-only", action="store_true", help="compare implicit and explicit integer results")
     args = parser.parse_args()
     key = os.environ.get("CFX_BENCH_LICENSE_KEY", "")
     if not re.fullmatch(r"cfxk_[A-Za-z0-9_-]+", key):
@@ -379,8 +380,18 @@ def main():
         root = Path(scratch)
         stock_root = root / "stock"
         rust_root = root / "rust"
-        names = write_fixtures(stock_root)
-        write_fixtures(rust_root)
+        probes = PROBES
+        if args.dispatch_only:
+            probes = {
+                label: LuaWorkload(
+                    f"invoke(0x935C0AB2, '{VARIABLE}', 0{suffix})",
+                    iterations=2_000,
+                    setup="local invoke=Citizen.InvokeNative\nlocal marker=Citizen.ResultAsInteger()\n",
+                )
+                for label, suffix in (("plain", ""), ("typed", ", marker"))
+            }
+        names = write_fixtures(stock_root, probes)
+        write_fixtures(rust_root, probes)
         order = ("rust", "stock") if args.reverse_order else ("stock", "rust")
         inputs = {"stock": (args.stock.resolve(), stock_root), "rust": (args.rust.resolve(), rust_root)}
         servers = {}
@@ -390,24 +401,25 @@ def main():
             servers[name], body_sizes[name] = launch(stack, binary, data, names, key, name == "stock")
             print(f"{name}: Lua batches captured", flush=True)
         lua = {}
-        for label in PROBES:
+        for label in probes:
             stock_samples = servers["stock"].lua_samples(label)
             rust_samples = servers["rust"].lua_samples(label)
-            if len({checksum for _, checksum in stock_samples + rust_samples}) != 1:
-                raise RuntimeError(f"Lua batch outputs differ for {label}")
+            checksums = {checksum for _, checksum in stock_samples + rust_samples}
+            if len(checksums) != 1 or (args.dispatch_only and checksums != {48_000}):
+                raise RuntimeError(f"Unexpected Lua checksums for {label}: {sorted(checksums)}")
             lua[label] = {
                 "stock": [elapsed for elapsed, _ in stock_samples],
                 "rust": [elapsed for elapsed, _ in rust_samples],
                 "checksum": stock_samples[0][1],
-                "iterations_per_batch": PROBES[label].iterations,
+                "iterations_per_batch": probes[label].iterations,
             }
 
         result = {
-            "http": run_http(servers, order),
+            "http": {} if args.dispatch_only else run_http(servers, order),
             "http_body_bytes": body_sizes,
             "launch_order": order,
             "lua_ms": lua,
-            "lua_operations_per_batch": OPERATIONS,
+            "lua_operations_per_batch": 2_000 if args.dispatch_only else OPERATIONS,
         }
 
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
