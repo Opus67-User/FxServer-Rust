@@ -252,17 +252,36 @@ fn start_resource(
         let Ok(script) = std::str::from_utf8(script) else {
             continue;
         };
-        if !script.contains(".lua") {
+        if !script.contains(".lua") && !script.contains(['*', '?']) {
             continue;
         }
         let root = &definition.root;
-        let result = (|| {
-            let relative = manifest::script_path(script)?;
-            let file = resolve_file(root, &root.join(relative))?;
-            exec_file(&lua, &file)
-        })();
-        if let Err(error) = result {
-            eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
+        let paths = match manifest::script_paths(root, script) {
+            Ok(paths) => paths,
+            Err(error) => {
+                eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
+                continue;
+            }
+        };
+        if paths.is_empty() {
+            eprintln!("resource {name:?} could not load script {script:?}: no files matched");
+            continue;
+        }
+        for relative in paths {
+            if !relative.to_string_lossy().contains(".lua") {
+                continue;
+            }
+            if lua
+                .app_data_ref::<InstructionBudget>()
+                .is_some_and(|budget| budget.0.get() == 0)
+            {
+                break;
+            }
+            let result =
+                resolve_file(root, &root.join(relative)).and_then(|file| exec_file(&lua, &file));
+            if let Err(error) = result {
+                eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
+            }
         }
     }
     Ok(lua)
@@ -477,6 +496,54 @@ fixture_verified = true",
         assert!(runtime.names().eq(catalog.registry_names()));
         verify_resource_assertions(&runtime)?;
         assert!(start_scripts(&catalog, &[])?.names().next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn expands_manifest_globs_in_order_and_continues_after_script_errors() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let resource = root.path().join("globbed");
+        for path in [
+            "shared/a.lua",
+            "shared/b.lua",
+            "shared/nested/c.lua",
+            "fault/a.lua",
+            "fault/b.lua",
+            "server/check.lua",
+        ] {
+            let file = resource.join(path);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, "")?;
+        }
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "shared_script {'shared/*.lua', 'shared/**/*.lua'}\nshared_script 'fault/*.lua'\nserver_script 'server/*.lua'",
+        )?;
+        fs::write(
+            resource.join("shared/a.lua"),
+            "trace = (trace or '') .. 'a'",
+        )?;
+        fs::write(
+            resource.join("shared/b.lua"),
+            "trace = (trace or '') .. 'b'",
+        )?;
+        fs::write(
+            resource.join("shared/nested/c.lua"),
+            "trace = (trace or '') .. 'c'",
+        )?;
+        fs::write(
+            resource.join("fault/a.lua"),
+            "error('expected fixture failure')",
+        )?;
+        fs::write(resource.join("fault/b.lua"), "fault_continued = true")?;
+        fs::write(
+            resource.join("server/check.lua"),
+            "assert(trace == 'ababc')\nassert(fault_continued)\nfixture_verified = true",
+        )?;
+
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let runtime = start_scripts(&catalog, &["globbed"])?;
+        verify_resource_assertions(&runtime)?;
         Ok(())
     }
 

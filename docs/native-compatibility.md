@@ -90,8 +90,8 @@ can also advertise a license-derived value and redirect the root route using
 Cfx registration. Stock and Rust use different HTTP HEAD framing and
 connection limits. `/healthz` is a Rust extension. [Stock status routes](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InfoHttpHandler.cpp)
 
-The startup runtime covers local Lua scripts with explicit paths and a
-restricted VM. Manifest globs, cross-resource script loading, resource
+The startup runtime covers local Lua scripts selected by explicit paths or
+manifest globs and uses a restricted VM. Cross-resource script loading, resource
 dependencies and lifecycle events, dynamic refresh, stock console commands,
 additional script runtimes, client connections and synchronization remain
 pending. Enumeration for identical discovery sequences uses the Windows
@@ -135,6 +135,22 @@ process's own startup timeline. Rust initializes the shared monotonic clock
 at its entry point. Stock initializes its clock on the first internal timer
 read.
 [Stock native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/scripting-server/src/ScriptEngine.cpp#L35-L45) · [Stock server timer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-instance/src/ServerTime.cpp)
+
+### Local manifest script globs
+
+Stock FXServer 38781 and Rust matched **24 of 24** Windows startup scenarios
+and the order of all **108** script executions. The cases cover recursive
+patterns, single-byte `?` matching, hidden files, case-sensitive wildcard
+matching, literal directory lookup, path separators, repeated declarations,
+shared scripts running before server scripts, and loading subsequent files
+after a Lua error. Each declaration sorts and deduplicates its matching
+paths by byte order. Both `**/*.lua` and `**.lua` include files directly in
+the selected directory and its descendants. [Resource manifest documentation](https://docs.fivem.net/docs/scripting-reference/resource-manifest/#globbing) · [Pinned metadata implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceMetaDataComponent.cpp)
+
+Rust uses its own startup diagnostics for unmatched globs. It limits each
+pattern to 4096 bytes, 4096 matches, an expansion depth of 256, and 100,000
+directory entries and expansion steps combined. Directory reads and source
+loading enforce canonical resource-root containment.
 
 ## Verify or regenerate
 

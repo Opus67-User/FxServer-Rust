@@ -1,3 +1,5 @@
+mod globs;
+
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -191,15 +193,19 @@ fn consume_json_budget(budget: &mut usize, bytes: usize) -> mlua::Result<()> {
     Ok(())
 }
 
-pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
+pub(super) fn script_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    let path = script_path(name)?;
+    if name.contains(['*', '?']) {
+        globs::expand(root, name)
+    } else {
+        Ok(vec![path])
+    }
+}
+
+fn script_path(name: &str) -> mlua::Result<PathBuf> {
     if name.starts_with('@') {
         return Err(Error::runtime(format!(
             "cross-resource script {name:?} is unsupported"
-        )));
-    }
-    if name.contains(['*', '?']) {
-        return Err(Error::runtime(format!(
-            "script glob {name:?} is unsupported"
         )));
     }
     let mut path = PathBuf::new();
@@ -213,7 +219,7 @@ pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
             path.push(segment);
         }
     }
-    if !name.contains(".lua") {
+    if !name.contains(['*', '?']) && !name.contains(".lua") {
         return Err(Error::runtime(format!(
             "script {name:?} must be a .lua file"
         )));
@@ -272,7 +278,6 @@ is_cfxv2('forged')
             ("/etc/other.lua", "local relative path"),
             ("C:\\other.lua", "local relative path"),
             ("@other/server.lua", "cross-resource script"),
-            ("scripts/*.lua", "script glob"),
             ("server.js", "must be a .lua file"),
         ] {
             let error = script_path(path).unwrap_err().to_string();
@@ -282,5 +287,125 @@ is_cfxv2('forged')
             script_path("./scripts/server.lua").unwrap(),
             PathBuf::from("scripts").join("server.lua")
         );
+    }
+
+    #[test]
+    fn expands_sorted_byte_wildcards_and_recursive_globs() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for path in [
+            "top/b.lua",
+            "top/a.lua",
+            "top/fake.lua.txt",
+            "top/é.lua",
+            "top/xy.lua",
+            "top/.hidden.lua",
+            "top/nested/c.lua",
+            "top/nested.lua",
+            "Top/A.lua",
+        ] {
+            let file = root.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, "")?;
+        }
+
+        assert_eq!(
+            script_paths(root.path(), "top/*.lua")?,
+            [
+                PathBuf::from("top/.hidden.lua"),
+                PathBuf::from("top/a.lua"),
+                PathBuf::from("top/b.lua"),
+                PathBuf::from("top/nested.lua"),
+                PathBuf::from("top/xy.lua"),
+                PathBuf::from("top/é.lua"),
+            ]
+        );
+        assert_eq!(
+            script_paths(root.path(), "top/*")?,
+            [
+                PathBuf::from("top/.hidden.lua"),
+                PathBuf::from("top/a.lua"),
+                PathBuf::from("top/b.lua"),
+                PathBuf::from("top/fake.lua.txt"),
+                PathBuf::from("top/nested.lua"),
+                PathBuf::from("top/xy.lua"),
+                PathBuf::from("top/é.lua"),
+            ]
+        );
+        assert_eq!(
+            script_paths(root.path(), "top/?.lua")?,
+            [PathBuf::from("top/a.lua"), PathBuf::from("top/b.lua")]
+        );
+        assert_eq!(
+            script_paths(root.path(), "top/??.lua")?,
+            [PathBuf::from("top/xy.lua"), PathBuf::from("top/é.lua")]
+        );
+        assert_eq!(
+            script_paths(root.path(), "Top/A.lua")?,
+            [PathBuf::from("Top").join("A.lua")]
+        );
+        assert_eq!(
+            script_paths(root.path(), "top/**/*.lua")?,
+            [
+                PathBuf::from("top/.hidden.lua"),
+                PathBuf::from("top/a.lua"),
+                PathBuf::from("top/b.lua"),
+                PathBuf::from("top/nested.lua"),
+                PathBuf::from("top/nested/c.lua"),
+                PathBuf::from("top/xy.lua"),
+                PathBuf::from("top/é.lua"),
+            ]
+        );
+        assert_eq!(
+            script_paths(root.path(), "top/**.lua")?,
+            [
+                PathBuf::from("top/.hidden.lua"),
+                PathBuf::from("top/a.lua"),
+                PathBuf::from("top/b.lua"),
+                PathBuf::from("top/nested.lua"),
+                PathBuf::from("top/nested/c.lua"),
+                PathBuf::from("top/xy.lua"),
+                PathBuf::from("top/é.lua"),
+            ]
+        );
+        assert_eq!(
+            script_paths(root.path(), "top/**/**/c.lua")?,
+            [PathBuf::from("top/nested/c.lua")]
+        );
+        assert!(script_paths(root.path(), "top/**/C.lua")?.is_empty());
+        assert!(script_paths(root.path(), "absent/*.lua")?.is_empty());
+        assert_eq!(
+            script_paths(root.path(), "top/**")?,
+            [
+                PathBuf::from("top/.hidden.lua"),
+                PathBuf::from("top/a.lua"),
+                PathBuf::from("top/b.lua"),
+                PathBuf::from("top/fake.lua.txt"),
+                PathBuf::from("top/nested.lua"),
+                PathBuf::from("top/nested/c.lua"),
+                PathBuf::from("top/xy.lua"),
+                PathBuf::from("top/é.lua"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn applies_stock_wildcard_directory_truncation() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for path in ["choose/x.lua", "choos/x.lua", "choosee/x.lua"] {
+            let file = root.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, "")?;
+        }
+        assert_eq!(
+            script_paths(root.path(), "choose*/*.lua")?,
+            [PathBuf::from("choose/x.lua")]
+        );
+        assert_eq!(
+            script_paths(root.path(), "cho*se/*.lua")?,
+            [PathBuf::from("choos/x.lua")]
+        );
+        assert!(script_paths(root.path(), "choos?/x.lua")?.is_empty());
+        Ok(())
     }
 }
