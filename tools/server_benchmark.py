@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import dataclass
 import http.client
 import json
 import os
@@ -23,11 +24,80 @@ LUA_ROUNDS = 9
 OPERATIONS = 25_000
 VARIABLE = "fxserver_rust_bench"
 MARKER = re.compile(r"\[server-bench\] ([a-z]+_\d+) (begin|end)(?: (-?\d+))?")
+
+
+@dataclass(frozen=True)
+class LuaWorkload:
+    operation: str
+    iterations: int = OPERATIONS
+    setup: str = ""
+
+
 PROBES = {
-    "arithmetic": "i * 31",
-    "hash": "GetHashKey(models[(i % 2) + 1])",
-    "convar": f"GetConvarInt('{VARIABLE}', 0)",
-    "state": "(GetResourceState(resource) == 'starting' and 1 or 0)",
+    "arithmetic": LuaWorkload("i * 31"),
+    "hash": LuaWorkload("GetHashKey(models[(i % 2) + 1])"),
+    "convar": LuaWorkload(f"GetConvarInt('{VARIABLE}', 0)"),
+    "state": LuaWorkload("(GetResourceState(resource) == 'starting' and 1 or 0)"),
+    "simulation": LuaWorkload(
+        "math.floor(math.sqrt((i % 257)^2 + (i % 73)^2) * 16) + ((i * 48271) ~ (i >> 2))"
+    ),
+    "named": LuaWorkload(
+        "GetHashKey(models[(i % 2) + 1]) + GetConvarInt(variable, 0) + #GetConvar(variable, '')"
+        " + math.floor(GetConvarFloat('bench_decimal', 0) * 8) + GetConvarBool('bench_flag', true)"
+        " + (GetResourceState(resource) == 'starting' and 1 or 0)"
+        " + #GetCurrentResourceName() + IsDuplicityVersion()",
+        iterations=500,
+        setup=f"local variable = '{VARIABLE}'\n",
+    ),
+    "hashed": LuaWorkload(
+        "invoke(0x98EFF6F1, models[(i % 2) + 1], integer) + invoke(0x935C0AB2, variable, 0, integer)"
+        " + #invoke(0x6CCD2564, variable, '', string_result)"
+        " + math.floor(invoke(0x009E666D, 'bench_decimal', 0, float) * 8)"
+        " + invoke(0x7E8EBFE5, 'bench_flag', true, integer)"
+        " + (invoke(0x4039B485, resource, string_result) == 'starting' and 1 or 0)"
+        " + #invoke(0xE5E9EBBB, string_result) + invoke(0xCF24C52E, integer)",
+        iterations=500,
+        setup=(
+            f"local variable = '{VARIABLE}'\n"
+            "local invoke = Citizen.InvokeNative\n"
+            "local integer = Citizen.ResultAsInteger()\n"
+            "local float = Citizen.ResultAsFloat()\n"
+            "local string_result = Citizen.ResultAsString()\n"
+        ),
+    ),
+    "registry": LuaWorkload(
+        "GetNumResourceMetadata(resource, 'description') + #GetResourceMetadata(resource, 'description', 0)"
+        " + #GetResourcePath(resource):match('[^/\\\\]+$') + #GetGameName()"
+        " + (GetNumResources() > 0 and 1 or 0) + (GetResourceByFindIndex(-1) == nil and 1 or 0)",
+        iterations=5_000,
+    ),
+    "kvp": LuaWorkload(
+        "GetResourceKvpInt('number') + math.floor(GetResourceKvpFloat('decimal') * 8)"
+        " + #GetResourceKvpString('label')",
+        iterations=5_000,
+        setup=(
+            "SetResourceKvpIntNoSync('number', 17)\n"
+            "SetResourceKvpFloatNoSync('decimal', 1.25)\n"
+            "SetResourceKvpNoSync('label', 'parity')\n"
+        ),
+    ),
+    "files": LuaWorkload(
+        "#LoadResourceFile(resource, 'payload.bin') + #invoke(0x76A9EE1F, resource, 'payload.bin', string_result)",
+        iterations=1_000,
+        setup=(
+            "local invoke = Citizen.InvokeNative\n"
+            "local string_result = Citizen.ResultAsString()\n"
+            "local payload = 'bench\\0bytes'\n"
+            "assert(SaveResourceFile(resource, 'payload.bin', payload, #payload) == 1)\n"
+            "assert(LoadResourceFile(resource, 'payload.bin') == payload)\n"
+            "assert(invoke(0x76A9EE1F, resource, 'payload.bin', string_result) == payload)\n"
+        ),
+    ),
+    "password": LuaWorkload(
+        "(VerifyPasswordHash('synthetic-password', digest) or 0)",
+        iterations=3,
+        setup="local digest = '$2a$11$......................Pv9IKrBd2dA7nt87xgafYHXlrDYFD9C'\n",
+    ),
 }
 
 
@@ -40,21 +110,22 @@ def free_port():
 def write_fixtures(root):
     names = []
     for index in range(LUA_ROUNDS + 1):
-        for label, operation in PROBES.items():
+        for label, workload in PROBES.items():
             name = f"{label}_{index:02}"
             folder = root / "resources" / name
             folder.mkdir(parents=True)
             (folder / "fxmanifest.lua").write_text(
-                "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'\n",
+                "fx_version 'cerulean'\ngame 'gta5'\ndescription 'Benchmark'\nserver_script 'server.lua'\n",
                 encoding="utf-8",
             )
             (folder / "server.lua").write_text(
                 "local models = {'adder', 'sultan'}\n"
                 "local resource = GetCurrentResourceName()\n"
                 "local sum = 0\n"
+                f"{workload.setup}"
                 f"print('[server-bench] {name} begin')\n"
-                f"for i = 1, {OPERATIONS} do\n"
-                f"    sum = (sum + {operation}) % 2147483647\n"
+                f"for i = 1, {workload.iterations} do\n"
+                f"    sum = (sum + {workload.operation}) % 2147483647\n"
                 "end\n"
                 f"print(('[server-bench] {name} end %d'):format(sum))\n",
                 encoding="utf-8",
@@ -163,6 +234,7 @@ def launch(stack, binary, root, names, key, stock):
             'sv_hostname "Parity benchmark"\nset gametype "Freeroam"\nset mapname "San Andreas"\n'
             'sv_maxclients 8\nsv_registerMulticastDns false\n'
             + f'set {VARIABLE} "24units"\n'
+            + 'set bench_decimal "1.25"\n'
             + "".join(f"ensure {name}\n" for name in names),
             encoding="utf-8",
         )
@@ -174,7 +246,7 @@ def launch(stack, binary, root, names, key, stock):
             'gametype = "Freeroam"\nmapname = "San Andreas"\n'
             'max_clients = 8\n'
             f"start_resources = {json.dumps(names)}\n"
-            f'[convars]\n{VARIABLE} = "24units"\n',
+            f'[convars]\n{VARIABLE} = "24units"\nbench_decimal = "1.25"\n',
             encoding="utf-8",
         )
         command = [str(binary), config.name]
@@ -290,6 +362,7 @@ def main():
                 "stock": [elapsed for elapsed, _ in stock_samples],
                 "rust": [elapsed for elapsed, _ in rust_samples],
                 "checksum": stock_samples[0][1],
+                "iterations_per_batch": PROBES[label].iterations,
             }
 
         result = {
