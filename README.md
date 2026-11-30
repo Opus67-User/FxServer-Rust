@@ -54,27 +54,19 @@ comparisons](docs/native-compatibility.md).
 
 ## Performance benchmark
 
-Windows release measurements against FXServer 38781 on November 30, 2026.
-Each Lua timing is the median of 18 measured batches across both server
-launch orders. The previous Rust release was measured again on the same host.
+The previous Rust build (`18761fb22`) and the journal-flush build (`8ca2e8350`) ran on the same Windows host against FXServer 38781. Each median pools nine measured batches per launch order after warm-up.
 
-| Lua workload | Previous Rust | FXServer | Updated Rust (`c09087dbe`) |
+| Lua workload | Previous Rust (ms) | FXServer (ms) | Updated Rust (ms) |
 | --- | ---: | ---: | ---: |
-| KVP no-sync write, read, delete and verify, 2,000 iterations | 67.177 ms | 16.301 ms | **9.683 ms** |
-| Same workload including a final flush | 56.845 ms | 17.583 ms | **10.842 ms** |
-| Write and read 2,000 distinct retained keys, including flush | 39.090 ms | **9.378 ms** | 13.282 ms |
-| Typed KVP reads, 15,000 calls | 4.375 ms | 9.690 ms | 4.346 ms |
-| Repeated KVP prefix scans, 300 scans of 32 keys | 2.738 ms | 3.089 ms | 2.696 ms |
-| Markerless `GetConvarInt` by hash, 2,000 calls | 0.414 ms | 0.726 ms | 0.437 ms |
-| Eight mixed natives by hash with markers, 4,000 calls | 0.764 ms | 0.796 ms | 0.770 ms |
+| Write and read 2,000 retained integer keys, including flush | 13.935 | 9.706 | 7.421 |
+| Write, read, delete and verify, including flush | 11.121 | 18.241 | 11.704 |
+| Write, read, delete and verify | 9.600 | 16.378 | 9.527 |
+| Typed KVP reads | 4.632 | 10.597 | 4.229 |
+| Repeated KVP prefix scans | 2.639 | 2.905 | 2.556 |
+| Markerless integer convar by hash | 0.442 | 0.698 | 0.421 |
+| Eight mixed natives by hash | 0.767 | 0.763 | 0.759 |
 
-Rust took **41% less time than stock** in the original KVP mutation loop
-and led in both launch orders. In separate 2,000-key tests, no-sync
-insertion took 4.339 ms on Rust versus 5.519 ms on stock. Deletion took
-3.753 ms versus 5.970 ms. Stock retained the lead when all 2,000 new keys
-had to be flushed. With eight keep-alive workers on `/dynamic.json`, Rust
-served 14,362 req/s at 0.991 ms p95 and FXServer served 7,808 req/s at
-1.734 ms p95. [All workloads and timings](docs/benchmarks.md#no-sync-kvp-writes-and-deletes) · [Process recovery results](docs/native-compatibility.md#resource-key-value-storage)
+Rust took **24% less time than FXServer** to write, read and flush 2,000 retained keys. Rust led in both launch orders. The mutation-and-delete case with flush was 5% slower than the previous Rust build. After forced process termination, both servers recovered all 2,000 values. [Full Lua and HTTP timings](docs/benchmarks.md#flush-with-2000-retained-keys) · [Recovery probe](docs/native-compatibility.md#resource-key-value-storage)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.

@@ -1,5 +1,42 @@
 # FXServer performance benchmarks
 
+## Flush with 2,000 retained keys
+
+The previous Rust build (`18761fb22`) and the journal-flush build (`8ca2e8350`) ran on the same Windows host against FXServer 38781. Each median pools nine measured batches per launch order after warm-up.
+
+| Lua workload | Previous Rust (ms) | FXServer (ms) | Updated Rust (ms) |
+| --- | ---: | ---: | ---: |
+| Write, read, delete and verify, including flush | 11.121 | 18.241 | 11.704 |
+| Write and read 2,000 retained integer keys, including flush | 13.935 | 9.706 | 7.421 |
+| Markerless integer convar by hash | 0.442 | 0.698 | 0.421 |
+| Convar by hash with an integer marker | 0.445 | 0.706 | 0.427 |
+| Integer arithmetic | 0.328 | 0.173 | 0.306 |
+| Repeated model hash | 3.107 | 2.901 | 2.957 |
+| Integer convar | 8.348 | 10.264 | 8.004 |
+| Resource state | 2.947 | 3.956 | 3.087 |
+| Mixed Lua arithmetic | 2.063 | 1.279 | 1.998 |
+| Eight mixed natives by name | 0.996 | 1.134 | 0.965 |
+| Eight mixed natives by hash | 0.767 | 0.763 | 0.759 |
+| Resource registry | 25.907 | 30.014 | 24.929 |
+| Typed KVP reads | 4.632 | 10.597 | 4.229 |
+| Write, read, delete and verify | 9.600 | 16.378 | 9.527 |
+| Repeated KVP prefix scans | 2.639 | 2.905 | 2.556 |
+| Binary file reads | 137.947 | 177.559 | 140.391 |
+| Bcrypt verification | 280.170 | 281.262 | 271.084 |
+
+Stock-first medians for retained keys were 9.697 ms on stock and 7.417 ms on Rust. With Rust first, they were 9.715 ms and 7.426 ms. All workloads matched checksums. Both flush workloads returned 2,001,000. The updated build took 47% less time than the previous Rust build on retained keys. The write/delete loop including flush rose from 11.121 to 11.704 ms. A flush now synchronizes the recovery file. SQLite incorporation can still be paid by the next checkpoint, synchronous write, shutdown or recovery. The timed interval ends after flush returns.
+
+Each full comparison issued 57,344 measured requests. Rates and per-trial percentiles are medians of 14 trials per condition. Background development checks overlapped portions of the baseline full run. The focused flush campaigns ran separately.
+
+| Mode/workers | FXServer req/s | Rust req/s | FXServer p50 / p95 (ms) | Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| keep_alive/1 | 438 | 6,504 | 0.343 / 16.009 | 0.066 / 0.256 |
+| keep_alive/8 | 7,782 | 12,695 | 0.605 / 1.982 | 0.481 / 1.266 |
+| keep_alive/32 | 10,595 | 13,200 | 2.200 / 6.731 | 1.798 / 4.899 |
+| new_tcp/1 | 78 | 76 | 14.555 / 26.152 | 15.072 / 26.230 |
+| new_tcp/8 | 4,021 | 5,057 | 1.182 / 2.028 | 1.111 / 1.914 |
+| new_tcp/32 | 5,851 | 6,162 | 4.907 / 8.258 | 4.712 / 8.013 |
+
 ## No-sync KVP writes and deletes
 
 On November 30, 2026, the baseline Rust release (`28522e1bc`, runtime
