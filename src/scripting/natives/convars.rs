@@ -218,7 +218,24 @@ fn parse_float(value: &[u8]) -> Option<f32> {
     };
     if let Some(prefix) = unsigned.as_bytes().get(..3) {
         if prefix.eq_ignore_ascii_case(b"nan") {
-            return Some(with_sign(f32::NAN));
+            let payload = &unsigned.as_bytes()[3..];
+            let bits = if payload
+                .get(..5)
+                .is_some_and(|tag| tag.eq_ignore_ascii_case(b"(ind)"))
+            {
+                0xffc0_0000
+            } else {
+                let magnitude = if payload
+                    .get(..6)
+                    .is_some_and(|tag| tag.eq_ignore_ascii_case(b"(snan)"))
+                {
+                    0x7f80_0001
+                } else {
+                    0x7fff_ffff
+                };
+                magnitude | (u32::from(bytes.first() == Some(&b'-')) << 31)
+            };
+            return Some(f32::from_bits(bits));
         }
         if prefix.eq_ignore_ascii_case(b"inf") {
             return Some(with_sign(f32::INFINITY));
@@ -462,6 +479,42 @@ mod tests {
         assert_eq!(parse_float(long.as_bytes()), Some(1.0));
         let long = format!("0x{}p-1200", "f".repeat(300));
         assert_eq!(parse_float(long.as_bytes()), Some(1.0));
+    }
+
+    #[test]
+    fn special_float_values_match_stock_named_lua_results() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let state = StartupState::new(&ServerConfig::default());
+        register(&lua, &lua.globals(), state)?;
+        lua.load(
+            r#"
+local cases = {
+    {"nan", 0x7fffffff},
+    {"-NaN", 0xffffffff},
+    {"NaN(payload)", 0x7fffffff},
+    {"nan(ind)", 0xffc00000},
+    {"-nan(ind)", 0xffc00000},
+    {"NaN(InD)suffix", 0xffc00000},
+    {"nan(indigo)", 0x7fffffff},
+    {"nan(ind", 0x7fffffff},
+    {"nan(snan)", 0x7fc00001},
+    {"-nan(snan)", 0xffc00001},
+    {"nan(snan_x)", 0x7fffffff},
+    {"nan(qnan)tail", 0x7fffffff},
+    {"+INF", 0x7f800000},
+    {"-Infinitysuffix", 0xff800000},
+    {"infi", 0x7f800000},
+    {"-in", 0x41140000},
+}
+for _, case in ipairs(cases) do
+    SetConvar("special_float", case[1])
+    local value = GetConvarFloat("special_float", 9.25)
+    local bits = string.unpack("<I4", string.pack("<f", value))
+    assert(bits == case[2], string.format("%s: %08x", case[1], bits))
+end
+"#,
+        )
+        .exec()
     }
 
     #[test]

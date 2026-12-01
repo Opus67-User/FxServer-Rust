@@ -196,6 +196,21 @@ explicit exponents from -5200 through 5200 for nonzero decimal inputs. A
 digit beyond that precision changed one halfway result before the fix.
 [Stock console conversion](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp#L135-L203)
 
+### Special convar float values
+
+A startup Lua resource called `SetConvar` with 16 inputs and compared the
+named `GetConvarFloat` result by packing it as a 32-bit float. All 16 matched
+Windows FXServer 38781 after the change. The inputs covered signed and
+case-insensitive NaN tokens, `nan(ind)`, `nan(snan)`, incomplete tokens,
+infinity prefixes and the default for an invalid input. The [Lua regression
+test](../src/scripting/natives/convars.rs) uses the recorded bit patterns.
+
+The same probe requested raw integer results through `Citizen.InvokeNative`
+and matched 14 of 16. For `nan(snan)` and `-nan(snan)`, stock returned
+`0x7f800001` and `0xff800001`. Rust returned `0x7fc00001` and
+`0xffc00001` because its hash bridge repacks the Lua number after widening
+the native float. The signaling bit remains a hash-bridge follow-up.
+
 ### Explicit resource script references
 
 Both runtimes loaded shared and server scripts from a stopped provider
