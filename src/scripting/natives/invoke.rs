@@ -21,6 +21,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xb321_0203, "EndFindKvp", "n", "int32"),
     (0xbd7b_ebc5, "FindKvp", "n", "string"),
     (0xe27c_97a0, "FlushResourceKvp", "", "int32"),
+    (0xd70c_3bca, "FormatStackTrace", "sn", "string"),
     (0x1dc0_d547, "GetColshapeCircleData", "nppp", "int32"),
     (0x9d0b_c07c, "GetColshapeCuboidData", "npppppp", "int32"),
     (0x83b7_9cda, "GetColshapeCylinderData", "nppppp", "int32"),
@@ -82,7 +83,7 @@ pub(super) fn register(
     globals: &Table,
     direct_bindings: &Table,
     float_word: FloatWordBindings,
-    polygon_raw: Function,
+    raw_bindings: &[(i64, Function)],
 ) -> mlua::Result<()> {
     let natives = lua.create_table()?;
     let fast = lua.create_table()?;
@@ -94,8 +95,8 @@ pub(super) fn register(
     for &(hash, name, argument_types, result_type) in BINDINGS {
         let binding = if result_type == "float_bits" {
             float_word.wrapped.clone()
-        } else if name == "CreateColshapePolygon" {
-            polygon_raw.clone()
+        } else if let Some((_, handler)) = raw_bindings.iter().find(|(key, _)| *key == hash) {
+            handler.clone()
         } else {
             globals.raw_get::<Function>(name)?
         };

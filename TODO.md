@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 64 of 385 named Lua bindings. The other 321 are pending.** The native
+**The startup runtime exposes 65 of 385 named Lua bindings. The other 320 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 64 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 65 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -133,6 +133,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Compare the version fields and the public versus authenticated player views, including `sv_playersToken` behavior. [Public status routes][upstream-status]
 - [ ] Match server listing heartbeat, privacy settings, and fallback status data through supported Cfx registration. Compare the payload with a controlled receiver before checking normal listing visibility with an authorized test server. [Listing heartbeat][upstream-game-server]
 - [ ] Implement profiler recording and export, including script scopes and `/profileData.json`. Verify that a capture attributes a known Lua workload to its resource and opens as a trace. [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
+- [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
+- [ ] Compare stack traces across scheduler boundaries and runtime transitions when those hosts are available.
 - [ ] Add tick and resource metrics plus the `/perf` endpoint. Compare metric output and optional authentication against stock. [Performance endpoint][upstream-perf]
 - [ ] Report stalled server loops, the active resource or callback, and watchdog shutdown behavior. Verify diagnostics with a controlled stall in an isolated test run. [Server watchdog][upstream-watchdog]
 
@@ -253,7 +255,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `FindKvp`
 - [ ] `FlagServerAsPrivate`
 - [x] `FlushResourceKvp`
-- [ ] `FormatStackTrace`
+- [x] `FormatStackTrace`
 - [ ] `FreezeEntityPosition`
 
 </details>
