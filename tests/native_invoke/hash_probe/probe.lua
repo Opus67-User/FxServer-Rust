@@ -86,6 +86,41 @@ check("convar-int-long", "integer", 4294967279, 0x935C0AB2, "mixed", 0, long)
 check("convar-int-string-slot", "integer", 2146290430, 0x935C0AB2, "absent_probe", "42", integer)
 check("convar-float", "float", 1.25, 0x009E666D, "decimal", 0, float)
 check("convar-float-default-result", "integer", 1067450368, 0x009E666D, "decimal", 0)
+
+local convar_float_hash = 0x009E666D
+local convar_float_name = "hash_probe_float"
+local function check_float_bits(case, expected, ...)
+    local result = table.pack(invoke(...))
+    assert(result.n == 1 and math.type(result[1]) == "float", case)
+    local bits = string.unpack("<I8", string.pack("<d", result[1]))
+    assert(bits == expected, ("%s: expected %016x, got %016x"):format(case, expected, bits))
+    print(("HASH-PROBE|%s|float-bits=%016x"):format(case, bits))
+end
+
+for _, case in ipairs({
+    {"signaling", "nan(snan)", 0x7F800001, 0x7F800001, 0x7FF8000020000000},
+    {"negative-signaling", "-nan(snan)", 0xFF800001 - 0x100000000, 0xFF800001, 0xFFF8000020000000},
+}) do
+    local name, input, signed, word, number_bits = table.unpack(case)
+    local prefix = "convar-float-" .. name
+    SetConvar(convar_float_name, input)
+    check(prefix .. "-implicit", "integer", signed, convar_float_hash, convar_float_name, 0)
+    check(prefix .. "-integer", "integer", signed, convar_float_hash, convar_float_name, 0, integer)
+    check(prefix .. "-long", "integer", word, convar_float_hash, convar_float_name, 0, long)
+    check_float_bits(prefix .. "-float", number_bits, convar_float_hash, convar_float_name, 0, float)
+end
+
+SetConvar(convar_float_name, "nan(snan)")
+check("convar-float-string-hash", "integer", 0x7F800001, "0x009E666D", convar_float_name, 0)
+check("convar-float-extra-argument", "integer", 0x7F800001, convar_float_hash, convar_float_name, 0, 123, integer)
+check("convar-float-moved-markers", "integer", 0x7F800001, convar_float_hash, float, convar_float_name, 0, integer, anyway)
+check_float_bits("convar-float-numeric-default", 0x7FF8000020000000, convar_float_hash, convar_float_name, 9.25, float)
+check("convar-float-signaling-default", "integer", 0x7F800001, convar_float_hash, "absent_probe", 0x7F800001)
+check("convar-float-signaling-table-default", "integer", 0xFF800001, convar_float_hash,
+    "absent_probe", {__data = 0xFF800001}, long)
+check("convar-float-finite-default", "float", 9.25, convar_float_hash, "absent_probe", 9.25, float)
+check_float_bits("convar-float-negative-zero", 0x8000000000000000, convar_float_hash, "absent_probe", 0x80000000, float)
+
 check("convar-bool-slot", "integer", 1, 0x7E8EBFE5, "absent_probe", 257, integer)
 check("unknown", "boolean", false, 0x12345678)
 check("hash-invalid", "boolean", false, "invalid")

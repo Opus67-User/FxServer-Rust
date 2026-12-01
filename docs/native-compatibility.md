@@ -205,11 +205,21 @@ case-insensitive NaN tokens, `nan(ind)`, `nan(snan)`, incomplete tokens,
 infinity prefixes and the default for an invalid input. The [Lua regression
 test](../src/scripting/natives/convars.rs) uses the recorded bit patterns.
 
-The same probe requested raw integer results through `Citizen.InvokeNative`
-and matched 14 of 16. For `nan(snan)` and `-nan(snan)`, stock returned
-`0x7f800001` and `0xff800001`. Rust returned `0x7fc00001` and
-`0xffc00001` because its hash bridge repacks the Lua number after widening
-the native float. The signaling bit remains a hash-bridge follow-up.
+The same probe matched all 16 raw integer results through
+`Citizen.InvokeNative`. The bridge keeps the 32-bit word returned by the
+convar reader. For `nan(snan)` and `-nan(snan)` that word is
+`0x7f800001` and `0xff800001`, respectively. The implicit and
+`ResultAsInteger()` modes interpret it as a signed 32-bit integer.
+`ResultAsLong()` zero-extends the word. `ResultAsFloat()` widens it to
+a Lua number, producing the quiet NaN bits observed on stock.
+
+All 80 observations in the [hash startup probe](../tests/native_invoke/hash_probe/probe.lua)
+matched Windows FXServer 38781. The 16 new checks include both NaN signs,
+explicit and implicit results, raw default bits, marker order, and
+string-form hashes. In a separate Windows Rust A/B check of the unchanged
+mixed hash workload, 24 alternating launch pairs gave pooled medians of
+0.903 and 0.889 ms across 216 samples per build. All batches produced the
+same checksum of 735157513.
 
 ### Explicit resource script references
 

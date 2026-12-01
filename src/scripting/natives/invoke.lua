@@ -55,7 +55,7 @@ local function convert_result(hash, result, declared_type, requested_type)
         word = result ~= nil and 0xdeadbeef7fedcafe or 0
     elseif declared_type == "float" then
         word = float_bits(result)
-    elseif declared_type == "int32" then
+    elseif declared_type == "int32" or declared_type == "float_bits" then
         word = word & 0xffffffff
     end
     if requested_type == result_long then return word end
