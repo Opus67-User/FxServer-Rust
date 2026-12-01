@@ -194,7 +194,22 @@ fn consume_json_budget(budget: &mut usize, bytes: usize) -> mlua::Result<()> {
 }
 
 pub(super) fn script_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
-    let path = script_path(name)?;
+    script_path(name)?;
+    file_paths(root, name)
+}
+
+pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
+    let path = relative_path(name)?;
+    if !name.contains(['*', '?']) && !name.contains(".lua") {
+        return Err(Error::runtime(format!(
+            "script {name:?} must be a .lua file"
+        )));
+    }
+    Ok(path)
+}
+
+pub(crate) fn file_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    let path = relative_path(name)?;
     if name.contains(['*', '?']) {
         globs::expand(root, name)
     } else {
@@ -202,7 +217,7 @@ pub(super) fn script_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
     }
 }
 
-pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
+fn relative_path(name: &str) -> mlua::Result<PathBuf> {
     let mut path = PathBuf::new();
     for segment in name.split(['/', '\\']) {
         if segment.is_empty() || segment == ".." || segment.contains([':', '\0']) {
@@ -213,11 +228,6 @@ pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
         if segment != "." {
             path.push(segment);
         }
-    }
-    if !name.contains(['*', '?']) && !name.contains(".lua") {
-        return Err(Error::runtime(format!(
-            "script {name:?} must be a .lua file"
-        )));
     }
     Ok(path)
 }

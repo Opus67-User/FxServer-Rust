@@ -13,7 +13,11 @@ use tokio::{
     time::{MissedTickBehavior, interval},
 };
 
-use super::{discovery::Discovery, sessions::Sessions};
+use super::{
+    discovery::Discovery,
+    onesync::{GAME_EVENT_MESSAGE, OneSync, control, pistol},
+    sessions::Sessions,
+};
 use crate::{SERVER_START, hash::rage_hash};
 
 const TRANSPORT_TRACE: &str = "FXSERVER_RUST_LOG_TRANSPORT";
@@ -33,16 +37,25 @@ const ENET_CONNECT_LENGTH: usize = 48;
 
 pub(super) struct Transport {
     sessions: Sessions,
+    onesync: Option<OneSync>,
 }
 
 impl Transport {
     pub(super) fn new(sessions: Sessions) -> Self {
-        Self { sessions }
+        Self {
+            sessions,
+            onesync: None,
+        }
+    }
+
+    pub(super) fn with_onesync(mut self, onesync: Option<OneSync>) -> Self {
+        self.onesync = onesync;
+        self
     }
 
     pub(super) async fn run(self, socket: UdpSocket, discovery: Discovery) -> Result<()> {
         let socket = Arc::new(socket);
-        let mut game = GameHost::new(Arc::clone(&socket), discovery, self.sessions)?;
+        let mut game = GameHost::new(Arc::clone(&socket), discovery, self.sessions, self.onesync)?;
         let mut tick = interval(SERVICE_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -59,6 +72,7 @@ struct GameHost {
     host: Host<GameSocket>,
     peers: HashMap<PeerID, GamePeer>,
     sessions: Sessions,
+    onesync: Option<OneSync>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
     trace_enabled: bool,
@@ -71,6 +85,7 @@ struct GamePeer {
     waiting: Option<WaitingConnection>,
     last_packet: Instant,
     last_frame: Instant,
+    last_pistol_impact: Option<Instant>,
     routes: RouteStats,
 }
 
@@ -83,6 +98,7 @@ struct WaitingConnection {
 struct Player {
     id: u16,
     name: String,
+    slot: Option<u8>,
 }
 
 #[derive(Default)]
@@ -109,7 +125,12 @@ struct HostPlayer {
 }
 
 impl GameHost {
-    fn new(socket: Arc<UdpSocket>, discovery: Discovery, sessions: Sessions) -> Result<Self> {
+    fn new(
+        socket: Arc<UdpSocket>,
+        discovery: Discovery,
+        sessions: Sessions,
+        onesync: Option<OneSync>,
+    ) -> Result<Self> {
         let host = Host::new(
             GameSocket {
                 socket,
@@ -129,6 +150,7 @@ impl GameHost {
             host,
             peers: HashMap::new(),
             sessions,
+            onesync,
             host_player: None,
             waiting_order: VecDeque::new(),
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
@@ -155,6 +177,7 @@ impl GameHost {
                             waiting: None,
                             last_packet: Instant::now(),
                             last_frame: Instant::now(),
+                            last_pistol_impact: None,
                             routes: RouteStats::default(),
                         },
                     );
@@ -203,6 +226,8 @@ impl GameHost {
         let source = player.id;
         if kind == packet_type("msgIQuit") {
             self.disconnect(peer);
+        } else if self.onesync.is_some() {
+            self.receive_onesync(peer, source, kind, body, packet.data());
         } else if kind == packet_type("msgIHost") {
             self.elect_host(peer, body);
         } else if kind == packet_type("msgRoute") {
@@ -219,6 +244,98 @@ impl GameHost {
             let time = SERVER_START.elapsed().as_millis() as u32;
             let response = message("msgTimeSync", &[body, &time.to_le_bytes()]);
             let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &response);
+        }
+    }
+
+    fn receive_onesync(
+        &mut self,
+        peer: PeerID,
+        source: u16,
+        kind: u32,
+        body: &[u8],
+        packet: &[u8],
+    ) {
+        if kind == packet_type("msgRequestObjectIds") && body.is_empty() {
+            self.send_object_ids(peer, source, control::REQUEST_OBJECT_IDS);
+        } else if kind == packet_type("msgTimeSyncReq") {
+            if let Some(response) = control::time_sync(body, control::clock_millis() as u32) {
+                let packet = message("msgTimeSync", &[&response]);
+                let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &packet);
+            }
+        } else if kind == packet_type(GAME_EVENT_MESSAGE) {
+            self.route_game_event(source, body);
+        } else if kind == packet_type(pistol::SERVER_EVENT) {
+            self.route_pistol_impact(peer, source, body);
+        } else if let Some(onesync) = &mut self.onesync {
+            if kind == packet_type("msgRoute") {
+                let Some((u16::MAX, payload)) = read_route(body) else {
+                    return;
+                };
+                if let Some(data) = onesync.route(source, payload) {
+                    let _ = self
+                        .host
+                        .peer_mut(peer)
+                        .send(DATA_CHANNEL, &Packet::unreliable(data));
+                }
+            } else if kind == packet_type("gameStateNAck") {
+                onesync.nack(source, packet);
+            }
+        }
+    }
+
+    fn route_pistol_impact(&mut self, peer: PeerID, source: u16, body: &[u8]) {
+        let Some([x, y, z]) = self
+            .onesync
+            .as_ref()
+            .and_then(|sync| sync.pistol_impact(source, body))
+        else {
+            return;
+        };
+        let Some(sender) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        if sender
+            .last_pistol_impact
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(60))
+        {
+            return;
+        }
+        sender.last_pistol_impact = Some(Instant::now());
+        let args =
+            rmp_serde::to_vec(&(source, x, y, z)).expect("pistol impact serializes to MessagePack");
+        let packet = client_event(pistol::RENDER_EVENT, &args);
+        for (&target, state) in &self.peers {
+            if target != peer && state.player.is_some() {
+                let _ = self.host.peer_mut(target).send(GAME_CHANNEL, &packet);
+            }
+        }
+        if self.trace_enabled {
+            eprintln!("OneSync pistol impact: shooter={source} point={x:.4},{y:.4},{z:.4}");
+        }
+    }
+
+    fn route_game_event(&mut self, source: u16, body: &[u8]) {
+        let Some(onesync) = &self.onesync else { return };
+        for (&peer, state) in &self.peers {
+            let Some(target) = state.player.as_ref().map(|player| player.id) else {
+                continue;
+            };
+            if let Some((event, name)) = onesync.game_event(source, target, body) {
+                let packet = message(GAME_EVENT_MESSAGE, &[&source.to_le_bytes(), event]);
+                if self.host.peer_mut(peer).send(DATA_CHANNEL, &packet).is_ok()
+                    && self.trace_enabled
+                {
+                    eprintln!("OneSync game event: {name} sender={source} target={target}");
+                }
+            }
+        }
+    }
+
+    fn send_object_ids(&mut self, peer: PeerID, player: u16, count: usize) {
+        if let Some(onesync) = &mut self.onesync {
+            let ids = onesync.grant(player, count);
+            let packet = message("msgObjectIds", &[&ids]);
+            let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &packet);
         }
     }
 
@@ -282,7 +399,9 @@ impl GameHost {
     }
 
     fn release_waiters(&mut self) {
-        while self.host_player.is_some() || !self.peers.values().any(|state| state.player.is_some())
+        while self.onesync.is_some()
+            || self.host_player.is_some()
+            || !self.peers.values().any(|state| state.player.is_some())
         {
             let Some(peer) = self.waiting_order.pop_front() else {
                 return;
@@ -306,9 +425,22 @@ impl GameHost {
             return;
         };
 
-        state.player = Some(Player { id, name });
+        let slot = if self.onesync.is_some() {
+            let Some(slot) = control::slot_id(id) else {
+                self.sessions.disconnect(state.address, id);
+                self.reject(peer, "No OneSync player slot.");
+                return;
+            };
+            Some(slot)
+        } else {
+            None
+        };
+        state.player = Some(Player { id, name, slot });
         state.last_packet = Instant::now();
-        let response = connect_ok(id, self.host_player.as_ref());
+        let response = match slot {
+            Some(slot) => Packet::reliable(control::connect_ok(id, slot, control::clock_millis())),
+            None => connect_ok(id, self.host_player.as_ref()),
+        };
         if self
             .host
             .peer_mut(peer)
@@ -318,12 +450,16 @@ impl GameHost {
             self.disconnect(peer);
             return;
         }
+        if let Some(onesync) = &mut self.onesync {
+            onesync.add_peer(id);
+        }
         if self.trace_enabled {
             let host = self.host_player.as_ref().map(|host| host.net_id);
-            eprintln!("FiveM legacy peer admitted: player={id} host={host:?}");
+            eprintln!("FiveM peer admitted: player={id} host={host:?} onesync_slot={slot:?}");
         }
         self.send_frame(peer);
         self.announce_join(peer);
+        self.send_object_ids(peer, id, control::INITIAL_OBJECT_IDS);
     }
 
     fn reject(&mut self, peer: PeerID, reason: &str) {
@@ -420,6 +556,29 @@ impl GameHost {
         for peer in frames {
             self.send_frame(peer);
         }
+        if let Some(onesync) = &mut self.onesync {
+            let now = control::clock_millis();
+            for (id, grid) in onesync.population_updates(now) {
+                if let Some((&peer, _)) = self
+                    .peers
+                    .iter()
+                    .find(|(_, state)| state.player.as_ref().is_some_and(|player| player.id == id))
+                {
+                    let packet = message("msgWorldGrid3", &[&grid]);
+                    let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &packet);
+                }
+            }
+            for (&peer, state) in &self.peers {
+                if let Some(player) = &state.player
+                    && let Some(fragments) = onesync.frame(player.id, now)
+                {
+                    let connection = self.host.peer_mut(peer);
+                    for data in fragments {
+                        let _ = connection.send(DATA_CHANNEL, &Packet::always_unreliable(data));
+                    }
+                }
+            }
+        }
     }
 
     fn disconnect(&mut self, peer: PeerID) {
@@ -440,6 +599,9 @@ impl GameHost {
             return;
         };
         self.sessions.disconnect(state.address, player.id);
+        if let Some(onesync) = &mut self.onesync {
+            onesync.remove_peer(player.id);
+        }
         if self.trace_enabled {
             eprintln!(
                 "FiveM legacy peer disconnected: player={} routes_received={} routes_forwarded={} forwarded_bytes={}",
@@ -611,15 +773,23 @@ fn host_change(id: u16, base: u32) -> Packet {
 }
 
 fn player_event(event: &[u8], player: &Player) -> Packet {
-    let args = rmp_serde::to_vec(&(player.id, &player.name, u32::MAX))
-        .expect("player fields serialize to MessagePack");
+    let args = rmp_serde::to_vec(&(
+        player.id,
+        &player.name,
+        player.slot.map_or(u32::MAX, u32::from),
+    ))
+    .expect("player fields serialize to MessagePack");
+    client_event(event, &args)
+}
+
+fn client_event(event: &[u8], args: &[u8]) -> Packet {
     message(
         "msgNetEvent",
         &[
             &u16::MAX.to_le_bytes(),
             &(event.len() as u16).to_le_bytes(),
             event,
-            &args,
+            args,
         ],
     )
 }
@@ -743,6 +913,104 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn admits_two_onesync_peers_without_electing_a_legacy_host() {
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await.unwrap();
+        let server_address = server.local_addr().unwrap();
+        let sessions = Sessions::new(2);
+        let first = sessions.admit(local.into(), 42, "First".into()).unwrap();
+        let second = sessions.admit(local.into(), 43, "Second".into()).unwrap();
+        let task = tokio::spawn(
+            Transport::new(sessions.clone())
+                .with_onesync(Some(OneSync::for_test(2)))
+                .run(server, Discovery::new("OneSync", "", "", "2".into(), 0)),
+        );
+
+        let (mut first, first_peer) = connect_client(server_address, &first, 42).await;
+        let (mut second, _) = connect_client(server_address, &second, 43).await;
+        for (client, id, slot, range_start) in [(&mut first, 1, 128, 0), (&mut second, 2, 127, 64)]
+        {
+            let (channel, connect_ok) = next_kind(client, HANDSHAKE).await;
+            assert_eq!(channel, GAME_CHANNEL);
+            let (_, fields) = read_message(connect_ok.data()).unwrap();
+            let text = std::str::from_utf8(fields).unwrap();
+            let timestamp = text.strip_prefix(&format!(" {id} -1 -1 {slot} ")).unwrap();
+            assert!(timestamp.parse::<u64>().is_ok());
+
+            let (channel, ids) = next_kind(client, packet_type("msgObjectIds")).await;
+            assert_eq!(channel, DATA_CHANNEL);
+            assert_eq!(
+                read_message(ids.data()).unwrap().1,
+                [1, 0, range_start, 0, 63, 0]
+            );
+        }
+
+        let request = [1, 2, 3, 4, 5, 6, 7, 8];
+        first
+            .peer_mut(first_peer)
+            .send(DATA_CHANNEL, &message("msgTimeSyncReq", &[&request]))
+            .unwrap();
+        first.flush();
+        let (channel, reply) = next_kind(&mut first, packet_type("msgTimeSync")).await;
+        assert_eq!(channel, DATA_CHANNEL);
+        let (_, reply) = read_message(reply.data()).unwrap();
+        assert_eq!(reply.len(), 12);
+        assert_eq!(reply[..8], request);
+        assert_eq!(sessions.connected_count(), 2);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn admits_all_local_onesync_slots_and_grants_distinct_objects() {
+        let capacity = crate::config::MAX_LOCAL_ONESYNC_CLIENTS;
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await.unwrap();
+        let address = server.local_addr().unwrap();
+        let sessions = Sessions::new(capacity);
+        let task = tokio::spawn(
+            Transport::new(sessions.clone())
+                .with_onesync(Some(OneSync::for_test(capacity)))
+                .run(
+                    server,
+                    Discovery::new("OneSync", "", "", capacity.to_string(), 0),
+                ),
+        );
+        let mut clients = Vec::new();
+        for id in 1..=capacity {
+            let guid = u64::from(id);
+            let token = sessions
+                .admit(local.into(), guid, format!("Client {id}"))
+                .unwrap();
+            let (mut client, _) = connect_client(address, &token, guid).await;
+            let (_, response) = next_kind(&mut client, HANDSHAKE).await;
+            let (_, fields) = read_message(response.data()).unwrap();
+            let slot = 129 - id;
+            assert!(
+                std::str::from_utf8(fields)
+                    .unwrap()
+                    .starts_with(&format!(" {id} -1 -1 {slot} "))
+            );
+            let (_, ids) = next_kind(&mut client, packet_type("msgObjectIds")).await;
+            let [low, high] = ((id - 1) * 64).to_le_bytes();
+            assert_eq!(
+                read_message(ids.data()).unwrap().1,
+                [1, 0, low, high, 63, 0]
+            );
+            let (channel, clones) = next_kind(&mut client, packet_type("msgPackedClones")).await;
+            assert_eq!(channel, DATA_CHANNEL);
+            assert!(read_message(clones.data()).unwrap().1.len() > 8);
+            clients.push(client);
+        }
+        assert_eq!(sessions.connected_count(), capacity as usize);
+        assert!(
+            sessions
+                .admit(local.into(), u64::from(capacity) + 1, "Extra".into())
+                .is_err()
+        );
+        task.abort();
     }
 
     #[tokio::test]

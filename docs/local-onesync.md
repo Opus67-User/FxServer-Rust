@@ -1,0 +1,290 @@
+# Local GTA V 3889 OneSync
+
+The local OneSync configuration targets the GTA V 3889 executable and
+accepts up to 55 loopback sessions. Earlier live verification used two
+clients. The server replicates client-owned players, automobiles, bikes,
+and peds using the FiveM clone protocol, with 13-bit object IDs and fixed
+client slots. This is a local Rust capacity setting. Public FiveM
+servers are subject to the [Cfx.re OneSync slot requirements](https://docs.fivem.net/docs/scripting-reference/onesync/).
+
+## Start the server
+
+Place the reference OneSync dictionary in `onesync-dictionary.bin` next to
+`server.local-onesync.toml`, or set `onesync_dictionary` to an external path.
+The startup checks the file size and SHA-256. See the [dictionary format and
+pinned source](onesync-wire.md#client-dictionary).
+
+To prepare it from the pinned header, run this from the repository root.
+
+```powershell
+$reference = 'https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/shared/state/dict_five_20210329.h'
+$header = (Invoke-WebRequest -Uri $reference).Content
+$entries = [regex]::Matches($header, '0x([0-9a-fA-F]{2})\b')
+if ($entries.Count -ne 65536) { throw 'Unexpected OneSync dictionary length' }
+$dictionary = [byte[]]($entries | ForEach-Object { [Convert]::ToByte($_.Groups[1].Value, 16) })
+[IO.File]::WriteAllBytes((Join-Path (Get-Location).Path 'onesync-dictionary.bin'), $dictionary)
+```
+
+Start the Rust executable with the OneSync configuration.
+
+```powershell
+pwsh -NoProfile -File .\tools\start-fivem.ps1 -Config .\server.local-onesync.toml
+```
+
+Connect to `127.0.0.1:30124`. Start the normal FiveM client with `-b3889`
+and the second client with `-cl2 -b3889`. FiveM may perform a documented
+build switch if a different executable was previously selected. See the
+[FiveM two-client guide](https://docs.fivem.net/docs/client-manual/running-two-fivem-clients/).
+
+The preset sets `local_onesync_population = true`. The server assigns nearby
+population sectors using each player's replicated position. FiveM generates
+the ambient peds and road traffic in the sectors assigned to it. Set the
+option to `false` for a session without game-generated population.
+
+## Custom clothes and vehicles
+
+The Rust loopback server distributes ordinary clothing resources with no
+Cfx server registration key or Element Club subscription. Clients receive a
+local session token when they connect. Asset Escrow and any entitlement
+requirements declared by a pack remain subject to the client's checks.
+
+Put each GTA V Legacy pack in its own directory below `resources/`, with
+its FiveM `fxmanifest.lua` and `stream/` folder. Add the resource names
+to `start_resources` in the TOML configuration and restart the server.
+
+```toml
+start_resources = ["my_clothes", "my_cars"]
+```
+
+For an original clothing pack that replaces existing GTA V clothing,
+put the matching `.ydd` and `.ytd` asset filenames under `stream/` and
+use a manifest containing `fx_version 'cerulean'` and `game 'gta5'`.
+For an unprotected addon pack with its own apparel metadata, keep its
+`.ymt` in `stream/` and retain its `files` and
+`data_file 'SHOP_PED_APPAREL_META_FILE' ...` declarations when supplied.
+The server publishes the files as supplied by the pack.
+
+For addon vehicles, list metadata under `files` and mount it with the
+appropriate `data_file` directives. The packaged archive preserves
+directories such as `data/`; the client fetches the models and textures
+separately. For example:
+
+```lua
+fx_version 'cerulean'
+game 'gta5'
+files { 'data/*.meta' }
+data_file 'VEHICLE_METADATA_FILE' 'data/vehicles.meta'
+data_file 'HANDLING_FILE' 'data/handling.meta'
+```
+
+The loader supports GTA V Legacy models, textures and clothing collections
+through `.yft`, `.ydd`, `.ytd`, `.ymt` and related `stream/` files. It
+publishes SHA-1 hashes and RSC7 metadata when present. Download contents are
+snapshotted at startup. Asset Escrow packs and resource hot reload are outside
+this path. Downloadable files are limited to 64 MiB each and 512 MiB of
+source files in total.
+
+## Run the two-client probe
+
+After both clients reach the main menu, run the following command from the
+repository root. The test reads fresh portions of the two FiveM client logs
+and checks that both reported visible remote characters are still in the
+Rust roster. It uses the two local DevCon listeners.
+
+```powershell
+pwsh -NoProfile -File .\tools\live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30124 -ExpectedGameBuild 3889
+```
+
+For the entity probe, run the server with the opt-in fixture resource.
+Leave both FiveM clients at the main menu and run the second command in
+another terminal.
+
+```powershell
+cargo run --locked --features live-onesync-probe -- server.local-onesync.toml
+pwsh -NoProfile -File .\tools\live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30124 -ExpectedGameBuild 3889 -VerifyEntities
+```
+
+The fixture checks the remote driver and the same car ID before and after a
+position change, and observes both ends of a climb at the map ladder near
+`281.31, -1005.75`. It counts game-generated, visible network peds near
+Legion Square, requiring a local ped on the first client and a remote ped on
+the second. The fixture never creates a ped.
+
+## Vehicle control and weapons under delay
+
+The driving probe uses the same normal resource and two GTA V Legacy 3889
+clients. It moves a Blista, transfers the same network vehicle after its
+first driver exits, and checks that the original driver sees the new
+driver and the car's new position. A Rhino then fires its mounted weapon at
+a vehicle owned by the other client. The target client reads its own
+vehicle's engine health.
+
+Start the server with `live-onesync-probe` as above. In another terminal,
+run this loopback proxy with Python 3.11 or later. The TCP connection is
+forwarded normally. The UDP proxy applies its settings in both directions
+and prints forwarded and dropped datagram counts.
+
+```powershell
+python -B tests/fixtures/local_onesync/udp_delay.py --port 30127 --backend-port 30124 --delay 80 --jitter 15 --loss 1
+```
+
+With both FiveM clients at the main menu, run the probe against the proxy.
+Restart the proxy between repeated trials to clear its UDP mappings.
+
+```powershell
+pwsh -NoProfile -File .\tools\live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30127 -ExpectedGameBuild 3889 -VerifyDriving
+```
+
+The replication scheduler gives player and vehicle state an age advantage
+over ambient ped updates. Older ambient updates can still move ahead of
+fresh player and vehicle updates. Clone frames remain unreliable even if
+ENet fragments them. Weapon events are sent reliably to the addressed
+peer, so retransmissions of old clone frames do not hold them up.
+Control transfers retain the object's ID and switch which client can
+send its clone updates. The wire handler routes an allowlist of FiveM V2
+game events. Server-side Lua damage handlers remain future work.
+
+### Driving probe results
+
+On 2026-12-01, two live 3889 clients ran the driving probe against the Rust
+release executable. A run with 80 ms nominal delay in each direction,
+15 ms jitter and 1% configured UDP loss passed mutual player visibility,
+vehicle position updates and handoff, and remote engine damage. A UDP
+discovery sample measured 125–172 ms RTT over 12 replies. The Blista
+retained ID 161 when control passed from client 1 to client 2. At the
+target client, the Blista with ID 82 went from 1000 to -1 engine health
+after a short cannon burst from a Rhino controlled by client 1.
+
+In a separate single-shot trial with 100 ms nominal delay in each direction,
+one projectile and its explosion were forwarded. The target's engine
+health stayed unchanged. The trial verified event delivery and vehicle
+handoff. Single-shot hit consistency remains unverified.
+
+The full burst probe also passed with 100 ms nominal delay in each
+direction, 15 ms jitter and 1% configured UDP loss. The Blista retained ID
+158 through the handoff. The probe observed the first vehicle move after
+521 ms, measured from the DevCon command write to detection in the polled
+client logs. The remote target, ID 77, went from 1000 to -1.8 engine
+health. In the single-shot run using these same delay settings, 16 UDP
+discovery replies measured 168–232 ms RTT. These timings describe this
+local test setup and include client and test overhead.
+
+## Player pistol impacts
+
+The local OneSync preset starts the `rust_pistol` client resource. When
+a player on foot fires a `WEAPON_PISTOL`, the resource takes the impact
+point from the shooter's game after a round is spent. The server sends
+that point reliably to the other client after checking it against the
+sender's replicated position. The observer places a small
+non-looping impact effect at the same coordinates. Bullet simulation and
+damage remain in the game's existing OneSync path.
+
+Run the server with `live-onesync-probe` and start two GTA V Legacy 3889
+clients. The probe equips a pistol, puts one round in its magazine, and
+makes the local player ped fire. It waits for the observed ammunition
+decrement and compares the shooter's native impact result with the point
+accepted by the observer's particle-effect call.
+
+```powershell
+pwsh -NoProfile -File .\tools\live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30124 -ExpectedGameBuild 3889 -VerifyPistol
+```
+
+In the baseline probe, the remote ped held the pistol, but
+`GetPedLastWeaponImpactCoord` returned a point only for the local shooter.
+The synchronized impact provides a common visual endpoint. Peer-side
+native bullet collision remains unverified.
+
+On 2026-12-01, the loopback run with two live 3889 clients recorded the
+same coordinates on the shooter and observer at four decimal places
+(`-1348.6260, -3058.1714, 12.9444`). The observer logged the point after
+the game accepted the particle-effect call. A second debug run with
+200 ms nominal RTT, 15 ms per-direction jitter and 1% configured UDP
+loss also returned zero coordinate difference for a different shot
+(`-1350.0956, -3061.3455, 13.1404`).
+The release build passed with the same delay settings and recorded
+`-1350.1757, -3061.4565, 13.1493` on both clients. Reuse the loopback
+UDP proxy above with `--delay 100 --jitter 15 --loss 1` and point
+`-VerifyPistol` at its listening port to repeat the delayed test.
+
+## Network time on Windows
+
+OneSync admission, time-sync replies, and server clone frames use the Windows
+performance counter in milliseconds. This is the clock behind the reference
+server's `std::chrono::high_resolution_clock` on Windows. In a two-client
+trial with process-relative time, the second client's network time stopped
+advancing, and it sent a player create without subsequent player updates.
+[Microsoft C++ clock documentation](https://learn.microsoft.com/en-us/cpp/standard-library/steady-clock-struct?view=msvc-170).
+
+After the clock change, both clients sent updates. Some nonempty updates
+still failed the Rust sync tree parser because it expected the known nodes
+to consume the full byte span. The reference walk does not require the
+cursor to reach the end of the declared payload. Rust bounds the tree walk
+to that payload, retains the total node size limit, and ignores trailing
+bits after the known nodes have been read.
+
+## Windows live verification
+
+On 2026-12-01, two live FiveM processes using GTA V Legacy 3889 joined
+`127.0.0.1:30124` over OneSync and spawned at Legion Square. The probe passed
+once against the Rust debug executable and once against the release executable.
+In both runs the client Lua probes found the other player's living, visible
+ped, `MutualVisibility` returned `True` for server IDs `1` and `2`, and the
+HTTP roster confirmed both IDs were still connected. The game clone logs
+showed remote player creation and subsequent updates in both directions.
+When client 2 disconnected after the debug run, client 1 logged deletion of
+its remote object and the roster retained only client 1. The checks used
+local DevCon and client logs.
+
+### Entity probe results
+
+On 2026-12-01, two live GTA V Legacy 3889 clients ran the entity probe through
+the server's normal FiveM resource download and startup path at
+`127.0.0.1:30126`. Mutual player visibility passed on both runs.
+
+| Scenario | Debug | Release |
+| --- | --- | --- |
+| Ambient peds near Legion Square | 35 local peds on client 1 and 33 remote peds on client 2 | 37 local peds on client 1 and 37 remote peds on client 2 |
+| Client-owned Blista with driver | Both clients observed ID 166 before and after repositioning | Both clients observed ID 163 before and after repositioning |
+| Ascent on the map ladder | Climbing at Z 30.12 locally and Z 30.17 remotely | Climbing at Z 30.11 locally and Z 30.15 remotely |
+
+The scope is client-owned entities in a single local session. Public
+admission, routing buckets, other entity classes, and larger OneSync modes
+remain on the [roadmap](../TODO.md).
+
+## Pending live verification
+
+Vehicle and pedestrian streaming uses a 424-unit entry radius and a 480-unit
+exit radius for known vehicle and ped positions, measured horizontally.
+Player clones stay in scope and a recipient's occupied vehicle stays
+in scope. Unknown positions retain the existing streaming eligibility.
+The scheduler favors nearby entities and player-occupied vehicles while
+accounting for the age of the last send. On disconnect, a visible car or
+bike occupied by a remaining player can migrate with its existing
+network ID. Other clones owned by the departing player are removed.
+
+Clone removals are retried in bounded batches until acknowledged or until
+the 1,800-frame retention window elapses. A missing-frame NAK can schedule
+an earlier retry. For a future burst-loss trial, the loopback proxy accepts
+`--burst-every-ms 3000 --burst-duration-ms 500` and reports the number of
+datagrams dropped during the bursts.
+
+Crowded replication frames use numbered clone fragments with a target of
+1,050 uncompressed bytes each. A single larger clone record travels in its
+own fragment. When a seated player is in a synced car or bike with a known
+position, population coverage uses the vehicle's position. Otherwise it
+uses the player's position.
+
+Run the normal resource probe with `-ExpectedGameBuild 3889 -VerifyPistolDamage`
+against both direct and delayed endpoints. It prepares stationary, moving,
+and covered targets, fires one round with the local player ped, and
+compares the target network ID, victim health changes, native damage events,
+and last damaged bone. The covered scenario also checks the shooter's
+native impact against the cover's bounds. The probe records the shooter's
+native impact coordinates when available.
+
+The `-ExpectedGameBuild 3889 -VerifyClothing` probe changes one built-in
+outfit component on the first client's player. The second client reads
+the remote player's model, component, drawable and texture through GTA
+natives and compares them with the first client's values. This uses
+clothing assets already installed with GTA V. Addon asset loading and a
+55-client session still need live verification.

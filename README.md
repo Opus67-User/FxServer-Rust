@@ -20,9 +20,18 @@ Local game mode binds TCP and UDP to loopback. The launcher reserves two
 slots and selects the GTA V Legacy 3258 executable for the tested peer-hosted
 multiplayer path. On the same machine, launch a second FiveM instance with
 `-cl2 -b3258`. Connect both clients to the same loopback address. Public
-admission, OneSync, and general resource packaging remain on the
+admission, broader OneSync support, and general resource packaging remain on the
 [roadmap](TODO.md). Pass a different TOML file with `-Config`. See the
 [live client test](docs/local-fivem-session.md) for reproduction and results.
+
+For the local GTA V Legacy 3889 multiplayer test, use the separate
+[local OneSync configuration](docs/local-onesync.md). It requires the
+reference clone dictionary as a local file. It supports local clothing and
+vehicle asset downloads and up to 55 loopback sessions. The asset downloads
+and 55-session admission have automated coverage.
+Two live 3889 clients verified vehicle control handoff and mounted cannon
+damage with 200 ms nominal round-trip delay and 1% configured UDP loss.
+See the [driving probe and results](docs/local-onesync.md#vehicle-control-and-weapons-under-delay).
 
 ### Run with Cargo
 

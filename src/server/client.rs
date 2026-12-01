@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::BTreeMap, net::SocketAddr};
+use std::{borrow::Cow, collections::BTreeMap, net::SocketAddr, sync::Arc};
 
 use axum::{
     Router,
@@ -23,15 +23,27 @@ type Fields<'a> = BTreeMap<Cow<'a, str>, Cow<'a, str>>;
 struct ClientState {
     sessions: Option<Sessions>,
     file_server: String,
+    onesync: bool,
+    population: bool,
+    custom_resources: Arc<client_resources::CustomResources>,
 }
 
-pub(super) fn router(sessions: Option<Sessions>, address: SocketAddr) -> Router {
+pub(super) fn router(
+    sessions: Option<Sessions>,
+    address: SocketAddr,
+    onesync: bool,
+    population: bool,
+    custom_resources: client_resources::CustomResources,
+) -> Router {
     Router::new()
         .route("/client", any(handle))
         .route("/files/{resource}/{file}", get(download))
         .with_state(ClientState {
             sessions,
             file_server: format!("http://{address}/files"),
+            onesync,
+            population,
+            custom_resources: Arc::new(custom_resources),
         })
 }
 
@@ -62,7 +74,10 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
     }
 
     let (value, line_ending) = match field(&fields, "method") {
-        Some("initConnect") => (init_connect(&fields, local_session), "\r\n"),
+        Some("initConnect") => (
+            init_connect(&fields, local_session, state.onesync, state.population),
+            "\r\n",
+        ),
         Some("getEndpoints") => {
             let value = match field(&fields, "token") {
                 Some(token) => match local_session {
@@ -85,7 +100,12 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                 (Some((sessions, ConnectInfo(peer))), Some(token))
                     if sessions.authorizes_http(peer.ip(), token) =>
                 {
-                    client_resources::configuration(&state.file_server, field(&fields, "resources"))
+                    client_resources::configuration(
+                        &state.file_server,
+                        field(&fields, "resources"),
+                        state.onesync,
+                        &state.custom_resources,
+                    )
                 }
                 _ => error("Invalid client."),
             };
@@ -100,6 +120,8 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
 fn init_connect(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
+    onesync: bool,
+    population: bool,
 ) -> Value {
     let (Some(name), Some(guid), Some(version)) = (
         field(fields, "name"),
@@ -140,10 +162,10 @@ fn init_connect(
             "pure": 0,
             "sH": false,
             "enhancedHostSupport": false,
-            "onesync": false,
+            "onesync": onesync,
             "onesync_big": false,
             "onesync_lh": false,
-            "onesync_population": false,
+            "onesync_population": population,
             "token": token,
             "gamename": game,
             "netlibVersion": 2,
@@ -170,7 +192,7 @@ async fn download(
     if !authorized {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match client_resources::download(&resource, &file) {
+    match client_resources::download(&resource, &file, &state.custom_resources) {
         Some(content) => (
             [(header::CONTENT_TYPE, "application/octet-stream")],
             content,
