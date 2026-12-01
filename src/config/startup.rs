@@ -1,0 +1,569 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    ffi::OsString,
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, ensure};
+use serde::de::IgnoredAny;
+
+use super::{MAX_CLIENTS, ServerConfig, SharedStartupState, StartupState, console_decimal};
+
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 8 * MAX_FILE_BYTES;
+const MAX_FILES: usize = 128;
+const MAX_EXEC_DEPTH: usize = 32;
+const MAX_COMMANDS: usize = 16_384;
+
+const EARLY_CONVARS: &[&str] = &[
+    "onesync",
+    "onesync_enabled",
+    "onesync_population",
+    "netlib",
+    "onesync_enableinfinity",
+    "onesync_enablebeyond",
+    "gamename",
+    "sv_enforcegamebuild",
+    "resources_usesystemchat",
+];
+
+#[derive(Clone, Debug)]
+pub(crate) enum StartupCommand {
+    Set {
+        name: String,
+        value: String,
+        server_info: bool,
+    },
+    Assign(String, String),
+    Start(String),
+    Notice {
+        message: String,
+        early: bool,
+    },
+}
+
+impl StartupCommand {
+    pub(crate) fn apply(&self, state: &SharedStartupState) -> Option<&str> {
+        match self {
+            Self::Start(name) => return Some(name),
+            Self::Set {
+                name,
+                value,
+                server_info,
+            } => {
+                let mut state = StartupState::write(state);
+                if *server_info {
+                    state.set_server_info(name.as_bytes(), value.as_bytes());
+                } else {
+                    state.set_convar(name.as_bytes(), value.as_bytes());
+                }
+            }
+            Self::Assign(name, value) => {
+                let mut state = StartupState::write(state);
+                if state.convar(name.as_bytes()).is_some() || early_convar(name) {
+                    state.set_convar(name.as_bytes(), value.as_bytes());
+                } else {
+                    eprintln!("No such command {name}.");
+                }
+            }
+            Self::Notice { message, .. } => eprintln!("{message}"),
+        }
+        None
+    }
+}
+
+enum Command {
+    Exec(String),
+    Action(StartupCommand),
+}
+
+struct ConfigFile {
+    path: PathBuf,
+    commands: Vec<Command>,
+}
+
+type Files = HashMap<String, Option<ConfigFile>>;
+
+pub(super) fn configure(
+    config: &mut ServerConfig,
+    arguments: &[OsString],
+    root: &Path,
+) -> Result<()> {
+    let tokens: Vec<_> = arguments
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .context("startup command arguments must be UTF-8")
+        })
+        .collect::<Result<_>>()?;
+    let tokens: Vec<_> = tokens.into_iter().filter(|arg| !arg.is_empty()).collect();
+    ensure!(
+        tokens
+            .first()
+            .is_some_and(|arg| arg.starts_with('+') && arg.len() > 1),
+        "expected +exec or +set after the optional TOML path"
+    );
+
+    config.convars = std::mem::take(&mut config.convars)
+        .into_iter()
+        .map(|(name, value)| (name.to_ascii_lowercase(), value))
+        .collect();
+    let mut commands = Vec::new();
+    let mut known: HashSet<_> = config.convars.keys().cloned().collect();
+    let mut remaining = tokens.as_slice();
+    while let Some((token, rest)) = remaining.split_first() {
+        remaining = rest;
+        let Some(command) = token.strip_prefix('+').filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        if command == "set"
+            && let [name, value, tail @ ..] = remaining
+        {
+            let name = name.to_ascii_lowercase();
+            if !private_convar(&name) {
+                set_early(config, &name, value);
+                known.insert(name);
+            }
+            remaining = tail;
+            continue;
+        }
+        let lower = command.to_ascii_lowercase();
+        if matches!(lower.as_str(), "set" | "setr" | "sets")
+            && let [name, _, tail @ ..] = remaining
+            && private_convar(name)
+        {
+            remaining = tail;
+            continue;
+        }
+        if private_convar(command)
+            && let [_, tail @ ..] = remaining
+        {
+            remaining = tail;
+            continue;
+        }
+        let end = remaining
+            .iter()
+            .position(|arg| arg.starts_with('+'))
+            .unwrap_or(remaining.len());
+        let (args, tail) = remaining.split_at(end);
+        remaining = tail;
+        if let Some(command) = parse_command(command, args) {
+            commands.push(command);
+        }
+    }
+
+    let files = load_files(root, &commands)?;
+    let mut replay = Vec::new();
+    let mut remaining = MAX_COMMANDS;
+    expand(
+        &commands,
+        &files,
+        &mut Vec::new(),
+        &mut remaining,
+        &mut replay,
+    )?;
+    early_pass(config, &commands, &files, &mut known);
+    config.startup_commands = replay;
+    config.validate().context("invalid startup configuration")
+}
+
+fn early_pass(
+    config: &mut ServerConfig,
+    commands: &[Command],
+    files: &Files,
+    known: &mut HashSet<String>,
+) {
+    let mut blocks = VecDeque::from([commands]);
+    let mut variables = HashMap::<String, (&str, bool)>::new();
+    while let Some(block) = blocks.pop_front() {
+        for command in block {
+            match command {
+                Command::Exec(name) => {
+                    if let Some(file) = &files[name] {
+                        blocks.push_back(&file.commands);
+                    } else if !name.starts_with('@') {
+                        eprintln!("No such config file: {name}");
+                    }
+                }
+                Command::Action(StartupCommand::Set {
+                    name,
+                    value,
+                    server_info,
+                }) => {
+                    let entry = variables
+                        .entry(name.to_ascii_lowercase())
+                        .or_insert(("", false));
+                    *entry = (value, entry.1 || *server_info);
+                }
+                Command::Action(StartupCommand::Assign(name, value)) => {
+                    let normalized = name.to_ascii_lowercase();
+                    if let Some(entry) = variables.get_mut(&normalized) {
+                        entry.0 = value;
+                    } else if known.contains(&normalized) || early_convar(&normalized) {
+                        set_early(config, &normalized, value);
+                        known.insert(normalized);
+                    }
+                }
+                Command::Action(StartupCommand::Notice {
+                    message,
+                    early: true,
+                }) => {
+                    eprintln!("{message}");
+                }
+                _ => {}
+            }
+        }
+    }
+    for (name, (value, server_info)) in variables {
+        if !server_info {
+            set_early(config, &name, value);
+        }
+    }
+}
+
+fn set_early(config: &mut ServerConfig, name: &str, value: &str) {
+    match name {
+        "sv_hostname" => config.hostname = value.to_owned(),
+        "sv_maxclients" => {
+            if let Some(clients) =
+                console_decimal(value.as_bytes()).and_then(|n| u16::try_from(n).ok())
+                && (1..=MAX_CLIENTS).contains(&clients)
+            {
+                config.max_clients = Some(clients);
+            }
+        }
+        "gametype" => config.gametype = Some(value.to_owned()),
+        "mapname" => config.mapname = Some(value.to_owned()),
+        _ => {
+            config.convars.insert(name.to_owned(), value.to_owned());
+        }
+    }
+}
+
+fn early_convar(name: &str) -> bool {
+    EARLY_CONVARS
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(name))
+}
+
+fn private_convar(name: &str) -> bool {
+    [
+        "sv_licensekey",
+        "sv_licensekeytoken",
+        "sv_playersToken",
+        "sv_tebexSecret",
+        "steam_webApiKey",
+        "rcon_password",
+    ]
+    .iter()
+    .any(|entry| entry.eq_ignore_ascii_case(name))
+}
+
+fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
+    fn exec_names(commands: &[Command]) -> impl Iterator<Item = &String> {
+        commands.iter().filter_map(|command| match command {
+            Command::Exec(name) => Some(name),
+            Command::Action(_) => None,
+        })
+    }
+
+    let mut pending: VecDeque<_> = exec_names(commands).cloned().collect();
+    let mut files = Files::new();
+    let mut bytes_remaining = MAX_TOTAL_BYTES;
+    while let Some(name) = pending.pop_front() {
+        if files.contains_key(&name) {
+            continue;
+        }
+        ensure!(
+            files.len() < MAX_FILES,
+            "too many startup configuration files"
+        );
+        let file = load_file(root, &name, &mut bytes_remaining)?;
+        if let Some(file) = &file {
+            pending.extend(exec_names(&file.commands).cloned());
+        }
+        files.insert(name, file);
+    }
+    Ok(files)
+}
+
+fn load_file(root: &Path, name: &str, bytes_remaining: &mut u64) -> Result<Option<ConfigFile>> {
+    if name.is_empty() || name.starts_with('@') {
+        return Ok(None);
+    }
+    let requested = root.join(name);
+    let path = match requested.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("cannot resolve config {name}")),
+    };
+    ensure!(path.is_file(), "not a regular configuration file: {name}");
+    let limit = MAX_FILE_BYTES.min(*bytes_remaining);
+    let mut bytes = Vec::new();
+    File::open(&path)
+        .with_context(|| format!("cannot open config {name}"))?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("cannot read config {name}"))?;
+    ensure!(
+        bytes.len() as u64 <= limit,
+        "startup config byte limit exceeded: {name}"
+    );
+    *bytes_remaining -= bytes.len() as u64;
+    let mut commands = Vec::new();
+    for line in bytes.split(|byte| matches!(byte, b'\r' | b'\n')) {
+        let Ok(line) = std::str::from_utf8(line) else {
+            continue;
+        };
+        for command in split_commands(line) {
+            let tokens = tokenize(command);
+            if let Some((name, args)) = tokens.split_first() {
+                let args: Vec<_> = args.iter().map(String::as_str).collect();
+                if let Some(command) = parse_command(name, &args) {
+                    commands.push(command);
+                }
+            }
+        }
+        ensure!(
+            commands.len() <= MAX_COMMANDS,
+            "too many commands in config {name}"
+        );
+    }
+    Ok(Some(ConfigFile { path, commands }))
+}
+
+fn expand<'a>(
+    commands: &[Command],
+    files: &'a Files,
+    stack: &mut Vec<&'a Path>,
+    remaining: &mut usize,
+    replay: &mut Vec<StartupCommand>,
+) -> Result<()> {
+    for command in commands {
+        ensure!(*remaining > 0, "startup command limit exceeded");
+        *remaining -= 1;
+        match command {
+            Command::Action(action) => replay.push(action.clone()),
+            Command::Exec(name) => {
+                let Some(file) = &files[name] else {
+                    replay.push(StartupCommand::Notice {
+                        message: format!("No such config file: {name}"),
+                        early: false,
+                    });
+                    continue;
+                };
+                ensure!(
+                    stack.len() < MAX_EXEC_DEPTH,
+                    "nested exec depth limit exceeded: {name}"
+                );
+                ensure!(!stack.contains(&file.path.as_path()), "cyclic exec: {name}");
+                stack.push(&file.path);
+                expand(&file.commands, files, stack, remaining, replay)?;
+                stack.pop();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_command(name: &str, args: &[&str]) -> Option<Command> {
+    let lower = name.to_ascii_lowercase();
+    let (wanted, early) = match lower.as_str() {
+        "set" | "setr" | "sets" => (2, true),
+        "exec" => (1, true),
+        "start" | "ensure" => (1, false),
+        _ => {
+            if private_convar(name) {
+                return None;
+            }
+            return Some(Command::Action(match args {
+                [value] => StartupCommand::Assign(name.to_owned(), (*value).to_owned()),
+                _ => StartupCommand::Notice {
+                    message: format!("No such command {name}."),
+                    early: false,
+                },
+            }));
+        }
+    };
+    if args.len() != wanted {
+        return Some(Command::Action(StartupCommand::Notice {
+            message: format!(
+                "Argument count mismatch (passed {}, wanted {wanted})",
+                args.len()
+            ),
+            early,
+        }));
+    }
+    let action = match lower.as_str() {
+        "exec" => return Some(Command::Exec(args[0].to_owned())),
+        "start" | "ensure" => StartupCommand::Start(args[0].to_owned()),
+        _ if private_convar(args[0]) || args[0].contains('\0') => return None,
+        _ => StartupCommand::Set {
+            name: args[0].to_owned(),
+            value: args[1].to_owned(),
+            server_info: lower == "sets",
+        },
+    };
+    Some(Command::Action(action))
+}
+
+fn json_prefix(text: &str) -> Option<usize> {
+    if !text.starts_with(['[', '{']) {
+        return None;
+    }
+    let mut values = serde_json::Deserializer::from_str(text).into_iter::<IgnoredAny>();
+    values.next()?.ok()?;
+    Some(values.byte_offset())
+}
+
+fn split_commands(mut line: &str) -> Vec<&str> {
+    let mut commands = Vec::new();
+    while !line.is_empty() {
+        let mut quoted = false;
+        let mut end = 0;
+        while let Some(&next) = line.as_bytes().get(end) {
+            if !quoted
+                && matches!(next, b'[' | b'{')
+                && (end == 0 || line.as_bytes()[end - 1] <= b' ')
+                && let Some(length) = json_prefix(&line[end..])
+            {
+                end += length;
+                continue;
+            }
+            if next == b'"' {
+                quoted = !quoted;
+            } else if next == b';' && !quoted {
+                break;
+            }
+            end += 1;
+        }
+        commands.push(&line[..end]);
+        line = line.get(end + 1..).unwrap_or_default();
+    }
+    commands
+}
+
+fn tokenize(mut command: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    loop {
+        command = command.trim_start_matches(|c| c <= ' ');
+        if command.is_empty() || command.starts_with("//") || command.starts_with('#') {
+            return args;
+        }
+        if let Some(comment) = command.strip_prefix("/*") {
+            let Some((_, rest)) = comment.split_once("*/") else {
+                return args;
+            };
+            command = rest;
+            continue;
+        }
+        if let Some(quoted) = command.strip_prefix('"') {
+            let (argument, rest) = quoted_argument(quoted);
+            args.push(argument);
+            command = rest;
+        } else {
+            let end = json_prefix(command).unwrap_or_else(|| {
+                command
+                    .find(|c| c <= ' ' || c == '"')
+                    .unwrap_or(command.len())
+            });
+            args.push(command[..end].to_owned());
+            command = &command[end..];
+        }
+    }
+}
+
+fn quoted_argument(mut text: &str) -> (String, &str) {
+    let mut value = String::new();
+    while let Some((part, rest)) = text.split_once('"') {
+        if let Some(unescaped) = part.strip_suffix('\\') {
+            value.push_str(unescaped);
+            value.push('"');
+            text = rest;
+        } else {
+            value.push_str(part);
+            return (value, rest);
+        }
+    }
+    value.push_str(text);
+    (value, "")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn resolves_cli_sets_before_cfg_and_ignores_private_convars() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join("server.cfg"),
+            "set value cfg\nsets rcon_password should_not_be_exposed\nsv_licenseKey should_not_be_exposed\n",
+        )?;
+        let mut config = ServerConfig::default();
+        let arguments = [
+            "+exec",
+            "server.cfg",
+            "+set",
+            "value",
+            "cli",
+            "+set",
+            "Steam_webApiKey",
+            "+should_not_be_exposed",
+        ]
+        .map(OsString::from);
+        configure(&mut config, &arguments, root.path())?;
+        assert!(!format!("{config:?}").contains("should_not_be_exposed"));
+        let state = StartupState::new(&config);
+        assert_eq!(StartupState::read(&state).text_convar("value"), "cfg");
+        for command in &config.startup_commands {
+            assert!(command.apply(&state).is_none());
+        }
+        let state = StartupState::read(&state);
+        for name in ["rcon_password", "sv_licenseKey", "steam_webApiKey"] {
+            assert!(state.convar(name.as_bytes()).is_none());
+            assert!(!state.server_info().contains_key(name));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_cyclic_exec_without_starting_resources() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("a.cfg"), "ensure probe\nexec b.cfg")?;
+        fs::write(root.path().join("b.cfg"), "exec ./a.cfg")?;
+        let mut config = ServerConfig::default();
+        let args = ["+exec", "a.cfg"].map(OsString::from);
+        let error = configure(&mut config, &args, root.path()).unwrap_err();
+        assert!(error.to_string().contains("cyclic exec"));
+        assert!(config.startup_commands.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn loads_cli_only_without_requiring_toml() -> Result<()> {
+        let arguments = [
+            "+set",
+            "sv_hostname",
+            "CLI server",
+            "+set",
+            "sv_maxclients",
+            "8",
+            "+set",
+            "resources_useSystemChat",
+            "0",
+        ]
+        .map(OsString::from);
+        let config = ServerConfig::load_args(&arguments)?;
+        assert!(config.server_root.is_absolute());
+        assert_eq!(config.resources_dir, config.server_root.join("resources"));
+        assert_eq!(config.max_clients(), 8);
+        assert!(!config.use_system_chat());
+        assert_eq!(config.startup_convars()["sv_hostname"], "CLI server");
+        Ok(())
+    }
+}
