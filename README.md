@@ -16,13 +16,13 @@ In FiveM, select **Connect to localhost on LAN**, or enter
 `connect 127.0.0.1:30120` in the F8 console. The bundled client resource spawns
 the player at Legion Square after the game loads.
 
-Local game mode binds TCP and UDP to loopback. The launcher configuration
-reserves two player slots. For a second GTA V Legacy instance on the same
-machine, start FiveM with the documented `-cl2` option and connect in its F8
-console. Public admission, OneSync, and general resource packaging remain on
-the [roadmap](TODO.md). Pass a different TOML file with
-`-Config`. See the [live client test](docs/local-fivem-session.md) for the
-build, configuration, and observed sequence.
+Local game mode binds TCP and UDP to loopback. The launcher reserves two
+slots and selects the GTA V Legacy 3258 executable for the tested peer-hosted
+multiplayer path. On the same machine, launch a second FiveM instance with
+`-cl2 -b3258`. Connect both clients to the same loopback address. Public
+admission, OneSync, and general resource packaging remain on the
+[roadmap](TODO.md). Pass a different TOML file with `-Config`. See the
+[live client test](docs/local-fivem-session.md) for reproduction and results.
 
 ### Run with Cargo
 
