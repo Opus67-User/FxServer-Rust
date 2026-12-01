@@ -1,4 +1,4 @@
-local x, y, z, heading = 195.17, -933.77, 30.69, 144.0
+local spawnX, spawnY, spawnZ, heading = 195.17, -933.77, 30.69, 144.0
 local model = GetHashKey('a_m_y_business_03')
 
 local function waitUntil(timeout, predicate)
@@ -12,13 +12,44 @@ local function waitUntil(timeout, predicate)
     return false
 end
 
+local function observeRemotePlayers(localServerId)
+    local observedPeds = {}
+
+    while true do
+        local localPlayer = PlayerId()
+        local visiblePeds = {}
+        for _, player in ipairs(GetActivePlayers()) do
+            if player ~= localPlayer then
+                local serverId = GetPlayerServerId(player)
+                local ped = GetPlayerPed(player)
+                if serverId > 0 and serverId ~= localServerId and DoesEntityExist(ped)
+                    and not IsEntityDead(ped) and IsEntityVisible(ped) then
+                    visiblePeds[serverId] = ped
+                    if observedPeds[serverId] ~= ped then
+                        print(('[FxServer-Rust] Player %d observed remote player %d'):format(localServerId, serverId))
+                    end
+                end
+            end
+        end
+        observedPeds = visiblePeds
+        Wait(1000)
+    end
+end
+
 CreateThread(function()
     print('[FxServer-Rust] Waiting for the local network player')
     local player = PlayerId()
-    while not NetworkIsPlayerActive(player) or not DoesEntityExist(PlayerPedId()) do
+    local serverId = GetPlayerServerId(player)
+    while serverId <= 0 or not NetworkIsPlayerActive(player) or not DoesEntityExist(PlayerPedId()) do
         Wait(100)
         player = PlayerId()
+        serverId = GetPlayerServerId(player)
     end
+
+    local slot = (serverId - 1) % 32
+    local x = spawnX + (slot % 8) * 3.5
+    local y = spawnY - (slot // 8) * 3.5
+    local z = spawnZ
 
     RequestModel(model)
     if not waitUntil(10000, function() return HasModelLoaded(model) end) then
@@ -58,7 +89,8 @@ CreateThread(function()
             and not IsEntityDead(ped) and IsEntityVisible(ped)
             and IsPlayerControlOn(player) and IsScreenFadedIn()
     end) then
-        print('[FxServer-Rust] Local player spawned at Legion Square')
+        print(('[FxServer-Rust] Local player spawned at Legion Square (server ID %d)'):format(serverId))
+        observeRemotePlayers(serverId)
     else
         print('[FxServer-Rust] Local player spawn could not be verified')
     end

@@ -34,8 +34,10 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let state = StartupState::new(config);
     let scripts = ScriptRuntime::start_with_state(&catalog, config, state.clone())?;
     let started_resources: Vec<_> = scripts.names().collect();
-    let (status, discovery) = status::router(state, &started_resources);
-    let sessions = config.local_game.then(sessions::Sessions::default);
+    let sessions = config
+        .local_game
+        .then(|| sessions::Sessions::new(config.max_clients()));
+    let (status, discovery) = status::router(state, &started_resources, sessions.clone());
     let app = status.merge(client::router(sessions.clone(), address));
     println!(
         "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",

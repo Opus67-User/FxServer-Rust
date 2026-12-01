@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 const MAX_CLIENTS: u16 = 2049;
+const MAX_LEGACY_CLIENTS: u16 = 32;
 
 pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("gamename", "gta5"),
@@ -141,7 +142,7 @@ pub(crate) struct ServerConfig {
     hostname: String,
     gametype: Option<String>,
     mapname: Option<String>,
-    max_clients: u16,
+    max_clients: Option<u16>,
     convars: BTreeMap<String, String>,
 }
 
@@ -153,7 +154,7 @@ impl Default for ServerConfig {
             hostname: String::from("default FXServer"),
             gametype: None,
             mapname: None,
-            max_clients: 30,
+            max_clients: None,
             resources_dir: PathBuf::from("resources"),
             server_root: PathBuf::from("."),
             start_resources: Vec::new(),
@@ -199,7 +200,7 @@ impl ServerConfig {
                 .map(|(name, value)| (name.to_ascii_lowercase(), value.clone())),
         );
         variables.insert("sv_hostname".into(), self.hostname.clone());
-        variables.insert("sv_maxclients".into(), self.max_clients.to_string());
+        variables.insert("sv_maxclients".into(), self.max_clients().to_string());
         for (name, value) in [("gametype", &self.gametype), ("mapname", &self.mapname)] {
             if let Some(value) = value {
                 variables.insert(name.into(), value.clone());
@@ -208,7 +209,6 @@ impl ServerConfig {
         if self.local_game {
             for (name, value) in [
                 ("sv_lan", "true"),
-                ("sv_maxclients", "1"),
                 ("onesync_enabled", "false"),
                 ("sv_purelevel", "0"),
                 ("sv_scripthookallowed", "false"),
@@ -227,6 +227,11 @@ impl ServerConfig {
         variables
     }
 
+    pub(crate) fn max_clients(&self) -> u16 {
+        self.max_clients
+            .unwrap_or(if self.local_game { 1 } else { 30 })
+    }
+
     pub(crate) fn use_system_chat(&self) -> bool {
         self.convars
             .iter()
@@ -240,8 +245,12 @@ impl ServerConfig {
             "local_game requires a loopback bind address"
         );
         ensure!(
-            (1..=MAX_CLIENTS).contains(&self.max_clients),
+            (1..=MAX_CLIENTS).contains(&self.max_clients()),
             "max_clients must be between 1 and {MAX_CLIENTS}"
+        );
+        ensure!(
+            !self.local_game || self.max_clients() <= MAX_LEGACY_CLIENTS,
+            "local_game max_clients must be at most {MAX_LEGACY_CLIENTS}"
         );
         ensure!(
             !self.resources_dir.to_string_lossy().trim().is_empty(),
@@ -309,7 +318,7 @@ mod tests {
         assert_eq!(config.bind.port(), 0);
         assert_eq!(config.resources_dir, directory.path().join("content"));
         assert_eq!(config.hostname, "default FXServer");
-        assert_eq!(config.max_clients, 30);
+        assert_eq!(config.max_clients(), 30);
         let convars = config.startup_convars();
         assert!(!convars.contains_key("gametype"));
         assert!(!convars.contains_key("mapname"));
@@ -325,6 +334,10 @@ mod tests {
             (
                 "local_game = true\nbind = '0.0.0.0:30120'",
                 "local_game requires a loopback bind address",
+            ),
+            (
+                "local_game = true\nmax_clients = 33",
+                "local_game max_clients must be at most",
             ),
             ("max_clients = 0", "max_clients"),
             ("max_clients = 2050", "max_clients"),
