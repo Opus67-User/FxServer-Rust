@@ -12,6 +12,7 @@
 #include <float.h>
 #include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1242,6 +1243,270 @@ static const Instruction *integerforaccumulate (lua_State *L, CallInfo *ci,
 }
 
 
+#if !defined(HARDSTACKTESTS)
+enum { NumericLoopMaxOps = 24, NumericLoopMaxBatch = 64 };
+
+typedef enum {
+  LOOP_COPY, LOOP_SQRT, LOOP_FLOOR, LOOP_ADD, LOOP_MUL, LOOP_MOD,
+  LOOP_SQUARE, LOOP_SHIFT, LOOP_XOR
+} NumericLoopKind;
+
+typedef struct NumericLoopOp {
+  NumericLoopKind kind;
+  const Instruction *pc;
+  StkId dest;
+  const TValue *left;
+  const TValue *right;
+  union {
+    uint64_t reciprocal;
+    int shift;
+  } operand;
+  int offset;
+} NumericLoopOp;
+
+static const TValue *loopconstant (const NumericLoopOp *ops, int count,
+                                   StkId from) {
+  while (count > 0) {
+    const NumericLoopOp *op = ops + --count;
+    if (op->dest == from)
+      return op->kind == LOOP_COPY ? op->left : NULL;
+  }
+  return NULL;
+}
+
+static int decodenumericloop (lua_State *L, LClosure *cl, StkId base,
+                              StkId loop, const Instruction *body,
+                              const Instruction *end, NumericLoopOp *ops,
+                              int *instructions) {
+  const TValue *k = cl->p->k;
+  const Instruction *pc = body;
+  int count = 0;
+  int steps = 0;
+  while (pc < end && count < NumericLoopMaxOps) {
+    Instruction i = *pc;
+    OpCode code = GET_OPCODE(i);
+    NumericLoopOp *op = ops + count;
+    op->pc = pc++;
+    op->dest = RA(i);
+    op->offset = steps++;
+    if (op->dest >= loop && op->dest <= loop + 3)
+      return 0;
+    switch (code) {
+      case OP_GETTABUP: {
+        op->kind = LOOP_COPY;
+        UpVal *up = cl->upvals[GETARG_B(i)];
+        if (upisopen(up) ||
+            !luaV_fastget(L, up->v.p, tsvalue(KC(i)), op->left, luaH_getshortstr))
+          return 0;
+        break;
+      }
+      case OP_GETFIELD: {
+        const TValue *from = loopconstant(ops, count, RB(i));
+        op->kind = LOOP_COPY;
+        if (from == NULL ||
+            !luaV_fastget(L, from, tsvalue(KC(i)), op->left, luaH_getshortstr))
+          return 0;
+        if (count > 0 && ops[count - 1].kind == LOOP_COPY &&
+            ops[count - 1].dest == op->dest && RB(i) == op->dest) {
+          op->offset = ops[count - 1].offset;
+          ops[--count] = *op;
+        }
+        break;
+      }
+      case OP_CALL: {
+        const TValue *function = loopconstant(ops, count, op->dest);
+        VmMath math;
+        if (GETARG_B(i) != 2 || GETARG_C(i) != 2 ||
+            function == NULL || L->ci->next == NULL ||
+            L->stack_last.p - (op->dest + 2) <= LUA_MINSTACK)
+          return 0;
+        math = luaV_mathkind(function);
+        if (math == VM_MATH_UNSUPPORTED)
+          return 0;
+        op->kind = math == VM_MATH_SQRT ? LOOP_SQRT : LOOP_FLOOR;
+        op->left = s2v(op->dest + 1);
+        break;
+      }
+      case OP_MULK: case OP_POWK: case OP_MODK:
+        op->kind = code == OP_MULK ? LOOP_MUL
+                 : code == OP_MODK ? LOOP_MOD : LOOP_SQUARE;
+        if (pc == end || GET_OPCODE(*pc++) != OP_MMBINK)
+          return 0;
+        op->left = vRB(i);
+        op->right = KC(i);
+        if (code == OP_MODK &&
+            (!ttisinteger(op->right) || ivalue(op->right) <= 0))
+          return 0;
+        if (code == OP_MODK)
+          op->operand.reciprocal =
+              (UINT64_C(1) << 32) / l_castS2U(ivalue(op->right));
+        if (code == OP_POWK &&
+            (!ttisnumber(op->right) || nvalue(op->right) != 2))
+          return 0;
+        break;
+      case OP_ADD: case OP_BXOR:
+        op->kind = code == OP_ADD ? LOOP_ADD : LOOP_XOR;
+        if (pc == end || GET_OPCODE(*pc++) != OP_MMBIN)
+          return 0;
+        op->left = vRB(i);
+        op->right = vRC(i);
+        break;
+      case OP_SHRI:
+        op->kind = LOOP_SHIFT;
+        if (pc == end || GET_OPCODE(*pc++) != OP_MMBINI)
+          return 0;
+        op->left = vRB(i);
+        op->operand.shift = -GETARG_sC(i);
+        break;
+      default:
+        return 0;
+    }
+    ++count;
+  }
+  *instructions = steps + 1;
+  return pc == end ? count : 0;
+}
+
+static const Instruction *runnumericloop (lua_State *L, CallInfo *ci,
+                                          LClosure *cl, StkId base, StkId loop,
+                                          const Instruction *body,
+                                          const Instruction *pc,
+                                          lua_Unsigned count) {
+  NumericLoopOp ops[NumericLoopMaxOps];
+  int hookcount = L->hookcount;
+  int instructions;
+  int size = decodenumericloop(L, cl, base, loop, body, pc - 1, ops,
+                               &instructions);
+  lua_Unsigned batch;
+  int executed = 0;
+  int j;
+  const Instruction *nextpc = body;
+  if (size == 0 || hookcount <= instructions)
+    return NULL;
+  batch = cast_uint(hookcount - 1) / cast_uint(instructions);
+  if (batch > NumericLoopMaxBatch)
+    batch = NumericLoopMaxBatch;
+  if (batch > count)
+    batch = count;
+  while (batch > 0 && L->hookmask == LUA_MASKCOUNT &&
+         L->hookcount == hookcount) {
+    lua_Integer index = intop(+, ivalue(s2v(loop)), ivalue(s2v(loop + 2)));
+    chgivalue(s2v(loop + 1), l_castU2S(--count));
+    chgivalue(s2v(loop), index);
+    setivalue(s2v(loop + 3), index);
+    for (j = 0; j < size; ++j) {
+      NumericLoopOp *op = ops + j;
+      TValue *out = s2v(op->dest);
+      const TValue *x = op->left;
+      switch (op->kind) {
+        case LOOP_COPY:
+          setobj2s(L, op->dest, x);
+          break;
+        case LOOP_SQRT: case LOOP_FLOOR:
+          if (!ttisnumber(x))
+            goto bailout;
+          if (op->kind == LOOP_SQRT)
+            luaV_numericsqrt(out, x);
+          else
+            luaV_numericfloor(out, x);
+          L->top.p = op->dest + 1;
+          L->oldpc = pcRel(op->pc + 1, cl->p);
+          break;
+        case LOOP_ADD: case LOOP_MUL: {
+          const TValue *y = op->right;
+          if (ttisinteger(x) && ttisinteger(y)) {
+            lua_Integer a = ivalue(x), b = ivalue(y);
+            lua_Integer result = op->kind == LOOP_ADD
+                               ? intop(+, a, b) : intop(*, a, b);
+            setivalue(out, result);
+          }
+          else if (ttisnumber(x) && ttisnumber(y)) {
+            lua_Number a = nvalue(x), b = nvalue(y);
+            lua_Number result = op->kind == LOOP_ADD ? a + b : a * b;
+            setfltvalue(out, result);
+          }
+          else
+            goto bailout;
+          break;
+        }
+        case LOOP_MOD: {
+          lua_Integer a, b, result;
+          if (!ttisinteger(x))
+            goto bailout;
+          a = ivalue(x);
+          b = ivalue(op->right);
+          if (a >= 0 && a < b)
+            result = a;
+          else if (a >= 0 && l_castS2U(a | b) <= UINT32_MAX) {
+            uint32_t value = cast(uint32_t, a), divisor = cast(uint32_t, b);
+            uint32_t quotient =
+                cast(uint32_t, (value * op->operand.reciprocal) >> 32);
+            uint32_t remainder = value - quotient * divisor;
+            result = cast(lua_Integer, remainder >= divisor
+                          ? remainder - divisor : remainder);
+          }
+          else
+            result = luaV_mod(L, a, b);
+          setivalue(out, result);
+          L->top.p = ci->top.p;
+          break;
+        }
+        case LOOP_SQUARE: {
+          lua_Number a, result;
+          if (!ttisnumber(x))
+            goto bailout;
+          a = nvalue(x);
+          result = luai_numpow(L, a, 2);
+          setfltvalue(out, result);
+          break;
+        }
+        case LOOP_SHIFT: {
+          lua_Integer result;
+          if (!ttisinteger(x))
+            goto bailout;
+          result = luaV_shiftl(ivalue(x), op->operand.shift);
+          setivalue(out, result);
+          break;
+        }
+        case LOOP_XOR: {
+          lua_Integer result;
+          if (!ttisinteger(x) || !ttisinteger(op->right))
+            goto bailout;
+          result = intop(^, ivalue(x), ivalue(op->right));
+          setivalue(out, result);
+          break;
+        }
+        default:
+          lua_assert(0);
+          goto bailout;
+      }
+    }
+    executed += instructions;
+    --batch;
+    nextpc = count == 0 ? pc : body;
+  }
+  if (nextpc == body) {
+    lua_Integer index = intop(+, ivalue(s2v(loop)), ivalue(s2v(loop + 2)));
+    chgivalue(s2v(loop + 1), l_castU2S(--count));
+    chgivalue(s2v(loop), index);
+    setivalue(s2v(loop + 3), index);
+  }
+  goto finish;
+
+ bailout:
+  nextpc = ops[j].pc;
+  executed += ops[j].offset;
+
+ finish:
+  if (L->hookcount == hookcount)
+    L->hookcount -= executed;
+  ci->u.l.savedpc = nextpc;
+  return nextpc;
+}
+
+#endif
+
+
 void luaV_execute (lua_State *L, CallInfo *ci) {
   LClosure *cl;
   TValue *k;
@@ -1931,6 +2196,20 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
               vmbreak;
             }
           }
+#if !defined(HARDSTACKTESTS)
+          if (count > 1 && GETARG_Bx(i) > AccumulateLoopSize &&
+              GETARG_Bx(i) <= NumericLoopMaxOps * 2 + 1 &&
+              pc - cl->p->code >= GETARG_Bx(i) && trap &&
+              L->hookmask == LUA_MASKCOUNT && L->hookcount > 8) {
+            const Instruction *nextpc = runnumericloop(
+                L, ci, cl, base, ra, pc - GETARG_Bx(i), pc, count);
+            if (nextpc != NULL) {
+              pc = nextpc;
+              updatetrap(ci);
+              vmbreak;
+            }
+          }
+#endif
           if (count > 0) {  /* still more iterations? */
             lua_Integer step = ivalue(s2v(ra + 2));
             lua_Integer idx = ivalue(s2v(ra));  /* internal index */

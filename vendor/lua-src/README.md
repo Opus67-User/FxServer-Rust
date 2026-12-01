@@ -29,3 +29,16 @@ the batch. Each iteration charges four executed instructions. Batches
 end before the next count hook and restore the loop, accumulator and
 temporary registers before normal dispatch resumes. Other hook masks and
 unmatched operands and loop bodies use ordinary dispatch.
+For bounded straight-line numeric loops, the VM can predecode a block
+between count hooks. It resolves raw reads and original numeric math
+functions for that block, since the optimized operations cannot call
+user code or allocate. A guard miss resumes normal dispatch at the
+unexecuted instruction. The prototype retains loop control and register
+values and charges the original instruction count, including merged
+table reads.
+
+For a nonnegative dividend and positive divisor that both fit in 32 bits,
+the prototype computes the integer quotient with a reciprocal rounded
+down at scale 2^32. The approximate quotient is at most one below the
+exact quotient, so one conditional subtraction recovers the remainder.
+Other operands use Lua's existing remainder implementation.

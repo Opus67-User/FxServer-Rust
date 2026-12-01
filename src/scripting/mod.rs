@@ -914,13 +914,24 @@ fixture_verified = true
     }
 
     #[test]
-    fn integer_loop_batches_preserve_count_hook_locals() -> Result<()> {
-        type Frame = (Option<usize>, [Option<i64>; 8]);
+    fn numeric_loop_batches_preserve_count_hook_locals() -> Result<()> {
+        type Frame = (Option<usize>, [Option<(bool, u64)>; 10]);
 
-        fn run(source: &str, interval: u32, trace_calls: bool) -> Result<(i64, Vec<Frame>)> {
+        fn run(
+            source: &str,
+            interval: u32,
+            trace_calls: bool,
+            replace_math: bool,
+        ) -> Result<(i64, Vec<Frame>)> {
             let lua = Lua::new();
             let reserve_callback_error = lua.create_function(|_, ()| Ok(()))?;
             reserve_callback_error.call::<()>(())?;
+            if replace_math {
+                lua.load(
+                    "original_sqrt = math.sqrt; replacement_sqrt = function(n) return n + 4 end",
+                )
+                .exec()?;
+            }
             let observations = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let observed = observations.clone();
             let mut triggers = HookTriggers::new().every_nth_instruction(interval);
@@ -935,20 +946,39 @@ fixture_verified = true
                         let state = raw.state();
                         let mut frame = std::mem::MaybeUninit::uninit();
                         if ffi::lua_getstack(state, 0, frame.as_mut_ptr()) == 0 {
-                            return [None; 8];
+                            return [None; 10];
                         }
                         std::array::from_fn(|index| {
                             let name = ffi::lua_getlocal(state, frame.as_ptr(), index as i32 + 1);
                             if name.is_null() {
                                 return None;
                             }
-                            let value = (ffi::lua_isinteger(state, -1) != 0)
-                                .then(|| ffi::lua_tointeger(state, -1));
+                            let name = std::ffi::CStr::from_ptr(name).to_bytes();
+                            let value = if name == b"(temporary)" {
+                                None
+                            } else if ffi::lua_isinteger(state, -1) != 0 {
+                                Some((true, ffi::lua_tointeger(state, -1) as u64))
+                            } else if ffi::lua_type(state, -1) == ffi::LUA_TNUMBER {
+                                Some((false, ffi::lua_tonumber(state, -1).to_bits()))
+                            } else {
+                                None
+                            };
                             ffi::lua_pop(state, 1);
                             value
                         })
                     });
                     observed.borrow_mut().push((debug.current_line(), values));
+                    if replace_math {
+                        let name = match observed.borrow().len() {
+                            3 => Some("replacement_sqrt"),
+                            6 => Some("original_sqrt"),
+                            _ => None,
+                        };
+                        if let Some(name) = name {
+                            let math: mlua::Table = lua.globals().get("math")?;
+                            math.raw_set("sqrt", lua.globals().get::<Function>(name)?)?;
+                        }
+                    }
                 }
                 Ok(VmState::Continue)
             })?;
@@ -963,10 +993,16 @@ fixture_verified = true
             "local sum = math.maxinteger\nfor i = 1, 500, 3 do\n sum = (sum + i * 7456758678679864752) % 5000000003\nend\nreturn sum",
             "local sum = 2.5\nfor i = 1, 200 do\n sum = (sum + i * 4) % 997\nend\nreturn math.floor(sum)",
             "local sum = 0\nfor i = 1.5, 200 do\n sum = (sum + i * 4) % 997\nend\nreturn math.floor(sum)",
+            "local sum = 0\nfor i = -600, 600, 3 do\n sum = (sum + math.floor(math.sqrt((i % 31)^2 + (i % 59)^2) * 4) + ((i * 81) ~ (i >> 2))) % 1699\nend\nreturn sum",
+            "local sum = 0\nfor i = 1, 600 do\n sum = (sum + math.floor(math.sqrt((i % 17)^2) * 1.5) + (i ~ (i >> 2))) % 4399\nend\nreturn sum",
+            "math.sqrt = function(n) return n + 4 end\nlocal sum = 0\nfor i = 1, 600 do\n sum = (sum + math.floor(math.sqrt((i % 17)^2) * 1.5) + (i ~ (i >> 2))) % 4399\nend\nreturn sum",
+            "local original = math\nmath = setmetatable({}, {__index = original})\nlocal sum = 0\nfor i = 1, 600 do\n sum = (sum + math.floor(math.sqrt((i % 17)^2) * 1.5) + (i ~ (i >> 2))) % 4399\nend\nreturn sum",
+            "local sum = 0\nfor i = 1, 600 do\n sum = (sum + math.floor(math.sqrt(i) * 1e40)) % 997\nend\nreturn math.type(sum) == 'float' and 1 or 0",
+            "local sum = 2147483645\nfor i = 4294967095, 4294967495, 1 do\n sum = (sum + math.floor(math.sqrt((i % 31)^2 + (i % 65537)^2))) % 2147483647\nend\nreturn sum",
         ] {
-            for interval in [1, 4, 5, 7, 8, 9, 15, 16, 17, 61, 1000, 2047] {
-                let (batched, batched_frames) = run(source, interval, false)?;
-                let (scalar, scalar_frames) = run(source, interval, true)?;
+            for interval in [1, 4, 5, 7, 8, 9, 15, 16, 17, 19, 20, 23, 61, 1000, 2047] {
+                let (batched, batched_frames) = run(source, interval, false, false)?;
+                let (scalar, scalar_frames) = run(source, interval, true, false)?;
                 assert_eq!(batched, scalar, "interval {interval}, source {source}");
                 assert_eq!(batched_frames.len(), scalar_frames.len());
                 for (index, (batched, scalar)) in
@@ -979,6 +1015,11 @@ fixture_verified = true
                 }
             }
         }
+        let mutable_math = "local sum = 0\nfor i = 1, 1500 do\n sum = (sum + math.floor(math.sqrt(i % 39) * 2.5)) % 997\nend\nreturn sum";
+        assert_eq!(
+            run(mutable_math, 97, false, true)?,
+            run(mutable_math, 97, true, true)?
+        );
         Ok(())
     }
 

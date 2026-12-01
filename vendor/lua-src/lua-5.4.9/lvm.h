@@ -7,6 +7,8 @@
 #ifndef lvm_h
 #define lvm_h
 
+#include <math.h>
+
 
 #include "ldo.h"
 #include "lobject.h"
@@ -130,6 +132,30 @@ LUAI_FUNC void luaV_finishget (lua_State *L, const TValue *t, TValue *key,
 LUAI_FUNC void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
                                TValue *val, const TValue *slot);
 LUAI_FUNC void luaV_finishOp (lua_State *L);
+typedef enum { VM_MATH_UNSUPPORTED, VM_MATH_SQRT, VM_MATH_FLOOR } VmMath;
+LUAI_FUNC VmMath luaV_mathkind (const TValue *function);
+
+l_sinline void luaV_numericsqrt (TValue *out, const TValue *argument) {
+  lua_Number result = l_mathop(sqrt)(nvalue(argument));
+  setfltvalue(out, result);
+}
+
+l_sinline void luaV_numericfloor (TValue *out, const TValue *argument) {
+  if (ttisinteger(argument)) {
+    setivalue(out, ivalue(argument));
+  }
+  else {
+    lua_Number result = l_mathop(floor)(fltvalue(argument));
+    lua_Integer integer;
+    if (lua_numbertointeger(result, &integer)) {
+      setivalue(out, integer);
+    }
+    else {
+      setfltvalue(out, result);
+    }
+  }
+}
+
 LUAI_FUNC int luaV_fastmath (TValue *function, const TValue *argument);
 LUAI_FUNC void luaV_execute (lua_State *L, CallInfo *ci);
 LUAI_FUNC void luaV_concat (lua_State *L, int total);

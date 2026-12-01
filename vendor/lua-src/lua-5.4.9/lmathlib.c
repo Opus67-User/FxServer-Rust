@@ -168,33 +168,25 @@ static int math_sqrt (lua_State *L) {
 }
 
 
+VmMath luaV_mathkind (const TValue *function) {
+  if (ttislcf(function)) {
+    lua_CFunction f = fvalue(function);
+    if (f == math_sqrt)
+      return VM_MATH_SQRT;
+    if (f == math_floor)
+      return VM_MATH_FLOOR;
+  }
+  return VM_MATH_UNSUPPORTED;
+}
+
 int luaV_fastmath (TValue *function, const TValue *argument) {
-  lua_CFunction f;
-  if (!ttislcf(function) || !ttisnumber(argument))
+  if (!ttisnumber(argument))
     return 0;
-  f = fvalue(function);
-  if (f == math_sqrt) {
-    lua_Number result = l_mathop(sqrt)(nvalue(argument));
-    setfltvalue(function, result);
-    return 1;
+  switch (luaV_mathkind(function)) {
+    case VM_MATH_SQRT: luaV_numericsqrt(function, argument); return 1;
+    case VM_MATH_FLOOR: luaV_numericfloor(function, argument); return 1;
+    default: return 0;
   }
-  if (f == math_floor) {
-    if (ttisinteger(argument)) {
-      setivalue(function, ivalue(argument));
-    }
-    else {
-      lua_Number result = l_mathop(floor)(fltvalue(argument));
-      lua_Integer integer;
-      if (lua_numbertointeger(result, &integer)) {
-        setivalue(function, integer);
-      }
-      else {
-        setfltvalue(function, result);
-      }
-    }
-    return 1;
-  }
-  return 0;
 }
 
 
