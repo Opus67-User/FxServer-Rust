@@ -42,10 +42,17 @@ multiplayer, entity traversal, external database queries, or asset streaming.
 
 Build the two Rust revisions in separate worktrees and target directories.
 Copy each release executable to a separate path. Set the stock registration
-key in the parent environment and run the original suite in PowerShell.
+key in the parent environment. From the repository root, run the original
+suite in PowerShell and write its results into the directory containing the
+unpacked evidence scripts.
 
 ```powershell
-foreach ($build in @("before", "after")) {
+$evidence = "C:\bench\measurements"
+$binaries = [ordered]@{
+    baseline = "C:\bench\rust-before.exe"
+    isolated = "C:\bench\rust-after.exe"
+}
+foreach ($build in $binaries.Keys) {
     foreach ($suite in @("full", "dispatch", "flush", "misses")) {
         $flag = switch ($suite) {
             "dispatch" { "--dispatch-only" }
@@ -54,7 +61,7 @@ foreach ($build in @("before", "after")) {
         }
         foreach ($order in @("forward", "reverse")) {
             $argsForRun = @("--stock", "C:\bench\stock\FXServer.exe", "--rust",
-                "C:\bench\rust-$build.exe", "--output", "C:\bench\$build-$suite-$order.json")
+                $binaries[$build], "--output", (Join-Path $evidence "$build-$suite-$order.json"))
             if ($flag) { $argsForRun += $flag }
             if ($order -eq "reverse") { $argsForRun += "--reverse-order" }
             python -B tools/server_benchmark.py @argsForRun
@@ -72,10 +79,44 @@ contains statistics by launch order and pooled, including min/max,
 sample standard deviation and nearest-rank p95. The bundle includes
 the analysis scripts, diagnostic inputs and diagnostic outputs.
 
+To summarize a new run, call the unpacked scripts with the phases produced
+by the command above. Include `candidate` between `baseline` and `isolated`
+only when the first experiment's eight JSON files are present.
+
 ```powershell
-python -B summarize.py baseline candidate isolated
-python -B report-tables.py isolated
+python -B C:\bench\measurements\summarize.py baseline isolated
+python -B C:\bench\measurements\report-tables.py isolated
 ```
+
+## Integrity follow-up after the main update
+
+The benchmark branch merged `f47b4ff` into `6b32328`. Both parents'
+tracked paths were retained. Git's object integrity check passed.
+
+A separate Windows startup fixture compares named and hash-based reads,
+binary and empty files, read-only files, aliases, a missing path, a directory,
+the byte limit, junctions inside and outside the resource, and a reread after
+an intentional write. All 15 observations matched. SHA-256 confirmed that
+all nine protected fixture files stayed unchanged per build. Formatting,
+Clippy and 72 Rust tests passed in debug and release on the merged branch.
+The merged release also matched all 63 scenarios in the recorded stock
+startup comparison.
+
+The focused follow-up reused the original file workload and checksum after
+the merge. The baseline restored only
+`src/scripting/natives/resource_files.rs` from `f47b4ff`. Four alternating
+launch pairs, with one warmup and nine timed batches per launch, gave
+321.077 ms before and 265.832 ms with the optimization (17.2% lower).
+The improvement was 17.5% and 17.2% in the two launch orders. The two
+executable SHA-256 digests are
+`6dca234d95e9ad17c0d360ac3da0c8feff046308a665bfeed83ac48891cf275`
+and `1da1f6c780bc9bed3e830b20d9f1222463c0ad5f5e291fa9ace5feb3b52c2f3d`.
+This follow-up measures Windows local resource reads and preserves the
+original stock-facing run and its revision IDs.
+
+The reproduction command now writes both phases under the names consumed
+by the summary scripts. All 16 argument sets were checked, and the archived
+measurements generated 504 summary rows with just those two phases.
 
 ## Profiling and decisions
 
