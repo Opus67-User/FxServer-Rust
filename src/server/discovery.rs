@@ -3,6 +3,8 @@ use std::net::IpAddr;
 use anyhow::{Context, Result};
 use tokio::net::UdpSocket;
 
+use super::sessions::Sessions;
+
 const PREFIX: &[u8] = b"\xff\xff\xff\xffgetinfo";
 
 pub(super) struct Discovery {
@@ -11,6 +13,7 @@ pub(super) struct Discovery {
     mapname: String,
     max_clients: String,
     version: i32,
+    sessions: Option<Sessions>,
 }
 
 impl Discovery {
@@ -27,7 +30,13 @@ impl Discovery {
             mapname: info_field(mapname),
             max_clients,
             version,
+            sessions: None,
         }
+    }
+
+    pub(super) fn with_sessions(mut self, sessions: Option<Sessions>) -> Self {
+        self.sessions = sessions;
+        self
     }
 
     pub(super) async fn serve(self, socket: UdpSocket) -> Result<()> {
@@ -69,8 +78,13 @@ impl Discovery {
             _ => return None,
         };
         let body = format!(
-            "infoResponse\n\\sv_maxclients\\{}\\clients\\0\\challenge\\{challenge}\\gamename\\CitizenFX\\protocol\\4\\hostname\\{}\\gametype\\{}\\mapname\\{}\\iv\\{}",
-            self.max_clients, self.hostname, self.gametype, self.mapname, self.version
+            "infoResponse\n\\sv_maxclients\\{}\\clients\\{}\\challenge\\{challenge}\\gamename\\CitizenFX\\protocol\\4\\hostname\\{}\\gametype\\{}\\mapname\\{}\\iv\\{}",
+            self.max_clients,
+            self.sessions.as_ref().map_or(0, Sessions::connected_count),
+            self.hostname,
+            self.gametype,
+            self.mapname,
+            self.version,
         );
         let mut packet = vec![0xff; 4];
         packet.extend_from_slice(body.as_bytes());

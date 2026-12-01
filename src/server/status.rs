@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -6,9 +8,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::discovery::Discovery;
+use super::{client_resources::SPAWN_RESOURCE, discovery::Discovery, sessions::Sessions};
 use crate::{
     config::{SharedStartupState, StartupState},
     hash::rage_hash,
@@ -18,17 +20,25 @@ use crate::{
 struct StatusResponses {
     info: Bytes,
     dynamic: Bytes,
+    live: Option<Arc<LiveStatus>>,
+}
+
+struct LiveStatus {
+    dynamic: Value,
+    sessions: Sessions,
 }
 
 impl StatusResponses {
-    fn new(state: SharedStartupState, started_resources: &[&str]) -> (Self, Discovery) {
+    fn new(
+        state: SharedStartupState,
+        started_resources: &[&str],
+        sessions: Option<Sessions>,
+    ) -> (Self, Discovery) {
         let resources = std::iter::once("hardcap")
-            .chain(
-                started_resources
-                    .iter()
-                    .copied()
-                    .filter(|&name| name != "hardcap"),
-            )
+            .chain(sessions.as_ref().map(|_| SPAWN_RESOURCE))
+            .chain(started_resources.iter().copied().filter(|&name| {
+                name != "hardcap" && !(sessions.is_some() && name == SPAWN_RESOURCE)
+            }))
             .collect::<Vec<_>>();
         let state = StartupState::read(&state);
         let mut info = json!({
@@ -44,7 +54,10 @@ impl StatusResponses {
         let hostname = state.text_convar("sv_hostname");
         let gametype = state.text_convar("gametype");
         let mapname = state.text_convar("mapname");
-        let max_clients = state.text_convar("sv_maxclients");
+        let max_clients = sessions.as_ref().map_or_else(
+            || state.text_convar("sv_maxclients"),
+            |sessions| sessions.capacity().to_string(),
+        );
         let discovery = Discovery::new(
             &hostname,
             &gametype,
@@ -52,6 +65,7 @@ impl StatusResponses {
             max_clients.clone(),
             version as i32,
         );
+        let discovery = discovery.with_sessions(sessions.clone());
         let dynamic = json!({
             "hostname": hostname,
             "gametype": gametype,
@@ -64,14 +78,45 @@ impl StatusResponses {
             Self {
                 info: Bytes::from(info.to_string()),
                 dynamic: Bytes::from(dynamic.to_string()),
+                live: sessions.map(|sessions| Arc::new(LiveStatus { dynamic, sessions })),
             },
             discovery,
         )
     }
+
+    fn dynamic(&self) -> Bytes {
+        self.live.as_ref().map_or_else(
+            || self.dynamic.clone(),
+            |live| {
+                let mut value = live.dynamic.clone();
+                value["clients"] = json!(live.sessions.connected_count());
+                Bytes::from(value.to_string())
+            },
+        )
+    }
+
+    fn players(&self) -> Bytes {
+        self.live.as_ref().map_or_else(
+            || Bytes::from_static(b"[]"),
+            |live| {
+                let players: Vec<_> = live
+                    .sessions
+                    .connected_players()
+                    .into_iter()
+                    .map(|(id, name)| json!({ "id": id, "name": name }))
+                    .collect();
+                Bytes::from(json!(players).to_string())
+            },
+        )
+    }
 }
 
-pub(super) fn router(state: SharedStartupState, started_resources: &[&str]) -> (Router, Discovery) {
-    let (responses, discovery) = StatusResponses::new(state, started_resources);
+pub(super) fn router(
+    state: SharedStartupState,
+    started_resources: &[&str],
+    sessions: Option<Sessions>,
+) -> (Router, Discovery) {
+    let (responses, discovery) = StatusResponses::new(state, started_resources, sessions);
     let app = Router::new()
         .route(
             "/healthz",
@@ -97,9 +142,9 @@ async fn stock_status(
     let (status, body) = if has_prefix(uri.path(), "/info.json") {
         (StatusCode::OK, responses.info)
     } else if has_prefix(uri.path(), "/dynamic.json") {
-        (StatusCode::OK, responses.dynamic)
+        (StatusCode::OK, responses.dynamic())
     } else if has_prefix(uri.path(), "/players.json") {
-        (StatusCode::OK, Bytes::from_static(b"[]"))
+        (StatusCode::OK, responses.players())
     } else {
         let target = uri
             .path_and_query()
@@ -153,8 +198,11 @@ mod tests {
     #[test]
     fn serializes_fxserver_status_and_links_the_version_fields() -> anyhow::Result<()> {
         let config = crate::config::ServerConfig::default();
-        let (responses, _) =
-            StatusResponses::new(StartupState::new(&config), &["beta", "hardcap", "alpha"]);
+        let (responses, _) = StatusResponses::new(
+            StartupState::new(&config),
+            &["beta", "hardcap", "alpha"],
+            None,
+        );
         let mut info: Value = serde_json::from_slice(&responses.info)?;
         let dynamic: Value = serde_json::from_slice(&responses.dynamic)?;
 
@@ -184,12 +232,42 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn reports_connected_players_and_discovery_counts() -> anyhow::Result<()> {
+        let config = crate::config::ServerConfig::default();
+        let sessions = Sessions::new(2);
+        let (responses, discovery) =
+            StatusResponses::new(StartupState::new(&config), &[], Some(sessions.clone()));
+        let peer: std::net::SocketAddr = "127.0.0.1:30121".parse()?;
+        let token = sessions.admit(peer.ip(), 42, "First".into()).unwrap();
+        assert_eq!(responses.players(), "[]");
+        let (id, _) = sessions.connect(peer, "42", &token).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&responses.players())?,
+            json!([{ "id": id, "name": "First" }])
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&responses.dynamic())?["clients"],
+            1
+        );
+        assert!(
+            discovery
+                .response(b"\xff\xff\xff\xffgetinfo xyz")
+                .unwrap()
+                .windows(b"\\clients\\1\\challenge".len())
+                .any(|field| field == b"\\clients\\1\\challenge")
+        );
+        sessions.disconnect(peer, id);
+        assert_eq!(responses.players(), "[]");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn serves_case_insensitive_status_prefixes_with_stock_framing() -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let config = crate::config::ServerConfig::default();
-        let (app, _) = router(StartupState::new(&config), &[]);
+        let (app, _) = router(StartupState::new(&config), &[], None);
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let response = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             let mut stream = TcpStream::connect(address)?;

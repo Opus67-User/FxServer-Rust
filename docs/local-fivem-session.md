@@ -28,3 +28,48 @@ legacy game host. Public signed admission, multiplayer replication, and
 general resource packaging remain separate work. The
 [Cfx.re server commands](https://docs.fivem.net/docs/server-manual/server-commands/#sv_lan-truefalse)
 describe the reference LAN mode.
+
+## Two-client multiplayer verification
+
+On Windows, FiveM 38781/canary completed a two-client session with the GTA V
+Legacy 3258 executable on December 1, 2026. A normal FiveM process and its
+`-cl2` counterpart received distinct server IDs. Both spawned at Legion
+Square. Each client's spawn resource detected the other player's living,
+visible ped, and the server roster showed both IDs at the same time.
+
+Start the Rust launcher, then start the normal FiveM client and the second
+instance using `-cl2 -b3258`. The clients must be disconnected and the
+3258 executable must have been selected by FiveM before running the probe.
+The standard connection can ask FiveM to switch builds on the first launch.
+From the repository root, run the no-UI probe.
+
+```powershell
+pwsh -NoProfile -File .\tools\live_fivem_pair.ps1
+```
+
+The probe uses the regular and secondary loopback DevCon ports and requires
+fresh spawn and mutual visibility markers plus both live server roster
+entries. The [FiveM two-client guide](https://docs.fivem.net/docs/client-manual/running-two-fivem-clients/)
+documents the second-instance launch option.
+
+### GTA V Legacy 3889 join failure
+
+Two 3889 clients both reached ENet on the Rust server. The first client
+spawned, but the second entered `HS_START_JOINING` and failed inside the
+native GTA join path. A local minidump recorded an access violation
+(`0xC0000005`) at `GTA5_b3889.exe+115AFB0`. The same fault was captured on
+the game instance that attempted to join during the earlier host race.
+
+On the same machine and with the same Rust server implementation, selecting
+the real 3258 executable let the second client reach `HS_JOINED` and made
+both players visible. The launcher pins the working build using the
+documented legacy executable selection. The underlying 3889 client fault
+remains open. A stock 38781 run would use mandatory OneSync, and the local
+control startup required a server registration key. These results cover the
+Rust loopback Legacy path. [Legacy P2P issue](https://github.com/citizenfx/fivem/issues/2509) ·
+[Upstream OneSync change](https://github.com/citizenfx/fivem/commit/19fa3d5)
+
+The automated ENet tests independently verify host-startup queuing,
+bidirectional peer routing, disconnect cleanup, and a surviving peer's
+host election. Set `FXSERVER_RUST_LOG_TRANSPORT=1` before launching Rust
+to collect per-peer routing counts on live runs.

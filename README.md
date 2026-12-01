@@ -1,8 +1,7 @@
 # FxServer-Rust
 
 A Rust server prototype that discovers FiveM resources, runs Lua server scripts
-at startup, serves status, and supports a playable local FiveM session with one
-player.
+at startup, serves status, and supports a playable local FiveM session.
 
 ## Quick start
 
@@ -17,11 +16,13 @@ In FiveM, select **Connect to localhost on LAN**, or enter
 `connect 127.0.0.1:30120` in the F8 console. The bundled client resource spawns
 the player at Legion Square after the game loads.
 
-Local game mode binds TCP and UDP to loopback and accepts one player. Public
-sessions, multiplayer synchronization, and packaging arbitrary client
-resources remain on the [roadmap](TODO.md). Pass a different TOML file with
-`-Config`. See the [live client test](docs/local-fivem-session.md) for the
-build, configuration, and observed sequence.
+Local game mode binds TCP and UDP to loopback. The launcher reserves two
+slots and selects the GTA V Legacy 3258 executable for the tested peer-hosted
+multiplayer path. On the same machine, launch a second FiveM instance with
+`-cl2 -b3258`. Connect both clients to the same loopback address. Public
+admission, OneSync, and general resource packaging remain on the
+[roadmap](TODO.md). Pass a different TOML file with `-Config`. See the
+[live client test](docs/local-fivem-session.md) for reproduction and results.
 
 ### Run with Cargo
 

@@ -1,5 +1,11 @@
 bind = "127.0.0.1:30120"
 local_game = true
+max_clients = 2
 hostname = "FxServer-Rust Local"
 resources_dir = "resources"
 start_resources = []
+
+[convars]
+sv_enforceGameBuild = "3258"
+sv_defaultGameBuild = ""
+sv_replaceExeToSwitchBuilds = "true"

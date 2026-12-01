@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, ErrorKind},
     net::SocketAddr,
     sync::Arc,
@@ -16,11 +16,13 @@ use tokio::{
 use super::{discovery::Discovery, sessions::Sessions};
 use crate::{SERVER_START, hash::rage_hash};
 
+const TRANSPORT_TRACE: &str = "FXSERVER_RUST_LOG_TRANSPORT";
 const GAME_CHANNEL: u8 = 0;
-const TIME_CHANNEL: u8 = 1;
+const DATA_CHANNEL: u8 = 1;
 const HANDSHAKE: u32 = 1;
 const OOB_PREFIX: &[u8] = &[0xff; 4];
 const PEER_TIMEOUT: Duration = Duration::from_secs(30);
+const HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(90);
 const FRAME_INTERVAL: Duration = Duration::from_secs(1);
 const SERVICE_INTERVAL: Duration = Duration::from_millis(20);
 const SERVICE_BUDGET: usize = 64;
@@ -58,19 +60,46 @@ struct GameHost {
     peers: HashMap<PeerID, GamePeer>,
     sessions: Sessions,
     host_player: Option<HostPlayer>,
+    waiting_order: VecDeque<PeerID>,
+    trace_enabled: bool,
 }
 
 struct GamePeer {
     address: SocketAddr,
     token_hash: u32,
     player: Option<Player>,
+    waiting: Option<WaitingConnection>,
     last_packet: Instant,
     last_frame: Instant,
+    routes: RouteStats,
+}
+
+struct WaitingConnection {
+    guid: String,
+    token: String,
+    started: Instant,
 }
 
 struct Player {
     id: u16,
     name: String,
+}
+
+#[derive(Default)]
+struct RouteStats {
+    received: u64,
+    forwarded: u64,
+    forwarded_bytes: u64,
+}
+
+impl RouteStats {
+    fn record(&mut self, forwarded: Option<(u16, usize)>) -> Option<u16> {
+        self.received = self.received.saturating_add(1);
+        let (destination, bytes) = forwarded?;
+        self.forwarded = self.forwarded.saturating_add(1);
+        self.forwarded_bytes = self.forwarded_bytes.saturating_add(bytes as u64);
+        (self.forwarded == 1).then_some(destination)
+    }
 }
 
 struct HostPlayer {
@@ -101,6 +130,8 @@ impl GameHost {
             peers: HashMap::new(),
             sessions,
             host_player: None,
+            waiting_order: VecDeque::new(),
+            trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
         })
     }
 
@@ -121,8 +152,10 @@ impl GameHost {
                             address,
                             token_hash: data,
                             player: None,
+                            waiting: None,
                             last_packet: Instant::now(),
                             last_frame: Instant::now(),
+                            routes: RouteStats::default(),
                         },
                     );
                 }
@@ -134,6 +167,7 @@ impl GameHost {
                 } => self.receive(peer, channel_id, &packet),
             }
         }
+        self.release_waiters();
         Ok(())
     }
 
@@ -145,8 +179,19 @@ impl GameHost {
             return;
         };
         let Some(player) = &state.player else {
-            if kind == HANDSHAKE && channel == GAME_CHANNEL {
-                self.connect(peer, body);
+            if let Some(waiting) = &state.waiting {
+                let quit = kind == packet_type("msgIQuit");
+                if quit
+                    || !self
+                        .sessions
+                        .validate_pending(state.address, &waiting.guid, &waiting.token)
+                {
+                    self.disconnect(peer);
+                } else {
+                    state.last_packet = Instant::now();
+                }
+            } else if kind == HANDSHAKE && channel == GAME_CHANNEL {
+                self.queue_connect(peer, body);
             }
             return;
         };
@@ -155,44 +200,140 @@ impl GameHost {
             return;
         }
         state.last_packet = Instant::now();
+        let source = player.id;
         if kind == packet_type("msgIQuit") {
             self.disconnect(peer);
         } else if kind == packet_type("msgIHost") {
             self.elect_host(peer, body);
+        } else if kind == packet_type("msgRoute") {
+            let forwarded = self.route(source, body);
+            if self.trace_enabled
+                && let Some(state) = self.peers.get_mut(&peer)
+                && let Some(destination) = state.routes.record(forwarded)
+            {
+                eprintln!(
+                    "FiveM legacy route first forwarded: source={source} destination={destination}"
+                );
+            }
         } else if kind == packet_type("msgTimeSyncReq") && body.len() == 8 {
             let time = SERVER_START.elapsed().as_millis() as u32;
             let response = message("msgTimeSync", &[body, &time.to_le_bytes()]);
-            let _ = self.host.peer_mut(peer).send(TIME_CHANNEL, &response);
+            let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &response);
         }
     }
 
-    fn connect(&mut self, peer: PeerID, body: &[u8]) {
-        let Some(state) = self.peers.get_mut(&peer) else {
+    fn route(&mut self, source: u16, body: &[u8]) -> Option<(u16, usize)> {
+        let (destination, payload) = read_route(body)?;
+        if destination == source {
+            return None;
+        }
+        let (&recipient, _) = self.peers.iter().find(|(_, state)| {
+            state
+                .player
+                .as_ref()
+                .is_some_and(|player| player.id == destination)
+        })?;
+
+        let mut data = Vec::with_capacity(8 + payload.len());
+        data.extend_from_slice(&packet_type("msgRoute").to_le_bytes());
+        data.extend_from_slice(&source.to_le_bytes());
+        data.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        data.extend_from_slice(payload);
+        self.host
+            .peer_mut(recipient)
+            .send(DATA_CHANNEL, &Packet::unreliable(data))
+            .ok()?;
+        Some((destination, payload.len()))
+    }
+
+    fn queue_connect(&mut self, peer: PeerID, body: &[u8]) {
+        let Some(state) = self.peers.get(&peer) else {
             return;
         };
-        let accepted = connect_fields(body)
-            .filter(|(_, token)| token_hash(token) == state.token_hash)
-            .and_then(|(guid, token)| self.sessions.connect(state.address, &guid, &token));
-        let Some((id, name)) = accepted else {
-            let mut error = OOB_PREFIX.to_vec();
-            error.extend_from_slice(b"error Invalid connection token received.");
-            self.host.socket().send_datagram(state.address, &error);
-            self.disconnect(peer);
+        let address = state.address;
+        let hash = state.token_hash;
+        let accepted = connect_fields(body).filter(|(guid, token)| {
+            token_hash(token) == hash
+                && !self.peers.values().any(|other| {
+                    (other.address == address && other.player.is_some())
+                        || other.waiting.as_ref().is_some_and(|waiting| {
+                            waiting.token == *token || other.address == address
+                        })
+                })
+                && self.sessions.validate_pending(address, guid, token)
+        });
+        let Some((guid, token)) = accepted else {
+            self.reject(peer, "Invalid connection token received.");
             return;
         };
-        let response = connect_ok(id, self.host_player.as_ref());
-        state.player = Some(Player { id, name });
-        state.last_packet = Instant::now();
+        let now = Instant::now();
+        let state = self.peers.get_mut(&peer).expect("peer was checked above");
+        state.waiting = Some(WaitingConnection {
+            guid,
+            token,
+            started: now,
+        });
+        state.last_packet = now;
+        self.waiting_order.push_back(peer);
 
         let connection = self.host.peer_mut(peer);
         connection.set_throttle(1000, 32, 0);
         connection.set_timeout(10_000_000, 10_000_000, 30_000);
-        if connection.send(GAME_CHANNEL, &response).is_err() {
+    }
+
+    fn release_waiters(&mut self) {
+        while self.host_player.is_some() || !self.peers.values().any(|state| state.player.is_some())
+        {
+            let Some(peer) = self.waiting_order.pop_front() else {
+                return;
+            };
+            self.activate(peer);
+        }
+    }
+
+    fn activate(&mut self, peer: PeerID) {
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        let Some(waiting) = state.waiting.take() else {
+            return;
+        };
+        let Some((id, name)) = self
+            .sessions
+            .connect(state.address, &waiting.guid, &waiting.token)
+        else {
+            self.reject(peer, "Invalid connection token received.");
+            return;
+        };
+
+        state.player = Some(Player { id, name });
+        state.last_packet = Instant::now();
+        let response = connect_ok(id, self.host_player.as_ref());
+        if self
+            .host
+            .peer_mut(peer)
+            .send(GAME_CHANNEL, &response)
+            .is_err()
+        {
             self.disconnect(peer);
             return;
         }
+        if self.trace_enabled {
+            let host = self.host_player.as_ref().map(|host| host.net_id);
+            eprintln!("FiveM legacy peer admitted: player={id} host={host:?}");
+        }
         self.send_frame(peer);
         self.announce_join(peer);
+    }
+
+    fn reject(&mut self, peer: PeerID, reason: &str) {
+        if let Some(state) = self.peers.get(&peer) {
+            let mut error = OOB_PREFIX.to_vec();
+            error.extend_from_slice(b"error ");
+            error.extend_from_slice(reason.as_bytes());
+            self.host.socket().send_datagram(state.address, &error);
+        }
+        self.disconnect(peer);
     }
 
     fn send_frame(&mut self, peer: PeerID) {
@@ -211,17 +352,14 @@ impl GameHost {
         else {
             return;
         };
-        let joining_event = player_joining(joining);
-        for (&recipient, state) in &self.peers {
-            let Some(player) = &state.player else {
-                continue;
-            };
-            let _ = self
-                .host
-                .peer_mut(recipient)
-                .send(GAME_CHANNEL, &joining_event);
-            let player_event = player_joining(player);
-            let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &player_event);
+        self.broadcast(&player_event(b"onPlayerJoining\0", joining));
+        let recipient = self.host.peer_mut(peer);
+        for player in self
+            .peers
+            .values()
+            .filter_map(|state| state.player.as_ref())
+        {
+            let _ = recipient.send(GAME_CHANNEL, &player_event(b"onPlayerJoining\0", player));
         }
     }
 
@@ -244,13 +382,16 @@ impl GameHost {
             net_id: player.id,
             net_base,
         });
-        let packet = message(
-            "msgIHost",
-            &[&player.id.to_le_bytes(), &net_base.to_le_bytes()],
-        );
+        if self.trace_enabled {
+            eprintln!("FiveM legacy host elected: player={}", player.id);
+        }
+        self.broadcast(&host_change(player.id, net_base));
+    }
+
+    fn broadcast(&mut self, packet: &Packet) {
         for (&recipient, state) in &self.peers {
             if state.player.is_some() {
-                let _ = self.host.peer_mut(recipient).send(GAME_CHANNEL, &packet);
+                let _ = self.host.peer_mut(recipient).send(GAME_CHANNEL, packet);
             }
         }
     }
@@ -259,14 +400,22 @@ impl GameHost {
         let mut expired = Vec::new();
         let mut frames = Vec::new();
         for (&peer, state) in &self.peers {
-            if state.last_packet.elapsed() >= PEER_TIMEOUT {
-                expired.push(peer);
+            let waiting_timed_out = state
+                .waiting
+                .as_ref()
+                .is_some_and(|waiting| waiting.started.elapsed() >= HOST_WAIT_TIMEOUT);
+            if waiting_timed_out || state.last_packet.elapsed() >= PEER_TIMEOUT {
+                expired.push((peer, waiting_timed_out));
             } else if state.player.is_some() && state.last_frame.elapsed() >= FRAME_INTERVAL {
                 frames.push(peer);
             }
         }
-        for peer in expired {
-            self.disconnect(peer);
+        for (peer, waiting_timed_out) in expired {
+            if waiting_timed_out {
+                self.reject(peer, "Timed out waiting for the game host.");
+            } else {
+                self.disconnect(peer);
+            }
         }
         for peer in frames {
             self.send_frame(peer);
@@ -279,25 +428,51 @@ impl GameHost {
     }
 
     fn remove(&mut self, peer: PeerID) {
-        if let Some(state) = self.peers.remove(&peer)
-            && let Some(player) = state.player
-        {
-            self.sessions.disconnect(state.address, player.id);
+        let Some(state) = self.peers.remove(&peer) else {
+            return;
+        };
+        if let Some(waiting) = state.waiting {
+            self.waiting_order.retain(|queued| *queued != peer);
+            self.sessions
+                .cancel_pending(state.address, &waiting.guid, &waiting.token);
         }
+        let Some(player) = state.player else {
+            return;
+        };
+        self.sessions.disconnect(state.address, player.id);
+        if self.trace_enabled {
+            eprintln!(
+                "FiveM legacy peer disconnected: player={} routes_received={} routes_forwarded={} forwarded_bytes={}",
+                player.id,
+                state.routes.received,
+                state.routes.forwarded,
+                state.routes.forwarded_bytes
+            );
+        }
+
         if self
             .host_player
             .as_ref()
             .is_some_and(|host| host.peer == peer)
         {
             self.host_player = None;
+            self.broadcast(&host_change(u16::MAX, u32::from(u16::MAX)));
         }
+        self.broadcast(&player_event(b"onPlayerDropped\0", &player));
     }
 }
 
 impl Drop for GameHost {
     fn drop(&mut self) {
-        while let Some(&peer) = self.peers.keys().next() {
-            self.disconnect(peer);
+        for (peer, state) in self.peers.drain() {
+            if let Some(waiting) = state.waiting {
+                self.sessions
+                    .cancel_pending(state.address, &waiting.guid, &waiting.token);
+            }
+            if let Some(player) = state.player {
+                self.sessions.disconnect(state.address, player.id);
+            }
+            self.host.peer_mut(peer).disconnect_now(0);
         }
     }
 }
@@ -380,6 +555,15 @@ fn read_message(packet: &[u8]) -> Option<(u32, &[u8])> {
     Some((u32::from_le_bytes(kind.try_into().ok()?), body))
 }
 
+fn read_route(body: &[u8]) -> Option<(u16, &[u8])> {
+    let (header, payload) = body.split_at_checked(4)?;
+    if payload.is_empty() || payload.len() > usize::from(u16::MAX) {
+        return None;
+    }
+    let destination = u16::from_le_bytes(*header.first_chunk::<2>()?);
+    Some((destination, payload))
+}
+
 fn connect_fields(body: &[u8]) -> Option<(String, String)> {
     if body.len() > 1024 {
         return None;
@@ -422,8 +606,11 @@ fn connect_ok(id: u16, host: Option<&HostPlayer>) -> Packet {
     Packet::reliable(response)
 }
 
-fn player_joining(player: &Player) -> Packet {
-    let event = b"onPlayerJoining\0";
+fn host_change(id: u16, base: u32) -> Packet {
+    message("msgIHost", &[&id.to_le_bytes(), &base.to_le_bytes()])
+}
+
+fn player_event(event: &[u8], player: &Player) -> Packet {
     let args = rmp_serde::to_vec(&(player.id, &player.name, u32::MAX))
         .expect("player fields serialize to MessagePack");
     message(
@@ -442,6 +629,17 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, UdpSocket as StdUdpSocket};
 
+    #[test]
+    fn route_statistics_distinguish_rejected_and_forwarded_packets() {
+        let mut routes = RouteStats::default();
+        assert_eq!(routes.record(None), None);
+        assert_eq!(routes.record(Some((2, 15))), Some(2));
+        assert_eq!(routes.record(Some((2, 3))), None);
+        assert_eq!(routes.received, 3);
+        assert_eq!(routes.forwarded, 2);
+        assert_eq!(routes.forwarded_bytes, 18);
+    }
+
     async fn next_packet(client: &mut Host<StdUdpSocket>) -> (u8, Packet) {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -458,20 +656,12 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn admits_an_enet_peer_and_exchanges_legacy_game_packets() {
-        let local = Ipv4Addr::LOCALHOST;
-        let server = UdpSocket::bind((local, 0)).await.unwrap();
-        let server_address = server.local_addr().unwrap();
-        let sessions = Sessions::default();
-        let token = sessions
-            .admit(local.into(), 42, "Local".to_owned())
-            .unwrap();
-        let server_task = tokio::spawn(Transport::new(sessions.clone()).run(
-            server,
-            Discovery::new("Test", "Test", "Test", "1".into(), 0),
-        ));
-        let socket = StdUdpSocket::bind((local, 0)).unwrap();
+    async fn connect_client(
+        server_address: SocketAddr,
+        token: &str,
+        guid: u64,
+    ) -> (Host<StdUdpSocket>, PeerID) {
+        let socket = StdUdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut client = Host::new(
             socket,
             HostSettings {
@@ -481,9 +671,8 @@ mod tests {
             },
         )
         .unwrap();
-
         let peer = client
-            .connect(server_address, 2, token_hash(&token))
+            .connect(server_address, 2, token_hash(token))
             .unwrap()
             .id();
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -501,63 +690,203 @@ mod tests {
         .unwrap();
 
         let mut data = HANDSHAKE.to_le_bytes().to_vec();
-        data.extend_from_slice(format!("token={token}&guid=42").as_bytes());
+        data.extend_from_slice(format!("token={token}&guid={guid}").as_bytes());
         client
             .peer_mut(peer)
             .send(GAME_CHANNEL, &Packet::reliable(data))
             .unwrap();
+        (client, peer)
+    }
 
-        let (channel, packet) = next_packet(&mut client).await;
-        assert_eq!(channel, GAME_CHANNEL);
-        assert_eq!(packet.data(), b"\x01\0\0\0 1 -1 -1 -1 -1");
-        let (channel, packet) = next_packet(&mut client).await;
-        assert_eq!(channel, GAME_CHANNEL);
-        assert_eq!(
-            read_message(packet.data()),
-            Some((packet_type("msgFrame"), &[0; 6][..]))
-        );
-        let (channel, packet) = next_packet(&mut client).await;
-        assert_eq!(channel, GAME_CHANNEL);
-        let (kind, body) = read_message(packet.data()).unwrap();
-        assert_eq!(kind, packet_type("msgNetEvent"));
-        assert_eq!(&body[..4], &[255, 255, 16, 0]);
-        assert_eq!(&body[4..20], b"onPlayerJoining\0");
-        assert_eq!(
-            rmp_serde::from_slice::<(u16, String, u32)>(&body[20..]).unwrap(),
-            (1, "Local".into(), u32::MAX)
-        );
-
-        client
-            .peer_mut(peer)
-            .send(
-                GAME_CHANNEL,
-                &message("msgIHost", &[&123_u32.to_le_bytes()]),
-            )
-            .unwrap();
-        let (channel, packet) = loop {
-            let (channel, packet) = next_packet(&mut client).await;
-            if read_message(packet.data()).unwrap().0 == packet_type("msgIHost") {
-                break (channel, packet);
-            }
-        };
-        assert_eq!(channel, GAME_CHANNEL);
-        assert_eq!(
-            read_message(packet.data()).unwrap().1,
-            &[1, 0, 123, 0, 0, 0]
-        );
-
-        client
-            .peer_mut(peer)
-            .send(GAME_CHANNEL, &message("msgIQuit", &[b"Leaving\0"]))
-            .unwrap();
+    async fn next_kind(client: &mut Host<StdUdpSocket>, kind: u32) -> (u8, Packet) {
         tokio::time::timeout(Duration::from_secs(3), async {
-            while sessions.authorizes_http(local.into(), &token) {
-                let _ = client.service().unwrap();
-                tokio::time::sleep(Duration::from_millis(5)).await;
+            loop {
+                let (channel, packet) = next_packet(client).await;
+                if read_message(packet.data()).is_some_and(|(received, _)| received == kind) {
+                    break (channel, packet);
+                }
             }
         })
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    fn assert_player_event(packet: &Packet, event: &[u8], id: u16, name: &str) {
+        let (kind, body) = read_message(packet.data()).unwrap();
+        assert_eq!(kind, packet_type("msgNetEvent"));
+        assert_eq!(&body[..2], &u16::MAX.to_le_bytes());
+        assert_eq!(&body[2..4], &(event.len() as u16).to_le_bytes());
+        assert_eq!(&body[4..4 + event.len()], event);
+        assert_eq!(
+            rmp_serde::from_slice::<(u16, String, u32)>(&body[4 + event.len()..]).unwrap(),
+            (id, name.into(), u32::MAX)
+        );
+    }
+
+    fn claim_host(client: &mut Host<StdUdpSocket>, peer: PeerID, base: u32) {
+        client
+            .peer_mut(peer)
+            .send(GAME_CHANNEL, &message("msgIHost", &[&base.to_le_bytes()]))
+            .unwrap();
+        client.flush();
+    }
+
+    async fn assert_host_change(client: &mut Host<StdUdpSocket>, id: u16, base: u32) {
+        let (channel, packet) = next_kind(client, packet_type("msgIHost")).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        assert_eq!(packet.data(), host_change(id, base).data());
+    }
+
+    async fn assert_waiting(client: &mut Host<StdUdpSocket>) {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), next_packet(client))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn routes_between_two_real_enet_peers_and_allows_host_migration() {
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await.unwrap();
+        let server_address = server.local_addr().unwrap();
+        let sessions = Sessions::new(2);
+        let first_token = sessions.admit(local.into(), 42, "First".into()).unwrap();
+        let second_token = sessions.admit(local.into(), 43, "Second".into()).unwrap();
+        let server_task = tokio::spawn(Transport::new(sessions.clone()).run(
+            server,
+            Discovery::new("Test", "Test", "Test", "2".into(), 0),
+        ));
+
+        let (mut first, first_peer) = connect_client(server_address, &first_token, 42).await;
+        let (channel, first_handshake) = next_kind(&mut first, HANDSHAKE).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        assert_eq!(first_handshake.data(), b"\x01\0\0\0 1 -1 -1 -1 -1");
+        let (channel, frame) = next_kind(&mut first, packet_type("msgFrame")).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        assert_eq!(read_message(frame.data()).unwrap().1, &[0; 6]);
+        for _ in 0..2 {
+            let (_, event) = next_kind(&mut first, packet_type("msgNetEvent")).await;
+            assert_player_event(&event, b"onPlayerJoining\0", 1, "First");
+        }
+        let (mut second, second_peer) = connect_client(server_address, &second_token, 43).await;
+        second
+            .peer_mut(second_peer)
+            .send(DATA_CHANNEL, &message("msgEnd", &[]))
+            .unwrap();
+        assert_waiting(&mut second).await;
+        assert_eq!(sessions.connected_players(), [(1, "First".into())]);
+
+        claim_host(&mut first, first_peer, 123);
+        assert_host_change(&mut first, 1, 123).await;
+        let (channel, second_handshake) = next_kind(&mut second, HANDSHAKE).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        assert_eq!(second_handshake.data(), b"\x01\0\0\0 2 1 123 -1 -1");
+        let (_, second_event) = next_kind(&mut first, packet_type("msgNetEvent")).await;
+        assert_player_event(&second_event, b"onPlayerJoining\0", 2, "Second");
+        let (_, first_announcement) = next_kind(&mut second, packet_type("msgNetEvent")).await;
+        assert_player_event(&first_announcement, b"onPlayerJoining\0", 2, "Second");
+        let mut known_ids = Vec::new();
+        for _ in 0..2 {
+            let (_, event) = next_kind(&mut second, packet_type("msgNetEvent")).await;
+            let body = read_message(event.data()).unwrap().1;
+            let id = rmp_serde::from_slice::<(u16, String, u32)>(&body[20..])
+                .unwrap()
+                .0;
+            let name = if id == 1 { "First" } else { "Second" };
+            assert_player_event(&event, b"onPlayerJoining\0", id, name);
+            known_ids.push(id);
+        }
+        known_ids.sort_unstable();
+        assert_eq!(known_ids, [1, 2]);
+
+        for (destination, payload) in [
+            (1, b"no loopback".as_slice()),
+            (999, b"no broadcast".as_slice()),
+            (2, b"".as_slice()),
+            (2, b"live".as_slice()),
+        ] {
+            let request = message(
+                "msgRoute",
+                &[&u16::to_le_bytes(destination), &[255, 255], payload],
+            );
+            first
+                .peer_mut(first_peer)
+                .send(DATA_CHANNEL, &request)
+                .unwrap();
+        }
+        first.flush();
+        let (channel, routed) = next_kind(&mut second, packet_type("msgRoute")).await;
+        assert_eq!(channel, DATA_CHANNEL);
+        assert_eq!(read_message(routed.data()).unwrap().1, b"\x01\0\x04\0live");
+        second
+            .peer_mut(second_peer)
+            .send(
+                DATA_CHANNEL,
+                &message("msgRoute", &[&1_u16.to_le_bytes(), &[0, 0], b"back"]),
+            )
+            .unwrap();
+        second.flush();
+        let (channel, routed) = next_kind(&mut first, packet_type("msgRoute")).await;
+        assert_eq!(channel, DATA_CHANNEL);
+        assert_eq!(read_message(routed.data()).unwrap().1, b"\x02\0\x04\0back");
+
+        first
+            .peer_mut(first_peer)
+            .send(GAME_CHANNEL, &message("msgIQuit", &[b"Leaving\0"]))
+            .unwrap();
+        first.flush();
+        assert_host_change(&mut second, u16::MAX, u32::from(u16::MAX)).await;
+        let (channel, event) = next_kind(&mut second, packet_type("msgNetEvent")).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        assert_player_event(&event, b"onPlayerDropped\0", 1, "First");
+        assert!(!sessions.authorizes_http(local.into(), &first_token));
+        assert!(sessions.authorizes_http(local.into(), &second_token));
+
+        claim_host(&mut second, second_peer, 456);
+        assert_host_change(&mut second, 2, 456).await;
+
+        server_task.abort();
+        assert!(server_task.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn promotes_waiters_in_order_when_the_first_peer_quits_before_election() {
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await.unwrap();
+        let server_address = server.local_addr().unwrap();
+        let sessions = Sessions::new(3);
+        let first_token = sessions.admit(local.into(), 42, "First".into()).unwrap();
+        let second_token = sessions.admit(local.into(), 43, "Second".into()).unwrap();
+        let third_token = sessions.admit(local.into(), 44, "Third".into()).unwrap();
+        let server_task = tokio::spawn(Transport::new(sessions.clone()).run(
+            server,
+            Discovery::new("Test", "Test", "Test", "3".into(), 0),
+        ));
+
+        let (mut first, first_peer) = connect_client(server_address, &first_token, 42).await;
+        next_kind(&mut first, HANDSHAKE).await;
+        let (mut second, second_peer) = connect_client(server_address, &second_token, 43).await;
+        assert_waiting(&mut second).await;
+        let (mut third, _) = connect_client(server_address, &third_token, 44).await;
+        assert_waiting(&mut third).await;
+
+        first
+            .peer_mut(first_peer)
+            .send(GAME_CHANNEL, &message("msgIQuit", &[b"Leaving\0"]))
+            .unwrap();
+        first.flush();
+        let (channel, handshake) = next_kind(&mut second, HANDSHAKE).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        assert_eq!(handshake.data(), b"\x01\0\0\0 2 -1 -1 -1 -1");
+        assert_waiting(&mut third).await;
+        assert!(!sessions.authorizes_http(local.into(), &first_token));
+        assert_eq!(sessions.connected_players(), [(2, "Second".into())]);
+
+        claim_host(&mut second, second_peer, 456);
+        let (channel, handshake) = next_kind(&mut third, HANDSHAKE).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        assert_eq!(handshake.data(), b"\x01\0\0\0 3 2 456 -1 -1");
 
         server_task.abort();
         assert!(server_task.await.unwrap_err().is_cancelled());

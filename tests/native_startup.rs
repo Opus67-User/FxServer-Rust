@@ -296,7 +296,10 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     let directory = tempfile::tempdir()?;
     fs::create_dir(directory.path().join("resources"))?;
     let config = directory.path().join("server.toml");
-    fs::write(&config, "bind = '127.0.0.1:0'\nlocal_game = true\n")?;
+    fs::write(
+        &config,
+        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\n",
+    )?;
     let log_path = directory.path().join("stdout.log");
     let log = File::create(&log_path)?;
     let mut server = ServerProcess(
@@ -337,6 +340,26 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
 
     let (_, accepted) = request_http(address, "POST", "/client", "", init)?;
     let accepted: Value = serde_json::from_slice(&accepted)?;
+    let (_, second) = request_http(
+        address,
+        "POST",
+        "/client",
+        "",
+        "method=initConnect&name=Second+Probe&guid=43&protocol=12&gameName=gta5",
+    )?;
+    let second: Value = serde_json::from_slice(&second)?;
+    ensure!(second["token"].is_string() && accepted["token"] != second["token"]);
+    let (_, full) = request_http(
+        address,
+        "POST",
+        "/client",
+        "",
+        "method=initConnect&name=Third+Probe&guid=44&protocol=12&gameName=gta5",
+    )?;
+    let full: Value = serde_json::from_slice(&full)?;
+    ensure!(full["error"].is_string() && full.get("token").is_none());
+    ensure!(accepted["maxClients"] == 2);
+    ensure!(read_status_json(address, "/dynamic.json")?["sv_maxclients"] == "2");
     ensure!(accepted["netlibVersion"] == 2);
     ensure!(accepted["onesync"] == false);
     let token = accepted["token"].as_str().context("missing local token")?;

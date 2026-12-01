@@ -1,0 +1,192 @@
+[CmdletBinding()]
+param(
+    [string]$ServerAddress = '127.0.0.1:30120',
+    [string]$ClientLogDirectory,
+    [ValidateRange(1, 600)]
+    [int]$TimeoutSeconds = 120
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Get-LegacyClient {
+    param([int]$Port, [string]$LogDirectory)
+
+    $isSecond = $Port -eq 29300
+    $label = if ($isSecond) { 'Secondary FiveM client' } else { 'Primary FiveM client' }
+    $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+    if ($listeners.Count -ne 1) {
+        throw "$label requires one loopback DevCon listener on port $Port."
+    }
+    $process = Get-Process -Id $listeners[0].OwningProcess
+    $mode = if ($isSecond) { 'cl2_' } else { '' }
+    if ($process.ProcessName -notmatch "^FiveM_${mode}(b[0-9]+)_GTAProcess$" -or !$process.Path) {
+        throw "$label DevCon listener is not owned by the expected GTA V Legacy process."
+    }
+    $tag = "${mode}$($Matches[1])_GTAProcess"
+    $tag = $tag.Substring(0, [Math]::Min(14, $tag.Length))
+    if (!$LogDirectory) {
+        $appDirectory = [IO.FileInfo]::new($process.Path).Directory.Parent.Parent.Parent
+        $LogDirectory = Join-Path $appDirectory.FullName 'logs'
+    }
+    $candidates = Get-ChildItem -LiteralPath $LogDirectory -File -Filter 'CitizenFX_log_*.log' |
+        Where-Object { $_.CreationTimeUtc -ge $process.StartTime.ToUniversalTime().AddMinutes(-5) } |
+        Sort-Object CreationTimeUtc -Descending
+    $tagPattern = '\]\s+\[' + [regex]::Escape($tag) + '\]'
+    $log = $candidates | Where-Object {
+        Select-String -LiteralPath $_.FullName -Pattern $tagPattern -Quiet
+    } | Select-Object -First 1
+    if (!$log) {
+        throw "$label has no matching CitizenFX log for this process."
+    }
+    @{
+        Label = $label
+        Port = $Port
+        Process = $process
+        Log = $log.FullName
+        Offset = $log.Length
+        Stage = 'waiting for connect'
+        PlayerId = 0
+        Observed = [System.Collections.Generic.HashSet[int]]::new()
+    }
+}
+
+function Invoke-ClientConnect {
+    param([hashtable]$Client, [string]$Endpoint)
+
+    $Client.Process.Refresh()
+    $listener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Client.Port -State Listen -ErrorAction SilentlyContinue)
+    if ($Client.Process.HasExited -or $listener.Count -ne 1 -or $listener[0].OwningProcess -ne $Client.Process.Id) {
+        throw "$($Client.Label) stopped owning the DevCon listener before connect."
+    }
+    $command = [Text.Encoding]::ASCII.GetBytes("connect $Endpoint")
+    $frame = [byte[]]::new(13 + $command.Length)
+    [Text.Encoding]::ASCII.GetBytes('CMND').CopyTo($frame, 0)
+    $frame[5] = 211
+    [BitConverter]::GetBytes([Net.IPAddress]::HostToNetworkOrder($frame.Length)).CopyTo($frame, 6)
+    $command.CopyTo($frame, 12)
+
+    $socket = [Net.Sockets.TcpClient]::new()
+    try {
+        $socket.Connect('127.0.0.1', $Client.Port)
+        $stream = $socket.GetStream()
+        $stream.Write($frame, 0, $frame.Length)
+    } finally {
+        $socket.Dispose()
+    }
+}
+
+function Read-NewClientLog {
+    param([hashtable]$Client)
+
+    $file = [IO.File]::Open($Client.Log, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        if ($file.Length -lt $Client.Offset) {
+            throw "$($Client.Label) log changed during the test."
+        }
+        $file.Position = $Client.Offset
+        $chunk = [byte[]]::new([int][Math]::Min($file.Length - $file.Position, 1048576))
+        if (!$chunk.Length) { return }
+        $count = $file.Read($chunk, 0, $chunk.Length)
+        if (!$count) { return }
+        $end = [Array]::LastIndexOf($chunk, [byte]10, $count - 1, $count)
+        if ($end -lt 0) { return }
+        $Client.Offset += $end + 1
+        [Text.Encoding]::UTF8.GetString($chunk, 0, $end + 1) -split '\r?\n'
+    } finally {
+        $file.Dispose()
+    }
+}
+
+function Update-ClientState {
+    param([hashtable]$Client)
+
+    foreach ($line in (Read-NewClientLog -Client $Client)) {
+        switch -Regex ($line) {
+            'OnConnectionProgress: Handshaking with server\.\.\.' {
+                $Client.Stage = 'HTTP handshake'
+            }
+            'Received connectOK: ServerID ([0-9]+), SlotID ([0-9]+), HostID ([0-9]+)' {
+                $Client.Stage = "ENet connected as player $($Matches[1]) with host $($Matches[3])"
+            }
+            'HostState transitioning from HS_[A-Z_]+ to (HS_[A-Z_]+)' {
+                $Client.Stage = $Matches[1]
+            }
+            '\[FxServer-Rust\] Local player spawned at Legion Square \(server ID ([0-9]+)\)' {
+                $Client.PlayerId = [int]$Matches[1]
+                $Client.Stage = "spawned as player $($Client.PlayerId)"
+            }
+            '\[FxServer-Rust\] Player ([0-9]+) observed remote player ([0-9]+)' {
+                if ([int]$Matches[1] -eq $Client.PlayerId) {
+                    [void]$Client.Observed.Add([int]$Matches[2])
+                }
+            }
+            '\[FxServer-Rust\] Spawn model did not load' {
+                throw "$($Client.Label) could not load its spawn model."
+            }
+            '\[FxServer-Rust\] Local player spawn could not be verified' {
+                throw "$($Client.Label) reported an unverified spawn."
+            }
+            'Process crash captured' {
+                throw "$($Client.Label) reported a crash after $($Client.Stage)."
+            }
+            'finalizing disconnect|server connection timed out' {
+                throw "$($Client.Label) disconnected after $($Client.Stage)."
+            }
+            'OnConnectionError:' {
+                throw "$($Client.Label) reported a connection error after $($Client.Stage)."
+            }
+        }
+    }
+
+    $Client.Process.Refresh()
+    if ($Client.Process.HasExited) {
+        throw "$($Client.Label) exited after $($Client.Stage)."
+    }
+}
+
+function Wait-ClientCondition {
+    param([hashtable[]]$Clients, [scriptblock]$Condition, [string]$Expected)
+
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        foreach ($client in $Clients) { Update-ClientState -Client $client }
+        if (& $Condition) { return }
+        Start-Sleep -Milliseconds 250
+    } while ($elapsed.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $stages = ($Clients | ForEach-Object { "$($_.Label) at $($_.Stage)" }) -join ', '
+    throw "Timed out waiting for $Expected. Last stages: $stages."
+}
+
+$gameAddress = $null
+if (![Net.IPEndPoint]::TryParse($ServerAddress, [ref]$gameAddress) -or
+    ![Net.IPAddress]::IsLoopback($gameAddress.Address) -or $gameAddress.Port -eq 0) {
+    throw 'ServerAddress must be a loopback IP endpoint with a nonzero port.'
+}
+
+$first = Get-LegacyClient -Port 29200 -LogDirectory $ClientLogDirectory
+$second = Get-LegacyClient -Port 29300 -LogDirectory $ClientLogDirectory
+if ($first.Process.Id -eq $second.Process.Id -or $first.Log -eq $second.Log) {
+    throw 'The test requires two distinct FiveM game processes and log files.'
+}
+
+Invoke-ClientConnect -Client $first -Endpoint $gameAddress.ToString()
+Wait-ClientCondition -Clients @($first) -Condition { $first.PlayerId -gt 0 } -Expected 'the first spawn'
+
+Invoke-ClientConnect -Client $second -Endpoint $gameAddress.ToString()
+Wait-ClientCondition -Clients @($first, $second) -Condition {
+    $second.PlayerId -gt 0 -and $first.PlayerId -ne $second.PlayerId -and
+        $first.Observed.Contains($second.PlayerId) -and $second.Observed.Contains($first.PlayerId)
+} -Expected 'both spawns and mutual player visibility'
+
+$players = Invoke-RestMethod -Uri "http://$gameAddress/players.json" -MaximumRedirection 0 -TimeoutSec 5
+$ids = @($players | ForEach-Object { $_.id })
+if ($first.PlayerId -notin $ids -or $second.PlayerId -notin $ids) {
+    throw 'The server roster did not confirm both observed players were still connected.'
+}
+
+[pscustomobject]@{
+    Server = $gameAddress.ToString()
+    PrimaryPlayerId = $first.PlayerId
+    SecondaryPlayerId = $second.PlayerId
+    MutualVisibility = $true
+}
