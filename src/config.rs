@@ -134,6 +134,8 @@ impl StartupState {
 pub(crate) struct ServerConfig {
     pub(crate) bind: SocketAddr,
     pub(crate) local_game: bool,
+    pub(crate) local_onesync: bool,
+    pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
@@ -151,6 +153,8 @@ impl Default for ServerConfig {
         Self {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
             local_game: false,
+            local_onesync: false,
+            onesync_dictionary: None,
             hostname: String::from("default FXServer"),
             gametype: None,
             mapname: None,
@@ -186,6 +190,12 @@ impl ServerConfig {
             config.resources_dir = directory.join(&config.resources_dir);
         }
 
+        if let Some(path) = config.onesync_dictionary.as_mut()
+            && path.is_relative()
+        {
+            *path = directory.join(&*path);
+        }
+
         Ok(config)
     }
 
@@ -209,11 +219,23 @@ impl ServerConfig {
         if self.local_game {
             for (name, value) in [
                 ("sv_lan", "true"),
-                ("onesync_enabled", "false"),
+                (
+                    "onesync_enabled",
+                    if self.local_onesync { "true" } else { "false" },
+                ),
                 ("sv_purelevel", "0"),
                 ("sv_scripthookallowed", "false"),
                 ("sv_enforcesteamauth", "false"),
                 ("sv_enhancedhostsupport", "false"),
+            ] {
+                variables.insert(name.into(), value.into());
+            }
+        }
+        if self.local_onesync {
+            for (name, value) in [
+                ("sv_defaultgamebuild", "3889"),
+                ("sv_enforcegamebuild", "3889"),
+                ("sv_replaceexetoswitchbuilds", "false"),
             ] {
                 variables.insert(name.into(), value.into());
             }
@@ -241,12 +263,24 @@ impl ServerConfig {
 
     fn validate(&self) -> Result<()> {
         ensure!(
+            !self.local_onesync || self.local_game,
+            "local_onesync requires local_game"
+        );
+        ensure!(
+            !self.local_onesync || self.onesync_dictionary.is_some(),
+            "local_onesync requires an onesync_dictionary path"
+        );
+        ensure!(
             !self.local_game || self.bind.ip().to_canonical().is_loopback(),
             "local_game requires a loopback bind address"
         );
         ensure!(
             (1..=MAX_CLIENTS).contains(&self.max_clients()),
             "max_clients must be between 1 and {MAX_CLIENTS}"
+        );
+        ensure!(
+            !self.local_onesync || self.max_clients() <= 2,
+            "local_onesync supports at most two players"
         );
         ensure!(
             !self.local_game || self.max_clients() <= MAX_LEGACY_CLIENTS,
@@ -326,6 +360,30 @@ mod tests {
     }
 
     #[test]
+    fn configures_the_local_onesync_preset_for_the_3889_executable() -> Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("server.local-onesync.toml");
+        let config = ServerConfig::load(&path)?;
+        assert!(config.local_onesync);
+        assert!(config.bind.ip().is_loopback());
+        assert_eq!(config.max_clients(), 2);
+        assert_eq!(
+            config.onesync_dictionary.as_deref(),
+            Some(
+                path.parent()
+                    .unwrap()
+                    .join("onesync-dictionary.bin")
+                    .as_path()
+            )
+        );
+        let convars = config.startup_convars();
+        assert_eq!(convars["onesync_enabled"], "true");
+        assert_eq!(convars["sv_defaultgamebuild"], "3889");
+        assert_eq!(convars["sv_enforcegamebuild"], "3889");
+        assert_eq!(convars["sv_replaceexetoswitchbuilds"], "false");
+        Ok(())
+    }
+
+    #[test]
     fn rejects_invalid_settings() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("server.toml");
@@ -339,6 +397,7 @@ mod tests {
                 "local_game = true\nmax_clients = 33",
                 "local_game max_clients must be at most",
             ),
+            ("local_onesync = true", "local_onesync requires local_game"),
             ("max_clients = 0", "max_clients"),
             ("max_clients = 2050", "max_clients"),
             ("resources_dir = ''", "resources_dir"),

@@ -2,6 +2,8 @@
 param(
     [string]$ServerAddress = '127.0.0.1:30120',
     [string]$ClientLogDirectory,
+    [ValidateRange(1, 100000)]
+    [int]$ExpectedGameBuild,
     [ValidateRange(1, 600)]
     [int]$TimeoutSeconds = 120
 )
@@ -21,6 +23,9 @@ function Get-LegacyClient {
     $mode = if ($isSecond) { 'cl2_' } else { '' }
     if ($process.ProcessName -notmatch "^FiveM_${mode}(b[0-9]+)_GTAProcess$" -or !$process.Path) {
         throw "$label DevCon listener is not owned by the expected GTA V Legacy process."
+    }
+    if ($ExpectedGameBuild -and $Matches[1] -ne "b$ExpectedGameBuild") {
+        throw "$label is running $($Matches[1]); expected b$ExpectedGameBuild."
     }
     $tag = "${mode}$($Matches[1])_GTAProcess"
     $tag = $tag.Substring(0, [Math]::Min(14, $tag.Length))

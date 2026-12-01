@@ -1,0 +1,8 @@
+bind = "127.0.0.1:30124"
+local_game = true
+local_onesync = true
+onesync_dictionary = "onesync-dictionary.bin"
+max_clients = 2
+hostname = "FxServer-Rust Local OneSync"
+resources_dir = "resources"
+start_resources = []

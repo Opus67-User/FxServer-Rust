@@ -94,6 +94,31 @@ pub(crate) fn time_sync(request: &[u8], server_elapsed_ms: u32) -> Option<[u8; 1
     Some(reply)
 }
 
+#[cfg(windows)]
+pub(in crate::server) fn clock_millis() -> u64 {
+    use std::sync::LazyLock;
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+
+    static FREQUENCY: LazyLock<u64> = LazyLock::new(|| {
+        let mut frequency = 0;
+        let result = unsafe { QueryPerformanceFrequency(&mut frequency) };
+        assert!(result != 0 && frequency > 0);
+        frequency as u64
+    });
+
+    let mut counter = 0;
+    let result = unsafe { QueryPerformanceCounter(&mut counter) };
+    assert!(result != 0 && counter >= 0);
+    (u128::from(counter as u64) * 1000 / u128::from(*FREQUENCY)) as u64
+}
+
+#[cfg(not(windows))]
+pub(in crate::server) fn clock_millis() -> u64 {
+    crate::SERVER_START.elapsed().as_millis() as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

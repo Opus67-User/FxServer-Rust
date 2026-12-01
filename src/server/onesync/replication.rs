@@ -486,9 +486,6 @@ impl PlayerTree {
         let additional = mode == UPDATE && reader.read(1)? != 0;
         let mut next = self.nodes.clone();
         PLAYER_TREE.parse(&mut reader, mode, additional, &mut next)?;
-        if reader.remaining() >= 8 {
-            return None;
-        }
         if next.iter().flatten().map(|node| node.len).sum::<usize>() > MAX_TREE_BITS {
             return None;
         }
@@ -791,6 +788,7 @@ mod tests {
         assert!(tree.apply(UPDATE, &client_update(0b10101)).is_some());
         let mut repeated = client_update(0b10101);
         *repeated.last_mut().unwrap() |= 1;
+        repeated.push(0x5a);
         assert!(tree.apply(UPDATE, &repeated).is_some());
         assert!(tree.apply(UPDATE, &[0b10110000]).is_none());
         let packet = tree.encode(UPDATE, false).unwrap();

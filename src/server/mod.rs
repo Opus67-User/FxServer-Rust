@@ -1,6 +1,7 @@
 mod client;
 mod client_resources;
 mod discovery;
+mod onesync;
 mod sessions;
 mod status;
 mod transport;
@@ -20,6 +21,15 @@ use crate::{
 };
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
+    let onesync = if config.local_onesync {
+        let path = config
+            .onesync_dictionary
+            .as_deref()
+            .context("local_onesync requires an onesync_dictionary path")?;
+        Some(onesync::OneSync::new(path)?)
+    } else {
+        None
+    };
     let catalog =
         ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
     let listener = TcpListener::bind(config.bind)
@@ -38,7 +48,11 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         .local_game
         .then(|| sessions::Sessions::new(config.max_clients()));
     let (status, discovery) = status::router(state, &started_resources, sessions.clone());
-    let app = status.merge(client::router(sessions.clone(), address));
+    let app = status.merge(client::router(
+        sessions.clone(),
+        address,
+        config.local_onesync,
+    ));
     println!(
         "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
         catalog.names().count()
@@ -59,6 +73,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         match sessions {
             Some(sessions) => {
                 transport::Transport::new(sessions)
+                    .with_onesync(onesync)
                     .run(udp, discovery)
                     .await
             }

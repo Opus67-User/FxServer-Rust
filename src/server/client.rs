@@ -23,15 +23,17 @@ type Fields<'a> = BTreeMap<Cow<'a, str>, Cow<'a, str>>;
 struct ClientState {
     sessions: Option<Sessions>,
     file_server: String,
+    onesync: bool,
 }
 
-pub(super) fn router(sessions: Option<Sessions>, address: SocketAddr) -> Router {
+pub(super) fn router(sessions: Option<Sessions>, address: SocketAddr, onesync: bool) -> Router {
     Router::new()
         .route("/client", any(handle))
         .route("/files/{resource}/{file}", get(download))
         .with_state(ClientState {
             sessions,
             file_server: format!("http://{address}/files"),
+            onesync,
         })
 }
 
@@ -62,7 +64,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
     }
 
     let (value, line_ending) = match field(&fields, "method") {
-        Some("initConnect") => (init_connect(&fields, local_session), "\r\n"),
+        Some("initConnect") => (init_connect(&fields, local_session, state.onesync), "\r\n"),
         Some("getEndpoints") => {
             let value = match field(&fields, "token") {
                 Some(token) => match local_session {
@@ -100,6 +102,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
 fn init_connect(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
+    onesync: bool,
 ) -> Value {
     let (Some(name), Some(guid), Some(version)) = (
         field(fields, "name"),
@@ -140,7 +143,7 @@ fn init_connect(
             "pure": 0,
             "sH": false,
             "enhancedHostSupport": false,
-            "onesync": false,
+            "onesync": onesync,
             "onesync_big": false,
             "onesync_lh": false,
             "onesync_population": false,
