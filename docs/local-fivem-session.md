@@ -28,3 +28,26 @@ legacy game host. Public signed admission, multiplayer replication, and
 general resource packaging remain separate work. The
 [Cfx.re server commands](https://docs.fivem.net/docs/server-manual/server-commands/#sv_lan-truefalse)
 describe the reference LAN mode.
+
+## Two-client multiplayer verification
+
+The Windows FiveM 38781/canary and GTA V Legacy 3889 test used a normal
+FiveM process and a second process started with `-cl2`, both against
+`127.0.0.1:30120`. The prototype uses legacy peer routing.
+
+- Before the host startup gate, both clients received separate IDs and
+  recorded local spawns. Both initially tried to host and the session
+  became unstable.
+- With the startup gate, the first client received server ID 1, elected
+  itself host, and verified its spawn. The second received server ID 2
+  and host ID 1. The server reported two concurrent connected players.
+- The second client reached `HS_START_JOINING` but did not complete the
+  GTA session join. The client processes encountered launch or GTA crash
+  errors during retries. The live test did not verify both players
+  spawned in a shared world or observing each other.
+
+The automated tests use two independent ENet peers to verify startup
+queuing, peer routing in both directions, disconnect cleanup, and a
+surviving peer's host election. These tests run in debug and release.
+The [FiveM two-client guide](https://docs.fivem.net/docs/client-manual/running-two-fivem-clients/)
+documents the second-instance launch option.
