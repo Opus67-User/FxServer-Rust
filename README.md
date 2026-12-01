@@ -55,7 +55,8 @@ feature_enabled = "true"
 
 Use `fxmanifest.lua` or `__resource.lua` inside a resource directory. Shared
 scripts run before server scripts. Script declarations accept local paths
-and globs such as `scripts/**/*.lua`.
+and globs such as `scripts/**/*.lua`. An explicit reference such as
+`@other_resource/scripts/init.lua` loads a script into the declaring resource's VM.
 
 ## Lua startup and HTTP status
 
@@ -96,6 +97,8 @@ python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\tar
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --kvp-misses --output kvp-misses.json
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --dispatch-only --output dispatch.json
 ```
+
+[Historical same-host comparison](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
 
 ## Development
 

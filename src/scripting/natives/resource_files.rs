@@ -261,10 +261,13 @@ mod tests {
             "provide 'probe_alias'\ntags {'one', 'two'}\ntag 'three' { text = 'value' }\nserver_script 'server.lua'",
         )?;
         fs::write(resources.join("probe/seed.bin"), b"A\0B\xff\n")?;
-        fs::write(resources.join("peer/fxmanifest.lua"), "description 'Peer'")?;
+        fs::write(
+            resources.join("peer/fxmanifest.lua"),
+            "description 'Peer'\nprovide 'peer_alias'",
+        )?;
         fs::write(
             resources.join("readonly/fxmanifest.lua"),
-            "description 'Read only'",
+            "description 'Read only'\nprovide 'readonly_alias'",
         )?;
         fs::write(resources.join("readonly/seed.txt"), "readable")?;
         fs::write(
@@ -296,8 +299,11 @@ assert(SaveResourceFile(current, "invalid.bin", "data", 9) == false)
 assert(SaveResourceFile(current, "nonexistent/data.bin", "data", -1) == false)
 assert(SaveResourceFile("unknown", "data.bin", "data", -1) == false)
 assert(SaveResourceFile("readonly", "denied.bin", "data", -1) == false)
+assert(SaveResourceFile("readonly_alias", "denied.bin", "data", -1) == false)
 assert(SaveResourceFile(current, "../readonly/denied.bin", "data", -1) == false)
 assert(SaveResourceFile("peer", "granted.bin", "data", -1) == 1)
+assert(SaveResourceFile("peer_alias", "granted.bin", "x\0y", 3) == 1)
+assert(LoadResourceFile("peer", "granted.bin") == "x\0y")
 file_tests_done = true
 "#,
         )?;
@@ -312,7 +318,7 @@ file_tests_done = true
         let globals = runtime.resources[0]._lua.globals();
         assert!(globals.get::<bool>("file_tests_done")?);
         assert_eq!(fs::read(resources.join("probe/payload.bin"))?, b"");
-        assert_eq!(fs::read(resources.join("peer/granted.bin"))?, b"data");
+        assert_eq!(fs::read(resources.join("peer/granted.bin"))?, b"x\0y");
         assert!(!resources.join("readonly/denied.bin").exists());
         assert!(!resources.join("probe/invalid.bin").exists());
         Ok(())

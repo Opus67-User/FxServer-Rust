@@ -33,14 +33,19 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **18 of 385** canonical natives in
-the startup runtime. The other 367 are pending.
+The Rust server has named Lua bindings for **41 of 385** canonical natives in
+the startup runtime. The other 344 are pending.
+
+The startup test checks that every canonical name marked in the TODO
+checklist resolves to a Lua function and that every registered canonical
+entry is marked.
 
 | Lua natives | Behavior covered locally |
 | --- | --- |
 | `GetCurrentResourceName`, `GetResourceState` | Owning resource, startup states, and manifest `provide` aliases. Runtime stop and restart transitions remain pending. |
 | `IsDuplicityVersion`, `GetGameName`, `GetGameBuildNumber`, `GetHashKey` | Server identity, build and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
 | `GetGameTimer` | Elapsed monotonic server time in integer milliseconds, shared across Lua resource VMs. |
+| `GetInstanceId` | Opaque pseudorandom integer per Lua resource VM, using the Windows reference range of 0 through 32767. |
 | `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration in Windows registry order and a snapshot shared across Lua VMs. |
 | `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
@@ -65,11 +70,67 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | Named Rust bindings are registered as Lua globals. The scheduler, event and export helpers, and hash invocation are pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 40 hashes. The scheduler, event and export helpers remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
 [Lua scheduler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua) · [Lua native loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/natives_loader.lua) · [Node.js host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-node/src/NodeScriptRuntime.cpp) · [C# host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-mono-v2/src/MonoScriptRuntime.cpp)
+
+### CfxLua host probe
+
+The [host fixture](../tests/fixtures/cfxlua_host_probe/) ran on Windows
+FXServer 38781 and the Rust startup executable. Both produced all 23
+observations. Four matched and 19 reflected the runtime differences below.
+
+| Area | Stock observation | Rust observation |
+| --- | --- | --- |
+| Manifest scripts | Shared code ran before server code and the native reported the current resource name. | Both observations matched. |
+| Vectors | `vector3` was available, reported its Cfx type, and supported component arithmetic. | The constructor was absent. |
+| JSON | The runtime module round-tripped a boolean, an integer, and a string. | The module was absent in the resource VM. |
+| MessagePack | The runtime module round-tripped an integer, `false`, and a string containing a NUL byte. | The module was absent in the resource VM. |
+| Loading | `load` evaluated a text chunk. `loadfile` and `dofile` were absent. | All three functions were absent. The two file-loader observations matched. |
+| Errors | `xpcall` caught the original message and `debug.traceback` included the stack heading and the script name. | `xpcall` and `debug` were absent. |
+
+Run `cargo run --locked -- tests/cfxlua-host-probe.toml` locally. For the
+stock comparison, put the same `cfxlua_host_probe` directory under
+`resources` and run `ensure cfxlua_host_probe`. Capture the
+`[cfxlua-host] value` records through the completion marker on both servers.
+The fixture prints value types and hex-encodes strings to preserve binary
+observations.
+[Stock Lua library registration and bootstrap](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
+
+## Bundled system resources
+
+The Windows 38781 artifact ships four resources under
+`citizen/system_resources`. A server launched with `+exec` scans the instance's
+`resources` directory first and then its bundled system directory. The extended
+stock parity run enumerated all four and reported startup for its two local
+fixtures.
+[Windows packaging](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/tools/ci/psm1/cfxPackServer.psm1#L17-L20) · [Registry scan](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp#L159-L171)
+
+| Resource | Role | Stock startup |
+| --- | --- | --- |
+| `chat` | Baseline in-game NUI chat with client and server Lua scripts. | Starts on a resource request such as `ensure chat`. The scan selects bundled `chat` by default and selects local `chat` when `resources_useSystemChat` is false. [Chat manifest](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/resources/chat/fxmanifest.lua) · [Scan filters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResourceList.cpp#L37-L100) |
+| `monitor` | txAdmin 8.1.2, the web and in-game server management platform. | For normal launches without `+exec`, the launcher selects the dedicated monitor component, which sets `monitorMode` and starts the bundled resource directly. For the game-server launch, the presence of `txAdminServerMode` in the global console context triggers `start monitor` before the configured command list executes. [Pinned txAdmin artifact](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/manifest.json) · [Launcher](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/server/launcher/src/Server.cpp#L53-L63) · [Dedicated monitor](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-monitor/src/MonitorInstance.cpp#L199-L203) · [Monitor startup](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-monitor/src/MonitorInstance.cpp#L275-L291) · [Game-server startup](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-main/src/ServerInstance.cpp#L230-L255) |
+| `yarn` | Registers a JavaScript build task that installs a resource's `package.json` dependencies when the installation marker is missing or stale. | Starts on a resource request or as a manifest dependency, including when `webpack` starts. [Yarn build task](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/resources/yarn/yarn_builder.js) |
+| `webpack` | Registers a JavaScript build task that builds assets identified by `webpack_config` metadata. | Starts on a resource request or as a manifest dependency. Its manifest declares `yarn`, which the dependency loader starts first. [Webpack build task](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/resources/webpack/webpack_builder.js) · [Webpack manifest](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/system-resources/resources/webpack/fxmanifest.lua) · [Dependency loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceDependencyLoader.cpp#L25-L88) |
+
+The bundled `monitor/entrypoint.js` loads the txAdmin dashboard when
+`monitorMode` is `true` and loads the game server's heap reporter when
+`txAdminServerMode` is `true`. The startup trigger in the game-server source
+checks for the entry's presence. The scan reserves `yarn` and `webpack` for the
+system directory, and their registered build tasks can run when a resource
+starts.
+[Scan filters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResourceList.cpp#L83-L101) · [Resource build tasks](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceBuildTasks.cpp#L171-L199)
+
+FxServer-Rust discovers these manifests when the supplied resource directory
+has a sibling `citizen` directory containing `system_resources`. It applies the
+same chat selection and builder name filters. The Windows comparison covers ordinary
+discovery with the externally supplied stock files. Distribution of the
+bundled assets, txAdmin startup modes, chat with a connected client, and
+dependency-driven startup and JavaScript builds remain pending.
+[Rust discovery](../src/resources.rs) · [Rust startup](../src/scripting/mod.rs)
+
 
 ## Live comparison on Windows
 
@@ -79,7 +140,7 @@ the stock `citizen/system_resources` directory for discovery.
 
 | Comparison | Result |
 | --- | --- |
-| Checked-in startup fixture | 50 of 50 typed outcomes and all completion markers matched. |
+| Checked-in startup fixture | 63 of 63 typed outcomes and all completion markers matched across the 19 bound names. The fixture checks timer and instance ID properties, resource paths, reads from active and stopped resources, and the write result for a missing resource. |
 | Extended startup fixture | 39 of 39 typed outcomes matched, including full six-resource ordering, aliases, manifest metadata, path spelling, and binary file operations. |
 | Registry growth | Both runtimes enumerated 73 resources in the same order. |
 | Lua binding errors and coercion | 14 of 14 values and errors matched in the stock startup VM and an isolated Rust binding VM with protected calls enabled. |
@@ -90,9 +151,9 @@ can also advertise a license-derived value and redirect the root route using
 Cfx registration. Stock and Rust use different HTTP HEAD framing and
 connection limits. `/healthz` is a Rust extension. [Stock status routes](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InfoHttpHandler.cpp)
 
-The startup runtime covers local Lua scripts selected by explicit paths or
-manifest globs and uses a restricted VM. Cross-resource script loading, resource
-dependencies and lifecycle events, dynamic refresh, stock console commands,
+The startup runtime covers local Lua scripts selected by explicit paths,
+manifest globs, and explicit `@resource/path` references in a restricted VM.
+Resource dependencies and lifecycle events, dynamic refresh, stock console commands,
 additional script runtimes, client connections and synchronization remain
 pending. Enumeration for identical discovery sequences uses the Windows
 registry rules. Other filesystems can supply a different discovery sequence.
@@ -125,6 +186,26 @@ maximum finite value, overflow and underflow defaults, signed zero, and a long
 significand with a compensating exponent. The Rust parser retains the leading
 bits and a sticky bit, then rounds directly to f32.
 
+### Decimal convar boundaries
+
+Two startup probes compared 46 typed results bit for bit with Windows
+FXServer 38781. The inputs cover signs, decimal prefixes, rounding ties,
+subnormals, overflow, underflow, long significands, and explicit exponents.
+The Windows reference retains the first 768 significant digits and accepts
+explicit exponents from -5200 through 5200 for nonzero decimal inputs. A
+digit beyond that precision changed one halfway result before the fix.
+[Stock console conversion](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ConsoleScriptFunctions.cpp#L135-L203)
+
+### Explicit resource script references
+
+Both runtimes loaded shared and server scripts from a stopped provider
+into the declaring resource's Lua VM. The probes matched script ordering,
+the consuming resource identity, discovery through a `provide` alias, and
+continuation after reporting a missing file or resource. Rust keeps the
+same text-only loading, quotas, and canonical directory boundary for these
+paths. Cross-resource exports remain a separate milestone.
+[Stock manifest entries](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceMetaDataComponent.cpp#L444) · [Stock loading order](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptingComponent.cpp#L310-L345)
+
 ### Game timer
 
 The same two-resource startup probe ran through Windows FXServer 38781 and
@@ -151,6 +232,26 @@ Rust uses its own startup diagnostics for unmatched globs. It limits each
 pattern to 4096 bytes, 4096 matches, an expansion depth of 256, and 100,000
 directory entries and expansion steps combined. Directory reads and source
 loading enforce canonical resource-root containment.
+
+### Lua instance IDs
+
+Both Windows FXServer 38781 and the Rust startup executable returned one Lua
+integer from 0 through 32767 in two resource VMs across two test
+configurations. Repeated calls returned the VM's original value, and extra
+arguments left the result intact. The streams of generated values differed
+between runtimes. The ID range permits collisions.
+[Lua runtime initialization](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/include/LuaScriptRuntime.h#L205) · [Native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp#L237) · [Windows CRT range](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/rand?view=msvc-170)
+
+### Resource file write grants
+
+The same three-resource fixture produced 16 matching typed outcomes on
+Windows FXServer 38781 and Rust. With default permissions, both rejected
+writes to a separate resource by either its name or its alias and preserved
+the original file bytes. With an explicit write grant to the target by its
+name, both accepted writes through the name and alias and preserved an
+embedded NUL in the resulting bytes. Both configurations allowed writing
+through the caller's own alias and denied writes to an unrelated resource.
+[Stock filesystem permissions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/FilesystemPermissions.cpp) · [Stock file native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp#L255)
 
 ### Password hashing
 
@@ -228,7 +329,8 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes all 40 startup natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 40 startup natives by their pinned hashes.
+`GetInstanceId` is available as a named binding and its hash coverage is pending.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
