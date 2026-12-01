@@ -4,7 +4,7 @@ unsafe extern "C-unwind" {
     fn fxserver_new_native_dispatch(state: *mut ffi::lua_State) -> std::ffi::c_int;
 }
 
-use super::arguments::data_metafield;
+use super::{arguments::data_metafield, convars::FloatWordBindings};
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x7389_b5df, "DeleteResourceKvp", "s", "int32"),
@@ -15,7 +15,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xe27c_97a0, "FlushResourceKvp", "", "int32"),
     (0x6ccd_2564, "GetConvar", "ss", "string"),
     (0x7e8e_bfe5, "GetConvarBool", "sn", "int32"),
-    (0x009e_666d, "GetConvarFloat", "sn", "float"),
+    (0x009e_666d, "GetConvarFloat", "sn", "float_bits"),
     (0x935c_0ab2, "GetConvarInt", "sn", "int32"),
     (0xe5e9_ebbb, "GetCurrentResourceName", "", "string"),
     (0x804b_9f7b, "GetGameBuildNumber", "", "int32"),
@@ -54,7 +54,12 @@ struct ResultMarker;
 
 impl UserData for ResultMarker {}
 
-pub(super) fn register(lua: &Lua, globals: &Table, direct_bindings: &Table) -> mlua::Result<()> {
+pub(super) fn register(
+    lua: &Lua,
+    globals: &Table,
+    direct_bindings: &Table,
+    float_word: FloatWordBindings,
+) -> mlua::Result<()> {
     let natives = lua.create_table()?;
     let fast = lua.create_table()?;
     let markers = lua.create_sequence_from(
@@ -63,7 +68,11 @@ pub(super) fn register(lua: &Lua, globals: &Table, direct_bindings: &Table) -> m
             .collect::<mlua::Result<Vec<_>>>()?,
     )?;
     for &(hash, name, argument_types, result_type) in BINDINGS {
-        let binding = globals.raw_get::<Function>(name)?;
+        let binding = if result_type == "float_bits" {
+            float_word.wrapped.clone()
+        } else {
+            globals.raw_get::<Function>(name)?
+        };
         let direct = direct_bindings.raw_get::<Option<Function>>(hash)?;
         let shape = match argument_types {
             "" => Some(0),
@@ -74,14 +83,20 @@ pub(super) fn register(lua: &Lua, globals: &Table, direct_bindings: &Table) -> m
         };
         let result = match result_type {
             "int32" => Some(0),
-            "float" => Some(8),
+            "float" | "float_bits" => Some(8),
             "string" => Some(16),
             _ => None,
         };
         if let (Some(shape), Some(result)) = (shape, result) {
             let handler = direct.unwrap_or_else(|| binding.clone());
-            fast.raw_set(hash * 32 + shape + result, &handler)?;
-            fast.raw_set(hash * 32 + shape + 24, handler)?;
+            let key = hash * 32 + shape;
+            fast.raw_set(key + result, &handler)?;
+            if result_type == "float_bits" {
+                fast.raw_set(key, &float_word.direct)?;
+                fast.raw_set(key + 24, &float_word.direct)?;
+            } else {
+                fast.raw_set(key + 24, handler)?;
+            }
         }
         let entry = lua.create_table_with_capacity(3, 0)?;
         entry.raw_set(1, binding)?;
