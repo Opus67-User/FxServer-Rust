@@ -4,6 +4,7 @@ mod convars;
 mod invoke;
 pub(super) mod kvp;
 mod passwords;
+pub(super) mod players;
 mod resource_files;
 mod resources;
 mod runtime;
@@ -30,6 +31,7 @@ pub(super) fn register(
     passwords::register(lua, &globals)?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     let polygon_raw = colshapes::register(lua, &globals, &resources.shapes)?;
+    players::register(lua, &globals, &resources.players)?;
     resource_files::register(lua, &globals, resource, resources, write_permissions)?;
     kvp::register(lua, &globals, resource, kvp_store)?;
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
