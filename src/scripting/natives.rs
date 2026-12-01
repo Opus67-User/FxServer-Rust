@@ -24,14 +24,14 @@ pub(super) fn register(
 ) -> mlua::Result<()> {
     let globals = lua.globals();
     let hash_text = runtime::register(lua, &globals)?;
-    let direct = convars::register(lua, &globals, state)?;
+    let (direct, float_word) = convars::register(lua, &globals, state)?;
     passwords::register(lua, &globals)?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     resource_files::register(lua, &globals, resource, resources, write_permissions)?;
     kvp::register(lua, &globals, resource, kvp_store)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
     direct.raw_set(0x4039_b485_i64, resource_state)?;
-    invoke::register(lua, &globals, &direct)
+    invoke::register(lua, &globals, &direct, float_word)
 }
 
 #[cfg(test)]
