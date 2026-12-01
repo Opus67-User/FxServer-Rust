@@ -1,5 +1,6 @@
 mod codec;
 pub(super) mod control;
+mod events;
 mod population;
 mod replication;
 
@@ -8,6 +9,8 @@ use std::path::Path;
 use anyhow::Result;
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
+
+pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
 
 pub(super) struct OneSync {
     dictionary: Dictionary,
@@ -69,7 +72,25 @@ impl OneSync {
         let batch = self
             .replication
             .handle(player, packet, |id| self.objects.owns(player, id))?;
+        for (object, owner) in batch.transfers {
+            self.objects.transfer(object, player, owner);
+        }
         codec::encode_acks(batch.frame, &batch.acks, false)
+    }
+
+    pub(super) fn game_event<'a>(
+        &self,
+        sender: u16,
+        target: u16,
+        body: &'a [u8],
+    ) -> Option<(&'a [u8], &'static str)> {
+        let event = events::GameEvent::read(body)?;
+        (sender != target
+            && event.targets(target)
+            && event
+                .vehicle
+                .is_none_or(|id| self.replication.can_request_control(sender, target, id)))
+        .then(|| (event.event(), event.name))
     }
 
     pub(super) fn nack(&mut self, player: u16, packet: &[u8]) {

@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::hash::rage_hash;
 
@@ -46,6 +49,7 @@ struct Entity {
     token: u32,
     timestamp: u32,
     revision: u64,
+    awaiting_owner: bool,
     tree: SyncTree,
 }
 
@@ -60,9 +64,23 @@ struct Visibility {
 pub(super) struct CloneAckBatch {
     pub(super) frame: Option<u32>,
     pub(super) acks: Vec<Ack>,
+    pub(super) transfers: Vec<(u16, u16)>,
 }
 
 impl Replication {
+    pub(super) fn can_request_control(&self, sender: u16, owner: u16, id: u16) -> bool {
+        self.entities.get(&id).is_some_and(|entity| {
+            entity.owner == owner
+                && matches!(entity.entity_type, 0 | 1)
+                && self.players.get(&sender).is_some_and(|player| {
+                    player
+                        .visible
+                        .get(&id)
+                        .is_some_and(|visibility| visibility.create_frame.is_some())
+                })
+        })
+    }
+
     pub(super) fn player_positions(&self) -> impl Iterator<Item = (u16, [f32; 2])> + '_ {
         self.players.iter().filter_map(|(&id, player)| {
             let entity = self.entities.get(&player.entity_id?)?;
@@ -135,6 +153,7 @@ impl Replication {
             _ => None,
         });
         let mut acks = Vec::new();
+        let mut transfers = Vec::new();
         let is_stale = frame
             .zip(previous)
             .is_some_and(|(next, previous)| next != previous && !is_newer(next, previous));
@@ -190,6 +209,7 @@ impl Replication {
                                     token: creation_token,
                                     timestamp: player.timestamp,
                                     revision: 1,
+                                    awaiting_owner: false,
                                     tree,
                                 },
                             );
@@ -225,6 +245,7 @@ impl Replication {
                         && entity.owner == net_id
                         && entity.uniqifier == uniqifier
                     {
+                        entity.awaiting_owner = false;
                         let status = if payload.is_empty() {
                             "empty sync"
                         } else if entity.tree.apply(UPDATE, &payload).is_some() {
@@ -267,10 +288,58 @@ impl Replication {
                         uniqifier,
                     });
                 }
-                ClientClone::Takeover { .. } | ClientClone::Frame(_) => {}
+                ClientClone::Takeover {
+                    object_id,
+                    client_id,
+                } => {
+                    if !is_stale
+                        && owns_id(object_id)
+                        && self.transfer_vehicle(net_id, client_id, object_id)
+                    {
+                        transfers.push((object_id, client_id));
+                    }
+                }
+                ClientClone::Frame(_) => {}
             }
         }
-        Some(CloneAckBatch { frame, acks })
+        Some(CloneAckBatch {
+            frame,
+            acks,
+            transfers,
+        })
+    }
+
+    fn transfer_vehicle(&mut self, owner: u16, target: u16, id: u16) -> bool {
+        if target == owner || !self.can_request_control(target, owner, id) {
+            return false;
+        }
+        let Some(next) = self.players.get_mut(&target) else {
+            return false;
+        };
+        if next.owned.len() >= MAX_OWNED_ENTITIES {
+            return false;
+        }
+        let entity = self.entities.get_mut(&id).unwrap();
+        let known = next.visible.get_mut(&id).unwrap();
+        known.sent_frame = 0;
+        next.owned.insert(id);
+        let previous = self.players.get_mut(&owner).unwrap();
+        previous.owned.remove(&id);
+        previous.visible.insert(
+            id,
+            Visibility {
+                uniqifier: entity.uniqifier,
+                create_frame: Some(previous.server_frame),
+                ..Visibility::default()
+            },
+        );
+        entity.owner = target;
+        entity.awaiting_owner = true;
+        entity.revision += 1;
+        if self.trace_enabled {
+            eprintln!("OneSync vehicle transferred: object={id} previous={owner} owner={target}");
+        }
+        true
     }
 
     fn remove_entity(&mut self, object_id: u16) {
@@ -310,7 +379,7 @@ impl Replication {
         let mut candidates = Vec::new();
         for (&object_id, entity) in &self.entities {
             if player.entity_id.is_none()
-                || entity.owner == net_id
+                || (entity.owner == net_id && !entity.awaiting_owner)
                 || player
                     .pending_removals
                     .keys()
@@ -330,16 +399,35 @@ impl Replication {
             } else {
                 (0, true)
             };
-            candidates.push((last_frame, object_id, entity, creating));
+            let priority = match entity.entity_type {
+                PLAYER_TYPE => 8,
+                0 | 1 => 4,
+                _ => 0,
+            };
+            candidates.push((
+                last_frame.saturating_sub(priority),
+                Reverse(priority),
+                object_id,
+                entity,
+                creating,
+            ));
         }
-        candidates.sort_unstable_by_key(|&(last_frame, object_id, _, _)| (last_frame, object_id));
+        candidates
+            .sort_unstable_by_key(|&(last_frame, priority, id, _, _)| (last_frame, priority, id));
         let mut written = Vec::new();
         let mut payload_size = 0;
-        for (_, object_id, entity, creating) in candidates.into_iter().take(16) {
+        for (_, _, object_id, entity, creating) in candidates.into_iter().take(16) {
             let create = creating
                 .then(|| entity.tree.encode(CREATE, false))
                 .flatten();
-            let update = entity.tree.encode(UPDATE, creating);
+            let update = if entity.owner == net_id {
+                Some(Vec::new())
+            } else {
+                entity
+                    .tree
+                    .encode(UPDATE, creating)
+                    .or_else(|| (!creating && entity.awaiting_owner).then(Vec::new))
+            };
             let size = create.as_ref().map_or(0, Vec::len) + update.as_ref().map_or(0, Vec::len);
             if payload_size + size > MAX_FRAME_PAYLOAD {
                 break;
@@ -965,26 +1053,27 @@ mod tests {
         assert!(sync.players[&20].pending_removals.is_empty());
     }
 
+    fn land_entity(object_id: u16, entity_type: u8, mandatory_fields: usize) -> ClientClone {
+        let mut input = BitOutput::default();
+        for _ in 0..mandatory_fields {
+            input.write(13, 5);
+            input.write(5, 0b11001);
+        }
+        input.write(24, 0);
+        ClientClone::Create {
+            object_id,
+            entity_type,
+            uniqifier: 14,
+            creation_token: 0,
+            payload: input.bytes,
+        }
+    }
+
     #[test]
     fn batches_vehicle_and_ped_clones_and_removes_them_with_the_owner() {
         let mut sync = Replication::default();
         sync.add_peer(10);
         sync.add_peer(20);
-        let land_entity = |object_id, entity_type, mandatory_fields| {
-            let mut input = BitOutput::default();
-            for _ in 0..mandatory_fields {
-                input.write(13, 5);
-                input.write(5, 0b11001);
-            }
-            input.write(24, 0);
-            ClientClone::Create {
-                object_id,
-                entity_type,
-                uniqifier: 14,
-                creation_token: 0,
-                payload: input.bytes,
-            }
-        };
         sync.handle(
             10,
             ClientPacket::Clones(vec![
@@ -1005,6 +1094,65 @@ mod tests {
         sync.remove_peer(10);
         assert_eq!(sync.entities.keys().copied().collect::<Vec<_>>(), [27]);
         assert_eq!(sync.players[&20].pending_removals.len(), 3);
+    }
+
+    #[test]
+    fn transfers_only_visible_vehicles_from_their_current_owner() {
+        let mut sync = Replication::default();
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![create(24), land_entity(25, 0, 2)]),
+            |_| true,
+        );
+        sync.handle(20, ClientPacket::Clones(vec![create(27)]), |_| true);
+        assert!(!sync.can_request_control(20, 10, 25));
+        sync.frame(20, 42).unwrap();
+        assert!(sync.can_request_control(20, 10, 25));
+        assert!(!sync.can_request_control(20, 10, 24));
+
+        assert!(!sync.transfer_vehicle(20, 10, 25));
+        let transfer = ClientClone::Takeover {
+            object_id: 25,
+            client_id: 20,
+        };
+        let batch = sync
+            .handle(10, ClientPacket::Clones(vec![transfer]), |_| true)
+            .unwrap();
+        assert_eq!(batch.transfers, [(25, 20)]);
+        assert_eq!(sync.entities[&25].owner, 20);
+        assert!(sync.entities[&25].awaiting_owner);
+        sync.remove_peer(10);
+        assert!(sync.entities.contains_key(&25));
+        let frame = frame_records(&sync.frame(20, 43).unwrap());
+        let mut reader = BitReader::new(&frame);
+        assert_eq!(reader.read(3), Some(5));
+        reader.read(64).unwrap();
+        assert_eq!(reader.read(3), Some(3));
+        assert_eq!(reader.read(1), Some(0));
+        assert_eq!(reader.read(13), Some(24));
+        reader.read(16).unwrap();
+        assert_eq!(reader.read(3), Some(2));
+        assert_eq!(reader.read(13), Some(25));
+        assert_eq!(reader.read(16), Some(20));
+    }
+
+    #[test]
+    fn prioritizes_players_and_vehicles_without_starving_population() {
+        let mut sync = Replication::default();
+        sync.add_peer(10);
+        sync.add_peer(20);
+        let mut clones = (1..=20).map(|id| land_entity(id, 6, 1)).collect::<Vec<_>>();
+        clones.extend([create(50), land_entity(51, 0, 2)]);
+        sync.handle(10, ClientPacket::Clones(clones), |_| true);
+        sync.handle(20, ClientPacket::Clones(vec![create(52)]), |_| true);
+        sync.frame(20, 42).unwrap();
+        assert_eq!(sync.players[&20].visible[&50].create_frame, Some(1));
+        assert_eq!(sync.players[&20].visible[&51].create_frame, Some(1));
+        assert!(!sync.players[&20].visible.contains_key(&20));
+        sync.frame(20, 62).unwrap();
+        assert_eq!(sync.players[&20].visible[&20].create_frame, Some(2));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use tokio::{
 
 use super::{
     discovery::Discovery,
-    onesync::{OneSync, control},
+    onesync::{GAME_EVENT_MESSAGE, OneSync, control},
     sessions::Sessions,
 };
 use crate::{SERVER_START, hash::rage_hash};
@@ -260,6 +260,8 @@ impl GameHost {
                 let packet = message("msgTimeSync", &[&response]);
                 let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &packet);
             }
+        } else if kind == packet_type(GAME_EVENT_MESSAGE) {
+            self.route_game_event(source, body);
         } else if let Some(onesync) = &mut self.onesync {
             if kind == packet_type("msgRoute") {
                 let Some((u16::MAX, payload)) = read_route(body) else {
@@ -273,6 +275,23 @@ impl GameHost {
                 }
             } else if kind == packet_type("gameStateNAck") {
                 onesync.nack(source, packet);
+            }
+        }
+    }
+
+    fn route_game_event(&mut self, source: u16, body: &[u8]) {
+        let Some(onesync) = &self.onesync else { return };
+        for (&peer, state) in &self.peers {
+            let Some(target) = state.player.as_ref().map(|player| player.id) else {
+                continue;
+            };
+            if let Some((event, name)) = onesync.game_event(source, target, body) {
+                let packet = message(GAME_EVENT_MESSAGE, &[&source.to_le_bytes(), event]);
+                if self.host.peer_mut(peer).send(DATA_CHANNEL, &packet).is_ok()
+                    && self.trace_enabled
+                {
+                    eprintln!("OneSync game event: {name} sender={source} target={target}");
+                }
             }
         }
     }
@@ -521,7 +540,7 @@ impl GameHost {
                     let _ = self
                         .host
                         .peer_mut(peer)
-                        .send(DATA_CHANNEL, &Packet::unreliable(data));
+                        .send(DATA_CHANNEL, &Packet::always_unreliable(data));
                 }
             }
         }

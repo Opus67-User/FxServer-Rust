@@ -1,0 +1,122 @@
+import argparse
+import asyncio
+import random
+
+
+HOST = "127.0.0.1"
+MAX_PENDING = 4096
+MAX_LINKS = 16
+
+
+class Link(asyncio.DatagramProtocol):
+    def __init__(self, proxy, client):
+        self.proxy = proxy
+        self.client = client
+
+    def datagram_received(self, data, _):
+        self.proxy.schedule(self.proxy.front.sendto, data, self.client)
+
+
+class Proxy(asyncio.DatagramProtocol):
+    def __init__(self, settings):
+        self.settings = settings
+        self.backend = (HOST, settings.backend_port)
+        self.random = random.Random(settings.seed)
+        self.loop = asyncio.get_running_loop()
+        self.links = {}
+        self.pending = 0
+        self.forwarded = 0
+        self.dropped = 0
+
+    def connection_made(self, transport):
+        self.front = transport
+
+    def datagram_received(self, data, client):
+        if client not in self.links:
+            if len(self.links) >= MAX_LINKS:
+                return
+            self.links[client] = self.loop.create_task(
+                self.loop.create_datagram_endpoint(
+                    lambda: Link(self, client), remote_addr=self.backend
+                )
+            )
+        self.schedule(self.to_backend, data, client)
+
+    def to_backend(self, data, client):
+        link = self.links[client]
+        if link.done():
+            transport, _ = link.result()
+            transport.sendto(data)
+        else:
+            link.add_done_callback(lambda task: task.result()[0].sendto(data))
+
+    def schedule(self, send, data, address):
+        if self.pending >= MAX_PENDING or self.random.random() * 100 < self.settings.loss:
+            self.dropped += 1
+            return
+        delay = self.settings.delay + self.random.uniform(
+            -self.settings.jitter, self.settings.jitter
+        )
+        self.pending += 1
+
+        def deliver():
+            self.pending -= 1
+            self.forwarded += 1
+            send(data, address)
+
+        self.loop.call_later(delay / 1000, deliver)
+
+    async def http(self, client_reader, client_writer):
+        async def copy(reader, writer):
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+            if writer.can_write_eof():
+                writer.write_eof()
+
+        try:
+            server_reader, server_writer = await asyncio.open_connection(*self.backend)
+            try:
+                await asyncio.gather(
+                    copy(client_reader, server_writer), copy(server_reader, client_writer)
+                )
+            except ConnectionError:
+                pass
+            finally:
+                server_writer.close()
+        finally:
+            client_writer.close()
+
+
+async def run(settings):
+    proxy = Proxy(settings)
+    await proxy.loop.create_datagram_endpoint(
+        lambda: proxy, local_addr=(HOST, settings.port)
+    )
+    server = await asyncio.start_server(proxy.http, HOST, settings.port)
+    async with server:
+        print(
+            f"Ready on {HOST}:{settings.port}; per datagram "
+            f"{settings.delay} ms +/- {settings.jitter} ms, loss {settings.loss}%",
+            flush=True,
+        )
+        while True:
+            await asyncio.sleep(10)
+            print(
+                f"forwarded={proxy.forwarded} dropped={proxy.dropped} pending={proxy.pending}",
+                flush=True,
+            )
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--port", type=int, required=True)
+parser.add_argument("--backend-port", type=int, required=True)
+parser.add_argument("--delay", type=float, default=80)
+parser.add_argument("--jitter", type=float, default=15)
+parser.add_argument("--loss", type=float, default=1)
+parser.add_argument("--seed", type=int, default=3889)
+args = parser.parse_args()
+if not 0 <= args.jitter <= args.delay or not 0 <= args.loss <= 100:
+    parser.error("delay, jitter, and loss are out of range")
+with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+    runner.run(run(args))

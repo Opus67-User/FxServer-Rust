@@ -65,6 +65,65 @@ position change, and observes both ends of a climb at the map ladder near
 Legion Square, requiring a local ped on the first client and a remote ped on
 the second. The fixture never creates a ped.
 
+## Vehicle control and weapons under delay
+
+The driving probe uses the same normal resource and two GTA V Legacy 3889
+clients. It moves a Blista, transfers the same network vehicle after its
+first driver exits, and checks that the original driver sees the new
+driver and the car's new position. A Rhino then fires its mounted weapon at
+a vehicle owned by the other client. The target client reads its own
+vehicle's engine health.
+
+Start the server with `live-onesync-probe` as above. In another terminal,
+run this loopback proxy with Python 3.11 or later. The TCP connection is
+forwarded normally. The UDP proxy applies its settings in both directions
+and prints forwarded and dropped datagram counts.
+
+```powershell
+python -B tests/fixtures/local_onesync/udp_delay.py --port 30127 --backend-port 30124 --delay 80 --jitter 15 --loss 1
+```
+
+With both FiveM clients at the main menu, run the probe against the proxy.
+Restart the proxy between repeated trials to clear its UDP mappings.
+
+```powershell
+pwsh -NoProfile -File .\tools\live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30127 -ExpectedGameBuild 3889 -VerifyDriving
+```
+
+The replication scheduler gives player and vehicle state an age advantage
+over ambient ped updates. Older ambient updates can still move ahead of
+fresh player and vehicle updates. Clone frames remain unreliable even if
+ENet fragments them. Weapon events are sent reliably to the addressed
+peer, so retransmissions of old clone frames do not hold them up.
+Control transfers retain the object's ID and switch which client can
+send its clone updates. The wire handler routes an allowlist of FiveM V2
+game events. Server-side Lua damage handlers remain future work.
+
+### Driving probe results
+
+On 2026-12-01, two live 3889 clients ran the driving probe against the Rust
+release executable. A run with 80 ms nominal delay in each direction,
+15 ms jitter and 1% configured UDP loss passed mutual player visibility,
+vehicle position updates and handoff, and remote engine damage. A UDP
+discovery sample measured 125–172 ms RTT over 12 replies. The Blista
+retained ID 161 when control passed from client 1 to client 2. At the
+target client, the Blista with ID 82 went from 1000 to -1 engine health
+after a short cannon burst from a Rhino controlled by client 1.
+
+In a separate single-shot trial with 100 ms nominal delay in each direction,
+one projectile and its explosion were forwarded. The target's engine
+health stayed unchanged. The trial verified event delivery and vehicle
+handoff. Single-shot hit consistency remains unverified.
+
+The full burst probe also passed with 100 ms nominal delay in each
+direction, 15 ms jitter and 1% configured UDP loss. The Blista retained ID
+158 through the handoff. The probe observed the first vehicle move after
+521 ms, measured from the DevCon command write to detection in the polled
+client logs. The remote target, ID 77, went from 1000 to -1.8 engine
+health. In the single-shot run using these same delay settings, 16 UDP
+discovery replies measured 168–232 ms RTT. These timings describe this
+local test setup and include client and test overhead.
+
 ## Network time on Windows
 
 OneSync admission, time-sync replies, and server clone frames use the Windows
@@ -107,8 +166,8 @@ the server's normal FiveM resource download and startup path at
 | Ascent on the map ladder | Climbing at Z 30.12 locally and Z 30.17 remotely | Climbing at Z 30.11 locally and Z 30.15 remotely |
 
 The scope is client-owned entities in a single local session. Public
-admission, ownership migration between connected clients, routing buckets,
-other entity classes, and larger OneSync modes remain on the
+admission, automatic reassignment on disconnect, routing buckets, other
+entity classes, and larger OneSync modes remain on the
 [roadmap](../TODO.md).
 
 The local server caps each client at 256 simultaneous clones. Clone

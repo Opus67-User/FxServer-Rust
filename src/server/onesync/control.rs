@@ -41,6 +41,14 @@ impl ObjectIds {
         owner != 0 && self.owners.get(usize::from(id)) == Some(&owner)
     }
 
+    pub(super) fn transfer(&mut self, id: u16, previous: u16, owner: u16) {
+        if let Some(slot) = self.owners.get_mut(usize::from(id))
+            && *slot == previous
+        {
+            *slot = owner;
+        }
+    }
+
     pub(crate) fn remove_player(&mut self, owner: u16) {
         for current_owner in &mut self.owners {
             if *current_owner == owner {

@@ -53,6 +53,141 @@ RegisterCommand('rust_onesync_population', function()
     end)
 end, false)
 
+local function vehicleWithPlate(plate)
+    for _, car in ipairs(GetGamePool('CVehicle')) do
+        if GetVehicleNumberPlateText(car):match('^' .. plate) then
+            return car
+        end
+    end
+end
+
+local function createProbeVehicle(vehicleModel, coords, heading, plate)
+    RequestModel(vehicleModel)
+    if not waitFor(10000, function() return HasModelLoaded(vehicleModel) end) then
+        return
+    end
+    local car = CreateVehicle(vehicleModel, coords.x, coords.y, coords.z, heading, true, true)
+    SetModelAsNoLongerNeeded(vehicleModel)
+    if DoesEntityExist(car) then
+        SetVehicleNumberPlateText(car, plate)
+        SetVehicleOnGroundProperly(car)
+        return car
+    end
+end
+
+RegisterCommand('rust_onesync_control_release', function()
+    CreateThread(function()
+        local ped = PlayerPedId()
+        local car = GetVehiclePedIsIn(ped, false)
+        if car ~= 0 and GetVehicleNumberPlateText(car):match('^RUST3889') then
+            TaskLeaveVehicle(ped, car, 16)
+            local left = waitFor(5000, function() return GetPedInVehicleSeat(car, -1) == 0 end)
+            mark('control-release', left and NetworkGetNetworkIdFromEntity(car) or 'timeout')
+        end
+    end)
+end, false)
+
+local takeoverPosition = vector3(174.0, -907.0, 30.7)
+
+RegisterCommand('rust_onesync_control_take', function()
+    CreateThread(function()
+        local car = waitFor(10000, function()
+            local candidate = vehicleWithPlate('RUST3889')
+            return candidate and GetPedInVehicleSeat(candidate, -1) == 0 and candidate
+        end)
+        if not car then
+            mark('control-take', 'vehicle missing')
+            return
+        end
+        local controlled = waitFor(15000, function()
+            NetworkRequestControlOfEntity(car)
+            return NetworkHasControlOfEntity(car) and NetworkGetEntityOwner(car) == PlayerId()
+        end)
+        if not controlled then
+            mark('control-take', 'timeout')
+            return
+        end
+        SetPedIntoVehicle(PlayerPedId(), car, -1)
+        SetEntityCoordsNoOffset(car, takeoverPosition.x, takeoverPosition.y, takeoverPosition.z, false, false, false)
+        mark('control-take', NetworkGetNetworkIdFromEntity(car))
+    end)
+end, false)
+
+RegisterCommand('rust_onesync_control_observe', function()
+    CreateThread(function()
+        local id = waitFor(20000, function()
+            local ped = remote()
+            local car = ped and GetVehiclePedIsIn(ped, false) or 0
+            if car ~= 0 and GetVehicleNumberPlateText(car):match('^RUST3889')
+                and GetPedInVehicleSeat(car, -1) == ped
+                and NetworkGetEntityOwner(car) ~= PlayerId()
+                and #(GetEntityCoords(car) - takeoverPosition) < 4.0 then
+                return NetworkGetNetworkIdFromEntity(car)
+            end
+        end)
+        mark('control-observe', id or 'timeout')
+    end)
+end, false)
+
+local tankPosition = vector3(-1337.0, -3044.0, 14.0)
+local targetPosition = vector3(-1337.0, -3015.0, 14.0)
+
+RegisterCommand('rust_onesync_weapon_target', function()
+    CreateThread(function()
+        local ped = PlayerPedId()
+        local car = GetVehiclePedIsIn(ped, false)
+        if car ~= 0 then
+            TaskLeaveVehicle(ped, car, 16)
+            waitFor(5000, function() return not IsPedInAnyVehicle(ped, false) end)
+        end
+        SetEntityCoordsNoOffset(ped, targetPosition.x + 12.0, targetPosition.y, targetPosition.z, false, false, true)
+        waitFor(10000, function()
+            RequestCollisionAtCoord(targetPosition.x, targetPosition.y, targetPosition.z)
+            return HasCollisionLoadedAroundEntity(ped)
+        end)
+        local target = createProbeVehicle(model, targetPosition, 0.0, 'RUSTHIT')
+        if not target then
+            mark('weapon-target', 'failed')
+            return
+        end
+        local previous = GetVehicleEngineHealth(target)
+        mark('weapon-target', NetworkGetNetworkIdFromEntity(target))
+        local hit = waitFor(25000, function()
+            local health = GetVehicleEngineHealth(target)
+            return health < previous - 1.0 and ('%.1f -> %.1f'):format(previous, health)
+        end)
+        mark('weapon-hit', hit or 'timeout')
+    end)
+end, false)
+
+RegisterCommand('rust_onesync_weapon_fire', function()
+    CreateThread(function()
+        local ped = PlayerPedId()
+        SetEntityCoordsNoOffset(ped, tankPosition.x + 6.0, tankPosition.y, tankPosition.z, false, false, true)
+        waitFor(10000, function()
+            RequestCollisionAtCoord(tankPosition.x, tankPosition.y, tankPosition.z)
+            return HasCollisionLoadedAroundEntity(ped)
+        end)
+        local tank = createProbeVehicle(GetHashKey('rhino'), tankPosition, 0.0, 'RUSTGUN')
+        local target = waitFor(15000, function() return vehicleWithPlate('RUSTHIT') end)
+        if not (tank and target) then
+            mark('weapon-fire', 'vehicle missing')
+            return
+        end
+        SetPedIntoVehicle(ped, tank, -1)
+        SetCurrentPedVehicleWeapon(ped, GetHashKey('VEHICLE_WEAPON_TANK'))
+        Wait(1000)
+        local coords = GetEntityCoords(target)
+        local started = GetGameTimer()
+        repeat
+            SetVehicleShootAtTarget(ped, target, coords.x, coords.y, coords.z)
+            SetControlNormal(0, 69, 1.0)
+            Wait(0)
+        until GetGameTimer() - started >= 180
+        mark('weapon-fire', NetworkGetNetworkIdFromEntity(target))
+    end)
+end, false)
+
 RegisterCommand('rust_onesync_car_create', function()
     CreateThread(function()
         RequestModel(model)

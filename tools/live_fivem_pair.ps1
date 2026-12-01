@@ -6,7 +6,8 @@ param(
     [int]$ExpectedGameBuild,
     [ValidateRange(1, 600)]
     [int]$TimeoutSeconds = 120,
-    [switch]$VerifyEntities
+    [switch]$VerifyEntities,
+    [switch]$VerifyDriving
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,7 +59,7 @@ function Get-LegacyClient {
 }
 
 function Invoke-ClientCommand {
-    param([hashtable]$Client, [string]$Command)
+    param([hashtable]$Client, [string]$Command, [Diagnostics.Stopwatch]$Measure)
 
     $Client.Process.Refresh()
     $listener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Client.Port -State Listen -ErrorAction SilentlyContinue)
@@ -76,6 +77,7 @@ function Invoke-ClientCommand {
     try {
         $socket.Connect('127.0.0.1', $Client.Port)
         $stream = $socket.GetStream()
+        if ($Measure) { $Measure.Restart() }
         $stream.Write($frame, 0, $frame.Length)
     } finally {
         $socket.Dispose()
@@ -182,8 +184,11 @@ if (![Net.IPEndPoint]::TryParse($ServerAddress, [ref]$gameAddress) -or
     ![Net.IPAddress]::IsLoopback($gameAddress.Address) -or $gameAddress.Port -eq 0) {
     throw 'ServerAddress must be a loopback IP endpoint with a nonzero port.'
 }
-if ($VerifyEntities -and $ExpectedGameBuild -ne 3889) {
+if (($VerifyEntities -or $VerifyDriving) -and $ExpectedGameBuild -ne 3889) {
     throw 'The entity probe requires -ExpectedGameBuild 3889.'
+}
+if ($VerifyEntities -and $VerifyDriving) {
+    throw 'Run the entity and driving probes in separate sessions.'
 }
 
 $first = Get-LegacyClient -Port 29200 -LogDirectory $ClientLogDirectory
@@ -259,6 +264,62 @@ if ($VerifyEntities) {
     $result.VehicleNetworkId = [int]$vehicle
     $result.PrimaryLadder = $first.Measurements['ladder-local']
     $result.SecondaryLadder = $second.Measurements['ladder-remote']
+}
+
+if ($VerifyDriving) {
+    $both = @($first, $second)
+    Invoke-ClientCommand $second 'rust_onesync_car_observe start'
+    Invoke-ClientCommand $first 'rust_onesync_car_create'
+    Wait-ClientCondition -Clients $both -Expected 'vehicle and first driver' -Condition {
+        (Read-ProbeMeasurement $first 'vehicle-create' '^[1-9][0-9]*$') -and
+            (Read-ProbeMeasurement $second 'vehicle-observe-start' '^[1-9][0-9]*$')
+    }
+
+    Invoke-ClientCommand $second 'rust_onesync_car_observe end'
+    $movement = [Diagnostics.Stopwatch]::new()
+    Invoke-ClientCommand $first 'rust_onesync_car_move' -Measure $movement
+    Wait-ClientCondition -Clients $both -Expected 'the vehicle update from the first driver' -Condition {
+        (Read-ProbeMeasurement $first 'vehicle-move' '^[1-9][0-9]*$') -and
+            (Read-ProbeMeasurement $second 'vehicle-observe-end' '^[1-9][0-9]*$')
+    }
+    $result.VehicleMoveObservedMs = $movement.ElapsedMilliseconds
+
+    Invoke-ClientCommand $first 'rust_onesync_control_release'
+    Wait-ClientCondition -Clients $both -Expected 'the first driver exiting' -Condition {
+        Read-ProbeMeasurement $first 'control-release' '^[1-9][0-9]*$'
+    }
+    Invoke-ClientCommand $first 'rust_onesync_control_observe'
+    Invoke-ClientCommand $second 'rust_onesync_control_take'
+    Wait-ClientCondition -Clients $both -Expected 'the second driver taking and moving the car' -Condition {
+        (Read-ProbeMeasurement $second 'control-take' '^[1-9][0-9]*$') -and
+            (Read-ProbeMeasurement $first 'control-observe' '^[1-9][0-9]*$')
+    }
+    $vehicle = $first.Measurements['vehicle-create']
+    if ($vehicle -ne $second.Measurements['vehicle-observe-start'] -or
+        $vehicle -ne $first.Measurements['vehicle-move'] -or
+        $vehicle -ne $second.Measurements['vehicle-observe-end'] -or
+        $vehicle -ne $first.Measurements['control-release'] -or
+        $vehicle -ne $second.Measurements['control-take'] -or
+        $vehicle -ne $first.Measurements['control-observe']) {
+        throw 'The two drivers did not use the same network vehicle.'
+    }
+
+    Invoke-ClientCommand $second 'rust_onesync_weapon_target'
+    Wait-ClientCondition -Clients $both -Expected 'a target owned by the second client' -Condition {
+        Read-ProbeMeasurement $second 'weapon-target' '^[1-9][0-9]*$'
+    }
+    Invoke-ClientCommand $first 'rust_onesync_weapon_fire'
+    Wait-ClientCondition -Clients $both -Expected 'a vehicle weapon hit on the remote target' -Condition {
+        (Read-ProbeMeasurement $first 'weapon-fire' '^[1-9][0-9]*$') -and
+            (Read-ProbeMeasurement $second 'weapon-hit' '^-?[0-9.]+ -> -?[0-9.]+$')
+    }
+    if ($first.Measurements['weapon-fire'] -ne $second.Measurements['weapon-target']) {
+        throw 'The shot and damage were recorded for different vehicles.'
+    }
+    $result.VehicleNetworkId = [int]$vehicle
+    $result.TakeoverDriver = $second.PlayerId
+    $result.WeaponTargetId = [int]$second.Measurements['weapon-target']
+    $result.WeaponEngineHealth = $second.Measurements['weapon-hit']
 }
 
 [pscustomobject]$result

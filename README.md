@@ -27,6 +27,9 @@ admission, broader OneSync support, and general resource packaging remain on the
 For the local GTA V Legacy 3889 multiplayer test, use the separate
 [local OneSync configuration](docs/local-onesync.md). It requires the
 reference clone dictionary as a local file.
+Two live 3889 clients verified vehicle control handoff and mounted cannon
+damage with 200 ms nominal round-trip delay and 1% configured UDP loss.
+See the [driving probe and results](docs/local-onesync.md#vehicle-control-and-weapons-under-delay).
 
 ### Run with Cargo
 
