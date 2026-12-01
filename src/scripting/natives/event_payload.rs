@@ -1,0 +1,217 @@
+use std::io::{self, Write};
+
+use mlua::{Error, Lua, MultiValue, Table, Value};
+use rmp::{Marker, encode};
+
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
+const MAX_DEPTH: usize = 32;
+
+struct Writer(Vec<u8>);
+
+impl Write for Writer {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.0.len() + data.len() > MAX_BYTES {
+            return Err(io::Error::other("event payload too large"));
+        }
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn invalid_payload() -> Error {
+    Error::runtime("invalid or oversized local event payload")
+}
+
+impl Writer {
+    fn value(&mut self, value: Value, depth: usize) -> mlua::Result<()> {
+        if depth > MAX_DEPTH {
+            return Err(invalid_payload());
+        }
+        match value {
+            Value::Nil => encode::write_nil(self).map_err(|_| invalid_payload()),
+            Value::Boolean(value) => encode::write_bool(self, value).map_err(|_| invalid_payload()),
+            Value::Integer(value) => {
+                encode::write_sint(self, value).map_err(|_| invalid_payload())?;
+                Ok(())
+            }
+            Value::Number(value) => encode::write_f64(self, value).map_err(|_| invalid_payload()),
+            Value::String(value) => {
+                let bytes = value.as_bytes();
+                if bytes.len() > MAX_BYTES {
+                    return Err(invalid_payload());
+                }
+                encode::write_str_len(self, bytes.len() as u32).map_err(|_| invalid_payload())?;
+                self.write_all(&bytes).map_err(|_| invalid_payload())
+            }
+            Value::Table(value) => self.table(value, depth + 1),
+            other => Err(Error::runtime(format!(
+                "unsupported local event argument type: {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn table(&mut self, table: Table, depth: usize) -> mlua::Result<()> {
+        let boundary = table.raw_len();
+        let mut count = 0;
+        let mut is_array = true;
+        for pair in table.pairs::<Value, Value>() {
+            let (key, _) = pair?;
+            count += 1;
+            is_array &=
+                matches!(key, Value::Integer(index) if index > 0 && index as usize <= boundary);
+        }
+        if count == boundary && is_array {
+            encode::write_array_len(self, count as u32).map_err(|_| invalid_payload())?;
+            for index in 1..=count {
+                self.value(table.raw_get(index)?, depth)?;
+            }
+        } else {
+            encode::write_map_len(self, count as u32).map_err(|_| invalid_payload())?;
+            for pair in table.pairs::<Value, Value>() {
+                let (key, value) = pair?;
+                self.value(key, depth)?;
+                self.value(value, depth)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn pack(args: MultiValue) -> mlua::Result<Vec<u8>> {
+    let mut writer = Writer(Vec::new());
+    encode::write_array_len(&mut writer, args.len() as u32).map_err(|_| invalid_payload())?;
+    for arg in args {
+        writer.value(arg, 0)?;
+    }
+    Ok(writer.0)
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, length: usize) -> mlua::Result<&'a [u8]> {
+        let (value, remaining) = self
+            .0
+            .split_at_checked(length)
+            .ok_or_else(invalid_payload)?;
+        self.0 = remaining;
+        Ok(value)
+    }
+
+    fn fixed<const N: usize>(&mut self) -> mlua::Result<[u8; N]> {
+        self.take(N)?.try_into().map_err(|_| invalid_payload())
+    }
+
+    fn value(&mut self, lua: &Lua, depth: usize) -> mlua::Result<Value> {
+        if depth > MAX_DEPTH {
+            return Err(invalid_payload());
+        }
+        let [tag] = self.fixed()?;
+        let marker = Marker::from_u8(tag);
+        Ok(match marker {
+            Marker::Null => Value::Nil,
+            Marker::False => Value::Boolean(false),
+            Marker::True => Value::Boolean(true),
+            Marker::FixPos(value) => Value::Integer(i64::from(value)),
+            Marker::FixNeg(value) => Value::Integer(i64::from(value)),
+            Marker::U8 => Value::Integer(i64::from(u8::from_be_bytes(self.fixed()?))),
+            Marker::U16 => Value::Integer(i64::from(u16::from_be_bytes(self.fixed()?))),
+            Marker::U32 => Value::Integer(i64::from(u32::from_be_bytes(self.fixed()?))),
+            Marker::U64 | Marker::I64 => Value::Integer(i64::from_be_bytes(self.fixed()?)),
+            Marker::I8 => Value::Integer(i64::from(i8::from_be_bytes(self.fixed()?))),
+            Marker::I16 => Value::Integer(i64::from(i16::from_be_bytes(self.fixed()?))),
+            Marker::I32 => Value::Integer(i64::from(i32::from_be_bytes(self.fixed()?))),
+            Marker::F32 => Value::Number(f64::from(f32::from_be_bytes(self.fixed()?))),
+            Marker::F64 => Value::Number(f64::from_be_bytes(self.fixed()?)),
+            Marker::FixStr(length) => self.string(lua, usize::from(length))?,
+            Marker::Str8 | Marker::Bin8 => {
+                let length = usize::from(u8::from_be_bytes(self.fixed()?));
+                self.string(lua, length)?
+            }
+            Marker::Str16 | Marker::Bin16 => {
+                let length = usize::from(u16::from_be_bytes(self.fixed()?));
+                self.string(lua, length)?
+            }
+            Marker::Str32 | Marker::Bin32 => {
+                let length = u32::from_be_bytes(self.fixed()?) as usize;
+                self.string(lua, length)?
+            }
+            Marker::FixArray(length) => self.array(lua, usize::from(length), depth + 1)?,
+            Marker::Array16 => {
+                let length = usize::from(u16::from_be_bytes(self.fixed()?));
+                self.array(lua, length, depth + 1)?
+            }
+            Marker::Array32 => {
+                let length = u32::from_be_bytes(self.fixed()?) as usize;
+                self.array(lua, length, depth + 1)?
+            }
+            Marker::FixMap(length) => self.map(lua, usize::from(length), depth + 1)?,
+            Marker::Map16 => {
+                let length = usize::from(u16::from_be_bytes(self.fixed()?));
+                self.map(lua, length, depth + 1)?
+            }
+            Marker::Map32 => {
+                let length = u32::from_be_bytes(self.fixed()?) as usize;
+                self.map(lua, length, depth + 1)?
+            }
+            _ => return Err(invalid_payload()),
+        })
+    }
+
+    fn string(&mut self, lua: &Lua, length: usize) -> mlua::Result<Value> {
+        lua.create_string(self.take(length)?).map(Value::String)
+    }
+
+    fn array(&mut self, lua: &Lua, count: usize, depth: usize) -> mlua::Result<Value> {
+        if count > self.0.len() {
+            return Err(invalid_payload());
+        }
+        let entries = lua.create_table_with_capacity(count, 0)?;
+        for index in 1..=count {
+            entries.raw_set(index, self.value(lua, depth)?)?;
+        }
+        Ok(Value::Table(entries))
+    }
+
+    fn map(&mut self, lua: &Lua, count: usize, depth: usize) -> mlua::Result<Value> {
+        if count > self.0.len() / 2 {
+            return Err(invalid_payload());
+        }
+        let entries = lua.create_table_with_capacity(0, count)?;
+        for _ in 0..count {
+            let key = self.value(lua, depth)?;
+            let value = self.value(lua, depth)?;
+            entries.raw_set(key, value)?;
+        }
+        Ok(Value::Table(entries))
+    }
+}
+
+pub(super) fn unpack(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
+    if bytes.is_empty() {
+        return Ok(Value::Nil);
+    }
+    Reader(bytes).value(lua, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_cycles_and_rejects_truncated_event_values() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let cycle = lua.create_table()?;
+        cycle.raw_set(1, &cycle)?;
+        let args = MultiValue::from_vec(vec![Value::Table(cycle)]);
+        assert!(pack(args).is_err());
+        assert!(unpack(&lua, &[0x92, 0x01]).is_err());
+        assert!(unpack(&lua, &[0x91, 0xa2, b'x']).is_err());
+        Ok(())
+    }
+}

@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 69 of 385 named bindings. The other 316 are pending.** The native
+**The Lua runtime exposes 73 of 385 named bindings. The other 312 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 69 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 73 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -58,7 +58,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Load explicit local `@resource/path` Lua scripts into the consuming VM. Compare shared and server script order, resource identity, alias lookup, and continuation after a missing resource or file. [Script loader][upstream-script-loader]
 - [ ] Support resource build-task factories and gate startup on their callbacks. Verify when generated files become visible, how failed builds affect startup, and whether stopping the provider unregisters its factories. [Resource build tasks][upstream-build-tasks]
 - [ ] Add `Citizen.CreateThread`, `Wait`, and `SetTimeout` to the live Lua scheduler. Compare same-tick ordering, error handling, and cancellation of pending work on stop or restart. [Lua scheduler][upstream-scheduler]
-- [ ] Implement local event registration, removal, dispatch, and cancellation. Compare argument types, `source`, handler order, and which handlers continue after an error. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
+- [x] Implement local event registration, removal, dispatch, and cancellation during startup. Compare argument types, `source`, handler order, and error continuation. [Local event comparison](docs/native-compatibility.md#local-lua-events)
+- [ ] Resume yielding local event handlers and clear their registrations when resources stop or restart. Compare scheduler boundaries and transferred CfxLua values. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
 - [ ] Emit stock resource lifecycle events, including cancellable `onResourceStarting` and start and stop notifications. Compare event order and visible resource state from a separate resource during startup, rejection, stop, and restart. [Resource lifecycle][upstream-resource-lifecycle] · [Server resource commands][upstream-resources]
 - [ ] Implement manifest and runtime exports with cross-resource function references. Compare argument and return values across VMs, missing exports, and invalidation of references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
 - [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
@@ -216,7 +217,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `AddStateBagChangeHandler`
 - [ ] `ApplyForceToEntity`
 - [ ] `CanPlayerStartCommerceSession`
-- [ ] `CancelEvent`
+- [x] `CancelEvent`
 - [ ] `ClearPedProp`
 - [ ] `ClearPedSecondaryTask`
 - [ ] `ClearPedTasks`
@@ -502,7 +503,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `ProfilerIsRecording`
 - [ ] `RegisterCommand`
 - [ ] `RegisterConsoleListener`
-- [ ] `RegisterResourceAsEventHandler`
+- [x] `RegisterResourceAsEventHandler`
 - [ ] `RegisterResourceAsset`
 - [ ] `RegisterResourceBuildTaskFactory`
 - [ ] `RemoveAllPedWeapons`
@@ -606,10 +607,10 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `TaskWarpPedIntoVehicle`
 - [ ] `TempBanPlayer`
 - [ ] `TriggerClientEventInternal`
-- [ ] `TriggerEventInternal`
+- [x] `TriggerEventInternal`
 - [ ] `TriggerLatentClientEventInternal`
 - [x] `VerifyPasswordHash`
-- [ ] `WasEventCanceled`
+- [x] `WasEventCanceled`
 
 </details>
 

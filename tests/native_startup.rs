@@ -33,9 +33,23 @@ impl Drop for ServerProcess {
 
 #[test]
 fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/colshape-parity.toml");
+    check_reference_records("colshape-parity.toml", "colshape-parity ", COLSHAPE_STOCK, &[])
+}
+
+#[test]
+fn matches_stock_local_events_across_lua_resources() -> Result<()> {
+    check_reference_records(
+        "local-event-parity.toml",
+        "local-event ",
+        include_str!("fixtures/local-event-stock.txt"),
+        &["expected local event fixture error"],
+    )
+}
+
+fn check_reference_records(config: &str, marker: &str, expected: &str, diagnostics: &[&str]) -> Result<()> {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(config);
     let logs = tempfile::tempdir()?;
-    let log_path = logs.path().join("colshapes.log");
+    let log_path = logs.path().join("parity.log");
     let output = File::create(&log_path)?;
     let mut server = ServerProcess(
         Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
@@ -46,27 +60,23 @@ fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
             .stderr(output)
             .spawn()?,
     );
+    let expected: Vec<_> = expected.lines().collect();
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
         let contents = fs::read_to_string(&log_path)?;
-        let trace: Vec<_> = contents
-            .lines()
-            .filter_map(|line| {
-                line.find("colshape-parity ")
-                    .map(|start| line[start..].trim_end())
-            })
-            .collect();
-        if trace.last() == Some(&"colshape-parity observer-complete 0") {
-            assert_eq!(
-                trace,
-                COLSHAPE_STOCK.lines().collect::<Vec<_>>(),
-                "{contents}"
-            );
+        let trace: Vec<_> = contents.lines().filter_map(|line| {
+            line.find(marker).map(|start| line[start..].trim_end())
+        }).collect();
+        if !trace.is_empty() && trace.last() == expected.last() {
+            assert_eq!(trace, expected, "{contents}");
+            for diagnostic in diagnostics {
+                ensure!(contents.contains(diagnostic), "missing diagnostic {diagnostic}");
+            }
             return Ok(());
         }
         ensure!(
             server.0.try_wait()?.is_none() && Instant::now() < deadline,
-            "colshape startup did not complete: {contents}"
+            "Lua parity probe {marker:?} did not complete: {contents}"
         );
         thread::sleep(Duration::from_millis(20));
     }

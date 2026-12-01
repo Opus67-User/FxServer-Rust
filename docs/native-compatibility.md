@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **69 of 385** canonical natives in
-the Lua runtime. The other 316 are pending.
+The Rust server has named Lua bindings for **73 of 385** canonical natives in
+the Lua runtime. The other 312 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -70,7 +70,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM dispatches 69 native hashes and runs basic Lua threads and timers. Resource lifecycle scheduling, event registration, and exports remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM dispatches 73 native hashes and runs basic Lua threads, timers, and local event handlers. Resource lifecycle scheduling, network events, and exports remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -361,7 +361,7 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 69 Lua natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 73 Lua natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`. Colshape getters
@@ -507,6 +507,36 @@ them one at a time, and then reconnect one client. Wait for the
 records after removing server log prefixes and trailing whitespace.
 The fixture reports Lua types and consistency checks for player IDs and names
 so comparisons can use different network IDs and display names.
+
+### Local Lua events
+
+The startup Lua host supports `AddEventHandler`, `RemoveEventHandler`, and
+`TriggerEvent` across resources. `CancelEvent`, `WasEventCanceled`,
+`RegisterResourceAsEventHandler`, and `TriggerEventInternal` also work through
+their pinned hashes. Each destination receives its own MessagePack-decoded
+arguments. Local delivery sets `source` to an empty string and restores the
+previous value afterward. Nested events have separate cancellation state.
+
+The Windows FXServer 38781 probe matched 29 ordered observations and one
+completion record. It covered binary strings, mixed tables, argument holes,
+numeric types, handler removal, errors followed by successful handlers,
+wildcard delivery, cancellation, and named and hash return slots. Both
+servers reported the deliberately failed callback. The Rust error log uses
+its regular Lua traceback formatting. The pinned behavior is in the
+[event natives](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/EventScriptFunctions.cpp)
+and [resource event dispatch](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceEventComponent.cpp).
+
+Run `cargo test --locked --test native_startup matches_stock_local_events_across_lua_resources`
+or `cargo run --locked -- tests/local-event-parity.toml`. On stock, copy
+`tests/fixtures/local_event_observer` and `tests/fixtures/local_event_driver`
+to the resources directory and start the observer before the driver.
+Compare normalized `local-event` records to
+`tests/fixtures/local-event-stock.txt`.
+
+The Rust host bounds MessagePack payloads to 1 MiB and bounds nested
+payloads and recursive dispatch. Yielding handlers, network delivery,
+resource-stop cleanup, and support for CfxLua vector and function-reference
+values remain pending.
 
 ## Reproduce the native parity probe
 

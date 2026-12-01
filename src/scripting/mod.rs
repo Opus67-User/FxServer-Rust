@@ -25,7 +25,7 @@ use crate::{
     server::Sessions,
 };
 
-use self::natives::{colshapes::Shapes, kvp::KvpStore, players::Players};
+use self::natives::{colshapes::Shapes, events::Events, kvp::KvpStore, players::Players};
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
@@ -50,6 +50,7 @@ struct ScriptResources {
     has_snapshot: Cell<bool>,
     shapes: Rc<RefCell<Shapes>>,
     players: Rc<Players>,
+    events: Rc<Events>,
 }
 
 struct ScriptResource {
@@ -133,6 +134,7 @@ impl ScriptResources {
             has_snapshot: Cell::new(false),
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),
+            events: Rc::default(),
         }
     }
 

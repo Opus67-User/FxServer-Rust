@@ -7,6 +7,7 @@ unsafe extern "C-unwind" {
 use super::{arguments::data_metafield, convars::FloatWordBindings};
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
+    (0xfa29_d35d, "CancelEvent", "", "void"),
     (0xb9c5_ac6d, "CreateColshapeCircle", "nnn", "int32"),
     (0x79ae_8777, "CreateColshapeCuboid", "nnnnnn", "int32"),
     (0x59ad_59ac, "CreateColshapeCylinder", "nnnnn", "int32"),
@@ -62,6 +63,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xcf24_c52e, "IsDuplicityVersion", "", "int32"),
     (0x324d_cfa6, "IsPointInsideColshape", "nnnn", "int32"),
     (0x76a9_ee1f, "LoadResourceFile", "ss", "string"),
+    (0xd233_a168, "RegisterResourceAsEventHandler", "s", "void"),
     (0xa09e_7e7b, "SaveResourceFile", "sssn", "int32"),
     (0xb3a4_d128, "SetColshapeEntityType", "nnn", "void"),
     (0x341b_16d2, "SetConvar", "ss", "int32"),
@@ -75,7 +77,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x26ae_b707, "SetResourceKvpIntNoSync", "sn", "int32"),
     (0x0cf9_a2ff, "SetResourceKvpNoSync", "ss", "int32"),
     (0xdd37_9006, "StartFindKvp", "s", "int32"),
+    (0x9131_0870, "TriggerEventInternal", "ssn", "void"),
     (0x2e31_0acd, "VerifyPasswordHash", "ss", "int32"),
+    (0x5838_2a19, "WasEventCanceled", "", "int32"),
 ];
 
 struct ResultMarker;
