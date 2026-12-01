@@ -54,28 +54,26 @@ comparisons](docs/native-compatibility.md).
 
 ## Performance benchmark
 
-Historical Windows release measurements against **FXServer 38781**. The Rust
-revision is the integrated `native/parity-roadmap` build measured after
-`999ebe2`.
+Windows release measurements on December 1, 2026 compare stock FXServer 38781 with Rust runtime `b56b1f67f`. The prior Rust runtime was `30d5c33e9`. Lua medians pool 18 measured batches, and HTTP throughput medians pool 14 trials. The table also gives the speed ratio in each launch order.
 
-| Lua median per 25,000 calls | FXServer | Rust |
-| --- | ---: | ---: |
-| `GetHashKey()`, repeated names | 2.867 ms | 2.531 ms |
-| `GetConvarInt()`, decimal prefix | 10.116 ms | 7.777 ms |
-| `GetResourceState()`, own resource | 3.917 ms | 2.616 ms |
+| Workload | Previous Rust | FXServer | Updated Rust | Pooled ratio | Stock first / Rust first |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mixed Lua arithmetic | 1.203 ms | 2.390 ms | 1.151 ms | 2.08x | 2.21x / 1.96x |
+| Three cost-11 bcrypt verifications | 285.896 ms | 301.349 ms | 326.985 ms | 0.92x | 0.96x / 0.92x |
+| Fresh TCP, one worker | 83 req/s | 103 req/s | 96 req/s | 0.93x | 0.91x / 0.85x |
+| Fresh TCP, 32 workers | 6,260 req/s | 4,090 req/s | 4,379 req/s | 1.07x | 1.01x / 0.95x |
 
-With eight keep-alive workers, Rust reached **14,534 req/s** versus
-**10,767 req/s** for FXServer on `/dynamic.json`. With a new TCP connection
-per request at eight workers, FXServer reached **4,547 req/s** versus
-**4,316 req/s** for Rust. The [full benchmark record](docs/benchmarks.md)
-includes latency, trial counts, host details, checksums, and earlier runs.
+1 of these four targets reached a 1.5x lead in both launch orders. Ratios divide stock time by Rust time for Lua and Rust throughput by stock throughput for HTTP. [Full results, Lua and TCP diagnostics](docs/benchmarks.md#mixed-numeric-lua-prototype-and-transport-measurements)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
-benchmark. Repeat with `--reverse-order`.
+benchmark. Repeat each command with `--reverse-order` and a new output filename.
 
 ```powershell
 cargo build --release --locked
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --output benchmark.json
+python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --kvp-flush --output kvp-flush.json
+python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --kvp-misses --output kvp-misses.json
+python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --dispatch-only --output dispatch.json
 ```
 
 ## Development

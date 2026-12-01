@@ -191,9 +191,40 @@ Rust opens an SQLite database on the first KVP operation, in
 `db/<sv_kvsName>/kvp.sqlite3` relative to the server configuration directory.
 The startup probe confirmed that a Lua assignment before the first KVP call
 selects the database and that later assignments keep the open database.
-Stock uses RocksDB, so existing stock database files require a separate
-migration. Live resource restart and unflushed interruption behavior remain
-open for comparison.
+The running server owns that database exclusively for the lifetime of the
+KVP store, following stock's single-owner database model. Maintenance with
+a separate SQLite connection requires a stopped server. The bounded read
+cache is shared by the resource VMs and invalidates the affected key after
+a successful write or deletion, including the no-sync variants.
+The store also reuses the most recent small prefix snapshot across search
+handles. A write or deletion under that prefix invalidates the cached
+snapshot for the next search. Open handles continue to enumerate the keys
+captured when they were opened.
+Small no-sync writes and deletes append one checksummed record to
+`kvp.redo-v1` in the same directory. The OS receives the record before the
+native returns. Reads and new prefix searches include pending changes.
+An explicit flush synchronizes the journal file before returning. SQLite
+uses FULL synchronization for its own commits. The journal holds up to
+1 MiB. A full journal, a synchronous mutation or an orderly shutdown applies pending keys in one
+SQLite transaction. Records larger than the journal limit go straight to
+SQLite after pending records are committed. On reopen, complete records
+are replayed and an incomplete trailing record is discarded. A complete
+record with an invalid checksum reports an error. After an interrupted
+shutdown, keep the whole database directory together and run this version
+once before opening it with an older release or SQLite maintenance tool.
+
+The [recovery probe](../tests/kvp_recovery/probe.lua) matched 13
+observations over three launches of each server. Set `recovery_phase` to
+1, 2 and 3 on successive launches of the same server directory. Terminate
+the process after each `KVP_RECOVERY_DONE_<phase>` marker. Both servers
+recovered an unflushed insert, overwrite and deletion with the same
+types and enumeration order. They also agreed after a synchronous
+overwrite, a flushed delete and a later unflushed insert. Each of 2,000
+distinct integers written before the flush was checked after process
+termination and restart, yielding a checksum of 2,001,000. The updated
+Rust release passed the same restart sequence with its first phase run
+by the previous SQLite-based release. Power loss and live resource restart
+remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
@@ -202,11 +233,24 @@ The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
 
-The Windows FXServer 38781 comparison matched all 40 recorded startup
+The dispatcher checks eligible fixed-arity calls on the Lua C stack, with
+or without a trailing result marker. Its registry key encodes the 32-bit
+native hash, argument shape, and result mode. Without a marker, the low
+32 bits of the result yield a signed Lua integer when nonzero and boolean
+`false` when zero. Float results use their single-precision bit pattern.
+A non-null string result yields `0x7fedcafe`. Other call shapes use the
+general Lua dispatcher. String arguments in the tested raw hash,
+console-variable and resource-state calls bypass Lua string `__tostring`,
+matching stock. The named wrappers retain their normal conversion.
+
+The Windows FXServer 38781 comparison matched all 56 recorded startup
 observations. It covered Lua result types and counts, default return slots,
 string arguments and nulls, `__data` conversion, shared resource state, and
-unknown hashes. Five additional error cases are checked against stock
-messages in Rust. [Native argument and result handling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/include/ScriptInvoker.h) · [Lua invoker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptNatives.cpp)
+unknown hashes. The markerless cases include negative and zero convars,
+integer truncation, signed float zero, string hits and misses, an extra
+argument, and a table with a protected metatable. The probe also checks
+a result marker placed before the arguments. Rust tests check five
+additional errors against stock messages. [Native argument and result handling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/include/ScriptInvoker.h) · [Lua invoker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptNatives.cpp)
 
 ```sh
 cargo run --locked -- tests/native-invoke.toml
@@ -216,7 +260,7 @@ To compare with stock, copy `tests/native_invoke/hash_probe` into its
 resources directory. Set `mixed` to `-17suffix` and `decimal` to `1.25`
 before `ensure hash_probe`, then compare the `HASH-PROBE` records.
 
-The extended probe covers the 27 additional hashes. Its 51 recorded
+The extended probe covers the 27 additional hashes. Its 58 recorded
 observations matched between Windows FXServer 38781 and the Rust release
 build. It checks metadata and paths, binary resource file round trips,
 convar and status setters, typed KVP operations and result coercion, and

@@ -1,27 +1,144 @@
+mod journal;
+
 use std::{
     cell::{Ref, RefCell},
+    collections::{BTreeSet, HashMap, hash_map::RandomState},
     fs,
+    hash::BuildHasher,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 use anyhow::{Context, Result, ensure};
-use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
-use rusqlite::{Connection, OptionalExtension, params};
+use mlua::{Function, Lua, LuaString, Table, Value, ffi};
+use rusqlite::{Connection, params, types::ValueRef};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::config::{SharedStartupState, StartupState};
 
+use journal::Journal;
+
+unsafe extern "C-unwind" {
+    fn fxserver_new_string_getter(state: *mut ffi::lua_State) -> std::ffi::c_int;
+}
+
+const UPSERT: &str = "INSERT INTO kvp (key, value) VALUES (?1, ?2)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+const DELETE: &str = "DELETE FROM kvp WHERE key = ?1";
+
+struct Database {
+    sql: Connection,
+    journal: RefCell<Journal>,
+}
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        if let Err(error) = self.journal.get_mut().checkpoint(&self.sql) {
+            eprintln!("Could not checkpoint KVP on shutdown: {error:#}");
+        }
+    }
+}
+
+const MAX_CACHED_KEYS: usize = 1024;
+const MAX_CACHED_KEY_BYTES: usize = 1024;
+const MAX_CACHED_VALUE_BYTES: usize = 4096;
+const MAX_CACHED_SCAN_KEYS: usize = 128;
+const MAX_CACHED_SCAN_BYTES: usize = 64 * 1024;
+const KEY_FILTER_WORDS: usize = 4096;
+const KEY_FILTER_SEED_LIMIT: usize = 32 * 1024;
+
+struct KeyFilter {
+    hasher: RandomState,
+    words: Box<[u64]>,
+    empty: bool,
+}
+
+impl KeyFilter {
+    fn load(connection: &Connection) -> rusqlite::Result<Option<Self>> {
+        if connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'kvp' COLLATE NOCASE
+            )",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        let mut filter = Self {
+            hasher: RandomState::new(),
+            words: vec![0; KEY_FILTER_WORDS].into_boxed_slice(),
+            empty: true,
+        };
+        let mut select = connection.prepare("SELECT key FROM kvp")?;
+        let mut rows = select.query([])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            if count == KEY_FILTER_SEED_LIMIT {
+                return Ok(None);
+            }
+            if let ValueRef::Blob(key) = row.get_ref(0)? {
+                filter.insert(key);
+            }
+            count += 1;
+        }
+        Ok(Some(filter))
+    }
+
+    fn slot(&self, key: &[u8]) -> (usize, u64) {
+        let hash = self.hasher.hash_one(key);
+        let mask =
+            (1 << ((hash >> 12) & 63)) | (1 << ((hash >> 18) & 63)) | (1 << ((hash >> 24) & 63));
+        (hash as usize % KEY_FILTER_WORDS, mask)
+    }
+
+    fn insert(&mut self, key: &[u8]) {
+        let (index, mask) = self.slot(key);
+        self.words[index] |= mask;
+        self.empty = false;
+    }
+
+    fn may_contain(&self, key: &[u8]) -> bool {
+        if self.empty {
+            return false;
+        }
+        let (index, mask) = self.slot(key);
+        self.words[index] & mask == mask
+    }
+}
+
+#[derive(Default)]
+struct ReadCache {
+    values: HashMap<Vec<u8>, Vec<u8>>,
+    key: Vec<u8>,
+}
+
+impl ReadCache {
+    fn insert(&mut self, value: &[u8]) {
+        if self.key.len() <= MAX_CACHED_KEY_BYTES && value.len() <= MAX_CACHED_VALUE_BYTES {
+            if self.values.len() == MAX_CACHED_KEYS {
+                self.values.clear();
+            }
+            self.values.insert(self.key.clone(), value.to_vec());
+        }
+    }
+}
+
 struct FindHandle {
-    prefix: Vec<u8>,
-    keys: Vec<Vec<u8>>,
+    keys: Rc<[Vec<u8>]>,
     next: usize,
+}
+
+struct FindSnapshot {
+    prefix: Vec<u8>,
+    keys: Rc<[Vec<u8>]>,
 }
 
 pub(crate) struct KvpStore {
     server_root: PathBuf,
     state: SharedStartupState,
-    connection: RefCell<Option<Connection>>,
+    connection: RefCell<Option<Database>>,
+    read_cache: RefCell<ReadCache>,
+    find_snapshot: RefCell<Option<FindSnapshot>>,
     handles: RefCell<Vec<Option<FindHandle>>>,
 }
 
@@ -31,11 +148,13 @@ impl KvpStore {
             server_root: server_root.to_path_buf(),
             state,
             connection: RefCell::new(None),
+            read_cache: RefCell::new(ReadCache::default()),
+            find_snapshot: RefCell::new(None),
             handles: RefCell::new((0..64).map(|_| None).collect()),
         }
     }
 
-    fn open_connection(&self) -> Result<Connection> {
+    fn open_connection(&self) -> Result<Database> {
         let root = self.server_root.canonicalize().with_context(|| {
             format!("cannot resolve server root {}", self.server_root.display())
         })?;
@@ -79,7 +198,9 @@ impl KvpStore {
             "KVP directory is outside the server root"
         );
         let database_file = resolved_root.join("kvp.sqlite3");
+        let journal_path = resolved_root.join("kvp.redo-v1");
         for file in [
+            journal_path.clone(),
             database_file.clone(),
             resolved_root.join("kvp.sqlite3-wal"),
             resolved_root.join("kvp.sqlite3-shm"),
@@ -106,18 +227,29 @@ impl KvpStore {
             Connection::open(database_file).context("cannot open resource KVP database")?;
         connection
             .execute_batch(
-                "PRAGMA journal_mode = WAL;
+                "PRAGMA locking_mode = EXCLUSIVE;
+                 PRAGMA journal_mode = WAL;
                  PRAGMA synchronous = FULL;
+                 BEGIN IMMEDIATE;
                  CREATE TABLE IF NOT EXISTS kvp (
                      key BLOB PRIMARY KEY NOT NULL,
                      value BLOB NOT NULL
-                 ) WITHOUT ROWID;",
+                 ) WITHOUT ROWID;
+                 COMMIT;",
             )
             .context("cannot initialize resource KVP database")?;
-        Ok(connection)
+        let mut journal = Journal::open(&journal_path).context("cannot open KVP journal")?;
+        journal
+            .checkpoint(&connection)
+            .context("cannot recover resource KVP journal")?;
+        journal.initialize_key_filter(&connection);
+        Ok(Database {
+            sql: connection,
+            journal: RefCell::new(journal),
+        })
     }
 
-    fn connection(&self) -> Result<Ref<'_, Connection>> {
+    fn connection(&self) -> Result<Ref<'_, Database>> {
         if self.connection.borrow().is_none() {
             *self.connection.borrow_mut() = Some(self.open_connection()?);
         }
@@ -128,91 +260,225 @@ impl KvpStore {
     }
 
     fn full_key(resource: &str, key: &[u8]) -> Vec<u8> {
-        let mut full_key = format!("res:{resource}:").into_bytes();
-        full_key.extend_from_slice(c_string(key));
+        let key = c_string(key);
+        let mut full_key = Vec::with_capacity(5 + resource.len() + key.len());
+        Self::write_key(&mut full_key, resource, key);
         full_key
     }
 
-    fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
-        let full_key = Self::full_key(resource, key);
-        let connection = self.connection()?;
-        connection.pragma_update(None, "synchronous", if sync { "FULL" } else { "NORMAL" })?;
-        let result = connection.execute(
-            "INSERT INTO kvp (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![full_key, value],
-        );
-        if !sync {
-            let _ = connection.pragma_update(None, "synchronous", "FULL");
-        }
-        result.map(|_| ()).context("could not write resource KVP")
+    fn write_key(destination: &mut Vec<u8>, resource: &str, key: &[u8]) {
+        destination.clear();
+        destination.extend_from_slice(b"res:");
+        destination.extend_from_slice(resource.as_bytes());
+        destination.push(b':');
+        destination.extend_from_slice(key);
     }
 
-    fn get(&self, resource: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.connection()?
-            .query_row(
-                "SELECT value FROM kvp WHERE key = ?1",
-                params![Self::full_key(resource, key)],
-                |row| row.get(0),
-            )
-            .optional()
-            .context("could not read resource KVP")
+    fn put(&self, resource: &str, key: &[u8], value: &[u8], sync: bool) -> Result<()> {
+        self.mutate(resource, key, Some(value), sync)
+            .context("could not write resource KVP")
+    }
+
+    fn put_int(&self, resource: &str, key: &[u8], value: i32, sync: bool) -> Result<()> {
+        let mut buffer = std::io::Cursor::new([0; 5]);
+        rmp_serde::encode::write(&mut buffer, &value)?;
+        self.put(
+            resource,
+            key,
+            &buffer.get_ref()[..buffer.position() as usize],
+            sync,
+        )
+    }
+
+    fn mutate(&self, resource: &str, key: &[u8], value: Option<&[u8]>, sync: bool) -> Result<()> {
+        let mut cache = self.read_cache.borrow_mut();
+        let ReadCache {
+            key: full_key,
+            values,
+        } = &mut *cache;
+        let mut large_key = Vec::new();
+        let full_key = if key.len() > MAX_CACHED_KEY_BYTES {
+            &mut large_key
+        } else {
+            full_key
+        };
+        Self::write_key(full_key, resource, c_string(key));
+        let db = self.connection()?;
+        let mut journal = db.journal.borrow_mut();
+        if sync || !journal.record(&db.sql, full_key, value)? {
+            journal.checkpoint(&db.sql)?;
+            if let Some(value) = value {
+                db.sql
+                    .prepare_cached(UPSERT)?
+                    .execute(params![&*full_key, value])?;
+                journal.note_sql_write(full_key);
+            } else {
+                db.sql.prepare_cached(DELETE)?.execute([&*full_key])?;
+            }
+        }
+        values.remove(full_key);
+        self.invalidate_snapshot(full_key);
+        Ok(())
+    }
+
+    fn get<T>(
+        &self,
+        resource: &str,
+        key: &[u8],
+        decode: impl FnOnce(&[u8]) -> mlua::Result<T>,
+    ) -> mlua::Result<Option<T>> {
+        let mut cache = self.read_cache.borrow_mut();
+        let key = if key.len() <= MAX_CACHED_KEY_BYTES {
+            Self::write_key(&mut cache.key, resource, c_string(key));
+            if let Some(value) = cache.values.get(&cache.key) {
+                return decode(value).map(Some);
+            }
+            None
+        } else {
+            Some(Self::full_key(resource, key))
+        };
+        let sql_error = |error| {
+            mlua::Error::external(anyhow::Error::new(error).context("could not read resource KVP"))
+        };
+        let connection = self.connection().map_err(mlua::Error::external)?;
+        let full_key = key.as_ref().unwrap_or(&cache.key);
+        let journal = connection.journal.borrow();
+        if let Some(latest) = journal.latest(full_key) {
+            return latest.map(decode).transpose();
+        }
+        if let Some(pending) = journal.pending.get(full_key) {
+            if let Some(value) = pending {
+                if key.is_none() {
+                    cache.insert(value);
+                }
+                return decode(value).map(Some);
+            }
+            return Ok(None);
+        }
+        if !journal.may_contain_sql_key(full_key) {
+            return Ok(None);
+        }
+        let mut read = connection
+            .sql
+            .prepare_cached("SELECT value FROM kvp WHERE key = ?1")
+            .map_err(sql_error)?;
+        let mut rows = read
+            .query(params![key.as_ref().unwrap_or(&cache.key)])
+            .map_err(sql_error)?;
+        let Some(row) = rows.next().map_err(sql_error)? else {
+            return Ok(None);
+        };
+        match row.get_ref(0).map_err(sql_error)? {
+            ValueRef::Blob(value) => {
+                if key.is_none() {
+                    cache.insert(value);
+                }
+                decode(value).map(Some)
+            }
+            value => Err(sql_error(rusqlite::Error::InvalidColumnType(
+                0,
+                "value".to_owned(),
+                value.data_type(),
+            ))),
+        }
     }
 
     fn delete(&self, resource: &str, key: &[u8], sync: bool) -> Result<()> {
-        let connection = self.connection()?;
-        connection.pragma_update(None, "synchronous", if sync { "FULL" } else { "NORMAL" })?;
-        let result = connection.execute(
-            "DELETE FROM kvp WHERE key = ?1",
-            params![Self::full_key(resource, key)],
-        );
-        if !sync {
-            let _ = connection.pragma_update(None, "synchronous", "FULL");
+        self.mutate(resource, key, None, sync)
+            .context("could not delete resource KVP")
+    }
+
+    fn invalidate_snapshot(&self, key: &[u8]) {
+        let mut snapshot = self.find_snapshot.borrow_mut();
+        if snapshot
+            .as_ref()
+            .is_some_and(|entry| key.starts_with(&entry.prefix))
+        {
+            *snapshot = None;
         }
-        result.map(|_| ()).context("could not delete resource KVP")
     }
 
     fn start_find(&self, resource: &str, prefix: &[u8]) -> Result<i32> {
-        let mut full_prefix = format!("res:{resource}:").into_bytes();
-        full_prefix.extend_from_slice(c_string(prefix));
-        let connection = self.connection()?;
-        let mut statement =
-            connection.prepare("SELECT key FROM kvp WHERE key >= ?1 ORDER BY key")?;
-        let rows = statement.query_map(params![&full_prefix], |row| row.get::<_, Vec<u8>>(0))?;
-        let mut keys = Vec::new();
-        for row in rows {
-            let key = row?;
-            if !key.starts_with(&full_prefix) {
-                break;
+        let full_prefix = Self::full_key(resource, prefix);
+        let mut snapshot = self.find_snapshot.borrow_mut();
+        let keys = match snapshot.as_ref() {
+            Some(entry) if entry.prefix == full_prefix => Rc::clone(&entry.keys),
+            _ => {
+                let keys = self.collect_keys(&full_prefix)?;
+                if keys.len() <= MAX_CACHED_SCAN_KEYS
+                    && full_prefix.len() <= MAX_CACHED_KEY_BYTES
+                    && keys.iter().map(Vec::len).sum::<usize>() <= MAX_CACHED_SCAN_BYTES
+                {
+                    *snapshot = Some(FindSnapshot {
+                        prefix: full_prefix,
+                        keys: Rc::clone(&keys),
+                    });
+                }
+                keys
             }
-            keys.push(key);
-        }
-        drop(statement);
-        drop(connection);
+        };
         let mut handles = self.handles.borrow_mut();
         let Some(index) = handles.iter().position(Option::is_none) else {
             return Ok(-1);
         };
-        handles[index] = Some(FindHandle {
-            prefix: full_prefix,
-            keys,
-            next: 0,
-        });
+        handles[index] = Some(FindHandle { keys, next: 0 });
         Ok(index as i32)
     }
 
-    fn find(&self, index: i32, caller_resource: &str) -> Option<Option<Vec<u8>>> {
-        let mut handles = self.handles.borrow_mut();
-        let handle = handles.get_mut(index as usize)?.as_mut()?;
-        let Some(key) = handle.keys.get(handle.next) else {
-            return Some(None);
-        };
-        if !key.starts_with(&handle.prefix) {
-            return Some(None);
+    fn collect_keys(&self, prefix: &[u8]) -> Result<Rc<[Vec<u8>]>> {
+        let connection = self.connection()?;
+        let mut statement = connection
+            .sql
+            .prepare_cached("SELECT key FROM kvp WHERE key >= ?1 ORDER BY key")?;
+        let rows = statement.query_map(params![prefix], |row| row.get::<_, Vec<u8>>(0))?;
+        let mut keys = Vec::new();
+        for row in rows {
+            let key = row?;
+            if !key.starts_with(prefix) {
+                break;
+            }
+            keys.push(key);
         }
+        let journal = connection.journal.borrow();
+        let mut changes = journal
+            .pending
+            .range::<[u8], _>((
+                std::ops::Bound::Included(prefix),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|(key, _)| key.starts_with(prefix))
+            .peekable();
+        if changes.peek().is_some() {
+            let mut merged: BTreeSet<_> = keys.into_iter().collect();
+            for (key, value) in changes {
+                if value.is_some() {
+                    merged.insert(key.clone());
+                } else {
+                    merged.remove(key);
+                }
+            }
+            keys = merged.into_iter().collect();
+        }
+        Ok(keys.into())
+    }
+
+    fn find(
+        &self,
+        lua: &Lua,
+        index: i32,
+        caller_resource: &str,
+    ) -> mlua::Result<Option<LuaString>> {
+        let mut handles = self.handles.borrow_mut();
+        let Some(handle) = handles.get_mut(index as usize).and_then(Option::as_mut) else {
+            return Ok(None);
+        };
+        let Some(key) = handle.keys.get(handle.next) else {
+            return Ok(None);
+        };
         handle.next += 1;
-        let key_offset = format!("res:{caller_resource}:").len();
-        Some(Some(key[key_offset.min(key.len())..].to_vec()))
+        let key_offset = 5 + caller_resource.len();
+        lua.create_string(&key[key_offset.min(key.len())..])
+            .map(Some)
     }
 
     fn end_find(&self, index: i32) {
@@ -222,9 +488,7 @@ impl KvpStore {
     }
 
     fn flush(&self) -> Result<()> {
-        self.connection()?
-            .execute_batch("PRAGMA wal_checkpoint(FULL);")
-            .context("could not flush resource KVP database")
+        self.connection()?.journal.borrow().flush()
     }
 }
 
@@ -369,12 +633,7 @@ pub(super) fn register(
     let set_int_resource = resource.to_owned();
     let set_int = lua.create_function(move |_, (key, value): (LuaString, i32)| {
         set_int_store
-            .put(
-                &set_int_resource,
-                &key.as_bytes(),
-                &rmp_serde::to_vec(&value).map_err(mlua::Error::external)?,
-                true,
-            )
+            .put_int(&set_int_resource, &key.as_bytes(), value, true)
             .map_err(mlua::Error::external)?;
         Ok(Value::Boolean(false))
     })?;
@@ -382,12 +641,7 @@ pub(super) fn register(
     let set_int_no_resource = resource.to_owned();
     let set_int_no_sync = lua.create_function(move |_, (key, value): (LuaString, i32)| {
         set_int_no_store
-            .put(
-                &set_int_no_resource,
-                &key.as_bytes(),
-                &rmp_serde::to_vec(&value).map_err(mlua::Error::external)?,
-                false,
-            )
+            .put_int(&set_int_no_resource, &key.as_bytes(), value, false)
             .map_err(mlua::Error::external)?;
         Ok(Value::Boolean(false))
     })?;
@@ -423,34 +677,24 @@ pub(super) fn register(
     let get_string_store = Rc::clone(&store);
     let get_string_resource = resource.to_owned();
     let get_string = lua.create_function(move |lua, key: LuaString| {
-        get_string_store
-            .get(&get_string_resource, &key.as_bytes())
-            .map_err(mlua::Error::external)?
-            .map(|value| {
-                unpack_string(&value)
-                    .map_err(|_| mlua::Error::runtime("native 000000005240da5a: bad cast"))
-                    .and_then(|value| lua.create_string(value))
-            })
-            .transpose()
+        get_string_store.get(&get_string_resource, &key.as_bytes(), |value| {
+            unpack_string(value)
+                .map_err(|_| mlua::Error::runtime("native 000000005240da5a: bad cast"))
+                .and_then(|value| lua.create_string(value))
+        })
     })?;
     let get_int_store = Rc::clone(&store);
     let get_int_resource = resource.to_owned();
     let get_int = lua.create_function(move |_, key: LuaString| {
         Ok(get_int_store
-            .get(&get_int_resource, &key.as_bytes())
-            .map_err(mlua::Error::external)?
-            .map(|value| decode_native_int(&value))
-            .transpose()?
+            .get(&get_int_resource, &key.as_bytes(), decode_native_int)?
             .unwrap_or_default())
     })?;
     let get_float_store = Rc::clone(&store);
     let get_float_resource = resource.to_owned();
     let get_float = lua.create_function(move |_, key: LuaString| {
         Ok(get_float_store
-            .get(&get_float_resource, &key.as_bytes())
-            .map_err(mlua::Error::external)?
-            .map(|value| decode_native_float(&value))
-            .transpose()?
+            .get(&get_float_resource, &key.as_bytes(), decode_native_float)?
             .unwrap_or_default())
     })?;
     let delete_store = Rc::clone(&store);
@@ -478,15 +722,8 @@ pub(super) fn register(
     })?;
     let find_store = Rc::clone(&store);
     let find_resource = resource.to_owned();
-    let find = lua.create_function(move |lua, index: i32| {
-        let mut result = MultiValue::new();
-        let value = find_store.find(index, &find_resource);
-        result.push_back(match value {
-            Some(Some(key)) => Value::String(lua.create_string(key)?),
-            Some(None) | None => Value::Nil,
-        });
-        Ok(result)
-    })?;
+    let find =
+        lua.create_function(move |lua, index: i32| find_store.find(lua, index, &find_resource))?;
     let end_find_store = Rc::clone(&store);
     let end_find = lua.create_function(move |_, index: i32| {
         end_find_store.end_find(index);
@@ -524,12 +761,16 @@ pub(super) fn register(
         ),
         ("native_find_int", scalar_argument(lua, 0xbd7b_ebc5)?),
         ("native_end_find_int", scalar_argument(lua, 0xb321_0203)?),
+        ("make_string_getter", unsafe {
+            lua.create_c_function(fxserver_new_string_getter)?
+        }),
     ])?;
     let (set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush) = lua.load(
         r#"
 local bindings = ...
 local set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush = bindings.set_string, bindings.set_string_no_sync, bindings.set_int, bindings.set_int_no_sync, bindings.set_float, bindings.set_float_no_sync, bindings.get_string, bindings.get_int, bindings.get_float, bindings.delete, bindings.delete_no_sync, bindings.start_find, bindings.find, bindings.end_find, bindings.flush
 local native_string = bindings.native_string
+local make_string_getter = bindings.make_string_getter
 local fail = error
 local function wrap(fn, hash, second, required_second)
     local null_name = "native " .. hash .. ": Argument at index 0 was null."
@@ -551,9 +792,9 @@ return wrap(set_string, "0000000021c7a35b", native_string, true),
     wrap(set_int_no_sync, "0000000026aeb707", bindings.native_set_int_no_sync),
     wrap(set_float, "000000009add2938", bindings.native_set_float),
     wrap(set_float_no_sync, "000000003517bfbe", bindings.native_set_float_no_sync),
-    wrap(get_string, "000000005240da5a"),
-    wrap(get_int, "00000000557b586a"),
-    wrap(get_float, "0000000035bdceea"),
+    make_string_getter(wrap(get_string, "000000005240da5a"), get_string),
+    make_string_getter(wrap(get_int, "00000000557b586a"), get_int),
+    make_string_getter(wrap(get_float, "0000000035bdceea"), get_float),
     wrap(delete, "000000007389b5df"),
     wrap(delete_no_sync, "0000000004152c90"),
     wrap(start_find, "00000000dd379006"),
@@ -622,6 +863,214 @@ mod tests {
     }
 
     #[test]
+    fn cached_reads_follow_committed_writes_and_deletes_across_vms() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        let writer = Lua::new();
+        let reader = Lua::new();
+        register(&writer, &writer.globals(), "probe", Rc::clone(&store))?;
+        register(&reader, &reader.globals(), "probe", Rc::clone(&store))?;
+
+        reader
+            .load(
+                "assert(GetResourceKvpInt('key') == 0 and GetResourceKvpString('pending') == nil)",
+            )
+            .exec()?;
+        writer.load("SetResourceKvpInt('key', 17)").exec()?;
+        reader
+            .load("assert(GetResourceKvpInt('key') == 17)")
+            .exec()?;
+        reader
+            .load(
+                r#"
+local mt = getmetatable("")
+mt.__tostring = function() return "key" end
+assert(GetResourceKvpInt("redirected") == 17)
+mt.__tostring = nil
+assert(GetResourceKvpInt("redirected") == 0)
+"#,
+            )
+            .exec()?;
+        let competing = Connection::open(root.path().join("db/default/kvp.sqlite3"))?;
+        competing.busy_timeout(std::time::Duration::ZERO)?;
+        let error = competing
+            .query_row("SELECT count(*) FROM kvp", [], |row| row.get::<_, i32>(0))
+            .expect_err("a second connection must not access the owned database");
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+
+        writer
+            .load("SetResourceKvpNoSync('pending\0suffix', 'visible'); SetResourceKvpFloatNoSync('key\0suffix', 18.0)")
+            .exec()?;
+        reader.load("assert(GetResourceKvpString('pending') == 'visible'); assert(GetResourceKvpFloat('key') == 18.0); assert(GetResourceKvpInt('key') == 18)").exec()?;
+        writer
+            .load("DeleteResourceKvpNoSync('key'); DeleteResourceKvpNoSync('pending'); FlushResourceKvp()")
+            .exec()?;
+        reader
+            .load("assert(GetResourceKvpString('key') == nil and GetResourceKvpInt('key') == 0 and GetResourceKvpString('pending') == nil)")
+            .exec()?;
+        drop(writer);
+        drop(reader);
+        drop(store);
+        let count =
+            competing.query_row("SELECT count(*) FROM kvp", [], |row| row.get::<_, i32>(0))?;
+        assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn synchronous_writes_checkpoint_and_flush_keeps_the_journal_replayable() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        let stored = || -> Result<Vec<u8>> {
+            Ok(store.connection()?.sql.query_row(
+                "SELECT value FROM kvp WHERE key = ?1",
+                [b"res:probe:key"],
+                |row| row.get(0),
+            )?)
+        };
+
+        store.put("probe", b"key", &[1], false)?;
+        assert!(!store.connection()?.journal.borrow().pending.is_empty());
+        store.put("probe", b"other", &[2], true)?;
+        assert!(store.connection()?.journal.borrow().pending.is_empty());
+        assert_eq!(store.get("probe", b"key", decode_native_int)?, Some(1));
+        store.delete("probe", b"other", false)?;
+        store.flush()?;
+        assert_eq!(stored()?, vec![1]);
+        let journal = Journal::open(&root.path().join("db/default/kvp.redo-v1"))?;
+        assert_eq!(
+            journal.pending.get(b"res:probe:other".as_slice()),
+            Some(&None)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn integer_reads_follow_the_latest_frame_and_subsequent_sql_writes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        for value in [
+            i32::MIN,
+            -32769,
+            -129,
+            -33,
+            -32,
+            0,
+            127,
+            128,
+            256,
+            65536,
+            i32::MAX,
+        ] {
+            store.put_int("probe", b"key", value, false)?;
+            let encoded = store.get("probe", b"key", |v| Ok(v.to_vec()))?;
+            assert_eq!(encoded, Some(rmp_serde::to_vec(&value)?));
+        }
+        store.put_int("probe", b"key", 9, true)?;
+        assert_eq!(store.get("probe", b"key", decode_native_int)?, Some(9));
+        store.delete("probe", b"key", false)?;
+        assert_eq!(store.get("probe", b"key", decode_native_int)?, None);
+        store.put_int("probe", b"key", -7, true)?;
+        assert_eq!(store.get("probe", b"key", decode_native_int)?, Some(-7));
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_replays_complete_records_and_rejects_a_bad_checksum() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("redo");
+        let sql = Connection::open_in_memory()?;
+        sql.execute_batch("CREATE TABLE kvp(key BLOB PRIMARY KEY, value BLOB NOT NULL)")?;
+        {
+            let mut journal = Journal::open(&path)?;
+            journal.record(&sql, b"deleted", Some(b"first"))?;
+            journal.record(&sql, b"deleted", None)?;
+            journal.record(&sql, b"kept", Some(b"\xff\0"))?;
+        }
+        let complete = fs::read(&path)?;
+        for tail in [&complete[..3], &complete[..15]] {
+            fs::write(&path, [complete.as_slice(), tail].concat())?;
+            let mut recovered = Journal::open(&path)?;
+            assert_eq!(fs::read(&path)?, complete);
+            recovered.checkpoint(&sql)?;
+            assert_eq!(fs::metadata(&path)?.len(), 0);
+            let value: Vec<u8> =
+                sql.query_row("SELECT value FROM kvp WHERE key = ?1", [b"kept"], |row| {
+                    row.get(0)
+                })?;
+            assert_eq!(value, b"\xff\0");
+            assert_eq!(
+                sql.query_row("SELECT count(*) FROM kvp", [], |row| row.get::<_, i32>(0))?,
+                1
+            );
+        }
+        let mut corrupt = complete;
+        corrupt[8] ^= 1;
+        fs::write(&path, &corrupt)?;
+        assert!(Journal::open(&path).is_err());
+        assert_eq!(fs::read(path)?, corrupt);
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoints_bounded_batches_and_retries_a_failed_transaction() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        let large = vec![0x23; 600_000];
+        store.put("probe", b"a", &large, false)?;
+        let db = store.connection()?;
+        db.sql.execute_batch("CREATE TEMP TRIGGER refuse BEFORE INSERT ON kvp BEGIN SELECT RAISE(ABORT, 'refused'); END;")?;
+        assert!(store.put("probe", b"b", &large, false).is_err());
+        assert_eq!(
+            store.get("probe", b"a", |v| Ok(v.len()))?,
+            Some(large.len())
+        );
+        assert_eq!(store.get("probe", b"b", |v| Ok(v.len()))?, None);
+        db.sql.execute_batch("DROP TRIGGER refuse")?;
+        store.put("probe", b"b", &large, false)?;
+        let oversized = vec![0x52; 1_100_000];
+        store.put("probe", b"c", &oversized, false)?;
+        assert!(db.journal.borrow().pending.is_empty());
+        for (key, size) in [
+            (b"a", large.len()),
+            (b"b", large.len()),
+            (b"c", oversized.len()),
+        ] {
+            assert_eq!(store.get("probe", key, |v| Ok(v.len()))?, Some(size));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prefix_snapshots_refresh_after_mutation_without_moving_open_handles() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = test_store(root.path());
+        let lua = Lua::new();
+        register(&lua, &lua.globals(), "probe", store)?;
+        lua.load(
+            r#"
+SetResourceKvpInt('pre_a', 1)
+local old = StartFindKvp('pre_')
+local peer = StartFindKvp('pre_')
+SetResourceKvpIntNoSync('pre_b', 2)
+DeleteResourceKvp('pre_a')
+local updated = StartFindKvp('pre_')
+assert(FindKvp(old) == 'pre_a' and FindKvp(peer) == 'pre_a')
+assert(FindKvp(old) == nil and FindKvp(peer) == nil)
+assert(FindKvp(updated) == 'pre_b' and FindKvp(updated) == nil)
+EndFindKvp(old)
+EndFindKvp(peer)
+EndFindKvp(updated)
+"#,
+        )
+        .exec()?;
+        Ok(())
+    }
+
+    #[test]
     fn iterates_prefixes_and_releases_shared_slots() -> Result<()> {
         let root = tempfile::tempdir()?;
         let store = test_store(root.path());
@@ -674,9 +1123,10 @@ mod tests {
             .exec()?;
         lua.load("SetResourceKvpFloat('integer_float', 1); SetResourceKvpFloat('whole_float', 1.0); SetResourceKvpInt('float_integer', 1.0); SetResourceKvpFloat('negative_zero', -0.0); assert(GetResourceKvpFloat('integer_float') == math.ldexp(1.0, -149)); assert(GetResourceKvpFloat('whole_float') == 1.0); assert(GetResourceKvpInt('whole_float') == 1); assert(GetResourceKvpInt('negative_zero') == 0); assert(GetResourceKvpInt('float_integer') == 1065353216); assert(1.0 / GetResourceKvpFloat('negative_zero') == math.huge)")
             .exec()?;
-        assert_eq!(store.get("probe", b"integer_float")?.unwrap()[0], 0xca);
-        assert_eq!(store.get("probe", b"whole_float")?.unwrap(), [0x01]);
-        assert_eq!(store.get("probe", b"negative_zero")?.unwrap(), [0x00]);
+        let read_bytes = |key: &[u8]| store.get("probe", key, |value| Ok(value.to_vec()));
+        assert_eq!(read_bytes(b"integer_float")?.unwrap()[0], 0xca);
+        assert_eq!(read_bytes(b"whole_float")?.unwrap(), [0x01]);
+        assert_eq!(read_bytes(b"negative_zero")?.unwrap(), [0x00]);
         lua.load("SetResourceKvp('wrong_type', 'text')").exec()?;
         let error = lua
             .load("return GetResourceKvpInt('wrong_type')")

@@ -1,0 +1,2 @@
+lua-5.4.9/* text eol=lf whitespace=-blank-at-eof linguist-vendored
+src/lib.rs text eol=lf linguist-vendored

@@ -1,4 +1,4 @@
-local natives, markers, data_metafield = ...
+local natives, markers, data_metafield, make_dispatch, fast = ...
 local result_integer, result_long, result_float, result_string, return_anyway = table.unpack(markers)
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
 local pack_args, unpack_args = table.pack, table.unpack
@@ -69,8 +69,9 @@ local function convert_result(hash, result, declared_type, requested_type)
     return low
 end
 
-local function invoke(hash, ...)
+local function invoke_general(hash, ...)
     hash = to_integer(hash) or 0
+    local entry = natives[hash]
     local raw = pack_args(...)
     local args, count = {}, 0
     local requested_type
@@ -85,7 +86,6 @@ local function invoke(hash, ...)
         end
     end
 
-    local entry = natives[hash]
     if entry == nil then return convert_result(hash, nil, nil, requested_type) end
     local handler, argument_types, result_type = unpack_args(entry)
     for index = 1, #argument_types do
@@ -98,7 +98,7 @@ local function invoke(hash, ...)
 end
 
 return {
-    InvokeNative = invoke,
+    InvokeNative = make_dispatch(invoke_general, fast, result_integer, result_float, result_string),
     ResultAsInteger = function() return result_integer end,
     ResultAsLong = function() return result_long end,
     ResultAsFloat = function() return result_float end,

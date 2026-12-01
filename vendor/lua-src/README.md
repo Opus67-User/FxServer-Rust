@@ -1,0 +1,44 @@
+# Vendored Lua 5.4.9
+
+FxServer-Rust uses the Lua 5.4.9 sources and build helper from the
+`lua-src` 551.1.1 crate. The original crates.io archive has SHA-256
+`fc850974ab58b3b4bb65ac2415a077861a1c16b087629ee01cd04ccb9c82be61`.
+This copy includes the sources for the Lua version selected by the server.
+The upstream license and source headers accompany the copy.
+
+In `lua-5.4.9/lvm.c`, the fetch loop handles the most common count-only
+hook case inline. Each fetch still decrements the counter and saves the
+next instruction pointer. The full hook handler still runs when the
+counter expires or the hook mask differs. The build helper marks the
+source directory as an input so Cargo recompiles these files after edits.
+
+The math library reads an already-numeric first argument from its stack
+slot. All other inputs use Lua's original conversion and argument errors.
+
+The VM can execute an integer addition and its following positive-constant
+remainder together. It still charges both executed instructions and uses
+ordinary dispatch when the second instruction would call a hook.
+It can also evaluate one-argument numeric calls to the original
+`math.floor` and `math.sqrt` functions without creating a C call frame.
+Other callable values and call or return hooks use ordinary dispatch.
+
+Integer numeric loops can batch iterations of an accumulation with a
+constant multiplier and a positive constant remainder. The interpreter
+checks the loop's register dependencies and operand tags before running
+the batch. Each iteration charges four executed instructions. Batches
+end before the next count hook and restore the loop, accumulator and
+temporary registers before normal dispatch resumes. Other hook masks and
+unmatched operands and loop bodies use ordinary dispatch.
+For bounded straight-line numeric loops, the VM can predecode a block
+between count hooks. It resolves raw reads and original numeric math
+functions for that block, since the optimized operations cannot call
+user code or allocate. A guard miss resumes normal dispatch at the
+unexecuted instruction. The prototype retains loop control and register
+values and charges the original instruction count, including merged
+table reads.
+
+For a nonnegative dividend and positive divisor that both fit in 32 bits,
+the prototype computes the integer quotient with a reciprocal rounded
+down at scale 2^32. The approximate quotient is at most one below the
+exact quotient, so one conditional subtraction recovers the remainder.
+Other operands use Lua's existing remainder implementation.

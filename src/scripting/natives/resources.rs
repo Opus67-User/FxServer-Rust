@@ -11,13 +11,7 @@ pub(super) fn register(
     globals: &Table,
     resource: &str,
     resources: Rc<ScriptResources>,
-) -> mlua::Result<()> {
-    let resource_name = resource.to_owned();
-    globals.raw_set(
-        "GetCurrentResourceName",
-        lua.create_function(move |lua, ()| lua.create_string(&resource_name))?,
-    )?;
-
+) -> mlua::Result<Function> {
     let own_state = resources.entries[resource].status.bind_own_lua_slot(lua)?;
     let states = Rc::clone(&resources);
     let get_state = lua.create_function(move |_, name: LuaString| {
@@ -43,29 +37,34 @@ pub(super) fn register(
             .transpose()
     })?;
 
-    let (get_state, by_index) = lua
+    let (get_state, by_index, get_name, get_state_by_text) = lua
         .load(
             r#"
 local own_name, own_state, get_state, by_index, index_argument = ...
 local as_string, fail = tostring, error
+
+local function get_state_by_text(name)
+    if name == own_name then
+        return own_state[1]
+    end
+    return get_state(name)
+end
 
 return function(name)
     if not name or name == 0 then
         fail("native 000000004039b485: Argument at index 0 was null.", 0)
     end
 
-    name = as_string(name)
-    if name == own_name then
-        return own_state[1]
-    end
-    return get_state(name)
+    return get_state_by_text(as_string(name))
 end, function(index)
     return by_index(index_argument(index))
-end
+end, function()
+    return own_name
+end, get_state_by_text
 "#,
         )
         .set_name("Resource natives")
-        .call::<(Function, Function)>((
+        .call::<(Function, Function, Function, Function)>((
             resource,
             own_state,
             get_state,
@@ -73,5 +72,7 @@ end
             scalar_argument(lua, 0x3872_46b7)?,
         ))?;
     globals.raw_set("GetResourceState", get_state)?;
-    globals.raw_set("GetResourceByFindIndex", by_index)
+    globals.raw_set("GetCurrentResourceName", get_name)?;
+    globals.raw_set("GetResourceByFindIndex", by_index)?;
+    Ok(get_state_by_text)
 }

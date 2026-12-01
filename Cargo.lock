@@ -150,6 +150,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -241,7 +250,10 @@ dependencies = [
  "anyhow",
  "axum",
  "bcrypt",
+ "cc",
+ "crc32fast",
  "mlua",
+ "mlua-sys",
  "rmp-serde",
  "rusqlite",
  "serde",
@@ -434,8 +446,6 @@ dependencies = [
 [[package]]
 name = "lua-src"
 version = "551.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc850974ab58b3b4bb65ac2415a077861a1c16b087629ee01cd04ccb9c82be61"
 dependencies = [
  "cc",
 ]

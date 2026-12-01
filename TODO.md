@@ -13,6 +13,18 @@ tracked by the release gates below. See the
 
 ## Available and tested
 
+### Remaining 1.5× benchmark targets
+
+Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#mixed-numeric-lua-prototype-and-transport-measurements) · [Feasibility plan](docs/performance-next-steps.md)
+
+- [x] Repeated model-name hashing and reads of distinct absent resource KVP keys.
+- [x] Integer Lua arithmetic with the normal instruction budget.
+- [x] Mixed Lua arithmetic with the normal instruction budget.
+- [ ] Synchronous bcrypt verification at the original work factor.
+- [ ] Fresh TCP throughput with one worker and with 32 workers.
+
+### Startup capabilities
+
 - [x] Run the Rust server with TOML configuration, a configurable loopback listener, and Ctrl+C shutdown.
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
@@ -60,6 +72,7 @@ tracked by the release gates below. See the
 
 - [x] Dispatch all 40 existing startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer, vector, and object results.
+- [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
 - [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
@@ -69,7 +82,8 @@ tracked by the release gates below. See the
 - [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
 - [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
 - [x] Reopen typed resource KVP in a new server process after synchronized writes and an explicit `FlushResourceKvp`. Verify `*NoSync` readback and deletion of persisted keys. [Server KVP handlers][upstream-kvp]
-- [ ] Verify KVP behavior during live resource stop and restart and compare interrupted writes before an explicit flush. [Server KVP handlers][upstream-kvp]
+- [x] Compare acknowledged no-sync inserts, overwrites and deletes after abrupt process termination before a flush. [Three-launch recovery probe](tests/kvp_recovery/probe.lua)
+- [ ] Verify KVP behavior during live resource stop and restart. [Server KVP handlers][upstream-kvp]
 - [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
 
 ## Client sessions and resource delivery
