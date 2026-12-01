@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hash::rage_hash;
 
@@ -19,6 +19,7 @@ const MAX_PENDING_REMOVALS: usize = 128;
 pub(super) struct Replication {
     players: BTreeMap<u16, Player>,
     entities: BTreeMap<u16, Entity>,
+    trace_enabled: bool,
 }
 
 #[derive(Default)]
@@ -29,6 +30,7 @@ struct Player {
     entity_id: Option<u16>,
     visible: BTreeMap<u16, Visibility>,
     pending_removals: BTreeMap<(u16, u16), u64>,
+    traced: BTreeSet<&'static str>,
 }
 
 struct Entity {
@@ -54,6 +56,9 @@ pub(super) struct CloneAckBatch {
 }
 
 impl Replication {
+    pub(super) fn set_trace(&mut self, enabled: bool) {
+        self.trace_enabled = enabled;
+    }
     pub(super) fn add_peer(&mut self, net_id: u16) {
         if self.players.len() < MAX_PLAYERS {
             self.players.entry(net_id).or_default();
@@ -144,26 +149,40 @@ impl Replication {
                     payload,
                 } => {
                     let player = self.players.get_mut(&net_id)?;
-                    if can_create
-                        && entity_type == PLAYER_TYPE
-                        && (1..=MAX_OBJECT_ID).contains(&object_id)
-                        && owns_id(object_id)
-                        && player.entity_id.is_none()
-                        && !self.entities.contains_key(&object_id)
-                        && let Some(tree) = PlayerTree::new(&payload)
-                    {
-                        self.entities.insert(
-                            object_id,
-                            Entity {
-                                owner: net_id,
-                                uniqifier,
-                                token: creation_token,
-                                timestamp: player.timestamp,
-                                revision: 1,
-                                tree,
-                            },
+                    let result = if entity_type != PLAYER_TYPE {
+                        Err("unsupported type")
+                    } else if !((1..=MAX_OBJECT_ID).contains(&object_id) && owns_id(object_id)) {
+                        Err("ungranted ID")
+                    } else if !can_create {
+                        Err("pending removals full")
+                    } else if player.entity_id.is_some() || self.entities.contains_key(&object_id) {
+                        Err("duplicate")
+                    } else {
+                        PlayerTree::new(&payload).ok_or("invalid tree")
+                    };
+                    let status = match result {
+                        Ok(tree) => {
+                            self.entities.insert(
+                                object_id,
+                                Entity {
+                                    owner: net_id,
+                                    uniqifier,
+                                    token: creation_token,
+                                    timestamp: player.timestamp,
+                                    revision: 1,
+                                    tree,
+                                },
+                            );
+                            player.entity_id = Some(object_id);
+                            "accepted"
+                        }
+                        Err(status) => status,
+                    };
+                    if self.trace_enabled && player.traced.insert(status) {
+                        eprintln!(
+                            "OneSync clone create: player={net_id} object={object_id} type={entity_type} bytes={} result={status}",
+                            payload.len()
                         );
-                        player.entity_id = Some(object_id);
                     }
                     acks.push(Ack::Create {
                         object_id,
@@ -246,7 +265,8 @@ impl Replication {
         }
         let mut written = None;
         for (&object_id, entity) in &self.entities {
-            if entity.owner == net_id
+            if player.entity_id.is_none()
+                || entity.owner == net_id
                 || player
                     .pending_removals
                     .keys()
@@ -811,12 +831,15 @@ mod tests {
         assert_eq!(sync.entities[&24].revision, 2);
         assert_eq!(sync.entities[&24].timestamp, 50);
 
-        let own = frame_records(&sync.frame(10, 52).unwrap());
-        let other = frame_records(&sync.frame(20, 52).unwrap());
-        let mut reader = BitReader::new(&own);
+        let waiting = frame_records(&sync.frame(20, 51).unwrap());
+        let mut reader = BitReader::new(&waiting);
         assert_eq!(reader.read(3), Some(5));
-        assert_eq!(reader.read(64), Some(52_u64 << 32));
+        assert_eq!(reader.read(64), Some(51_u64 << 32));
         assert_eq!(reader.read(3), Some(7));
+        assert!(sync.players[&20].visible.is_empty());
+        sync.handle(20, ClientPacket::Clones(vec![create(25)]), |_| true);
+
+        let other = frame_records(&sync.frame(20, 52).unwrap());
         let mut reader = BitReader::new(&other);
         assert_eq!(reader.read(3), Some(5));
         assert_eq!(reader.read(64), Some(52_u64 << 32));
@@ -849,6 +872,7 @@ mod tests {
         sync.add_peer(10);
         sync.add_peer(20);
         sync.handle(10, ClientPacket::Clones(vec![create(24)]), |_| true);
+        sync.handle(20, ClientPacket::Clones(vec![create(25)]), |_| true);
         sync.frame(20, 42).unwrap();
         assert_eq!(sync.players[&20].visible[&24].create_frame, Some(1));
         let mut nak = rage_hash(b"gameStateNAck".iter().copied())
