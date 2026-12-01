@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 41 of 385 named Lua bindings. The other 344 are pending.** The native
+**The startup runtime exposes 44 of 385 named Lua bindings. The other 341 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 41 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 44 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -60,7 +60,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Add `Citizen.CreateThread`, `Wait`, and `SetTimeout` to the live Lua scheduler. Compare same-tick ordering, error handling, and cancellation of pending work on stop or restart. [Lua scheduler][upstream-scheduler]
 - [ ] Implement local event registration, removal, dispatch, and cancellation. Compare argument types, `source`, handler order, and which handlers continue after an error. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
 - [ ] Emit stock resource lifecycle events, including cancellable `onResourceStarting` and start and stop notifications. Compare event order and visible resource state from a separate resource during startup, rejection, stop, and restart. [Resource lifecycle][upstream-resource-lifecycle] · [Server resource commands][upstream-resources]
-- [ ] Implement manifest and runtime exports with cross-resource function references. Compare argument and return values across VMs, missing exports, and invalidation of references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
+- [x] Implement synchronous startup exports from manifests and Lua registration. Compare arguments, return values, calling resources, reference lifetimes, and missing exports. [Resource export comparison](docs/native-compatibility.md#resource-exports-and-function-references)
+- [ ] Resume yielding export callbacks, transfer callable and vector values, and invalidate cached exports and references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
 - [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
 - [x] Run a standalone CfxLua host fixture for vectors, MessagePack and JSON conversion, script loading, and error traces. Record the observed differences against stock. [Host probe](docs/native-compatibility.md#cfxlua-host-probe)
 
@@ -231,7 +232,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `CreateVehicleServerSetter`
 - [ ] `DeleteColshape`
 - [ ] `DeleteEntity`
-- [ ] `DeleteFunctionReference`
+- [x] `DeleteFunctionReference`
 - [x] `DeleteResourceKvp`
 - [x] `DeleteResourceKvpNoSync`
 - [ ] `DeleteTrain`
@@ -243,7 +244,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `DoesPlayerOwnSkuExt`
 - [ ] `DoesTrainStopAtStations`
 - [ ] `DropPlayer`
-- [ ] `DuplicateFunctionReference`
+- [x] `DuplicateFunctionReference`
 - [x] `EnableEnhancedHostSupport`
 - [x] `EndFindKvp`
 - [ ] `EnsureEntityStateBag`
@@ -317,7 +318,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetHeliYawControl`
 - [ ] `GetHostId`
 - [x] `GetInstanceId`
-- [ ] `GetInvokingResource`
+- [x] `GetInvokingResource`
 - [ ] `GetIsHeliEngineRunning`
 - [ ] `GetIsVehicleEngineRunning`
 - [ ] `GetIsVehiclePrimaryColourCustom`

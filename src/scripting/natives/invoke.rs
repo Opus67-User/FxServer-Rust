@@ -7,8 +7,10 @@ unsafe extern "C-unwind" {
 use super::{arguments::data_metafield, convars::FloatWordBindings};
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
+    (0x1e86_f206, "DeleteFunctionReference", "s", "int32"),
     (0x7389_b5df, "DeleteResourceKvp", "s", "int32"),
     (0x0415_2c90, "DeleteResourceKvpNoSync", "s", "int32"),
+    (0xf4e2_079d, "DuplicateFunctionReference", "s", "string"),
     (0xf97b_1c93, "EnableEnhancedHostSupport", "n", "int32"),
     (0xb321_0203, "EndFindKvp", "n", "int32"),
     (0xbd7b_ebc5, "FindKvp", "n", "string"),
@@ -23,6 +25,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xa4ea_0691, "GetGameTimer", "", "int64"),
     (0x98ef_f6f1, "GetHashKey", "s", "int32"),
     (0x9f1c_4383, "GetInstanceId", "", "int32"),
+    (0x4d52_fe5b, "GetInvokingResource", "", "string"),
     (0x0776_e864, "GetNumResourceMetadata", "ss", "int32"),
     (0x0863_f27b, "GetNumResources", "", "int32"),
     (0x2347_3ea4, "GetPasswordHash", "s", "string"),

@@ -31,6 +31,54 @@ impl Drop for ServerProcess {
 }
 
 #[test]
+fn matches_stock_exports_and_function_references() -> Result<()> {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/export-parity.toml");
+    let logs = tempfile::tempdir()?;
+    let log_path = logs.path().join("exports.log");
+    let output = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(logs.path())
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(output)
+            .spawn()?,
+    );
+    let expected = include_str!("fixtures/export-stock.txt")
+        .lines()
+        .collect::<Vec<_>>();
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let contents = fs::read_to_string(&log_path)?;
+        let trace: Vec<_> = contents
+            .lines()
+            .filter_map(|line| line.strip_prefix("export-parity ").map(|_| line.trim_end()))
+            .collect();
+        if trace.last() == Some(&"export-parity complete 1 nil:nil") {
+            assert_eq!(trace, expected, "{contents}");
+            for diagnostic in [
+                "Execution of function reference in script host failed",
+                "No such export missing_test_export in resource export_parity_provider",
+                "expected export fixture error",
+                "An error occurred while calling export `expected_failure`",
+            ] {
+                ensure!(
+                    contents.contains(diagnostic),
+                    "missing diagnostic {diagnostic}"
+                );
+            }
+            return Ok(());
+        }
+        ensure!(
+            server.0.try_wait()?.is_none() && Instant::now() < deadline,
+            "export startup did not complete: {contents}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn runs_the_multi_native_lua_resource_through_the_server_cli() -> Result<()> {
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-parity.toml");
     let logs = tempfile::tempdir()?;

@@ -3,13 +3,14 @@ mod convars;
 mod invoke;
 pub(super) mod kvp;
 mod passwords;
+pub(super) mod references;
 mod resource_files;
 mod resources;
 mod runtime;
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use mlua::Lua;
+use mlua::{Lua, Table};
 
 use super::ScriptResources;
 use crate::config::SharedStartupState;
@@ -27,11 +28,30 @@ pub(super) fn register(
     let (direct, float_word) = convars::register(lua, &globals, state)?;
     passwords::register(lua, &globals)?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
-    resource_files::register(lua, &globals, resource, resources, write_permissions)?;
+    resource_files::register(
+        lua,
+        &globals,
+        resource,
+        Rc::clone(&resources),
+        write_permissions,
+    )?;
     kvp::register(lua, &globals, resource, kvp_store)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
     direct.raw_set(0x4039_b485_i64, resource_state)?;
-    invoke::register(lua, &globals, &direct, float_word)
+    let manifest = &resources.entries[resource].definition.metadata;
+    let reference_helpers = references::register(
+        lua,
+        &globals,
+        resource,
+        manifest.entries(b"server_export"),
+        &resources.references,
+    )?;
+    invoke::register(lua, &globals, &direct, float_word)?;
+    let citizen: Table = globals.raw_get("Citizen")?;
+    for (name, helper) in reference_helpers {
+        citizen.raw_set(name, helper)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

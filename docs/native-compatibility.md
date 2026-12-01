@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **41 of 385** canonical natives in
-the startup runtime. The other 344 are pending.
+The Rust server has named Lua bindings for **44 of 385** canonical natives in
+the startup runtime. The other 341 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -70,7 +70,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 41 hashes. The scheduler, event and export helpers remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM dispatches 44 native hashes and supports synchronous resource exports. The scheduler, events, and yielding exports remain pending in this runtime. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -361,7 +361,7 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 41 startup natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 44 startup natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
@@ -413,6 +413,38 @@ inside each test instance.
 
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).
+
+### Resource exports and function references
+
+The startup Lua host supports `server_export` metadata and Lua
+`exports(name, callback)` registration. Exports cache resolved functions in
+the caller's resource VM and transfer arguments and results through
+MessagePack. The native bindings for `GetInvokingResource`,
+`DuplicateFunctionReference`, and `DeleteFunctionReference` also work by
+hash. The caller context is restored after each nested call. The reference
+format uses the owning resource, its Lua instance ID, and the callback ID.
+Duplicating a live reference increments its count. Deleting its last copy
+releases the callback.
+
+The Windows FXServer 38781 probe matched 27 ordered observations and one
+completion record. It covered binary strings and table copies, nested VM
+calls, Lua return counts, the export cache, raw MessagePack invocation,
+and shared reference counts across named and hash calls. The missing
+export, missing runtime, and failed callback diagnostics were checked
+separately. Rust prints its regular Lua traceback. The reference behavior
+is defined by the [function reference handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/RefScriptFunctions.cpp)
+and [Lua export wrapper](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua).
+
+Run `cargo test --locked --test native_startup matches_stock_exports_and_function_references`
+or `cargo run --locked -- tests/export-parity.toml`. On stock, copy
+`tests/fixtures/export_parity_provider` and `tests/fixtures/export_parity_driver`
+to the resources directory and start the provider first. Compare the
+normalized `export-parity` records to `tests/fixtures/export-stock.txt`.
+
+The startup bridge accepts canonical reference identities and bounds
+payload bytes and recursion. Yielding callbacks, callable and vector
+payload values, and reference invalidation on a live restart remain
+pending.
 
 ## Reproduce the native parity probe
 

@@ -1,4 +1,5 @@
 pub(crate) mod manifest;
+mod messagepack;
 mod natives;
 
 use std::{
@@ -22,7 +23,7 @@ use crate::{
     resources::{ResourceCatalog, ResourceDefinition},
 };
 
-use self::natives::kvp::KvpStore;
+use self::natives::{kvp::KvpStore, references::References};
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
@@ -45,6 +46,7 @@ struct ScriptResources {
     providers: HashMap<String, Vec<Rc<str>>>,
     names: Vec<Rc<str>>,
     has_snapshot: Cell<bool>,
+    references: Rc<References>,
 }
 
 struct ScriptResource {
@@ -126,6 +128,7 @@ impl ScriptResources {
             providers,
             names,
             has_snapshot: Cell::new(false),
+            references: Rc::default(),
         }
     }
 
