@@ -10,6 +10,9 @@ pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
 pub(super) const PING_HASH: i64 = 0xff12_90d4;
 pub(super) const LAST_MESSAGE_HASH: i64 = 0x427e_8e6a;
 pub(super) const TIME_ONLINE_HASH: i64 = 0x67d2_e605;
+pub(super) const NUM_IDENTIFIERS_HASH: i64 = 0xff7f_66ab;
+pub(super) const IDENTIFIER_HASH: i64 = 0x7302_dbcf;
+pub(super) const IDENTIFIER_BY_TYPE_HASH: i64 = 0xa61c_8fc6;
 
 pub(in crate::scripting) struct Players {
     sessions: Option<Sessions>,
@@ -22,6 +25,12 @@ impl Players {
             sessions,
             snapshot: RefCell::default(),
         }
+    }
+
+    fn ip_identifier(&self, id: &LuaString) -> Option<String> {
+        self.sessions
+            .as_ref()?
+            .player_ip_identifier(player_id(&id.as_bytes())?)
     }
 }
 
@@ -146,7 +155,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
                 .unwrap_or(missing)
         })?;
     }
-    Ok(())
+    register_identifiers(lua, globals, players)
 }
 
 fn register_query<R: IntoLua>(
@@ -162,23 +171,85 @@ fn register_query<R: IntoLua>(
         let id = player_id(&id.as_bytes()).unwrap_or_default();
         Ok(query(roster.sessions.as_ref(), id))
     })?;
-    let wrapped = lua
-        .load(
-            r#"
+    let wrapped = wrap_query(lua, lookup, name, hash)?;
+    globals.raw_set(name, wrapped)
+}
+
+fn wrap_query(lua: &Lua, lookup: Function, name: &str, hash: i64) -> mlua::Result<Function> {
+    lua.load(
+        r#"
 local lookup, native_string, null_id = ...
 local fail = error
-return function(id)
+return function(id, ...)
     id = native_string(id)
     if id == nil then fail(null_id, 0) end
-    return lookup(id)
+    return lookup(id, ...)
+end
+"#,
+    )
+    .set_name(name)
+    .call::<Function>((
+        lookup,
+        string_argument(lua)?,
+        format!("native {hash:016x}: Argument at index 0 was null."),
+    ))
+}
+
+fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua::Result<()> {
+    register_query(
+        lua,
+        globals,
+        players,
+        "GetNumPlayerIdentifiers",
+        NUM_IDENTIFIERS_HASH,
+        |sessions, id| i32::from(sessions.is_some_and(|sessions| sessions.has_player(id))),
+    )?;
+
+    let roster = Rc::clone(players);
+    let index_slot = scalar_argument(lua, IDENTIFIER_HASH as u32)?;
+    let by_index = lua.create_function(move |_, (id, index): (LuaString, Value)| {
+        if index_slot.call::<i32>(index)? != 0 {
+            return Ok(None);
+        }
+        Ok(roster.ip_identifier(&id))
+    })?;
+    let by_index = wrap_query(lua, by_index, "GetPlayerIdentifier", IDENTIFIER_HASH)?;
+    globals.raw_set("GetPlayerIdentifier", by_index)?;
+
+    let roster = Rc::clone(players);
+    let by_type = lua.create_function(move |_, (id, prefix): (LuaString, Option<LuaString>)| {
+        let Some(identifier) = roster.ip_identifier(&id) else {
+            return Ok((None, false));
+        };
+        let Some(prefix) = prefix else {
+            return Ok((None, true));
+        };
+        let matches = identifier
+            .as_bytes()
+            .starts_with(c_string(&prefix.as_bytes()));
+        Ok((matches.then_some(identifier), false))
+    })?;
+    let by_type = lua
+        .load(
+            r#"
+local lookup, native_string, null_id, null_type = ...
+local fail = error
+return function(id, prefix)
+    id = native_string(id)
+    prefix = native_string(prefix)
+    if id == nil then fail(null_id, 0) end
+    local identifier, missing_type = lookup(id, prefix)
+    if missing_type then fail(null_type, 0) end
+    return identifier
 end
 "#,
         )
-        .set_name(name)
+        .set_name("GetPlayerIdentifierByType")
         .call::<Function>((
-            lookup,
+            by_type,
             string_argument(lua)?,
-            format!("native {hash:016x}: Argument at index 0 was null."),
+            format!("native {IDENTIFIER_BY_TYPE_HASH:016x}: Argument at index 0 was null."),
+            format!("native {IDENTIFIER_BY_TYPE_HASH:016x}: Argument at index 1 was null."),
         ))?;
-    globals.raw_set(name, wrapped)
+    globals.raw_set("GetPlayerIdentifierByType", by_type)
 }

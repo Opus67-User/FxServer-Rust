@@ -308,6 +308,10 @@ impl Sessions {
         self.connected_player(id, |session| session.ip.to_string())
     }
 
+    pub(crate) fn player_ip_identifier(&self, id: u16) -> Option<String> {
+        self.connected_player(id, |session| format!("ip:{}", session.ip))
+    }
+
     pub(crate) fn player_ping(&self, id: u16) -> Option<i32> {
         self.connected_player(id, |session| session.ping_ms)
     }
@@ -457,6 +461,7 @@ mod tests {
         assert_eq!(sessions.connected_count(), 0);
         assert_eq!(sessions.player_guid(1), None);
         assert_eq!(sessions.player_endpoint(1), None);
+        assert_eq!(sessions.player_ip_identifier(1), None);
         assert_eq!(sessions.connect(peer, "41", &token), None);
         assert_eq!(
             sessions.connect(peer, "42", &token),
@@ -464,6 +469,10 @@ mod tests {
         );
         assert_eq!(sessions.player_guid(1).as_deref(), Some("42"));
         assert_eq!(sessions.player_endpoint(1).as_deref(), Some("127.0.0.1"));
+        assert_eq!(
+            sessions.player_ip_identifier(1).as_deref(),
+            Some("ip:127.0.0.1")
+        );
         assert!(!sessions.allows_token_hash(hash, other_port));
         assert_eq!(sessions.connect(other_port, "42", &token), None);
         assert!(!sessions.touch(other_port, 1));
@@ -473,6 +482,7 @@ mod tests {
         sessions.disconnect(peer, 1);
         assert_eq!(sessions.player_guid(1), None);
         assert_eq!(sessions.player_endpoint(1), None);
+        assert_eq!(sessions.player_ip_identifier(1), None);
         assert!(!sessions.authorizes_http(ip, &token));
         assert!(sessions.admit(ip, 42, "Local".into()).is_ok());
     }

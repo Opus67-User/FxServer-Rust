@@ -49,6 +49,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x98ef_f6f1, "GetHashKey", "s", "int32"),
     (0x9f1c_4383, "GetInstanceId", "", "int32"),
     (0x4d52_fe5b, "GetInvokingResource", "", "string"),
+    (
+        super::players::NUM_IDENTIFIERS_HASH,
+        "GetNumPlayerIdentifiers",
+        "s",
+        "int32",
+    ),
     (0x63d1_3184, "GetNumPlayerIndices", "", "int32"),
     (0x0776_e864, "GetNumResourceMetadata", "ss", "int32"),
     (0x0863_f27b, "GetNumResources", "", "int32"),
@@ -61,6 +67,18 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "string",
     ),
     (super::players::GUID_HASH, "GetPlayerGuid", "s", "string"),
+    (
+        super::players::IDENTIFIER_HASH,
+        "GetPlayerIdentifier",
+        "sn",
+        "string",
+    ),
+    (
+        super::players::IDENTIFIER_BY_TYPE_HASH,
+        "GetPlayerIdentifierByType",
+        "ss",
+        "string",
+    ),
     (
         super::players::LAST_MESSAGE_HASH,
         "GetPlayerLastMsg",

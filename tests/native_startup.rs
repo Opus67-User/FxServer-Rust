@@ -109,6 +109,21 @@ fn matches_stock_connection_metrics_without_a_session() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_identifiers_without_a_session() -> Result<()> {
+    let expected = include_str!("fixtures/player-session-identifiers-stock.txt")
+        .lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n");
+    check_reference_records(
+        "player-session-identifiers-parity.toml",
+        "SESSION-IDENTIFIERS|",
+        &expected,
+        &["native 00000000ff7f66ab: Argument at index 0 was null."],
+    )
+}
+
 fn check_reference_records(
     config: &str,
     marker: &str,
