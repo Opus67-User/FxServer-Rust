@@ -147,7 +147,7 @@ fn init_connect(
             "token": token,
             "gamename": game,
             "netlibVersion": 2,
-            "maxClients": 1,
+            "maxClients": sessions.capacity(),
         }),
         Err(reason) => error(reason),
     }
