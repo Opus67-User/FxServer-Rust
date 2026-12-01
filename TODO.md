@@ -15,11 +15,11 @@ tracked by the release gates below. See the
 
 ### Remaining 1.5× benchmark targets
 
-Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#integer-loop-batching-and-connection-experiments) · [Plan for the four open targets](docs/performance-next-steps.md)
+Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#mixed-numeric-lua-prototype-and-transport-measurements) · [Feasibility plan](docs/performance-next-steps.md)
 
 - [x] Repeated model-name hashing and reads of distinct absent resource KVP keys.
 - [x] Integer Lua arithmetic with the normal instruction budget.
-- [ ] Mixed Lua arithmetic with the normal instruction budget.
+- [x] Mixed Lua arithmetic with the normal instruction budget.
 - [ ] Synchronous bcrypt verification at the original work factor.
 - [ ] Fresh TCP throughput with one worker and with 32 workers.
 

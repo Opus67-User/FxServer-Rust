@@ -1,5 +1,71 @@
 # FXServer performance benchmarks
 
+## Mixed numeric Lua prototype and transport measurements
+
+Windows release measurements on December 1, 2026 compare stock FXServer 38781 with Rust runtime `b56b1f67f`. The prior Rust runtime was `30d5c33e9`. Lua medians pool 18 measured batches, and HTTP throughput medians pool 14 trials. The table also gives the speed ratio in each launch order.
+
+| Workload | Previous Rust | FXServer | Updated Rust | Pooled ratio | Stock first / Rust first |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mixed Lua arithmetic | 1.203 ms | 2.390 ms | 1.151 ms | 2.08x | 2.21x / 1.96x |
+| Three cost-11 bcrypt verifications | 285.896 ms | 301.349 ms | 326.985 ms | 0.92x | 0.96x / 0.92x |
+| Fresh TCP, one worker | 83 req/s | 103 req/s | 96 req/s | 0.93x | 0.91x / 0.85x |
+| Fresh TCP, 32 workers | 6,260 req/s | 4,090 req/s | 4,379 req/s | 1.07x | 1.01x / 0.95x |
+
+1 of these four targets reached a 1.5x lead in both launch orders. Ratios divide stock time by Rust time for Lua and Rust throughput by stock throughput for HTTP.
+
+The Lua prototype predecodes a bounded straight-line loop over supported numeric and bitwise operations. Raw field reads and original numeric math functions are resolved once per chunk. Guard misses exit at the original instruction, with the original instruction count and loop state. The original source, Lua budget and benchmark checksums were preserved. The before/after campaign also reran both KVP flush cases, populated-store misses and explicit and implicit native dispatch.
+
+In alternating Rust-only trials, the first predecoded executor measured 0.982 ms versus a 1.167 ms baseline. Hoisting numeric call identity checks reduced the next three-way pilot to 0.877 ms versus a 1.150 ms baseline. In a separate alternating trial, reciprocal remainder reduced the previous prototype from 1.068 to 0.932 ms. These are Rust-only interpreter pilots with 24 measured batches per launch and 10 alternating launches per binary. The stock-facing table uses the final build and the full runner.
+
+The bcrypt agent measured full cost-11 verification on two pinned P-cores. The Rust kernel medians for the benchmark vector were 88.792 and 91.191 ms per call. Windows accounted 255.700 and 263.940 million thread cycles. The test verified all 54 calls across the benchmark vector, binary inputs and a 72-byte vector with different salts. Every vector rejected a wrong password. WPR trace startup was denied, so the diagnostic does not establish hardware-counter or stock-side attribution. The canonical benchmark still calls the same synchronous verifier.
+
+The TCP agent's separate Rust-only runs measured 74.92 req/s at one worker and 3,867.50 req/s at 32 with the original client. All 4,928 HTTP responses passed validation and closed. A passive loopback listener with no accept calls reproduced the one-worker delay. In an explicit nonblocking diagnostic, the select readiness wait p95 was 0.034 ms, followed by 15.492 ms from readiness through SO_ERROR. At 32 workers these p95 values were 0.785 and 0.0032 ms with four passive listeners. The passive setup sent no HTTP, and a single passive listener hit connection refusal under 32-worker load. Windows denied WPR and Winsock AFD tracing under the current account, so the diagnosis cannot separate Winsock and thread scheduling. These diagnostics are separate from the stock comparison.
+
+The full benchmark measured 57,344 HTTP requests per build comparison. The table pools per-trial percentiles. Console delivery and host scheduling affect short timings.
+
+The final mixed Lua benchmark exceeded 1.5x in both launch orders.
+The earlier prototype without reciprocal remainder measured 1.27x and
+2.06x in the same runner. Absolute timings varied across campaigns,
+including on the unmodified stock binary. The matched final ratios
+describe those two trials on this host. The separately alternated
+Rust-only runs above estimate the effect of the implementation itself.
+
+All eleven live mixed Lua cases matched FXServer, covering descending
+loops, overflow, floating-point fallback and replacement of math
+functions or table lookups. The internal differential test compared
+numeric locals and source positions at count hooks, plus a case that
+replaces and restores the math function from a hook.
+
+| Lua workload (ms) | Previous Rust | FXServer | Rust | Checksum |
+| --- | ---: | ---: | ---: | ---: |
+| full / arithmetic | 0.022 | 0.319 | 0.052 | 1097952912 |
+| full / hash | 1.289 | 4.401 | 1.857 | 249328651 |
+| full / convar | 7.752 | 17.396 | 9.464 | 600000 |
+| full / state | 2.447 | 6.214 | 3.414 | 25000 |
+| full / simulation | 1.203 | 2.390 | 1.151 | 1420646235 |
+| full / named | 0.836 | 1.861 | 1.022 | 735157013 |
+| full / hashed | 0.710 | 1.581 | 0.796 | 735157513 |
+| full / registry | 25.132 | 48.493 | 34.598 | 155000 |
+| full / kvp | 2.971 | 18.734 | 3.699 | 165000 |
+| full / kvpmutation | 8.778 | 37.392 | 14.193 | 2001000 |
+| full / kvpscan | 2.444 | 5.255 | 3.026 | 1493693568 |
+| full / files | 141.122 | 407.688 | 257.831 | 22000 |
+| full / password | 285.896 | 301.349 | 326.985 | 3 |
+| flush / mutationflush | 10.720 | 21.643 | 11.878 | 2001000 |
+| flush / retainedflush | 6.541 | 11.064 | 7.226 | 2001000 |
+| misses / absent | 0.295 | 1.396 | 0.409 | 0 |
+| dispatch / plain | 0.403 | 0.818 | 0.478 | 48000 |
+| dispatch / typed | 0.419 | 0.807 | 0.486 | 48000 |
+
+| HTTP mode / workers | Previous Rust req/s | FXServer req/s | Rust req/s | FXServer p50 / p95 (ms) | Rust p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| keep_alive/1 | 4,644 | 492 | 5,468 | 0.290 / 13.804 | 0.143 / 0.249 |
+| keep_alive/8 | 13,879 | 6,100 | 8,356 | 0.892 / 2.558 | 0.781 / 1.877 |
+| keep_alive/32 | 13,596 | 6,162 | 7,230 | 3.861 / 10.800 | 3.201 / 9.448 |
+| new_tcp/1 | 83 | 103 | 96 | 14.279 / 16.045 | 14.722 / 16.088 |
+| new_tcp/8 | 4,438 | 3,609 | 3,593 | 1.604 / 2.462 | 1.657 / 2.747 |
+| new_tcp/32 | 6,260 | 4,090 | 4,379 | 6.380 / 10.498 | 6.360 / 10.739 |
+
 ## Integer loop batching and connection experiments
 
 Windows FXServer 38781 and Rust release `30d5c33e9` ran on the same host. The previous Rust runtime was `96e232521`. Lua timings are medians of 18 measured startup batches per runtime. HTTP rates are medians of 14 trials per condition. Both launch orders are represented.

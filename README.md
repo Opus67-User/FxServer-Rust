@@ -54,17 +54,16 @@ comparisons](docs/native-compatibility.md).
 
 ## Performance benchmark
 
-Windows FXServer 38781 and Rust release `30d5c33e9` ran on the same host. The previous Rust runtime was `96e232521`. Lua timings are medians of 18 measured startup batches per runtime. HTTP rates are medians of 14 trials per condition. Both launch orders are represented.
+Windows release measurements on December 1, 2026 compare stock FXServer 38781 with Rust runtime `b56b1f67f`. The prior Rust runtime was `30d5c33e9`. Lua medians pool 18 measured batches, and HTTP throughput medians pool 14 trials. The table also gives the speed ratio in each launch order.
 
-| Target workload | Previous Rust | FXServer | Updated Rust | Rust speed relative to stock |
-| --- | ---: | ---: | ---: | ---: |
-| Lua integer arithmetic | 0.462 ms | 0.439 ms | 0.049 ms | 9.05× |
-| Mixed Lua arithmetic | 3.419 ms | 2.610 ms | 2.723 ms | 0.96× |
-| Three cost-11 bcrypt verifications | 457.230 ms | 365.376 ms | 389.727 ms | 0.94× |
-| New TCP, one worker | 359 req/s | 132 req/s | 126 req/s | 0.95× |
-| New TCP, 32 workers | 2,613 req/s | 3,043 req/s | 3,082 req/s | 1.01× |
+| Workload | Previous Rust | FXServer | Updated Rust | Pooled ratio | Stock first / Rust first |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mixed Lua arithmetic | 1.203 ms | 2.390 ms | 1.151 ms | 2.08x | 2.21x / 1.96x |
+| Three cost-11 bcrypt verifications | 285.896 ms | 301.349 ms | 326.985 ms | 0.92x | 0.96x / 0.92x |
+| Fresh TCP, one worker | 83 req/s | 103 req/s | 96 req/s | 0.93x | 0.91x / 0.85x |
+| Fresh TCP, 32 workers | 6,260 req/s | 4,090 req/s | 4,379 req/s | 1.07x | 1.01x / 0.95x |
 
-1 of the five workloads reached 1.5× in both launch orders. Ratios use unrounded medians. Each benchmark uses the original instruction budget, bcrypt cost and HTTP connection policy. [All Lua workloads, HTTP latency and pilot results](docs/benchmarks.md#integer-loop-batching-and-connection-experiments)
+1 of these four targets reached a 1.5x lead in both launch orders. Ratios divide stock time by Rust time for Lua and Rust throughput by stock throughput for HTTP. [Full results, Lua and TCP diagnostics](docs/benchmarks.md#mixed-numeric-lua-prototype-and-transport-measurements)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.
