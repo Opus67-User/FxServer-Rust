@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **41 of 385** canonical natives in
-the startup runtime. The other 344 are pending.
+The Rust server has named Lua bindings for **76 of 385** canonical natives in
+the Lua runtime. The other 309 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -70,7 +70,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 41 hashes. The scheduler, event and export helpers remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM dispatches 76 native hashes and runs basic Lua threads, timers, local events, and synchronous exports. Resource lifecycle scheduling, network events, and yielding exports remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -361,10 +361,12 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 41 startup natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 76 Lua natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
-`ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
+`ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`. Colshape getters
+use `PointerValueFloat` and `PointerValueFloatInitialized` for their float
+outputs. Their primary result is included when a result marker requests it.
 
 The dispatcher checks eligible fixed-arity calls on the Lua C stack, with
 or without a trailing result marker. Its registry key encodes the 32-bit
@@ -413,6 +415,160 @@ inside each test instance.
 
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).
+
+### Colshape natives
+
+The startup runtime shares a collision shape registry across Lua resources.
+It supports circle, cuboid, cylinder, polygon, rectangle, and sphere geometry,
+including creation, deletion, type tests, geometry lookup, point containment,
+and entity-type filters. All 23 bindings are available by name and hash.
+
+The Windows FXServer 38781 comparison matched 72 ordered observations and
+two completion records across two resource VMs. It covered boundary inclusion,
+missing IDs, mismatched getters, float output slots, table and MessagePack
+polygon data, ID recycling, signed zero, and cross-resource visibility.
+Stock returns integer `1` for true and boolean `false` for false in the tested
+bool results. Successful deletion preserves the stock integer sentinel
+for this declared-void native. The reference handlers are in
+[ColshapeScriptFunctions.cpp](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ColshapeScriptFunctions.cpp).
+
+Run the local reproduction with `cargo test --locked --test native_startup matches_stock_colshape_results_from_two_lua_resources`.
+On stock, copy the `tests/fixtures/colshape_parity` and
+`tests/fixtures/colshape_parity_observer` directories into the stock
+server's resources directory. Start `colshape_parity` and then
+`colshape_parity_observer`. Compare the lines starting at the
+`colshape-parity ` marker against `tests/fixtures/colshape-stock.txt`.
+
+The Rust registry accepts at most 1,048,576 live polygon vertices across
+resources to bound geometry memory outside Lua. Live entity tracking,
+enter and exit events, and resource-stop cleanup await the event and
+lifecycle integration.
+
+### FormatStackTrace
+
+The named binding and hash `0xd70c3bca` format supplied frames before the
+active startup Lua frames. Output uses the stock color codes, resource
+paths, function names and line numbers. Repeated calls with a supplied
+object are suppressed within a script load. A null raw argument still
+walks the current stack, and the next script load resets suppression.
+The [pinned stack formatter](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ScriptHost.cpp)
+and [Lua stack walker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua)
+define the reference behavior.
+
+The Windows FXServer 38781 comparison matched nine ordered results by
+type, return count and string bytes, including supplied frame lists,
+non-array MessagePack, a null payload, and the markerless raw return.
+Run `cargo test --locked startup_stack_trace_matches_stock` or
+`cargo run --locked -- tests/format-stack-parity.toml`. On stock, copy
+`tests/fixtures/format_stack_trace` into the resource directory and start
+it. The normalized reference is recorded in
+`tests/fixtures/format-stack-stock.txt`.
+
+The fixture exercises startup Lua frames. Scheduled callbacks and
+cross-runtime frames remain pending. For externally supplied frames,
+Rust defaults an omitted line to zero and bounds the formatted trace
+by the Lua VM memory limit.
+
+### Player roster
+
+`GetNumPlayerIndices` refreshes a server-wide snapshot of connected players.
+`GetPlayerFromIndex` reads that snapshot, returns the network ID as a Lua
+string, and returns nil for a missing index or an expired connection. A later
+occupant of the same network ID gets a separate lifetime. `DoesPlayerExist`
+and `GetPlayerName` query the current connected sessions. All four bindings
+also support their pinned hashes. The reference handlers are in
+[PlayerScriptFunctions.cpp](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp).
+
+On Windows FXServer 38781 and Rust, ten typed observations and two completion
+records matched through the empty and single-client stages. With two live
+GTA V Legacy 3889 clients, the Rust OneSync server also reported both players
+and cleared both departed players from existing snapshots and direct lookups.
+The session test covers reuse of a released slot. The live reconnect stage
+remains open.
+The stock OneSync run reached HTTP admission for both clients, which remained
+without connected network IDs during that run.
+
+The Lua VM supports `CreateThread`, `Wait`, `SetTimeout`, and `ClearTimeout`
+to sample the roster after startup. Scheduled threads share the owning
+resource's instruction budget per tick. The scheduler uses a 15 ms minimum
+between resumes and returns opaque timer handles. The broader roadmap covers
+resource stop and restart, scheduler boundary traces, and player events.
+The `tests/fixtures/roster_scheduler_parity` resource matched six ordered
+records and its completion marker on Windows FXServer 38781. It exercises
+timer cancellation, thread creation, `Wait()`, `Wait(0)`, and a timeout
+scheduled from inside the resumed thread.
+
+For a live comparison, copy `tests/fixtures/player_roster_parity` to the
+resource directory of each server. Add it to the Rust local OneSync preset
+and `ensure player_roster_parity` on stock with the same game build. Start
+two GTA V Legacy 3889 FiveM clients. Connect them one at a time, disconnect
+them one at a time, and then reconnect one client. Wait for the
+`stage-N-complete` record after each transition. Compare the `player-roster`
+records after removing server log prefixes and trailing whitespace.
+The fixture reports Lua types and consistency checks for player IDs and names
+so comparisons can use different network IDs and display names.
+
+### Local Lua events
+
+The startup Lua host supports `AddEventHandler`, `RemoveEventHandler`, and
+`TriggerEvent` across resources. `CancelEvent`, `WasEventCanceled`,
+`RegisterResourceAsEventHandler`, and `TriggerEventInternal` also work through
+their pinned hashes. Each destination receives its own MessagePack-decoded
+arguments. Local delivery sets `source` to an empty string and restores the
+previous value afterward. Nested events have separate cancellation state.
+
+The Windows FXServer 38781 probe matched 29 ordered observations and one
+completion record. It covered binary strings, mixed tables, argument holes,
+numeric types, handler removal, errors followed by successful handlers,
+wildcard delivery, cancellation, and named and hash return slots. Both
+servers reported the deliberately failed callback. The Rust error log uses
+its regular Lua traceback formatting. The pinned behavior is in the
+[event natives](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/EventScriptFunctions.cpp)
+and [resource event dispatch](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceEventComponent.cpp).
+
+Run `cargo test --locked --test native_startup matches_stock_local_events_across_lua_resources`
+or `cargo run --locked -- tests/local-event-parity.toml`. On stock, copy
+`tests/fixtures/local_event_observer` and `tests/fixtures/local_event_driver`
+to the resources directory and start the observer before the driver.
+Compare normalized `local-event` records to
+`tests/fixtures/local-event-stock.txt`.
+
+The Rust host bounds MessagePack payloads to 1 MiB and bounds nested
+payloads and recursive dispatch. Yielding handlers, network delivery,
+resource-stop cleanup, and support for CfxLua vector and function-reference
+values remain pending.
+
+### Resource exports and function references
+
+The startup Lua host supports `server_export` metadata and Lua
+`exports(name, callback)` registration. Exports cache resolved functions in
+the caller's resource VM and transfer arguments and results through
+MessagePack. The native bindings for `GetInvokingResource`,
+`DuplicateFunctionReference`, and `DeleteFunctionReference` also work by
+hash. The caller context is restored after each nested call. The reference
+format uses the owning resource, its Lua instance ID, and the callback ID.
+Duplicating a live reference increments its count. Deleting its last copy
+releases the callback.
+
+The Windows FXServer 38781 probe matched 27 ordered observations and one
+completion record. It covered binary strings and table copies, nested VM
+calls, Lua return counts, the export cache, raw MessagePack invocation,
+and shared reference counts across named and hash calls. The missing
+export, missing runtime, and failed callback diagnostics were checked
+separately. Rust prints its regular Lua traceback. The reference behavior
+is defined by the [function reference handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/RefScriptFunctions.cpp)
+and [Lua export wrapper](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua).
+
+Run `cargo test --locked --test native_startup matches_stock_exports_and_function_references`
+or `cargo run --locked -- tests/export-parity.toml`. On stock, copy
+`tests/fixtures/export_parity_provider` and `tests/fixtures/export_parity_driver`
+to the resources directory and start the provider first. Compare the
+normalized `export-parity` records to `tests/fixtures/export-stock.txt`.
+
+The startup bridge accepts canonical reference identities and bounds
+payload bytes and recursion. Yielding callbacks, callable and vector
+payload values, and reference invalidation on a live restart remain
+pending.
 
 ## Reproduce the native parity probe
 

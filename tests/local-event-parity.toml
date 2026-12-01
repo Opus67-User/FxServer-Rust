@@ -1,0 +1,3 @@
+bind = "127.0.0.1:0"
+resources_dir = "fixtures"
+start_resources = ["local_event_observer", "local_event_driver"]

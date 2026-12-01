@@ -1,15 +1,20 @@
 mod arguments;
+pub(super) mod colshapes;
 mod convars;
+pub(super) mod events;
 mod invoke;
 pub(super) mod kvp;
 mod passwords;
+pub(super) mod players;
+pub(super) mod references;
 mod resource_files;
 mod resources;
 mod runtime;
+pub(super) mod stack_trace;
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use mlua::Lua;
+use mlua::{Lua, Table};
 
 use super::ScriptResources;
 use crate::config::SharedStartupState;
@@ -26,12 +31,36 @@ pub(super) fn register(
     let hash_text = runtime::register(lua, &globals)?;
     let (direct, float_word) = convars::register(lua, &globals, state)?;
     passwords::register(lua, &globals)?;
+    events::register(lua, &globals, resource, &resources.events)?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
-    resource_files::register(lua, &globals, resource, resources, write_permissions)?;
+    let polygon_raw = colshapes::register(lua, &globals, &resources.shapes)?;
+    players::register(lua, &globals, &resources.players)?;
+    resource_files::register(
+        lua,
+        &globals,
+        resource,
+        Rc::clone(&resources),
+        write_permissions,
+    )?;
     kvp::register(lua, &globals, resource, kvp_store)?;
+    let stack_trace_raw = stack_trace::register(lua, &globals)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
     direct.raw_set(0x4039_b485_i64, resource_state)?;
-    invoke::register(lua, &globals, &direct, float_word)
+    let raw_bindings = [(0x1b05_5f04, polygon_raw), (0xd70c_3bca, stack_trace_raw)];
+    let manifest = &resources.entries[resource].definition.metadata;
+    let reference_helpers = references::register(
+        lua,
+        &globals,
+        resource,
+        manifest.entries(b"server_export"),
+        &resources.references,
+    )?;
+    invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
+    let citizen: Table = globals.raw_get("Citizen")?;
+    for (name, helper) in reference_helpers {
+        citizen.raw_set(name, helper)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

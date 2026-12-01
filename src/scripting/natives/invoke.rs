@@ -7,12 +7,31 @@ unsafe extern "C-unwind" {
 use super::{arguments::data_metafield, convars::FloatWordBindings};
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
+    (0xfa29_d35d, "CancelEvent", "", "void"),
+    (0xb9c5_ac6d, "CreateColshapeCircle", "nnn", "int32"),
+    (0x79ae_8777, "CreateColshapeCuboid", "nnnnnn", "int32"),
+    (0x59ad_59ac, "CreateColshapeCylinder", "nnnnn", "int32"),
+    (0x1b05_5f04, "CreateColshapePolygon", "nnsn", "int32"),
+    (0x58c3_f669, "CreateColshapeRectangle", "nnnnnn", "int32"),
+    (0xb671_0acb, "CreateColshapeSphere", "nnnn", "int32"),
+    (0x16b9_f12b, "DeleteColshape", "n", "void"),
+    (0x1e86_f206, "DeleteFunctionReference", "s", "void"),
     (0x7389_b5df, "DeleteResourceKvp", "s", "int32"),
     (0x0415_2c90, "DeleteResourceKvpNoSync", "s", "int32"),
+    (0x9a2e_c46d, "DoesColshapeExist", "n", "int32"),
+    (0x1203_8599, "DoesPlayerExist", "s", "int32"),
+    (0xf4e2_079d, "DuplicateFunctionReference", "s", "string"),
     (0xf97b_1c93, "EnableEnhancedHostSupport", "n", "int32"),
     (0xb321_0203, "EndFindKvp", "n", "int32"),
     (0xbd7b_ebc5, "FindKvp", "n", "string"),
     (0xe27c_97a0, "FlushResourceKvp", "", "int32"),
+    (0xd70c_3bca, "FormatStackTrace", "sn", "string"),
+    (0x1dc0_d547, "GetColshapeCircleData", "nppp", "int32"),
+    (0x9d0b_c07c, "GetColshapeCuboidData", "npppppp", "int32"),
+    (0x83b7_9cda, "GetColshapeCylinderData", "nppppp", "int32"),
+    (0xcd8b_fe8d, "GetColshapePolygonData", "npp", "int32"),
+    (0xed8b_05df, "GetColshapeRectangleData", "npppppp", "int32"),
+    (0xff94_c6db, "GetColshapeSphereData", "npppp", "int32"),
     (0x6ccd_2564, "GetConvar", "ss", "string"),
     (0x7e8e_bfe5, "GetConvarBool", "sn", "int32"),
     (0x009e_666d, "GetConvarFloat", "sn", "float_bits"),
@@ -23,9 +42,13 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xa4ea_0691, "GetGameTimer", "", "int64"),
     (0x98ef_f6f1, "GetHashKey", "s", "int32"),
     (0x9f1c_4383, "GetInstanceId", "", "int32"),
+    (0x4d52_fe5b, "GetInvokingResource", "", "string"),
+    (0x63d1_3184, "GetNumPlayerIndices", "", "int32"),
     (0x0776_e864, "GetNumResourceMetadata", "ss", "int32"),
     (0x0863_f27b, "GetNumResources", "", "int32"),
     (0x2347_3ea4, "GetPasswordHash", "s", "string"),
+    (0xc8a9_ce08, "GetPlayerFromIndex", "n", "string"),
+    (0x406b_4b20, "GetPlayerName", "s", "string"),
     (0x3872_46b7, "GetResourceByFindIndex", "n", "string"),
     (0x35bd_ceea, "GetResourceKvpFloat", "s", "float"),
     (0x557b_586a, "GetResourceKvpInt", "s", "int32"),
@@ -33,9 +56,19 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x964b_ab1d, "GetResourceMetadata", "ssn", "string"),
     (0x61dc_f017, "GetResourcePath", "s", "string"),
     (0x4039_b485, "GetResourceState", "s", "string"),
+    (0xaaeb_581a, "IsColshapeCircle", "n", "int32"),
+    (0x80a7_b8df, "IsColshapeCuboid", "n", "int32"),
+    (0xa9cc_9f3d, "IsColshapeCylinder", "n", "int32"),
+    (0xb5b2_2c62, "IsColshapeEntityTypeSet", "nn", "int32"),
+    (0x91e0_1b1e, "IsColshapePolygon", "n", "int32"),
+    (0xae0f_25ea, "IsColshapeRectangle", "n", "int32"),
+    (0xc53e_0758, "IsColshapeSphere", "n", "int32"),
     (0xcf24_c52e, "IsDuplicityVersion", "", "int32"),
+    (0x324d_cfa6, "IsPointInsideColshape", "nnnn", "int32"),
     (0x76a9_ee1f, "LoadResourceFile", "ss", "string"),
+    (0xd233_a168, "RegisterResourceAsEventHandler", "s", "void"),
     (0xa09e_7e7b, "SaveResourceFile", "sssn", "int32"),
+    (0xb3a4_d128, "SetColshapeEntityType", "nnn", "void"),
     (0x341b_16d2, "SetConvar", "ss", "int32"),
     (0x9338_d547, "SetConvarServerInfo", "ss", "int32"),
     (0xf90b_7469, "SetGameType", "s", "int32"),
@@ -47,7 +80,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x26ae_b707, "SetResourceKvpIntNoSync", "sn", "int32"),
     (0x0cf9_a2ff, "SetResourceKvpNoSync", "ss", "int32"),
     (0xdd37_9006, "StartFindKvp", "s", "int32"),
+    (0x9131_0870, "TriggerEventInternal", "ssn", "void"),
     (0x2e31_0acd, "VerifyPasswordHash", "ss", "int32"),
+    (0x5838_2a19, "WasEventCanceled", "", "int32"),
 ];
 
 struct ResultMarker;
@@ -59,6 +94,7 @@ pub(super) fn register(
     globals: &Table,
     direct_bindings: &Table,
     float_word: FloatWordBindings,
+    raw_bindings: &[(i64, Function)],
 ) -> mlua::Result<()> {
     let natives = lua.create_table()?;
     let fast = lua.create_table()?;
@@ -70,6 +106,8 @@ pub(super) fn register(
     for &(hash, name, argument_types, result_type) in BINDINGS {
         let binding = if result_type == "float_bits" {
             float_word.wrapped.clone()
+        } else if let Some((_, handler)) = raw_bindings.iter().find(|(key, _)| *key == hash) {
+            handler.clone()
         } else {
             globals.raw_get::<Function>(name)?
         };
@@ -105,10 +143,18 @@ pub(super) fn register(
         natives.raw_set(hash, entry)?;
     }
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
+    let make_pointer = lua.create_function(|lua, ()| lua.create_userdata(ResultMarker))?;
     let citizen: Table = lua
         .load(include_str!("invoke.lua"))
         .set_name("Startup native invoker")
-        .call((natives, markers, data_metafield(lua)?, make_dispatch, fast))?;
+        .call((
+            natives,
+            markers,
+            data_metafield(lua)?,
+            make_dispatch,
+            fast,
+            make_pointer,
+        ))?;
     globals.raw_set("Citizen", citizen)
 }
 

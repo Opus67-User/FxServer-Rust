@@ -307,6 +307,7 @@ dependencies = [
  "lz4_flex",
  "mlua",
  "mlua-sys",
+ "rmp",
  "rmp-serde",
  "rusqlite",
  "rusty_enet",
