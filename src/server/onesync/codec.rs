@@ -408,7 +408,7 @@ mod tests {
     fn decodes_timestamp_frame_and_player_creation_in_wire_order() {
         let mut writer = BitWriter::default();
         writer.write(3, 5).unwrap();
-        writer.write(32, 0x01_2345_67).unwrap();
+        writer.write(32, 0x0123_4567).unwrap();
         writer.write(3, 6).unwrap();
         writer.write(32, 42).unwrap();
         writer.write(3, 1).unwrap();
@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(
             decode_client(&packet, false, &dictionary),
             Some(ClientPacket::Clones(vec![
-                ClientClone::Timestamp(0x01_2345_67),
+                ClientClone::Timestamp(0x0123_4567),
                 ClientClone::Frame(42),
                 ClientClone::Create {
                     object_id: 0x1a54,
