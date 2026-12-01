@@ -20,6 +20,7 @@ const COMPLETION_GROUPS: [&str; 6] = [
     "GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile, SaveResourceFile",
 ];
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+const COLSHAPE_STOCK: &str = include_str!("fixtures/colshape-stock.txt");
 
 struct ServerProcess(Child);
 
@@ -27,6 +28,98 @@ impl Drop for ServerProcess {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
+    check_reference_records(
+        "colshape-parity.toml",
+        "colshape-parity ",
+        COLSHAPE_STOCK,
+        &[],
+    )
+}
+
+#[test]
+fn matches_stock_local_events_across_lua_resources() -> Result<()> {
+    check_reference_records(
+        "local-event-parity.toml",
+        "local-event ",
+        include_str!("fixtures/local-event-stock.txt"),
+        &["expected local event fixture error"],
+    )
+}
+
+#[test]
+fn matches_stock_exports_and_function_references() -> Result<()> {
+    check_reference_records(
+        "export-parity.toml",
+        "export-parity ",
+        include_str!("fixtures/export-stock.txt"),
+        &[
+            "Execution of function reference in script host failed",
+            "No such export missing_test_export in resource export_parity_provider",
+            "expected export fixture error",
+            "An error occurred while calling export `expected_failure`",
+        ],
+    )
+}
+
+#[test]
+fn matches_stock_convar_listeners_across_lua_resources() -> Result<()> {
+    check_reference_records(
+        "convar-listener-parity.toml",
+        "WATCH-PARITY|",
+        include_str!("fixtures/convar-listener-stock.txt"),
+        &["native 00000000ab7f7241: Argument at index 1 was null."],
+    )
+}
+
+fn check_reference_records(
+    config: &str,
+    marker: &str,
+    expected: &str,
+    diagnostics: &[&str],
+) -> Result<()> {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(config);
+    let logs = tempfile::tempdir()?;
+    let log_path = logs.path().join("parity.log");
+    let output = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(logs.path())
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(output)
+            .spawn()?,
+    );
+    let expected: Vec<_> = expected.lines().collect();
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let contents = fs::read_to_string(&log_path)?;
+        let trace: Vec<_> = contents
+            .lines()
+            .filter_map(|line| line.find(marker).map(|start| line[start..].trim_end()))
+            .collect();
+        if !trace.is_empty() && trace.last() == expected.last() {
+            assert_eq!(trace, expected, "{contents}");
+            for diagnostic in diagnostics {
+                ensure!(
+                    contents.contains(diagnostic),
+                    "missing diagnostic {diagnostic}"
+                );
+            }
+            return Ok(());
+        }
+        ensure!(
+            server.0.try_wait()?.is_none() && Instant::now() < deadline,
+            "Lua parity probe {marker:?} did not complete: {contents}"
+        );
+        thread::sleep(Duration::from_millis(20));
     }
 }
 

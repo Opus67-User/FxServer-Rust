@@ -1,0 +1,28 @@
+export-parity outside 2 nil:nil|nil:nil
+export-parity manifest 3 string:export_parity_driver|string:export_parity_provider|string:original manifest
+export-parity wrapper-identity 1 boolean:false
+export-parity runtime 8 string:export_parity_driver|string:export_parity_provider|integer:3|integer:0|string:original key|string:array part|nil:nil|boolean:false
+export-parity restored 2 nil:nil|string:original key
+export-parity nested 3 string:export_parity_driver|string:export_parity_provider|string:export_parity_driver
+export-parity return-to-caller 2 string:export_parity_provider|string:export_parity_driver
+export-parity hash-invocation-context 1 string:export_parity_driver
+export-parity cache-update 0
+export-parity cached-manifest 3 string:export_parity_driver|string:export_parity_provider|string:original manifest
+export-parity duplicate-export 1 string:last
+export-parity colon 1 string:kept
+export-parity dot 1 string:kept
+export-parity reference-identity 3 string:export_parity_driver|boolean:true|string:string
+export-parity canonical-reference 1 boolean:true
+export-parity reference-nonfunction 1 nil:nil
+export-parity named-duplicate 1 boolean:true
+export-parity raw-duplicate 1 boolean:true
+export-parity ref-callback 3 string:export_parity_driver|integer:3|integer:4
+export-parity raw-call 4 string:string|integer:2|integer:145|integer:7
+export-parity named-delete 1 boolean:false
+export-parity ref-callback 3 string:export_parity_driver|integer:3|integer:4
+export-parity kept-reference 3 string:string|integer:2|integer:7
+export-parity raw-delete 1 boolean:false
+export-parity released-reference 3 string:string|integer:1|integer:192
+export-parity duplicate-released 2 string:string|string:-1
+export-parity duplicate-unknown 2 string:nil|string:nil
+export-parity complete 1 nil:nil
