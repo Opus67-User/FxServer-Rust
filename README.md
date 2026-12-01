@@ -1,8 +1,8 @@
 # FxServer-Rust
 
 A Rust server prototype that discovers FiveM resources, runs Lua server scripts
-at startup, serves status, and handles the first FiveM client request. Game
-sessions and synchronization are tracked in the [roadmap](TODO.md).
+at startup, serves status, and supports a playable local FiveM session with one
+player.
 
 ## Quick start
 
@@ -12,12 +12,16 @@ sessions and synchronization are tracked in the [roadmap](TODO.md).
 pwsh -NoProfile -File .\tools\start-fivem.ps1
 ```
 
-The launcher builds and starts the Rust binary. It accepts a TOML path via
-`-Config`. The default configuration binds TCP and UDP to loopback.
-Use `connect 127.0.0.1:30120` in the FiveM F8 console to test initial
-admission. Gameplay requires the remaining session and transport work,
-so a valid request receives a game-session-unavailable response.
-[FiveM Direct Connect](https://docs.fivem.net/docs/support/server-issues/#direct-connect-test)
+The launcher builds and starts the Rust server using `server.local-game.toml`.
+In FiveM, select **Connect to localhost on LAN**, or enter
+`connect 127.0.0.1:30120` in the F8 console. The bundled client resource spawns
+the player at Legion Square after the game loads.
+
+Local game mode binds TCP and UDP to loopback and accepts one player. Public
+sessions, multiplayer synchronization, and packaging arbitrary client
+resources remain on the [roadmap](TODO.md). Pass a different TOML file with
+`-Config`. See the [live client test](docs/local-fivem-session.md) for the
+build, configuration, and observed sequence.
 
 ### Run with Cargo
 

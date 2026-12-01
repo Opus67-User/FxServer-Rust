@@ -290,6 +290,129 @@ fn verify_client_entry_points(address: SocketAddr, dynamic: &Value) -> Result<()
     Ok(())
 }
 
+#[test]
+fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    fs::create_dir(directory.path().join("resources"))?;
+    let config = directory.path().join("server.toml");
+    fs::write(&config, "bind = '127.0.0.1:0'\nlocal_game = true\n")?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(directory.path())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    let address = loop {
+        let log = fs::read_to_string(&log_path)?;
+        if let Some(address) = log.lines().find_map(|line| {
+            line.strip_prefix("FxServer-Rust HTTP status listening on http://")
+                .and_then(|line| line.split_whitespace().next())
+        }) {
+            break address.parse()?;
+        }
+        ensure!(
+            server.0.try_wait()?.is_none() && Instant::now() < deadline,
+            "local session server did not start: {log}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    let init = "method=initConnect&name=Local+Probe&guid=42&protocol=12&gameName=gta5";
+    let (_, origin_response) = request_http(
+        address,
+        "POST",
+        "/client",
+        "Origin: http://example.test\r\n",
+        init,
+    )?;
+    let denied: Value = serde_json::from_slice(&origin_response)?;
+    ensure!(denied.get("token").is_none());
+    ensure!(denied["error"].is_string());
+
+    let (_, accepted) = request_http(address, "POST", "/client", "", init)?;
+    let accepted: Value = serde_json::from_slice(&accepted)?;
+    ensure!(accepted["netlibVersion"] == 2);
+    ensure!(accepted["onesync"] == false);
+    let token = accepted["token"].as_str().context("missing local token")?;
+    let token_header = format!("X-CitizenFX-Token: {token}\r\n");
+
+    let (_, no_configuration) =
+        request_http(address, "POST", "/client", "", "method=getConfiguration")?;
+    let no_configuration: Value = serde_json::from_slice(&no_configuration)?;
+    ensure!(no_configuration["error"].is_string());
+    let (_, endpoints) = request_http(
+        address,
+        "POST",
+        "/client",
+        "",
+        &format!("method=getEndpoints&token={token}"),
+    )?;
+    ensure!(endpoints == b"[]\r\n");
+
+    let (_, configuration) = request_http(
+        address,
+        "POST",
+        "/client",
+        &token_header,
+        "method=getConfiguration",
+    )?;
+    let configuration: Value = serde_json::from_slice(&configuration)?;
+    ensure!(configuration["fileServer"] == format!("http://{address}/files"));
+    ensure!(configuration["resources"][0]["name"] == "rust_spawn");
+    ensure!(configuration["resources"][0]["files"]["resource.rpf"].is_string());
+    let (status, archive) = request_http(
+        address,
+        "GET",
+        "/files/rust_spawn/resource.rpf",
+        &token_header,
+        "",
+    )?;
+    ensure!(status == 200);
+    ensure!(archive.starts_with(b"RPF2"));
+    let (missing, _) = request_http(
+        address,
+        "GET",
+        "/files/rust_spawn/server.toml",
+        &token_header,
+        "",
+    )?;
+    ensure!(missing == 404);
+    Ok(())
+}
+
+fn request_http(
+    address: SocketAddr,
+    method: &str,
+    route: &str,
+    headers: &str,
+    body: &str,
+) -> Result<(u16, Vec<u8>)> {
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(
+        stream,
+        "{method} {route} HTTP/1.0\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+        body.len()
+    )?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response)?;
+    let end = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .context("missing response headers")?;
+    let status = std::str::from_utf8(&response[..end])?
+        .split_whitespace()
+        .nth(1)
+        .context("missing HTTP status")?
+        .parse()?;
+    Ok((status, response.split_off(end + 4)))
+}
+
 fn read_status_json(address: SocketAddr, path: &str) -> Result<Value> {
     let mut stream = TcpStream::connect(address)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;

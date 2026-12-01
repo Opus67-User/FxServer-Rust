@@ -48,7 +48,7 @@ impl Discovery {
         }
     }
 
-    fn response(&self, packet: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn response(&self, packet: &[u8]) -> Option<Vec<u8>> {
         let suffix = packet.strip_prefix(PREFIX)?;
         let challenge = match suffix {
             [] => "",

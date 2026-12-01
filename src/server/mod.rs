@@ -1,6 +1,11 @@
 mod client;
+mod client_resources;
 mod discovery;
+mod sessions;
 mod status;
+mod transport;
+
+use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
 use tokio::{
@@ -29,7 +34,9 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let state = StartupState::new(config);
     let scripts = ScriptRuntime::start_with_state(&catalog, config, state.clone())?;
     let started_resources: Vec<_> = scripts.names().collect();
-    let (app, discovery) = status::router(state, &started_resources);
+    let (status, discovery) = status::router(state, &started_resources);
+    let sessions = config.local_game.then(sessions::Sessions::default);
+    let app = status.merge(client::router(sessions.clone(), address));
     println!(
         "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
         catalog.names().count()
@@ -37,14 +44,28 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     println!("FxServer-Rust UDP discovery listening on {address}");
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server = axum::serve(listener, app).with_graceful_shutdown(async {
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
         let _ = shutdown_rx.await;
     });
     let mut server = std::pin::pin!(server.into_future());
 
+    let game_server = async {
+        match sessions {
+            Some(sessions) => {
+                transport::Transport::new(sessions)
+                    .run(udp, discovery)
+                    .await
+            }
+            None => discovery.serve(udp).await,
+        }
+    };
     tokio::select! {
         result = &mut server => result.context("HTTP server failed"),
-        result = discovery.serve(udp) => result,
+        result = game_server => result,
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;
             let _ = shutdown_tx.send(());

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Config = (Join-Path $PSScriptRoot '../server.toml')
+    [string]$Config = (Join-Path $PSScriptRoot '../server.local-game.toml')
 )
 
 $ErrorActionPreference = 'Stop'

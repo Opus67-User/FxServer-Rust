@@ -1,57 +1,191 @@
+use std::{borrow::Cow, collections::BTreeMap, net::SocketAddr};
+
 use axum::{
+    Router,
     body::to_bytes,
-    extract::Request,
-    http::{Method, StatusCode},
+    extract::{ConnectInfo, Path, Request, State},
+    http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
+    routing::{any, get},
 };
 use serde_json::{Value, json};
 
+use super::{client_resources, sessions::Sessions};
+
 const MAX_REQUEST_BYTES: usize = 100 * 1024;
+const TOKEN_HEADER: &str = "x-citizenfx-token";
 const SESSION_UNAVAILABLE: &str =
     "FxServer-Rust detected your FiveM client, but game sessions are not available yet.";
 
-pub(super) async fn handle(request: Request) -> Response {
+type Fields<'a> = BTreeMap<Cow<'a, str>, Cow<'a, str>>;
+
+#[derive(Clone)]
+struct ClientState {
+    sessions: Option<Sessions>,
+    file_server: String,
+}
+
+pub(super) fn router(sessions: Option<Sessions>, address: SocketAddr) -> Router {
+    Router::new()
+        .route("/client", any(handle))
+        .route("/files/{resource}/{file}", get(download))
+        .with_state(ClientState {
+            sessions,
+            file_server: format!("http://{address}/files"),
+        })
+}
+
+async fn handle(State(state): State<ClientState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return (StatusCode::METHOD_NOT_ALLOWED, "/client is POST only").into_response();
     }
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .copied();
+    let local_session = state
+        .sessions
+        .as_ref()
+        .zip(peer)
+        .filter(|(_, ConnectInfo(peer))| {
+            peer.ip().to_canonical().is_loopback()
+                && !request.headers().contains_key(header::ORIGIN)
+        });
+    let config_token = request.headers().get(TOKEN_HEADER).cloned();
     let Ok(body) = to_bytes(request.into_body(), MAX_REQUEST_BYTES).await else {
-        return json!({ "error": "POST data too big" })
-            .to_string()
-            .into_response();
+        return error("POST data too big").to_string().into_response();
     };
 
-    let mut fields = std::collections::BTreeMap::new();
+    let mut fields = BTreeMap::new();
     for (name, value) in form_urlencoded::parse(&body) {
         fields.entry(name).or_insert(value);
     }
 
-    let (value, line_ending) = match fields.get("method").map(|value| value.as_ref()) {
-        Some("initConnect") => {
-            let error = if !["name", "guid", "protocol"]
-                .iter()
-                .all(|field| fields.contains_key(*field))
-            {
-                "fields missing".to_owned()
-            } else if protocol(&fields["protocol"]) < 12 {
-                concat!(
-                    "Client/server version mismatch. Restart your game client to update. ",
-                    "If that did not help, this server is using too new a version for the current game client."
-                )
-                .to_owned()
-            } else {
-                match fields.get("gameName").map(|value| value.as_ref()) {
-                    None | Some("" | "gta5") => SESSION_UNAVAILABLE.to_owned(),
-                    Some(game) => format!("Client/Server game mismatch: {game}/gta5"),
-                }
+    let (value, line_ending) = match field(&fields, "method") {
+        Some("initConnect") => (init_connect(&fields, local_session), "\r\n"),
+        Some("getEndpoints") => {
+            let value = match field(&fields, "token") {
+                Some(token) => match local_session {
+                    Some((sessions, ConnectInfo(peer)))
+                        if sessions.authorizes_http(peer.ip(), token) =>
+                    {
+                        json!([])
+                    }
+                    _ => Value::Bool(false),
+                },
+                None => error("fields missing"),
             };
-            (json!({ "error": error }), "\r\n")
+            (value, "\r\n")
         }
-        Some("getEndpoints") if fields.contains_key("token") => (Value::Bool(false), "\r\n"),
-        Some("getEndpoints") => (json!({ "error": "fields missing" }), "\r\n"),
-        None => (json!({ "error": "missing method" }), ""),
-        Some(_) => (json!({ "error": "invalid method" }), ""),
+        Some("getConfiguration") => {
+            let value = match (
+                local_session,
+                config_token.as_ref().and_then(|token| token.to_str().ok()),
+            ) {
+                (Some((sessions, ConnectInfo(peer))), Some(token))
+                    if sessions.authorizes_http(peer.ip(), token) =>
+                {
+                    client_resources::configuration(&state.file_server, field(&fields, "resources"))
+                }
+                _ => error("Invalid client."),
+            };
+            (value, "\r\n")
+        }
+        None => (error("missing method"), ""),
+        Some(_) => (error("invalid method"), ""),
     };
     format!("{value}{line_ending}").into_response()
+}
+
+fn init_connect(
+    fields: &Fields<'_>,
+    local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
+) -> Value {
+    let (Some(name), Some(guid), Some(version)) = (
+        field(fields, "name"),
+        field(fields, "guid"),
+        field(fields, "protocol"),
+    ) else {
+        return error("fields missing");
+    };
+    if protocol(version) < 12 {
+        return error(concat!(
+            "Client/server version mismatch. Restart your game client to update. ",
+            "If that did not help, this server is using too new a version for the current game client."
+        ));
+    }
+    let game = field(fields, "gameName").unwrap_or_default();
+    if !matches!(game, "" | "gta5") {
+        return error(format!("Client/Server game mismatch: {game}/gta5"));
+    }
+    let Some((sessions, ConnectInfo(peer))) = local_session else {
+        return error(SESSION_UNAVAILABLE);
+    };
+    let Ok(guid) = guid.parse::<u64>() else {
+        return error("Invalid client GUID.");
+    };
+    let name: String = name
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(64)
+        .collect();
+    if name.trim().is_empty() {
+        return error("Parsing name failed.");
+    }
+
+    match sessions.admit(peer.ip(), guid, name) {
+        Ok(token) => json!({
+            "protocol": 5,
+            "bitVersion": 0x202501010000_u64,
+            "pure": 0,
+            "sH": false,
+            "enhancedHostSupport": false,
+            "onesync": false,
+            "onesync_big": false,
+            "onesync_lh": false,
+            "onesync_population": false,
+            "token": token,
+            "gamename": game,
+            "netlibVersion": 2,
+            "maxClients": 1,
+        }),
+        Err(reason) => error(reason),
+    }
+}
+
+async fn download(
+    State(state): State<ClientState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((resource, file)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let authorized = !request.headers().contains_key(header::ORIGIN)
+        && state.sessions.as_ref().is_some_and(|sessions| {
+            request
+                .headers()
+                .get(TOKEN_HEADER)
+                .and_then(|token| token.to_str().ok())
+                .is_some_and(|token| sessions.authorizes_http(peer.ip(), token))
+        });
+    if !authorized {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match client_resources::download(&resource, &file) {
+        Some(content) => (
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            content,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn field<'a>(fields: &'a Fields<'_>, name: &str) -> Option<&'a str> {
+    fields.get(name).map(Cow::as_ref)
+}
+
+fn error(message: impl AsRef<str>) -> Value {
+    json!({ "error": message.as_ref() })
 }
 
 fn protocol(value: &str) -> i32 {

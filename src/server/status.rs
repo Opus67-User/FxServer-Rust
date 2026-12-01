@@ -4,11 +4,11 @@ use axum::{
     extract::State,
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header},
     response::{IntoResponse, Response},
-    routing::{any, get},
+    routing::get,
 };
 use serde_json::json;
 
-use super::{client, discovery::Discovery};
+use super::discovery::Discovery;
 use crate::{
     config::{SharedStartupState, StartupState},
     hash::rage_hash,
@@ -82,7 +82,6 @@ pub(super) fn router(state: SharedStartupState, started_resources: &[&str]) -> (
                 )
             }),
         )
-        .route("/client", any(client::handle))
         .fallback(stock_status)
         .with_state(responses);
     (app, discovery)
