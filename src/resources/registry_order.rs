@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 
-pub(super) struct RegistryOrder {
+pub(crate) struct RegistryOrder {
     buckets: Vec<VecDeque<(u64, String)>>,
     order: Vec<usize>,
     len: usize,
 }
 
 impl RegistryOrder {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             buckets: vec![VecDeque::new(); 8],
             order: Vec::new(),
@@ -15,16 +15,16 @@ impl RegistryOrder {
         }
     }
 
-    pub(super) fn insert(&mut self, name: String) {
+    pub(crate) fn insert(&mut self, name: String) {
         if self.len == self.buckets.len() {
             self.grow();
         }
-        self.place(resource_hash(&name), name);
+        self.place(windows_string_hash(&name), name);
         self.len += 1;
     }
 
-    pub(super) fn remove(&mut self, name: &str) {
-        let hash = resource_hash(name);
+    pub(crate) fn remove(&mut self, name: &str) {
+        let hash = windows_string_hash(name);
         let index = self.index(hash);
         let bucket = &mut self.buckets[index];
         if let Some(position) = bucket.iter().position(|(_, entry)| entry == name) {
@@ -42,6 +42,13 @@ impl RegistryOrder {
             .flat_map(|index| std::mem::take(&mut self.buckets[index]))
             .map(|(_, name)| name)
             .collect()
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.order
+            .iter()
+            .flat_map(|&index| &self.buckets[index])
+            .map(|(_, name)| name.as_str())
     }
 
     fn grow(&mut self) {
@@ -73,7 +80,7 @@ impl RegistryOrder {
     }
 }
 
-fn resource_hash(name: &str) -> u64 {
+fn windows_string_hash(name: &str) -> u64 {
     name.bytes().fold(14_695_981_039_346_656_037, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211)
     })

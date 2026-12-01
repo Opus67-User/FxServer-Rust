@@ -33,17 +33,18 @@ pub(crate) type SharedStartupState = Arc<RwLock<StartupState>>;
 
 pub(crate) struct StartupState {
     convars: HashMap<Vec<u8>, Vec<u8>>,
+    convar_names: HashMap<Vec<u8>, Vec<u8>>,
     server_info: HashMap<Vec<u8>, Vec<u8>>,
 }
 
 impl StartupState {
     pub(crate) fn new(config: &ServerConfig) -> SharedStartupState {
-        let convars = config
+        let convars: HashMap<_, _> = config
             .startup_convars()
             .into_iter()
             .map(|(name, value)| (name.into_bytes(), value.into_bytes()))
             .collect();
-        let server_info = SERVER_INFO_CONVARS
+        let server_info: HashMap<_, _> = SERVER_INFO_CONVARS
             .into_iter()
             .map(|(name, _)| {
                 (
@@ -52,8 +53,15 @@ impl StartupState {
                 )
             })
             .collect();
+        let mut convar_names = server_info.clone();
+        for name in config.convars.keys() {
+            convar_names
+                .entry(name.as_bytes().to_ascii_lowercase())
+                .or_insert_with(|| name.as_bytes().to_vec());
+        }
         Arc::new(RwLock::new(Self {
             convars,
+            convar_names,
             server_info,
         }))
     }
@@ -79,7 +87,7 @@ impl StartupState {
         value.map(Vec::as_slice)
     }
 
-    pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) {
+    pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
             b"sv_enhancedhostsupport" | b"sv_enforcesteamauth" | b"resources_usesystemchat" => {
@@ -87,25 +95,32 @@ impl StartupState {
                 boolean.to_string().into_bytes()
             }
             b"sv_maxclients" => {
-                let Some(clients) = console_decimal(value) else {
-                    return;
-                };
+                let clients = console_decimal(value)?;
                 if !(1..=i32::from(MAX_CLIENTS)).contains(&clients) {
-                    return;
+                    return None;
                 }
                 clients.to_string().into_bytes()
             }
             _ => value.to_vec(),
         };
-        self.convars.insert(normalized, value);
+        if self.convars.get(&normalized) == Some(&value) {
+            return None;
+        }
+        self.convars.insert(normalized.clone(), value);
+        let name = self
+            .convar_names
+            .entry(normalized)
+            .or_insert_with(|| name.to_vec());
+        Some(name.clone())
     }
 
-    pub(crate) fn set_server_info(&mut self, name: &[u8], value: &[u8]) {
+    pub(crate) fn set_server_info(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
-        self.set_convar(name, value);
+        let changed = self.set_convar(name, value);
         self.server_info
             .entry(normalized)
             .or_insert_with(|| name.to_vec());
+        changed
     }
 
     pub(crate) fn server_info(&self) -> BTreeMap<String, String> {
