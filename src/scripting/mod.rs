@@ -1,4 +1,5 @@
 pub(crate) mod manifest;
+mod messagepack;
 mod natives;
 mod scheduler;
 
@@ -25,7 +26,9 @@ use crate::{
     server::Sessions,
 };
 
-use self::natives::{colshapes::Shapes, events::Events, kvp::KvpStore, players::Players};
+use self::natives::{
+    colshapes::Shapes, events::Events, kvp::KvpStore, players::Players, references::References,
+};
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
@@ -51,6 +54,7 @@ struct ScriptResources {
     shapes: Rc<RefCell<Shapes>>,
     players: Rc<Players>,
     events: Rc<Events>,
+    references: Rc<References>,
 }
 
 struct ScriptResource {
@@ -135,6 +139,7 @@ impl ScriptResources {
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),
             events: Rc::default(),
+            references: Rc::default(),
         }
     }
 

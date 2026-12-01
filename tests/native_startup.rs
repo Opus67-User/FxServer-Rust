@@ -33,7 +33,12 @@ impl Drop for ServerProcess {
 
 #[test]
 fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
-    check_reference_records("colshape-parity.toml", "colshape-parity ", COLSHAPE_STOCK, &[])
+    check_reference_records(
+        "colshape-parity.toml",
+        "colshape-parity ",
+        COLSHAPE_STOCK,
+        &[],
+    )
 }
 
 #[test]
@@ -46,8 +51,30 @@ fn matches_stock_local_events_across_lua_resources() -> Result<()> {
     )
 }
 
-fn check_reference_records(config: &str, marker: &str, expected: &str, diagnostics: &[&str]) -> Result<()> {
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(config);
+#[test]
+fn matches_stock_exports_and_function_references() -> Result<()> {
+    check_reference_records(
+        "export-parity.toml",
+        "export-parity ",
+        include_str!("fixtures/export-stock.txt"),
+        &[
+            "Execution of function reference in script host failed",
+            "No such export missing_test_export in resource export_parity_provider",
+            "expected export fixture error",
+            "An error occurred while calling export `expected_failure`",
+        ],
+    )
+}
+
+fn check_reference_records(
+    config: &str,
+    marker: &str,
+    expected: &str,
+    diagnostics: &[&str],
+) -> Result<()> {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(config);
     let logs = tempfile::tempdir()?;
     let log_path = logs.path().join("parity.log");
     let output = File::create(&log_path)?;
@@ -64,13 +91,17 @@ fn check_reference_records(config: &str, marker: &str, expected: &str, diagnosti
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
         let contents = fs::read_to_string(&log_path)?;
-        let trace: Vec<_> = contents.lines().filter_map(|line| {
-            line.find(marker).map(|start| line[start..].trim_end())
-        }).collect();
+        let trace: Vec<_> = contents
+            .lines()
+            .filter_map(|line| line.find(marker).map(|start| line[start..].trim_end()))
+            .collect();
         if !trace.is_empty() && trace.last() == expected.last() {
             assert_eq!(trace, expected, "{contents}");
             for diagnostic in diagnostics {
-                ensure!(contents.contains(diagnostic), "missing diagnostic {diagnostic}");
+                ensure!(
+                    contents.contains(diagnostic),
+                    "missing diagnostic {diagnostic}"
+                );
             }
             return Ok(());
         }

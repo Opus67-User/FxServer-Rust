@@ -6,11 +6,8 @@ use std::{
 
 use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
 
-use super::{
-    arguments::{c_string, scalar_argument, string_argument},
-    event_payload,
-};
-use crate::scripting::InstructionBudget;
+use super::arguments::{c_string, scalar_argument, string_argument};
+use crate::scripting::{InstructionBudget, messagepack};
 
 const TRIGGER: u32 = 0x9131_0870;
 const REGISTER: u32 = 0xd233_a168;
@@ -109,7 +106,7 @@ impl Route {
         };
         let globals = lua.globals();
         let name = lua.create_string(event)?;
-        let args = event_payload::unpack(&lua, payload)?;
+        let args = messagepack::unpack(&lua, payload)?;
         let previous = globals.raw_get::<Value>("source")?;
         globals.raw_set("source", "")?;
         let result = self.handler.call::<()>((name, args));
@@ -176,7 +173,7 @@ pub(super) fn register(
             let bytes = payload.as_bytes();
             let data = bytes
                 .get(..length)
-                .filter(|data| data.len() <= event_payload::MAX_BYTES)
+                .filter(|data| data.len() <= messagepack::MAX_BYTES)
                 .ok_or_else(|| {
                     Error::runtime("local event payload length exceeds its input or limit")
                 })?;
@@ -189,7 +186,7 @@ pub(super) fn register(
     globals.raw_set(
         "TriggerEvent",
         lua.create_function(move |_, (event, args): (Value, MultiValue)| {
-            let payload = event_payload::pack(args)?;
+            let payload = messagepack::pack(args)?;
             let event = text(&stringify, event, TRIGGER, 0)?;
             bus.trigger(c_string(&event.as_bytes()), &payload)
         })?,

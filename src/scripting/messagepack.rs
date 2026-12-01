@@ -11,7 +11,7 @@ struct Writer(Vec<u8>);
 impl Write for Writer {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         if self.0.len() + data.len() > MAX_BYTES {
-            return Err(io::Error::other("event payload too large"));
+            return Err(io::Error::other("script payload too large"));
         }
         self.0.extend_from_slice(data);
         Ok(data.len())
@@ -23,7 +23,7 @@ impl Write for Writer {
 }
 
 fn invalid_payload() -> Error {
-    Error::runtime("invalid or oversized local event payload")
+    Error::runtime("invalid or oversized script payload")
 }
 
 impl Writer {
@@ -49,7 +49,7 @@ impl Writer {
             }
             Value::Table(value) => self.table(value, depth + 1),
             other => Err(Error::runtime(format!(
-                "unsupported local event argument type: {}",
+                "unsupported script transfer value type: {}",
                 other.type_name()
             ))),
         }
@@ -199,12 +199,31 @@ pub(super) fn unpack(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
     Reader(bytes).value(lua, 0)
 }
 
+pub(super) fn unpack_values(lua: &Lua, bytes: &[u8]) -> mlua::Result<MultiValue> {
+    let Value::Table(values) = unpack(lua, bytes)? else {
+        return Err(Error::runtime("expected a MessagePack table"));
+    };
+    (1..=values.raw_len())
+        .map(|index| values.raw_get::<Value>(index))
+        .collect()
+}
+
+pub(super) fn pack_results(lua: &Lua, values: MultiValue) -> mlua::Result<Vec<u8>> {
+    let entries = lua.create_table_with_capacity(values.len(), 0)?;
+    for (index, value) in values.into_iter().enumerate() {
+        entries.raw_set(index + 1, value)?;
+    }
+    let mut writer = Writer(Vec::new());
+    writer.value(Value::Table(entries), 0)?;
+    Ok(writer.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn limits_cycles_and_rejects_truncated_event_values() -> mlua::Result<()> {
+    fn limits_cycles_and_rejects_truncated_values() -> mlua::Result<()> {
         let lua = Lua::new();
         let cycle = lua.create_table()?;
         cycle.raw_set(1, &cycle)?;
