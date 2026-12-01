@@ -294,11 +294,36 @@ fn verify_client_entry_points(address: SocketAddr, dynamic: &Value) -> Result<()
 #[test]
 fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    fs::create_dir(directory.path().join("resources"))?;
+    let assets = directory.path().join("resources/local_clothing");
+    fs::create_dir_all(assets.join("stream"))?;
+    fs::create_dir_all(assets.join("data"))?;
+    fs::write(
+        assets.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nfiles { 'data/clothing.meta' }\ndata_file 'SHOP_PED_APPAREL_META_FILE' 'data/clothing.meta'\n",
+    )?;
+    let apparel = b"<ShopPedApparel />";
+    fs::write(assets.join("data/clothing.meta"), apparel)?;
+    let streams = [
+        (
+            "local_top.ydd",
+            b"RSC7\x01\0\0\0\x02\0\0\0\x03\0\0\0".as_slice(),
+        ),
+        (
+            "local_top.ytd",
+            b"RSC7\x02\0\0\0\x03\0\0\0\x04\0\0\0".as_slice(),
+        ),
+        (
+            "local_clothing.ymt",
+            b"RSC7\x03\0\0\0\x04\0\0\0\x05\0\0\0".as_slice(),
+        ),
+    ];
+    for (name, bytes) in streams {
+        fs::write(assets.join("stream").join(name), bytes)?;
+    }
     let config = directory.path().join("server.toml");
     fs::write(
         &config,
-        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\n",
+        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nstart_resources = ['local_clothing']\n",
     )?;
     let log_path = directory.path().join("stdout.log");
     let log = File::create(&log_path)?;
@@ -398,6 +423,46 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     )?;
     ensure!(status == 200);
     ensure!(archive.starts_with(b"RPF2"));
+    let custom = configuration["resources"]
+        .as_array()
+        .context("missing resources")?
+        .iter()
+        .find(|resource| resource["name"] == "local_clothing")
+        .context("missing clothing resource")?;
+    ensure!(custom["files"]["resource.rpf"].is_string());
+    let (status, clothing_archive) = request_http(
+        address,
+        "GET",
+        "/files/local_clothing/resource.rpf",
+        &token_header,
+        "",
+    )?;
+    ensure!(status == 200 && clothing_archive.starts_with(b"RPF2"));
+    ensure!(
+        clothing_archive
+            .windows(apparel.len())
+            .any(|bytes| bytes == apparel)
+    );
+    for (index, (name, expected)) in streams.into_iter().enumerate() {
+        let entry = &custom["streamFiles"][name];
+        ensure!(entry["size"] == expected.len() && entry["rscPagesPhysical"] == index + 3);
+        let (status, bytes) = request_http(
+            address,
+            "GET",
+            &format!("/files/local_clothing/{name}"),
+            &token_header,
+            "",
+        )?;
+        ensure!(status == 200 && bytes == expected);
+    }
+    let (denied, _) = request_http(
+        address,
+        "GET",
+        "/files/local_clothing/local_top.ytd",
+        "",
+        "",
+    )?;
+    ensure!(denied == 403);
     let (missing, _) = request_http(
         address,
         "GET",

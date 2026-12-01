@@ -570,12 +570,12 @@ impl GameHost {
             }
             for (&peer, state) in &self.peers {
                 if let Some(player) = &state.player
-                    && let Some(data) = onesync.frame(player.id, now)
+                    && let Some(fragments) = onesync.frame(player.id, now)
                 {
-                    let _ = self
-                        .host
-                        .peer_mut(peer)
-                        .send(DATA_CHANNEL, &Packet::always_unreliable(data));
+                    let connection = self.host.peer_mut(peer);
+                    for data in fragments {
+                        let _ = connection.send(DATA_CHANNEL, &Packet::always_unreliable(data));
+                    }
                 }
             }
         }
@@ -925,7 +925,7 @@ mod tests {
         let second = sessions.admit(local.into(), 43, "Second".into()).unwrap();
         let task = tokio::spawn(
             Transport::new(sessions.clone())
-                .with_onesync(Some(OneSync::for_test()))
+                .with_onesync(Some(OneSync::for_test(2)))
                 .run(server, Discovery::new("OneSync", "", "", "2".into(), 0)),
         );
 
@@ -960,6 +960,56 @@ mod tests {
         assert_eq!(reply.len(), 12);
         assert_eq!(reply[..8], request);
         assert_eq!(sessions.connected_count(), 2);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn admits_all_local_onesync_slots_and_grants_distinct_objects() {
+        let capacity = crate::config::MAX_LOCAL_ONESYNC_CLIENTS;
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await.unwrap();
+        let address = server.local_addr().unwrap();
+        let sessions = Sessions::new(capacity);
+        let task = tokio::spawn(
+            Transport::new(sessions.clone())
+                .with_onesync(Some(OneSync::for_test(capacity)))
+                .run(
+                    server,
+                    Discovery::new("OneSync", "", "", capacity.to_string(), 0),
+                ),
+        );
+        let mut clients = Vec::new();
+        for id in 1..=capacity {
+            let guid = u64::from(id);
+            let token = sessions
+                .admit(local.into(), guid, format!("Client {id}"))
+                .unwrap();
+            let (mut client, _) = connect_client(address, &token, guid).await;
+            let (_, response) = next_kind(&mut client, HANDSHAKE).await;
+            let (_, fields) = read_message(response.data()).unwrap();
+            let slot = 129 - id;
+            assert!(
+                std::str::from_utf8(fields)
+                    .unwrap()
+                    .starts_with(&format!(" {id} -1 -1 {slot} "))
+            );
+            let (_, ids) = next_kind(&mut client, packet_type("msgObjectIds")).await;
+            let [low, high] = ((id - 1) * 64).to_le_bytes();
+            assert_eq!(
+                read_message(ids.data()).unwrap().1,
+                [1, 0, low, high, 63, 0]
+            );
+            let (channel, clones) = next_kind(&mut client, packet_type("msgPackedClones")).await;
+            assert_eq!(channel, DATA_CHANNEL);
+            assert!(read_message(clones.data()).unwrap().1.len() > 8);
+            clients.push(client);
+        }
+        assert_eq!(sessions.connected_count(), capacity as usize);
+        assert!(
+            sessions
+                .admit(local.into(), u64::from(capacity) + 1, "Extra".into())
+                .is_err()
+        );
         task.abort();
     }
 

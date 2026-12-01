@@ -18,7 +18,17 @@ impl Default for ObjectIds {
 }
 
 impl ObjectIds {
-    pub(crate) fn grant(&mut self, owner: u16, count: usize) -> Vec<u8> {
+    pub(super) fn remaining_share(&self, owner: u16, capacity: u16) -> usize {
+        let granted = self.owners.iter().filter(|&&id| id == owner).count();
+        usize::from(MAX_OBJECT_ID / capacity).saturating_sub(granted)
+    }
+
+    pub(super) fn grant(
+        &mut self,
+        owner: u16,
+        count: usize,
+        is_pending: impl Fn(u16) -> bool,
+    ) -> Vec<u8> {
         let mut granted = Vec::new();
         if owner != 0 && owner != u16::MAX {
             granted.reserve(count.min(INITIAL_OBJECT_IDS));
@@ -27,7 +37,7 @@ impl ObjectIds {
                 .iter_mut()
                 .enumerate()
                 .skip(1)
-                .filter(|(_, current_owner)| **current_owner == 0)
+                .filter(|(id, current_owner)| **current_owner == 0 && !is_pending(*id as u16))
                 .take(count.min(INITIAL_OBJECT_IDS))
             {
                 *current_owner = owner;
@@ -134,9 +144,18 @@ mod tests {
     #[test]
     fn allocates_disjoint_ranges_and_reuses_released_ids() {
         let mut ids = ObjectIds::default();
-        assert_eq!(ids.grant(1, INITIAL_OBJECT_IDS), [1, 0, 0, 0, 63, 0]);
-        assert_eq!(ids.grant(2, INITIAL_OBJECT_IDS), [1, 0, 64, 0, 63, 0]);
-        assert_eq!(ids.grant(1, REQUEST_OBJECT_IDS), [1, 0, 128, 0, 31, 0]);
+        assert_eq!(
+            ids.grant(1, INITIAL_OBJECT_IDS, |_| false),
+            [1, 0, 0, 0, 63, 0]
+        );
+        assert_eq!(
+            ids.grant(2, INITIAL_OBJECT_IDS, |_| false),
+            [1, 0, 64, 0, 63, 0]
+        );
+        assert_eq!(
+            ids.grant(1, REQUEST_OBJECT_IDS, |_| false),
+            [1, 0, 128, 0, 31, 0]
+        );
         assert!(ids.owns(1, 1));
         assert!(ids.owns(1, 160));
         assert!(ids.owns(2, 128));
@@ -146,23 +165,30 @@ mod tests {
         ids.remove_player(1);
         assert!(ids.owns(2, 65));
         assert!(!ids.owns(1, 1));
-        assert_eq!(ids.grant(3, 64), [1, 0, 0, 0, 63, 0]);
+        assert_eq!(ids.grant(3, 64, |_| false), [1, 0, 0, 0, 63, 0]);
+    }
+
+    #[test]
+    fn object_grants_skip_pending_removals() {
+        let mut ids = ObjectIds::default();
+        assert_eq!(ids.grant(2, 2, |id| id == 1), [1, 0, 1, 0, 1, 0]);
+        assert_eq!(ids.grant(3, 1, |_| false), [1, 0, 0, 0, 0, 0]);
     }
 
     #[test]
     fn encodes_fragmented_grants_and_handles_empty_pools() {
         let mut ids = ObjectIds::default();
-        ids.grant(1, 2);
-        ids.grant(2, 2);
+        ids.grant(1, 2, |_| false);
+        ids.grant(2, 2, |_| false);
         ids.remove_player(1);
-        assert_eq!(ids.grant(3, 4), [2, 0, 0, 0, 1, 0, 1, 0, 1, 0]);
-        assert_eq!(ids.grant(0, 4), [0, 0]);
-        assert_eq!(ids.grant(3, 0), [0, 0]);
+        assert_eq!(ids.grant(3, 4, |_| false), [2, 0, 0, 0, 1, 0, 1, 0, 1, 0]);
+        assert_eq!(ids.grant(0, 4, |_| false), [0, 0]);
+        assert_eq!(ids.grant(3, 0, |_| false), [0, 0]);
         ids.owners.fill(4);
         *ids.owners.last_mut().unwrap() = 0;
-        assert_eq!(ids.grant(5, 2), [1, 0, 254, 31, 0, 0]);
+        assert_eq!(ids.grant(5, 2, |_| false), [1, 0, 254, 31, 0, 0]);
         assert!(ids.owns(5, MAX_OBJECT_ID));
-        assert_eq!(ids.grant(6, 1), [0, 0]);
+        assert_eq!(ids.grant(6, 1, |_| false), [0, 0]);
     }
 
     #[test]

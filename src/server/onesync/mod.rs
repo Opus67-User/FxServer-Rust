@@ -18,10 +18,15 @@ pub(super) struct OneSync {
     objects: ObjectIds,
     replication: Replication,
     population: Option<population::Population>,
+    player_capacity: u16,
 }
 
 impl OneSync {
-    pub(super) fn new(dictionary_path: &Path, population_enabled: bool) -> Result<Self> {
+    pub(super) fn new(
+        dictionary_path: &Path,
+        population_enabled: bool,
+        player_capacity: u16,
+    ) -> Result<Self> {
         let mut replication = Replication::default();
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
@@ -31,16 +36,18 @@ impl OneSync {
             objects: ObjectIds::default(),
             replication,
             population: population_enabled.then(population::Population::default),
+            player_capacity,
         })
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test() -> Self {
+    pub(crate) fn for_test(player_capacity: u16) -> Self {
         Self {
             dictionary: Dictionary::for_test(),
             objects: ObjectIds::default(),
             replication: Replication::default(),
             population: None,
+            player_capacity,
         }
     }
 
@@ -49,7 +56,9 @@ impl OneSync {
     }
 
     pub(super) fn remove_peer(&mut self, player: u16) {
-        self.replication.remove_peer(player);
+        for (vehicle, owner) in self.replication.remove_peer(player) {
+            self.objects.transfer(vehicle, player, owner);
+        }
         self.objects.remove_player(player);
         if let Some(population) = &mut self.population {
             population.remove(player);
@@ -60,12 +69,14 @@ impl OneSync {
         self.population
             .as_mut()
             .map_or_else(Vec::new, |population| {
-                population.update(now, self.replication.player_positions())
+                population.update(now, self.replication.population_positions())
             })
     }
 
     pub(super) fn grant(&mut self, player: u16, count: usize) -> Vec<u8> {
-        self.objects.grant(player, count)
+        let count = count.min(self.objects.remaining_share(player, self.player_capacity));
+        self.objects
+            .grant(player, count, |id| self.replication.id_is_pending(id))
     }
 
     pub(super) fn route(&mut self, player: u16, payload: &[u8]) -> Option<Vec<u8>> {
@@ -95,10 +106,7 @@ impl OneSync {
     }
 
     pub(super) fn pistol_impact(&self, player: u16, body: &[u8]) -> Option<[f32; 3]> {
-        let (_, position) = self
-            .replication
-            .player_positions()
-            .find(|&(id, _)| id == player)?;
+        let position = self.replication.player_position(player)?;
         pistol::impact(body, position)
     }
 
@@ -106,7 +114,7 @@ impl OneSync {
         self.replication.handle_nak(player, packet);
     }
 
-    pub(super) fn frame(&mut self, player: u16, now_millis: u64) -> Option<Vec<u8>> {
+    pub(super) fn frame(&mut self, player: u16, now_millis: u64) -> Option<Vec<Vec<u8>>> {
         self.replication.frame(player, now_millis)
     }
 }

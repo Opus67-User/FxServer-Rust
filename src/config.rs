@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
+pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
 
 pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("gamename", "gta5"),
@@ -289,11 +290,11 @@ impl ServerConfig {
             "max_clients must be between 1 and {MAX_CLIENTS}"
         );
         ensure!(
-            !self.local_onesync || self.max_clients() <= 2,
-            "local_onesync supports at most two players"
+            !self.local_onesync || self.max_clients() <= MAX_LOCAL_ONESYNC_CLIENTS,
+            "local_onesync max_clients must be at most {MAX_LOCAL_ONESYNC_CLIENTS}"
         );
         ensure!(
-            !self.local_game || self.max_clients() <= MAX_LEGACY_CLIENTS,
+            !self.local_game || self.local_onesync || self.max_clients() <= MAX_LEGACY_CLIENTS,
             "local_game max_clients must be at most {MAX_LEGACY_CLIENTS}"
         );
         ensure!(
@@ -376,7 +377,7 @@ mod tests {
         assert!(config.local_onesync);
         assert!(config.local_onesync_population);
         assert!(config.bind.ip().is_loopback());
-        assert_eq!(config.max_clients(), 2);
+        assert_eq!(config.max_clients(), MAX_LOCAL_ONESYNC_CLIENTS);
         assert_eq!(
             config.onesync_dictionary.as_deref(),
             Some(
@@ -410,6 +411,10 @@ mod tests {
                 "local_game max_clients must be at most",
             ),
             ("local_onesync = true", "local_onesync requires local_game"),
+            (
+                "local_game = true\nlocal_onesync = true\nonesync_dictionary = 'dictionary.bin'\nmax_clients = 56",
+                "local_onesync max_clients must be at most",
+            ),
             (
                 "local_onesync_population = true",
                 "local_onesync_population requires local_onesync",

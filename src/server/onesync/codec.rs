@@ -14,7 +14,8 @@ const DICTIONARY_SHA256: [u8; 32] = [
     0xb4, 0xa3, 0x9b, 0x2b, 0xb1, 0x3a, 0xdf, 0xd4, 0x58, 0x5c, 0x63, 0x2d, 0x4c, 0x0d, 0xfd, 0xd6,
 ];
 const MAX_FRAME: u64 = u64::MAX >> 8;
-const FIRST_AND_LAST_FRAGMENT: u64 = 3;
+const MAX_FRAGMENTS: usize = 127;
+const CLONE_FRAGMENT_BITS: usize = 1050 * 8;
 
 pub(in crate::server) struct Dictionary(Vec<u8>);
 
@@ -185,13 +186,31 @@ pub(super) fn encode_clones(
     frame: u64,
     records: &[ServerClone<'_>],
     large_ids: bool,
-) -> Option<Vec<u8>> {
+) -> Option<Vec<Vec<u8>>> {
     if frame == 0 || frame > MAX_FRAME {
         return None;
     }
+    let mut fragments = Vec::new();
     let mut bits = BitWriter::default();
     let width = id_width(large_ids);
     for record in records {
+        let record_bits = match record {
+            ServerClone::Create { payload, .. } => 179 + width + payload.len() * 8,
+            ServerClone::Sync { payload, .. } => 143 + width + payload.len() * 8,
+            ServerClone::Remove { .. } => 20 + width,
+            ServerClone::Timestamp(_) => 67,
+        };
+        if bits.position != 0 && bits.position + record_bits + 3 > CLONE_FRAGMENT_BITS {
+            if fragments.len() + 1 == MAX_FRAGMENTS {
+                return None;
+            }
+            let header = (frame << 8) | (((fragments.len() + 1) as u64) << 1);
+            fragments.push(encode_packet(
+                "msgPackedClones",
+                header,
+                std::mem::take(&mut bits),
+            )?);
+        }
         match *record {
             ServerClone::Create {
                 object_id,
@@ -246,8 +265,9 @@ pub(super) fn encode_clones(
             }
         }
     }
-    let header = (frame << 8) | FIRST_AND_LAST_FRAGMENT;
-    encode_packet("msgPackedClones", header, bits)
+    let header = (frame << 8) | (((fragments.len() + 1) as u64) << 1) | 1;
+    fragments.push(encode_packet("msgPackedClones", header, bits)?);
+    Some(fragments)
 }
 
 pub(super) fn encode_acks(frame: Option<u32>, acks: &[Ack], large_ids: bool) -> Option<Vec<u8>> {
@@ -495,7 +515,9 @@ mod tests {
                 still_alive: true,
             },
         ];
-        let bytes = encode_clones(5, &records, false).unwrap();
+        let packets = encode_clones(5, &records, false).unwrap();
+        assert_eq!(packets.len(), 1);
+        let bytes = &packets[0];
         assert_eq!(&bytes[..4], &packet_type("msgPackedClones").to_le_bytes());
         assert_eq!(bytes[4..12], 0x503_u64.to_le_bytes());
         let decompressed = decompress(&bytes[12..], MAX_BLOCK_SIZE).unwrap();
@@ -531,6 +553,44 @@ mod tests {
         }
         assert!(encode_clones(0, &records, false).is_none());
         assert!(encode_clones(MAX_FRAME + 1, &records, false).is_none());
+    }
+
+    #[test]
+    fn splits_large_frames_at_record_boundaries_and_marks_the_final_fragment() {
+        let payload = [0x9a; 800];
+        let oversized = [0x13; 1800];
+        let records = [payload.as_slice(), oversized.as_slice(), payload.as_slice()]
+            .into_iter()
+            .enumerate()
+            .map(|(index, payload)| ServerClone::Sync {
+                object_id: index as u16 + 1,
+                client_id: 7,
+                uniqifier: 20,
+                dependent_frame: 0,
+                timestamp: 30,
+                payload,
+            })
+            .collect::<Vec<_>>();
+        let fragments = encode_clones(5, &records, false).unwrap();
+        assert_eq!(fragments.len(), 3);
+        for (index, (bytes, header)) in fragments.iter().zip([0x502_u64, 0x504, 0x507]).enumerate()
+        {
+            assert_eq!(bytes[4..12], header.to_le_bytes());
+            let block = decompress(&bytes[12..], MAX_BLOCK_SIZE).unwrap();
+            let mut reader = BitReader::new(&block);
+            assert_eq!(reader.read(3), Some(2));
+            assert_eq!(reader.read(13), Some(index as u64 + 1));
+            assert_eq!(reader.read(16 + 16), Some((7 << 16) | 20));
+            assert_eq!(reader.read(64), Some(0));
+            assert_eq!(reader.read(32), Some(30));
+            let expected = if index == 1 {
+                oversized.as_slice()
+            } else {
+                payload.as_slice()
+            };
+            assert_eq!(reader.payload().unwrap(), expected);
+            assert_eq!(reader.read(3), Some(7));
+        }
     }
 
     #[test]

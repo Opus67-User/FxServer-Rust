@@ -23,10 +23,12 @@ class Proxy(asyncio.DatagramProtocol):
         self.backend = (HOST, settings.backend_port)
         self.random = random.Random(settings.seed)
         self.loop = asyncio.get_running_loop()
+        self.started = self.loop.time()
         self.links = {}
         self.pending = 0
         self.forwarded = 0
         self.dropped = 0
+        self.burst_dropped = 0
 
     def connection_made(self, transport):
         self.front = transport
@@ -51,6 +53,15 @@ class Proxy(asyncio.DatagramProtocol):
             link.add_done_callback(lambda task: task.result()[0].sendto(data))
 
     def schedule(self, send, data, address):
+        if self.settings.burst_every_ms:
+            elapsed_ms = (self.loop.time() - self.started) * 1000
+            if (
+                elapsed_ms >= self.settings.burst_every_ms
+                and elapsed_ms % self.settings.burst_every_ms < self.settings.burst_duration_ms
+            ):
+                self.dropped += 1
+                self.burst_dropped += 1
+                return
         if self.pending >= MAX_PENDING or self.random.random() * 100 < self.settings.loss:
             self.dropped += 1
             return
@@ -103,7 +114,8 @@ async def run(settings):
         while True:
             await asyncio.sleep(10)
             print(
-                f"forwarded={proxy.forwarded} dropped={proxy.dropped} pending={proxy.pending}",
+                f"forwarded={proxy.forwarded} dropped={proxy.dropped} "
+                f"burst_dropped={proxy.burst_dropped} pending={proxy.pending}",
                 flush=True,
             )
 
@@ -114,9 +126,15 @@ parser.add_argument("--backend-port", type=int, required=True)
 parser.add_argument("--delay", type=float, default=80)
 parser.add_argument("--jitter", type=float, default=15)
 parser.add_argument("--loss", type=float, default=1)
+parser.add_argument("--burst-every-ms", type=int, default=0)
+parser.add_argument("--burst-duration-ms", type=int, default=0)
 parser.add_argument("--seed", type=int, default=3889)
 args = parser.parse_args()
 if not 0 <= args.jitter <= args.delay or not 0 <= args.loss <= 100:
     parser.error("delay, jitter, and loss are out of range")
+if (args.burst_every_ms or args.burst_duration_ms) and not (
+    0 < args.burst_duration_ms < args.burst_every_ms
+):
+    parser.error("burst duration must be positive and shorter than the interval")
 with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
     runner.run(run(args))

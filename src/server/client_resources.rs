@@ -1,8 +1,12 @@
-use std::{fmt::Write, sync::LazyLock};
+mod custom;
+
+use std::{collections::BTreeMap, fmt::Write, sync::LazyLock};
 
 use axum::body::Bytes;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
+
+pub(super) use custom::CustomResources;
 
 pub(super) const SPAWN_RESOURCE: &str = "rust_spawn";
 const PISTOL_RESOURCE: &str = "rust_pistol";
@@ -45,15 +49,29 @@ static PROBE_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
 });
 
 fn archive<const N: usize>(files: [(&str, &[u8]); N]) -> (Bytes, String) {
-    let archive = flat_rpf2(files);
-    let mut hash = String::with_capacity(40);
-    for byte in Sha1::digest(&archive) {
-        write!(&mut hash, "{byte:02x}").expect("writing to a String never fails");
-    }
+    package(files)
+}
+
+fn package<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> (Bytes, String) {
+    let archive = rpf2(files);
+    let hash = sha1_hex(&archive);
     (Bytes::from(archive), hash)
 }
 
-pub(super) fn configuration(file_server: &str, filter: Option<&str>, onesync: bool) -> Value {
+fn sha1_hex(bytes: &[u8]) -> String {
+    let mut hash = String::with_capacity(40);
+    for byte in Sha1::digest(bytes) {
+        write!(&mut hash, "{byte:02x}").expect("writing to a String never fails");
+    }
+    hash
+}
+
+pub(super) fn configuration(
+    file_server: &str,
+    filter: Option<&str>,
+    onesync: bool,
+    custom: &CustomResources,
+) -> Value {
     let requested = filter
         .unwrap_or_default()
         .split(';')
@@ -76,11 +94,15 @@ pub(super) fn configuration(file_server: &str, filter: Option<&str>, onesync: bo
                 "streamFiles": {},
             })
         })
+        .chain(custom.configuration(&requested))
         .collect::<Vec<_>>();
     json!({ "fileServer": file_server, "resources": resources })
 }
 
-pub(super) fn download(resource: &str, file: &str) -> Option<Bytes> {
+pub(super) fn download(resource: &str, file: &str, custom: &CustomResources) -> Option<Bytes> {
+    if let Some(content) = custom.download(resource, file) {
+        return Some(content);
+    }
     if file != ARCHIVE_NAME {
         return None;
     }
@@ -93,12 +115,54 @@ pub(super) fn download(resource: &str, file: &str) -> Option<Bytes> {
     }
 }
 
-fn flat_rpf2<const N: usize>(mut files: [(&str, &[u8]); N]) -> Vec<u8> {
-    files.sort_unstable_by_key(|(name, _)| *name);
-    let entry_count = N + 1;
+enum ArchiveNode<'a> {
+    File(&'a [u8]),
+    Directory(BTreeMap<&'a str, ArchiveNode<'a>>),
+}
+
+fn insert_file<'a>(
+    directory: &mut BTreeMap<&'a str, ArchiveNode<'a>>,
+    path: &'a str,
+    contents: &'a [u8],
+) {
+    if let Some((parent, rest)) = path.split_once('/') {
+        let ArchiveNode::Directory(child) = directory
+            .entry(parent)
+            .or_insert_with(|| ArchiveNode::Directory(BTreeMap::new()))
+        else {
+            unreachable!("resource member paths refer to real files")
+        };
+        insert_file(child, rest, contents);
+    } else {
+        directory.insert(path, ArchiveNode::File(contents));
+    }
+}
+
+fn rpf2<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
+    let mut directory = BTreeMap::new();
+    for (name, contents) in files {
+        insert_file(&mut directory, name, contents);
+    }
+    let mut entries = vec![("/", ArchiveNode::Directory(directory))];
+    let mut child_ranges = Vec::new();
+    let mut index = 0;
+    while index < entries.len() {
+        let first = entries.len();
+        let children = match &mut entries[index].1 {
+            ArchiveNode::File(_) => BTreeMap::new(),
+            ArchiveNode::Directory(children) => std::mem::take(children),
+        };
+        child_ranges.push((first, children.len()));
+        entries.extend(children);
+        index += 1;
+    }
+    let entry_count = entries.len();
     let entry_size = 4 * size_of::<u32>();
-    let mut names = b"/\0".to_vec();
-    let names_len = names.len() + files.iter().map(|(name, _)| name.len() + 1).sum::<usize>();
+    let mut names = Vec::new();
+    let names_len = entries
+        .iter()
+        .map(|(name, _)| name.len() + 1)
+        .sum::<usize>();
     let files_offset =
         (SECTOR_SIZE + entry_count * entry_size + names_len).next_multiple_of(SECTOR_SIZE);
 
@@ -108,24 +172,29 @@ fn flat_rpf2<const N: usize>(mut files: [(&str, &[u8]); N]) -> Vec<u8> {
     }
     archive.resize(SECTOR_SIZE, 0);
 
-    for word in [0, N as u32, 0x8000_0001, N as u32] {
-        archive.extend_from_slice(&word.to_le_bytes());
-    }
     let mut offset = files_offset;
-    for (name, contents) in files {
-        let length = contents.len() as u32;
-        for word in [names.len() as u32, length, offset as u32, length] {
+    for ((name, node), (first, count)) in entries.iter().zip(child_ranges) {
+        let fields = match node {
+            ArchiveNode::Directory(_) => [count as u32, 0x8000_0000 | first as u32, count as u32],
+            ArchiveNode::File(contents) => {
+                let fields = [contents.len() as u32, offset as u32, contents.len() as u32];
+                offset += contents.len().next_multiple_of(SECTOR_SIZE);
+                fields
+            }
+        };
+        for word in [names.len() as u32].into_iter().chain(fields) {
             archive.extend_from_slice(&word.to_le_bytes());
         }
         names.extend_from_slice(name.as_bytes());
         names.push(0);
-        offset += contents.len().next_multiple_of(SECTOR_SIZE);
     }
     archive.extend_from_slice(&names);
     archive.resize(files_offset, 0);
-    for (_, contents) in files {
-        archive.extend_from_slice(contents);
-        archive.resize(archive.len().next_multiple_of(SECTOR_SIZE), 0);
+    for (_, node) in entries {
+        if let ArchiveNode::File(contents) = node {
+            archive.extend_from_slice(contents);
+            archive.resize(archive.len().next_multiple_of(SECTOR_SIZE), 0);
+        }
     }
     archive
 }
@@ -137,8 +206,8 @@ mod tests {
     #[test]
     fn configuration_hash_matches_the_archive_and_filters_use_stock_empty_segments() {
         let file_server = "http://127.0.0.1:30120/files";
-        let response = configuration(file_server, None, false);
-        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME).unwrap();
+        let response = configuration(file_server, None, false, &CustomResources::default());
+        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME, &CustomResources::default()).unwrap();
         assert_eq!(response["fileServer"], file_server);
         assert_eq!(response["resources"][0]["name"], SPAWN_RESOURCE);
         let hash = response["resources"][0]["files"][ARCHIVE_NAME]
@@ -153,32 +222,70 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(hash.len(), 40);
         assert_eq!(digest, Sha1::digest(&archive).as_slice());
-        assert_eq!(configuration(file_server, Some(""), false), response);
-        assert_eq!(configuration(file_server, Some(";other"), false), response);
         assert_eq!(
-            configuration(file_server, Some("other;rust_spawn"), false)["resources"],
+            configuration(file_server, Some(""), false, &CustomResources::default()),
+            response
+        );
+        assert_eq!(
+            configuration(
+                file_server,
+                Some(";other"),
+                false,
+                &CustomResources::default()
+            ),
+            response
+        );
+        assert_eq!(
+            configuration(
+                file_server,
+                Some("other;rust_spawn"),
+                false,
+                &CustomResources::default()
+            )["resources"],
             json!([response["resources"][0]])
         );
         assert_eq!(
-            configuration(file_server, Some("other;;rust_spawn"), false)["resources"],
+            configuration(
+                file_server,
+                Some("other;;rust_spawn"),
+                false,
+                &CustomResources::default()
+            )["resources"],
             json!([])
         );
         assert_eq!(
-            configuration(file_server, Some(PISTOL_RESOURCE), false)["resources"],
+            configuration(
+                file_server,
+                Some(PISTOL_RESOURCE),
+                false,
+                &CustomResources::default()
+            )["resources"],
             json!([])
         );
         assert_eq!(
-            configuration(file_server, Some(PISTOL_RESOURCE), true)["resources"][0]["name"],
+            configuration(
+                file_server,
+                Some(PISTOL_RESOURCE),
+                true,
+                &CustomResources::default()
+            )["resources"][0]["name"],
             PISTOL_RESOURCE
         );
-        assert!(download("example", ARCHIVE_NAME).is_none());
-        assert!(download(SPAWN_RESOURCE, "../resource.rpf").is_none());
-        assert!(download(SPAWN_RESOURCE, "spawn.lua").is_none());
+        assert!(download("example", ARCHIVE_NAME, &CustomResources::default()).is_none());
+        assert!(
+            download(
+                SPAWN_RESOURCE,
+                "../resource.rpf",
+                &CustomResources::default()
+            )
+            .is_none()
+        );
+        assert!(download(SPAWN_RESOURCE, "spawn.lua", &CustomResources::default()).is_none());
     }
 
     #[test]
     fn archive_contains_two_sorted_unencrypted_lua_files() {
-        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME).unwrap();
+        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME, &CustomResources::default()).unwrap();
         let field = |offset| u32::from_le_bytes(archive[offset..offset + 4].try_into().unwrap());
         assert_eq!(&archive[..4], b"RPF2");
         assert_eq!(field(4), 4096);

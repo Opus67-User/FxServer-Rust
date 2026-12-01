@@ -32,10 +32,52 @@ local function remote()
     end
 end
 
+RegisterCommand('rust_clothing_apply', function()
+    local ped = PlayerPedId()
+    for _, component in ipairs({ 11, 4, 6, 8, 3 }) do
+        local current = GetPedDrawableVariation(ped, component)
+        local count = GetNumberOfPedDrawableVariations(ped, component)
+        for drawable = 0, count - 1 do
+            if drawable ~= current and IsPedComponentVariationValid(ped, component, drawable, 0) then
+                SetPedComponentVariation(ped, component, drawable, 0, 0)
+                if GetPedDrawableVariation(ped, component) == drawable then
+                    mark('clothing-local', ('%d %d %d %d %d'):format(GetPlayerServerId(PlayerId()),
+                        GetEntityModel(ped), component, drawable, GetPedTextureVariation(ped, component)))
+                    return
+                end
+            end
+        end
+    end
+    mark('clothing-local', 'no alternate built-in variation')
+end, false)
+
+RegisterCommand('rust_clothing_observe', function(_, args)
+    local serverId, modelHash = tonumber(args[1]), tonumber(args[2])
+    local component, drawable, texture = tonumber(args[3]), tonumber(args[4]), tonumber(args[5])
+    if not (serverId and modelHash and component and drawable and texture) then
+        return
+    end
+    CreateThread(function()
+        local result = waitFor(15000, function()
+            local player = GetPlayerFromServerId(serverId)
+            if player == -1 or player == PlayerId() then
+                return
+            end
+            local ped = GetPlayerPed(player)
+            if DoesEntityExist(ped) and IsEntityVisible(ped) and GetEntityModel(ped) == modelHash
+                and GetPedDrawableVariation(ped, component) == drawable
+                and GetPedTextureVariation(ped, component) == texture then
+                return ('%d %d %d %d %d'):format(serverId, modelHash, component, drawable, texture)
+            end
+        end)
+        mark('clothing-remote', result or 'variation timeout')
+    end)
+end, false)
+
 local function pistolImpact(ped)
     local hit, coords = GetPedLastWeaponImpactCoord(ped)
     if hit then
-        return ('%.4f %.4f %.4f'):format(coords.x, coords.y, coords.z)
+        return ('%.4f %.4f %.4f'):format(coords.x, coords.y, coords.z), coords
     end
 end
 
@@ -94,6 +136,188 @@ AddEventHandler('rustPistol:rendered', function(shooter, x, y, z)
         expectedShooter = nil
     end
 end)
+
+local damageModes = { stationary = true, moving = true, covered = true }
+local damageCover
+local damageSample
+
+local function clearDamageCover()
+    if damageCover then
+        DeleteEntity(damageCover)
+        damageCover = nil
+    end
+end
+
+local function hitDamageCover(coords)
+    if not damageCover or not coords then
+        return false
+    end
+    local point = GetOffsetFromEntityGivenWorldCoords(damageCover, coords.x, coords.y, coords.z)
+    local minimum, maximum = GetModelDimensions(GetEntityModel(damageCover))
+    local tolerance = 0.25
+    return point.x >= minimum.x - tolerance and point.x <= maximum.x + tolerance
+        and point.y >= minimum.y - tolerance and point.y <= maximum.y + tolerance
+        and point.z >= minimum.z - tolerance and point.z <= maximum.z + tolerance
+end
+
+AddEventHandler('onClientResourceStop', function(resource)
+    if resource == GetCurrentResourceName() then
+        clearDamageCover()
+    end
+end)
+
+RegisterCommand('rust_pistol_damage_setup', function(_, args)
+    local mode, role = args[1], args[2]
+    if not damageModes[mode] or (role ~= 'shooter' and role ~= 'target') then
+        return
+    end
+    CreateThread(function()
+        clearDamageCover()
+        local ped = PlayerPedId()
+        ClearPedTasksImmediately(ped)
+        local y = pistolOrigin.y + (role == 'target' and 12.0 or 0.0)
+        SetEntityCoordsNoOffset(ped, pistolOrigin.x, y, pistolOrigin.z, false, false, true)
+        SetEntityHeading(ped, role == 'shooter' and 0.0 or 180.0)
+        NetworkSetFriendlyFireOption(true)
+        SetCanAttackFriendly(ped, true, false)
+        if role == 'target' then
+            SetEntityInvincible(ped, false)
+            SetPedArmour(ped, 0)
+            SetEntityHealth(ped, GetEntityMaxHealth(ped))
+        else
+            GiveWeaponToPed(ped, pistol, 2, false, true)
+            SetCurrentPedWeapon(ped, pistol, true)
+            SetPedAmmo(ped, pistol, 2)
+            SetAmmoInClip(ped, pistol, 1)
+        end
+        local coverModel = GetHashKey('prop_container_01a')
+        if mode == 'covered' then
+            RequestModel(coverModel)
+            local loaded = waitFor(5000, function() return HasModelLoaded(coverModel) end)
+            if not loaded then
+                mark('pistol-damage-ready-' .. mode, 'cover model timeout')
+                return
+            end
+            local min = GetModelDimensions(coverModel)
+            damageCover = CreateObjectNoOffset(coverModel, pistolOrigin.x, pistolOrigin.y + 6.0,
+                pistolOrigin.z - 1.0 - min.z, false, false, false)
+            SetModelAsNoLongerNeeded(coverModel)
+            if not DoesEntityExist(damageCover) then
+                damageCover = nil
+                mark('pistol-damage-ready-' .. mode, 'cover creation failed')
+                return
+            end
+            FreezeEntityPosition(damageCover, true)
+        end
+        local ready = waitFor(12000, function()
+            return HasCollisionLoadedAroundEntity(ped) and remote()
+        end)
+        mark('pistol-damage-ready-' .. mode, ready and 'ready' or 'actors or collision unavailable')
+    end)
+end, false)
+
+AddEventHandler('entityDamaged', function(victim, culprit, weapon)
+    local sample = damageSample
+    if sample and victim == PlayerPedId() and weapon == pistol then
+        sample.events = sample.events + 1
+        if culprit == sample.shooter then
+            sample.matching = sample.matching + 1
+        end
+        local hit, bone = GetPedLastDamageBone(victim)
+        if hit then
+            sample.bone = bone
+        end
+    end
+end)
+
+RegisterCommand('rust_pistol_damage_arm', function(_, args)
+    local mode = args[1]
+    if not damageModes[mode] or damageSample then
+        return
+    end
+    CreateThread(function()
+        local ped = PlayerPedId()
+        local shooter = remote()
+        if not shooter then
+            mark('pistol-damage-armed-' .. mode, 'remote shooter unavailable')
+            return
+        end
+        local health = GetEntityHealth(ped)
+        local sample = { shooter = shooter, events = 0, matching = 0, bone = 0 }
+        damageSample = sample
+        ClearPedLastDamageBone(ped)
+        if mode == 'moving' then
+            TaskGoStraightToCoord(ped, pistolOrigin.x + 14.0, pistolOrigin.y + 12.0, pistolOrigin.z,
+                1.0, 9000, 90.0, 0.0)
+        end
+        mark('pistol-damage-armed-' .. mode, 'ready')
+        local previous, drops = health, 0
+        local started = GetGameTimer()
+        repeat
+            local current = GetEntityHealth(ped)
+            if current < previous then
+                drops = drops + 1
+            end
+            previous = current
+            Wait(0)
+        until GetGameTimer() - started >= 7500
+        damageSample = nil
+        ClearPedTasks(ped)
+        mark('pistol-damage-result-' .. mode, ('%d %d %d %d %d %d %d'):format(
+            NetworkGetNetworkIdFromEntity(ped), health, GetEntityHealth(ped), drops,
+            sample.events, sample.matching, sample.bone))
+        clearDamageCover()
+    end)
+end, false)
+
+RegisterCommand('rust_pistol_damage_shoot', function(_, args)
+    local mode = args[1]
+    if not damageModes[mode] then
+        return
+    end
+    CreateThread(function()
+        local ped = PlayerPedId()
+        local target = waitFor(4000, function()
+            local candidate = remote()
+            if not candidate or #(GetEntityCoords(candidate) - GetEntityCoords(ped)) > 22.0 then
+                return
+            end
+            local clear = HasEntityClearLosToEntity(ped, candidate, 17)
+            if clear == (mode ~= 'covered') and (mode ~= 'moving' or GetEntitySpeed(candidate) > 0.3) then
+                return candidate
+            end
+        end)
+        if not target or GetSelectedPedWeapon(ped) ~= pistol or GetAmmoInPedWeapon(ped, pistol) ~= 2 then
+            mark('pistol-damage-shot-' .. mode, 'target, line of sight, or pistol unavailable')
+            clearDamageCover()
+            return
+        end
+        local id = NetworkGetNetworkIdFromEntity(target)
+        local pattern = GetHashKey('FIRING_PATTERN_SINGLE_SHOT')
+        if mode == 'covered' then
+            local chest = GetPedBoneCoords(target, 24818, 0.0, 0.0, 0.0)
+            TaskShootAtCoord(ped, chest.x, chest.y, chest.z, 850, pattern)
+        else
+            TaskShootAtEntity(ped, target, 850, pattern)
+        end
+        local started = GetGameTimer()
+        local impact, coords
+        repeat
+            if GetAmmoInPedWeapon(ped, pistol) == 1 then
+                impact, coords = pistolImpact(ped)
+            end
+            Wait(0)
+        until impact or GetGameTimer() - started >= 1800
+        ClearPedTasks(ped)
+        local spent = 2 - GetAmmoInPedWeapon(ped, pistol)
+        if mode == 'covered' and not hitDamageCover(coords) then
+            mark('pistol-damage-shot-' .. mode, 'cover impact unconfirmed')
+        else
+            mark('pistol-damage-shot-' .. mode, ('%d %d %s'):format(id, spent, impact or 'unavailable'))
+        end
+        clearDamageCover()
+    end)
+end, false)
 
 RegisterCommand('rust_onesync_population', function()
     CreateThread(function()

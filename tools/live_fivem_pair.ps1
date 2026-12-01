@@ -8,7 +8,9 @@ param(
     [int]$TimeoutSeconds = 120,
     [switch]$VerifyEntities,
     [switch]$VerifyDriving,
-    [switch]$VerifyPistol
+    [switch]$VerifyPistol,
+    [switch]$VerifyPistolDamage,
+    [switch]$VerifyClothing
 )
 
 $ErrorActionPreference = 'Stop'
@@ -185,10 +187,11 @@ if (![Net.IPEndPoint]::TryParse($ServerAddress, [ref]$gameAddress) -or
     ![Net.IPAddress]::IsLoopback($gameAddress.Address) -or $gameAddress.Port -eq 0) {
     throw 'ServerAddress must be a loopback IP endpoint with a nonzero port.'
 }
-if (($VerifyEntities -or $VerifyDriving -or $VerifyPistol) -and $ExpectedGameBuild -ne 3889) {
+$probes = @($VerifyEntities, $VerifyDriving, $VerifyPistol, $VerifyPistolDamage, $VerifyClothing)
+if ($probes.Where({ $_ }).Count -gt 0 -and $ExpectedGameBuild -ne 3889) {
     throw 'The entity probe requires -ExpectedGameBuild 3889.'
 }
-if (@($VerifyEntities, $VerifyDriving, $VerifyPistol).Where({ $_ }).Count -gt 1) {
+if ($probes.Where({ $_ }).Count -gt 1) {
     throw 'Run each probe in a separate session.'
 }
 
@@ -351,6 +354,74 @@ if ($VerifyPistol) {
     $result.PistolLocal = $localPoint
     $result.PistolRemote = $remotePoint
     $result.PistolImpactDeltaMeters = $distance
+}
+
+if ($VerifyPistolDamage) {
+    $both = @($first, $second)
+    $damage = [ordered]@{}
+    foreach ($mode in @('stationary', 'moving', 'covered')) {
+        $ready = "pistol-damage-ready-$mode"
+        $armed = "pistol-damage-armed-$mode"
+        $shot = "pistol-damage-shot-$mode"
+        $outcome = "pistol-damage-result-$mode"
+        Invoke-ClientCommand $first "rust_pistol_damage_setup $mode shooter"
+        Invoke-ClientCommand $second "rust_pistol_damage_setup $mode target"
+        Wait-ClientCondition -Clients $both -Expected "$mode pistol scenario setup" -Condition {
+            (Read-ProbeMeasurement $first $ready '^ready$') -and (Read-ProbeMeasurement $second $ready '^ready$')
+        }
+        Invoke-ClientCommand $second "rust_pistol_damage_arm $mode"
+        Wait-ClientCondition -Clients $both -Expected "$mode pistol target observation" -Condition {
+            Read-ProbeMeasurement $second $armed '^ready$'
+        }
+        Invoke-ClientCommand $first "rust_pistol_damage_shoot $mode"
+        Wait-ClientCondition -Clients $both -Expected "$mode pistol shot and native damage results" -Condition {
+            (Read-ProbeMeasurement $first $shot '^[1-9][0-9]* 1 (unavailable|-?[0-9]+\.[0-9]+ -?[0-9]+\.[0-9]+ -?[0-9]+\.[0-9]+)$') -and
+                (Read-ProbeMeasurement $second $outcome '^[1-9][0-9]*( [0-9]+){6}$')
+        }
+        $shotId, $spent, $impact = $first.Measurements[$shot] -split ' ', 3
+        $targetId, $before, $after, $drops, $events, $matching, $bone = $second.Measurements[$outcome].Split(' ') |
+            ForEach-Object { [int]$_ }
+        if ([int]$shotId -ne $targetId -or $before -le 0) {
+            throw "$mode reported an invalid target or starting health. $($second.Measurements[$outcome])"
+        }
+        if ($mode -eq 'covered') {
+            if ($before -ne $after -or $drops -ne 0 -or $events -ne 0 -or $impact -eq 'unavailable') {
+                throw "The covered shot did not hit the cover cleanly. $($first.Measurements[$shot]) / $($second.Measurements[$outcome])"
+            }
+        } elseif ($after -ge $before -or $drops -ne 1 -or $events -ne 1 -or $matching -ne 1 -or $bone -eq 0) {
+            throw "The $mode shot did not produce exactly one matching native hit. $($second.Measurements[$outcome])"
+        }
+        $damage[$mode] = [pscustomobject]@{
+            TargetId = $targetId
+            RoundsSpent = [int]$spent
+            ShooterImpact = $impact
+            HealthBefore = $before
+            HealthAfter = $after
+            HealthDrops = $drops
+            DamageEvents = $events
+            MatchingShooterEvents = $matching
+            LastDamageBone = $bone
+        }
+    }
+    $result.PistolDamage = [pscustomobject]$damage
+}
+
+if ($VerifyClothing) {
+    $both = @($first, $second)
+    $variation = '^[1-9][0-9]* -?[0-9]+ [0-9]+ [0-9]+ [0-9]+$'
+    Invoke-ClientCommand $first 'rust_clothing_apply'
+    Wait-ClientCondition -Clients $both -Expected 'a local outfit change' -Condition {
+        Read-ProbeMeasurement $first 'clothing-local' $variation
+    }
+    $outfit = $first.Measurements['clothing-local']
+    if ([int]($outfit.Split(' ')[0]) -ne $first.PlayerId) {
+        throw 'The clothing change was recorded for the wrong server player ID.'
+    }
+    Invoke-ClientCommand $second "rust_clothing_observe $outfit"
+    Wait-ClientCondition -Clients $both -Expected 'the replicated outfit on the remote player' -Condition {
+        Read-ProbeMeasurement $second 'clothing-remote' ('^' + [regex]::Escape($outfit) + '$')
+    }
+    $result.ClothingVariation = $outfit
 }
 
 [pscustomobject]$result

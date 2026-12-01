@@ -3,6 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+use crate::config::MAX_LOCAL_ONESYNC_CLIENTS;
 use crate::hash::rage_hash;
 
 use super::codec::{self, Ack, ClientClone, ClientPacket, ServerClone};
@@ -17,11 +18,15 @@ const UPDATE: u8 = 2;
 const NODE_COUNT: usize = 32;
 const MAX_TREE_BITS: usize = 4000 * 8;
 const RETRY_FRAMES: u64 = 10;
-const MAX_PLAYERS: usize = 2;
-const REMOVAL_RETRY_FRAMES: u64 = 20;
+const REMOVAL_RETRY_FRAMES: u64 = 6;
+const REMOVAL_LIFETIME_FRAMES: u64 = 1800;
+const MAX_REMOVALS_PER_FRAME: usize = 32;
 const MAX_OWNED_ENTITIES: usize = 256;
-const MAX_PENDING_REMOVALS: usize = MAX_OWNED_ENTITIES * MAX_PLAYERS;
+const MAX_PENDING_REMOVALS: usize = MAX_OBJECT_ID as usize;
 const MAX_FRAME_PAYLOAD: usize = 12_000;
+const STREAM_IN_DISTANCE: f32 = 424.0;
+const STREAM_OUT_DISTANCE: f32 = 480.0;
+const NEAR_DISTANCE: f32 = 120.0;
 
 #[derive(Default)]
 pub(super) struct Replication {
@@ -38,7 +43,7 @@ struct Player {
     entity_id: Option<u16>,
     owned: BTreeSet<u16>,
     visible: BTreeMap<u16, Visibility>,
-    pending_removals: BTreeMap<(u16, u16), u64>,
+    pending_removals: BTreeMap<(u16, u16), PendingRemoval>,
     traced: BTreeSet<(u8, &'static str)>,
 }
 
@@ -53,12 +58,51 @@ struct Entity {
     tree: SyncTree,
 }
 
+impl Entity {
+    fn position(&self) -> Option<[f32; 2]> {
+        match self.entity_type {
+            0 | 1 => self.tree.position(16, 17, false),
+            6 => self.tree.position(27, 28, false),
+            PLAYER_TYPE => self.tree.position(28, 29, true),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Visibility {
     uniqifier: u16,
     sent_frame: u64,
     sent_revision: u64,
     create_frame: Option<u64>,
+}
+
+struct PendingRemoval {
+    still_alive: bool,
+    last_sent: Option<u64>,
+    retry_now: bool,
+    expires: u64,
+}
+
+impl Player {
+    fn has_pending_removal(&self, id: u16) -> bool {
+        self.pending_removals
+            .range((id, 0)..=(id, u16::MAX))
+            .next()
+            .is_some()
+    }
+
+    fn queue_removal(&mut self, object_id: u16, uniqifier: u16, still_alive: bool) {
+        self.pending_removals.insert(
+            (object_id, uniqifier),
+            PendingRemoval {
+                still_alive,
+                last_sent: None,
+                retry_now: false,
+                expires: self.server_frame + REMOVAL_LIFETIME_FRAMES,
+            },
+        );
+    }
 }
 
 pub(super) struct CloneAckBatch {
@@ -81,28 +125,71 @@ impl Replication {
         })
     }
 
-    pub(super) fn player_positions(&self) -> impl Iterator<Item = (u16, [f32; 2])> + '_ {
-        self.players.iter().filter_map(|(&id, player)| {
-            let entity = self.entities.get(&player.entity_id?)?;
-            Some((id, entity.tree.player_position()?))
-        })
+    pub(super) fn player_position(&self, player: u16) -> Option<[f32; 2]> {
+        let id = self.players.get(&player)?.entity_id?;
+        self.entities.get(&id)?.position()
+    }
+
+    pub(super) fn population_positions(&self) -> impl Iterator<Item = (u16, [f32; 2])> + '_ {
+        self.players
+            .keys()
+            .filter_map(|&id| Some((id, self.focus_position(id, self.player_vehicle(id))?)))
+    }
+
+    fn focus_position(&self, player: u16, vehicle: Option<u16>) -> Option<[f32; 2]> {
+        vehicle
+            .and_then(|id| self.entities.get(&id))
+            .and_then(Entity::position)
+            .or_else(|| self.player_position(player))
     }
 
     pub(super) fn set_trace(&mut self, enabled: bool) {
         self.trace_enabled = enabled;
     }
     pub(super) fn add_peer(&mut self, net_id: u16) {
-        if self.players.len() < MAX_PLAYERS {
+        if self.players.len() < usize::from(MAX_LOCAL_ONESYNC_CLIENTS) {
             self.players.entry(net_id).or_default();
         }
     }
 
-    pub(super) fn remove_peer(&mut self, net_id: u16) {
+    pub(super) fn remove_peer(&mut self, net_id: u16) -> Vec<(u16, u16)> {
+        let occupants = self
+            .players
+            .keys()
+            .copied()
+            .filter_map(|target| {
+                if target == net_id {
+                    return None;
+                }
+                let vehicle = self.player_vehicle(target)?;
+                self.can_request_control(target, net_id, vehicle)
+                    .then_some((vehicle, target))
+            })
+            .collect::<Vec<_>>();
+        let mut transferred = Vec::new();
+        for (vehicle, target) in occupants {
+            if self.transfer_vehicle(net_id, target, vehicle) {
+                transferred.push((vehicle, target));
+            }
+        }
         if let Some(player) = self.players.remove(&net_id) {
             for object_id in player.owned {
                 self.remove_entity(object_id);
             }
         }
+        transferred
+    }
+
+    fn player_vehicle(&self, player: u16) -> Option<u16> {
+        let id = self.players.get(&player)?.entity_id?;
+        let vehicle = self.entities.get(&id)?.tree.player_vehicle()?;
+        matches!(self.entities.get(&vehicle)?.entity_type, 0 | 1).then_some(vehicle)
+    }
+
+    pub(super) fn id_is_pending(&self, id: u16) -> bool {
+        self.players
+            .values()
+            .any(|player| player.has_pending_removal(id))
     }
 
     pub(super) fn handle(
@@ -131,7 +218,14 @@ impl Replication {
                             object_id,
                             uniqifier,
                         } => {
-                            player.pending_removals.remove(&(object_id, uniqifier));
+                            let key = (object_id, uniqifier);
+                            if player
+                                .pending_removals
+                                .get(&key)
+                                .is_some_and(|pending| pending.last_sent.is_some())
+                            {
+                                player.pending_removals.remove(&key);
+                            }
                         }
                         _ => {}
                     }
@@ -245,10 +339,11 @@ impl Replication {
                         && entity.owner == net_id
                         && entity.uniqifier == uniqifier
                     {
-                        entity.awaiting_owner = false;
                         let status = if payload.is_empty() {
+                            entity.awaiting_owner = false;
                             "empty sync"
                         } else if entity.tree.apply(UPDATE, &payload).is_some() {
+                            entity.awaiting_owner = false;
                             entity.timestamp = player.timestamp;
                             entity.revision += 1;
                             "accepted sync"
@@ -354,40 +449,57 @@ impl Replication {
         }
         for player in self.players.values_mut() {
             if player.visible.remove(&object_id).is_some() {
-                player.pending_removals.insert(
-                    (object_id, entity.uniqifier),
-                    player.server_frame + REMOVAL_RETRY_FRAMES,
-                );
+                player.queue_removal(object_id, entity.uniqifier, false);
             }
         }
     }
 
-    pub(super) fn frame(&mut self, net_id: u16, now_millis: u64) -> Option<Vec<u8>> {
+    pub(super) fn frame(&mut self, net_id: u16, now_millis: u64) -> Option<Vec<Vec<u8>>> {
+        let occupied = self
+            .players
+            .keys()
+            .filter_map(|&id| self.player_vehicle(id))
+            .collect::<BTreeSet<_>>();
+        let local_vehicle = self.player_vehicle(net_id);
+        let focus = self.focus_position(net_id, local_vehicle);
         let player = self.players.get_mut(&net_id)?;
         let frame = player.server_frame + 1;
         let mut records = vec![ServerClone::Timestamp(now_millis)];
         player
             .pending_removals
-            .retain(|_, expires| *expires >= frame);
-        for &(object_id, uniqifier) in player.pending_removals.keys() {
-            records.push(ServerClone::Remove {
-                object_id,
-                uniqifier,
-                still_alive: false,
-            });
-        }
+            .retain(|_, pending| pending.expires >= frame);
         let mut candidates = Vec::new();
         for (&object_id, entity) in &self.entities {
             if player.entity_id.is_none()
                 || (entity.owner == net_id && !entity.awaiting_owner)
-                || player
-                    .pending_removals
-                    .keys()
-                    .any(|&(id, _)| id == object_id)
+                || player.has_pending_removal(object_id)
             {
                 continue;
             }
-            let (last_frame, creating) = if let Some(known) = player.visible.get(&object_id) {
+            let known = player.visible.get(&object_id);
+            let distance_squared =
+                focus
+                    .zip(entity.position())
+                    .map(|([x, y], [entity_x, entity_y])| {
+                        (x - entity_x).powi(2) + (y - entity_y).powi(2)
+                    });
+            let distance_limit = if known.is_some() {
+                STREAM_OUT_DISTANCE
+            } else {
+                STREAM_IN_DISTANCE
+            };
+            if entity.entity_type != PLAYER_TYPE
+                && local_vehicle != Some(object_id)
+                && !entity.awaiting_owner
+                && distance_squared.is_some_and(|distance| distance > distance_limit.powi(2))
+            {
+                if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
+                    player.visible.remove(&object_id);
+                    player.queue_removal(object_id, entity.uniqifier, true);
+                }
+                continue;
+            }
+            let (last_frame, creating) = if let Some(known) = known {
                 let creating = known.create_frame.is_none();
                 if known.sent_frame != 0
                     && frame - known.sent_frame < RETRY_FRAMES
@@ -400,10 +512,14 @@ impl Replication {
                 (0, true)
             };
             let priority = match entity.entity_type {
-                PLAYER_TYPE => 8,
+                _ if entity.awaiting_owner => 20,
+                PLAYER_TYPE => 12,
+                0 | 1 if occupied.contains(&object_id) => 10,
                 0 | 1 => 4,
                 _ => 0,
-            };
+            } + u64::from(
+                distance_squared.is_some_and(|distance| distance <= NEAR_DISTANCE.powi(2)),
+            ) * 3;
             candidates.push((
                 last_frame.saturating_sub(priority),
                 Reverse(priority),
@@ -412,11 +528,31 @@ impl Replication {
                 creating,
             ));
         }
+        let mut removals: Vec<_> = player
+            .pending_removals
+            .iter()
+            .filter_map(|(&key, pending)| {
+                (pending.retry_now
+                    || pending
+                        .last_sent
+                        .is_none_or(|sent| frame - sent >= REMOVAL_RETRY_FRAMES))
+                .then_some((pending.last_sent, key, pending.still_alive))
+            })
+            .collect();
+        removals.sort_unstable();
+        removals.truncate(MAX_REMOVALS_PER_FRAME);
+        for &(_, (object_id, uniqifier), still_alive) in &removals {
+            records.push(ServerClone::Remove {
+                object_id,
+                uniqifier,
+                still_alive,
+            });
+        }
         candidates
             .sort_unstable_by_key(|&(last_frame, priority, id, _, _)| (last_frame, priority, id));
         let mut written = Vec::new();
         let mut payload_size = 0;
-        for (_, _, object_id, entity, creating) in candidates.into_iter().take(16) {
+        for (_, _, object_id, entity, creating) in candidates {
             let create = creating
                 .then(|| entity.tree.encode(CREATE, false))
                 .flatten();
@@ -430,10 +566,16 @@ impl Replication {
             };
             let size = create.as_ref().map_or(0, Vec::len) + update.as_ref().map_or(0, Vec::len);
             if payload_size + size > MAX_FRAME_PAYLOAD {
-                break;
+                continue;
+            }
+            if create.is_none() && update.is_none() {
+                continue;
             }
             payload_size += size;
             written.push((object_id, entity, create, update));
+            if written.len() == 16 {
+                break;
+            }
         }
         for (object_id, entity, create, update) in &written {
             if let Some(payload) = create {
@@ -465,8 +607,14 @@ impl Replication {
             }
         }
 
-        let bytes = codec::encode_clones(frame, &records, false)?;
+        let fragments = codec::encode_clones(frame, &records, false)?;
         player.server_frame = frame;
+        for (_, key, _) in removals {
+            if let Some(pending) = player.pending_removals.get_mut(&key) {
+                pending.last_sent = Some(frame);
+                pending.retry_now = false;
+            }
+        }
         for (object_id, entity, create, _) in written {
             let known = player
                 .visible
@@ -481,7 +629,7 @@ impl Replication {
             known.sent_frame = frame;
             known.sent_revision = entity.revision;
         }
-        Some(bytes)
+        Some(fragments)
     }
 
     pub(super) fn handle_nak(&mut self, net_id: u16, raw: &[u8]) -> bool {
@@ -505,12 +653,22 @@ impl Replication {
             if lost_create {
                 known.create_frame = None;
                 known.sent_frame = 0;
-            } else if nak.ignore.contains(&object_id)
+            } else if (known.sent_frame <= nak.frame && nak.ignore.contains(&object_id))
                 || nak
                     .missing
                     .is_some_and(|(first, last)| (first..=last).contains(&known.sent_frame))
             {
                 known.sent_frame = 0;
+            }
+        }
+        if let Some((first, last)) = nak.missing {
+            for pending in player.pending_removals.values_mut() {
+                if pending
+                    .last_sent
+                    .is_some_and(|sent| (first..=last).contains(&sent))
+                {
+                    pending.retry_now = true;
+                }
             }
         }
         true
@@ -591,10 +749,10 @@ struct NodeData {
 }
 
 impl SyncTree {
-    fn player_position(&self) -> Option<[f32; 2]> {
-        let mut sector = Bits::new(&self.nodes[28].as_ref()?.bits);
-        let mut offset = Bits::new(&self.nodes[29].as_ref()?.bits);
-        if offset.read(1)? != 0 {
+    fn position(&self, sector_node: usize, offset_node: usize, player: bool) -> Option<[f32; 2]> {
+        let mut sector = self.nodes[sector_node].as_ref()?.reader();
+        let mut offset = self.nodes[offset_node].as_ref()?.reader();
+        if player && offset.read(1)? != 0 {
             offset.read(2)?;
             if offset.read(1)? != 0 {
                 offset.read(51)?;
@@ -607,6 +765,32 @@ impl SyncTree {
             axis(sector.read(10)?, offset.read(12)?),
             axis(sector.read(10)?, offset.read(12)?),
         ])
+    }
+
+    fn player_vehicle(&self) -> Option<u16> {
+        let mut state = self.nodes[4].as_ref()?.reader();
+        state.read(15)?;
+        if state.read(1)? != 0 {
+            state.read(35)?;
+        }
+        state.read(6)?;
+        if state.read(1)? != 0 {
+            state.read(5)?;
+        }
+        for _ in 0..state.read(4)? {
+            state.read(32)?;
+            if state.read(1)? != 0 {
+                state.read(5)?;
+            }
+        }
+        for _ in 0..state.read(2)? {
+            state.read(32)?;
+        }
+        if state.read(1)? == 0 {
+            return None;
+        }
+        let vehicle = state.read(13)? as u16;
+        (vehicle != 0 && state.read(1)? != 0 && state.read(5).is_some()).then_some(vehicle)
     }
 
     fn new(schema: &'static Node, payload: &[u8]) -> Option<Self> {
@@ -843,15 +1027,20 @@ impl Node {
 struct Bits<'a> {
     bytes: &'a [u8],
     offset: usize,
+    len: usize,
 }
 
 impl<'a> Bits<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
+        Self {
+            bytes,
+            offset: 0,
+            len: bytes.len() * 8,
+        }
     }
 
     fn remaining(&self) -> usize {
-        self.bytes.len() * 8 - self.offset
+        self.len - self.offset
     }
 
     fn read(&mut self, len: usize) -> Option<usize> {
@@ -865,6 +1054,16 @@ impl<'a> Bits<'a> {
             self.offset += 1;
         }
         Some(value)
+    }
+}
+
+impl NodeData {
+    fn reader(&self) -> Bits<'_> {
+        Bits {
+            bytes: &self.bits,
+            offset: 0,
+            len: self.len,
+        }
     }
 }
 
@@ -1018,7 +1217,7 @@ mod tests {
         assert_eq!(sync.entities[&24].revision, 3);
         assert_eq!(sync.entities[&24].timestamp, 51);
 
-        let waiting = frame_records(&sync.frame(20, 51).unwrap());
+        let waiting = frame_records(&sync.frame(20, 51).unwrap()[0]);
         let mut reader = BitReader::new(&waiting);
         assert_eq!(reader.read(3), Some(5));
         assert_eq!(reader.read(64), Some(51_u64 << 32));
@@ -1026,7 +1225,7 @@ mod tests {
         assert!(sync.players[&20].visible.is_empty());
         sync.handle(20, ClientPacket::Clones(vec![create(25)]), |_| true);
 
-        let other = frame_records(&sync.frame(20, 52).unwrap());
+        let other = frame_records(&sync.frame(20, 52).unwrap()[0]);
         let mut reader = BitReader::new(&other);
         assert_eq!(reader.read(3), Some(5));
         assert_eq!(reader.read(64), Some(52_u64 << 32));
@@ -1034,9 +1233,9 @@ mod tests {
         assert_eq!(reader.read(13), Some(24));
         assert_eq!(reader.read(16), Some(10));
 
-        sync.remove_peer(10);
+        assert!(sync.remove_peer(10).is_empty());
         assert!(!sync.entities.contains_key(&24));
-        let remove = frame_records(&sync.frame(20, 53).unwrap());
+        let remove = frame_records(&sync.frame(20, 53).unwrap()[0]);
         let mut reader = BitReader::new(&remove);
         assert_eq!(reader.read(3), Some(5));
         assert_eq!(reader.read(64), Some(53_u64 << 32));
@@ -1091,7 +1290,7 @@ mod tests {
         for id in [24, 25, 26] {
             assert_eq!(sync.players[&20].visible[&id].create_frame, Some(1));
         }
-        sync.remove_peer(10);
+        assert!(sync.remove_peer(10).is_empty());
         assert_eq!(sync.entities.keys().copied().collect::<Vec<_>>(), [27]);
         assert_eq!(sync.players[&20].pending_removals.len(), 3);
     }
@@ -1123,9 +1322,9 @@ mod tests {
         assert_eq!(batch.transfers, [(25, 20)]);
         assert_eq!(sync.entities[&25].owner, 20);
         assert!(sync.entities[&25].awaiting_owner);
-        sync.remove_peer(10);
+        assert!(sync.remove_peer(10).is_empty());
         assert!(sync.entities.contains_key(&25));
-        let frame = frame_records(&sync.frame(20, 43).unwrap());
+        let frame = frame_records(&sync.frame(20, 43).unwrap()[0]);
         let mut reader = BitReader::new(&frame);
         assert_eq!(reader.read(3), Some(5));
         reader.read(64).unwrap();
@@ -1153,6 +1352,158 @@ mod tests {
         assert!(!sync.players[&20].visible.contains_key(&20));
         sync.frame(20, 62).unwrap();
         assert_eq!(sync.players[&20].visible[&20].create_frame, Some(2));
+    }
+
+    #[test]
+    fn preserves_occupied_vehicle_when_its_owner_disconnects() {
+        let mut sync = Replication::default();
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![
+                create(24),
+                land_entity(25, 0, 2),
+                land_entity(26, 0, 2),
+            ]),
+            |_| true,
+        );
+        sync.handle(20, ClientPacket::Clones(vec![create(27)]), |_| true);
+        let mut state = BitOutput::default();
+        state.write(30, 1);
+        state.write(13, 25);
+        state.write(1, 1);
+        state.write(5, 1);
+        sync.entities.get_mut(&27).unwrap().tree.nodes[4] = Some(NodeData {
+            bits: state.bytes,
+            len: state.offset,
+        });
+
+        assert_eq!(sync.player_vehicle(20), Some(25));
+        set_position(
+            &mut sync.entities.get_mut(&27).unwrap().tree,
+            28,
+            29,
+            512,
+            true,
+        );
+        set_position(
+            &mut sync.entities.get_mut(&25).unwrap().tree,
+            16,
+            17,
+            520,
+            false,
+        );
+        assert_eq!(sync.player_position(20), Some([0.0, 0.0]));
+        assert_eq!(
+            sync.population_positions().collect::<Vec<_>>(),
+            [(20, [432.0, 0.0])]
+        );
+        sync.frame(20, 42).unwrap();
+        assert_eq!(sync.remove_peer(10), [(25, 20)]);
+        assert_eq!(sync.entities[&25].owner, 20);
+        assert!(sync.entities[&25].awaiting_owner);
+        assert!(!sync.entities.contains_key(&26));
+        assert!(!sync.id_is_pending(25));
+        assert!(sync.id_is_pending(26));
+    }
+
+    fn set_position(tree: &mut SyncTree, sector: usize, offset: usize, x: usize, player: bool) {
+        let mut sector_data = BitOutput::default();
+        sector_data.write(10, x);
+        sector_data.write(10, 512);
+        tree.nodes[sector] = Some(NodeData {
+            bits: sector_data.bytes,
+            len: sector_data.offset,
+        });
+        let mut offset_data = BitOutput::default();
+        offset_data.write(24 + usize::from(player), 0);
+        tree.nodes[offset] = Some(NodeData {
+            bits: offset_data.bytes,
+            len: offset_data.offset,
+        });
+    }
+
+    #[test]
+    fn distant_vehicle_reenters_scope_after_removal_ack() {
+        let mut sync = Replication::default();
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![create(24), land_entity(25, 0, 2)]),
+            |_| true,
+        );
+        sync.handle(20, ClientPacket::Clones(vec![create(27)]), |_| true);
+        set_position(
+            &mut sync.entities.get_mut(&27).unwrap().tree,
+            28,
+            29,
+            512,
+            true,
+        );
+        set_position(
+            &mut sync.entities.get_mut(&25).unwrap().tree,
+            16,
+            17,
+            519,
+            false,
+        );
+        sync.frame(20, 40).unwrap();
+        assert!(sync.players[&20].visible.contains_key(&25));
+
+        set_position(
+            &mut sync.entities.get_mut(&25).unwrap().tree,
+            16,
+            17,
+            520,
+            false,
+        );
+        sync.frame(20, 60).unwrap();
+        assert!(sync.players[&20].visible.contains_key(&25));
+        set_position(
+            &mut sync.entities.get_mut(&25).unwrap().tree,
+            16,
+            17,
+            521,
+            false,
+        );
+        sync.frame(20, 80).unwrap();
+        let removal = &sync.players[&20].pending_removals[&(25, 14)];
+        assert!(removal.still_alive);
+        assert_eq!(removal.last_sent, Some(3));
+
+        let mut nak = rage_hash(b"gameStateNAck".iter().copied())
+            .to_le_bytes()
+            .to_vec();
+        nak.push(9);
+        for frame in [3_u64; 3] {
+            nak.extend(frame.to_le_bytes());
+        }
+        assert!(sync.handle_nak(20, &nak));
+        set_position(
+            &mut sync.entities.get_mut(&25).unwrap().tree,
+            16,
+            17,
+            519,
+            false,
+        );
+        sync.frame(20, 100).unwrap();
+        assert!(!sync.players[&20].visible.contains_key(&25));
+        assert_eq!(
+            sync.players[&20].pending_removals[&(25, 14)].last_sent,
+            Some(4)
+        );
+        sync.handle(
+            20,
+            ClientPacket::Acks(vec![Ack::Remove {
+                object_id: 25,
+                uniqifier: 14,
+            }]),
+            |_| false,
+        );
+        sync.frame(20, 120).unwrap();
+        assert_eq!(sync.players[&20].visible[&25].create_frame, Some(5));
     }
 
     #[test]

@@ -1,9 +1,11 @@
 # Local GTA V 3889 OneSync
 
-The local OneSync configuration targets the GTA V 3889 executable and two
-clients on the same host. It replicates client-owned players, automobiles,
-bikes, and peds using the FiveM clone protocol, with 13-bit object IDs and
-fixed client slots.
+The local OneSync configuration targets the GTA V 3889 executable and
+accepts up to 55 loopback sessions. Earlier live verification used two
+clients. The server replicates client-owned players, automobiles, bikes,
+and peds using the FiveM clone protocol, with 13-bit object IDs and fixed
+client slots. This is a local Rust capacity setting. Public FiveM
+servers are subject to the [Cfx.re OneSync slot requirements](https://docs.fivem.net/docs/scripting-reference/onesync/).
 
 ## Start the server
 
@@ -38,6 +40,49 @@ The preset sets `local_onesync_population = true`. The server assigns nearby
 population sectors using each player's replicated position. FiveM generates
 the ambient peds and road traffic in the sectors assigned to it. Set the
 option to `false` for a session without game-generated population.
+
+## Custom clothes and vehicles
+
+The Rust loopback server distributes ordinary clothing resources with no
+Cfx server registration key or Element Club subscription. Clients receive a
+local session token when they connect. Asset Escrow and any entitlement
+requirements declared by a pack remain subject to the client's checks.
+
+Put each GTA V Legacy pack in its own directory below `resources/`, with
+its FiveM `fxmanifest.lua` and `stream/` folder. Add the resource names
+to `start_resources` in the TOML configuration and restart the server.
+
+```toml
+start_resources = ["my_clothes", "my_cars"]
+```
+
+For an original clothing pack that replaces existing GTA V clothing,
+put the matching `.ydd` and `.ytd` asset filenames under `stream/` and
+use a manifest containing `fx_version 'cerulean'` and `game 'gta5'`.
+For an unprotected addon pack with its own apparel metadata, keep its
+`.ymt` in `stream/` and retain its `files` and
+`data_file 'SHOP_PED_APPAREL_META_FILE' ...` declarations when supplied.
+The server publishes the files as supplied by the pack.
+
+For addon vehicles, list metadata under `files` and mount it with the
+appropriate `data_file` directives. The packaged archive preserves
+directories such as `data/`; the client fetches the models and textures
+separately. For example:
+
+```lua
+fx_version 'cerulean'
+game 'gta5'
+files { 'data/*.meta' }
+data_file 'VEHICLE_METADATA_FILE' 'data/vehicles.meta'
+data_file 'HANDLING_FILE' 'data/handling.meta'
+```
+
+The loader supports GTA V Legacy models, textures and clothing collections
+through `.yft`, `.ydd`, `.ytd`, `.ymt` and related `stream/` files. It
+publishes SHA-1 hashes and RSC7 metadata when present. Download contents are
+snapshotted at startup. Asset Escrow packs and resource hot reload are outside
+this path. Downloadable files are limited to 64 MiB each and 512 MiB of
+source files in total.
 
 ## Run the two-client probe
 
@@ -203,11 +248,43 @@ the server's normal FiveM resource download and startup path at
 | Ascent on the map ladder | Climbing at Z 30.12 locally and Z 30.17 remotely | Climbing at Z 30.11 locally and Z 30.15 remotely |
 
 The scope is client-owned entities in a single local session. Public
-admission, automatic reassignment on disconnect, routing buckets, other
-entity classes, and larger OneSync modes remain on the
-[roadmap](../TODO.md).
+admission, routing buckets, other entity classes, and larger OneSync modes
+remain on the [roadmap](../TODO.md).
 
-The local server caps each client at 256 simultaneous clones. Clone
-creates, updates, and removals are sent in bounded frames. When a client
-disconnects, its clones are removed and its population sectors can be
-assigned to the other client.
+## Pending live verification
+
+Vehicle and pedestrian streaming uses a 424-unit entry radius and a 480-unit
+exit radius for known vehicle and ped positions, measured horizontally.
+Player clones stay in scope and a recipient's occupied vehicle stays
+in scope. Unknown positions retain the existing streaming eligibility.
+The scheduler favors nearby entities and player-occupied vehicles while
+accounting for the age of the last send. On disconnect, a visible car or
+bike occupied by a remaining player can migrate with its existing
+network ID. Other clones owned by the departing player are removed.
+
+Clone removals are retried in bounded batches until acknowledged or until
+the 1,800-frame retention window elapses. A missing-frame NAK can schedule
+an earlier retry. For a future burst-loss trial, the loopback proxy accepts
+`--burst-every-ms 3000 --burst-duration-ms 500` and reports the number of
+datagrams dropped during the bursts.
+
+Crowded replication frames use numbered clone fragments with a target of
+1,050 uncompressed bytes each. A single larger clone record travels in its
+own fragment. When a seated player is in a synced car or bike with a known
+position, population coverage uses the vehicle's position. Otherwise it
+uses the player's position.
+
+Run the normal resource probe with `-ExpectedGameBuild 3889 -VerifyPistolDamage`
+against both direct and delayed endpoints. It prepares stationary, moving,
+and covered targets, fires one round with the local player ped, and
+compares the target network ID, victim health changes, native damage events,
+and last damaged bone. The covered scenario also checks the shooter's
+native impact against the cover's bounds. The probe records the shooter's
+native impact coordinates when available.
+
+The `-ExpectedGameBuild 3889 -VerifyClothing` probe changes one built-in
+outfit component on the first client's player. The second client reads
+the remote player's model, component, drawable and texture through GTA
+natives and compares them with the first client's values. This uses
+clothing assets already installed with GTA V. Addon asset loading and a
+55-client session still need live verification.

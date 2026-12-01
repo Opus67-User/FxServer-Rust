@@ -29,6 +29,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         Some(onesync::OneSync::new(
             path,
             config.local_onesync_population,
+            config.max_clients(),
         )?)
     } else {
         None
@@ -47,6 +48,11 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let state = StartupState::new(config);
     let scripts = ScriptRuntime::start_with_state(&catalog, config, state.clone())?;
     let started_resources: Vec<_> = scripts.names().collect();
+    let custom_resources = if config.local_game {
+        client_resources::CustomResources::load(&catalog, &started_resources)?
+    } else {
+        client_resources::CustomResources::default()
+    };
     let sessions = config
         .local_game
         .then(|| sessions::Sessions::new(config.max_clients()));
@@ -56,6 +62,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         address,
         config.local_onesync,
         config.local_onesync_population,
+        custom_resources,
     ));
     println!(
         "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",

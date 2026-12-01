@@ -11,10 +11,12 @@ message type hashes use the lowercase hash variant.
 
 Server clone and acknowledgement packets carry a case-sensitive message
 type hash and a little-endian packed 64-bit frame header before a raw LZ4
-block. The header stores a 56-bit frame number above the fragment bits. A
-single clone fragment uses fragment index one and the last-fragment flag.
-Packet bit fields use most-significant-bit order. The server sends these
-packets on the unreliable data channel.
+block. The header stores a 56-bit frame number, a seven-bit one-based
+fragment index, and a final-fragment flag in the low bit. Clone fragments
+in a frame share the same frame number and carry complete records. Only
+the final fragment has its flag set. Packet bit fields use
+most-significant-bit order. The server sends these packets on the
+unreliable data channel.
 
 ## Client dictionary
 

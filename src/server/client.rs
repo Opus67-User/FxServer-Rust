@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::BTreeMap, net::SocketAddr};
+use std::{borrow::Cow, collections::BTreeMap, net::SocketAddr, sync::Arc};
 
 use axum::{
     Router,
@@ -25,6 +25,7 @@ struct ClientState {
     file_server: String,
     onesync: bool,
     population: bool,
+    custom_resources: Arc<client_resources::CustomResources>,
 }
 
 pub(super) fn router(
@@ -32,6 +33,7 @@ pub(super) fn router(
     address: SocketAddr,
     onesync: bool,
     population: bool,
+    custom_resources: client_resources::CustomResources,
 ) -> Router {
     Router::new()
         .route("/client", any(handle))
@@ -41,6 +43,7 @@ pub(super) fn router(
             file_server: format!("http://{address}/files"),
             onesync,
             population,
+            custom_resources: Arc::new(custom_resources),
         })
 }
 
@@ -101,6 +104,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                         &state.file_server,
                         field(&fields, "resources"),
                         state.onesync,
+                        &state.custom_resources,
                     )
                 }
                 _ => error("Invalid client."),
@@ -188,7 +192,7 @@ async fn download(
     if !authorized {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match client_resources::download(&resource, &file) {
+    match client_resources::download(&resource, &file, &state.custom_resources) {
         Some(content) => (
             [(header::CONTENT_TYPE, "application/octet-stream")],
             content,
