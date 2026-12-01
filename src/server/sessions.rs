@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -9,21 +8,45 @@ use crate::hash::rage_hash;
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
-const LOCAL_PLAYER_ID: u16 = 1;
 
-#[derive(Clone, Default)]
-pub(super) struct Sessions(Arc<Mutex<HashMap<String, Session>>>);
+#[derive(Clone)]
+pub(super) struct Sessions {
+    capacity: u16,
+    entries: Arc<Mutex<Vec<Option<Session>>>>,
+}
 
 struct Session {
     ip: IpAddr,
     guid: u64,
     name: String,
+    token: String,
     token_hash: u32,
     peer: Option<SocketAddr>,
     expires: Instant,
 }
 
+impl Default for Sessions {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
+
 impl Sessions {
+    pub(super) fn new(capacity: u16) -> Self {
+        Self {
+            capacity,
+            entries: Arc::new(Mutex::new(
+                std::iter::repeat_with(|| None)
+                    .take(usize::from(capacity))
+                    .collect(),
+            )),
+        }
+    }
+
+    pub(super) fn capacity(&self) -> u16 {
+        self.capacity
+    }
+
     pub(super) fn admit(
         &self,
         ip: IpAddr,
@@ -36,38 +59,66 @@ impl Sessions {
         }
 
         let mut entries = self.live_entries();
-        if entries.values().any(|session| session.peer.is_some()) {
-            return Err("The local game session is already occupied.");
-        }
+        let same_guid = entries.iter().enumerate().find_map(|(index, entry)| {
+            let session = entry.as_ref()?;
+            (session.guid == guid).then_some((index, session))
+        });
+        let index = if let Some((index, session)) = same_guid {
+            if session.peer.is_some() || session.ip != ip {
+                return Err("A client with this GUID already has a session.");
+            }
+            index
+        } else {
+            entries
+                .iter()
+                .position(Option::is_none)
+                .ok_or("The local game server is full.")?
+        };
 
-        let token = generate_token().ok_or("Could not create a connection token.")?;
-        entries.clear();
-        entries.insert(
-            token.clone(),
-            Session {
+        for _ in 0..8 {
+            let token = generate_token().ok_or("Could not create a connection token.")?;
+            let token_hash = rage_hash(token.bytes());
+            if entries
+                .iter()
+                .flatten()
+                .any(|entry| entry.token_hash == token_hash)
+            {
+                continue;
+            }
+
+            entries[index] = Some(Session {
                 ip,
                 guid,
                 name,
-                token_hash: rage_hash(token.bytes()),
+                token: token.clone(),
+                token_hash,
                 peer: None,
                 expires: Instant::now() + JOIN_TIMEOUT,
-            },
-        );
-        Ok(token)
+            });
+            return Ok(token);
+        }
+        Err("Could not create a connection token.")
     }
 
     pub(super) fn authorizes_http(&self, ip: IpAddr, token: &str) -> bool {
+        let ip = ip.to_canonical();
         self.live_entries()
-            .get(token)
-            .is_some_and(|session| session.ip == ip.to_canonical())
+            .iter()
+            .flatten()
+            .any(|session| session.ip == ip && session.token == token)
     }
 
     pub(super) fn allows_token_hash(&self, hash: u32, peer: SocketAddr) -> bool {
-        self.live_entries().values().any(|session| {
-            session.token_hash == hash
-                && session.ip == peer.ip().to_canonical()
-                && session.peer.is_none_or(|bound| bound == peer)
-        })
+        let ip = peer.ip().to_canonical();
+        let mut authorized = false;
+        for session in self.live_entries().iter().flatten() {
+            let matches = session.token_hash == hash && session.ip == ip;
+            if session.peer == Some(peer) {
+                return matches;
+            }
+            authorized |= matches && session.peer.is_none();
+        }
+        authorized
     }
 
     pub(super) fn connect(
@@ -77,50 +128,100 @@ impl Sessions {
         token: &str,
     ) -> Option<(u16, String)> {
         let guid = guid.parse::<u64>().ok()?;
+        let ip = peer.ip().to_canonical();
         let mut entries = self.live_entries();
-        let session = entries.get_mut(token)?;
+        if entries
+            .iter()
+            .flatten()
+            .any(|session| session.peer == Some(peer) && session.token != token)
+        {
+            return None;
+        }
+        let (index, session) = entries
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, entry)| Some((index, entry.as_mut()?)))
+            .find(|(_, session)| session.token == token)?;
         if session.guid != guid
-            || session.ip != peer.ip().to_canonical()
+            || session.ip != ip
             || session.peer.is_some_and(|bound| bound != peer)
         {
             return None;
         }
+
         session.peer = Some(peer);
         session.expires = Instant::now() + CONNECTED_TIMEOUT;
-        Some((LOCAL_PLAYER_ID, session.name.clone()))
+        Some((player_id(index), session.name.clone()))
     }
 
     pub(super) fn disconnect(&self, peer: SocketAddr, id: u16) {
-        if id == LOCAL_PLAYER_ID {
-            self.live_entries()
-                .retain(|_, session| session.peer != Some(peer));
+        let Some(index) = id.checked_sub(1).map(usize::from) else {
+            return;
+        };
+        let mut entries = self.live_entries();
+        if let Some(entry) = entries.get_mut(index)
+            && entry
+                .as_ref()
+                .is_some_and(|session| session.peer == Some(peer))
+        {
+            *entry = None;
         }
     }
 
     pub(super) fn touch(&self, peer: SocketAddr, id: u16) -> bool {
-        if id != LOCAL_PLAYER_ID {
-            return false;
-        }
-        let mut entries = self.live_entries();
-        let Some(session) = entries
-            .values_mut()
-            .find(|session| session.peer == Some(peer))
-        else {
+        let Some(index) = id.checked_sub(1).map(usize::from) else {
             return false;
         };
+        let mut entries = self.live_entries();
+        let Some(session) = entries.get_mut(index).and_then(Option::as_mut) else {
+            return false;
+        };
+        if session.peer != Some(peer) {
+            return false;
+        }
+
         session.expires = Instant::now() + CONNECTED_TIMEOUT;
         true
     }
 
-    fn live_entries(&self) -> MutexGuard<'_, HashMap<String, Session>> {
-        let mut sessions = self
-            .0
+    pub(super) fn connected_count(&self) -> usize {
+        self.live_entries()
+            .iter()
+            .flatten()
+            .filter(|session| session.peer.is_some())
+            .count()
+    }
+
+    pub(super) fn connected_players(&self) -> Vec<(u16, String)> {
+        self.live_entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let session = entry.as_ref()?;
+                session
+                    .peer
+                    .map(|_| (player_id(index), session.name.clone()))
+            })
+            .collect()
+    }
+
+    fn live_entries(&self) -> MutexGuard<'_, Vec<Option<Session>>> {
+        let mut entries = self
+            .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
-        sessions.retain(|_, session| session.expires > now);
-        sessions
+        for entry in &mut *entries {
+            if entry.as_ref().is_some_and(|session| session.expires <= now) {
+                *entry = None;
+            }
+        }
+        entries
     }
+}
+
+fn player_id(index: usize) -> u16 {
+    u16::try_from(index + 1).expect("player index is below the configured u16 capacity")
 }
 
 fn generate_token() -> Option<String> {
@@ -164,16 +265,111 @@ mod tests {
         assert_eq!(sessions.connect(peer, "41", &token), None);
         assert_eq!(
             sessions.connect(peer, "42", &token),
-            Some((LOCAL_PLAYER_ID, "Local".into()))
+            Some((1, "Local".into()))
         );
         assert!(!sessions.allows_token_hash(hash, other_port));
         assert_eq!(sessions.connect(other_port, "42", &token), None);
-        assert!(!sessions.touch(other_port, LOCAL_PLAYER_ID));
-        assert!(sessions.touch(peer, LOCAL_PLAYER_ID));
+        assert!(!sessions.touch(other_port, 1));
+        assert!(sessions.touch(peer, 1));
         assert!(sessions.admit(ip, 42, "Local".into()).is_err());
 
-        sessions.disconnect(peer, LOCAL_PLAYER_ID);
+        sessions.disconnect(peer, 1);
         assert!(!sessions.authorizes_http(ip, &token));
         assert!(sessions.admit(ip, 42, "Local".into()).is_ok());
+    }
+
+    #[test]
+    fn assigns_distinct_slots_and_reuses_only_a_released_slot() {
+        let sessions = Sessions::new(2);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let first = SocketAddr::new(ip, 30121);
+        let second = SocketAddr::new(ip, 30122);
+        let third = SocketAddr::new(ip, 30123);
+
+        assert_eq!(sessions.capacity(), 2);
+        let alpha = sessions.admit(ip, 101, "Alpha".into()).unwrap();
+        let beta = sessions.admit(ip, 102, "Beta".into()).unwrap();
+        assert_ne!(alpha, beta);
+        assert!(sessions.admit(ip, 103, "Gamma".into()).is_err());
+        assert_eq!(sessions.connected_count(), 0);
+
+        assert_eq!(
+            sessions.connect(second, "102", &beta),
+            Some((2, "Beta".into()))
+        );
+        assert_eq!(
+            sessions.connect(first, "101", &alpha),
+            Some((1, "Alpha".into()))
+        );
+        assert!(sessions.admit(ip, 101, "Duplicate".into()).is_err());
+        assert_eq!(
+            sessions.connect(first, "101", &alpha),
+            Some((1, "Alpha".into()))
+        );
+        assert_eq!(sessions.connect(first, "102", &beta), None);
+        assert_eq!(
+            sessions.connected_players(),
+            vec![(1, "Alpha".into()), (2, "Beta".into())]
+        );
+        assert_eq!(sessions.connected_count(), 2);
+
+        sessions.disconnect(first, 2);
+        assert_eq!(sessions.connected_count(), 2);
+        sessions.disconnect(first, 1);
+        assert_eq!(sessions.connected_players(), vec![(2, "Beta".into())]);
+        assert!(!sessions.authorizes_http(ip, &alpha));
+        assert!(sessions.authorizes_http(ip, &beta));
+
+        let gamma = sessions.admit(ip, 103, "Gamma".into()).unwrap();
+        let hash = rage_hash(gamma.bytes());
+        assert!(!sessions.allows_token_hash(hash, second));
+        assert!(sessions.allows_token_hash(hash, third));
+        assert_eq!(sessions.connect(second, "103", &gamma), None);
+        assert_eq!(
+            sessions.connect(third, "103", &gamma),
+            Some((1, "Gamma".into()))
+        );
+        assert_eq!(
+            sessions.connected_players(),
+            vec![(1, "Gamma".into()), (2, "Beta".into())]
+        );
+    }
+
+    #[test]
+    fn rotates_pending_tokens_and_expires_unused_capacity() {
+        let sessions = Sessions::new(2);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let other_ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+        let peer = SocketAddr::new(ip, 30121);
+
+        let pending = sessions.admit(ip, 101, "Pending".into()).unwrap();
+        assert!(
+            sessions
+                .admit(other_ip, 101, "Different IP".into())
+                .is_err()
+        );
+        let replacement = sessions.admit(ip, 101, "Replacement".into()).unwrap();
+        assert!(!sessions.authorizes_http(ip, &pending));
+        assert!(!sessions.allows_token_hash(rage_hash(pending.bytes()), peer));
+        assert!(sessions.authorizes_http(ip, &replacement));
+
+        let expired = sessions.admit(ip, 102, "Expires".into()).unwrap();
+        {
+            let mut entries = sessions.live_entries();
+            entries[1].as_mut().unwrap().expires = Instant::now();
+        }
+
+        assert!(!sessions.authorizes_http(ip, &expired));
+        assert!(sessions.admit(ip, 103, "New".into()).is_ok());
+        assert_eq!(
+            sessions.connect(peer, "101", &replacement),
+            Some((1, "Replacement".into()))
+        );
+        {
+            let mut entries = sessions.live_entries();
+            entries[0].as_mut().unwrap().expires = Instant::now();
+        }
+        assert!(!sessions.touch(peer, 1));
+        assert!(sessions.connected_players().is_empty());
     }
 }
