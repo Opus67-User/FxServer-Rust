@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 41 of 385 named Lua bindings. The other 344 are pending.** The native
+**The startup runtime exposes 64 of 385 named Lua bindings. The other 321 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 41 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 64 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -76,6 +76,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
 - [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer, vector, and object results.
+- [x] Add 23 colshape instantiation, geometry, and query natives with float pointer results for the getters. [Colshape comparison](docs/native-compatibility.md#colshape-natives)
+- [ ] Feed live OneSync entities into colshapes, deliver enter and exit events, and release owned shapes when a resource stops. Compare with two connected clients.
 - [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
@@ -217,26 +219,26 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `ClearPedTasks`
 - [ ] `ClearPedTasksImmediately`
 - [ ] `ClearPlayerWantedLevel`
-- [ ] `CreateColshapeCircle`
-- [ ] `CreateColshapeCuboid`
-- [ ] `CreateColshapeCylinder`
-- [ ] `CreateColshapePolygon`
-- [ ] `CreateColshapeRectangle`
-- [ ] `CreateColshapeSphere`
+- [x] `CreateColshapeCircle`
+- [x] `CreateColshapeCuboid`
+- [x] `CreateColshapeCylinder`
+- [x] `CreateColshapePolygon`
+- [x] `CreateColshapeRectangle`
+- [x] `CreateColshapeSphere`
 - [ ] `CreateObject`
 - [ ] `CreateObjectNoOffset`
 - [ ] `CreatePed`
 - [ ] `CreatePedInsideVehicle`
 - [ ] `CreateVehicle`
 - [ ] `CreateVehicleServerSetter`
-- [ ] `DeleteColshape`
+- [x] `DeleteColshape`
 - [ ] `DeleteEntity`
 - [ ] `DeleteFunctionReference`
 - [x] `DeleteResourceKvp`
 - [x] `DeleteResourceKvpNoSync`
 - [ ] `DeleteTrain`
 - [ ] `DoesBoatSinkWhenWrecked`
-- [ ] `DoesColshapeExist`
+- [x] `DoesColshapeExist`
 - [ ] `DoesEntityExist`
 - [ ] `DoesPlayerExist`
 - [ ] `DoesPlayerOwnSku`
@@ -264,12 +266,12 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetAllPeds`
 - [ ] `GetAllVehicles`
 - [ ] `GetBlipSprite`
-- [ ] `GetColshapeCircleData`
-- [ ] `GetColshapeCuboidData`
-- [ ] `GetColshapeCylinderData`
-- [ ] `GetColshapePolygonData`
-- [ ] `GetColshapeRectangleData`
-- [ ] `GetColshapeSphereData`
+- [x] `GetColshapeCircleData`
+- [x] `GetColshapeCuboidData`
+- [x] `GetColshapeCylinderData`
+- [x] `GetColshapePolygonData`
+- [x] `GetColshapeRectangleData`
+- [x] `GetColshapeSphereData`
 - [ ] `GetConsoleBuffer`
 - [x] `GetConvar`
 - [x] `GetConvarBool`
@@ -443,13 +445,13 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsAceAllowed`
 - [ ] `IsBoatAnchoredAndFrozen`
 - [ ] `IsBoatWrecked`
-- [ ] `IsColshapeCircle`
-- [ ] `IsColshapeCuboid`
-- [ ] `IsColshapeCylinder`
-- [ ] `IsColshapeEntityTypeSet`
-- [ ] `IsColshapePolygon`
-- [ ] `IsColshapeRectangle`
-- [ ] `IsColshapeSphere`
+- [x] `IsColshapeCircle`
+- [x] `IsColshapeCuboid`
+- [x] `IsColshapeCylinder`
+- [x] `IsColshapeEntityTypeSet`
+- [x] `IsColshapePolygon`
+- [x] `IsColshapeRectangle`
+- [x] `IsColshapeSphere`
 - [x] `IsDuplicityVersion`
 - [ ] `IsEntityPositionFrozen`
 - [ ] `IsEntityVisible`
@@ -470,7 +472,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsPlayerEvadingWantedLevel`
 - [ ] `IsPlayerInFreeCamMode`
 - [ ] `IsPlayerUsingSuperJump`
-- [ ] `IsPointInsideColshape`
+- [x] `IsPointInsideColshape`
 - [ ] `IsPrincipalAceAllowed`
 - [ ] `IsTrainCaboose`
 - [ ] `IsVehicleEngineStarting`
@@ -517,7 +519,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `ScanResourceRoot`
 - [ ] `ScheduleResourceTick`
 - [ ] `SetBlipSprite`
-- [ ] `SetColshapeEntityType`
+- [x] `SetColshapeEntityType`
 - [x] `SetConvar`
 - [ ] `SetConvarReplicated`
 - [x] `SetConvarServerInfo`

@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **41 of 385** canonical natives in
-the startup runtime. The other 344 are pending.
+The Rust server has named Lua bindings for **64 of 385** canonical natives in
+the startup runtime. The other 321 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -70,7 +70,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 41 hashes. The scheduler, event and export helpers remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 64 hashes. The scheduler, event and export helpers remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -361,10 +361,12 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 41 startup natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 64 startup natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
-`ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
+`ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`. Colshape getters
+use `PointerValueFloat` and `PointerValueFloatInitialized` for their float
+outputs. Their primary result is included when a result marker requests it.
 
 The dispatcher checks eligible fixed-arity calls on the Lua C stack, with
 or without a trailing result marker. Its registry key encodes the 32-bit
@@ -413,6 +415,34 @@ inside each test instance.
 
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).
+
+### Colshape natives
+
+The startup runtime shares a collision shape registry across Lua resources.
+It supports circle, cuboid, cylinder, polygon, rectangle, and sphere geometry,
+including creation, deletion, type tests, geometry lookup, point containment,
+and entity-type filters. All 23 bindings are available by name and hash.
+
+The Windows FXServer 38781 comparison matched 72 ordered observations and
+two completion records across two resource VMs. It covered boundary inclusion,
+missing IDs, mismatched getters, float output slots, table and MessagePack
+polygon data, ID recycling, signed zero, and cross-resource visibility.
+Stock returns integer `1` for true and boolean `false` for false in the tested
+bool results. Successful deletion preserves the stock integer sentinel
+for this declared-void native. The reference handlers are in
+[ColshapeScriptFunctions.cpp](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ColshapeScriptFunctions.cpp).
+
+Run the local reproduction with `cargo test --locked --test native_startup matches_stock_colshape_results_from_two_lua_resources`.
+On stock, copy the `tests/fixtures/colshape_parity` and
+`tests/fixtures/colshape_parity_observer` directories into the stock
+server's resources directory. Start `colshape_parity` and then
+`colshape_parity_observer`. Compare the lines starting at the
+`colshape-parity ` marker against `tests/fixtures/colshape-stock.txt`.
+
+The Rust registry accepts at most 1,048,576 live polygon vertices across
+resources to bound geometry memory outside Lua. Live entity tracking,
+enter and exit events, and resource-stop cleanup await the event and
+lifecycle integration.
 
 ## Reproduce the native parity probe
 

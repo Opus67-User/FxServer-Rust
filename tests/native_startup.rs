@@ -20,6 +20,7 @@ const COMPLETION_GROUPS: [&str; 6] = [
     "GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile, SaveResourceFile",
 ];
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+const COLSHAPE_STOCK: &str = include_str!("fixtures/colshape-stock.txt");
 
 struct ServerProcess(Child);
 
@@ -27,6 +28,47 @@ impl Drop for ServerProcess {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/colshape-parity.toml");
+    let logs = tempfile::tempdir()?;
+    let log_path = logs.path().join("colshapes.log");
+    let output = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(logs.path())
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(output)
+            .spawn()?,
+    );
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let contents = fs::read_to_string(&log_path)?;
+        let trace: Vec<_> = contents
+            .lines()
+            .filter_map(|line| {
+                line.find("colshape-parity ")
+                    .map(|start| line[start..].trim_end())
+            })
+            .collect();
+        if trace.last() == Some(&"colshape-parity observer-complete 0") {
+            assert_eq!(
+                trace,
+                COLSHAPE_STOCK.lines().collect::<Vec<_>>(),
+                "{contents}"
+            );
+            return Ok(());
+        }
+        ensure!(
+            server.0.try_wait()?.is_none() && Instant::now() < deadline,
+            "colshape startup did not complete: {contents}"
+        );
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
