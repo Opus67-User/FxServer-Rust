@@ -76,6 +76,12 @@ comparisons](docs/native-compatibility.md).
 
 ## Performance benchmark
 
+The [Windows benchmark audit](docs/readme-benchmark-audit.md) reran all four
+modes against stock FXServer 38781. The Windows resource-file change reduced
+the file workload median by 17.2% (356.625 to 295.233 ms). The audited build
+led stock on 23 of 24 pooled primary medians. The registry batch remained
+about 3.0% slower at the median.
+
 Windows release measurements on December 1, 2026 compare stock FXServer 38781 with Rust runtime `b56b1f67f`. The prior Rust runtime was `30d5c33e9`. Lua medians pool 18 measured batches, and HTTP throughput medians pool 14 trials. The table also gives the speed ratio in each launch order.
 
 | Workload | Previous Rust | FXServer | Updated Rust | Pooled ratio | Stock first / Rust first |

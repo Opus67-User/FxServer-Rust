@@ -212,16 +212,30 @@ fn resource_path(root: &Path, requested: &str) -> Option<PathBuf> {
 
 fn read_file(root: &Path, requested: &str) -> Option<Vec<u8>> {
     let path = resource_path(root, requested)?.canonicalize().ok()?;
-    if !path.starts_with(root) || !path.is_file() {
+    if !path.starts_with(root) {
         return None;
     }
     let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
+    open_regular_file(&path)?
         .take(MAX_LUA_MEMORY as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() <= MAX_LUA_MEMORY).then_some(bytes)
+}
+
+#[cfg(windows)]
+#[inline(never)]
+fn open_regular_file(path: &Path) -> Option<File> {
+    let file = File::open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+#[cfg(not(windows))]
+fn open_regular_file(path: &Path) -> Option<File> {
+    if !path.is_file() {
+        return None;
+    }
+    File::open(path).ok()
 }
 
 fn writable_file(root: &Path, requested: &str) -> Option<(PathBuf, bool)> {
@@ -261,6 +275,8 @@ mod tests {
             "provide 'probe_alias'\ntags {'one', 'two'}\ntag 'three' { text = 'value' }\nserver_script 'server.lua'",
         )?;
         fs::write(resources.join("probe/seed.bin"), b"A\0B\xff\n")?;
+        fs::create_dir(resources.join("probe/folder"))?;
+        File::create(resources.join("probe/oversize.bin"))?.set_len(MAX_LUA_MEMORY as u64 + 1)?;
         fs::write(
             resources.join("peer/fxmanifest.lua"),
             "description 'Peer'\nprovide 'peer_alias'",
@@ -288,6 +304,9 @@ assert(GetResourcePath("unknown") == nil)
 
 assert(LoadResourceFile(current, "/seed.bin") == "A\0B\255\n")
 assert(LoadResourceFile(current, "absent.bin") == nil)
+assert(LoadResourceFile(current, "folder") == nil)
+assert(LoadResourceFile(current, "../readonly/seed.txt") == nil)
+assert(LoadResourceFile(current, "oversize.bin") == nil)
 assert(LoadResourceFile("readonly", "seed.txt") == "readable")
 assert(SaveResourceFile(current, "payload.bin", "x\0y", 3) == 1)
 assert(LoadResourceFile(current, "payload.bin") == "x\0y")
