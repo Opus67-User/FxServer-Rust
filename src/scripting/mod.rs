@@ -1,5 +1,6 @@
 pub(crate) mod manifest;
 mod natives;
+mod scheduler;
 
 use std::{
     cell::{Cell, OnceCell},
@@ -9,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Instant,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -20,9 +22,10 @@ use mlua::{
 use crate::{
     config::{ServerConfig, SharedStartupState},
     resources::{ResourceCatalog, ResourceDefinition},
+    server::Sessions,
 };
 
-use self::natives::kvp::KvpStore;
+use self::natives::{kvp::KvpStore, players::Players};
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
@@ -45,6 +48,7 @@ struct ScriptResources {
     providers: HashMap<String, Vec<Rc<str>>>,
     names: Vec<Rc<str>>,
     has_snapshot: Cell<bool>,
+    players: Rc<Players>,
 }
 
 struct ScriptResource {
@@ -97,7 +101,7 @@ impl ResourceStatus {
 }
 
 impl ScriptResources {
-    fn new(catalog: &ResourceCatalog) -> Self {
+    fn new(catalog: &ResourceCatalog, sessions: Option<Sessions>) -> Self {
         let names: Vec<Rc<str>> = catalog.registry_names().map(Rc::from).collect();
         let mut providers: HashMap<String, Vec<Rc<str>>> = HashMap::new();
         let entries = names
@@ -126,6 +130,7 @@ impl ScriptResources {
             providers,
             names,
             has_snapshot: Cell::new(false),
+            players: Rc::new(Players::new(sessions)),
         }
     }
 
@@ -176,13 +181,19 @@ impl ResourceState {
 impl ScriptRuntime {
     #[cfg(test)]
     pub(crate) fn start(catalog: &ResourceCatalog, config: &ServerConfig) -> Result<Self> {
-        Self::start_with_state(catalog, config, crate::config::StartupState::new(config))
+        Self::start_with_state(
+            catalog,
+            config,
+            crate::config::StartupState::new(config),
+            None,
+        )
     }
 
     pub(crate) fn start_with_state(
         catalog: &ResourceCatalog,
         config: &ServerConfig,
         state: SharedStartupState,
+        sessions: Option<Sessions>,
     ) -> Result<Self> {
         let requested = &config.start_resources;
         if requested.is_empty() {
@@ -191,7 +202,7 @@ impl ScriptRuntime {
             });
         }
 
-        let script_resources = Rc::new(ScriptResources::new(catalog));
+        let script_resources = Rc::new(ScriptResources::new(catalog, sessions));
         let mut seen = HashSet::new();
         for name in requested {
             ensure!(
@@ -244,6 +255,25 @@ impl ScriptRuntime {
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.resources.iter().map(|resource| resource.name.as_str())
     }
+
+    pub(crate) async fn run_scheduler(&self) {
+        loop {
+            let deadline = self
+                .resources
+                .iter()
+                .filter_map(|resource| scheduler::next_deadline(&resource._lua))
+                .min();
+            let Some(deadline) = deadline else {
+                return std::future::pending().await;
+            };
+            tokio::time::sleep_until(deadline.into()).await;
+            let now = Instant::now();
+            for resource in &self.resources {
+                scheduler::tick(&resource._lua, &resource.name, now);
+            }
+            tokio::task::yield_now().await;
+        }
+    }
 }
 
 fn start_resource(
@@ -263,6 +293,7 @@ fn start_resource(
         write_permissions,
         kvp_store,
     )?;
+    scheduler::register(&lua)?;
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
@@ -371,21 +402,24 @@ fn new_vm() -> Result<Lua> {
     )?;
 
     lua.set_app_data(InstructionBudget(Cell::new(MAX_INSTRUCTIONS)));
-    lua.set_hook(
-        HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
-        |lua, _| {
-            let remaining = lua
-                .app_data_ref::<InstructionBudget>()
-                .expect("VM instruction budget");
-            let budget = remaining.0.get().saturating_sub(HOOK_INTERVAL);
-            remaining.0.set(budget);
-            if budget == 0 {
-                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-            }
-            Ok(VmState::Continue)
-        },
-    )?;
+    lua.set_hook(instruction_triggers(), instruction_hook)?;
     Ok(lua)
+}
+
+fn instruction_triggers() -> HookTriggers {
+    HookTriggers::new().every_nth_instruction(HOOK_INTERVAL)
+}
+
+fn instruction_hook(lua: &Lua, _: &mlua::debug::Debug) -> mlua::Result<VmState> {
+    let remaining = lua
+        .app_data_ref::<InstructionBudget>()
+        .expect("VM instruction budget");
+    let budget = remaining.0.get().saturating_sub(HOOK_INTERVAL);
+    remaining.0.set(budget);
+    if budget == 0 {
+        return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+    }
+    Ok(VmState::Continue)
 }
 
 fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {

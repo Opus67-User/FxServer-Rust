@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **41 of 385** canonical natives in
-the startup runtime. The other 344 are pending.
+The Rust server has named Lua bindings for **45 of 385** canonical natives in
+the Lua runtime. The other 340 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -70,7 +70,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 41 hashes. The scheduler, event and export helpers remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM dispatches 45 native hashes and runs basic Lua threads and timers. Resource lifecycle scheduling, event registration, and exports remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -361,7 +361,7 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 41 startup natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 45 Lua natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
@@ -413,6 +413,45 @@ inside each test instance.
 
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).
+
+### Player roster
+
+`GetNumPlayerIndices` refreshes a server-wide snapshot of connected players.
+`GetPlayerFromIndex` reads that snapshot, returns the network ID as a Lua
+string, and returns nil for a missing index or an expired connection. A later
+occupant of the same network ID gets a separate lifetime. `DoesPlayerExist`
+and `GetPlayerName` query the current connected sessions. All four bindings
+also support their pinned hashes. The reference handlers are in
+[PlayerScriptFunctions.cpp](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp).
+
+On Windows FXServer 38781 and Rust, ten typed observations and two completion
+records matched through the empty and single-client stages. With two live
+GTA V Legacy 3889 clients, the Rust OneSync server also reported both players
+and cleared both departed players from existing snapshots and direct lookups.
+The session test covers reuse of a released slot. The live reconnect stage
+remains open.
+The stock OneSync run reached HTTP admission for both clients, which remained
+without connected network IDs during that run.
+
+The Lua VM supports `CreateThread`, `Wait`, `SetTimeout`, and `ClearTimeout`
+to sample the roster after startup. Scheduled threads share the owning
+resource's instruction budget per tick. The scheduler uses a 15 ms minimum
+between resumes and returns opaque timer handles. The broader roadmap covers
+resource stop and restart, scheduler boundary traces, and player events.
+The `tests/fixtures/roster_scheduler_parity` resource matched six ordered
+records and its completion marker on Windows FXServer 38781. It exercises
+timer cancellation, thread creation, `Wait()`, `Wait(0)`, and a timeout
+scheduled from inside the resumed thread.
+
+For a live comparison, copy `tests/fixtures/player_roster_parity` to the
+resource directory of each server. Add it to the Rust local OneSync preset
+and `ensure player_roster_parity` on stock with the same game build. Start
+two GTA V Legacy 3889 FiveM clients. Connect them one at a time, disconnect
+them one at a time, and then reconnect one client. Wait for the
+`stage-N-complete` record after each transition. Compare the `player-roster`
+records after removing server log prefixes and trailing whitespace.
+The fixture reports Lua types and consistency checks for player IDs and names
+so comparisons can use different network IDs and display names.
 
 ## Reproduce the native parity probe
 

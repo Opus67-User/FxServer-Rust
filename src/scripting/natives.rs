@@ -3,6 +3,7 @@ mod convars;
 mod invoke;
 pub(super) mod kvp;
 mod passwords;
+pub(super) mod players;
 mod resource_files;
 mod resources;
 mod runtime;
@@ -27,6 +28,7 @@ pub(super) fn register(
     let (direct, float_word) = convars::register(lua, &globals, state)?;
     passwords::register(lua, &globals)?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
+    players::register(lua, &globals, &resources.players)?;
     resource_files::register(lua, &globals, resource, resources, write_permissions)?;
     kvp::register(lua, &globals, resource, kvp_store)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
