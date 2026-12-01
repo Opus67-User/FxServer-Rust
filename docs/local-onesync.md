@@ -1,8 +1,9 @@
 # Local GTA V 3889 OneSync
 
 The local OneSync configuration targets the GTA V 3889 executable and two
-clients on the same host. It replicates client-owned players through the server using the
-FiveM clone protocol, with 13-bit object IDs and fixed client slots.
+clients on the same host. It replicates client-owned players, automobiles,
+bikes, and peds using the FiveM clone protocol, with 13-bit object IDs and
+fixed client slots.
 
 ## Start the server
 
@@ -33,6 +34,11 @@ and the second client with `-cl2 -b3889`. FiveM may perform a documented
 build switch if a different executable was previously selected. See the
 [FiveM two-client guide](https://docs.fivem.net/docs/client-manual/running-two-fivem-clients/).
 
+The preset sets `local_onesync_population = true`. The server assigns nearby
+population sectors using each player's replicated position. FiveM generates
+the ambient peds and road traffic in the sectors assigned to it. Set the
+option to `false` for a session without game-generated population.
+
 ## Run the two-client probe
 
 After both clients reach the main menu, run the following command from the
@@ -43,6 +49,21 @@ Rust roster. It uses the two local DevCon listeners.
 ```powershell
 pwsh -NoProfile -File .\tools\live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30124 -ExpectedGameBuild 3889
 ```
+
+For the entity probe, run the server with the opt-in fixture resource.
+Leave both FiveM clients at the main menu and run the second command in
+another terminal.
+
+```powershell
+cargo run --locked --features live-onesync-probe -- server.local-onesync.toml
+pwsh -NoProfile -File .\tools\live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30124 -ExpectedGameBuild 3889 -VerifyEntities
+```
+
+The fixture checks the remote driver and the same car ID before and after a
+position change, and observes both ends of a climb at the map ladder near
+`281.31, -1005.75`. It counts game-generated, visible network peds near
+Legion Square, requiring a local ped on the first client and a remote ped on
+the second. The fixture never creates a ped.
 
 ## Network time on Windows
 
@@ -73,6 +94,24 @@ When client 2 disconnected after the debug run, client 1 logged deletion of
 its remote object and the roster retained only client 1. The checks used
 local DevCon and client logs.
 
-The scope is the local player model and its replicated updates and removal.
-Public admission, non-player entities, routing buckets, population sync,
-and larger OneSync modes remain on the [roadmap](../TODO.md).
+### Entity probe results
+
+On 2026-12-01, two live GTA V Legacy 3889 clients ran the entity probe through
+the server's normal FiveM resource download and startup path at
+`127.0.0.1:30126`. Mutual player visibility passed on both runs.
+
+| Scenario | Debug | Release |
+| --- | --- | --- |
+| Ambient peds near Legion Square | 35 local peds on client 1 and 33 remote peds on client 2 | 37 local peds on client 1 and 37 remote peds on client 2 |
+| Client-owned Blista with driver | Both clients observed ID 166 before and after repositioning | Both clients observed ID 163 before and after repositioning |
+| Ascent on the map ladder | Climbing at Z 30.12 locally and Z 30.17 remotely | Climbing at Z 30.11 locally and Z 30.15 remotely |
+
+The scope is client-owned entities in a single local session. Public
+admission, ownership migration between connected clients, routing buckets,
+other entity classes, and larger OneSync modes remain on the
+[roadmap](../TODO.md).
+
+The local server caps each client at 256 simultaneous clones. Clone
+creates, updates, and removals are sent in bounded frames. When a client
+disconnects, its clones are removed and its population sectors can be
+assigned to the other client.

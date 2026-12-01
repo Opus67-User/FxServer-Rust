@@ -504,6 +504,16 @@ impl GameHost {
         }
         if let Some(onesync) = &mut self.onesync {
             let now = control::clock_millis();
+            for (id, grid) in onesync.population_updates(now) {
+                if let Some((&peer, _)) = self
+                    .peers
+                    .iter()
+                    .find(|(_, state)| state.player.as_ref().is_some_and(|player| player.id == id))
+                {
+                    let packet = message("msgWorldGrid3", &[&grid]);
+                    let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &packet);
+                }
+            }
             for (&peer, state) in &self.peers {
                 if let Some(player) = &state.player
                     && let Some(data) = onesync.frame(player.id, now)

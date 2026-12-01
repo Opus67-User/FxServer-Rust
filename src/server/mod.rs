@@ -26,7 +26,10 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             .onesync_dictionary
             .as_deref()
             .context("local_onesync requires an onesync_dictionary path")?;
-        Some(onesync::OneSync::new(path)?)
+        Some(onesync::OneSync::new(
+            path,
+            config.local_onesync_population,
+        )?)
     } else {
         None
     };
@@ -52,6 +55,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         sessions.clone(),
         address,
         config.local_onesync,
+        config.local_onesync_population,
     ));
     println!(
         "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",

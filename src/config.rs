@@ -135,6 +135,7 @@ pub(crate) struct ServerConfig {
     pub(crate) bind: SocketAddr,
     pub(crate) local_game: bool,
     pub(crate) local_onesync: bool,
+    pub(crate) local_onesync_population: bool,
     pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
     #[serde(skip)]
@@ -154,6 +155,7 @@ impl Default for ServerConfig {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
             local_game: false,
             local_onesync: false,
+            local_onesync_population: false,
             onesync_dictionary: None,
             hostname: String::from("default FXServer"),
             gametype: None,
@@ -239,6 +241,10 @@ impl ServerConfig {
             ] {
                 variables.insert(name.into(), value.into());
             }
+            variables.insert(
+                "onesync_population".into(),
+                self.local_onesync_population.to_string(),
+            );
         }
         let value = console_bool(&variables["sv_enforcesteamauth"]);
         variables.insert("sv_enforcesteamauth".into(), value.to_string());
@@ -262,6 +268,10 @@ impl ServerConfig {
     }
 
     fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.local_onesync_population || self.local_onesync,
+            "local_onesync_population requires local_onesync"
+        );
         ensure!(
             !self.local_onesync || self.local_game,
             "local_onesync requires local_game"
@@ -364,6 +374,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("server.local-onesync.toml");
         let config = ServerConfig::load(&path)?;
         assert!(config.local_onesync);
+        assert!(config.local_onesync_population);
         assert!(config.bind.ip().is_loopback());
         assert_eq!(config.max_clients(), 2);
         assert_eq!(
@@ -377,6 +388,7 @@ mod tests {
         );
         let convars = config.startup_convars();
         assert_eq!(convars["onesync_enabled"], "true");
+        assert_eq!(convars["onesync_population"], "true");
         assert_eq!(convars["sv_defaultgamebuild"], "3889");
         assert_eq!(convars["sv_enforcegamebuild"], "3889");
         assert_eq!(convars["sv_replaceexetoswitchbuilds"], "false");
@@ -398,6 +410,10 @@ mod tests {
                 "local_game max_clients must be at most",
             ),
             ("local_onesync = true", "local_onesync requires local_game"),
+            (
+                "local_onesync_population = true",
+                "local_onesync_population requires local_onesync",
+            ),
             ("max_clients = 0", "max_clients"),
             ("max_clients = 2050", "max_clients"),
             ("resources_dir = ''", "resources_dir"),

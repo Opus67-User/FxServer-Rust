@@ -1,5 +1,6 @@
 mod codec;
 pub(super) mod control;
+mod population;
 mod replication;
 
 use std::path::Path;
@@ -12,10 +13,11 @@ pub(super) struct OneSync {
     dictionary: Dictionary,
     objects: ObjectIds,
     replication: Replication,
+    population: Option<population::Population>,
 }
 
 impl OneSync {
-    pub(super) fn new(dictionary_path: &Path) -> Result<Self> {
+    pub(super) fn new(dictionary_path: &Path, population_enabled: bool) -> Result<Self> {
         let mut replication = Replication::default();
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
@@ -24,6 +26,7 @@ impl OneSync {
             dictionary: Dictionary::load(dictionary_path)?,
             objects: ObjectIds::default(),
             replication,
+            population: population_enabled.then(population::Population::default),
         })
     }
 
@@ -33,6 +36,7 @@ impl OneSync {
             dictionary: Dictionary::for_test(),
             objects: ObjectIds::default(),
             replication: Replication::default(),
+            population: None,
         }
     }
 
@@ -43,6 +47,17 @@ impl OneSync {
     pub(super) fn remove_peer(&mut self, player: u16) {
         self.replication.remove_peer(player);
         self.objects.remove_player(player);
+        if let Some(population) = &mut self.population {
+            population.remove(player);
+        }
+    }
+
+    pub(super) fn population_updates(&mut self, now: u64) -> Vec<(u16, Vec<u8>)> {
+        self.population
+            .as_mut()
+            .map_or_else(Vec::new, |population| {
+                population.update(now, self.replication.player_positions())
+            })
     }
 
     pub(super) fn grant(&mut self, player: u16, count: usize) -> Vec<u8> {

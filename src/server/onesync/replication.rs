@@ -4,6 +4,9 @@ use crate::hash::rage_hash;
 
 use super::codec::{self, Ack, ClientClone, ClientPacket, ServerClone};
 
+mod schemas;
+use schemas::{AUTOMOBILE_TREE, BIKE_TREE, PED_TREE};
+
 const PLAYER_TYPE: u8 = 11;
 const MAX_OBJECT_ID: u16 = 8191;
 const CREATE: u8 = 1;
@@ -13,7 +16,9 @@ const MAX_TREE_BITS: usize = 4000 * 8;
 const RETRY_FRAMES: u64 = 10;
 const MAX_PLAYERS: usize = 2;
 const REMOVAL_RETRY_FRAMES: u64 = 20;
-const MAX_PENDING_REMOVALS: usize = 128;
+const MAX_OWNED_ENTITIES: usize = 256;
+const MAX_PENDING_REMOVALS: usize = MAX_OWNED_ENTITIES * MAX_PLAYERS;
+const MAX_FRAME_PAYLOAD: usize = 12_000;
 
 #[derive(Default)]
 pub(super) struct Replication {
@@ -28,18 +33,20 @@ struct Player {
     client_frame: Option<u32>,
     server_frame: u64,
     entity_id: Option<u16>,
+    owned: BTreeSet<u16>,
     visible: BTreeMap<u16, Visibility>,
     pending_removals: BTreeMap<(u16, u16), u64>,
-    traced: BTreeSet<&'static str>,
+    traced: BTreeSet<(u8, &'static str)>,
 }
 
 struct Entity {
     owner: u16,
+    entity_type: u8,
     uniqifier: u16,
     token: u32,
     timestamp: u32,
     revision: u64,
-    tree: PlayerTree,
+    tree: SyncTree,
 }
 
 #[derive(Default)]
@@ -56,6 +63,13 @@ pub(super) struct CloneAckBatch {
 }
 
 impl Replication {
+    pub(super) fn player_positions(&self) -> impl Iterator<Item = (u16, [f32; 2])> + '_ {
+        self.players.iter().filter_map(|(&id, player)| {
+            let entity = self.entities.get(&player.entity_id?)?;
+            Some((id, entity.tree.player_position()?))
+        })
+    }
+
     pub(super) fn set_trace(&mut self, enabled: bool) {
         self.trace_enabled = enabled;
     }
@@ -66,10 +80,10 @@ impl Replication {
     }
 
     pub(super) fn remove_peer(&mut self, net_id: u16) {
-        if let Some(player) = self.players.remove(&net_id)
-            && let Some(object_id) = player.entity_id
-        {
-            self.remove_entity(object_id);
+        if let Some(player) = self.players.remove(&net_id) {
+            for object_id in player.owned {
+                self.remove_entity(object_id);
+            }
         }
     }
 
@@ -149,23 +163,29 @@ impl Replication {
                     payload,
                 } => {
                     let player = self.players.get_mut(&net_id)?;
-                    let result = if entity_type != PLAYER_TYPE {
-                        Err("unsupported type")
-                    } else if !((1..=MAX_OBJECT_ID).contains(&object_id) && owns_id(object_id)) {
-                        Err("ungranted ID")
-                    } else if !can_create {
-                        Err("pending removals full")
-                    } else if player.entity_id.is_some() || self.entities.contains_key(&object_id) {
-                        Err("duplicate")
-                    } else {
-                        PlayerTree::new(&payload).ok_or("invalid tree")
-                    };
+                    let result =
+                        if !((1..=MAX_OBJECT_ID).contains(&object_id) && owns_id(object_id)) {
+                            Err("ungranted ID")
+                        } else if !can_create {
+                            Err("pending removals full")
+                        } else if (entity_type == PLAYER_TYPE && player.entity_id.is_some())
+                            || self.entities.contains_key(&object_id)
+                        {
+                            Err("duplicate")
+                        } else if player.owned.len() == MAX_OWNED_ENTITIES {
+                            Err("entity limit")
+                        } else if let Some(schema) = entity_schema(entity_type) {
+                            SyncTree::new(schema, &payload).ok_or("invalid tree")
+                        } else {
+                            Err("unsupported type")
+                        };
                     let status = match result {
                         Ok(tree) => {
                             self.entities.insert(
                                 object_id,
                                 Entity {
                                     owner: net_id,
+                                    entity_type,
                                     uniqifier,
                                     token: creation_token,
                                     timestamp: player.timestamp,
@@ -173,12 +193,15 @@ impl Replication {
                                     tree,
                                 },
                             );
-                            player.entity_id = Some(object_id);
+                            player.owned.insert(object_id);
+                            if entity_type == PLAYER_TYPE {
+                                player.entity_id = Some(object_id);
+                            }
                             "accepted"
                         }
                         Err(status) => status,
                     };
-                    if self.trace_enabled && player.traced.insert(status) {
+                    if self.trace_enabled && player.traced.insert((entity_type, status)) {
                         eprintln!(
                             "OneSync clone create: player={net_id} object={object_id} type={entity_type} bytes={} result={status}",
                             payload.len()
@@ -215,7 +238,7 @@ impl Replication {
                     } else {
                         ("unowned sync", 0)
                     };
-                    if self.trace_enabled && player.traced.insert(status) {
+                    if self.trace_enabled && player.traced.insert((u8::MAX, status)) {
                         eprintln!(
                             "OneSync clone sync: player={net_id} object={object_id} bytes={} timestamp={} revision={revision} result={status}",
                             payload.len(),
@@ -255,7 +278,10 @@ impl Replication {
             return;
         };
         if let Some(owner) = self.players.get_mut(&entity.owner) {
-            owner.entity_id = None;
+            owner.owned.remove(&object_id);
+            if owner.entity_id == Some(object_id) {
+                owner.entity_id = None;
+            }
         }
         for player in self.players.values_mut() {
             if player.visible.remove(&object_id).is_some() {
@@ -281,7 +307,7 @@ impl Replication {
                 still_alive: false,
             });
         }
-        let mut written = None;
+        let mut candidates = Vec::new();
         for (&object_id, entity) in &self.entities {
             if player.entity_id.is_none()
                 || entity.owner == net_id
@@ -292,59 +318,60 @@ impl Replication {
             {
                 continue;
             }
-            let known = player
-                .visible
-                .entry(object_id)
-                .or_insert_with(|| Visibility {
-                    uniqifier: entity.uniqifier,
-                    ..Visibility::default()
-                });
-            let creating = known.create_frame.is_none();
-            if known.sent_frame != 0
-                && frame - known.sent_frame < RETRY_FRAMES
-                && (creating || known.sent_revision == entity.revision)
-            {
-                continue;
-            }
-
-            let create = creating.then(|| entity.tree.encode(CREATE, false));
-            let first = creating.then(|| entity.tree.encode(UPDATE, true)).flatten();
-            let update = (!creating)
-                .then(|| entity.tree.encode(UPDATE, false))
-                .flatten();
-            written = Some((object_id, entity, create.flatten(), first, update));
-            break;
+            let (last_frame, creating) = if let Some(known) = player.visible.get(&object_id) {
+                let creating = known.create_frame.is_none();
+                if known.sent_frame != 0
+                    && frame - known.sent_frame < RETRY_FRAMES
+                    && (creating || known.sent_revision == entity.revision)
+                {
+                    continue;
+                }
+                (known.sent_frame, creating)
+            } else {
+                (0, true)
+            };
+            candidates.push((last_frame, object_id, entity, creating));
         }
-        if let Some((object_id, entity, create, first, update)) = &written {
+        candidates.sort_unstable_by_key(|&(last_frame, object_id, _, _)| (last_frame, object_id));
+        let mut written = Vec::new();
+        let mut payload_size = 0;
+        for (_, object_id, entity, creating) in candidates.into_iter().take(16) {
+            let create = creating
+                .then(|| entity.tree.encode(CREATE, false))
+                .flatten();
+            let update = entity.tree.encode(UPDATE, creating);
+            let size = create.as_ref().map_or(0, Vec::len) + update.as_ref().map_or(0, Vec::len);
+            if payload_size + size > MAX_FRAME_PAYLOAD {
+                break;
+            }
+            payload_size += size;
+            written.push((object_id, entity, create, update));
+        }
+        for (object_id, entity, create, update) in &written {
             if let Some(payload) = create {
                 records.push(ServerClone::Create {
                     object_id: *object_id,
                     client_id: entity.owner,
                     uniqifier: entity.uniqifier,
-                    entity_type: PLAYER_TYPE,
+                    entity_type: entity.entity_type,
                     creation_token: entity.token,
                     dependent_frame: 0,
                     timestamp: now_millis as u32,
                     payload,
                 });
             }
-            if let Some(payload) = first {
-                records.push(ServerClone::Sync {
-                    object_id: *object_id,
-                    client_id: entity.owner,
-                    uniqifier: !entity.uniqifier,
-                    dependent_frame: 0,
-                    timestamp: (now_millis as u32).wrapping_add(1),
-                    payload,
-                });
-            }
             if let Some(payload) = update {
+                let (uniqifier, timestamp) = if create.is_some() {
+                    (!entity.uniqifier, (now_millis as u32).wrapping_add(1))
+                } else {
+                    (entity.uniqifier, entity.timestamp)
+                };
                 records.push(ServerClone::Sync {
                     object_id: *object_id,
                     client_id: entity.owner,
-                    uniqifier: entity.uniqifier,
+                    uniqifier,
                     dependent_frame: 0,
-                    timestamp: entity.timestamp,
+                    timestamp,
                     payload,
                 });
             }
@@ -352,9 +379,14 @@ impl Replication {
 
         let bytes = codec::encode_clones(frame, &records, false)?;
         player.server_frame = frame;
-        if let Some((object_id, entity, create, ..)) = written
-            && let Some(known) = player.visible.get_mut(&object_id)
-        {
+        for (object_id, entity, create, _) in written {
+            let known = player
+                .visible
+                .entry(object_id)
+                .or_insert_with(|| Visibility {
+                    uniqifier: entity.uniqifier,
+                    ..Visibility::default()
+                });
             if create.is_some() {
                 known.create_frame = Some(frame);
             }
@@ -459,8 +491,8 @@ fn read_nak_ids(raw: &[u8], width: usize) -> Option<(Vec<u16>, &[u8])> {
     Some((ids, rest))
 }
 
-#[derive(Default)]
-struct PlayerTree {
+struct SyncTree {
+    schema: &'static Node,
     nodes: [Option<NodeData>; NODE_COUNT],
 }
 
@@ -470,9 +502,30 @@ struct NodeData {
     len: usize,
 }
 
-impl PlayerTree {
-    fn new(payload: &[u8]) -> Option<Self> {
-        let mut tree = Self::default();
+impl SyncTree {
+    fn player_position(&self) -> Option<[f32; 2]> {
+        let mut sector = Bits::new(&self.nodes[28].as_ref()?.bits);
+        let mut offset = Bits::new(&self.nodes[29].as_ref()?.bits);
+        if offset.read(1)? != 0 {
+            offset.read(2)?;
+            if offset.read(1)? != 0 {
+                offset.read(51)?;
+            }
+        }
+        let axis = |sector: usize, offset: usize| {
+            (sector as f32 - 512.0) * 54.0 + offset as f32 * (54.0 / 4095.0)
+        };
+        Some([
+            axis(sector.read(10)?, offset.read(12)?),
+            axis(sector.read(10)?, offset.read(12)?),
+        ])
+    }
+
+    fn new(schema: &'static Node, payload: &[u8]) -> Option<Self> {
+        let mut tree = Self {
+            schema,
+            nodes: [const { None }; NODE_COUNT],
+        };
         tree.apply(CREATE, payload)?;
         tree.nodes[0].as_ref().filter(|data| data.len != 0)?;
         Some(tree)
@@ -485,7 +538,8 @@ impl PlayerTree {
         let mut reader = Bits::new(payload);
         let additional = mode == UPDATE && reader.read(1)? != 0;
         let mut next = self.nodes.clone();
-        PLAYER_TREE.parse(&mut reader, mode, additional, &mut next)?;
+        self.schema
+            .parse(&mut reader, mode, additional, &mut next)?;
         if next.iter().flatten().map(|node| node.len).sum::<usize>() > MAX_TREE_BITS {
             return None;
         }
@@ -498,7 +552,7 @@ impl PlayerTree {
         if mode == UPDATE {
             writer.write(1, 1);
         }
-        let wrote = PLAYER_TREE.emit(&mut writer, mode, first, &self.nodes);
+        let wrote = self.schema.emit(&mut writer, mode, first, &self.nodes);
         wrote.then_some(writer.bytes)
     }
 }
@@ -524,6 +578,13 @@ const fn group(modes: u8, gate: u8, children: &'static [Node]) -> Node {
     }
 }
 
+const fn script_group(modes: u8, gate: u8, children: &'static [Node]) -> Node {
+    Node {
+        additional: true,
+        ..group(modes, gate, children)
+    }
+}
+
 const fn field(modes: u8, gate: u8, additional: bool, index: usize) -> Node {
     Node {
         modes,
@@ -534,6 +595,17 @@ const fn field(modes: u8, gate: u8, additional: bool, index: usize) -> Node {
 }
 
 const BOTH: u8 = CREATE | UPDATE;
+
+fn entity_schema(entity_type: u8) -> Option<&'static Node> {
+    match entity_type {
+        0 => Some(&AUTOMOBILE_TREE),
+        1 => Some(&BIKE_TREE),
+        6 => Some(&PED_TREE),
+        PLAYER_TYPE => Some(&PLAYER_TREE),
+        _ => None,
+    }
+}
+
 const PLAYER_TREE: Node = group(
     BOTH,
     0,
@@ -780,7 +852,7 @@ mod tests {
 
     #[test]
     fn player_tree_strips_leaf_lengths_and_keeps_sparse_updates() {
-        let mut tree = PlayerTree::new(&client_create()).unwrap();
+        let mut tree = SyncTree::new(&PLAYER_TREE, &client_create()).unwrap();
         let create = tree.encode(CREATE, false).unwrap();
         let mut read_create = BitReader::new(&create);
         assert_eq!(read_create.read(5), Some(0b11001));
@@ -891,6 +963,48 @@ mod tests {
             |_| false,
         );
         assert!(sync.players[&20].pending_removals.is_empty());
+    }
+
+    #[test]
+    fn batches_vehicle_and_ped_clones_and_removes_them_with_the_owner() {
+        let mut sync = Replication::default();
+        sync.add_peer(10);
+        sync.add_peer(20);
+        let land_entity = |object_id, entity_type, mandatory_fields| {
+            let mut input = BitOutput::default();
+            for _ in 0..mandatory_fields {
+                input.write(13, 5);
+                input.write(5, 0b11001);
+            }
+            input.write(24, 0);
+            ClientClone::Create {
+                object_id,
+                entity_type,
+                uniqifier: 14,
+                creation_token: 0,
+                payload: input.bytes,
+            }
+        };
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![
+                create(24),
+                land_entity(25, 0, 2),
+                land_entity(26, 6, 1),
+            ]),
+            |_| true,
+        );
+        sync.handle(20, ClientPacket::Clones(vec![create(27)]), |_| true);
+        assert_eq!(sync.players[&10].entity_id, Some(24));
+        assert_eq!(sync.entities[&25].entity_type, 0);
+        assert_eq!(sync.entities[&26].entity_type, 6);
+        sync.frame(20, 42).unwrap();
+        for id in [24, 25, 26] {
+            assert_eq!(sync.players[&20].visible[&id].create_frame, Some(1));
+        }
+        sync.remove_peer(10);
+        assert_eq!(sync.entities.keys().copied().collect::<Vec<_>>(), [27]);
+        assert_eq!(sync.players[&20].pending_removals.len(), 3);
     }
 
     #[test]

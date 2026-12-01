@@ -14,35 +14,67 @@ const SPAWN_FILES: [(&str, &[u8]); 2] = [
     ),
     ("spawn.lua", include_bytes!("client_resources/spawn.lua")),
 ];
-static SPAWN_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
-    let archive = flat_rpf2(SPAWN_FILES);
+static SPAWN_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| archive(SPAWN_FILES));
+#[cfg(feature = "live-onesync-probe")]
+const PROBE_RESOURCE: &str = "rust_onesync_probe";
+#[cfg(feature = "live-onesync-probe")]
+static PROBE_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
+    archive([
+        (
+            "fxmanifest.lua",
+            include_bytes!("../../tests/fixtures/local_onesync/fxmanifest.lua"),
+        ),
+        (
+            "probe.lua",
+            include_bytes!("../../tests/fixtures/local_onesync/probe.lua"),
+        ),
+    ])
+});
+
+fn archive<const N: usize>(files: [(&str, &[u8]); N]) -> (Bytes, String) {
+    let archive = flat_rpf2(files);
     let mut hash = String::with_capacity(40);
     for byte in Sha1::digest(&archive) {
         write!(&mut hash, "{byte:02x}").expect("writing to a String never fails");
     }
     (Bytes::from(archive), hash)
-});
+}
 
 pub(super) fn configuration(file_server: &str, filter: Option<&str>) -> Value {
     let requested = filter
         .unwrap_or_default()
         .split(';')
         .take_while(|name| !name.is_empty());
-    let mut requested = requested.peekable();
-    let resources = if requested.peek().is_none() || requested.any(|name| name == SPAWN_RESOURCE) {
-        vec![json!({
-            "name": SPAWN_RESOURCE,
-            "files": { (ARCHIVE_NAME): &SPAWN_ARCHIVE.1 },
-            "streamFiles": {},
-        })]
-    } else {
-        Vec::new()
-    };
+    let requested = requested.collect::<Vec<_>>();
+    let packaged = [
+        (SPAWN_RESOURCE, &SPAWN_ARCHIVE),
+        #[cfg(feature = "live-onesync-probe")]
+        (PROBE_RESOURCE, &PROBE_ARCHIVE),
+    ];
+    let resources = packaged
+        .into_iter()
+        .filter(|(name, _)| requested.is_empty() || requested.contains(name))
+        .map(|(name, archive)| {
+            json!({
+                "name": name,
+                "files": { (ARCHIVE_NAME): &archive.1 },
+                "streamFiles": {},
+            })
+        })
+        .collect::<Vec<_>>();
     json!({ "fileServer": file_server, "resources": resources })
 }
 
 pub(super) fn download(resource: &str, file: &str) -> Option<Bytes> {
-    (resource == SPAWN_RESOURCE && file == ARCHIVE_NAME).then(|| SPAWN_ARCHIVE.0.clone())
+    if file != ARCHIVE_NAME {
+        return None;
+    }
+    match resource {
+        SPAWN_RESOURCE => Some(SPAWN_ARCHIVE.0.clone()),
+        #[cfg(feature = "live-onesync-probe")]
+        PROBE_RESOURCE => Some(PROBE_ARCHIVE.0.clone()),
+        _ => None,
+    }
 }
 
 fn flat_rpf2<const N: usize>(mut files: [(&str, &[u8]); N]) -> Vec<u8> {
@@ -108,8 +140,8 @@ mod tests {
         assert_eq!(configuration(file_server, Some("")), response);
         assert_eq!(configuration(file_server, Some(";other")), response);
         assert_eq!(
-            configuration(file_server, Some("other;rust_spawn")),
-            response
+            configuration(file_server, Some("other;rust_spawn"))["resources"],
+            json!([response["resources"][0]])
         );
         assert_eq!(
             configuration(file_server, Some("other;;rust_spawn"))["resources"],

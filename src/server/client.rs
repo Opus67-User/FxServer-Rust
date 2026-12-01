@@ -24,9 +24,15 @@ struct ClientState {
     sessions: Option<Sessions>,
     file_server: String,
     onesync: bool,
+    population: bool,
 }
 
-pub(super) fn router(sessions: Option<Sessions>, address: SocketAddr, onesync: bool) -> Router {
+pub(super) fn router(
+    sessions: Option<Sessions>,
+    address: SocketAddr,
+    onesync: bool,
+    population: bool,
+) -> Router {
     Router::new()
         .route("/client", any(handle))
         .route("/files/{resource}/{file}", get(download))
@@ -34,6 +40,7 @@ pub(super) fn router(sessions: Option<Sessions>, address: SocketAddr, onesync: b
             sessions,
             file_server: format!("http://{address}/files"),
             onesync,
+            population,
         })
 }
 
@@ -64,7 +71,10 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
     }
 
     let (value, line_ending) = match field(&fields, "method") {
-        Some("initConnect") => (init_connect(&fields, local_session, state.onesync), "\r\n"),
+        Some("initConnect") => (
+            init_connect(&fields, local_session, state.onesync, state.population),
+            "\r\n",
+        ),
         Some("getEndpoints") => {
             let value = match field(&fields, "token") {
                 Some(token) => match local_session {
@@ -103,6 +113,7 @@ fn init_connect(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
     onesync: bool,
+    population: bool,
 ) -> Value {
     let (Some(name), Some(guid), Some(version)) = (
         field(fields, "name"),
@@ -146,7 +157,7 @@ fn init_connect(
             "onesync": onesync,
             "onesync_big": false,
             "onesync_lh": false,
-            "onesync_population": false,
+            "onesync_population": population,
             "token": token,
             "gamename": game,
             "netlibVersion": 2,

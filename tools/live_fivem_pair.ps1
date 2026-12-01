@@ -5,7 +5,8 @@ param(
     [ValidateRange(1, 100000)]
     [int]$ExpectedGameBuild,
     [ValidateRange(1, 600)]
-    [int]$TimeoutSeconds = 120
+    [int]$TimeoutSeconds = 120,
+    [switch]$VerifyEntities
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,23 +53,24 @@ function Get-LegacyClient {
         Stage = 'waiting for connect'
         PlayerId = 0
         Observed = [System.Collections.Generic.HashSet[int]]::new()
+        Measurements = @{}
     }
 }
 
-function Invoke-ClientConnect {
-    param([hashtable]$Client, [string]$Endpoint)
+function Invoke-ClientCommand {
+    param([hashtable]$Client, [string]$Command)
 
     $Client.Process.Refresh()
     $listener = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $Client.Port -State Listen -ErrorAction SilentlyContinue)
     if ($Client.Process.HasExited -or $listener.Count -ne 1 -or $listener[0].OwningProcess -ne $Client.Process.Id) {
-        throw "$($Client.Label) stopped owning the DevCon listener before connect."
+        throw "$($Client.Label) stopped owning the DevCon listener."
     }
-    $command = [Text.Encoding]::ASCII.GetBytes("connect $Endpoint")
-    $frame = [byte[]]::new(13 + $command.Length)
+    $payload = [Text.Encoding]::ASCII.GetBytes($Command)
+    $frame = [byte[]]::new(13 + $payload.Length)
     [Text.Encoding]::ASCII.GetBytes('CMND').CopyTo($frame, 0)
     $frame[5] = 211
     [BitConverter]::GetBytes([Net.IPAddress]::HostToNetworkOrder($frame.Length)).CopyTo($frame, 6)
-    $command.CopyTo($frame, 12)
+    $payload.CopyTo($frame, 12)
 
     $socket = [Net.Sockets.TcpClient]::new()
     try {
@@ -125,6 +127,9 @@ function Update-ClientState {
                     [void]$Client.Observed.Add([int]$Matches[2])
                 }
             }
+            '\[OneSync probe\] ([a-z-]+) (.+)$' {
+                $Client.Measurements[$Matches[1]] = $Matches[2].Trim()
+            }
             '\[FxServer-Rust\] Spawn model did not load' {
                 throw "$($Client.Label) could not load its spawn model."
             }
@@ -149,6 +154,16 @@ function Update-ClientState {
     }
 }
 
+function Read-ProbeMeasurement {
+    param([hashtable]$Client, [string]$Name, [string]$Pattern)
+
+    $value = $Client.Measurements[$Name]
+    if ($value -and $value -notmatch $Pattern) {
+        throw "$($Client.Label) reported $Name = $value."
+    }
+    return $value
+}
+
 function Wait-ClientCondition {
     param([hashtable[]]$Clients, [scriptblock]$Condition, [string]$Expected)
 
@@ -167,6 +182,9 @@ if (![Net.IPEndPoint]::TryParse($ServerAddress, [ref]$gameAddress) -or
     ![Net.IPAddress]::IsLoopback($gameAddress.Address) -or $gameAddress.Port -eq 0) {
     throw 'ServerAddress must be a loopback IP endpoint with a nonzero port.'
 }
+if ($VerifyEntities -and $ExpectedGameBuild -ne 3889) {
+    throw 'The entity probe requires -ExpectedGameBuild 3889.'
+}
 
 $first = Get-LegacyClient -Port 29200 -LogDirectory $ClientLogDirectory
 $second = Get-LegacyClient -Port 29300 -LogDirectory $ClientLogDirectory
@@ -174,10 +192,10 @@ if ($first.Process.Id -eq $second.Process.Id -or $first.Log -eq $second.Log) {
     throw 'The test requires two distinct FiveM game processes and log files.'
 }
 
-Invoke-ClientConnect -Client $first -Endpoint $gameAddress.ToString()
+Invoke-ClientCommand -Client $first -Command "connect $gameAddress"
 Wait-ClientCondition -Clients @($first) -Condition { $first.PlayerId -gt 0 } -Expected 'the first spawn'
 
-Invoke-ClientConnect -Client $second -Endpoint $gameAddress.ToString()
+Invoke-ClientCommand -Client $second -Command "connect $gameAddress"
 Wait-ClientCondition -Clients @($first, $second) -Condition {
     $second.PlayerId -gt 0 -and $first.PlayerId -ne $second.PlayerId -and
         $first.Observed.Contains($second.PlayerId) -and $second.Observed.Contains($first.PlayerId)
@@ -189,9 +207,58 @@ if ($first.PlayerId -notin $ids -or $second.PlayerId -notin $ids) {
     throw 'The server roster did not confirm both observed players were still connected.'
 }
 
-[pscustomobject]@{
+$result = [ordered]@{
     Server = $gameAddress.ToString()
     PrimaryPlayerId = $first.PlayerId
     SecondaryPlayerId = $second.PlayerId
     MutualVisibility = $true
 }
+
+if ($VerifyEntities) {
+    $both = @($first, $second)
+    Invoke-ClientCommand $first 'rust_onesync_population'
+    Invoke-ClientCommand $second 'rust_onesync_population'
+    Wait-ClientCondition -Clients $both -Expected 'local and replicated population' -Condition {
+        (Read-ProbeMeasurement $first 'population' '^local=[1-9][0-9]* remote=[0-9]+$') -and
+            (Read-ProbeMeasurement $second 'population' '^local=[0-9]+ remote=[1-9][0-9]*$')
+    }
+    Invoke-ClientCommand $second 'rust_onesync_car_observe start'
+    Invoke-ClientCommand $first 'rust_onesync_car_create'
+    Wait-ClientCondition -Clients $both -Expected 'vehicle creation and remote driver' -Condition {
+        (Read-ProbeMeasurement $first 'vehicle-create' '^[1-9][0-9]*$') -and
+            (Read-ProbeMeasurement $second 'vehicle-observe-start' '^[1-9][0-9]*$')
+    }
+    Invoke-ClientCommand $second 'rust_onesync_car_observe end'
+    Invoke-ClientCommand $first 'rust_onesync_car_move'
+    Wait-ClientCondition -Clients $both -Expected 'remote vehicle position update' -Condition {
+        (Read-ProbeMeasurement $first 'vehicle-move' '^[1-9][0-9]*$') -and
+            (Read-ProbeMeasurement $second 'vehicle-observe-end' '^[1-9][0-9]*$')
+    }
+    $vehicle = $first.Measurements['vehicle-create']
+    if ($vehicle -ne $second.Measurements['vehicle-observe-start'] -or
+        $vehicle -ne $first.Measurements['vehicle-move'] -or
+        $vehicle -ne $second.Measurements['vehicle-observe-end']) {
+        throw 'The vehicle observations did not share the created network ID.'
+    }
+
+    Invoke-ClientCommand $second 'rust_onesync_ladder_position 279.7 -1004.2 29.5 0'
+    Invoke-ClientCommand $first 'rust_onesync_ladder_position 281.56 -1005.10 29.5 159'
+    Wait-ClientCondition -Clients $both -Expected 'both clients at the ladder' -Condition {
+        (Read-ProbeMeasurement $first 'ladder-position' '^-?[0-9.]+ -?[0-9.]+ -?[0-9.]+$') -and
+            (Read-ProbeMeasurement $second 'ladder-position' '^-?[0-9.]+ -?[0-9.]+ -?[0-9.]+$')
+    }
+    Invoke-ClientCommand $second 'rust_onesync_ladder_observe'
+    Invoke-ClientCommand $first 'rust_onesync_ladder_climb'
+    Wait-ClientCondition -Clients $both -Expected 'local and remote ladder ascent' -Condition {
+        (Read-ProbeMeasurement $first 'ladder-local' '^z=[0-9.]+$') -and
+            (Read-ProbeMeasurement $second 'ladder-remote' '^z=[0-9.]+$')
+    }
+
+    $result.PrimaryPopulation = $first.Measurements['population']
+    $result.SecondaryPopulation = $second.Measurements['population']
+    $result.VehicleNetworkId = [int]$vehicle
+    $result.PrimaryLadder = $first.Measurements['ladder-local']
+    $result.SecondaryLadder = $second.Measurements['ladder-remote']
+}
+
+[pscustomobject]$result
