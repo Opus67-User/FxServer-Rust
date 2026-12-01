@@ -1,0 +1,870 @@
+use std::collections::BTreeMap;
+
+use crate::hash::rage_hash;
+
+use super::codec::{self, Ack, ClientClone, ClientPacket, ServerClone};
+
+const PLAYER_TYPE: u8 = 11;
+const MAX_OBJECT_ID: u16 = 8191;
+const CREATE: u8 = 1;
+const UPDATE: u8 = 2;
+const NODE_COUNT: usize = 32;
+const MAX_TREE_BITS: usize = 4000 * 8;
+const RETRY_FRAMES: u64 = 10;
+const MAX_PLAYERS: usize = 2;
+const REMOVAL_RETRY_FRAMES: u64 = 20;
+const MAX_PENDING_REMOVALS: usize = 128;
+
+#[derive(Default)]
+pub(super) struct Replication {
+    players: BTreeMap<u16, Player>,
+    entities: BTreeMap<u16, Entity>,
+}
+
+#[derive(Default)]
+struct Player {
+    timestamp: u32,
+    client_frame: Option<u32>,
+    server_frame: u64,
+    entity_id: Option<u16>,
+    visible: BTreeMap<u16, Visibility>,
+    pending_removals: BTreeMap<(u16, u16), u64>,
+}
+
+struct Entity {
+    owner: u16,
+    uniqifier: u16,
+    token: u32,
+    timestamp: u32,
+    revision: u64,
+    tree: PlayerTree,
+}
+
+#[derive(Default)]
+struct Visibility {
+    uniqifier: u16,
+    sent_frame: u64,
+    sent_revision: u64,
+    create_frame: Option<u64>,
+}
+
+pub(super) struct CloneAckBatch {
+    pub(super) frame: Option<u32>,
+    pub(super) acks: Vec<Ack>,
+}
+
+impl Replication {
+    pub(super) fn add_peer(&mut self, net_id: u16) {
+        if self.players.len() < MAX_PLAYERS {
+            self.players.entry(net_id).or_default();
+        }
+    }
+
+    pub(super) fn remove_peer(&mut self, net_id: u16) {
+        if let Some(player) = self.players.remove(&net_id)
+            && let Some(object_id) = player.entity_id
+        {
+            self.remove_entity(object_id);
+        }
+    }
+
+    pub(super) fn handle(
+        &mut self,
+        net_id: u16,
+        packet: ClientPacket,
+        owns_id: impl Fn(u16) -> bool,
+    ) -> Option<CloneAckBatch> {
+        match packet {
+            ClientPacket::Clones(records) => self.handle_clones(net_id, records, owns_id),
+            ClientPacket::Acks(acks) => {
+                let player = self.players.get_mut(&net_id)?;
+                for ack in acks {
+                    match ack {
+                        Ack::Create {
+                            object_id,
+                            uniqifier,
+                        } => {
+                            if let Some(known) = player.visible.get_mut(&object_id)
+                                && known.uniqifier == uniqifier
+                            {
+                                known.create_frame.get_or_insert(known.sent_frame);
+                            }
+                        }
+                        Ack::Remove {
+                            object_id,
+                            uniqifier,
+                        } => {
+                            player.pending_removals.remove(&(object_id, uniqifier));
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn handle_clones(
+        &mut self,
+        net_id: u16,
+        records: Vec<ClientClone>,
+        owns_id: impl Fn(u16) -> bool,
+    ) -> Option<CloneAckBatch> {
+        let previous = self.players.get(&net_id)?.client_frame;
+        let frame = records.iter().find_map(|record| match record {
+            ClientClone::Frame(value) => Some(*value),
+            _ => None,
+        });
+        let mut acks = Vec::new();
+        let is_stale = frame
+            .zip(previous)
+            .is_some_and(|(next, previous)| next != previous && !is_newer(next, previous));
+        if let Some(frame) = frame.filter(|_| !is_stale) {
+            self.players.get_mut(&net_id)?.client_frame = Some(frame);
+        }
+
+        let can_create = self
+            .players
+            .values()
+            .all(|player| player.pending_removals.len() < MAX_PENDING_REMOVALS);
+        for record in records {
+            match record {
+                ClientClone::Timestamp(value) => {
+                    let timestamp = &mut self.players.get_mut(&net_id)?.timestamp;
+                    if *timestamp == 0 || is_newer(value, *timestamp) {
+                        *timestamp = value;
+                    }
+                    acks.push(Ack::Timestamp(value));
+                }
+                ClientClone::Create {
+                    object_id,
+                    uniqifier,
+                    entity_type,
+                    creation_token,
+                    payload,
+                } => {
+                    let player = self.players.get_mut(&net_id)?;
+                    if can_create
+                        && entity_type == PLAYER_TYPE
+                        && (1..=MAX_OBJECT_ID).contains(&object_id)
+                        && owns_id(object_id)
+                        && player.entity_id.is_none()
+                        && !self.entities.contains_key(&object_id)
+                        && let Some(tree) = PlayerTree::new(&payload)
+                    {
+                        self.entities.insert(
+                            object_id,
+                            Entity {
+                                owner: net_id,
+                                uniqifier,
+                                token: creation_token,
+                                timestamp: player.timestamp,
+                                revision: 1,
+                                tree,
+                            },
+                        );
+                        player.entity_id = Some(object_id);
+                    }
+                    acks.push(Ack::Create {
+                        object_id,
+                        uniqifier,
+                    });
+                }
+                ClientClone::Sync {
+                    object_id,
+                    uniqifier,
+                    payload,
+                } => {
+                    if !is_stale
+                        && owns_id(object_id)
+                        && let Some(entity) = self.entities.get_mut(&object_id)
+                        && entity.owner == net_id
+                        && entity.uniqifier == uniqifier
+                        && entity.tree.update(&payload)
+                    {
+                        entity.timestamp = self.players.get(&net_id)?.timestamp;
+                        entity.revision += 1;
+                    }
+                    acks.push(Ack::Sync {
+                        object_id,
+                        uniqifier,
+                    });
+                }
+                ClientClone::Remove {
+                    object_id,
+                    uniqifier,
+                } => {
+                    if !is_stale
+                        && owns_id(object_id)
+                        && self.entities.get(&object_id).is_some_and(|entity| {
+                            entity.owner == net_id && entity.uniqifier == uniqifier
+                        })
+                    {
+                        self.remove_entity(object_id);
+                    }
+                    acks.push(Ack::Remove {
+                        object_id,
+                        uniqifier,
+                    });
+                }
+                ClientClone::Takeover { .. } | ClientClone::Frame(_) => {}
+            }
+        }
+        Some(CloneAckBatch { frame, acks })
+    }
+
+    fn remove_entity(&mut self, object_id: u16) {
+        let Some(entity) = self.entities.remove(&object_id) else {
+            return;
+        };
+        if let Some(owner) = self.players.get_mut(&entity.owner) {
+            owner.entity_id = None;
+        }
+        for player in self.players.values_mut() {
+            if player.visible.remove(&object_id).is_some() {
+                player.pending_removals.insert(
+                    (object_id, entity.uniqifier),
+                    player.server_frame + REMOVAL_RETRY_FRAMES,
+                );
+            }
+        }
+    }
+
+    pub(super) fn frame(&mut self, net_id: u16, now_millis: u64) -> Option<Vec<u8>> {
+        let player = self.players.get_mut(&net_id)?;
+        let frame = player.server_frame + 1;
+        let mut records = vec![ServerClone::Timestamp(now_millis)];
+        player
+            .pending_removals
+            .retain(|_, expires| *expires >= frame);
+        for &(object_id, uniqifier) in player.pending_removals.keys() {
+            records.push(ServerClone::Remove {
+                object_id,
+                uniqifier,
+                still_alive: false,
+            });
+        }
+        let mut written = None;
+        for (&object_id, entity) in &self.entities {
+            if entity.owner == net_id
+                || player
+                    .pending_removals
+                    .keys()
+                    .any(|&(id, _)| id == object_id)
+            {
+                continue;
+            }
+            let known = player
+                .visible
+                .entry(object_id)
+                .or_insert_with(|| Visibility {
+                    uniqifier: entity.uniqifier,
+                    ..Visibility::default()
+                });
+            let creating = known.create_frame.is_none();
+            if known.sent_frame != 0
+                && frame - known.sent_frame < RETRY_FRAMES
+                && (creating || known.sent_revision == entity.revision)
+            {
+                continue;
+            }
+
+            let create = creating.then(|| entity.tree.encode(CREATE, false));
+            let first = creating.then(|| entity.tree.encode(UPDATE, true)).flatten();
+            let update = (!creating)
+                .then(|| entity.tree.encode(UPDATE, false))
+                .flatten();
+            written = Some((object_id, entity, create.flatten(), first, update));
+            break;
+        }
+        if let Some((object_id, entity, create, first, update)) = &written {
+            if let Some(payload) = create {
+                records.push(ServerClone::Create {
+                    object_id: *object_id,
+                    client_id: entity.owner,
+                    uniqifier: entity.uniqifier,
+                    entity_type: PLAYER_TYPE,
+                    creation_token: entity.token,
+                    dependent_frame: 0,
+                    timestamp: now_millis as u32,
+                    payload,
+                });
+            }
+            if let Some(payload) = first {
+                records.push(ServerClone::Sync {
+                    object_id: *object_id,
+                    client_id: entity.owner,
+                    uniqifier: !entity.uniqifier,
+                    dependent_frame: 0,
+                    timestamp: (now_millis as u32).wrapping_add(1),
+                    payload,
+                });
+            }
+            if let Some(payload) = update {
+                records.push(ServerClone::Sync {
+                    object_id: *object_id,
+                    client_id: entity.owner,
+                    uniqifier: entity.uniqifier,
+                    dependent_frame: 0,
+                    timestamp: entity.timestamp,
+                    payload,
+                });
+            }
+        }
+
+        let bytes = codec::encode_clones(frame, &records, false)?;
+        player.server_frame = frame;
+        if let Some((object_id, entity, create, ..)) = written
+            && let Some(known) = player.visible.get_mut(&object_id)
+        {
+            if create.is_some() {
+                known.create_frame = Some(frame);
+            }
+            known.sent_frame = frame;
+            known.sent_revision = entity.revision;
+        }
+        Some(bytes)
+    }
+
+    pub(super) fn handle_nak(&mut self, net_id: u16, raw: &[u8]) -> bool {
+        let Some(player) = self.players.get_mut(&net_id) else {
+            return false;
+        };
+        let Some(nak) = read_nak(raw) else {
+            return false;
+        };
+        if nak.frame > player.server_frame {
+            return false;
+        }
+
+        for (&object_id, known) in &mut player.visible {
+            let lost_create = known.create_frame.is_some_and(|created| {
+                (nak.recreate.contains(&object_id) && created <= nak.frame)
+                    || nak
+                        .missing
+                        .is_some_and(|(first, last)| (first..=last).contains(&created))
+            });
+            if lost_create {
+                known.create_frame = None;
+                known.sent_frame = 0;
+            } else if nak.ignore.contains(&object_id)
+                || nak
+                    .missing
+                    .is_some_and(|(first, last)| (first..=last).contains(&known.sent_frame))
+            {
+                known.sent_frame = 0;
+            }
+        }
+        true
+    }
+}
+
+fn is_newer(value: u32, previous: u32) -> bool {
+    value != previous && value.wrapping_sub(previous) < 1 << 31
+}
+
+struct Nak {
+    frame: u64,
+    missing: Option<(u64, u64)>,
+    ignore: Vec<u16>,
+    recreate: Vec<u16>,
+}
+
+fn read_nak(raw: &[u8]) -> Option<Nak> {
+    let (kind, body) = raw.split_first_chunk::<4>()?;
+    if u32::from_le_bytes(*kind) != rage_hash(b"gameStateNAck".iter().copied()) {
+        return None;
+    }
+    let (&flags, rest) = body.split_first()?;
+    if flags & !0xf != 0 || flags & 8 == 0 {
+        return None;
+    }
+    let (frame, mut rest) = read_u64(rest)?;
+    let mut missing = None;
+    if flags & 1 != 0 {
+        let (first, next) = read_u64(rest)?;
+        let (last, next) = read_u64(next)?;
+        if first > last || last > frame {
+            return None;
+        }
+        missing = Some((first, last));
+        rest = next;
+    }
+    let mut ignore = Vec::new();
+    if flags & 2 != 0 {
+        (ignore, rest) = read_nak_ids(rest, 10)?;
+    }
+    let mut recreate = Vec::new();
+    if flags & 4 != 0 {
+        (recreate, rest) = read_nak_ids(rest, 2)?;
+    }
+    rest.is_empty().then_some(Nak {
+        frame,
+        missing,
+        ignore,
+        recreate,
+    })
+}
+
+fn read_u64(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let (value, rest) = bytes.split_first_chunk()?;
+    Some((u64::from_le_bytes(*value), rest))
+}
+
+fn read_nak_ids(raw: &[u8], width: usize) -> Option<(Vec<u16>, &[u8])> {
+    let (&count, body) = raw.split_first()?;
+    let (items, rest) = body.split_at_checked(usize::from(count) * width)?;
+    let ids = items
+        .chunks_exact(width)
+        .map(|item| u16::from_le_bytes([item[0], item[1]]))
+        .collect();
+    Some((ids, rest))
+}
+
+#[derive(Default)]
+struct PlayerTree {
+    nodes: [Option<NodeData>; NODE_COUNT],
+}
+
+#[derive(Clone)]
+struct NodeData {
+    bits: Vec<u8>,
+    len: usize,
+}
+
+impl PlayerTree {
+    fn new(payload: &[u8]) -> Option<Self> {
+        let mut tree = Self::default();
+        tree.apply(CREATE, payload)?;
+        tree.nodes[0].as_ref().filter(|data| data.len != 0)?;
+        Some(tree)
+    }
+
+    fn update(&mut self, payload: &[u8]) -> bool {
+        self.apply(UPDATE, payload).is_some_and(|changed| changed)
+    }
+
+    fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<bool> {
+        if payload.is_empty() {
+            return Some(false);
+        }
+        let mut reader = Bits::new(payload);
+        let additional = mode == UPDATE && reader.read(1)? != 0;
+        let mut next = self.nodes.clone();
+        let changed = PLAYER_TREE.parse(&mut reader, mode, additional, &mut next)?;
+        if reader.remaining() > 8 || reader.read(reader.remaining())? != 0 {
+            return None;
+        }
+        if next.iter().flatten().map(|node| node.len).sum::<usize>() > MAX_TREE_BITS {
+            return None;
+        }
+        self.nodes = next;
+        Some(changed)
+    }
+
+    fn encode(&self, mode: u8, first: bool) -> Option<Vec<u8>> {
+        let mut writer = BitOutput::default();
+        if mode == UPDATE {
+            writer.write(1, 1);
+        }
+        let wrote = PLAYER_TREE.emit(&mut writer, mode, first, &self.nodes);
+        wrote.then_some(writer.bytes)
+    }
+}
+
+struct Node {
+    modes: u8,
+    gate: u8,
+    additional: bool,
+    kind: NodeKind,
+}
+
+enum NodeKind {
+    Group(&'static [Node]),
+    Data(usize),
+}
+
+const fn group(modes: u8, gate: u8, children: &'static [Node]) -> Node {
+    Node {
+        modes,
+        gate,
+        additional: false,
+        kind: NodeKind::Group(children),
+    }
+}
+
+const fn field(modes: u8, gate: u8, additional: bool, index: usize) -> Node {
+    Node {
+        modes,
+        gate,
+        additional,
+        kind: NodeKind::Data(index),
+    }
+}
+
+const BOTH: u8 = CREATE | UPDATE;
+const PLAYER_TREE: Node = group(
+    BOTH,
+    0,
+    &[
+        group(CREATE, 0, &[field(CREATE, 0, false, 0)]),
+        group(
+            BOTH,
+            UPDATE,
+            &[
+                group(
+                    BOTH,
+                    BOTH,
+                    &[
+                        group(
+                            BOTH,
+                            BOTH,
+                            &[
+                                field(BOTH, BOTH, false, 1),
+                                field(BOTH, BOTH, false, 2),
+                                field(BOTH, BOTH, false, 3),
+                                field(BOTH, BOTH, false, 4),
+                                field(BOTH, BOTH, false, 5),
+                            ],
+                        ),
+                        group(
+                            BOTH,
+                            BOTH,
+                            &[field(BOTH, BOTH, true, 6), field(BOTH, BOTH, false, 7)],
+                        ),
+                    ],
+                ),
+                field(BOTH, BOTH, true, 8),
+                field(BOTH, BOTH, false, 9),
+                field(BOTH, BOTH, false, 10),
+                field(BOTH, BOTH, true, 11),
+                field(BOTH, BOTH, false, 12),
+                field(UPDATE, UPDATE, false, 13),
+                field(UPDATE, UPDATE, false, 14),
+                field(UPDATE, UPDATE, false, 15),
+                field(UPDATE, UPDATE, false, 16),
+            ],
+        ),
+        group(
+            BOTH,
+            UPDATE,
+            &[
+                field(BOTH, BOTH, false, 17),
+                field(BOTH, BOTH, false, 18),
+                group(
+                    BOTH,
+                    BOTH,
+                    &[
+                        field(BOTH, BOTH, false, 19),
+                        field(BOTH, BOTH, false, 20),
+                        field(BOTH, BOTH, false, 21),
+                        field(BOTH, BOTH, false, 22),
+                        field(BOTH, BOTH, false, 23),
+                        field(BOTH, BOTH, false, 24),
+                        field(BOTH, BOTH, false, 25),
+                        field(BOTH, BOTH, false, 26),
+                        field(BOTH, BOTH, false, 27),
+                    ],
+                ),
+                field(BOTH, BOTH, false, 28),
+                field(BOTH, BOTH, false, 29),
+                field(UPDATE, UPDATE, false, 30),
+                field(UPDATE, UPDATE, false, 31),
+            ],
+        ),
+    ],
+);
+
+impl Node {
+    fn parse(
+        &self,
+        reader: &mut Bits<'_>,
+        mode: u8,
+        additional: bool,
+        nodes: &mut [Option<NodeData>],
+    ) -> Option<bool> {
+        if self.modes & mode == 0 || (self.additional && !additional) {
+            return Some(false);
+        }
+        if self.gate & mode != 0 && reader.read(1)? == 0 {
+            return Some(false);
+        }
+        match self.kind {
+            NodeKind::Group(children) => {
+                let mut changed = false;
+                for child in children {
+                    changed |= child.parse(reader, mode, additional, nodes)?;
+                }
+                Some(changed)
+            }
+            NodeKind::Data(index) => {
+                let len = reader.read(13)?;
+                let mut output = BitOutput::default();
+                for _ in 0..len {
+                    output.write(1, reader.read(1)?);
+                }
+                let bits = output.bytes;
+                let changed = nodes[index]
+                    .as_ref()
+                    .is_none_or(|old| old.len != len || old.bits != bits);
+                nodes[index] = (len != 0).then_some(NodeData { bits, len });
+                Some(changed)
+            }
+        }
+    }
+
+    fn emit(
+        &self,
+        output: &mut BitOutput,
+        mode: u8,
+        first: bool,
+        nodes: &[Option<NodeData>],
+    ) -> bool {
+        if self.modes & mode == 0 || (self.additional && mode == CREATE) {
+            return false;
+        }
+        match self.kind {
+            NodeKind::Group(children) => {
+                if self.gate & mode != 0 {
+                    output.write(1, 1);
+                }
+                let mut wrote = false;
+                for child in children {
+                    wrote |= child.emit(output, mode, first, nodes);
+                }
+                wrote
+            }
+            NodeKind::Data(index) => {
+                let data = nodes[index].as_ref().filter(|_| !first || self.additional);
+                if self.gate & mode != 0 {
+                    output.write(1, usize::from(data.is_some()));
+                }
+                let Some(data) = data else {
+                    return false;
+                };
+                let mut reader = Bits::new(&data.bits);
+                for _ in 0..data.len {
+                    output.write(1, reader.read(1).unwrap_or_default());
+                }
+                true
+            }
+        }
+    }
+}
+
+struct Bits<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> Bits<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len() * 8 - self.offset
+    }
+
+    fn read(&mut self, len: usize) -> Option<usize> {
+        if self.remaining() < len {
+            return None;
+        }
+        let mut value = 0;
+        for _ in 0..len {
+            let bit = self.bytes[self.offset / 8] >> (7 - self.offset % 8) & 1;
+            value = (value << 1) | usize::from(bit);
+            self.offset += 1;
+        }
+        Some(value)
+    }
+}
+
+#[derive(Default)]
+struct BitOutput {
+    bytes: Vec<u8>,
+    offset: usize,
+}
+
+impl BitOutput {
+    fn write(&mut self, len: usize, value: usize) {
+        for shift in (0..len).rev() {
+            if self.offset.is_multiple_of(8) {
+                self.bytes.push(0);
+            }
+            self.bytes[self.offset / 8] |= (((value >> shift) & 1) as u8) << (7 - self.offset % 8);
+            self.offset += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lz4_flex::block::decompress;
+
+    use super::*;
+    use crate::server::onesync::codec::BitReader;
+
+    fn client_create() -> Vec<u8> {
+        let mut bits = BitOutput::default();
+        bits.write(13, 5);
+        bits.write(5, 0b11001);
+        bits.write(1, 0);
+        bits.write(1, 0);
+        for _ in 0..5 {
+            bits.write(1, 0);
+        }
+        bits.write(1, 0);
+        bits.write(1, 0);
+        bits.write(1, 0);
+        bits.write(1, 0);
+        bits.write(1, 0);
+        bits.bytes
+    }
+
+    fn client_update(orientation: usize) -> Vec<u8> {
+        let mut bits = BitOutput::default();
+        bits.write(1, 1);
+        bits.write(1, 0);
+        bits.write(1, 1);
+        bits.write(1, 1);
+        bits.write(13, 5);
+        bits.write(5, orientation);
+        for _ in 0..6 {
+            bits.write(1, 0);
+        }
+        bits.bytes
+    }
+
+    fn create(object_id: u16) -> ClientClone {
+        ClientClone::Create {
+            object_id,
+            uniqifier: 14,
+            entity_type: PLAYER_TYPE,
+            creation_token: 7,
+            payload: client_create(),
+        }
+    }
+
+    fn frame_records(packet: &[u8]) -> Vec<u8> {
+        decompress(&packet[12..], 16_384).unwrap()
+    }
+
+    #[test]
+    fn player_tree_strips_leaf_lengths_and_keeps_sparse_updates() {
+        let mut tree = PlayerTree::new(&client_create()).unwrap();
+        let create = tree.encode(CREATE, false).unwrap();
+        let mut read_create = BitReader::new(&create);
+        assert_eq!(read_create.read(5), Some(0b11001));
+        assert!(tree.encode(UPDATE, false).is_none());
+        assert!(tree.update(&client_update(0b10101)));
+        assert!(!tree.update(&client_update(0b10101)));
+        assert!(!tree.update(&[0b10110000]));
+        let packet = tree.encode(UPDATE, false).unwrap();
+        let mut reader = BitReader::new(&packet);
+        assert_eq!(reader.read(1), Some(1));
+        assert_eq!(reader.read(20), Some(0b11100000100000000000));
+        assert_eq!(reader.read(2), Some(0b11));
+        assert_eq!(reader.read(5), Some(0b10101));
+        assert!(tree.encode(UPDATE, true).is_none());
+    }
+
+    #[test]
+    fn only_the_owner_can_create_update_and_remove_a_player() {
+        let mut sync = Replication::default();
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.handle(10, ClientPacket::Clones(vec![create(24)]), |_| false);
+        assert!(sync.entities.is_empty());
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![create(24), create(25)]),
+            |_| true,
+        );
+        assert_eq!(sync.players[&10].entity_id, Some(24));
+        assert!(!sync.entities.contains_key(&25));
+
+        sync.handle(
+            20,
+            ClientPacket::Clones(vec![ClientClone::Sync {
+                object_id: 24,
+                uniqifier: 14,
+                payload: client_update(0b11011),
+            }]),
+            |_| true,
+        );
+        assert_eq!(sync.entities[&24].revision, 1);
+
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![
+                ClientClone::Timestamp(50),
+                ClientClone::Frame(1),
+                ClientClone::Sync {
+                    object_id: 24,
+                    uniqifier: 14,
+                    payload: client_update(0b11011),
+                },
+            ]),
+            |_| true,
+        );
+        assert_eq!(sync.entities[&24].revision, 2);
+        assert_eq!(sync.entities[&24].timestamp, 50);
+
+        let own = frame_records(&sync.frame(10, 52).unwrap());
+        let other = frame_records(&sync.frame(20, 52).unwrap());
+        let mut reader = BitReader::new(&own);
+        assert_eq!(reader.read(3), Some(5));
+        assert_eq!(reader.read(64), Some(52_u64 << 32));
+        assert_eq!(reader.read(3), Some(7));
+        let mut reader = BitReader::new(&other);
+        assert_eq!(reader.read(3), Some(5));
+        assert_eq!(reader.read(64), Some(52_u64 << 32));
+        assert_eq!(reader.read(3), Some(1));
+        assert_eq!(reader.read(13), Some(24));
+        assert_eq!(reader.read(16), Some(10));
+
+        sync.remove_peer(10);
+        assert!(!sync.entities.contains_key(&24));
+        let remove = frame_records(&sync.frame(20, 53).unwrap());
+        let mut reader = BitReader::new(&remove);
+        assert_eq!(reader.read(3), Some(5));
+        assert_eq!(reader.read(64), Some(53_u64 << 32));
+        assert_eq!(reader.read(3), Some(3));
+        assert!(sync.players[&20].pending_removals.contains_key(&(24, 14)));
+        sync.handle(
+            20,
+            ClientPacket::Acks(vec![Ack::Remove {
+                object_id: 24,
+                uniqifier: 14,
+            }]),
+            |_| false,
+        );
+        assert!(sync.players[&20].pending_removals.is_empty());
+    }
+
+    #[test]
+    fn recreate_nak_only_resets_the_target_recipient_clone() {
+        let mut sync = Replication::default();
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.handle(10, ClientPacket::Clones(vec![create(24)]), |_| true);
+        sync.frame(20, 42).unwrap();
+        assert_eq!(sync.players[&20].visible[&24].create_frame, Some(1));
+        let mut nak = rage_hash(b"gameStateNAck".iter().copied())
+            .to_le_bytes()
+            .to_vec();
+        nak.push(0xc);
+        nak.extend(1_u64.to_le_bytes());
+        nak.push(1);
+        nak.extend(24_u16.to_le_bytes());
+        assert!(!sync.handle_nak(10, &nak));
+        assert!(sync.handle_nak(20, &nak));
+        assert_eq!(sync.players[&20].visible[&24].create_frame, None);
+        sync.frame(20, 43).unwrap();
+        assert_eq!(sync.players[&20].visible[&24].create_frame, Some(2));
+        let mut malformed = nak;
+        malformed.push(0);
+        assert!(!sync.handle_nak(20, &malformed));
+    }
+}
