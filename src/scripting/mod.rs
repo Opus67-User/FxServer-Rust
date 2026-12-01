@@ -2,7 +2,7 @@ pub(crate) mod manifest;
 mod natives;
 
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::Read,
@@ -22,7 +22,7 @@ use crate::{
     resources::{ResourceCatalog, ResourceDefinition},
 };
 
-use self::natives::kvp::KvpStore;
+use self::natives::{colshapes::Shapes, kvp::KvpStore};
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
@@ -45,6 +45,7 @@ struct ScriptResources {
     providers: HashMap<String, Vec<Rc<str>>>,
     names: Vec<Rc<str>>,
     has_snapshot: Cell<bool>,
+    shapes: Rc<RefCell<Shapes>>,
 }
 
 struct ScriptResource {
@@ -126,6 +127,7 @@ impl ScriptResources {
             providers,
             names,
             has_snapshot: Cell::new(false),
+            shapes: Rc::default(),
         }
     }
 
@@ -287,7 +289,6 @@ fn start_resource(
             eprintln!("resource {name:?} could not load script {script:?}: no files matched");
             continue;
         }
-        let reference = script.starts_with('@').then_some(script);
         for relative in paths {
             if !relative.to_string_lossy().contains(".lua") {
                 continue;
@@ -298,8 +299,13 @@ fn start_resource(
             {
                 break;
             }
+            let reference = if script.starts_with('@') {
+                script.to_owned()
+            } else {
+                format!("@{name}/{}", relative.to_string_lossy().replace('\\', "/"))
+            };
             let result = resolve_file(root, &root.join(relative))
-                .and_then(|file| exec_file(&lua, &file, reference));
+                .and_then(|file| exec_file(&lua, &file, Some(&reference)));
             if let Err(error) = result {
                 eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
             }
@@ -412,6 +418,7 @@ fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
         Some(reference) => format!("@{reference}"),
         None => format!("@{}", path.display()),
     };
+    natives::stack_trace::reset(lua);
     lua.load(source)
         .set_name(chunk_name)
         .set_mode(ChunkMode::Text)
