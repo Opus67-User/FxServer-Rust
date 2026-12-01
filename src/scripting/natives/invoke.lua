@@ -1,8 +1,12 @@
-local natives, markers, data_metafield, make_dispatch, fast = ...
+local natives, markers, data_metafield, make_dispatch, fast, make_pointer = ...
 local result_integer, result_long, result_float, result_string, return_anyway = table.unpack(markers)
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
 local pack_args, unpack_args = table.pack, table.unpack
 local pack_bytes, unpack_bytes, format, sub = string.pack, string.unpack, string.format, string.sub
+local pointers = setmetatable({}, {__mode = "k"})
+local zero_float_pointer = make_pointer()
+pointers[zero_float_pointer] = 0.0
+local to_number, iterate = tonumber, ipairs
 
 local function native_error(hash, message)
     fail(format("native %016x: %s", hash, message), 0)
@@ -57,6 +61,8 @@ local function convert_result(hash, result, declared_type, requested_type)
         word = float_bits(result)
     elseif declared_type == "int32" or declared_type == "float_bits" then
         word = word & 0xffffffff
+    elseif declared_type == "void" and word ~= 0 then
+        word = 0xdeadbeef7fedcafe
     end
     if requested_type == result_long then return word end
 
@@ -74,27 +80,70 @@ local function invoke_general(hash, ...)
     local entry = natives[hash]
     local raw = pack_args(...)
     local args, count = {}, 0
-    local requested_type
+    local requested_type, return_result
+    local outputs
     for index = 1, raw.n do
         local value = raw[index]
         if value == result_integer or value == result_long or value == result_float or value == result_string then
             requested_type = value
-        elseif value ~= return_anyway then
+        elseif value == return_anyway then
+            return_result = true
+        else
             count = count + 1
             if count > 32 then native_error(hash, "too many arguments") end
-            args[count] = argument(value, hash)
+            if pointers[value] ~= nil then
+                outputs = outputs or {}
+                outputs[#outputs + 1] = {count, pointers[value]}
+            else
+                args[count] = argument(value, hash)
+            end
         end
     end
 
     if entry == nil then return convert_result(hash, nil, nil, requested_type) end
     local handler, argument_types, result_type = unpack_args(entry)
-    for index = 1, #argument_types do
-        if sub(argument_types, index, index) == "s" then
-            args[index] = string_argument(args[index], hash, index - 1)
+    if outputs then
+        for _, output in iterate(outputs) do
+            local slot = output[1]
+            if sub(argument_types, slot, slot) == "p" then args[slot] = output end
         end
     end
-    local result = handler(unpack_args(args, 1, #argument_types))
-    return convert_result(hash, result, result_type, requested_type)
+    local pointer_count = 0
+    for index = 1, #argument_types do
+        local expected = sub(argument_types, index, index)
+        if expected == "s" then
+            args[index] = string_argument(args[index], hash, index - 1)
+        elseif expected == "p" then
+            if args[index] == nil or kind(args[index]) ~= "table" then
+                native_error(hash, format("arg[%d]: expected pointer", index - 1))
+            end
+            pointer_count = pointer_count + 1
+        end
+    end
+    if not outputs then
+        return convert_result(hash, handler(unpack_args(args, 1, #argument_types)), result_type, requested_type)
+    end
+
+    local result
+    if pointer_count == 0 then
+        result = handler(unpack_args(args, 1, #argument_types))
+    else
+        local values = pack_args(handler(args[1]))
+        result = values[1]
+        for index = 2, #argument_types do
+            args[index][2] = values[index]
+        end
+    end
+    local returned = {}
+    if return_result or requested_type ~= nil then
+        returned[1] = convert_result(hash, result, result_type, requested_type)
+    end
+    local return_count = (return_result or requested_type ~= nil) and 1 or 0
+    for _, output in iterate(outputs) do
+        return_count = return_count + 1
+        returned[return_count] = output[2]
+    end
+    return unpack_args(returned, 1, return_count)
 end
 
 return {
@@ -104,4 +153,10 @@ return {
     ResultAsFloat = function() return result_float end,
     ResultAsString = function() return result_string end,
     ReturnResultAnyway = function() return return_anyway end,
+    PointerValueFloat = function() return zero_float_pointer end,
+    PointerValueFloatInitialized = function(value)
+        local pointer = make_pointer()
+        pointers[pointer] = to_number(value) or 0.0
+        return pointer
+    end,
 }

@@ -81,8 +81,8 @@ static int dispatch(lua_State *state) {
     }
     lua_pushvalue(state, lua_upvalueindex(1));
     lua_insert(state, 1);
-    lua_call(state, count, 1);
-    return 1;
+    lua_call(state, count, LUA_MULTRET);
+    return lua_gettop(state);
 }
 
 int fxserver_new_native_dispatch(lua_State *state) {
