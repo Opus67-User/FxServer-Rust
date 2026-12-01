@@ -74,7 +74,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 ## Native call bridge, console, and storage
 
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
-- [ ] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781.
+- [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
 - [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer, vector, and object results.
 - [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
@@ -83,6 +83,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Verify remaining floating-point conversion cases and complete typed reads for live console values.
 - [x] Share startup changes from `SetGameType`, `SetMapName`, `EnableEnhancedHostSupport`, `SetConvar`, and `SetConvarServerInfo` across Lua resources and publish the resulting HTTP status.
 - [x] Compare decimal startup convar boundaries, including long significands, exponent limits, signed zero, and rounding ties.
+- [x] Match named `GetConvarFloat()` results for NaN payload tokens and infinity in startup convars. [Special float values](docs/native-compatibility.md#special-convar-float-values)
+- [ ] Preserve the signaling NaN bit in the integer result of hash-based `GetConvarFloat()` calls.
 - [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
 - [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
 - [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
