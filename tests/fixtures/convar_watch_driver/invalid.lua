@@ -1,0 +1,1 @@
+AddConvarChangeListener('audit_invalid', {})

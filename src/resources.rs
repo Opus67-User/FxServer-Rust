@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::scripting::manifest::{self, Manifest};
 
-use self::registry_order::RegistryOrder;
+pub(crate) use self::registry_order::RegistryOrder;
 
 #[derive(Debug)]
 pub(crate) struct ResourceCatalog {

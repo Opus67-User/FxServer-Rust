@@ -8,6 +8,8 @@ mod transport;
 
 use std::net::SocketAddr;
 
+pub(crate) use sessions::{PlayerSnapshot, Sessions};
+
 use anyhow::{Context, Result};
 use tokio::{
     net::{TcpListener, UdpSocket},
@@ -46,16 +48,17 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         .await
         .with_context(|| format!("could not bind UDP discovery to {address}"))?;
     let state = StartupState::new(config);
-    let scripts = ScriptRuntime::start_with_state(&catalog, config, state.clone())?;
+    let sessions = config
+        .local_game
+        .then(|| Sessions::new(config.max_clients()));
+    let scripts =
+        ScriptRuntime::start_with_state(&catalog, config, state.clone(), sessions.clone())?;
     let started_resources: Vec<_> = scripts.names().collect();
     let custom_resources = if config.local_game {
         client_resources::CustomResources::load(&catalog, &started_resources)?
     } else {
         client_resources::CustomResources::default()
     };
-    let sessions = config
-        .local_game
-        .then(|| sessions::Sessions::new(config.max_clients()));
     let (status, discovery) = status::router(state, &started_resources, sessions.clone());
     let app = status.merge(client::router(
         sessions.clone(),
@@ -94,6 +97,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     tokio::select! {
         result = &mut server => result.context("HTTP server failed"),
         result = game_server => result,
+        () = scripts.run_scheduler() => Ok(()),
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;
             let _ = shutdown_tx.send(());

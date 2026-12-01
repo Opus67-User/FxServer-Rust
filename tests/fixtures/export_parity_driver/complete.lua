@@ -1,0 +1,1 @@
+ExportObservation('complete', GetInvokingResource())

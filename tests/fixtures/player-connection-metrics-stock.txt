@@ -1,0 +1,8 @@
+CONNECTION-METRICS|missing|integer=0|integer=2147483647|integer=0|integer=0|integer=2147483647|integer=0
+CONNECTION-METRICS|ready|
+CONNECTION-METRICS|sample|boolean=true|boolean=true|boolean=true|boolean=true|boolean=true|boolean=true|boolean=true
+CONNECTION-METRICS|connected|
+CONNECTION-METRICS|sample|boolean=true|boolean=true|boolean=true|boolean=true|boolean=true|boolean=true|boolean=true
+CONNECTION-METRICS|progress|boolean=true|boolean=true|boolean=true
+CONNECTION-METRICS|disconnected|integer=0|integer=2147483647|integer=0|integer=0|integer=2147483647|integer=0
+CONNECTION-METRICS|complete|
