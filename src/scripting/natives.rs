@@ -6,6 +6,7 @@ mod passwords;
 mod resource_files;
 mod resources;
 mod runtime;
+pub(super) mod stack_trace;
 
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -29,9 +30,10 @@ pub(super) fn register(
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     resource_files::register(lua, &globals, resource, resources, write_permissions)?;
     kvp::register(lua, &globals, resource, kvp_store)?;
+    let stack_trace_raw = stack_trace::register(lua, &globals)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
     direct.raw_set(0x4039_b485_i64, resource_state)?;
-    invoke::register(lua, &globals, &direct, float_word)
+    invoke::register(lua, &globals, &direct, float_word, stack_trace_raw)
 }
 
 #[cfg(test)]

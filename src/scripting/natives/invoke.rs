@@ -13,6 +13,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xb321_0203, "EndFindKvp", "n", "int32"),
     (0xbd7b_ebc5, "FindKvp", "n", "string"),
     (0xe27c_97a0, "FlushResourceKvp", "", "int32"),
+    (0xd70c_3bca, "FormatStackTrace", "sn", "string"),
     (0x6ccd_2564, "GetConvar", "ss", "string"),
     (0x7e8e_bfe5, "GetConvarBool", "sn", "int32"),
     (0x009e_666d, "GetConvarFloat", "sn", "float_bits"),
@@ -59,6 +60,7 @@ pub(super) fn register(
     globals: &Table,
     direct_bindings: &Table,
     float_word: FloatWordBindings,
+    stack_trace_raw: Function,
 ) -> mlua::Result<()> {
     let natives = lua.create_table()?;
     let fast = lua.create_table()?;
@@ -70,6 +72,8 @@ pub(super) fn register(
     for &(hash, name, argument_types, result_type) in BINDINGS {
         let binding = if result_type == "float_bits" {
             float_word.wrapped.clone()
+        } else if name == "FormatStackTrace" {
+            stack_trace_raw.clone()
         } else {
             globals.raw_get::<Function>(name)?
         };

@@ -287,7 +287,6 @@ fn start_resource(
             eprintln!("resource {name:?} could not load script {script:?}: no files matched");
             continue;
         }
-        let reference = script.starts_with('@').then_some(script);
         for relative in paths {
             if !relative.to_string_lossy().contains(".lua") {
                 continue;
@@ -298,8 +297,13 @@ fn start_resource(
             {
                 break;
             }
+            let reference = if script.starts_with('@') {
+                script.to_owned()
+            } else {
+                format!("@{name}/{}", relative.to_string_lossy().replace('\\', "/"))
+            };
             let result = resolve_file(root, &root.join(relative))
-                .and_then(|file| exec_file(&lua, &file, reference));
+                .and_then(|file| exec_file(&lua, &file, Some(&reference)));
             if let Err(error) = result {
                 eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
             }
@@ -412,6 +416,7 @@ fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
         Some(reference) => format!("@{reference}"),
         None => format!("@{}", path.display()),
     };
+    natives::stack_trace::reset(lua);
     lua.load(source)
         .set_name(chunk_name)
         .set_mode(ChunkMode::Text)

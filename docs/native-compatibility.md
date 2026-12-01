@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **41 of 385** canonical natives in
-the startup runtime. The other 344 are pending.
+The Rust server has named Lua bindings for **42 of 385** canonical natives in
+the startup runtime. The other 343 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -70,7 +70,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 41 hashes. The scheduler, event and export helpers remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 42 hashes. The scheduler, event and export helpers remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -361,7 +361,7 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 41 startup natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 42 startup natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
@@ -413,6 +413,31 @@ inside each test instance.
 
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).
+
+### FormatStackTrace
+
+The named binding and hash `0xd70c3bca` format supplied frames before the
+active startup Lua frames. Output uses the stock color codes, resource
+paths, function names and line numbers. Repeated calls with a supplied
+object are suppressed within a script load. A null raw argument still
+walks the current stack, and the next script load resets suppression.
+The [pinned stack formatter](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ScriptHost.cpp)
+and [Lua stack walker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua)
+define the reference behavior.
+
+The Windows FXServer 38781 comparison matched nine ordered results by
+type, return count and string bytes, including supplied frame lists,
+non-array MessagePack, a null payload, and the markerless raw return.
+Run `cargo test --locked startup_stack_trace_matches_stock` or
+`cargo run --locked -- tests/format-stack-parity.toml`. On stock, copy
+`tests/fixtures/format_stack_trace` into the resource directory and start
+it. The normalized reference is recorded in
+`tests/fixtures/format-stack-stock.txt`.
+
+The fixture exercises startup Lua frames. Scheduled callbacks and
+cross-runtime frames remain pending. For externally supplied frames,
+Rust defaults an omitted line to zero and bounds the formatted trace
+by the Lua VM memory limit.
 
 ## Reproduce the native parity probe
 
