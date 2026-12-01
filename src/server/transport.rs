@@ -16,6 +16,7 @@ use tokio::{
 use super::{discovery::Discovery, sessions::Sessions};
 use crate::{SERVER_START, hash::rage_hash};
 
+const TRANSPORT_TRACE: &str = "FXSERVER_RUST_LOG_TRANSPORT";
 const GAME_CHANNEL: u8 = 0;
 const DATA_CHANNEL: u8 = 1;
 const HANDSHAKE: u32 = 1;
@@ -60,6 +61,7 @@ struct GameHost {
     sessions: Sessions,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
+    trace_enabled: bool,
 }
 
 struct GamePeer {
@@ -69,6 +71,7 @@ struct GamePeer {
     waiting: Option<WaitingConnection>,
     last_packet: Instant,
     last_frame: Instant,
+    routes: RouteStats,
 }
 
 struct WaitingConnection {
@@ -80,6 +83,23 @@ struct WaitingConnection {
 struct Player {
     id: u16,
     name: String,
+}
+
+#[derive(Default)]
+struct RouteStats {
+    received: u64,
+    forwarded: u64,
+    forwarded_bytes: u64,
+}
+
+impl RouteStats {
+    fn record(&mut self, forwarded: Option<(u16, usize)>) -> Option<u16> {
+        self.received = self.received.saturating_add(1);
+        let (destination, bytes) = forwarded?;
+        self.forwarded = self.forwarded.saturating_add(1);
+        self.forwarded_bytes = self.forwarded_bytes.saturating_add(bytes as u64);
+        (self.forwarded == 1).then_some(destination)
+    }
 }
 
 struct HostPlayer {
@@ -111,6 +131,7 @@ impl GameHost {
             sessions,
             host_player: None,
             waiting_order: VecDeque::new(),
+            trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
         })
     }
 
@@ -134,6 +155,7 @@ impl GameHost {
                             waiting: None,
                             last_packet: Instant::now(),
                             last_frame: Instant::now(),
+                            routes: RouteStats::default(),
                         },
                     );
                 }
@@ -184,7 +206,15 @@ impl GameHost {
         } else if kind == packet_type("msgIHost") {
             self.elect_host(peer, body);
         } else if kind == packet_type("msgRoute") {
-            self.route(source, body);
+            let forwarded = self.route(source, body);
+            if self.trace_enabled
+                && let Some(state) = self.peers.get_mut(&peer)
+                && let Some(destination) = state.routes.record(forwarded)
+            {
+                eprintln!(
+                    "FiveM legacy route first forwarded: source={source} destination={destination}"
+                );
+            }
         } else if kind == packet_type("msgTimeSyncReq") && body.len() == 8 {
             let time = SERVER_START.elapsed().as_millis() as u32;
             let response = message("msgTimeSync", &[body, &time.to_le_bytes()]);
@@ -192,31 +222,28 @@ impl GameHost {
         }
     }
 
-    fn route(&mut self, source: u16, body: &[u8]) {
-        let Some((destination, payload)) = read_route(body) else {
-            return;
-        };
+    fn route(&mut self, source: u16, body: &[u8]) -> Option<(u16, usize)> {
+        let (destination, payload) = read_route(body)?;
         if destination == source {
-            return;
+            return None;
         }
-        let Some((&recipient, _)) = self.peers.iter().find(|(_, state)| {
+        let (&recipient, _) = self.peers.iter().find(|(_, state)| {
             state
                 .player
                 .as_ref()
                 .is_some_and(|player| player.id == destination)
-        }) else {
-            return;
-        };
+        })?;
 
         let mut data = Vec::with_capacity(8 + payload.len());
         data.extend_from_slice(&packet_type("msgRoute").to_le_bytes());
         data.extend_from_slice(&source.to_le_bytes());
         data.extend_from_slice(&(payload.len() as u16).to_le_bytes());
         data.extend_from_slice(payload);
-        let _ = self
-            .host
+        self.host
             .peer_mut(recipient)
-            .send(DATA_CHANNEL, &Packet::unreliable(data));
+            .send(DATA_CHANNEL, &Packet::unreliable(data))
+            .ok()?;
+        Some((destination, payload.len()))
     }
 
     fn queue_connect(&mut self, peer: PeerID, body: &[u8]) {
@@ -291,6 +318,10 @@ impl GameHost {
             self.disconnect(peer);
             return;
         }
+        if self.trace_enabled {
+            let host = self.host_player.as_ref().map(|host| host.net_id);
+            eprintln!("FiveM legacy peer admitted: player={id} host={host:?}");
+        }
         self.send_frame(peer);
         self.announce_join(peer);
     }
@@ -351,6 +382,9 @@ impl GameHost {
             net_id: player.id,
             net_base,
         });
+        if self.trace_enabled {
+            eprintln!("FiveM legacy host elected: player={}", player.id);
+        }
         self.broadcast(&host_change(player.id, net_base));
     }
 
@@ -406,6 +440,15 @@ impl GameHost {
             return;
         };
         self.sessions.disconnect(state.address, player.id);
+        if self.trace_enabled {
+            eprintln!(
+                "FiveM legacy peer disconnected: player={} routes_received={} routes_forwarded={} forwarded_bytes={}",
+                player.id,
+                state.routes.received,
+                state.routes.forwarded,
+                state.routes.forwarded_bytes
+            );
+        }
 
         if self
             .host_player
@@ -585,6 +628,17 @@ fn player_event(event: &[u8], player: &Player) -> Packet {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, UdpSocket as StdUdpSocket};
+
+    #[test]
+    fn route_statistics_distinguish_rejected_and_forwarded_packets() {
+        let mut routes = RouteStats::default();
+        assert_eq!(routes.record(None), None);
+        assert_eq!(routes.record(Some((2, 15))), Some(2));
+        assert_eq!(routes.record(Some((2, 3))), None);
+        assert_eq!(routes.received, 3);
+        assert_eq!(routes.forwarded, 2);
+        assert_eq!(routes.forwarded_bytes, 18);
+    }
 
     async fn next_packet(client: &mut Host<StdUdpSocket>) -> (u8, Packet) {
         tokio::time::timeout(Duration::from_secs(3), async {
