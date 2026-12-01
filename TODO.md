@@ -74,7 +74,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 ## Native call bridge, console, and storage
 
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
-- [ ] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781.
+- [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
 - [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer, vector, and object results.
 - [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.

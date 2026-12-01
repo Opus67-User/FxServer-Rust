@@ -70,7 +70,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 40 hashes. The scheduler, event and export helpers remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 41 hashes. The scheduler, event and export helpers remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -242,6 +242,13 @@ arguments left the result intact. The streams of generated values differed
 between runtimes. The ID range permits collisions.
 [Lua runtime initialization](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/include/LuaScriptRuntime.h#L205) · [Native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptFunctions.cpp#L237) · [Windows CRT range](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/rand?view=msvc-170)
 
+The [hash startup probe](../tests/native_invoke/hash_probe/probe.lua) matched
+all 64 observations on both runtimes, including eight new calls to
+`0x9F1C4383`. Each call returned one value. The probe checked the unmarked
+result, explicit integer, long and float results, an extra argument, a
+string-form hash, multiple result markers and a repeated call. It used the
+named binding in the same VM as the expected ID for each server.
+
 ### Resource file write grants
 
 The same three-resource fixture produced 16 matching typed outcomes on
@@ -329,8 +336,7 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 40 startup natives by their pinned hashes.
-`GetInstanceId` is available as a named binding and its hash coverage is pending.
+`Citizen.InvokeNative` exposes 41 startup natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
