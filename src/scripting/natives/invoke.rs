@@ -7,6 +7,12 @@ unsafe extern "C-unwind" {
 use super::{arguments::data_metafield, convars::FloatWordBindings};
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
+    (
+        super::convar_listeners::ADD_HASH,
+        "AddConvarChangeListener",
+        "ss",
+        "int32",
+    ),
     (0xfa29_d35d, "CancelEvent", "", "void"),
     (0xb9c5_ac6d, "CreateColshapeCircle", "nnn", "int32"),
     (0x79ae_8777, "CreateColshapeCuboid", "nnnnnn", "int32"),
@@ -67,6 +73,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x324d_cfa6, "IsPointInsideColshape", "nnnn", "int32"),
     (0x76a9_ee1f, "LoadResourceFile", "ss", "string"),
     (0xd233_a168, "RegisterResourceAsEventHandler", "s", "void"),
+    (0xeac4_9841, "RemoveConvarChangeListener", "n", "void"),
     (0xa09e_7e7b, "SaveResourceFile", "sssn", "int32"),
     (0xb3a4_d128, "SetColshapeEntityType", "nnn", "void"),
     (0x341b_16d2, "SetConvar", "ss", "int32"),

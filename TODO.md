@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 76 of 385 named bindings. The other 309 are pending.** The native
+**The Lua runtime exposes 78 of 385 named bindings. The other 307 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 76 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 78 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -90,7 +90,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Match named `GetConvarFloat()` results for NaN payload tokens and infinity in startup convars. [Special float values](docs/native-compatibility.md#special-convar-float-values)
 - [x] Preserve the signaling NaN bit in the integer result of hash-based `GetConvarFloat()` calls. [Special float values](docs/native-compatibility.md#special-convar-float-values)
 - [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
-- [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
+- [x] Register and remove Lua convar listeners during startup. Compare name matching, callback arguments and ordering, and no-op assignments. [Convar listener comparison](docs/native-compatibility.md#convar-change-listeners)
+- [ ] Apply convar permissions to live notifications and release listeners when a resource stops or restarts. [Console native handlers][upstream-console-natives]
 - [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
 - [x] Reopen typed resource KVP in a new server process after synchronized writes and an explicit `FlushResourceKvp`. Verify `*NoSync` readback and deletion of persisted keys. [Server KVP handlers][upstream-kvp]
 - [x] Compare acknowledged no-sync inserts, overwrites and deletes after abrupt process termination before a flush. [Three-launch recovery probe](tests/kvp_recovery/probe.lua)
@@ -213,7 +214,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `AddBlipForCoord`
 - [ ] `AddBlipForEntity`
 - [ ] `AddBlipForRadius`
-- [ ] `AddConvarChangeListener`
+- [x] `AddConvarChangeListener`
 - [ ] `AddPedDecorationFromHashes`
 - [ ] `AddStateBagChangeHandler`
 - [ ] `ApplyForceToEntity`
@@ -509,7 +510,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `RegisterResourceBuildTaskFactory`
 - [ ] `RemoveAllPedWeapons`
 - [ ] `RemoveBlip`
-- [ ] `RemoveConvarChangeListener`
+- [x] `RemoveConvarChangeListener`
 - [ ] `RemoveStateBagChangeHandler`
 - [ ] `RemoveWeaponComponentFromPed`
 - [ ] `RemoveWeaponFromPed`

@@ -66,6 +66,16 @@ fn matches_stock_exports_and_function_references() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_convar_listeners_across_lua_resources() -> Result<()> {
+    check_reference_records(
+        "convar-listener-parity.toml",
+        "WATCH-PARITY|",
+        include_str!("fixtures/convar-listener-stock.txt"),
+        &["native 00000000ab7f7241: Argument at index 1 was null."],
+    )
+}
+
 fn check_reference_records(
     config: &str,
     marker: &str,

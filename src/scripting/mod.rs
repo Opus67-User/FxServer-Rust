@@ -27,7 +27,8 @@ use crate::{
 };
 
 use self::natives::{
-    colshapes::Shapes, events::Events, kvp::KvpStore, players::Players, references::References,
+    colshapes::Shapes, convar_listeners::Listeners, events::Events, kvp::KvpStore,
+    players::Players, references::References,
 };
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
@@ -55,6 +56,7 @@ struct ScriptResources {
     players: Rc<Players>,
     events: Rc<Events>,
     references: Rc<References>,
+    convar_listeners: Rc<Listeners>,
 }
 
 struct ScriptResource {
@@ -140,6 +142,7 @@ impl ScriptResources {
             players: Rc::new(Players::new(sessions)),
             events: Rc::default(),
             references: Rc::default(),
+            convar_listeners: Rc::default(),
         }
     }
 

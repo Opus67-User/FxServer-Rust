@@ -70,10 +70,9 @@ and globs such as `scripts/**/*.lua`. An explicit reference such as
 ## Lua startup and HTTP status
 
 Startup natives cover resource queries and files, runtime identity, hashing,
-convars and status setters, password hashing, resource KVP, collision shape
-geometry, the live player roster, local events, and synchronous exports. Lua
+convars and change listeners, status setters, password hashing, resource KVP,
+collision shape geometry, the live player roster, local events, and synchronous exports. Lua
 scripts can call supported natives through `Citizen.InvokeNative`. See the
-[checked bindings](TODO.md#native-by-native-checklist) and [FXServer 38781
 [checked bindings](TODO.md#native-by-native-checklist) and [FXServer 38781
 comparisons](docs/native-compatibility.md).
 

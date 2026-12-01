@@ -1,5 +1,6 @@
 mod arguments;
 pub(super) mod colshapes;
+pub(super) mod convar_listeners;
 mod convars;
 pub(super) mod events;
 mod invoke;
@@ -29,7 +30,13 @@ pub(super) fn register(
 ) -> mlua::Result<()> {
     let globals = lua.globals();
     let hash_text = runtime::register(lua, &globals)?;
-    let (direct, float_word) = convars::register(lua, &globals, state)?;
+    let writes = convars::Writes::new(
+        state,
+        resource,
+        Rc::clone(&resources.convar_listeners),
+        Rc::clone(&resources.references),
+    );
+    let (direct, float_word) = convars::register(lua, &globals, writes)?;
     passwords::register(lua, &globals)?;
     events::register(lua, &globals, resource, &resources.events)?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
@@ -46,7 +53,6 @@ pub(super) fn register(
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
     direct.raw_set(0x4039_b485_i64, resource_state)?;
-    let raw_bindings = [(0x1b05_5f04, polygon_raw), (0xd70c_3bca, stack_trace_raw)];
     let manifest = &resources.entries[resource].definition.metadata;
     let reference_helpers = references::register(
         lua,
@@ -55,6 +61,19 @@ pub(super) fn register(
         manifest.entries(b"server_export"),
         &resources.references,
     )?;
+    let [(_, get_reference), ..] = &reference_helpers;
+    let add_listener_raw = convar_listeners::register(
+        lua,
+        &globals,
+        get_reference.clone(),
+        &resources.convar_listeners,
+        &resources.references,
+    )?;
+    let raw_bindings = [
+        (0x1b05_5f04, polygon_raw),
+        (0xd70c_3bca, stack_trace_raw),
+        (convar_listeners::ADD_HASH, add_listener_raw),
+    ];
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
     let citizen: Table = globals.raw_get("Citizen")?;
     for (name, helper) in reference_helpers {

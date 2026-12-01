@@ -90,7 +90,39 @@ pub(in crate::scripting) struct References {
     callers: RefCell<Vec<Rc<str>>>,
 }
 
+pub(super) struct RetainedReference {
+    runtime: Rc<Runtime>,
+    id: i32,
+}
+
+impl Drop for RetainedReference {
+    fn drop(&mut self) {
+        let _ = self.runtime.delete(self.id);
+    }
+}
+
 impl References {
+    pub(super) fn retain(&self, reference: &[u8]) -> mlua::Result<Option<RetainedReference>> {
+        let Some((runtime, id)) = self.lookup(reference) else {
+            return Ok(None);
+        };
+        if runtime.callback(id)?.is_none() {
+            return Ok(None);
+        }
+        runtime.duplicate(id)?;
+        Ok(Some(RetainedReference { runtime, id }))
+    }
+
+    pub(super) fn invoke_retained(
+        &self,
+        caller: &Rc<str>,
+        callback: &RetainedReference,
+        payload: &[u8],
+    ) -> mlua::Result<()> {
+        self.invoke(caller, &callback.runtime, callback.id, payload)?;
+        Ok(())
+    }
+
     fn lookup(&self, reference: &[u8]) -> Option<(Rc<Runtime>, i32)> {
         let reference = std::str::from_utf8(c_string(reference)).ok()?;
         let mut fields = reference.splitn(3, ':');

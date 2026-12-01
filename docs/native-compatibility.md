@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **76 of 385** canonical natives in
-the Lua runtime. The other 309 are pending.
+The Rust server has named Lua bindings for **78 of 385** canonical natives in
+the Lua runtime. The other 307 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -47,7 +47,8 @@ entry is marked.
 | `GetGameTimer` | Elapsed monotonic server time in integer milliseconds, shared across Lua resource VMs. |
 | `GetInstanceId` | Opaque pseudorandom integer per Lua resource VM, using the Windows reference range of 0 through 32767. |
 | `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration in Windows registry order and a snapshot shared across Lua VMs. |
-| `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables. Console access controls, mutations, and change listeners are outside this coverage. |
+| `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables and Lua mutations. Console access controls are pending. |
+| `AddConvarChangeListener`, `RemoveConvarChangeListener` | Ordered synchronous notifications for Lua convar mutations, with pattern matching and explicit removal. |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 
@@ -70,7 +71,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM dispatches 76 native hashes and runs basic Lua threads, timers, local events, and synchronous exports. Resource lifecycle scheduling, network events, and yielding exports remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM dispatches 78 native hashes and runs basic Lua threads, timers, local events, and synchronous exports. Resource lifecycle scheduling, network events, and yielding exports remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -310,6 +311,28 @@ The HTTP status is serialized after startup scripts finish. Replication,
 listeners, and changes made from post-startup callbacks require the live
 console and resource runtime. [Server resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
 
+### Convar change listeners
+
+The [driver](../tests/fixtures/convar_watch_driver/probe.lua) and
+[observer](../tests/fixtures/convar_watch_observer/probe.lua) exercise named
+and raw hash registration and removal in two Lua VMs. All 81 ordered records
+and the invalid callback diagnostic matched stock FXServer 38781. The
+comparison covers registration order, no-op writes, new variables, preserved
+variable spelling, `SetConvarServerInfo`, and anchored name patterns with `*`
+wildcards, space and `+` alternatives, and literal punctuation. It also checks
+retained raw references, self-removal, nested writes, and NUL truncation.
+
+Callbacks run before the setter returns. They receive the registered convar
+name and an empty string as the second argument. `GetConvar` sees the new
+value, and `GetInvokingResource` identifies the resource that wrote it.
+Console-originated updates, convar access grants, and resource stop cleanup
+remain pending.
+
+To reproduce, start the observer and then the driver on stock Windows
+FXServer 38781 after setting `audit_existing` to `initial`. Collect the
+`WATCH-PARITY|` records and compare them with
+`cargo test --locked --test native_startup matches_stock_convar_listeners_across_lua_resources`.
+
 ### Resource key-value storage
 
 All 15 inventoried resource KVP bindings are available at Lua startup.
@@ -361,7 +384,7 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 76 Lua natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 78 Lua natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`. Colshape getters
