@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 78 of 385 named bindings. The other 307 are pending.** The native
+**The Lua runtime exposes 80 of 385 named bindings. The other 305 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 78 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 80 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -116,6 +116,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Implement `playerConnecting` deferrals and cancellation. Compare accept and reject outcomes, multi-resource progress, handover data, and the transition from a temporary `source` to the joined player ID. [Connection method][upstream-connect] · [Deferrals][upstream-deferrals]
 - [ ] Maintain the player registry and its natives across join, normal exit, server drop, and reconnect. With two real clients, verify `playerJoining` and `playerDropped` ordering, player enumeration, identifiers, and cleanup. [Game server][upstream-game-server] · [Player natives][upstream-player-natives]
 - [x] Implement the roster queries `GetNumPlayerIndices`, `GetPlayerFromIndex`, `DoesPlayerExist`, and `GetPlayerName` by name and hash. [Player roster](docs/native-compatibility.md#player-roster)
+- [x] Read the connected player's GUID and TCP endpoint by name and hash. [Player identity queries](docs/native-compatibility.md#player-identity-queries)
 - [ ] Build resource packages from manifest `files`, shared scripts, and client scripts. Compare the package contents and download manifest with stock, including `server_only` exclusions and refresh after a resource change. [Resource packages][upstream-package] · [Client configuration][upstream-client-config]
 - [ ] Serve resource downloads and streamed assets. Run a real client through a clean download, a cached reconnect, and a reconnect after a resource update. Compare file hashes and the handling of missing assets. [Download handler][upstream-downloads] · [Streaming assets][upstream-streams]
 - [ ] Support per-resource file server selection and invalidation on configuration changes. Compare the advertised URLs after adding and removing `fileserver` mappings. [Client configuration][upstream-client-config]
@@ -353,12 +354,12 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetPedSpecificTaskType`
 - [ ] `GetPedStealthMovement`
 - [ ] `GetPlayerCameraRotation`
-- [ ] `GetPlayerEndpoint`
+- [x] `GetPlayerEndpoint`
 - [ ] `GetPlayerFakeWantedLevel`
 - [ ] `GetPlayerFocusPos`
 - [x] `GetPlayerFromIndex`
 - [ ] `GetPlayerFromStateBagName`
-- [ ] `GetPlayerGuid`
+- [x] `GetPlayerGuid`
 - [ ] `GetPlayerIdentifier`
 - [ ] `GetPlayerIdentifierByType`
 - [ ] `GetPlayerInvincible`

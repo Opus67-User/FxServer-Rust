@@ -263,20 +263,26 @@ impl Sessions {
     }
 
     pub(crate) fn player_name(&self, id: u16) -> Option<String> {
-        let index = usize::from(id.checked_sub(1)?);
-        let entries = self.live_entries();
-        let session = entries.slots.get(index)?.as_ref()?;
-        session.peer.map(|_| session.name.clone())
+        self.connected_player(id, |session| session.name.clone())
     }
 
     pub(crate) fn has_player(&self, id: u16) -> bool {
-        id.checked_sub(1).is_some_and(|index| {
-            self.live_entries()
-                .slots
-                .get(usize::from(index))
-                .and_then(Option::as_ref)
-                .is_some_and(|session| session.peer.is_some())
-        })
+        self.connected_player(id, |_| ()).is_some()
+    }
+
+    pub(crate) fn player_guid(&self, id: u16) -> Option<String> {
+        self.connected_player(id, |session| session.guid.to_string())
+    }
+
+    pub(crate) fn player_endpoint(&self, id: u16) -> Option<String> {
+        self.connected_player(id, |session| session.ip.to_string())
+    }
+
+    fn connected_player<T>(&self, id: u16, read: impl FnOnce(&Session) -> T) -> Option<T> {
+        let index = usize::from(id.checked_sub(1)?);
+        let entries = self.live_entries();
+        let session = entries.slots.get(index)?.as_ref()?;
+        session.peer.map(|_| read(session))
     }
 
     fn live_entries(&self) -> MutexGuard<'_, Registry> {
@@ -369,11 +375,15 @@ mod tests {
         assert!(!sessions.validate_pending(peer, "41", &token));
         assert!(sessions.validate_pending(peer, "42", &token));
         assert_eq!(sessions.connected_count(), 0);
+        assert_eq!(sessions.player_guid(1), None);
+        assert_eq!(sessions.player_endpoint(1), None);
         assert_eq!(sessions.connect(peer, "41", &token), None);
         assert_eq!(
             sessions.connect(peer, "42", &token),
             Some((1, "Local".into()))
         );
+        assert_eq!(sessions.player_guid(1).as_deref(), Some("42"));
+        assert_eq!(sessions.player_endpoint(1).as_deref(), Some("127.0.0.1"));
         assert!(!sessions.allows_token_hash(hash, other_port));
         assert_eq!(sessions.connect(other_port, "42", &token), None);
         assert!(!sessions.touch(other_port, 1));
@@ -381,6 +391,8 @@ mod tests {
         assert!(sessions.admit(ip, 42, "Local".into()).is_err());
 
         sessions.disconnect(peer, 1);
+        assert_eq!(sessions.player_guid(1), None);
+        assert_eq!(sessions.player_endpoint(1), None);
         assert!(!sessions.authorizes_http(ip, &token));
         assert!(sessions.admit(ip, 42, "Local".into()).is_ok());
     }

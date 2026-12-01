@@ -1,9 +1,12 @@
 use std::{cell::RefCell, rc::Rc};
 
-use mlua::{Lua, LuaString, Table, Value};
+use mlua::{Function, Lua, LuaString, Table, Value};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::server::{PlayerSnapshot, Sessions};
+
+pub(super) const GUID_HASH: i64 = 0xe52d_9680;
+pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
 
 pub(in crate::scripting) struct Players {
     sessions: Option<Sessions>,
@@ -96,5 +99,55 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
                 .and_then(|text| player_id(&text.as_bytes()))
                 .and_then(|id| roster.sessions.as_ref()?.player_name(id)))
         })?,
+    )?;
+
+    register_string_query(
+        lua,
+        globals,
+        players,
+        "GetPlayerGuid",
+        GUID_HASH,
+        Sessions::player_guid,
+    )?;
+    register_string_query(
+        lua,
+        globals,
+        players,
+        "GetPlayerEndpoint",
+        ENDPOINT_HASH,
+        Sessions::player_endpoint,
     )
+}
+
+fn register_string_query(
+    lua: &Lua,
+    globals: &Table,
+    players: &Rc<Players>,
+    name: &str,
+    hash: i64,
+    query: fn(&Sessions, u16) -> Option<String>,
+) -> mlua::Result<()> {
+    let roster = Rc::clone(players);
+    let lookup = lua.create_function(move |_, id: LuaString| {
+        Ok(player_id(&id.as_bytes()).and_then(|id| query(roster.sessions.as_ref()?, id)))
+    })?;
+    let wrapped = lua
+        .load(
+            r#"
+local lookup, native_string, null_id = ...
+local fail = error
+return function(id)
+    id = native_string(id)
+    if id == nil then fail(null_id, 0) end
+    return lookup(id)
+end
+"#,
+        )
+        .set_name(name)
+        .call::<Function>((
+            lookup,
+            string_argument(lua)?,
+            format!("native {hash:016x}: Argument at index 0 was null."),
+        ))?;
+    globals.raw_set(name, wrapped)
 }

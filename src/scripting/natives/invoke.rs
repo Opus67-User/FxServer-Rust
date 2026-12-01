@@ -54,6 +54,13 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x0863_f27b, "GetNumResources", "", "int32"),
     (0x2347_3ea4, "GetPasswordHash", "s", "string"),
     (0xc8a9_ce08, "GetPlayerFromIndex", "n", "string"),
+    (
+        super::players::ENDPOINT_HASH,
+        "GetPlayerEndpoint",
+        "s",
+        "string",
+    ),
+    (super::players::GUID_HASH, "GetPlayerGuid", "s", "string"),
     (0x406b_4b20, "GetPlayerName", "s", "string"),
     (0x3872_46b7, "GetResourceByFindIndex", "n", "string"),
     (0x35bd_ceea, "GetResourceKvpFloat", "s", "float"),

@@ -76,6 +76,24 @@ fn matches_stock_convar_listeners_across_lua_resources() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_player_queries_without_a_session() -> Result<()> {
+    let expected = include_str!("fixtures/player-identity-stock.txt")
+        .lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n");
+    check_reference_records(
+        "player-identity-parity.toml",
+        "IDENTITY-PARITY|",
+        &expected,
+        &[
+            "native 00000000e52d9680: Argument at index 0 was null.",
+            "native 00000000fee404f9: Argument at index 0 was null.",
+        ],
+    )
+}
+
 fn check_reference_records(
     config: &str,
     marker: &str,
