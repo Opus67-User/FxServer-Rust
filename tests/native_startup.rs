@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
     io::{Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{SocketAddr, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -213,6 +213,80 @@ fn verify_startup_status(server: &mut Child, stdout_path: &Path) -> Result<()> {
     ensure!(dynamic["gametype"] == "probe-type");
     ensure!(dynamic["mapname"] == "probe-map");
     ensure!(dynamic["iv"] == info["version"].as_u64().unwrap().to_string());
+    verify_client_entry_points(address, &dynamic)?;
+    Ok(())
+}
+
+fn verify_client_entry_points(address: SocketAddr, dynamic: &Value) -> Result<()> {
+    let udp = UdpSocket::bind("127.0.0.1:0")?;
+    udp.set_read_timeout(Some(Duration::from_secs(5)))?;
+    udp.connect(address)?;
+    udp.send(b"\xff\xff\xff\xffgetinfo probe")?;
+    let mut buffer = [0; 1500];
+    let size = udp.recv(&mut buffer)?;
+    let info = buffer[..size]
+        .strip_prefix(b"\xff\xff\xff\xffinfoResponse\n")
+        .context("invalid UDP discovery response")?;
+    let info = std::str::from_utf8(info)?;
+    ensure!(info.contains("\\challenge\\probe\\"));
+    ensure!(info.contains("\\gametype\\probe-type\\mapname\\probe-map\\"));
+    ensure!(info.ends_with(&format!("\\iv\\{}", dynamic["iv"].as_str().unwrap())));
+
+    for (method, form, status, expected) in [
+        ("GET", "", "405", "/client is POST only"),
+        ("POST", "", "200", r#"{"error":"missing method"}"#),
+        (
+            "POST",
+            "method=unknown",
+            "200",
+            r#"{"error":"invalid method"}"#,
+        ),
+        (
+            "POST",
+            "method=initConnect",
+            "200",
+            "{\"error\":\"fields missing\"}\r\n",
+        ),
+        (
+            "POST",
+            "method=initConnect&name=Probe+Player&guid=42&protocol=12&gameName=rdr3",
+            "200",
+            "{\"error\":\"Client/Server game mismatch: rdr3/gta5\"}\r\n",
+        ),
+        (
+            "POST",
+            "method=initConnect&name=Probe+Player&guid=42&protocol=12",
+            "200",
+            "{\"error\":\"FxServer-Rust detected your FiveM client, but game sessions are not available yet.\"}\r\n",
+        ),
+        (
+            "POST",
+            "method=getEndpoints&token=unknown",
+            "200",
+            "false\r\n",
+        ),
+    ] {
+        let mut stream = TcpStream::connect(address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        write!(
+            stream,
+            "{method} /client HTTP/1.0\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+            form.len()
+        )?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        let (headers, body) = response
+            .split_once("\r\n\r\n")
+            .context("missing HTTP body")?;
+        ensure!(
+            headers.starts_with(&format!("HTTP/1.0 {status} ")),
+            "{headers}"
+        );
+        ensure!(
+            body == expected,
+            "unexpected response for {method} {form}: {body:?}"
+        );
+    }
     Ok(())
 }
 

@@ -1,7 +1,12 @@
+mod client;
+mod discovery;
 mod status;
 
 use anyhow::{Context, Result};
-use tokio::{net::TcpListener, sync::oneshot};
+use tokio::{
+    net::{TcpListener, UdpSocket},
+    sync::oneshot,
+};
 
 use crate::{
     config::{ServerConfig, StartupState},
@@ -15,17 +20,21 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let listener = TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("could not bind HTTP listener to {}", config.bind))?;
-    let state = StartupState::new(config);
-    let scripts = ScriptRuntime::start_with_state(&catalog, config, state.clone())?;
-    let started_resources: Vec<_> = scripts.names().collect();
-    let app = status::router(state, &started_resources);
     let address = listener
         .local_addr()
         .context("could not read listener address")?;
+    let udp = UdpSocket::bind(address)
+        .await
+        .with_context(|| format!("could not bind UDP discovery to {address}"))?;
+    let state = StartupState::new(config);
+    let scripts = ScriptRuntime::start_with_state(&catalog, config, state.clone())?;
+    let started_resources: Vec<_> = scripts.names().collect();
+    let (app, discovery) = status::router(state, &started_resources);
     println!(
         "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
         catalog.names().count()
     );
+    println!("FxServer-Rust UDP discovery listening on {address}");
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let server = axum::serve(listener, app).with_graceful_shutdown(async {
@@ -35,6 +44,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
 
     tokio::select! {
         result = &mut server => result.context("HTTP server failed"),
+        result = discovery.serve(udp) => result,
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;
             let _ = shutdown_tx.send(());
