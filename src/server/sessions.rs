@@ -1,18 +1,31 @@
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
 };
 
-use crate::hash::rage_hash;
+use crate::{hash::rage_hash, resources::RegistryOrder};
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Clone)]
-pub(super) struct Sessions {
+pub(crate) struct Sessions {
     capacity: u16,
-    entries: Arc<Mutex<Vec<Option<Session>>>>,
+    entries: Arc<Mutex<Registry>>,
+}
+
+struct Registry {
+    slots: Vec<Option<Session>>,
+    order: RegistryOrder,
+}
+
+impl Registry {
+    fn remove(&mut self, index: usize) {
+        if let Some(session) = self.slots[index].take() {
+            self.order.remove(&session.guid.to_string());
+        }
+    }
 }
 
 struct Session {
@@ -22,7 +35,22 @@ struct Session {
     token: String,
     token_hash: u32,
     peer: Option<SocketAddr>,
+    first_seen: Instant,
+    last_seen: Instant,
+    ping_ms: i32,
     expires: Instant,
+    lifetime: Arc<()>,
+}
+
+pub(crate) struct PlayerSnapshot {
+    id: u16,
+    lifetime: Weak<()>,
+}
+
+impl PlayerSnapshot {
+    pub(crate) fn id(&self) -> Option<u16> {
+        self.lifetime.upgrade().map(|_| self.id)
+    }
 }
 
 impl Default for Sessions {
@@ -35,11 +63,12 @@ impl Sessions {
     pub(super) fn new(capacity: u16) -> Self {
         Self {
             capacity,
-            entries: Arc::new(Mutex::new(
-                std::iter::repeat_with(|| None)
+            entries: Arc::new(Mutex::new(Registry {
+                slots: std::iter::repeat_with(|| None)
                     .take(usize::from(capacity))
                     .collect(),
-            )),
+                order: RegistryOrder::new(),
+            })),
         }
     }
 
@@ -59,7 +88,7 @@ impl Sessions {
         }
 
         let mut entries = self.live_entries();
-        let same_guid = entries.iter().enumerate().find_map(|(index, entry)| {
+        let same_guid = entries.slots.iter().enumerate().find_map(|(index, entry)| {
             let session = entry.as_ref()?;
             (session.guid == guid).then_some((index, session))
         });
@@ -70,6 +99,7 @@ impl Sessions {
             index
         } else {
             entries
+                .slots
                 .iter()
                 .position(Option::is_none)
                 .ok_or("The local game server is full.")?
@@ -79,6 +109,7 @@ impl Sessions {
             let token = generate_token().ok_or("Could not create a connection token.")?;
             let token_hash = rage_hash(token.bytes());
             if entries
+                .slots
                 .iter()
                 .flatten()
                 .any(|entry| entry.token_hash == token_hash)
@@ -86,14 +117,22 @@ impl Sessions {
                 continue;
             }
 
-            entries[index] = Some(Session {
+            if entries.slots[index].is_none() {
+                entries.order.insert(guid.to_string());
+            }
+            let now = Instant::now();
+            entries.slots[index] = Some(Session {
                 ip,
                 guid,
                 name,
                 token: token.clone(),
                 token_hash,
                 peer: None,
-                expires: Instant::now() + JOIN_TIMEOUT,
+                first_seen: now,
+                last_seen: now,
+                ping_ms: -1,
+                expires: now + JOIN_TIMEOUT,
+                lifetime: Arc::new(()),
             });
             return Ok(token);
         }
@@ -103,6 +142,7 @@ impl Sessions {
     pub(super) fn authorizes_http(&self, ip: IpAddr, token: &str) -> bool {
         let ip = ip.to_canonical();
         self.live_entries()
+            .slots
             .iter()
             .flatten()
             .any(|session| session.ip == ip && session.token == token)
@@ -111,7 +151,7 @@ impl Sessions {
     pub(super) fn allows_token_hash(&self, hash: u32, peer: SocketAddr) -> bool {
         let ip = peer.ip().to_canonical();
         let mut authorized = false;
-        for session in self.live_entries().iter().flatten() {
+        for session in self.live_entries().slots.iter().flatten() {
             let matches = session.token_hash == hash && session.ip == ip;
             if session.peer == Some(peer) {
                 return matches;
@@ -128,15 +168,17 @@ impl Sessions {
         token: &str,
     ) -> Option<(u16, String)> {
         let mut entries = self.live_entries();
-        let (index, session) = match_session(&mut entries, peer, guid, token)?;
+        let (index, session) = match_session(&mut entries.slots, peer, guid, token)?;
+        let now = Instant::now();
         session.peer = Some(peer);
-        session.expires = Instant::now() + CONNECTED_TIMEOUT;
+        session.last_seen = now;
+        session.expires = now + CONNECTED_TIMEOUT;
         Some((player_id(index), session.name.clone()))
     }
 
     pub(super) fn validate_pending(&self, peer: SocketAddr, guid: &str, token: &str) -> bool {
         let mut entries = self.live_entries();
-        let Some((_, session)) = match_session(&mut entries, peer, guid, token) else {
+        let Some((_, session)) = match_session(&mut entries.slots, peer, guid, token) else {
             return false;
         };
         if session.peer.is_some() {
@@ -148,10 +190,10 @@ impl Sessions {
 
     pub(super) fn cancel_pending(&self, peer: SocketAddr, guid: &str, token: &str) {
         let mut entries = self.live_entries();
-        if let Some((index, session)) = match_session(&mut entries, peer, guid, token)
+        if let Some((index, session)) = match_session(&mut entries.slots, peer, guid, token)
             && session.peer.is_none()
         {
-            entries[index] = None;
+            entries.remove(index);
         }
     }
 
@@ -160,12 +202,13 @@ impl Sessions {
             return;
         };
         let mut entries = self.live_entries();
-        if let Some(entry) = entries.get_mut(index)
-            && entry
-                .as_ref()
-                .is_some_and(|session| session.peer == Some(peer))
+        if entries
+            .slots
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_some_and(|session| session.peer == Some(peer))
         {
-            *entry = None;
+            entries.remove(index);
         }
     }
 
@@ -174,19 +217,41 @@ impl Sessions {
             return false;
         };
         let mut entries = self.live_entries();
-        let Some(session) = entries.get_mut(index).and_then(Option::as_mut) else {
+        let Some(session) = entries.slots.get_mut(index).and_then(Option::as_mut) else {
             return false;
         };
         if session.peer != Some(peer) {
             return false;
         }
 
-        session.expires = Instant::now() + CONNECTED_TIMEOUT;
+        let now = Instant::now();
+        session.last_seen = now;
+        session.expires = now + CONNECTED_TIMEOUT;
         true
+    }
+
+    pub(super) fn update_player_pings(
+        &self,
+        pings: impl IntoIterator<Item = (u16, SocketAddr, Duration)>,
+    ) {
+        let mut pings = pings.into_iter().peekable();
+        if pings.peek().is_none() {
+            return;
+        }
+        let mut entries = self.live_entries();
+        for (id, address, ping) in pings {
+            if let Some(index) = id.checked_sub(1)
+                && let Some(Some(session)) = entries.slots.get_mut(usize::from(index))
+                && session.peer == Some(address)
+            {
+                session.ping_ms = ping.as_millis() as i32;
+            }
+        }
     }
 
     pub(super) fn connected_count(&self) -> usize {
         self.live_entries()
+            .slots
             .iter()
             .flatten()
             .filter(|session| session.peer.is_some())
@@ -195,6 +260,7 @@ impl Sessions {
 
     pub(super) fn connected_players(&self) -> Vec<(u16, String)> {
         self.live_entries()
+            .slots
             .iter()
             .enumerate()
             .filter_map(|(index, entry)| {
@@ -206,15 +272,78 @@ impl Sessions {
             .collect()
     }
 
-    fn live_entries(&self) -> MutexGuard<'_, Vec<Option<Session>>> {
+    pub(crate) fn player_snapshot(&self) -> Vec<PlayerSnapshot> {
+        let entries = self.live_entries();
+        entries
+            .order
+            .names()
+            .filter_map(|guid| {
+                let guid = guid.parse::<u64>().ok()?;
+                let (index, session) =
+                    entries.slots.iter().enumerate().find_map(|(index, slot)| {
+                        let session = slot.as_ref()?;
+                        (session.guid == guid).then_some((index, session))
+                    })?;
+                session.peer.map(|_| PlayerSnapshot {
+                    id: player_id(index),
+                    lifetime: Arc::downgrade(&session.lifetime),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn player_name(&self, id: u16) -> Option<String> {
+        self.connected_player(id, |session| session.name.clone())
+    }
+
+    pub(crate) fn has_player(&self, id: u16) -> bool {
+        self.connected_player(id, |_| ()).is_some()
+    }
+
+    pub(crate) fn player_guid(&self, id: u16) -> Option<String> {
+        self.connected_player(id, |session| session.guid.to_string())
+    }
+
+    pub(crate) fn player_endpoint(&self, id: u16) -> Option<String> {
+        self.connected_player(id, |session| session.ip.to_string())
+    }
+
+    pub(crate) fn player_ping(&self, id: u16) -> Option<i32> {
+        self.connected_player(id, |session| session.ping_ms)
+    }
+
+    pub(crate) fn player_last_message(&self, id: u16) -> Option<i32> {
+        self.connected_player(id, |session| session.last_seen.elapsed().as_millis() as i32)
+    }
+
+    pub(crate) fn player_time_online(&self, id: u16) -> Option<i32> {
+        self.connected_player(id, |session| {
+            session
+                .last_seen
+                .duration_since(session.first_seen)
+                .as_secs() as i32
+        })
+    }
+
+    fn connected_player<T>(&self, id: u16, read: impl FnOnce(&Session) -> T) -> Option<T> {
+        let index = usize::from(id.checked_sub(1)?);
+        let entries = self.live_entries();
+        let session = entries.slots.get(index)?.as_ref()?;
+        session.peer.map(|_| read(session))
+    }
+
+    fn live_entries(&self) -> MutexGuard<'_, Registry> {
         let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
-        for entry in &mut *entries {
-            if entry.as_ref().is_some_and(|session| session.expires <= now) {
-                *entry = None;
+        let Registry { slots, order } = &mut *entries;
+        for slot in slots {
+            if slot.as_ref().is_some_and(|session| session.expires <= now)
+                && let Some(expired) = slot.take()
+            {
+                order.remove(&expired.guid.to_string());
             }
         }
         entries
@@ -276,6 +405,39 @@ mod tests {
     use std::net::Ipv4Addr;
 
     #[test]
+    fn tracks_last_message_online_time_and_peer_ping_independently() {
+        let sessions = Sessions::default();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let peer = SocketAddr::new(ip, 30121);
+        let other_port = SocketAddr::new(ip, 30122);
+        let token = sessions.admit(ip, 42, "Local".into()).unwrap();
+        assert_eq!(sessions.player_ping(1), None);
+        assert_eq!(sessions.player_last_message(1), None);
+        assert_eq!(sessions.player_time_online(1), None);
+        assert!(sessions.connect(peer, "42", &token).is_some());
+
+        let now = Instant::now();
+        {
+            let mut entries = sessions.live_entries();
+            let session = entries.slots[0].as_mut().unwrap();
+            session.first_seen = now - Duration::from_secs(8);
+            session.last_seen = now - Duration::from_secs(3);
+        }
+        sessions.update_player_pings([(1, peer, Duration::from_millis(32))]);
+        sessions.update_player_pings([(1, other_port, Duration::from_millis(400))]);
+        assert_eq!(sessions.player_ping(1), Some(32));
+        assert!(sessions.player_last_message(1).unwrap() >= 3000);
+        assert_eq!(sessions.player_time_online(1), Some(5));
+
+        assert!(sessions.touch(peer, 1));
+        assert!(sessions.player_time_online(1).unwrap() >= 8);
+        sessions.disconnect(peer, 1);
+        assert_eq!(sessions.player_ping(1), None);
+        assert_eq!(sessions.player_last_message(1), None);
+        assert_eq!(sessions.player_time_online(1), None);
+    }
+
+    #[test]
     fn binds_token_to_guid_and_peer_until_disconnect() {
         let sessions = Sessions::default();
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -293,11 +455,15 @@ mod tests {
         assert!(!sessions.validate_pending(peer, "41", &token));
         assert!(sessions.validate_pending(peer, "42", &token));
         assert_eq!(sessions.connected_count(), 0);
+        assert_eq!(sessions.player_guid(1), None);
+        assert_eq!(sessions.player_endpoint(1), None);
         assert_eq!(sessions.connect(peer, "41", &token), None);
         assert_eq!(
             sessions.connect(peer, "42", &token),
             Some((1, "Local".into()))
         );
+        assert_eq!(sessions.player_guid(1).as_deref(), Some("42"));
+        assert_eq!(sessions.player_endpoint(1).as_deref(), Some("127.0.0.1"));
         assert!(!sessions.allows_token_hash(hash, other_port));
         assert_eq!(sessions.connect(other_port, "42", &token), None);
         assert!(!sessions.touch(other_port, 1));
@@ -305,6 +471,8 @@ mod tests {
         assert!(sessions.admit(ip, 42, "Local".into()).is_err());
 
         sessions.disconnect(peer, 1);
+        assert_eq!(sessions.player_guid(1), None);
+        assert_eq!(sessions.player_endpoint(1), None);
         assert!(!sessions.authorizes_http(ip, &token));
         assert!(sessions.admit(ip, 42, "Local".into()).is_ok());
     }
@@ -343,6 +511,14 @@ mod tests {
             vec![(1, "Alpha".into()), (2, "Beta".into())]
         );
         assert_eq!(sessions.connected_count(), 2);
+        let snapshot = sessions.player_snapshot();
+        assert_eq!(
+            snapshot
+                .iter()
+                .filter_map(PlayerSnapshot::id)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
 
         sessions.disconnect(first, 2);
         assert_eq!(sessions.connected_count(), 2);
@@ -364,6 +540,9 @@ mod tests {
             sessions.connected_players(),
             vec![(1, "Gamma".into()), (2, "Beta".into())]
         );
+        assert_eq!(snapshot[0].id(), None);
+        assert_eq!(snapshot[1].id(), Some(2));
+        assert_eq!(sessions.player_name(1).as_deref(), Some("Gamma"));
     }
 
     #[test]
@@ -387,7 +566,7 @@ mod tests {
         let expired = sessions.admit(ip, 102, "Expires".into()).unwrap();
         {
             let mut entries = sessions.live_entries();
-            entries[1].as_mut().unwrap().expires = Instant::now();
+            entries.slots[1].as_mut().unwrap().expires = Instant::now();
         }
 
         assert!(!sessions.authorizes_http(ip, &expired));
@@ -398,7 +577,7 @@ mod tests {
         );
         {
             let mut entries = sessions.live_entries();
-            entries[0].as_mut().unwrap().expires = Instant::now();
+            entries.slots[0].as_mut().unwrap().expires = Instant::now();
         }
         assert!(!sessions.touch(peer, 1));
         assert!(sessions.connected_players().is_empty());

@@ -1,0 +1,7 @@
+IDENTITY-PARITY|missing|nil=nil|nil=nil|nil=nil|nil=nil
+IDENTITY-PARITY|ready|
+IDENTITY-PARITY|guid|string=string|boolean=true|boolean=true|boolean=true|boolean=true
+IDENTITY-PARITY|endpoint|string=string|boolean=true|boolean=true|boolean=true
+IDENTITY-PARITY|connected|
+IDENTITY-PARITY|disconnected|nil=nil|nil=nil
+IDENTITY-PARITY|complete|

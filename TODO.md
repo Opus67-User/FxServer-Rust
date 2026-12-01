@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 41 of 385 named Lua bindings. The other 344 are pending.** The native
+**The Lua runtime exposes 83 of 385 named bindings. The other 302 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 41 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 83 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -58,9 +58,11 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Load explicit local `@resource/path` Lua scripts into the consuming VM. Compare shared and server script order, resource identity, alias lookup, and continuation after a missing resource or file. [Script loader][upstream-script-loader]
 - [ ] Support resource build-task factories and gate startup on their callbacks. Verify when generated files become visible, how failed builds affect startup, and whether stopping the provider unregisters its factories. [Resource build tasks][upstream-build-tasks]
 - [ ] Add `Citizen.CreateThread`, `Wait`, and `SetTimeout` to the live Lua scheduler. Compare same-tick ordering, error handling, and cancellation of pending work on stop or restart. [Lua scheduler][upstream-scheduler]
-- [ ] Implement local event registration, removal, dispatch, and cancellation. Compare argument types, `source`, handler order, and which handlers continue after an error. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
+- [x] Implement local event registration, removal, dispatch, and cancellation during startup. Compare argument types, `source`, handler order, and error continuation. [Local event comparison](docs/native-compatibility.md#local-lua-events)
+- [ ] Resume yielding local event handlers and clear their registrations when resources stop or restart. Compare scheduler boundaries and transferred CfxLua values. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
 - [ ] Emit stock resource lifecycle events, including cancellable `onResourceStarting` and start and stop notifications. Compare event order and visible resource state from a separate resource during startup, rejection, stop, and restart. [Resource lifecycle][upstream-resource-lifecycle] · [Server resource commands][upstream-resources]
-- [ ] Implement manifest and runtime exports with cross-resource function references. Compare argument and return values across VMs, missing exports, and invalidation of references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
+- [x] Implement synchronous startup exports from manifests and Lua registration. Compare arguments, return values, calling resources, reference lifetimes, and missing exports. [Resource export comparison](docs/native-compatibility.md#resource-exports-and-function-references)
+- [ ] Resume yielding export callbacks, transfer callable and vector values, and invalidate cached exports and references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
 - [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
 - [x] Run a standalone CfxLua host fixture for vectors, MessagePack and JSON conversion, script loading, and error traces. Record the observed differences against stock. [Host probe](docs/native-compatibility.md#cfxlua-host-probe)
 
@@ -76,6 +78,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
 - [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer, vector, and object results.
+- [x] Add 23 colshape instantiation, geometry, and query natives with float pointer results for the getters. [Colshape comparison](docs/native-compatibility.md#colshape-natives)
+- [ ] Feed live OneSync entities into colshapes, deliver enter and exit events, and release owned shapes when a resource stops. Compare with two connected clients.
 - [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
@@ -86,7 +90,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Match named `GetConvarFloat()` results for NaN payload tokens and infinity in startup convars. [Special float values](docs/native-compatibility.md#special-convar-float-values)
 - [x] Preserve the signaling NaN bit in the integer result of hash-based `GetConvarFloat()` calls. [Special float values](docs/native-compatibility.md#special-convar-float-values)
 - [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
-- [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
+- [x] Register and remove Lua convar listeners during startup. Compare name matching, callback arguments and ordering, and no-op assignments. [Convar listener comparison](docs/native-compatibility.md#convar-change-listeners)
+- [ ] Apply convar permissions to live notifications and release listeners when a resource stops or restarts. [Console native handlers][upstream-console-natives]
 - [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
 - [x] Reopen typed resource KVP in a new server process after synchronized writes and an explicit `FlushResourceKvp`. Verify `*NoSync` readback and deletion of persisted keys. [Server KVP handlers][upstream-kvp]
 - [x] Compare acknowledged no-sync inserts, overwrites and deletes after abrupt process termination before a flush. [Three-launch recovery probe](tests/kvp_recovery/probe.lua)
@@ -110,6 +115,9 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Verify signed admission with a registered Cfx.re server and compare incompatible build or protocol responses and cleanup when a client cancels or loses the connection during setup. [Connection method][upstream-connect] · [Game server][upstream-game-server]
 - [ ] Implement `playerConnecting` deferrals and cancellation. Compare accept and reject outcomes, multi-resource progress, handover data, and the transition from a temporary `source` to the joined player ID. [Connection method][upstream-connect] · [Deferrals][upstream-deferrals]
 - [ ] Maintain the player registry and its natives across join, normal exit, server drop, and reconnect. With two real clients, verify `playerJoining` and `playerDropped` ordering, player enumeration, identifiers, and cleanup. [Game server][upstream-game-server] · [Player natives][upstream-player-natives]
+- [x] Implement the roster queries `GetNumPlayerIndices`, `GetPlayerFromIndex`, `DoesPlayerExist`, and `GetPlayerName` by name and hash. [Player roster](docs/native-compatibility.md#player-roster)
+- [x] Read the connected player's GUID and TCP endpoint by name and hash. [Player identity queries](docs/native-compatibility.md#player-identity-queries)
+- [x] Read actual ENet round-trip time, last received message age, and online time by name and hash. [Player connection metrics](docs/native-compatibility.md#player-connection-metrics)
 - [ ] Build resource packages from manifest `files`, shared scripts, and client scripts. Compare the package contents and download manifest with stock, including `server_only` exclusions and refresh after a resource change. [Resource packages][upstream-package] · [Client configuration][upstream-client-config]
 - [ ] Serve resource downloads and streamed assets. Run a real client through a clean download, a cached reconnect, and a reconnect after a resource update. Compare file hashes and the handling of missing assets. [Download handler][upstream-downloads] · [Streaming assets][upstream-streams]
 - [ ] Support per-resource file server selection and invalidation on configuration changes. Compare the advertised URLs after adding and removing `fileserver` mappings. [Client configuration][upstream-client-config]
@@ -131,6 +139,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Compare the version fields and the public versus authenticated player views, including `sv_playersToken` behavior. [Public status routes][upstream-status]
 - [ ] Match server listing heartbeat, privacy settings, and fallback status data through supported Cfx registration. Compare the payload with a controlled receiver before checking normal listing visibility with an authorized test server. [Listing heartbeat][upstream-game-server]
 - [ ] Implement profiler recording and export, including script scopes and `/profileData.json`. Verify that a capture attributes a known Lua workload to its resource and opens as a trace. [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
+- [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
+- [ ] Compare stack traces across scheduler boundaries and runtime transitions when those hosts are available.
 - [ ] Add tick and resource metrics plus the `/perf` endpoint. Compare metric output and optional authentication against stock. [Performance endpoint][upstream-perf]
 - [ ] Report stalled server loops, the active resource or callback, and watchdog shutdown behavior. Verify diagnostics with a controlled stall in an isolated test run. [Server watchdog][upstream-watchdog]
 
@@ -206,44 +216,44 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `AddBlipForCoord`
 - [ ] `AddBlipForEntity`
 - [ ] `AddBlipForRadius`
-- [ ] `AddConvarChangeListener`
+- [x] `AddConvarChangeListener`
 - [ ] `AddPedDecorationFromHashes`
 - [ ] `AddStateBagChangeHandler`
 - [ ] `ApplyForceToEntity`
 - [ ] `CanPlayerStartCommerceSession`
-- [ ] `CancelEvent`
+- [x] `CancelEvent`
 - [ ] `ClearPedProp`
 - [ ] `ClearPedSecondaryTask`
 - [ ] `ClearPedTasks`
 - [ ] `ClearPedTasksImmediately`
 - [ ] `ClearPlayerWantedLevel`
-- [ ] `CreateColshapeCircle`
-- [ ] `CreateColshapeCuboid`
-- [ ] `CreateColshapeCylinder`
-- [ ] `CreateColshapePolygon`
-- [ ] `CreateColshapeRectangle`
-- [ ] `CreateColshapeSphere`
+- [x] `CreateColshapeCircle`
+- [x] `CreateColshapeCuboid`
+- [x] `CreateColshapeCylinder`
+- [x] `CreateColshapePolygon`
+- [x] `CreateColshapeRectangle`
+- [x] `CreateColshapeSphere`
 - [ ] `CreateObject`
 - [ ] `CreateObjectNoOffset`
 - [ ] `CreatePed`
 - [ ] `CreatePedInsideVehicle`
 - [ ] `CreateVehicle`
 - [ ] `CreateVehicleServerSetter`
-- [ ] `DeleteColshape`
+- [x] `DeleteColshape`
 - [ ] `DeleteEntity`
-- [ ] `DeleteFunctionReference`
+- [x] `DeleteFunctionReference`
 - [x] `DeleteResourceKvp`
 - [x] `DeleteResourceKvpNoSync`
 - [ ] `DeleteTrain`
 - [ ] `DoesBoatSinkWhenWrecked`
-- [ ] `DoesColshapeExist`
+- [x] `DoesColshapeExist`
 - [ ] `DoesEntityExist`
-- [ ] `DoesPlayerExist`
+- [x] `DoesPlayerExist`
 - [ ] `DoesPlayerOwnSku`
 - [ ] `DoesPlayerOwnSkuExt`
 - [ ] `DoesTrainStopAtStations`
 - [ ] `DropPlayer`
-- [ ] `DuplicateFunctionReference`
+- [x] `DuplicateFunctionReference`
 - [x] `EnableEnhancedHostSupport`
 - [x] `EndFindKvp`
 - [ ] `EnsureEntityStateBag`
@@ -251,7 +261,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `FindKvp`
 - [ ] `FlagServerAsPrivate`
 - [x] `FlushResourceKvp`
-- [ ] `FormatStackTrace`
+- [x] `FormatStackTrace`
 - [ ] `FreezeEntityPosition`
 
 </details>
@@ -264,12 +274,12 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetAllPeds`
 - [ ] `GetAllVehicles`
 - [ ] `GetBlipSprite`
-- [ ] `GetColshapeCircleData`
-- [ ] `GetColshapeCuboidData`
-- [ ] `GetColshapeCylinderData`
-- [ ] `GetColshapePolygonData`
-- [ ] `GetColshapeRectangleData`
-- [ ] `GetColshapeSphereData`
+- [x] `GetColshapeCircleData`
+- [x] `GetColshapeCuboidData`
+- [x] `GetColshapeCylinderData`
+- [x] `GetColshapePolygonData`
+- [x] `GetColshapeRectangleData`
+- [x] `GetColshapeSphereData`
 - [ ] `GetConsoleBuffer`
 - [x] `GetConvar`
 - [x] `GetConvarBool`
@@ -317,7 +327,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetHeliYawControl`
 - [ ] `GetHostId`
 - [x] `GetInstanceId`
-- [ ] `GetInvokingResource`
+- [x] `GetInvokingResource`
 - [ ] `GetIsHeliEngineRunning`
 - [ ] `GetIsVehicleEngineRunning`
 - [ ] `GetIsVehiclePrimaryColourCustom`
@@ -327,7 +337,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetMount`
 - [ ] `GetNetTypeFromEntity`
 - [ ] `GetNumPlayerIdentifiers`
-- [ ] `GetNumPlayerIndices`
+- [x] `GetNumPlayerIndices`
 - [ ] `GetNumPlayerTokens`
 - [x] `GetNumResourceMetadata`
 - [x] `GetNumResources`
@@ -345,27 +355,27 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetPedSpecificTaskType`
 - [ ] `GetPedStealthMovement`
 - [ ] `GetPlayerCameraRotation`
-- [ ] `GetPlayerEndpoint`
+- [x] `GetPlayerEndpoint`
 - [ ] `GetPlayerFakeWantedLevel`
 - [ ] `GetPlayerFocusPos`
-- [ ] `GetPlayerFromIndex`
+- [x] `GetPlayerFromIndex`
 - [ ] `GetPlayerFromStateBagName`
-- [ ] `GetPlayerGuid`
+- [x] `GetPlayerGuid`
 - [ ] `GetPlayerIdentifier`
 - [ ] `GetPlayerIdentifierByType`
 - [ ] `GetPlayerInvincible`
-- [ ] `GetPlayerLastMsg`
+- [x] `GetPlayerLastMsg`
 - [ ] `GetPlayerMaxArmour`
 - [ ] `GetPlayerMaxHealth`
 - [ ] `GetPlayerMeleeWeaponDamageModifier`
-- [ ] `GetPlayerName`
+- [x] `GetPlayerName`
 - [ ] `GetPlayerPed`
 - [ ] `GetPlayerPeerStatistics`
-- [ ] `GetPlayerPing`
+- [x] `GetPlayerPing`
 - [ ] `GetPlayerRoutingBucket`
 - [ ] `GetPlayerTeam`
 - [ ] `GetPlayerTimeInPursuit`
-- [ ] `GetPlayerTimeOnline`
+- [x] `GetPlayerTimeOnline`
 - [ ] `GetPlayerToken`
 - [ ] `GetPlayerWantedCentrePosition`
 - [ ] `GetPlayerWantedLevel`
@@ -443,13 +453,13 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsAceAllowed`
 - [ ] `IsBoatAnchoredAndFrozen`
 - [ ] `IsBoatWrecked`
-- [ ] `IsColshapeCircle`
-- [ ] `IsColshapeCuboid`
-- [ ] `IsColshapeCylinder`
-- [ ] `IsColshapeEntityTypeSet`
-- [ ] `IsColshapePolygon`
-- [ ] `IsColshapeRectangle`
-- [ ] `IsColshapeSphere`
+- [x] `IsColshapeCircle`
+- [x] `IsColshapeCuboid`
+- [x] `IsColshapeCylinder`
+- [x] `IsColshapeEntityTypeSet`
+- [x] `IsColshapePolygon`
+- [x] `IsColshapeRectangle`
+- [x] `IsColshapeSphere`
 - [x] `IsDuplicityVersion`
 - [ ] `IsEntityPositionFrozen`
 - [ ] `IsEntityVisible`
@@ -470,7 +480,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsPlayerEvadingWantedLevel`
 - [ ] `IsPlayerInFreeCamMode`
 - [ ] `IsPlayerUsingSuperJump`
-- [ ] `IsPointInsideColshape`
+- [x] `IsPointInsideColshape`
 - [ ] `IsPrincipalAceAllowed`
 - [ ] `IsTrainCaboose`
 - [ ] `IsVehicleEngineStarting`
@@ -497,12 +507,12 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `ProfilerIsRecording`
 - [ ] `RegisterCommand`
 - [ ] `RegisterConsoleListener`
-- [ ] `RegisterResourceAsEventHandler`
+- [x] `RegisterResourceAsEventHandler`
 - [ ] `RegisterResourceAsset`
 - [ ] `RegisterResourceBuildTaskFactory`
 - [ ] `RemoveAllPedWeapons`
 - [ ] `RemoveBlip`
-- [ ] `RemoveConvarChangeListener`
+- [x] `RemoveConvarChangeListener`
 - [ ] `RemoveStateBagChangeHandler`
 - [ ] `RemoveWeaponComponentFromPed`
 - [ ] `RemoveWeaponFromPed`
@@ -517,7 +527,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `ScanResourceRoot`
 - [ ] `ScheduleResourceTick`
 - [ ] `SetBlipSprite`
-- [ ] `SetColshapeEntityType`
+- [x] `SetColshapeEntityType`
 - [x] `SetConvar`
 - [ ] `SetConvarReplicated`
 - [x] `SetConvarServerInfo`
@@ -601,10 +611,10 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `TaskWarpPedIntoVehicle`
 - [ ] `TempBanPlayer`
 - [ ] `TriggerClientEventInternal`
-- [ ] `TriggerEventInternal`
+- [x] `TriggerEventInternal`
 - [ ] `TriggerLatentClientEventInternal`
 - [x] `VerifyPasswordHash`
-- [ ] `WasEventCanceled`
+- [x] `WasEventCanceled`
 
 </details>
 

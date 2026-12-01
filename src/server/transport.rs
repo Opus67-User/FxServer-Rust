@@ -437,6 +437,9 @@ impl GameHost {
         };
         state.player = Some(Player { id, name, slot });
         state.last_packet = Instant::now();
+        let ping = self.host.peer(peer).round_trip_time();
+        self.sessions
+            .update_player_pings([(id, state.address, ping)]);
         let response = match slot {
             Some(slot) => Packet::reliable(control::connect_ok(id, slot, control::clock_millis())),
             None => connect_ok(id, self.host_player.as_ref()),
@@ -553,6 +556,12 @@ impl GameHost {
                 self.disconnect(peer);
             }
         }
+        self.sessions
+            .update_player_pings(self.peers.iter().filter_map(|(&peer, state)| {
+                let player = state.player.as_ref()?;
+                let ping = self.host.peer(peer).round_trip_time();
+                Some((player.id, state.address, ping))
+            }));
         for peer in frames {
             self.send_frame(peer);
         }

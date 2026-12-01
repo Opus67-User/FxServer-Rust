@@ -1,0 +1,174 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
+
+use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
+
+use super::{
+    arguments::{c_string, scalar_argument, string_argument},
+    references::{References, RetainedReference},
+};
+use crate::scripting::messagepack;
+
+pub(super) const ADD_HASH: i64 = 0xab7f_7241;
+
+#[derive(Default)]
+pub(in crate::scripting) struct Listeners {
+    next_cookie: Cell<i32>,
+    entries: RefCell<BTreeMap<i32, Rc<Listener>>>,
+}
+
+struct Listener {
+    pattern: Option<LuaString>,
+    callback: Option<RetainedReference>,
+}
+
+impl Listeners {
+    fn insert(
+        &self,
+        pattern: Option<LuaString>,
+        callback: Option<RetainedReference>,
+    ) -> mlua::Result<i32> {
+        let cookie = self
+            .next_cookie
+            .get()
+            .checked_add(1)
+            .ok_or_else(|| Error::runtime("convar listener limit reached"))?;
+        self.entries
+            .borrow_mut()
+            .insert(cookie, Rc::new(Listener { pattern, callback }));
+        self.next_cookie.set(cookie);
+        Ok(cookie)
+    }
+
+    pub(super) fn notify(&self, lua: &Lua, references: &References, caller: &Rc<str>, name: &[u8]) {
+        let reserved = [b"sv_licenseKey".as_slice(), b"sv_licenseKeyToken"];
+        if reserved.iter().any(|key| name.eq_ignore_ascii_case(key)) {
+            return;
+        }
+        let cookies: Vec<_> = self
+            .entries
+            .borrow()
+            .iter()
+            .filter(|(_, entry)| matches_pattern(entry.pattern.as_ref(), name))
+            .map(|(&cookie, _)| cookie)
+            .collect();
+        if cookies.is_empty() {
+            return;
+        }
+        let payload = (|| {
+            messagepack::pack(MultiValue::from_vec(vec![
+                Value::String(lua.create_string(name)?),
+                Value::String(lua.create_string(b"")?),
+            ]))
+        })();
+        let payload = match payload {
+            Ok(payload) => payload,
+            Err(error) => {
+                eprintln!("resource {caller:?} could not encode convar notification: {error:#}");
+                return;
+            }
+        };
+        for cookie in cookies {
+            let entry = self.entries.borrow().get(&cookie).cloned();
+            if let Some(callback) = entry.as_ref().and_then(|entry| entry.callback.as_ref())
+                && let Err(error) = references.invoke_retained(caller, callback, &payload)
+            {
+                eprintln!("resource {caller:?} could not notify convar listener: {error:#}");
+            }
+        }
+    }
+}
+
+fn matches_pattern(pattern: Option<&LuaString>, name: &[u8]) -> bool {
+    pattern.map_or_else(
+        || !name.iter().any(|byte| matches!(byte, b'\r' | b'\n')),
+        |pattern| {
+            c_string(&pattern.as_bytes())
+                .split(|byte| matches!(byte, b' ' | b'+'))
+                .any(|alternative| matches_alternative(alternative, name))
+        },
+    )
+}
+
+fn matches_alternative(mut pattern: &[u8], mut name: &[u8]) -> bool {
+    let mut wildcard = None;
+    while let Some((&byte, rest)) = name.split_first() {
+        match pattern.split_first() {
+            Some((b'*', suffix)) => {
+                wildcard = Some((suffix, name));
+                pattern = suffix;
+            }
+            Some((&literal, suffix)) if literal.eq_ignore_ascii_case(&byte) => {
+                pattern = suffix;
+                name = rest;
+            }
+            _ => match wildcard {
+                Some((suffix, [byte, rest @ ..])) if !matches!(byte, b'\r' | b'\n') => {
+                    wildcard = Some((suffix, rest));
+                    pattern = suffix;
+                    name = rest;
+                }
+                _ => return false,
+            },
+        }
+    }
+    pattern.iter().all(|byte| *byte == b'*')
+}
+
+pub(super) fn register(
+    lua: &Lua,
+    globals: &Table,
+    get_reference: Function,
+    listeners: &Rc<Listeners>,
+    references: &Rc<References>,
+) -> mlua::Result<Function> {
+    let entries = Rc::clone(listeners);
+    let registry = Rc::clone(references);
+    let add = lua.create_function(
+        move |_, (pattern, reference): (Option<LuaString>, LuaString)| {
+            let callback = registry.retain(&reference.as_bytes())?;
+            entries.insert(pattern, callback)
+        },
+    )?;
+    let entries = Rc::clone(listeners);
+    let remove = lua.create_function(move |_, cookie: i32| {
+        let listener = entries.entries.borrow_mut().remove(&cookie);
+        drop(listener);
+        Ok(false)
+    })?;
+    let (add_named, add_raw, remove) = lua
+        .load(
+            r#"
+local add, remove, get_reference, native_string, native_int = ...
+local fail = error
+
+local function add_raw(pattern, reference)
+    if reference == nil then
+        fail("native 00000000ab7f7241: Argument at index 1 was null.", 0)
+    end
+    return add(pattern, reference)
+end
+
+return function(pattern, callback)
+    return add_raw(native_string(pattern), get_reference(callback))
+end, add_raw, function(cookie)
+    return remove(native_int(cookie))
+end
+"#,
+        )
+        .set_name("Convar listener natives")
+        .call::<(Function, Function, Function)>((
+            add,
+            remove,
+            get_reference,
+            string_argument(lua)?,
+            scalar_argument(lua, 0xeac4_9841)?,
+        ))?;
+
+    globals.raw_set("AddConvarChangeListener", add_named)?;
+    globals.raw_set("RemoveConvarChangeListener", remove)?;
+    Ok(add_raw)
+}
