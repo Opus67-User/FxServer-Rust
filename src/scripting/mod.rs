@@ -185,7 +185,7 @@ impl ScriptRuntime {
         state: SharedStartupState,
     ) -> Result<Self> {
         let requested = &config.start_resources;
-        if requested.is_empty() {
+        if requested.is_empty() && config.startup_commands.is_empty() {
             return Ok(Self {
                 resources: Vec::new(),
             });
@@ -207,10 +207,15 @@ impl ScriptRuntime {
         let write_permissions = Rc::new(config.resource_write_permissions.clone());
         let kvp_store = Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state)));
         let mut resources = HashMap::with_capacity(requested.len());
-        for requested_name in requested {
-            let (name, resource) = script_resources
-                .find(requested_name)
-                .expect("validated resource");
+        let startup_names = config
+            .startup_commands
+            .iter()
+            .filter_map(|command| command.apply(&state));
+        for requested_name in requested.iter().map(String::as_str).chain(startup_names) {
+            let Some((name, resource)) = script_resources.find(requested_name) else {
+                eprintln!("Couldn't find resource {requested_name}.");
+                continue;
+            };
             if resource.status.state.get() == ResourceState::Started {
                 continue;
             }

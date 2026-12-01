@@ -53,6 +53,18 @@ start_resources = ["example"]
 feature_enabled = "true"
 ```
 
+With `server.cfg` and `resources` in the repository root, let Cargo start
+the server with the FXServer-style configuration.
+
+```powershell
+cargo run --locked -- +exec server.cfg +set resources_useSystemChat 0
+```
+
+An optional TOML path before the startup commands supplies the listener
+and resource settings. For a separate server folder, run the built
+executable from that folder. Nested `exec` paths resolve from the working
+directory. See the [startup command results and scope](docs/native-compatibility.md#startup-cfg-command-processing).
+
 Use `fxmanifest.lua` or `__resource.lua` inside a resource directory. Shared
 scripts run before server scripts. Script declarations accept local paths
 and globs such as `scripts/**/*.lua`. An explicit reference such as
