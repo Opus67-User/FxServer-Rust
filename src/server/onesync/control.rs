@@ -1,0 +1,155 @@
+const MAX_OBJECT_ID: u16 = (1 << 13) - 1;
+const HIGHEST_SLOT: u8 = 128;
+const RESERVED_SLOT: u8 = 31;
+
+pub(crate) const INITIAL_OBJECT_IDS: usize = 64;
+pub(crate) const REQUEST_OBJECT_IDS: usize = 32;
+
+pub(crate) struct ObjectIds {
+    owners: Box<[u16]>,
+}
+
+impl Default for ObjectIds {
+    fn default() -> Self {
+        Self {
+            owners: vec![0; usize::from(MAX_OBJECT_ID) + 1].into_boxed_slice(),
+        }
+    }
+}
+
+impl ObjectIds {
+    pub(crate) fn grant(&mut self, owner: u16, count: usize) -> Vec<u8> {
+        let mut granted = Vec::new();
+        if owner != 0 && owner != u16::MAX {
+            granted.reserve(count.min(INITIAL_OBJECT_IDS));
+            for (id, current_owner) in self
+                .owners
+                .iter_mut()
+                .enumerate()
+                .skip(1)
+                .filter(|(_, current_owner)| **current_owner == 0)
+                .take(count.min(INITIAL_OBJECT_IDS))
+            {
+                *current_owner = owner;
+                granted.push(id as u16);
+            }
+        }
+        encode_ranges(&granted)
+    }
+
+    pub(crate) fn owns(&self, owner: u16, id: u16) -> bool {
+        owner != 0 && self.owners.get(usize::from(id)) == Some(&owner)
+    }
+
+    pub(crate) fn remove_player(&mut self, owner: u16) {
+        for current_owner in &mut self.owners {
+            if *current_owner == owner {
+                *current_owner = 0;
+            }
+        }
+    }
+}
+
+fn encode_ranges(mut ids: &[u16]) -> Vec<u8> {
+    let mut bytes = vec![0, 0];
+    let mut next_origin = 0;
+    let mut range_count = 0_u16;
+
+    while let Some(&first) = ids.first() {
+        let mut last = first;
+        let mut range_end = 1;
+        while let Some(&id) = ids.get(range_end).filter(|&&id| id == last + 1) {
+            last = id;
+            range_end += 1;
+        }
+
+        bytes.extend_from_slice(&(first - next_origin - 1).to_le_bytes());
+        bytes.extend_from_slice(&(last - first).to_le_bytes());
+        next_origin = last + 1;
+        range_count += 1;
+        ids = &ids[range_end..];
+    }
+
+    bytes[..size_of::<u16>()].copy_from_slice(&range_count.to_le_bytes());
+    bytes
+}
+
+pub(crate) fn slot_id(net_id: u16) -> Option<u8> {
+    let offset = u8::try_from(net_id.checked_sub(1)?).ok()?;
+    let slot = HIGHEST_SLOT.checked_sub(offset)?;
+    slot.checked_sub(u8::from(slot <= RESERVED_SLOT))
+}
+
+pub(crate) fn connect_ok(net_id: u16, slot: u8, server_elapsed_ms: u64) -> Vec<u8> {
+    let mut bytes = 1_u32.to_le_bytes().to_vec();
+    bytes.extend_from_slice(format!(" {net_id} -1 -1 {slot} {server_elapsed_ms}").as_bytes());
+    bytes
+}
+
+pub(crate) fn time_sync(request: &[u8], server_elapsed_ms: u32) -> Option<[u8; 12]> {
+    let request: &[u8; 8] = request.try_into().ok()?;
+    let mut reply = [0; 12];
+    reply[..8].copy_from_slice(request);
+    reply[8..].copy_from_slice(&server_elapsed_ms.to_le_bytes());
+    Some(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocates_disjoint_ranges_and_reuses_released_ids() {
+        let mut ids = ObjectIds::default();
+        assert_eq!(ids.grant(1, INITIAL_OBJECT_IDS), [1, 0, 0, 0, 63, 0]);
+        assert_eq!(ids.grant(2, INITIAL_OBJECT_IDS), [1, 0, 64, 0, 63, 0]);
+        assert_eq!(ids.grant(1, REQUEST_OBJECT_IDS), [1, 0, 128, 0, 31, 0]);
+        assert!(ids.owns(1, 1));
+        assert!(ids.owns(1, 160));
+        assert!(ids.owns(2, 128));
+        assert!(!ids.owns(2, 129));
+        assert!(!ids.owns(1, 0));
+
+        ids.remove_player(1);
+        assert!(ids.owns(2, 65));
+        assert!(!ids.owns(1, 1));
+        assert_eq!(ids.grant(3, 64), [1, 0, 0, 0, 63, 0]);
+    }
+
+    #[test]
+    fn encodes_fragmented_grants_and_handles_empty_pools() {
+        let mut ids = ObjectIds::default();
+        ids.grant(1, 2);
+        ids.grant(2, 2);
+        ids.remove_player(1);
+        assert_eq!(ids.grant(3, 4), [2, 0, 0, 0, 1, 0, 1, 0, 1, 0]);
+        assert_eq!(ids.grant(0, 4), [0, 0]);
+        assert_eq!(ids.grant(3, 0), [0, 0]);
+        ids.owners.fill(4);
+        *ids.owners.last_mut().unwrap() = 0;
+        assert_eq!(ids.grant(5, 2), [1, 0, 254, 31, 0, 0]);
+        assert!(ids.owns(5, MAX_OBJECT_ID));
+        assert_eq!(ids.grant(6, 1), [0, 0]);
+    }
+
+    #[test]
+    fn encodes_connect_ok_and_time_sync_in_wire_order() {
+        assert_eq!(slot_id(1), Some(128));
+        assert_eq!(slot_id(2), Some(127));
+        assert_eq!(slot_id(97), Some(32));
+        assert_eq!(slot_id(98), Some(30));
+        assert_eq!(slot_id(128), Some(0));
+        assert_eq!(slot_id(129), None);
+        assert_eq!(slot_id(0), None);
+        assert_eq!(
+            connect_ok(2, 127, 4_294_967_296),
+            b"\x01\x00\x00\x00 2 -1 -1 127 4294967296",
+        );
+        let request = [1, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(
+            time_sync(&request, 0x44332211),
+            Some([1, 2, 3, 4, 5, 6, 7, 8, 0x11, 0x22, 0x33, 0x44]),
+        );
+        assert!(time_sync(&request[..7], 0).is_none());
+    }
+}
