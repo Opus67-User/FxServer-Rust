@@ -6,4 +6,4 @@ source of truth for active work. Read it before picking a task from
 
 | Task | Requested by | Working owner | Branch | Status | Updated | Scope or result |
 | --- | --- | --- | --- | --- | --- | --- |
-| Support multiple FiveM players in Rust | Pandatean | Codex | [codex/rust-fivem-multiplayer](https://github.com/Pandatean/FxServer-Rust/tree/codex/rust-fivem-multiplayer) | In progress | 2026-12-01 | Multiple legacy LAN sessions, player routing and host migration, and two-client verification. |
+| Support multiple FiveM players in Rust | Pandatean | Codex | [codex/rust-fivem-multiplayer](https://github.com/Pandatean/FxServer-Rust/tree/codex/rust-fivem-multiplayer) | Live verification incomplete | 2026-12-01 | Two live FiveM clients received distinct IDs and concurrent ENet admission. The first spawned and the second received the correct host ID, then stalled at HS_START_JOINING. A shared world remains unverified. Format, Clippy, and all 65 Rust checks passed in both test profiles. [Branch](https://github.com/Pandatean/FxServer-Rust/tree/codex/rust-fivem-multiplayer) |
