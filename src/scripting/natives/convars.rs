@@ -8,11 +8,16 @@ use crate::config::{SharedStartupState, StartupState, console_decimal};
 const WINDOWS_DECIMAL_SIGNIFICAND_DIGITS: usize = 768;
 const WINDOWS_DECIMAL_EXPONENT_LIMIT: i32 = 5200;
 
+pub(super) struct FloatWordBindings {
+    pub(super) direct: Function,
+    pub(super) wrapped: Function,
+}
+
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
     state: SharedStartupState,
-) -> mlua::Result<Table> {
+) -> mlua::Result<(Table, FloatWordBindings)> {
     let string_state = Arc::clone(&state);
     let get_string = lua.create_function(
         move |lua, (name, default): (LuaString, Option<LuaString>)| {
@@ -35,11 +40,15 @@ pub(super) fn register(
     })?;
     let float_state = Arc::clone(&state);
     let get_float = lua.create_function(move |_, (name, default): (LuaString, i32)| {
-        let state = StartupState::read(&float_state);
-        Ok(state
-            .convar(c_string(&name.as_bytes()))
-            .and_then(parse_float)
-            .unwrap_or_else(|| f32::from_bits(default as u32)))
+        Ok(f32::from_bits(read_float_bits(
+            &float_state,
+            &name,
+            default,
+        )))
+    })?;
+    let float_state = Arc::clone(&state);
+    let get_float_word = lua.create_function(move |_, (name, default): (LuaString, i32)| {
+        Ok(read_float_bits(&float_state, &name, default) as i32)
     })?;
     let bool_state = Arc::clone(&state);
     let get_bool = lua.create_function(move |_, (name, default): (LuaString, i32)| {
@@ -61,10 +70,10 @@ pub(super) fn register(
         (0x7e8e_bfe5, get_bool.clone()),
         (0x009e_666d, get_float.clone()),
     ])?;
-    let (get_string, get_int, get_bool, get_float) = lua
+    let (get_string, get_int, get_bool, get_float, wrapped_float_word) = lua
         .load(
             r#"
-local get_string, get_int, get_bool, get_float, native_string, native_int, native_bool, native_float = ...
+local get_string, get_int, get_bool, get_float, get_float_word, native_string, native_int, native_bool, native_float = ...
 local fail = error
 
 local function wrap(getter, hash, convert_default)
@@ -80,15 +89,17 @@ end
 return wrap(get_string, "000000006ccd2564", native_string),
     wrap(get_int, "00000000935c0ab2", native_int),
     wrap(get_bool, "000000007e8ebfe5", native_bool),
-    wrap(get_float, "00000000009e666d", native_float)
+    wrap(get_float, "00000000009e666d", native_float),
+    wrap(get_float_word, "00000000009e666d", native_float)
 "#,
         )
         .set_name("Console variable natives")
-        .call::<(Function, Function, Function, Function)>((
+        .call::<(Function, Function, Function, Function, Function)>((
             get_string,
             get_int,
             get_bool,
             get_float,
+            get_float_word.clone(),
             string_argument(lua)?,
             scalar_argument(lua, 0x935c_0ab2)?,
             scalar_argument(lua, 0x7e8e_bfe5)?,
@@ -101,7 +112,20 @@ return wrap(get_string, "000000006ccd2564", native_string),
     globals.raw_set("GetConvarFloat", get_float)?;
 
     register_setters(lua, globals, state)?;
-    Ok(direct)
+    Ok((
+        direct,
+        FloatWordBindings {
+            direct: get_float_word,
+            wrapped: wrapped_float_word,
+        },
+    ))
+}
+
+fn read_float_bits(state: &SharedStartupState, name: &LuaString, default: i32) -> u32 {
+    StartupState::read(state)
+        .convar(c_string(&name.as_bytes()))
+        .and_then(parse_float)
+        .map_or(default as u32, f32::to_bits)
 }
 
 fn register_setters(lua: &Lua, globals: &Table, state: SharedStartupState) -> mlua::Result<()> {
