@@ -194,15 +194,33 @@ impl Replication {
                     uniqifier,
                     payload,
                 } => {
-                    if !is_stale
+                    let player = self.players.get_mut(&net_id)?;
+                    let (status, revision) = if is_stale {
+                        ("stale sync", 0)
+                    } else if let Some(entity) = self.entities.get_mut(&object_id)
                         && owns_id(object_id)
-                        && let Some(entity) = self.entities.get_mut(&object_id)
                         && entity.owner == net_id
                         && entity.uniqifier == uniqifier
-                        && entity.tree.update(&payload)
                     {
-                        entity.timestamp = self.players.get(&net_id)?.timestamp;
-                        entity.revision += 1;
+                        let status = if payload.is_empty() {
+                            "empty sync"
+                        } else if entity.tree.apply(UPDATE, &payload).is_some() {
+                            entity.timestamp = player.timestamp;
+                            entity.revision += 1;
+                            "accepted sync"
+                        } else {
+                            "invalid sync tree"
+                        };
+                        (status, entity.revision)
+                    } else {
+                        ("unowned sync", 0)
+                    };
+                    if self.trace_enabled && player.traced.insert(status) {
+                        eprintln!(
+                            "OneSync clone sync: player={net_id} object={object_id} bytes={} timestamp={} revision={revision} result={status}",
+                            payload.len(),
+                            player.timestamp
+                        );
                     }
                     acks.push(Ack::Sync {
                         object_id,
@@ -460,26 +478,22 @@ impl PlayerTree {
         Some(tree)
     }
 
-    fn update(&mut self, payload: &[u8]) -> bool {
-        self.apply(UPDATE, payload).is_some_and(|changed| changed)
-    }
-
-    fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<bool> {
+    fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<()> {
         if payload.is_empty() {
-            return Some(false);
+            return Some(());
         }
         let mut reader = Bits::new(payload);
         let additional = mode == UPDATE && reader.read(1)? != 0;
         let mut next = self.nodes.clone();
-        let changed = PLAYER_TREE.parse(&mut reader, mode, additional, &mut next)?;
-        if reader.remaining() > 8 || reader.read(reader.remaining())? != 0 {
+        PLAYER_TREE.parse(&mut reader, mode, additional, &mut next)?;
+        if reader.remaining() >= 8 {
             return None;
         }
         if next.iter().flatten().map(|node| node.len).sum::<usize>() > MAX_TREE_BITS {
             return None;
         }
         self.nodes = next;
-        Some(changed)
+        Some(())
     }
 
     fn encode(&self, mode: u8, first: bool) -> Option<Vec<u8>> {
@@ -602,20 +616,18 @@ impl Node {
         mode: u8,
         additional: bool,
         nodes: &mut [Option<NodeData>],
-    ) -> Option<bool> {
+    ) -> Option<()> {
         if self.modes & mode == 0 || (self.additional && !additional) {
-            return Some(false);
+            return Some(());
         }
         if self.gate & mode != 0 && reader.read(1)? == 0 {
-            return Some(false);
+            return Some(());
         }
         match self.kind {
             NodeKind::Group(children) => {
-                let mut changed = false;
                 for child in children {
-                    changed |= child.parse(reader, mode, additional, nodes)?;
+                    child.parse(reader, mode, additional, nodes)?;
                 }
-                Some(changed)
             }
             NodeKind::Data(index) => {
                 let len = reader.read(13)?;
@@ -623,14 +635,13 @@ impl Node {
                 for _ in 0..len {
                     output.write(1, reader.read(1)?);
                 }
-                let bits = output.bytes;
-                let changed = nodes[index]
-                    .as_ref()
-                    .is_none_or(|old| old.len != len || old.bits != bits);
-                nodes[index] = (len != 0).then_some(NodeData { bits, len });
-                Some(changed)
+                nodes[index] = (len != 0).then_some(NodeData {
+                    bits: output.bytes,
+                    len,
+                });
             }
         }
+        Some(())
     }
 
     fn emit(
@@ -777,9 +788,11 @@ mod tests {
         let mut read_create = BitReader::new(&create);
         assert_eq!(read_create.read(5), Some(0b11001));
         assert!(tree.encode(UPDATE, false).is_none());
-        assert!(tree.update(&client_update(0b10101)));
-        assert!(!tree.update(&client_update(0b10101)));
-        assert!(!tree.update(&[0b10110000]));
+        assert!(tree.apply(UPDATE, &client_update(0b10101)).is_some());
+        let mut repeated = client_update(0b10101);
+        *repeated.last_mut().unwrap() |= 1;
+        assert!(tree.apply(UPDATE, &repeated).is_some());
+        assert!(tree.apply(UPDATE, &[0b10110000]).is_none());
         let packet = tree.encode(UPDATE, false).unwrap();
         let mut reader = BitReader::new(&packet);
         assert_eq!(reader.read(1), Some(1));
@@ -830,6 +843,22 @@ mod tests {
         );
         assert_eq!(sync.entities[&24].revision, 2);
         assert_eq!(sync.entities[&24].timestamp, 50);
+
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![
+                ClientClone::Timestamp(51),
+                ClientClone::Frame(2),
+                ClientClone::Sync {
+                    object_id: 24,
+                    uniqifier: 14,
+                    payload: client_update(0b11011),
+                },
+            ]),
+            |_| true,
+        );
+        assert_eq!(sync.entities[&24].revision, 3);
+        assert_eq!(sync.entities[&24].timestamp, 51);
 
         let waiting = frame_records(&sync.frame(20, 51).unwrap());
         let mut reader = BitReader::new(&waiting);
