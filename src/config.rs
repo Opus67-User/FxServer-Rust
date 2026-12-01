@@ -132,6 +132,7 @@ impl StartupState {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
     pub(crate) bind: SocketAddr,
+    pub(crate) local_game: bool,
     pub(crate) resources_dir: PathBuf,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
@@ -148,6 +149,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
+            local_game: false,
             hostname: String::from("default FXServer"),
             gametype: None,
             mapname: None,
@@ -203,6 +205,19 @@ impl ServerConfig {
                 variables.insert(name.into(), value.clone());
             }
         }
+        if self.local_game {
+            for (name, value) in [
+                ("sv_lan", "true"),
+                ("sv_maxclients", "1"),
+                ("onesync_enabled", "false"),
+                ("sv_purelevel", "0"),
+                ("sv_scripthookallowed", "false"),
+                ("sv_enforcesteamauth", "false"),
+                ("sv_enhancedhostsupport", "false"),
+            ] {
+                variables.insert(name.into(), value.into());
+            }
+        }
         let value = console_bool(&variables["sv_enforcesteamauth"]);
         variables.insert("sv_enforcesteamauth".into(), value.to_string());
         variables.insert(
@@ -220,6 +235,10 @@ impl ServerConfig {
     }
 
     fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.local_game || self.bind.ip().to_canonical().is_loopback(),
+            "local_game requires a loopback bind address"
+        );
         ensure!(
             (1..=MAX_CLIENTS).contains(&self.max_clients),
             "max_clients must be between 1 and {MAX_CLIENTS}"
@@ -303,6 +322,10 @@ mod tests {
         let path = directory.path().join("server.toml");
 
         for (contents, field) in [
+            (
+                "local_game = true\nbind = '0.0.0.0:30120'",
+                "local_game requires a loopback bind address",
+            ),
             ("max_clients = 0", "max_clients"),
             ("max_clients = 2050", "max_clients"),
             ("resources_dir = ''", "resources_dir"),

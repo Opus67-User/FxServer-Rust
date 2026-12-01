@@ -1,35 +1,29 @@
 # FxServer-Rust
 
 A Rust server prototype that discovers FiveM resources, runs Lua server scripts
-at startup, and serves HTTP status. FiveM client connections and game
-synchronization are tracked in the [roadmap](TODO.md).
+at startup, serves status, and supports a playable local FiveM session with one
+player.
 
 ## Quick start
 
-### Play locally from FiveM on Windows
-
-The local multiplayer launcher runs official FXServer with the Cfx.re
-Freeroam resources. The Rust executable provides the separate Lua startup
-and HTTP status prototype.
-
-Extract the official FXServer artifact under
-`%LOCALAPPDATA%\FxServer-Rust\fxserver-38781` and clone the stock resources.
-The launcher also accepts explicit paths with `-Executable` and
-`-DataDirectory`. [Official FXServer setup](https://docs.fivem.net/docs/server-manual/setting-up-a-server-vanilla/) · [Windows build 38781](https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z)
+### Run the Rust server on Windows
 
 ```powershell
-git clone https://github.com/citizenfx/cfx-server-data.git "$env:LOCALAPPDATA\FxServer-Rust\server-data"
 pwsh -NoProfile -File .\tools\start-fivem.ps1
 ```
 
-Enter the Cfx.re server license key at the masked prompt, or supply
-`CFX_SERVER_LICENSE_KEY` in the process environment. The launcher writes
-its configuration in the external data directory and removes it when the
-process exits. Open the FiveM F8 console on the same PC and enter
-`connect 127.0.0.1:30120`. Both TCP and UDP bind to loopback. Press Ctrl+C
-in the server terminal to stop it. [FiveM Direct Connect](https://docs.fivem.net/docs/support/server-issues/#direct-connect-test)
+The launcher builds and starts the Rust server using `server.local-game.toml`.
+In FiveM, select **Connect to localhost on LAN**, or enter
+`connect 127.0.0.1:30120` in the F8 console. The bundled client resource spawns
+the player at Legion Square after the game loads.
 
-### Run the Rust prototype
+Local game mode binds TCP and UDP to loopback and accepts one player. Public
+sessions, multiplayer synchronization, and packaging arbitrary client
+resources remain on the [roadmap](TODO.md). Pass a different TOML file with
+`-Config`. See the [live client test](docs/local-fivem-session.md) for the
+build, configuration, and observed sequence.
+
+### Run with Cargo
 
 Install stable Rust and a C toolchain, then run from the repository root.
 
@@ -76,6 +70,7 @@ comparisons](docs/native-compatibility.md).
 | `/info.json` | Build, advertised variables, and started resources |
 | `/dynamic.json` | Server name, game mode, map, and advertised capacity |
 | `/players.json` | Empty player list in the startup prototype |
+| `POST /client` | Initial request validation and admission status |
 
 ## Performance benchmark
 

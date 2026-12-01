@@ -8,6 +8,7 @@ use axum::{
 };
 use serde_json::json;
 
+use super::discovery::Discovery;
 use crate::{
     config::{SharedStartupState, StartupState},
     hash::rage_hash,
@@ -20,7 +21,7 @@ struct StatusResponses {
 }
 
 impl StatusResponses {
-    fn new(state: SharedStartupState, started_resources: &[&str]) -> Self {
+    fn new(state: SharedStartupState, started_resources: &[&str]) -> (Self, Discovery) {
         let resources = std::iter::once("hardcap")
             .chain(
                 started_resources
@@ -40,23 +41,38 @@ impl StatusResponses {
         });
         let version = rage_hash(info.to_string().bytes()) & 0x7fff_ffff;
         info["version"] = json!(version);
+        let hostname = state.text_convar("sv_hostname");
+        let gametype = state.text_convar("gametype");
+        let mapname = state.text_convar("mapname");
+        let max_clients = state.text_convar("sv_maxclients");
+        let discovery = Discovery::new(
+            &hostname,
+            &gametype,
+            &mapname,
+            max_clients.clone(),
+            version as i32,
+        );
         let dynamic = json!({
-            "hostname": state.text_convar("sv_hostname"),
-            "gametype": state.text_convar("gametype"),
-            "mapname": state.text_convar("mapname"),
+            "hostname": hostname,
+            "gametype": gametype,
+            "mapname": mapname,
             "clients": 0,
             "iv": version.to_string(),
-            "sv_maxclients": state.text_convar("sv_maxclients"),
+            "sv_maxclients": max_clients,
         });
-        Self {
-            info: Bytes::from(info.to_string()),
-            dynamic: Bytes::from(dynamic.to_string()),
-        }
+        (
+            Self {
+                info: Bytes::from(info.to_string()),
+                dynamic: Bytes::from(dynamic.to_string()),
+            },
+            discovery,
+        )
     }
 }
 
-pub(super) fn router(state: SharedStartupState, started_resources: &[&str]) -> Router {
-    Router::new()
+pub(super) fn router(state: SharedStartupState, started_resources: &[&str]) -> (Router, Discovery) {
+    let (responses, discovery) = StatusResponses::new(state, started_resources);
+    let app = Router::new()
         .route(
             "/healthz",
             get(|| async {
@@ -67,7 +83,8 @@ pub(super) fn router(state: SharedStartupState, started_resources: &[&str]) -> R
             }),
         )
         .fallback(stock_status)
-        .with_state(StatusResponses::new(state, started_resources))
+        .with_state(responses);
+    (app, discovery)
 }
 
 async fn stock_status(
@@ -136,7 +153,7 @@ mod tests {
     #[test]
     fn serializes_fxserver_status_and_links_the_version_fields() -> anyhow::Result<()> {
         let config = crate::config::ServerConfig::default();
-        let responses =
+        let (responses, _) =
             StatusResponses::new(StartupState::new(&config), &["beta", "hardcap", "alpha"]);
         let mut info: Value = serde_json::from_slice(&responses.info)?;
         let dynamic: Value = serde_json::from_slice(&responses.dynamic)?;
@@ -172,7 +189,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let config = crate::config::ServerConfig::default();
-        let app = router(StartupState::new(&config), &[]);
+        let (app, _) = router(StartupState::new(&config), &[]);
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let response = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             let mut stream = TcpStream::connect(address)?;
