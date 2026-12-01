@@ -35,6 +35,9 @@ struct Session {
     token: String,
     token_hash: u32,
     peer: Option<SocketAddr>,
+    first_seen: Instant,
+    last_seen: Instant,
+    ping_ms: i32,
     expires: Instant,
     lifetime: Arc<()>,
 }
@@ -117,6 +120,7 @@ impl Sessions {
             if entries.slots[index].is_none() {
                 entries.order.insert(guid.to_string());
             }
+            let now = Instant::now();
             entries.slots[index] = Some(Session {
                 ip,
                 guid,
@@ -124,7 +128,10 @@ impl Sessions {
                 token: token.clone(),
                 token_hash,
                 peer: None,
-                expires: Instant::now() + JOIN_TIMEOUT,
+                first_seen: now,
+                last_seen: now,
+                ping_ms: -1,
+                expires: now + JOIN_TIMEOUT,
                 lifetime: Arc::new(()),
             });
             return Ok(token);
@@ -162,8 +169,10 @@ impl Sessions {
     ) -> Option<(u16, String)> {
         let mut entries = self.live_entries();
         let (index, session) = match_session(&mut entries.slots, peer, guid, token)?;
+        let now = Instant::now();
         session.peer = Some(peer);
-        session.expires = Instant::now() + CONNECTED_TIMEOUT;
+        session.last_seen = now;
+        session.expires = now + CONNECTED_TIMEOUT;
         Some((player_id(index), session.name.clone()))
     }
 
@@ -215,8 +224,29 @@ impl Sessions {
             return false;
         }
 
-        session.expires = Instant::now() + CONNECTED_TIMEOUT;
+        let now = Instant::now();
+        session.last_seen = now;
+        session.expires = now + CONNECTED_TIMEOUT;
         true
+    }
+
+    pub(super) fn update_player_pings(
+        &self,
+        pings: impl IntoIterator<Item = (u16, SocketAddr, Duration)>,
+    ) {
+        let mut pings = pings.into_iter().peekable();
+        if pings.peek().is_none() {
+            return;
+        }
+        let mut entries = self.live_entries();
+        for (id, address, ping) in pings {
+            if let Some(index) = id.checked_sub(1)
+                && let Some(Some(session)) = entries.slots.get_mut(usize::from(index))
+                && session.peer == Some(address)
+            {
+                session.ping_ms = ping.as_millis() as i32;
+            }
+        }
     }
 
     pub(super) fn connected_count(&self) -> usize {
@@ -276,6 +306,23 @@ impl Sessions {
 
     pub(crate) fn player_endpoint(&self, id: u16) -> Option<String> {
         self.connected_player(id, |session| session.ip.to_string())
+    }
+
+    pub(crate) fn player_ping(&self, id: u16) -> Option<i32> {
+        self.connected_player(id, |session| session.ping_ms)
+    }
+
+    pub(crate) fn player_last_message(&self, id: u16) -> Option<i32> {
+        self.connected_player(id, |session| session.last_seen.elapsed().as_millis() as i32)
+    }
+
+    pub(crate) fn player_time_online(&self, id: u16) -> Option<i32> {
+        self.connected_player(id, |session| {
+            session
+                .last_seen
+                .duration_since(session.first_seen)
+                .as_secs() as i32
+        })
     }
 
     fn connected_player<T>(&self, id: u16, read: impl FnOnce(&Session) -> T) -> Option<T> {
@@ -356,6 +403,39 @@ fn generate_token() -> Option<String> {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn tracks_last_message_online_time_and_peer_ping_independently() {
+        let sessions = Sessions::default();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let peer = SocketAddr::new(ip, 30121);
+        let other_port = SocketAddr::new(ip, 30122);
+        let token = sessions.admit(ip, 42, "Local".into()).unwrap();
+        assert_eq!(sessions.player_ping(1), None);
+        assert_eq!(sessions.player_last_message(1), None);
+        assert_eq!(sessions.player_time_online(1), None);
+        assert!(sessions.connect(peer, "42", &token).is_some());
+
+        let now = Instant::now();
+        {
+            let mut entries = sessions.live_entries();
+            let session = entries.slots[0].as_mut().unwrap();
+            session.first_seen = now - Duration::from_secs(8);
+            session.last_seen = now - Duration::from_secs(3);
+        }
+        sessions.update_player_pings([(1, peer, Duration::from_millis(32))]);
+        sessions.update_player_pings([(1, other_port, Duration::from_millis(400))]);
+        assert_eq!(sessions.player_ping(1), Some(32));
+        assert!(sessions.player_last_message(1).unwrap() >= 3000);
+        assert_eq!(sessions.player_time_online(1), Some(5));
+
+        assert!(sessions.touch(peer, 1));
+        assert!(sessions.player_time_online(1).unwrap() >= 8);
+        sessions.disconnect(peer, 1);
+        assert_eq!(sessions.player_ping(1), None);
+        assert_eq!(sessions.player_last_message(1), None);
+        assert_eq!(sessions.player_time_online(1), None);
+    }
 
     #[test]
     fn binds_token_to_guid_and_peer_until_disconnect() {

@@ -94,6 +94,21 @@ fn matches_stock_player_queries_without_a_session() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_connection_metrics_without_a_session() -> Result<()> {
+    let expected = include_str!("fixtures/player-connection-metrics-stock.txt")
+        .lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n");
+    check_reference_records(
+        "player-connection-metrics-parity.toml",
+        "CONNECTION-METRICS|",
+        &expected,
+        &["native 00000000427e8e6a: Argument at index 0 was null."],
+    )
+}
+
 fn check_reference_records(
     config: &str,
     marker: &str,

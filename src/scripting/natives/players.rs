@@ -1,12 +1,15 @@
 use std::{cell::RefCell, rc::Rc};
 
-use mlua::{Function, Lua, LuaString, Table, Value};
+use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::server::{PlayerSnapshot, Sessions};
 
 pub(super) const GUID_HASH: i64 = 0xe52d_9680;
 pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
+pub(super) const PING_HASH: i64 = 0xff12_90d4;
+pub(super) const LAST_MESSAGE_HASH: i64 = 0x427e_8e6a;
+pub(super) const TIME_ONLINE_HASH: i64 = 0x67d2_e605;
 
 pub(in crate::scripting) struct Players {
     sessions: Option<Sessions>,
@@ -101,35 +104,63 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
         })?,
     )?;
 
-    register_string_query(
+    register_query(
         lua,
         globals,
         players,
         "GetPlayerGuid",
         GUID_HASH,
-        Sessions::player_guid,
+        |sessions, id| sessions?.player_guid(id),
     )?;
-    register_string_query(
+    register_query(
         lua,
         globals,
         players,
         "GetPlayerEndpoint",
         ENDPOINT_HASH,
-        Sessions::player_endpoint,
-    )
+        |sessions, id| sessions?.player_endpoint(id),
+    )?;
+    for (name, hash, query, missing) in [
+        (
+            "GetPlayerPing",
+            PING_HASH,
+            Sessions::player_ping as fn(&Sessions, u16) -> Option<i32>,
+            0,
+        ),
+        (
+            "GetPlayerLastMsg",
+            LAST_MESSAGE_HASH,
+            Sessions::player_last_message,
+            i32::MAX,
+        ),
+        (
+            "GetPlayerTimeOnline",
+            TIME_ONLINE_HASH,
+            Sessions::player_time_online,
+            0,
+        ),
+    ] {
+        register_query(lua, globals, players, name, hash, move |sessions, id| {
+            sessions
+                .and_then(|sessions| query(sessions, id))
+                .unwrap_or(missing)
+        })?;
+    }
+    Ok(())
 }
 
-fn register_string_query(
+fn register_query<R: IntoLua>(
     lua: &Lua,
     globals: &Table,
     players: &Rc<Players>,
     name: &str,
     hash: i64,
-    query: fn(&Sessions, u16) -> Option<String>,
+    query: impl Fn(Option<&Sessions>, u16) -> R + 'static,
 ) -> mlua::Result<()> {
     let roster = Rc::clone(players);
     let lookup = lua.create_function(move |_, id: LuaString| {
-        Ok(player_id(&id.as_bytes()).and_then(|id| query(roster.sessions.as_ref()?, id)))
+        let id = player_id(&id.as_bytes()).unwrap_or_default();
+        Ok(query(roster.sessions.as_ref(), id))
     })?;
     let wrapped = lua
         .load(
