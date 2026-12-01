@@ -146,6 +146,15 @@ impl Sessions {
         true
     }
 
+    pub(super) fn cancel_pending(&self, peer: SocketAddr, guid: &str, token: &str) {
+        let mut entries = self.live_entries();
+        if let Some((index, session)) = match_session(&mut entries, peer, guid, token)
+            && session.peer.is_none()
+        {
+            entries[index] = None;
+        }
+    }
+
     pub(super) fn disconnect(&self, peer: SocketAddr, id: u16) {
         let Some(index) = id.checked_sub(1).map(usize::from) else {
             return;
