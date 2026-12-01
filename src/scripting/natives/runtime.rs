@@ -1,3 +1,5 @@
+use std::hash::{BuildHasher, RandomState};
+
 use mlua::{Function, Lua, LuaString, Table, ffi};
 
 use crate::{SERVER_START, hash::rage_hash};
@@ -54,6 +56,11 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<Function> {
     globals.raw_set(
         "GetGameTimer",
         lua.create_function(|_, ()| Ok(SERVER_START.elapsed().as_millis() as i64))?,
+    )?;
+    let instance_id = (RandomState::new().hash_one(()) & 0x7fff) as i32;
+    globals.raw_set(
+        "GetInstanceId",
+        lua.create_function(move |_, ()| Ok(instance_id))?,
     )?;
 
     let hash_bytes =
@@ -140,6 +147,27 @@ return timer
         let later = second.load("return GetGameTimer()").eval::<i64>()?;
         assert!(later >= initial + 20);
         assert!(first.load("return GetGameTimer()").eval::<i64>()? >= later);
+        Ok(())
+    }
+
+    #[test]
+    fn reports_one_stable_windows_range_instance_id_per_lua_vm() -> mlua::Result<()> {
+        for _ in 0..2 {
+            let lua = Lua::new();
+            register(&lua, &lua.globals())?;
+            lua.load(
+                r##"
+local instance = GetInstanceId()
+assert(math.type(instance) == "integer")
+assert(instance >= 0 and instance <= 32767)
+assert(select("#", GetInstanceId("ignored")) == 1)
+for _ = 1, 20 do
+    assert(GetInstanceId() == instance)
+end
+"##,
+            )
+            .exec()?;
+        }
         Ok(())
     }
 

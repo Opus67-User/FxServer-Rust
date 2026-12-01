@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The startup runtime exposes 40 of 385 named Lua bindings. The other 345 are pending.** The native
+**The startup runtime exposes 41 of 385 named Lua bindings. The other 344 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,9 +29,10 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 40 named Lua natives during resource startup. Each is checked individually in the inventory below.
-- [x] Compare all 50 checked-in Lua scenarios with equivalent resource registries against the reference executable.
+- [x] Expose 41 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
+- [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
 - [x] Compare resource enumeration in stock registry order with identical startup inputs, including a 73-resource cohort.
 - [x] Verify the upstream native inventory against the pinned FXServer artifact.
 - [x] Run the 23-case Lua probe against the actual reference executable and reproduce the resource count and ordering differences.
@@ -41,10 +42,12 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Resolve differences already measured
 
-- [ ] Define which stock built-ins the server distribution must provide and test their lifecycle. Windows parity tests supply the stock system resource directory for discovery.
+- [x] Identify the stock system resources and document their roles, discovery, and source-backed startup conditions. [System resources](docs/native-compatibility.md#bundled-system-resources)
+- [ ] Decide which stock built-ins to ship and verify their lifecycle. Windows parity tests supply the stock system resource directory for discovery.
 - [ ] Match indexed enumeration and snapshot refresh timing after live resource registry changes.
 - [ ] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes as each becomes usable.
-- [ ] Profile concurrent HTTP runs where the optimized build lost throughput. Repeat on the same host and retain both independent HTTP results and the native timing results.
+- [x] Repeat the concurrent HTTP and native workloads on one host with the old optimized and current releases. [Repeat benchmark](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
+- [ ] Profile the observed concurrent HTTP drops to isolate their cause.
 
 ## Resource lifecycle and script hosting
 
@@ -52,14 +55,14 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Resolve `dependency` and `provide` across start, stop, and restart. Compare dependency order, missing or cyclic dependencies, and selection when multiple resources provide the same alias. [Dependency loader][upstream-dependencies]
 - [ ] Enforce manifest `game` and `fx_version` requirements and the `/server`, `/onesync`, `/gameBuild`, and `/native` dependency constraints. Compare why accepted and rejected resources do or do not start. [Resource admission rules][upstream-resources]
 - [x] Expand local Lua script globs from `shared_script` and `server_script` at startup and verify the execution order against stock.
-- [ ] Resolve local `@resource/path` script references across resources. Compare execution in the consuming VM, resource names and export context, and how startup reports missing resources and files. [Script loader][upstream-script-loader]
+- [x] Load explicit local `@resource/path` Lua scripts into the consuming VM. Compare shared and server script order, resource identity, alias lookup, and continuation after a missing resource or file. [Script loader][upstream-script-loader]
 - [ ] Support resource build-task factories and gate startup on their callbacks. Verify when generated files become visible, how failed builds affect startup, and whether stopping the provider unregisters its factories. [Resource build tasks][upstream-build-tasks]
 - [ ] Add `Citizen.CreateThread`, `Wait`, and `SetTimeout` to the live Lua scheduler. Compare same-tick ordering, error handling, and cancellation of pending work on stop or restart. [Lua scheduler][upstream-scheduler]
 - [ ] Implement local event registration, removal, dispatch, and cancellation. Compare argument types, `source`, handler order, and which handlers continue after an error. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
 - [ ] Emit stock resource lifecycle events, including cancellable `onResourceStarting` and start and stop notifications. Compare event order and visible resource state from a separate resource during startup, rejection, stop, and restart. [Resource lifecycle][upstream-resource-lifecycle] · [Server resource commands][upstream-resources]
 - [ ] Implement manifest and runtime exports with cross-resource function references. Compare argument and return values across VMs, missing exports, and invalidation of references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
 - [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
-- [ ] Add CfxLua compatibility fixtures for vectors, MessagePack and JSON conversion, script loading, and error traces. Verify these through resources that exercise the Lua host. [Lua host][upstream-lua-host]
+- [x] Run a standalone CfxLua host fixture for vectors, MessagePack and JSON conversion, script loading, and error traces. Record the observed differences against stock. [Host probe](docs/native-compatibility.md#cfxlua-host-probe)
 
 ## Server configuration and administration
 
@@ -70,7 +73,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Native call bridge, console, and storage
 
-- [x] Dispatch all 40 existing startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
+- [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
+- [ ] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781.
 - [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer, vector, and object results.
 - [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
@@ -78,6 +82,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
 - [ ] Verify remaining floating-point conversion cases and complete typed reads for live console values.
 - [x] Share startup changes from `SetGameType`, `SetMapName`, `EnableEnhancedHostSupport`, `SetConvar`, and `SetConvarServerInfo` across Lua resources and publish the resulting HTTP status.
+- [x] Compare decimal startup convar boundaries, including long significands, exponent limits, signed zero, and rounding ties.
 - [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
 - [ ] Implement convar listener registration and removal. Compare notification arguments, callback behavior for no-op assignments, and listener cleanup on resource stop. [Console native handlers][upstream-console-natives]
 - [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
@@ -119,7 +124,9 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Release gates
 
-- [ ] Bind every canonical name and all four aliases in the pinned inventory. Run a runtime audit for missing names.
+- [x] Audit the checked canonical names against the functions registered in a startup Lua VM.
+- [x] Exercise the 19 startup query and file bindings from the dev compatibility batch in the checked-in stock comparison.
+- [ ] Bind every canonical name and all four aliases in the pinned inventory. Audit the full Lua surface.
 - [ ] Maintain a live comparison case for every implemented native. Cover ordinary input, edge input, and state transitions or client effects where applicable.
 - [ ] Pass the full reference comparison with equivalent configuration, resource registry, and client scenarios. Record the exact FXServer build, Rust revision, platform, and comparison output.
 - [ ] Keep a repeatable two-client test session for the shipped protocol and OneSync modes. Record the client build, fixtures, settings, and which normal and failure scenarios passed against stock.
@@ -297,7 +304,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetHeliThrottleControl`
 - [ ] `GetHeliYawControl`
 - [ ] `GetHostId`
-- [ ] `GetInstanceId`
+- [x] `GetInstanceId`
 - [ ] `GetInvokingResource`
 - [ ] `GetIsHeliEngineRunning`
 - [ ] `GetIsVehicleEngineRunning`

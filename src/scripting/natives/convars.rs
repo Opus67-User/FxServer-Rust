@@ -5,6 +5,9 @@ use mlua::{Function, Lua, LuaString, Table, Value};
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::config::{SharedStartupState, StartupState, console_decimal};
 
+const WINDOWS_DECIMAL_SIGNIFICAND_DIGITS: usize = 768;
+const WINDOWS_DECIMAL_EXPONENT_LIMIT: i32 = 5200;
+
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
@@ -234,6 +237,7 @@ fn parse_float(value: &[u8]) -> Option<f32> {
         end += 1;
         digits += 1;
     }
+    let integer_end = end;
     if bytes.get(end) == Some(&b'.') {
         end += 1;
         while bytes.get(end).is_some_and(u8::is_ascii_digit) {
@@ -259,11 +263,47 @@ fn parse_float(value: &[u8]) -> Option<f32> {
             end = exponent_start;
         }
     }
-    let parsed = value[..end].parse::<f32>().ok()?;
     let is_zero_literal = value[..significand_end]
         .bytes()
         .all(|byte| !byte.is_ascii_digit() || byte == b'0');
-    (parsed.is_finite() && (parsed != 0.0 || is_zero_literal)).then_some(parsed)
+    if is_zero_literal {
+        return Some(with_sign(0.0));
+    }
+
+    let exponent = &value[significand_end..end];
+    if let Some(exponent_digits) = exponent.get(1..)
+        && !exponent_digits.parse::<i32>().is_ok_and(|value| {
+            (-WINDOWS_DECIMAL_EXPONENT_LIMIT..=WINDOWS_DECIMAL_EXPONENT_LIMIT).contains(&value)
+        })
+    {
+        return None;
+    }
+
+    let value = &value[..end];
+    let parsed = if digits > WINDOWS_DECIMAL_SIGNIFICAND_DIGITS {
+        parse_long_decimal(value, integer_end, significand_end)?
+    } else {
+        value.parse::<f32>().ok()?
+    };
+    (parsed.is_finite() && parsed != 0.0).then_some(parsed)
+}
+
+fn parse_long_decimal(value: &str, integer_end: usize, significand_end: usize) -> Option<f32> {
+    let first_discarded = value[..significand_end]
+        .bytes()
+        .enumerate()
+        .filter(|(_, byte)| byte.is_ascii_digit())
+        .skip_while(|(_, byte)| *byte == b'0')
+        .nth(WINDOWS_DECIMAL_SIGNIFICAND_DIGITS);
+    let Some((cutoff, _)) = first_discarded else {
+        return value.parse().ok();
+    };
+
+    let discarded_integer_digits = integer_end.saturating_sub(cutoff);
+    let mut rounded = String::from(&value[..cutoff]);
+    rounded.extend(std::iter::repeat_n('0', discarded_integer_digits));
+    rounded.push_str(&value[significand_end..]);
+    rounded.parse().ok()
 }
 
 fn parse_hex_float(value: &str) -> Option<f32> {
@@ -347,6 +387,54 @@ mod tests {
     use std::collections::HashMap;
 
     use crate::config::ServerConfig;
+
+    #[test]
+    fn decimal_float_retains_the_stock_significant_digits() {
+        let midpoint = "1.000000059604644775390625";
+        let integer = midpoint.replace('.', "");
+        let retained_zeros = "0".repeat(767 - integer.len());
+        let leading_zeros = "0".repeat(810);
+        let cases = [
+            (format!("{midpoint}{retained_zeros}1"), 0x3f80_0001),
+            (format!("{midpoint}{retained_zeros}01"), 0x3f80_0000),
+            (
+                format!("-{leading_zeros}{midpoint}{retained_zeros}1"),
+                0xbf80_0001,
+            ),
+            (
+                format!(".{leading_zeros}{integer}{retained_zeros}1e811"),
+                0x3f80_0001,
+            ),
+            (format!("{integer}{retained_zeros}1e-767"), 0x3f80_0001),
+            (format!("{integer}{retained_zeros}01.99e-768"), 0x3f80_0000),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                parse_float(input.as_bytes()).map(f32::to_bits),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn decimal_float_checks_the_stock_exponent_limit_before_adjustment() {
+        for (exponent, expected) in [(5200, Some(1.0)), (5201, None)] {
+            let leading_zeros = "0".repeat(exponent - 1);
+            let trailing_zeros = "0".repeat(exponent);
+            assert_eq!(
+                parse_float(format!(".{leading_zeros}1e{exponent}").as_bytes()),
+                expected
+            );
+            assert_eq!(
+                parse_float(format!("1{trailing_zeros}e-{exponent}").as_bytes()),
+                expected
+            );
+        }
+        assert_eq!(
+            parse_float(b"-0e999999999").map(f32::to_bits),
+            Some(0x8000_0000)
+        );
+    }
 
     #[test]
     fn hex_float_rounds_once_to_the_stock_f32_bits() {

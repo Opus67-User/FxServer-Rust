@@ -11,6 +11,19 @@ ANSI_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 CASE_IDS = frozenset({
     "runtime.game_build",
     "runtime.game_build_count",
+    "runtime.timer_type",
+    "runtime.timer_count",
+    "runtime.timer_monotonic",
+    "runtime.instance_type",
+    "runtime.instance_count",
+    "runtime.instance_stable",
+    "runtime.instance_range",
+    "file.resource_path_leaf",
+    "file.missing_resource_path",
+    "file.contents",
+    "file.missing",
+    "file.stopped_resource_read",
+    "file.missing_resource_write",
     "convar.float_decimal",
     "convar.float_hex",
     "convar.float_hex_invalid",
@@ -61,6 +74,7 @@ CASE_IDS = frozenset({
     "convar.true_default",
 })
 PASS_GROUPS = frozenset({
+    "GetGameTimer, GetInstanceId, GetResourcePath, LoadResourceFile, SaveResourceFile",
     "GetGameBuildNumber, GetConvarFloat",
     "GetNumResourceMetadata, GetResourceMetadata",
     "IsDuplicityVersion, GetGameName, GetHashKey",

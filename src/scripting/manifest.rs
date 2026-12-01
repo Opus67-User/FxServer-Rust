@@ -110,7 +110,7 @@ setmetatable(globals, {
     .set_name("resource manifest metadata")
     .exec()?;
 
-    exec_file(&lua, path)?;
+    exec_file(&lua, path, None)?;
     let mut manifest = std::mem::take(&mut *metadata.borrow_mut());
     if path
         .file_name()
@@ -202,12 +202,7 @@ pub(super) fn script_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
     }
 }
 
-fn script_path(name: &str) -> mlua::Result<PathBuf> {
-    if name.starts_with('@') {
-        return Err(Error::runtime(format!(
-            "cross-resource script {name:?} is unsupported"
-        )));
-    }
+pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
     let mut path = PathBuf::new();
     for segment in name.split(['/', '\\']) {
         if segment.is_empty() || segment == ".." || segment.contains([':', '\0']) {
@@ -277,7 +272,6 @@ is_cfxv2('forged')
             ("dir\\..\\other.lua", "local relative path"),
             ("/etc/other.lua", "local relative path"),
             ("C:\\other.lua", "local relative path"),
-            ("@other/server.lua", "cross-resource script"),
             ("server.js", "must be a .lua file"),
         ] {
             let error = script_path(path).unwrap_err().to_string();
