@@ -15,7 +15,7 @@ tracked by the release gates below. See the
 
 ### Remaining 1.5× benchmark targets
 
-Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#integer-loop-batching-and-connection-experiments)
+Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#integer-loop-batching-and-connection-experiments) · [Plan for the four open targets](docs/performance-next-steps.md)
 
 - [x] Repeated model-name hashing and reads of distinct absent resource KVP keys.
 - [x] Integer Lua arithmetic with the normal instruction budget.
