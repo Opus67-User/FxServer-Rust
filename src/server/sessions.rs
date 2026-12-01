@@ -127,31 +127,23 @@ impl Sessions {
         guid: &str,
         token: &str,
     ) -> Option<(u16, String)> {
-        let guid = guid.parse::<u64>().ok()?;
-        let ip = peer.ip().to_canonical();
         let mut entries = self.live_entries();
-        if entries
-            .iter()
-            .flatten()
-            .any(|session| session.peer == Some(peer) && session.token != token)
-        {
-            return None;
-        }
-        let (index, session) = entries
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, entry)| Some((index, entry.as_mut()?)))
-            .find(|(_, session)| session.token == token)?;
-        if session.guid != guid
-            || session.ip != ip
-            || session.peer.is_some_and(|bound| bound != peer)
-        {
-            return None;
-        }
-
+        let (index, session) = match_session(&mut entries, peer, guid, token)?;
         session.peer = Some(peer);
         session.expires = Instant::now() + CONNECTED_TIMEOUT;
         Some((player_id(index), session.name.clone()))
+    }
+
+    pub(super) fn validate_pending(&self, peer: SocketAddr, guid: &str, token: &str) -> bool {
+        let mut entries = self.live_entries();
+        let Some((_, session)) = match_session(&mut entries, peer, guid, token) else {
+            return false;
+        };
+        if session.peer.is_some() {
+            return false;
+        }
+        session.expires = Instant::now() + JOIN_TIMEOUT;
+        true
     }
 
     pub(super) fn disconnect(&self, peer: SocketAddr, id: u16) {
@@ -220,6 +212,33 @@ impl Sessions {
     }
 }
 
+fn match_session<'a>(
+    entries: &'a mut [Option<Session>],
+    peer: SocketAddr,
+    guid: &str,
+    token: &str,
+) -> Option<(usize, &'a mut Session)> {
+    let guid = guid.parse::<u64>().ok()?;
+    let ip = peer.ip().to_canonical();
+    if entries
+        .iter()
+        .flatten()
+        .any(|session| session.peer == Some(peer) && session.token != token)
+    {
+        return None;
+    }
+    entries
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(index, entry)| Some((index, entry.as_mut()?)))
+        .find(|(_, session)| {
+            session.token == token
+                && session.guid == guid
+                && session.ip == ip
+                && session.peer.is_none_or(|bound| bound == peer)
+        })
+}
+
 fn player_id(index: usize) -> u16 {
     u16::try_from(index + 1).expect("player index is below the configured u16 capacity")
 }
@@ -262,6 +281,9 @@ mod tests {
         let hash = rage_hash(token.bytes());
         assert!(sessions.allows_token_hash(hash, peer));
         assert!(!sessions.allows_token_hash(hash, SocketAddr::new(remote_ip, 30121)));
+        assert!(!sessions.validate_pending(peer, "41", &token));
+        assert!(sessions.validate_pending(peer, "42", &token));
+        assert_eq!(sessions.connected_count(), 0);
         assert_eq!(sessions.connect(peer, "41", &token), None);
         assert_eq!(
             sessions.connect(peer, "42", &token),
