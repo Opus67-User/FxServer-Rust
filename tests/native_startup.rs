@@ -31,6 +31,44 @@ impl Drop for ServerProcess {
 }
 
 #[test]
+fn matches_stock_local_events_across_lua_resources() -> Result<()> {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/local-event-parity.toml");
+    let logs = tempfile::tempdir()?;
+    let log_path = logs.path().join("events.log");
+    let output = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(logs.path())
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(output)
+            .spawn()?,
+    );
+    let expected = include_str!("fixtures/local-event-stock.txt")
+        .lines()
+        .collect::<Vec<_>>();
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let contents = fs::read_to_string(&log_path)?;
+        let trace: Vec<_> = contents
+            .lines()
+            .filter_map(|line| line.strip_prefix("local-event ").map(|_| line.trim_end()))
+            .collect();
+        if trace.last() == Some(&"local-event complete 0") {
+            assert_eq!(trace, expected, "{contents}");
+            ensure!(contents.contains("expected local event fixture error"));
+            return Ok(());
+        }
+        ensure!(
+            server.0.try_wait()?.is_none() && Instant::now() < deadline,
+            "local event startup did not complete: {contents}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn runs_the_multi_native_lua_resource_through_the_server_cli() -> Result<()> {
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-parity.toml");
     let logs = tempfile::tempdir()?;

@@ -22,7 +22,7 @@ use crate::{
     resources::{ResourceCatalog, ResourceDefinition},
 };
 
-use self::natives::kvp::KvpStore;
+use self::natives::{events::Events, kvp::KvpStore};
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
@@ -45,6 +45,7 @@ struct ScriptResources {
     providers: HashMap<String, Vec<Rc<str>>>,
     names: Vec<Rc<str>>,
     has_snapshot: Cell<bool>,
+    events: Rc<Events>,
 }
 
 struct ScriptResource {
@@ -126,6 +127,7 @@ impl ScriptResources {
             providers,
             names,
             has_snapshot: Cell::new(false),
+            events: Rc::default(),
         }
     }
 

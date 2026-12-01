@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **41 of 385** canonical natives in
-the startup runtime. The other 344 are pending.
+The Rust server has named Lua bindings for **45 of 385** canonical natives in
+the startup runtime. The other 340 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -70,7 +70,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM registers named bindings and dispatches 41 hashes. The scheduler, event and export helpers remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The startup VM dispatches 45 native hashes and supports local event handlers. Scheduling, network events and exports remain pending in this runtime. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -361,7 +361,7 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 41 startup natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 45 startup natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`.
@@ -413,6 +413,36 @@ inside each test instance.
 
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).
+
+### Local Lua events
+
+The startup Lua host supports `AddEventHandler`, `RemoveEventHandler`, and
+`TriggerEvent` across resources. `CancelEvent`, `WasEventCanceled`,
+`RegisterResourceAsEventHandler`, and `TriggerEventInternal` also work through
+their pinned hashes. Each destination receives its own MessagePack-decoded
+arguments. Local delivery sets `source` to an empty string and restores the
+previous value afterward. Nested events have separate cancellation state.
+
+The Windows FXServer 38781 probe matched 29 ordered observations and one
+completion record. It covered binary strings, mixed tables, argument holes,
+numeric types, handler removal, errors followed by successful handlers,
+wildcard delivery, cancellation, and named and hash return slots. Both
+servers reported the deliberately failed callback. The Rust error log uses
+its regular Lua traceback formatting. The pinned behavior is in the
+[event natives](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/EventScriptFunctions.cpp)
+and [resource event dispatch](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceEventComponent.cpp).
+
+Run `cargo test --locked --test native_startup matches_stock_local_events_across_lua_resources`
+or `cargo run --locked -- tests/local-event-parity.toml`. On stock, copy
+`tests/fixtures/local_event_observer` and `tests/fixtures/local_event_driver`
+to the resources directory and start the observer before the driver.
+Compare normalized `local-event` records to
+`tests/fixtures/local-event-stock.txt`.
+
+The Rust host bounds MessagePack payloads to 1 MiB and bounds nested
+payloads and recursive dispatch. Yielding handlers, network delivery,
+resource-stop cleanup, and support for CfxLua vector and function-reference
+values remain pending.
 
 ## Reproduce the native parity probe
 

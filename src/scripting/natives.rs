@@ -1,5 +1,7 @@
 mod arguments;
 mod convars;
+mod event_payload;
+pub(super) mod events;
 mod invoke;
 pub(super) mod kvp;
 mod passwords;
@@ -26,6 +28,7 @@ pub(super) fn register(
     let hash_text = runtime::register(lua, &globals)?;
     let (direct, float_word) = convars::register(lua, &globals, state)?;
     passwords::register(lua, &globals)?;
+    events::register(lua, &globals, resource, &resources.events)?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     resource_files::register(lua, &globals, resource, resources, write_permissions)?;
     kvp::register(lua, &globals, resource, kvp_store)?;
