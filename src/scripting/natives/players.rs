@@ -13,6 +13,7 @@ pub(super) const TIME_ONLINE_HASH: i64 = 0x67d2_e605;
 pub(super) const NUM_IDENTIFIERS_HASH: i64 = 0xff7f_66ab;
 pub(super) const IDENTIFIER_HASH: i64 = 0x7302_dbcf;
 pub(super) const IDENTIFIER_BY_TYPE_HASH: i64 = 0xa61c_8fc6;
+pub(super) const PLAYER_FROM_BAG_HASH: i64 = 0xa561_35e0;
 
 pub(in crate::scripting) struct Players {
     sessions: Option<Sessions>,
@@ -155,7 +156,24 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
                 .unwrap_or(missing)
         })?;
     }
-    register_identifiers(lua, globals, players)
+    register_identifiers(lua, globals, players)?;
+
+    let roster = Rc::clone(players);
+    let lookup = lua.create_function(move |_, bag: LuaString| {
+        let player = bag
+            .as_bytes()
+            .strip_prefix(b"player:")
+            .and_then(player_id)
+            .filter(|&id| {
+                roster
+                    .sessions
+                    .as_ref()
+                    .is_some_and(|sessions| sessions.has_player(id))
+            });
+        Ok(player.unwrap_or_default())
+    })?;
+    let name = "GetPlayerFromStateBagName";
+    globals.raw_set(name, wrap_query(lua, lookup, name, PLAYER_FROM_BAG_HASH)?)
 }
 
 fn register_query<R: IntoLua>(

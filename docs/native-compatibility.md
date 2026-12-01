@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **86 of 385** canonical natives in
-the Lua runtime. The other 299 are pending.
+The Rust server has named Lua bindings for **87 of 385** canonical natives in
+the Lua runtime. The other 298 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -71,7 +71,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM dispatches 86 native hashes and runs basic Lua threads, timers, local events, and synchronous exports. Resource lifecycle scheduling, network events, and yielding exports remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM dispatches 87 native hashes and runs basic Lua threads, timers, local events, and synchronous exports. Resource lifecycle scheduling, network events, and yielding exports remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -384,7 +384,7 @@ remain untested. Existing stock RocksDB files require a separate migration.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 86 Lua natives by their pinned hashes.
+`Citizen.InvokeNative` exposes 87 Lua natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`. Colshape getters
@@ -585,6 +585,22 @@ The [stock trace](../tests/fixtures/player-session-identifiers-stock.txt)
 covers named and hash calls, index defaults and bounds, prefix matching,
 NUL truncation, and results after disconnect. All nine records and both
 null-argument diagnostics matched Windows FXServer 38781.
+
+### Player state bag name lookup
+
+`GetPlayerFromStateBagName` checks the case-sensitive `player:` prefix, reads
+the numeric network ID, and resolves it through the connected session
+registry. It returns an integer network ID or zero. The lookup works before
+any key exists in that bag. State bag storage, replication, and change
+handlers remain pending.
+
+The [fixture](../tests/fixtures/player_bag_lookup) checks the named and hash
+calls against a live GTA V Legacy 3889 client over IPv4 loopback. It covers
+prefix matching, whitespace, an explicit positive sign, a numeric suffix,
+NUL truncation, and lookup after disconnect. Connect at `PLAYER-BAG|ready`
+and disconnect after `PLAYER-BAG|progress` to reproduce the
+[stock trace](../tests/fixtures/player-bag-lookup-stock.txt). All seven
+records and the null-argument diagnostic matched Windows FXServer 38781.
 
 ### Local Lua events
 

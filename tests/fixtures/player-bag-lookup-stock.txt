@@ -1,0 +1,7 @@
+PLAYER-BAG|missing|integer=0|integer=0|integer=0|integer=0|integer=0
+PLAYER-BAG|ready|
+PLAYER-BAG|lookup|boolean=true|boolean=true|string=integer
+PLAYER-BAG|syntax|boolean=true|boolean=true|integer=0|integer=0|integer=0
+PLAYER-BAG|progress|
+PLAYER-BAG|disconnected|integer=0|integer=0
+PLAYER-BAG|complete|

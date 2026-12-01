@@ -61,6 +61,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x2347_3ea4, "GetPasswordHash", "s", "string"),
     (0xc8a9_ce08, "GetPlayerFromIndex", "n", "string"),
     (
+        super::players::PLAYER_FROM_BAG_HASH,
+        "GetPlayerFromStateBagName",
+        "s",
+        "int32",
+    ),
+    (
         super::players::ENDPOINT_HASH,
         "GetPlayerEndpoint",
         "s",

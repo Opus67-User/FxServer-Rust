@@ -124,6 +124,21 @@ fn matches_stock_identifiers_without_a_session() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_player_bag_lookup_without_a_session() -> Result<()> {
+    let expected = include_str!("fixtures/player-bag-lookup-stock.txt")
+        .lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n");
+    check_reference_records(
+        "player-bag-lookup-parity.toml",
+        "PLAYER-BAG|",
+        &expected,
+        &["native 00000000a56135e0: Argument at index 0 was null."],
+    )
+}
+
 fn check_reference_records(
     config: &str,
     marker: &str,
