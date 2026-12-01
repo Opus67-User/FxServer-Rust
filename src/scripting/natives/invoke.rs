@@ -22,6 +22,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xe8ea_a18b, "GetGameName", "", "string"),
     (0xa4ea_0691, "GetGameTimer", "", "int64"),
     (0x98ef_f6f1, "GetHashKey", "s", "int32"),
+    (0x9f1c_4383, "GetInstanceId", "", "int32"),
     (0x0776_e864, "GetNumResourceMetadata", "ss", "int32"),
     (0x0863_f27b, "GetNumResources", "", "int32"),
     (0x2347_3ea4, "GetPasswordHash", "s", "string"),

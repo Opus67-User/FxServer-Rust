@@ -36,6 +36,27 @@ print("HASH-PROBE|resource-count|boolean=true")
 local timer = invoke(0xA4EA0691, long)
 assert(math.type(timer) == "integer" and timer >= 0 and GetGameTimer() >= timer)
 print("HASH-PROBE|timer|boolean=true")
+local instance_hash = 0x9F1C4383
+local instance = GetInstanceId()
+
+local function check_instance(case, expected_type, expected, ...)
+    local result = table.pack(invoke(...))
+    local value = result[1]
+    assert(result.n == 1 and (math.type(value) or type(value)) == expected_type and value == expected, case)
+    print("HASH-PROBE|instance-" .. case .. "|boolean=true")
+end
+
+assert(math.type(instance) == "integer" and instance >= 0 and instance <= 32767)
+local implicit_instance = instance ~= 0 and instance or false
+check_instance("default", type(implicit_instance) == "number" and "integer" or "boolean",
+    implicit_instance, instance_hash)
+check_instance("integer", "integer", instance, instance_hash, integer)
+check_instance("long", "integer", instance, instance_hash, long)
+check_instance("float", "float", instance * (2 ^ -149), instance_hash, float)
+check_instance("extra-argument", "integer", instance, instance_hash, 123, integer)
+check_instance("string-hash", "integer", instance, "0x9F1C4383", integer)
+check_instance("last-marker", "integer", instance, instance_hash, float, integer)
+check_instance("repeat", "integer", instance, instance_hash, integer)
 check("hash-int", "integer", -1216765807, 0x98EFF6F1, "AdDeR", integer)
 check("hash-long", "integer", 3078201489, 0x98EFF6F1, "AdDeR", long)
 check("hash-nul", "integer", -1216765807, 0x98EFF6F1, "adder\0ignored", integer)
