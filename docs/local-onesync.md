@@ -124,6 +124,43 @@ health. In the single-shot run using these same delay settings, 16 UDP
 discovery replies measured 168–232 ms RTT. These timings describe this
 local test setup and include client and test overhead.
 
+## Player pistol impacts
+
+The local OneSync preset starts the `rust_pistol` client resource. When
+a player on foot fires a `WEAPON_PISTOL`, the resource takes the impact
+point from the shooter's game after a round is spent. The server sends
+that point reliably to the other client after checking it against the
+sender's replicated position. The observer places a small
+non-looping impact effect at the same coordinates. Bullet simulation and
+damage remain in the game's existing OneSync path.
+
+Run the server with `live-onesync-probe` and start two GTA V Legacy 3889
+clients. The probe equips a pistol, puts one round in its magazine, and
+makes the local player ped fire. It waits for the observed ammunition
+decrement and compares the shooter's native impact result with the point
+accepted by the observer's particle-effect call.
+
+```powershell
+pwsh -NoProfile -File .\tools\live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30124 -ExpectedGameBuild 3889 -VerifyPistol
+```
+
+In the baseline probe, the remote ped held the pistol, but
+`GetPedLastWeaponImpactCoord` returned a point only for the local shooter.
+The synchronized impact provides a common visual endpoint. Peer-side
+native bullet collision remains unverified.
+
+On 2026-12-01, the loopback run with two live 3889 clients recorded the
+same coordinates on the shooter and observer at four decimal places
+(`-1348.6260, -3058.1714, 12.9444`). The observer logged the point after
+the game accepted the particle-effect call. A second debug run with
+200 ms nominal RTT, 15 ms per-direction jitter and 1% configured UDP
+loss also returned zero coordinate difference for a different shot
+(`-1350.0956, -3061.3455, 13.1404`).
+The release build passed with the same delay settings and recorded
+`-1350.1757, -3061.4565, 13.1493` on both clients. Reuse the loopback
+UDP proxy above with `--delay 100 --jitter 15 --loss 1` and point
+`-VerifyPistol` at its listening port to repeat the delayed test.
+
 ## Network time on Windows
 
 OneSync admission, time-sync replies, and server clone frames use the Windows

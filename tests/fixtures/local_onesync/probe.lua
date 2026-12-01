@@ -2,6 +2,9 @@ local model = GetHashKey('blista')
 local spawn = vector3(195.17, -933.77, 30.69)
 local carStart = vector3(188.0, -922.0, 30.7)
 local carEnd = vector3(180.0, -913.0, 30.7)
+local pistol = GetHashKey('WEAPON_PISTOL')
+local pistolOrigin = vector3(-1337.0, -3044.0, 14.0)
+local pistolTarget = vector3(-1337.0, -3029.0, 12.9)
 
 local function mark(name, value)
     print(('[OneSync probe] %s %s'):format(name, value))
@@ -23,11 +26,74 @@ local function remote()
         if player ~= PlayerId() then
             local ped = GetPlayerPed(player)
             if DoesEntityExist(ped) then
-                return ped
+                return ped, player
             end
         end
     end
 end
+
+local function pistolImpact(ped)
+    local hit, coords = GetPedLastWeaponImpactCoord(ped)
+    if hit then
+        return ('%.4f %.4f %.4f'):format(coords.x, coords.y, coords.z)
+    end
+end
+
+RegisterCommand('rust_pistol_range', function(_, args)
+    CreateThread(function()
+        local ped = PlayerPedId()
+        local side = args[1] == 'observer' and 5.0 or 0.0
+        SetEntityCoordsNoOffset(ped, pistolOrigin.x + side, pistolOrigin.y, pistolOrigin.z, false, false, true)
+        SetEntityHeading(ped, 0.0)
+        local loaded = waitFor(12000, function()
+            RequestCollisionAtCoord(pistolTarget.x, pistolTarget.y, pistolTarget.z)
+            return HasCollisionLoadedAroundEntity(ped)
+        end)
+        if args[1] == 'shooter' then
+            GiveWeaponToPed(ped, pistol, 2, false, true)
+            SetCurrentPedWeapon(ped, pistol, true)
+            SetPedAmmo(ped, pistol, 2)
+            SetAmmoInClip(ped, pistol, 1)
+            TaskAimGunAtCoord(ped, pistolTarget.x, pistolTarget.y, pistolTarget.z, 5000, false, false)
+        end
+        mark('pistol-range', loaded and 'ready' or 'collision-timeout')
+    end)
+end, false)
+
+RegisterCommand('rust_pistol_fire', function()
+    CreateThread(function()
+        local ped = PlayerPedId()
+        local before = GetAmmoInPedWeapon(ped, pistol)
+        TaskShootAtCoord(ped, pistolTarget.x, pistolTarget.y, pistolTarget.z, 850,
+            GetHashKey('FIRING_PATTERN_SINGLE_SHOT'))
+        local started = GetGameTimer()
+        local impact
+        repeat
+            if before == 2 and GetAmmoInPedWeapon(ped, pistol) == 1 then
+                impact = pistolImpact(ped)
+            end
+            Wait(0)
+        until impact or GetGameTimer() - started >= 5000
+        mark('pistol-local', impact or ('timeout ammo=%d selected=%s'):format(
+            GetAmmoInPedWeapon(ped, pistol), GetSelectedPedWeapon(ped)))
+    end)
+end, false)
+
+local expectedShooter
+
+RegisterCommand('rust_pistol_observe', function()
+    local _, player = remote()
+    if player then
+        expectedShooter = GetPlayerServerId(player)
+    end
+end, false)
+
+AddEventHandler('rustPistol:rendered', function(shooter, x, y, z)
+    if shooter == expectedShooter then
+        mark('pistol-remote-rendered', ('%.4f %.4f %.4f'):format(x, y, z))
+        expectedShooter = nil
+    end
+end)
 
 RegisterCommand('rust_onesync_population', function()
     CreateThread(function()

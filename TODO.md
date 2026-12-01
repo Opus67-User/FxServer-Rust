@@ -101,6 +101,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Verify that two live GTA V Legacy 3889 clients spawn and observe each other through the Rust loopback server in OneSync mode. [Live verification](docs/local-onesync.md#windows-live-verification)
 - [x] Verify automobile creation and position updates, player ladder ascent, and game-generated ped replication between two live GTA V Legacy 3889 clients. [Entity probe](docs/local-onesync.md#entity-probe-results)
 - [x] Verify a client-owned car handoff and a mounted vehicle weapon's remote damage with two live GTA V Legacy 3889 clients under injected delay and loss. [Driving probe](docs/local-onesync.md#driving-probe-results)
+- [x] Verify that the effect from a real player pistol shot appears at the shooter-reported impact coordinates on a second live 3889 client. [Pistol probe](docs/local-onesync.md#player-pistol-impacts)
+- [ ] Compare native remote pistol bullet collision and damage with the shooter's impact result.
 - [ ] Verify OneSync spawn and mutual visibility on other supported GTA V builds.
 - [ ] Verify signed admission with a registered Cfx.re server and compare incompatible build or protocol responses and cleanup when a client cancels or loses the connection during setup. [Connection method][upstream-connect] · [Game server][upstream-game-server]
 - [ ] Implement `playerConnecting` deferrals and cancellation. Compare accept and reject outcomes, multi-resource progress, handover data, and the transition from a temporary `source` to the joined player ID. [Connection method][upstream-connect] · [Deferrals][upstream-deferrals]

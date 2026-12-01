@@ -15,7 +15,7 @@ use tokio::{
 
 use super::{
     discovery::Discovery,
-    onesync::{GAME_EVENT_MESSAGE, OneSync, control},
+    onesync::{GAME_EVENT_MESSAGE, OneSync, control, pistol},
     sessions::Sessions,
 };
 use crate::{SERVER_START, hash::rage_hash};
@@ -85,6 +85,7 @@ struct GamePeer {
     waiting: Option<WaitingConnection>,
     last_packet: Instant,
     last_frame: Instant,
+    last_pistol_impact: Option<Instant>,
     routes: RouteStats,
 }
 
@@ -176,6 +177,7 @@ impl GameHost {
                             waiting: None,
                             last_packet: Instant::now(),
                             last_frame: Instant::now(),
+                            last_pistol_impact: None,
                             routes: RouteStats::default(),
                         },
                     );
@@ -262,6 +264,8 @@ impl GameHost {
             }
         } else if kind == packet_type(GAME_EVENT_MESSAGE) {
             self.route_game_event(source, body);
+        } else if kind == packet_type(pistol::SERVER_EVENT) {
+            self.route_pistol_impact(peer, source, body);
         } else if let Some(onesync) = &mut self.onesync {
             if kind == packet_type("msgRoute") {
                 let Some((u16::MAX, payload)) = read_route(body) else {
@@ -276,6 +280,37 @@ impl GameHost {
             } else if kind == packet_type("gameStateNAck") {
                 onesync.nack(source, packet);
             }
+        }
+    }
+
+    fn route_pistol_impact(&mut self, peer: PeerID, source: u16, body: &[u8]) {
+        let Some([x, y, z]) = self
+            .onesync
+            .as_ref()
+            .and_then(|sync| sync.pistol_impact(source, body))
+        else {
+            return;
+        };
+        let Some(sender) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        if sender
+            .last_pistol_impact
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(60))
+        {
+            return;
+        }
+        sender.last_pistol_impact = Some(Instant::now());
+        let args =
+            rmp_serde::to_vec(&(source, x, y, z)).expect("pistol impact serializes to MessagePack");
+        let packet = client_event(pistol::RENDER_EVENT, &args);
+        for (&target, state) in &self.peers {
+            if target != peer && state.player.is_some() {
+                let _ = self.host.peer_mut(target).send(GAME_CHANNEL, &packet);
+            }
+        }
+        if self.trace_enabled {
+            eprintln!("OneSync pistol impact: shooter={source} point={x:.4},{y:.4},{z:.4}");
         }
     }
 
@@ -744,13 +779,17 @@ fn player_event(event: &[u8], player: &Player) -> Packet {
         player.slot.map_or(u32::MAX, u32::from),
     ))
     .expect("player fields serialize to MessagePack");
+    client_event(event, &args)
+}
+
+fn client_event(event: &[u8], args: &[u8]) -> Packet {
     message(
         "msgNetEvent",
         &[
             &u16::MAX.to_le_bytes(),
             &(event.len() as u16).to_le_bytes(),
             event,
-            &args,
+            args,
         ],
     )
 }

@@ -7,7 +7,8 @@ param(
     [ValidateRange(1, 600)]
     [int]$TimeoutSeconds = 120,
     [switch]$VerifyEntities,
-    [switch]$VerifyDriving
+    [switch]$VerifyDriving,
+    [switch]$VerifyPistol
 )
 
 $ErrorActionPreference = 'Stop'
@@ -184,11 +185,11 @@ if (![Net.IPEndPoint]::TryParse($ServerAddress, [ref]$gameAddress) -or
     ![Net.IPAddress]::IsLoopback($gameAddress.Address) -or $gameAddress.Port -eq 0) {
     throw 'ServerAddress must be a loopback IP endpoint with a nonzero port.'
 }
-if (($VerifyEntities -or $VerifyDriving) -and $ExpectedGameBuild -ne 3889) {
+if (($VerifyEntities -or $VerifyDriving -or $VerifyPistol) -and $ExpectedGameBuild -ne 3889) {
     throw 'The entity probe requires -ExpectedGameBuild 3889.'
 }
-if ($VerifyEntities -and $VerifyDriving) {
-    throw 'Run the entity and driving probes in separate sessions.'
+if (@($VerifyEntities, $VerifyDriving, $VerifyPistol).Where({ $_ }).Count -gt 1) {
+    throw 'Run each probe in a separate session.'
 }
 
 $first = Get-LegacyClient -Port 29200 -LogDirectory $ClientLogDirectory
@@ -320,6 +321,36 @@ if ($VerifyDriving) {
     $result.TakeoverDriver = $second.PlayerId
     $result.WeaponTargetId = [int]$second.Measurements['weapon-target']
     $result.WeaponEngineHealth = $second.Measurements['weapon-hit']
+}
+
+if ($VerifyPistol) {
+    $both = @($first, $second)
+    Invoke-ClientCommand $second 'rust_pistol_range observer'
+    Invoke-ClientCommand $first 'rust_pistol_range shooter'
+    Wait-ClientCondition -Clients $both -Expected 'both clients at the pistol range' -Condition {
+        (Read-ProbeMeasurement $first 'pistol-range' '^ready$') -and
+            (Read-ProbeMeasurement $second 'pistol-range' '^ready$')
+    }
+
+    Invoke-ClientCommand $second 'rust_pistol_observe'
+    Invoke-ClientCommand $first 'rust_pistol_fire'
+    $xyz = '^-?[0-9]+\.[0-9]+ -?[0-9]+\.[0-9]+ -?[0-9]+\.[0-9]+$'
+    Wait-ClientCondition -Clients $both -Expected 'the pistol impact and its remote effect' -Condition {
+        (Read-ProbeMeasurement $first 'pistol-local' $xyz) -and
+            (Read-ProbeMeasurement $second 'pistol-remote-rendered' $xyz)
+    }
+    $localPoint = $first.Measurements['pistol-local']
+    $remotePoint = $second.Measurements['pistol-remote-rendered']
+    $local = $localPoint.Split(' ') | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) }
+    $remote = $remotePoint.Split(' ') | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) }
+    $distance = [Math]::Sqrt([Math]::Pow($local[0] - $remote[0], 2) +
+        [Math]::Pow($local[1] - $remote[1], 2) + [Math]::Pow($local[2] - $remote[2], 2))
+    if ($distance -ne 0) {
+        throw "The pistol impacts differed by $distance m. Shooter: $localPoint, observer: $remotePoint."
+    }
+    $result.PistolLocal = $localPoint
+    $result.PistolRemote = $remotePoint
+    $result.PistolImpactDeltaMeters = $distance
 }
 
 [pscustomobject]$result

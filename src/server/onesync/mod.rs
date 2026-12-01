@@ -1,6 +1,7 @@
 mod codec;
 pub(super) mod control;
 mod events;
+pub(super) mod pistol;
 mod population;
 mod replication;
 
@@ -91,6 +92,14 @@ impl OneSync {
                 .vehicle
                 .is_none_or(|id| self.replication.can_request_control(sender, target, id)))
         .then(|| (event.event(), event.name))
+    }
+
+    pub(super) fn pistol_impact(&self, player: u16, body: &[u8]) -> Option<[f32; 3]> {
+        let (_, position) = self
+            .replication
+            .player_positions()
+            .find(|&(id, _)| id == player)?;
+        pistol::impact(body, position)
     }
 
     pub(super) fn nack(&mut self, player: u16, packet: &[u8]) {

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
 pub(super) const SPAWN_RESOURCE: &str = "rust_spawn";
+const PISTOL_RESOURCE: &str = "rust_pistol";
 const ARCHIVE_NAME: &str = "resource.rpf";
 const SECTOR_SIZE: usize = 2048;
 const SPAWN_FILES: [(&str, &[u8]); 2] = [
@@ -15,6 +16,18 @@ const SPAWN_FILES: [(&str, &[u8]); 2] = [
     ("spawn.lua", include_bytes!("client_resources/spawn.lua")),
 ];
 static SPAWN_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| archive(SPAWN_FILES));
+static PISTOL_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
+    archive([
+        (
+            "fxmanifest.lua",
+            include_bytes!("client_resources/pistol/fxmanifest.lua"),
+        ),
+        (
+            "pistol.lua",
+            include_bytes!("client_resources/pistol/pistol.lua"),
+        ),
+    ])
+});
 #[cfg(feature = "live-onesync-probe")]
 const PROBE_RESOURCE: &str = "rust_onesync_probe";
 #[cfg(feature = "live-onesync-probe")]
@@ -40,7 +53,7 @@ fn archive<const N: usize>(files: [(&str, &[u8]); N]) -> (Bytes, String) {
     (Bytes::from(archive), hash)
 }
 
-pub(super) fn configuration(file_server: &str, filter: Option<&str>) -> Value {
+pub(super) fn configuration(file_server: &str, filter: Option<&str>, onesync: bool) -> Value {
     let requested = filter
         .unwrap_or_default()
         .split(';')
@@ -48,11 +61,13 @@ pub(super) fn configuration(file_server: &str, filter: Option<&str>) -> Value {
     let requested = requested.collect::<Vec<_>>();
     let packaged = [
         (SPAWN_RESOURCE, &SPAWN_ARCHIVE),
+        (PISTOL_RESOURCE, &PISTOL_ARCHIVE),
         #[cfg(feature = "live-onesync-probe")]
         (PROBE_RESOURCE, &PROBE_ARCHIVE),
     ];
     let resources = packaged
         .into_iter()
+        .filter(|(name, _)| *name != PISTOL_RESOURCE || onesync)
         .filter(|(name, _)| requested.is_empty() || requested.contains(name))
         .map(|(name, archive)| {
             json!({
@@ -71,6 +86,7 @@ pub(super) fn download(resource: &str, file: &str) -> Option<Bytes> {
     }
     match resource {
         SPAWN_RESOURCE => Some(SPAWN_ARCHIVE.0.clone()),
+        PISTOL_RESOURCE => Some(PISTOL_ARCHIVE.0.clone()),
         #[cfg(feature = "live-onesync-probe")]
         PROBE_RESOURCE => Some(PROBE_ARCHIVE.0.clone()),
         _ => None,
@@ -121,7 +137,7 @@ mod tests {
     #[test]
     fn configuration_hash_matches_the_archive_and_filters_use_stock_empty_segments() {
         let file_server = "http://127.0.0.1:30120/files";
-        let response = configuration(file_server, None);
+        let response = configuration(file_server, None, false);
         let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME).unwrap();
         assert_eq!(response["fileServer"], file_server);
         assert_eq!(response["resources"][0]["name"], SPAWN_RESOURCE);
@@ -137,15 +153,23 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(hash.len(), 40);
         assert_eq!(digest, Sha1::digest(&archive).as_slice());
-        assert_eq!(configuration(file_server, Some("")), response);
-        assert_eq!(configuration(file_server, Some(";other")), response);
+        assert_eq!(configuration(file_server, Some(""), false), response);
+        assert_eq!(configuration(file_server, Some(";other"), false), response);
         assert_eq!(
-            configuration(file_server, Some("other;rust_spawn"))["resources"],
+            configuration(file_server, Some("other;rust_spawn"), false)["resources"],
             json!([response["resources"][0]])
         );
         assert_eq!(
-            configuration(file_server, Some("other;;rust_spawn"))["resources"],
+            configuration(file_server, Some("other;;rust_spawn"), false)["resources"],
             json!([])
+        );
+        assert_eq!(
+            configuration(file_server, Some(PISTOL_RESOURCE), false)["resources"],
+            json!([])
+        );
+        assert_eq!(
+            configuration(file_server, Some(PISTOL_RESOURCE), true)["resources"][0]["name"],
+            PISTOL_RESOURCE
         );
         assert!(download("example", ARCHIVE_NAME).is_none());
         assert!(download(SPAWN_RESOURCE, "../resource.rpf").is_none());

@@ -97,7 +97,11 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                 (Some((sessions, ConnectInfo(peer))), Some(token))
                     if sessions.authorizes_http(peer.ip(), token) =>
                 {
-                    client_resources::configuration(&state.file_server, field(&fields, "resources"))
+                    client_resources::configuration(
+                        &state.file_server,
+                        field(&fields, "resources"),
+                        state.onesync,
+                    )
                 }
                 _ => error("Invalid client."),
             };
