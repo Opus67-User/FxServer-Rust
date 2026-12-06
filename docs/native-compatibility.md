@@ -741,12 +741,46 @@ builds, and event and export transfers across a restart. The Rust suite
 also checks seven previously recorded scheduler rows, 29 local-event
 observations and one completion marker, and 27 export observations and
 one completion marker against the stored Windows FXServer 38781 records.
-The new live scenarios still need an FXServer 38781 capture. The stock
-binary exited at the license gate before running Lua with
-`CFX_BENCH_LICENSE_KEY` unset. Alias tie-breaking and exact frame timing
-for yielding exports remain unmeasured on stock. Vectors use userdata with
-Cfx-facing types and MessagePack tags, with full CfxLua primitive behavior
-still pending.
+
+The live comparison ran the same Lua fixtures against the authenticated
+Windows FXServer 38781 build and the Rust release at `f65e740`. Both ran
+on IPv4 loopback with OneSync off, game build 3889, and the same reference
+system resources. The stock command driver called `ExecuteCommand` with
+an ACE grant scoped to the driver. Rust received the same commands on
+standard input. Both granted the build provider permission to write to the
+generated resource. The capture preserves Lua record order within each
+command phase, selected diagnostic text, and resource membership from
+`/info.json`. [Ordered records from both servers](../tests/fixtures/resource-lifecycle-live-38781.json)
+
+| Fixture | Ordered matches | Observed result |
+| --- | ---: | --- |
+| Lifecycle commands and events | 67 / 67 | Category commands, cancellation, visible states, reload after a move, retention after deletion, and status membership matched. |
+| Dependencies and admission | 21 / 21 | Dependency and cycle order, provider restart, and five rejection diagnostics matched. Both selected `provider_one` in this discovery order. |
+| Build-task factories | 11 / 12 | Both loaded the generated Lua file, rejected the failed build, and started it after the factory owner stopped. The resumed dependant's assertion failed on stock and printed its success marker on Rust. |
+| Callable and vector transfers | 4 / 5 | Both transferred the expected values and rejected the old callback after restart. Stock completed the export before the local event on initial startup. Rust completed the event first. The three restart records matched in order. |
+| Scheduler | 7 / 7 | The timer cancellation result, thread handle type, two waits, and nested timeout matched. |
+
+The matched-configuration run produced 110 ordered matches out of 112
+records on each server and 12 exact phases out of 14. A supplemental probe
+observed `starting` on stock and `started` on Rust for the generated
+dependency while the waiting script ran. It also confirmed that both
+accepted `/gameBuild:3889` and rejected `/gameBuild:4000` with the same
+requirement diagnostic. The same export and event order difference
+appeared in the initial run. That run also showed why the explicit OneSync
+setting matters. Stock admitted the OneSync-constrained resource with its
+default configuration. Both rejected it after OneSync was explicitly
+disabled on stock.
+
+For a repeat capture, copy the resource declarations and Lua bodies from
+`tests/resource_lifecycle.rs` to an isolated resource directory and apply
+the commands in fixture order. The scheduler script is
+`tests/fixtures/roster_scheduler_parity/probe.lua`. Provide the stock
+registration key through `CFX_BENCH_LICENSE_KEY` and use a temporary config
+outside the repository. Start stock with `+set onesync off` before the
+config, and use the same game build and system resources in Rust. Compare
+the prefixed Lua records and the HTTP resource membership at each phase.
+These runs exercise the Lua vector and callable wire values. Full CfxLua
+primitive behavior remains pending.
 
 ## Reproduce the native parity probe
 
