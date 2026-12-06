@@ -16,7 +16,8 @@ pub(crate) use self::registry_order::RegistryOrder;
 #[derive(Debug)]
 pub(crate) struct ResourceCatalog {
     resources: BTreeMap<String, Rc<ResourceDefinition>>,
-    registry_names: Vec<String>,
+    pub(crate) registry_order: RegistryOrder,
+    discovery_names: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -24,6 +25,7 @@ pub(crate) struct ResourceDefinition {
     pub(crate) root: PathBuf,
     pub(crate) metadata: Manifest,
     pub(crate) display_path: String,
+    pub(crate) categories: Vec<String>,
 }
 
 impl ResourceCatalog {
@@ -40,13 +42,14 @@ impl ResourceCatalog {
         let mut order = RegistryOrder::new();
         let mut catalog = Self {
             resources: BTreeMap::new(),
-            registry_names: Vec::new(),
+            registry_order: RegistryOrder::new(),
+            discovery_names: Vec::new(),
         };
         catalog.scan(&root, false, use_system_chat, &mut order)?;
         if let Some(system_root) = system_root {
             catalog.scan(&system_root, true, use_system_chat, &mut order)?;
         }
-        catalog.registry_names = order.into_names();
+        catalog.registry_order = order;
         Ok(catalog)
     }
 
@@ -58,8 +61,13 @@ impl ResourceCatalog {
         self.resources.keys().map(String::as_str)
     }
 
+    #[cfg(test)]
     pub(crate) fn registry_names(&self) -> impl Iterator<Item = &str> {
-        self.registry_names.iter().map(String::as_str)
+        self.registry_order.names()
+    }
+
+    pub(crate) fn discovery_names(&self) -> impl Iterator<Item = &str> {
+        self.discovery_names.iter().map(String::as_str)
     }
 
     fn scan(
@@ -131,6 +139,7 @@ impl ResourceCatalog {
 
                 if self.resources.remove(&name).is_some() {
                     order.remove(&name);
+                    self.discovery_names.retain(|entry| entry != &name);
                 }
                 order.insert(name.clone());
                 let Some(manifest) = find_manifest(&path)? else {
@@ -139,6 +148,7 @@ impl ResourceCatalog {
                 };
                 match Self::load_resource(root, &path, &manifest) {
                     Ok(resource) => {
+                        self.discovery_names.push(name.clone());
                         self.resources.insert(name, Rc::new(resource));
                     }
                     Err(error) => {
@@ -163,15 +173,23 @@ impl ResourceCatalog {
             "manifest is outside the resource directory"
         );
         let scan_path = scan_root.to_string_lossy().replace('\\', "/");
-        let relative = path
-            .strip_prefix(scan_root)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let display_path = format!("{}//{relative}", scan_path.trim_end_matches('/'));
+        let relative = path.strip_prefix(scan_root)?;
+        let categories = relative
+            .parent()
+            .into_iter()
+            .flat_map(Path::components)
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let display_path = format!(
+            "{}//{}",
+            scan_path.trim_end_matches('/'),
+            relative.to_string_lossy().replace('\\', "/")
+        );
         Ok(ResourceDefinition {
             root,
             metadata: manifest::read(&manifest)?,
             display_path,
+            categories,
         })
     }
 }

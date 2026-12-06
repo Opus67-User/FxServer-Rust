@@ -79,11 +79,20 @@ scripts run before server scripts. Script declarations accept local paths
 and globs such as `scripts/**/*.lua`. An explicit reference such as
 `@other_resource/scripts/init.lua` loads a script into the declaring resource's VM.
 
+## Resource lifecycle
+
+Enter `refresh`, `start NAME`, `ensure NAME`, `stop NAME`, or `restart NAME`
+on the server's standard input. Pass a bracketed category such as `[local]`
+to `start`, `ensure`, or `stop` to operate on its resources. `ensure` restarts
+a running resource once initial configuration finishes. Resource scripts can
+schedule Lua threads and timers and yield in local event handlers and exports.
+See the [lifecycle behavior and verification](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting).
+
 ## Lua startup and HTTP status
 
 Startup natives cover resource queries and files, runtime identity, hashing,
 convars and change listeners, status setters, password hashing, resource KVP,
-collision shape geometry, the live player roster, local events, and synchronous exports. Lua
+collision shape geometry, the live player roster, local events, and resource exports. Lua
 scripts can call supported natives through `Citizen.InvokeNative`. See the
 [checked bindings](TODO.md#native-by-native-checklist) and [FXServer 38781
 comparisons](docs/native-compatibility.md).

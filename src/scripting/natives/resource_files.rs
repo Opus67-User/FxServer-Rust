@@ -44,9 +44,12 @@ pub(super) fn register(
                 .ok()
                 .and_then(|index| {
                     let (_, resource) = find_resource(&resource_metadata, &name)?;
-                    resource.metadata.entries(c_string(&key)).get(index)
+                    resource
+                        .metadata
+                        .entries(c_string(&key))
+                        .get(index)
+                        .map(|value| lua.create_string(c_string(value)))
                 })
-                .map(|value| lua.create_string(c_string(value)))
                 .transpose()
         },
     )?;
@@ -70,10 +73,10 @@ pub(super) fn register(
             let Some((target, resource)) = find_resource(&resources, &name) else {
                 return Ok(Value::Boolean(false));
             };
-            let granted = target == caller
+            let granted = target.as_ref() == caller
                 || write_permissions
                     .get(&caller)
-                    .is_some_and(|targets| targets.iter().any(|name| name == target));
+                    .is_some_and(|targets| targets.iter().any(|name| name == target.as_ref()));
             if !granted {
                 return Ok(Value::Boolean(false));
             }
@@ -184,15 +187,15 @@ return {
     Ok(())
 }
 
-fn find_resource<'a>(
-    resources: &'a ScriptResources,
+fn find_resource(
+    resources: &ScriptResources,
     name: &LuaString,
-) -> Option<(&'a str, &'a ResourceDefinition)> {
+) -> Option<(Rc<str>, Rc<ResourceDefinition>)> {
     let bytes = name.as_bytes();
     let name = std::str::from_utf8(c_string(&bytes)).ok()?;
     resources
         .find(name)
-        .map(|(name, resource)| (name, resource.definition.as_ref()))
+        .map(|(name, resource)| (name, Rc::clone(&resource.definition)))
 }
 
 fn resource_path(root: &Path, requested: &str) -> Option<PathBuf> {
@@ -272,7 +275,7 @@ mod tests {
         }
         fs::write(
             resources.join("probe/fxmanifest.lua"),
-            "provide 'probe_alias'\ntags {'one', 'two'}\ntag 'three' { text = 'value' }\nserver_script 'server.lua'",
+            "fx_version 'cerulean'\ngame 'gta5'\nprovide 'probe_alias'\ntags {'one', 'two'}\ntag 'three' { text = 'value' }\nserver_script 'server.lua'",
         )?;
         fs::write(resources.join("probe/seed.bin"), b"A\0B\xff\n")?;
         fs::create_dir(resources.join("probe/folder"))?;

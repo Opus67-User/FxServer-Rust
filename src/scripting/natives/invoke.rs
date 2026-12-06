@@ -117,6 +117,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x324d_cfa6, "IsPointInsideColshape", "nnnn", "int32"),
     (0x76a9_ee1f, "LoadResourceFile", "ss", "string"),
     (0xd233_a168, "RegisterResourceAsEventHandler", "s", "void"),
+    (
+        super::build_tasks::HASH,
+        "RegisterResourceBuildTaskFactory",
+        "ss",
+        "void",
+    ),
     (0xeac4_9841, "RemoveConvarChangeListener", "n", "void"),
     (0xa09e_7e7b, "SaveResourceFile", "sssn", "int32"),
     (0xb3a4_d128, "SetColshapeEntityType", "nnn", "void"),
@@ -135,6 +141,10 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x2e31_0acd, "VerifyPasswordHash", "ss", "int32"),
     (0x5838_2a19, "WasEventCanceled", "", "int32"),
 ];
+
+pub(in crate::scripting) fn supports_hash(hash: u64) -> bool {
+    i64::try_from(hash).is_ok_and(|hash| BINDINGS.iter().any(|binding| binding.0 == hash))
+}
 
 struct ResultMarker;
 

@@ -7,7 +7,7 @@ use std::{
 use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
-use crate::scripting::{InstructionBudget, messagepack};
+use crate::scripting::{InstructionBudget, messagepack, scheduler};
 
 const TRIGGER: u32 = 0x9131_0870;
 const REGISTER: u32 = 0xd233_a168;
@@ -18,11 +18,13 @@ const MAX_DISPATCH_DEPTH: usize = 32;
 struct Route {
     resource: Rc<str>,
     handler: Function,
+    active: Rc<Cell<bool>>,
 }
 
 struct Receiver {
     deliver: Function,
     subscriptions: Table,
+    active: Rc<Cell<bool>>,
 }
 
 #[derive(Default)]
@@ -37,6 +39,9 @@ impl Events {
         let receiver = lua
             .app_data_ref::<Receiver>()
             .expect("event receiver registered");
+        if !receiver.active.get() {
+            return Ok(());
+        }
         let name = lua.create_string(event)?;
         if receiver
             .subscriptions
@@ -53,8 +58,22 @@ impl Events {
             .push(Route {
                 resource: Rc::clone(resource),
                 handler: receiver.deliver.clone(),
+                active: Rc::clone(&receiver.active),
             });
         Ok(())
+    }
+
+    pub(in crate::scripting) fn unregister(&self, resource: &str) {
+        self.routes.borrow_mut().retain(|_, entries| {
+            entries.retain(|entry| {
+                if entry.resource.as_ref() != resource {
+                    return true;
+                }
+                entry.active.set(false);
+                false
+            });
+            !entries.is_empty()
+        });
     }
 
     fn cancel(&self) {
@@ -63,7 +82,22 @@ impl Events {
         }
     }
 
-    fn trigger(&self, event: &[u8], payload: &[u8]) -> mlua::Result<Value> {
+    pub(in crate::scripting) fn trigger_resource(
+        &self,
+        event: &[u8],
+        resource: &str,
+    ) -> mlua::Result<bool> {
+        let mut payload = Vec::new();
+        rmp::encode::write_array_len(&mut payload, 1).map_err(Error::external)?;
+        rmp::encode::write_str(&mut payload, resource).map_err(Error::external)?;
+        self.trigger(event, &payload)
+    }
+
+    pub(in crate::scripting) fn trigger_empty(&self, event: &[u8]) -> mlua::Result<bool> {
+        self.trigger(event, &[0x90])
+    }
+
+    fn trigger(&self, event: &[u8], payload: &[u8]) -> mlua::Result<bool> {
         {
             let mut frames = self.frames.borrow_mut();
             if frames.len() >= MAX_DISPATCH_DEPTH {
@@ -91,16 +125,15 @@ impl Events {
         }
         let canceled = self.frames.borrow_mut().pop().expect("active local event");
         self.last_canceled.set(canceled);
-        Ok(if canceled {
-            Value::Boolean(false)
-        } else {
-            Value::Integer(VOID_RESULT_SENTINEL)
-        })
+        Ok(!canceled)
     }
 }
 
 impl Route {
     fn deliver(&self, event: &[u8], payload: &[u8]) -> mlua::Result<()> {
+        if !self.active.get() {
+            return Ok(());
+        }
         let Some(lua) = self.handler.weak_lua().try_upgrade() else {
             return Ok(());
         };
@@ -112,6 +145,14 @@ impl Route {
         let result = self.handler.call::<()>((name, args));
         let restore = globals.raw_set("source", previous);
         result.and(restore)
+    }
+}
+
+fn trigger_result(allowed: bool) -> Value {
+    if allowed {
+        Value::Integer(VOID_RESULT_SENTINEL)
+    } else {
+        Value::Boolean(false)
     }
 }
 
@@ -178,6 +219,7 @@ pub(super) fn register(
                     Error::runtime("local event payload length exceeds its input or limit")
                 })?;
             bus.trigger(c_string(&event.as_bytes()), data)
+                .map(trigger_result)
         })?,
     )?;
 
@@ -185,10 +227,11 @@ pub(super) fn register(
     let stringify = string_argument(lua)?;
     globals.raw_set(
         "TriggerEvent",
-        lua.create_function(move |_, (event, args): (Value, MultiValue)| {
-            let payload = messagepack::pack(args)?;
+        lua.create_function(move |lua, (event, args): (Value, MultiValue)| {
+            let payload = messagepack::pack_for(lua, args)?;
             let event = text(&stringify, event, TRIGGER, 0)?;
             bus.trigger(c_string(&event.as_bytes()), &payload)
+                .map(trigger_result)
         })?,
     )?;
 
@@ -196,7 +239,7 @@ pub(super) fn register(
         if lua
             .app_data_ref::<InstructionBudget>()
             .is_some_and(|budget| budget.0.get() != 0)
-            && let Err(error) = handler.call::<()>(())
+            && let Err(error) = scheduler::run_immediate(lua, handler)
         {
             eprintln!("resource {resource:?} local event handler failed: {error:#}");
         }
@@ -211,6 +254,62 @@ pub(super) fn register(
     lua.set_app_data(Receiver {
         deliver,
         subscriptions: lua.create_table()?,
+        active: Rc::new(Cell::new(true)),
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event_vm(events: &Rc<Events>, source: &str) -> anyhow::Result<Lua> {
+        let lua = crate::scripting::new_vm()?;
+        let globals = lua.globals();
+        globals.raw_set("Citizen", lua.create_table()?)?;
+        scheduler::register(&lua)?;
+        register(&lua, &globals, "probe", events)?;
+        lua.load(source).exec()?;
+        Ok(lua)
+    }
+
+    #[test]
+    fn lifecycle_events_observe_cancellation_and_discard_the_stopped_generation()
+    -> anyhow::Result<()> {
+        let events = Rc::new(Events::default());
+        let old = event_vm(
+            &events,
+            r#"
+AddEventHandler('onResourceStarting', function(name)
+    assert(name == 'victim')
+    CancelEvent()
+    Wait(0)
+    resumed = true
+end)
+AddEventHandler('onResourceListRefresh', function(...)
+    assert(select('#', ...) == 0)
+    refreshed = true
+end)
+"#,
+        )?;
+        assert!(!events.trigger_resource(b"onResourceStarting", "victim")?);
+        assert!(events.trigger_empty(b"onResourceListRefresh")?);
+        assert!(old.globals().get::<bool>("refreshed")?);
+        let pending = scheduler::next_deadline(&old).unwrap();
+        events.unregister("probe");
+        scheduler::cancel_all(&old);
+        let new = event_vm(
+            &events,
+            r#"
+AddEventHandler('onResourceStarting', function(name)
+    observed = name
+end)
+"#,
+        )?;
+        assert!(events.trigger_resource(b"onResourceStarting", "victim")?);
+        scheduler::tick(&old, "probe", pending);
+        assert!(old.globals().get::<Option<bool>>("resumed")?.is_none());
+        assert_eq!(new.globals().get::<String>("observed")?, "victim");
+        Ok(())
+    }
 }

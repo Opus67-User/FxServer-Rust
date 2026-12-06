@@ -71,7 +71,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM dispatches 87 native hashes and runs basic Lua threads, timers, local events, and synchronous exports. Resource lifecycle scheduling, network events, and yielding exports remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM runs Lua threads and timers and resumes yielding local handlers and exports. Callable and vector payloads transfer between resource VMs. Network event delivery and full CfxLua primitive semantics remain pending. |
 | JavaScript host | Node.js server resource runtime. | Pending. |
 | C# host | Mono server resource runtime. | Pending. |
 
@@ -196,9 +196,9 @@ connection limits. `/healthz` is a Rust extension. [Stock status routes](https:/
 
 The startup runtime covers local Lua scripts selected by explicit paths,
 manifest globs, and explicit `@resource/path` references in a restricted VM.
-Resource dependencies and lifecycle events, dynamic refresh, stock console commands,
-additional script runtimes, client connections and synchronization remain
-pending. Enumeration for identical discovery sequences uses the Windows
+The resource console, dependency loading, and live notifications are covered
+in the [lifecycle results](#live-resource-lifecycle-and-script-hosting).
+Enumeration for identical discovery sequences uses the Windows
 registry rules. Other filesystems can supply a different discovery sequence.
 
 The Windows registry uses 64-bit FNV-1a string hashes and groups entries by
@@ -670,9 +670,9 @@ Compare normalized `local-event` records to
 `tests/fixtures/local-event-stock.txt`.
 
 The Rust host bounds MessagePack payloads to 1 MiB and bounds nested
-payloads and recursive dispatch. Yielding handlers, network delivery,
-resource-stop cleanup, and support for CfxLua vector and function-reference
-values remain pending.
+payloads and recursive dispatch. A yielding handler resumes in its owning
+VM. Stop removes its event routes and pending work. Local delivery supports
+vector and callable values. Network delivery remains pending.
 
 ### Resource exports and function references
 
@@ -701,10 +701,52 @@ or `cargo run --locked -- tests/export-parity.toml`. On stock, copy
 to the resources directory and start the provider first. Compare the
 normalized `export-parity` records to `tests/fixtures/export-stock.txt`.
 
-The startup bridge accepts canonical reference identities and bounds
-payload bytes and recursion. Yielding callbacks, callable and vector
-payload values, and reference invalidation on a live restart remain
-pending.
+The bridge accepts canonical reference identities and bounds payload
+bytes and recursion. Yielding exports can transfer callable and vector
+arguments and results. The caller must be in a scheduled coroutine when
+the provider yields. A stopped provider invalidates existing callable
+references and cached exports. A fresh lookup can resolve the next VM.
+
+## Live resource lifecycle and script hosting
+
+The standard-input console exposes `refresh`, `start`, `ensure`, `stop`
+and `restart`. Resource categories expand in name order. Refresh retains
+entries for resource directories that disappeared from disk. If the same
+resource name moves to another path, refresh stops the original instance
+and replaces its registration. The status route follows the started
+resource list. Local client asset packages still load at server startup.
+[Pinned server commands and refresh](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp) · [Pinned scanner](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResourceList.cpp)
+
+The dependency loader starts providers before their dependants and stops
+dependants before their providers. A cyclic edge to a resource that is
+already starting satisfies that edge. Restart starts the requested resource
+again. Its stopped dependants remain stopped until requested. Discovery
+order determines the Rust selection among competing alias providers.
+Admission checks the manifest game and version, server build, OneSync,
+enforced game build, and the Rust-dispatched native hashes.
+[Pinned dependency loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceDependencyLoader.cpp)
+
+`onResourceStarting` can reject startup. Observers see `starting` during
+the immediate `onResourceStart` event and `started` during the immediate
+`onResourceStop` event. The server-specific start and stop events run on
+the scheduler turn after the transition. Factory registration works through
+the named Lua binding and hash `0x285B43CA`. Startup waits for build-task
+completion and reads generated Lua after success. A failed build leaves
+the resource stopped. Stopping the provider unregisters its factories.
+[Pinned resource state machine](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/Resource.cpp) · [Pinned events](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceEventComponent.cpp) · [Pinned build task gate](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceBuildTasks.cpp)
+
+Run `cargo test --locked --test resource_lifecycle` for the four process
+tests covering console transitions, dependencies and admission, deferred
+builds, and event and export transfers across a restart. The Rust suite
+also checks seven previously recorded scheduler rows, 29 local-event
+observations and one completion marker, and 27 export observations and
+one completion marker against the stored Windows FXServer 38781 records.
+The new live scenarios still need an FXServer 38781 capture. The stock
+binary exited at the license gate before running Lua with
+`CFX_BENCH_LICENSE_KEY` unset. Alias tie-breaking and exact frame timing
+for yielding exports remain unmeasured on stock. Vectors use userdata with
+Cfx-facing types and MessagePack tags, with full CfxLua primitive behavior
+still pending.
 
 ## Reproduce the native parity probe
 

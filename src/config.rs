@@ -1,4 +1,5 @@
 mod startup;
+pub(crate) use startup::ResourceCommand;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},

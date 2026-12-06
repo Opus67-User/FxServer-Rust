@@ -1,13 +1,18 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
-use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value, WeakLua};
+use mlua::{
+    Error, Function, Lua, LuaString, MultiValue, Table, Value, WeakLua, thread::ThreadStatus,
+};
 
-use super::arguments::{c_string, string_argument};
-use crate::scripting::{InstructionBudget, messagepack};
+use super::{
+    arguments::{c_string, string_argument},
+    build_tasks::BuildTasks,
+};
+use crate::scripting::{InstructionBudget, messagepack, scheduler};
 
 const MAX_CALL_DEPTH: usize = 32;
 const PACKED_NIL: u8 = 0xc0;
@@ -16,10 +21,12 @@ struct Runtime {
     lua: WeakLua,
     name: Rc<str>,
     instance: i32,
+    generation: u64,
     runtime_exports: Table,
     manifest_exports: HashSet<Vec<u8>>,
     callbacks: Table,
-    next_ref: Cell<i32>,
+    next_ref: Rc<Cell<i32>>,
+    active: Cell<bool>,
 }
 
 impl Runtime {
@@ -65,6 +72,9 @@ impl Runtime {
     }
 
     fn callback(&self, id: i32) -> mlua::Result<Option<Function>> {
+        if !self.active.get() {
+            return Ok(None);
+        }
         self.callbacks
             .raw_get::<Option<Table>>(id)?
             .map(|entry| entry.raw_get(1))
@@ -87,7 +97,10 @@ impl Runtime {
 #[derive(Default)]
 pub(in crate::scripting) struct References {
     runtimes: RefCell<HashMap<Rc<str>, Rc<Runtime>>>,
+    reference_ids: RefCell<HashMap<Rc<str>, Rc<Cell<i32>>>>,
+    next_generation: Cell<u64>,
     callers: RefCell<Vec<Rc<str>>>,
+    build_tasks: BuildTasks,
 }
 
 pub(super) struct RetainedReference {
@@ -95,13 +108,58 @@ pub(super) struct RetainedReference {
     id: i32,
 }
 
+struct TransferContext {
+    registry: Weak<References>,
+    current: Weak<Runtime>,
+    wrapper: Function,
+}
+
+enum Invocation {
+    Complete(Vec<u8>),
+    Pending {
+        owner: WeakLua,
+        result: Rc<RefCell<PendingResult>>,
+    },
+}
+
+#[derive(Default)]
+struct PendingResult {
+    value: Option<Vec<u8>>,
+    callback: Option<Function>,
+}
+
 impl Drop for RetainedReference {
     fn drop(&mut self) {
-        let _ = self.runtime.delete(self.id);
+        if self.runtime.lua.try_upgrade().is_some() && self.runtime.active.get() {
+            let _ = self.runtime.delete(self.id);
+        }
+    }
+}
+
+impl RetainedReference {
+    pub(super) fn resolve(&self) -> mlua::Result<Option<(Lua, Function)>> {
+        let Some(lua) = self.runtime.lua.try_upgrade() else {
+            return Ok(None);
+        };
+        Ok(self
+            .runtime
+            .callback(self.id)?
+            .map(|callback| (lua, callback)))
     }
 }
 
 impl References {
+    pub(in crate::scripting) fn build_tasks(&self) -> &BuildTasks {
+        &self.build_tasks
+    }
+
+    pub(in crate::scripting) fn remove_resource(&self, name: &str) {
+        if let Some(runtime) = self.runtimes.borrow_mut().remove(name) {
+            runtime.active.set(false);
+        }
+        self.build_tasks.stop(name);
+    }
+
     pub(super) fn retain(&self, reference: &[u8]) -> mlua::Result<Option<RetainedReference>> {
         let Some((runtime, id)) = self.lookup(reference) else {
             return Ok(None);
@@ -114,7 +172,7 @@ impl References {
     }
 
     pub(super) fn invoke_retained(
-        &self,
+        self: &Rc<Self>,
         caller: &Rc<str>,
         callback: &RetainedReference,
         payload: &[u8],
@@ -135,48 +193,117 @@ impl References {
     }
 
     fn invoke(
-        &self,
+        self: &Rc<Self>,
         caller: &Rc<str>,
         runtime: &Runtime,
         id: i32,
         payload: &[u8],
-    ) -> mlua::Result<Vec<u8>> {
+    ) -> mlua::Result<Invocation> {
+        if !runtime.active.get() {
+            return Err(unknown_reference());
+        }
         let lua = runtime.lua.try_upgrade().ok_or_else(unknown_reference)?;
         let Some(callback) = runtime.callback(id)? else {
             eprintln!(
                 "resource {:?}: Invalid ref call attempt: {id}",
                 runtime.name
             );
-            return Ok(vec![PACKED_NIL]);
+            return Ok(Invocation::Complete(vec![PACKED_NIL]));
         };
         if payload.len() > messagepack::MAX_BYTES {
             return Err(Error::runtime(
                 "function reference payload exceeds the script limit",
             ));
         }
-        if self.callers.borrow().len() >= MAX_CALL_DEPTH {
-            return Err(Error::runtime("function reference nesting limit exceeded"));
+        let args = messagepack::unpack_values(&lua, payload)?;
+        let pending = Rc::new(RefCell::new(PendingResult::default()));
+        let completion = Rc::clone(&pending);
+        let owner = lua.weak();
+        let weak = lua.weak();
+        let name = Rc::clone(&runtime.name);
+        let complete = move |result| {
+            let Some(lua) = weak.try_upgrade() else {
+                return;
+            };
+            let encoded = encode_result(&lua, &name, result).unwrap_or_else(|error| {
+                eprintln!(
+                    "resource {name:?} could not encode function reference results: {error:#}"
+                );
+                vec![PACKED_NIL]
+            });
+            let callback = {
+                let mut pending = completion.borrow_mut();
+                pending.value = Some(encoded.clone());
+                pending.callback.take()
+            };
+            if let Some(callback) = callback
+                && let Err(error) = send_result(&lua, &callback, &encoded)
+            {
+                eprintln!(
+                    "resource {name:?} could not deliver function reference results: {error:#}"
+                );
+            }
+        };
+        match self.start_callback(&lua, Some(Rc::clone(caller)), callback, args, complete)? {
+            Some(values) => Ok(Invocation::Complete(encode_result(
+                &lua,
+                &runtime.name,
+                values,
+            )?)),
+            None => Ok(Invocation::Pending {
+                owner,
+                result: pending,
+            }),
         }
+    }
+
+    pub(super) fn start_callback(
+        self: &Rc<Self>,
+        lua: &Lua,
+        caller: Option<Rc<str>>,
+        callback: Function,
+        args: MultiValue,
+        on_done: impl FnOnce(mlua::Result<MultiValue>) + 'static,
+    ) -> mlua::Result<Option<mlua::Result<MultiValue>>> {
         if lua
             .app_data_ref::<InstructionBudget>()
             .is_some_and(|budget| budget.0.get() == 0)
         {
             return Err(Error::runtime("Lua instruction budget exceeded"));
         }
-        let args = messagepack::unpack_values(&lua, payload)?;
-        self.callers.borrow_mut().push(Rc::clone(caller));
-        let result = callback.call::<MultiValue>(args);
-        self.callers.borrow_mut().pop();
-        match result {
-            Ok(values) => messagepack::pack_results(&lua, values),
-            Err(error) => {
-                eprintln!(
-                    "resource {:?} function reference failed: {error:#}",
-                    runtime.name
-                );
-                Ok(vec![PACKED_NIL])
+        let thread = scheduler::new_thread(lua, callback)?;
+        match self.scope(caller.as_ref(), || thread.resume::<MultiValue>(args)) {
+            Ok(values) if thread.status() == ThreadStatus::Resumable => {
+                let registry = Rc::clone(self);
+                scheduler::schedule_resume(
+                    lua,
+                    thread,
+                    values,
+                    move |thread| registry.scope(caller.as_ref(), || thread.resume(())),
+                    on_done,
+                )?;
+                Ok(None)
             }
+            result => Ok(Some(result)),
         }
+    }
+
+    fn scope<T>(
+        &self,
+        caller: Option<&Rc<str>>,
+        operation: impl FnOnce() -> mlua::Result<T>,
+    ) -> mlua::Result<T> {
+        if self.callers.borrow().len() >= MAX_CALL_DEPTH {
+            return Err(Error::runtime("function reference nesting limit exceeded"));
+        }
+        if let Some(caller) = caller {
+            self.callers.borrow_mut().push(Rc::clone(caller));
+        }
+        let result = operation();
+        if caller.is_some() {
+            self.callers.borrow_mut().pop();
+        }
+        result
     }
 
     fn lookup_export(&self, owner: &[u8]) -> Option<Rc<Runtime>> {
@@ -190,6 +317,157 @@ fn unknown_reference() -> Error {
     Error::runtime("Execution of function reference in script host failed: ")
 }
 
+impl Invocation {
+    fn raw(self, lua: &Lua) -> mlua::Result<LuaString> {
+        let payload = match self {
+            Self::Complete(payload) => payload,
+            Self::Pending { owner, result } => {
+                let owner = owner.try_upgrade().ok_or_else(unknown_reference)?;
+                let async_callback = owner.create_function(move |lua, callback: Value| {
+                    let callback = callable(lua, &callback)?.ok_or_else(unknown_reference)?;
+                    let encoded = {
+                        let mut pending = result.borrow_mut();
+                        match &pending.value {
+                            Some(value) => value.clone(),
+                            None => {
+                                pending.callback = Some(callback);
+                                return Ok(());
+                            }
+                        }
+                    };
+                    send_result(lua, &callback, &encoded)
+                })?;
+                let entry = owner.create_table()?;
+                entry.raw_set("__cfx_async_retval", async_callback)?;
+                messagepack::pack_for(&owner, MultiValue::from_vec(vec![Value::Table(entry)]))?
+            }
+        };
+        lua.create_string(payload)
+    }
+
+    fn poll(self, lua: &Lua, error_message: Option<String>) -> mlua::Result<Function> {
+        lua.create_function(move |lua, ()| {
+            let result;
+            let payload = match &self {
+                Self::Complete(payload) => payload,
+                Self::Pending {
+                    result: pending, ..
+                } => {
+                    result = pending.borrow();
+                    let Some(payload) = result.value.as_ref() else {
+                        return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
+                    };
+                    payload
+                }
+            };
+            if payload == &[PACKED_NIL] {
+                return Err(error_message
+                    .as_ref()
+                    .map_or_else(unknown_reference, Error::runtime));
+            }
+            let mut values = messagepack::unpack_values(lua, payload)?;
+            values.push_front(Value::Boolean(true));
+            Ok(values)
+        })
+    }
+}
+
+fn encode_result(lua: &Lua, name: &str, result: mlua::Result<MultiValue>) -> mlua::Result<Vec<u8>> {
+    match result {
+        Ok(values) => messagepack::pack_results(lua, values),
+        Err(error) => {
+            eprintln!("resource {name:?} function reference failed: {error:#}");
+            Ok(vec![PACKED_NIL])
+        }
+    }
+}
+
+fn send_result(lua: &Lua, callback: &Function, payload: &[u8]) -> mlua::Result<()> {
+    if payload == [PACKED_NIL] {
+        return callback.call((Value::Nil, ""));
+    }
+    callback.call(messagepack::unpack(lua, payload)?)
+}
+
+pub(super) fn callable(lua: &Lua, value: &Value) -> mlua::Result<Option<Function>> {
+    match value {
+        Value::Function(callback) => Ok(Some(callback.clone())),
+        Value::Table(table) if table.raw_get::<Value>("__cfx_functionReference")? != Value::Nil => {
+            lua.load("local callback = ...; return function(...) return callback(...) end")
+                .set_name("Transferred function reference")
+                .call(table)
+                .map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(in crate::scripting) fn encode_callable(
+    lua: &Lua,
+    value: &Value,
+) -> mlua::Result<Option<String>> {
+    if !matches!(value, Value::Function(_) | Value::Table(_)) {
+        return Ok(None);
+    }
+    let Some(context) = lua.app_data_ref::<TransferContext>() else {
+        return Ok(None);
+    };
+    let Some(runtime) = context
+        .current
+        .upgrade()
+        .filter(|runtime| runtime.active.get())
+    else {
+        return Ok(None);
+    };
+    let Some(callback) = callable(lua, value)? else {
+        return Ok(None);
+    };
+    let id = runtime.add_reference(lua, &callback, 0)?;
+    Ok(Some(runtime.identity(id)))
+}
+
+pub(in crate::scripting) fn decode_callable(lua: &Lua, reference: &[u8]) -> mlua::Result<Value> {
+    let (registry, invoking, wrap) = {
+        let context = lua
+            .app_data_ref::<TransferContext>()
+            .ok_or_else(unknown_reference)?;
+        (
+            context.registry.upgrade().ok_or_else(unknown_reference)?,
+            Rc::clone(
+                &context
+                    .current
+                    .upgrade()
+                    .ok_or_else(unknown_reference)?
+                    .name,
+            ),
+            context.wrapper.clone(),
+        )
+    };
+    let lease = registry.retain(reference)?;
+    let begin = lua.create_function(move |lua, (_, args): (Value, MultiValue)| {
+        let lease = lease.as_ref().ok_or_else(unknown_reference)?;
+        registry
+            .invoke(
+                &invoking,
+                &lease.runtime,
+                lease.id,
+                &messagepack::pack_for(lua, args)?,
+            )?
+            .poll(lua, None)
+    })?;
+    let table = lua.create_table_with_capacity(0, 1)?;
+    table.raw_set("__cfx_functionReference", lua.create_string(reference)?)?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__call", wrap.call::<Function>(begin)?)?;
+    meta.raw_set("__metatable", false)?;
+    let reject =
+        lua.create_function(|_, ()| Err::<(), _>(Error::runtime("Cannot index a funcref")))?;
+    meta.raw_set("__index", &reject)?;
+    meta.raw_set("__newindex", reject)?;
+    table.set_metatable(Some(meta))?;
+    Ok(Value::Table(table))
+}
+
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
@@ -198,14 +476,38 @@ pub(super) fn register(
     references: &Rc<References>,
 ) -> mlua::Result<[(&'static str, Function); 3]> {
     let owner: Rc<str> = Rc::from(name);
+    let generation = references.next_generation.get();
+    references.next_generation.set(
+        generation
+            .checked_add(1)
+            .ok_or_else(|| Error::runtime("resource runtime generation limit reached"))?,
+    );
+    let next_ref = Rc::clone(
+        references
+            .reference_ids
+            .borrow_mut()
+            .entry(Rc::clone(&owner))
+            .or_default(),
+    );
     let runtime = Rc::new(Runtime {
         lua: lua.weak(),
         name: Rc::clone(&owner),
         instance: globals.raw_get::<Function>("GetInstanceId")?.call(())?,
+        generation,
         runtime_exports: lua.create_table()?,
         manifest_exports: manifest_exports.iter().cloned().collect(),
         callbacks: lua.create_table()?,
-        next_ref: Cell::new(0),
+        next_ref,
+        active: Cell::new(true),
+    });
+    let wrapper = lua
+        .load(include_str!("reference_wait.lua"))
+        .set_name("Await function reference")
+        .eval::<Function>()?;
+    lua.set_app_data(TransferContext {
+        registry: Rc::downgrade(references),
+        current: Rc::downgrade(&runtime),
+        wrapper: wrapper.clone(),
     });
 
     let registry = Rc::clone(references);
@@ -250,14 +552,8 @@ pub(super) fn register(
         })?,
     )?;
 
-    let current = Rc::clone(&runtime);
-    let get_reference = lua.create_function(move |lua, callback: Value| {
-        let Value::Function(callback) = callback else {
-            return Ok(None);
-        };
-        let id = current.add_reference(lua, &callback, 0)?;
-        Ok(Some(current.identity(id)))
-    })?;
+    let get_reference =
+        lua.create_function(move |lua, callback: Value| encode_callable(lua, &callback))?;
     let current = Rc::clone(&runtime);
     let canonicalize = lua.create_function(move |_, id: i32| Ok(current.identity(id)))?;
 
@@ -268,29 +564,36 @@ pub(super) fn register(
             let (target, id) = registry
                 .lookup(&reference.as_bytes())
                 .ok_or_else(unknown_reference)?;
-            let values = registry.invoke(&invoking, &target, id, &body.as_bytes())?;
-            lua.create_string(values)
+            registry
+                .invoke(&invoking, &target, id, &body.as_bytes())?
+                .raw(lua)
         })?;
 
     let registry = Rc::clone(references);
     let resolve = lua.create_function(move |lua, (resource, name): (LuaString, LuaString)| {
-        let Some(target) = registry.lookup_export(&resource.as_bytes()) else { return Ok(None) };
-        let Some(target_lua) = target.lua.try_upgrade() else { return Ok(None) };
-        let Some(callback) = target.export(&target_lua, &name.as_bytes())? else { return Ok(None) };
+        let Some(target) = registry.lookup_export(&resource.as_bytes()) else { return Ok((None, None)) };
+        let Some(target_lua) = target.lua.try_upgrade() else { return Ok((None, None)) };
+        let Some(callback) = target.export(&target_lua, &name.as_bytes())? else { return Ok((None, None)) };
         let id = target.add_reference(&target_lua, &callback, 1)?;
+        let generation = target.generation;
+        let reference = RetainedReference { runtime: target, id };
         let registry = Rc::clone(&registry);
         let invoking = Rc::clone(&owner);
-        lua.create_function(move |lua, (_, args): (Value, MultiValue)| {
-            let payload = messagepack::pack(args)?;
-            let values = registry.invoke(&invoking, &target, id, &payload)?;
-            if values == [PACKED_NIL] {
-                return Err(Error::runtime(format!(
+        let begin = lua.create_function(move |lua, (_, args): (Value, MultiValue)| {
+            let payload = messagepack::pack_for(lua, args)?;
+            let result = registry.invoke(&invoking, &reference.runtime, reference.id, &payload)?;
+            result.poll(lua, Some(format!(
                     "\n^5 An error occurred while calling export `{}` in resource `{}`:\n  nil\n^5 ---",
                     name.to_string_lossy(), resource.to_string_lossy()
-                )));
-            }
-            messagepack::unpack_values(lua, &values)
-        }).map(Some)
+            )))
+        })?;
+        Ok((Some(wrapper.call::<Function>(begin)?), Some(generation)))
+    })?;
+    let registry = Rc::clone(references);
+    let generation = lua.create_function(move |_, resource: LuaString| {
+        Ok(registry
+            .lookup_export(&resource.as_bytes())
+            .map(|runtime| runtime.generation))
     })?;
     let runtime_exports = runtime.runtime_exports.clone();
     let add = lua.create_function(move |_, (name, callback): (LuaString, Function)| {
@@ -299,7 +602,7 @@ pub(super) fn register(
     let exports: Table = lua
         .load(include_str!("exports.lua"))
         .set_name("Resource exports")
-        .call((resolve, add))?;
+        .call((resolve, add, generation))?;
     globals.raw_set("exports", exports)?;
     references
         .runtimes

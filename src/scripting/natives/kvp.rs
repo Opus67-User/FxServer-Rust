@@ -1163,7 +1163,7 @@ EndFindKvp(updated)
         fs::create_dir_all(&resource)?;
         fs::write(
             resource.join("fxmanifest.lua"),
-            "server_script 'server.lua'",
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
         )?;
         let mut config = ServerConfig::default();
         config.server_root = root.path().to_path_buf();

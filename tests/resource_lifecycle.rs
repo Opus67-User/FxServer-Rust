@@ -1,0 +1,481 @@
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn resource(resources: &Path, path: &str, script: &str) -> Result<()> {
+    let path = resources.join(path);
+    fs::create_dir_all(&path)?;
+    fs::write(
+        path.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(path.join("probe.lua"), script)?;
+    Ok(())
+}
+
+fn wait_for_log(
+    server: &mut Server,
+    path: &Path,
+    predicate: impl Fn(&str) -> bool,
+) -> Result<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = String::from_utf8_lossy(&fs::read(path)?).into_owned();
+        if predicate(&log) {
+            return Ok(log);
+        }
+        ensure!(
+            server.0.try_wait()?.is_none() && Instant::now() < deadline,
+            "server did not reach expected lifecycle state:\n{log}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn list_resources(address: SocketAddr) -> Result<Vec<String>> {
+    let mut connection = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+    connection.set_read_timeout(Some(Duration::from_secs(3)))?;
+    connection.write_all(
+        b"GET /info.json HTTP/1.1\r\nHost: rockstargames.com\r\nConnection: close\r\n\r\n",
+    )?;
+    let mut response = String::new();
+    connection.read_to_string(&mut response)?;
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .context("HTTP response has no body")?;
+    ensure!(
+        headers.starts_with("HTTP/1.1 200 OK"),
+        "status failed: {headers}"
+    );
+    let info: Value = serde_json::from_str(body)?;
+    Ok(serde_json::from_value(info["resources"].clone())?)
+}
+
+fn launch(root: &Path) -> Result<(Server, ChildStdin)> {
+    let log = File::create(root.join("server.log"))?;
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(root.join("server.toml"))
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let input = server.0.stdin.take().context("missing console input")?;
+    Ok((server, input))
+}
+
+fn listener(log: &str) -> Result<SocketAddr> {
+    Ok(log
+        .lines()
+        .find_map(|line| line.strip_prefix("FxServer-Rust HTTP status listening on http://"))
+        .and_then(|line| line.split_whitespace().next())
+        .context("missing listener address")?
+        .parse()?)
+}
+
+#[test]
+fn refreshes_starts_stops_and_restarts_from_the_resource_console() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['observer', 'gone', 'moving']\n",
+    )?;
+    resource(
+        &resources,
+        "observer",
+        r#"
+for _, name in ipairs({
+    'onResourceStarting', 'onResourceStart', 'onServerResourceStart',
+    'onResourceStop', 'onServerResourceStop'
+}) do
+    AddEventHandler(name, function(resource)
+        print(('lifecycle|%s|%s|%s'):format(name, resource, GetResourceState(resource)))
+        if name == 'onResourceStarting' and resource == 'blocked' then
+            CancelEvent()
+        end
+    end)
+end
+AddEventHandler('onResourceListRefresh', function()
+    print(('refresh|%s|%s|%s|%s'):format(
+        GetResourceState('gone'), GetResourceState('moving'),
+        GetResourceState('fresh'), GetResourceState('blocked')
+    ))
+end)
+"#,
+    )?;
+    let script = r#"
+local current = GetCurrentResourceName()
+print(('script|%s|%s'):format(current, GetResourceState(current)))
+AddEventHandler('onResourceStop', function(name)
+    if name == current then
+        print(('self-stop|%s|%s'):format(name, GetResourceState(current)))
+    end
+end)
+"#;
+    for name in [
+        "gone",
+        "[former]/moving",
+        "[cat]/a",
+        "[cat]/[nested]/b",
+        "blocked",
+    ] {
+        resource(&resources, name, script)?;
+    }
+
+    let log_path = root.join("server.log");
+    let (mut server, mut input) = launch(root)?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.contains("lifecycle|onServerResourceStart|moving|started")
+    })?;
+    let address = listener(&log)?;
+    assert!(list_resources(address)?.iter().any(|name| name == "moving"));
+
+    writeln!(input, "start [cat]; start a; start blocked")?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.contains("lifecycle|onServerResourceStart|b|started")
+    })?;
+    assert_eq!(log.matches("script|a|starting").count(), 1);
+    assert!(log.find("script|a|starting") < log.find("script|b|starting"));
+    assert!(log.contains("lifecycle|onResourceStarting|blocked|starting"));
+    assert!(!log.contains("script|blocked|"));
+    assert!(log.contains("lifecycle|onResourceStart|a|starting"));
+    let names = list_resources(address)?;
+    assert!(names.iter().any(|name| name == "a"));
+    assert!(!names.iter().any(|name| name == "blocked"));
+
+    writeln!(input, "ensure a")?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.matches("lifecycle|onServerResourceStart|a|started")
+            .count()
+            == 2
+    })?;
+    assert_eq!(log.matches("script|a|starting").count(), 2);
+    assert_eq!(log.matches("self-stop|a|started").count(), 1);
+    assert!(log.contains("lifecycle|onServerResourceStop|a|started"));
+
+    writeln!(input, "restart b")?;
+    wait_for_log(&mut server, &log_path, |log| {
+        log.matches("lifecycle|onServerResourceStart|b|started")
+            .count()
+            == 2
+    })?;
+    writeln!(input, "stop [cat]")?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.contains("lifecycle|onServerResourceStop|b|stopped")
+    })?;
+    assert_eq!(log.matches("self-stop|b|started").count(), 2);
+    assert!(log.contains("lifecycle|onServerResourceStop|a|stopped"));
+    let names = list_resources(address)?;
+    assert!(!names.iter().any(|name| name == "a" || name == "b"));
+
+    fs::remove_dir_all(resources.join("gone"))?;
+    fs::create_dir(resources.join("[new]"))?;
+    fs::rename(
+        resources.join("[former]/moving"),
+        resources.join("[new]/moving"),
+    )?;
+    resource(&resources, "fresh", script)?;
+    writeln!(input, "refresh")?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.contains("lifecycle|onServerResourceStop|moving|stopped")
+    })?;
+    assert!(log.contains("refresh|started|stopped|stopped|stopped"));
+    assert!(log.contains("self-stop|moving|started"));
+    assert!(list_resources(address)?.iter().any(|name| name == "gone"));
+
+    writeln!(input, "start [new]; start fresh")?;
+    wait_for_log(&mut server, &log_path, |log| {
+        log.contains("lifecycle|onServerResourceStart|fresh|started")
+    })?;
+    let names = list_resources(address)?;
+    assert!(names.iter().any(|name| name == "moving"));
+    assert!(names.iter().any(|name| name == "fresh"));
+    Ok(())
+}
+
+#[test]
+fn resolves_dependencies_and_admission_from_real_startup_and_restart() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['dependent', 'cycle_a', 'missing', 'server_too_low', 'onesync_required', 'bad_game', 'bad_version', 'alias_consumer', 'done']\n",
+    )?;
+    for (name, version, game, declarations) in [
+        ("dependency", "cerulean", "gta5", ""),
+        (
+            "dependent",
+            "cerulean",
+            "gta5",
+            "dependencies { 'dependency', '/server:38781', '/native:0x4039b485' }",
+        ),
+        ("cycle_a", "bodacious", "gta5", "dependency 'cycle_b'"),
+        ("cycle_b", "adamant", "gta5", "dependency 'cycle_a'"),
+        ("missing", "cerulean", "gta5", "dependency 'absent_entry'"),
+        (
+            "server_too_low",
+            "cerulean",
+            "gta5",
+            "dependency '/server:38782'",
+        ),
+        (
+            "onesync_required",
+            "cerulean",
+            "gta5",
+            "dependency '/onesync'",
+        ),
+        ("bad_game", "cerulean", "rdr3", ""),
+        ("bad_version", "unknown", "gta5", ""),
+        ("provider_one", "cerulean", "gta5", "provide 'alias'"),
+        ("provider_two", "cerulean", "gta5", "provide 'alias'"),
+        ("alias_consumer", "cerulean", "gta5", "dependency 'alias'"),
+        ("done", "cerulean", "common", ""),
+    ] {
+        let script = r#"
+local current = GetCurrentResourceName()
+print('begin|' .. current)
+AddEventHandler('onResourceStop', function(name)
+    if name == current then print('stop|' .. name) end
+end)
+"#;
+        resource(&resources, name, script)?;
+        fs::write(
+            resources.join(name).join("fxmanifest.lua"),
+            format!(
+                "fx_version '{version}'\ngame '{game}'\n{declarations}\nserver_script 'probe.lua'\n"
+            ),
+        )?;
+    }
+
+    let log_path = root.join("server.log");
+    let (mut server, mut input) = launch(root)?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.contains("FxServer-Rust HTTP status listening on")
+    })?;
+    let begins: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("begin|"))
+        .collect();
+    assert_eq!(
+        &begins[..4],
+        ["dependency", "dependent", "cycle_b", "cycle_a"]
+    );
+    assert!(matches!(begins[4], "provider_one" | "provider_two"));
+    assert_eq!(&begins[5..], ["alias_consumer", "done"]);
+    for diagnostic in [
+        "Could not find dependency absent_entry",
+        "server needs to be 38782 or higher",
+        "OneSync needs to be enabled",
+        "does not support the current game (gta5)",
+        "does not specify an `fx_version`",
+    ] {
+        assert!(
+            log.contains(diagnostic),
+            "missing diagnostic {diagnostic}:\n{log}"
+        );
+    }
+    let address = listener(&log)?;
+
+    writeln!(input, "restart dependency")?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.lines()
+            .filter(|line| *line == "begin|dependency")
+            .count()
+            == 2
+    })?;
+    let stops: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("stop|"))
+        .collect();
+    assert_eq!(stops, ["dependent", "dependency"]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let names = list_resources(address)?;
+        if !names.iter().any(|name| name == "dependent") {
+            assert!(names.iter().any(|name| name == "dependency"));
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "dependent survived provider restart"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[test]
+fn waits_for_build_callbacks_before_loading_generated_lua_and_removes_factory_on_stop() -> Result<()>
+{
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['builder', 'dependent', 'failed_build']\nresource_write_permissions = { builder = ['generated'] }\n",
+    )?;
+    resource(
+        &resources,
+        "builder",
+        r#"
+local function factory(target)
+    return function()
+        return {
+            shouldBuild = function(name)
+                return name == target and
+                    (name == 'failed_build' or LoadResourceFile(name, 'generated.lua') == nil)
+            end,
+            build = function(name, done)
+                print('build-start|' .. name)
+                if name == 'failed_build' then
+                    done(false, 'fixture build failure')
+                    return
+                end
+                Wait(0)
+                assert(SaveResourceFile(name, 'generated.lua', "print('build-script|generated')", -1))
+                print('build-done|' .. name)
+                done(true, '')
+            end
+        }
+    end
+end
+RegisterResourceBuildTaskFactory('named', factory('generated'))
+Citizen.InvokeNative(0x285B43CA, 'hash', Citizen.GetFunctionReference(factory('failed_build')))
+"#,
+    )?;
+    resource(&resources, "generated", "")?;
+    fs::write(
+        resources.join("generated/fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'generated.lua'\n",
+    )?;
+    resource(
+        &resources,
+        "dependent",
+        "assert(GetResourceState('generated') == 'started')\nprint('build-script|dependent')",
+    )?;
+    let manifest = resources.join("dependent/fxmanifest.lua");
+    let mut contents = fs::read_to_string(&manifest)?;
+    contents.push_str("dependency 'generated'\n");
+    fs::write(manifest, contents)?;
+    resource(
+        &resources,
+        "failed_build",
+        "print('build-script|failed_build')",
+    )?;
+
+    let log_path = root.join("server.log");
+    let (mut server, mut input) = launch(root)?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.contains("build-script|dependent")
+    })?;
+    assert!(log.contains("fixture build failure"));
+    assert!(!log.contains("build-script|failed_build"));
+    let expected = [
+        "build-done|generated",
+        "build-script|generated",
+        "build-script|dependent",
+    ];
+    let positions = expected.map(|record| log.find(record).unwrap());
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+
+    writeln!(input, "stop builder; start failed_build")?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.contains("build-script|failed_build")
+    })?;
+    assert_eq!(log.matches("build-start|failed_build").count(), 1);
+    Ok(())
+}
+
+#[test]
+fn transfers_callable_and_vector_values_through_events_and_exports_across_restart() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['caller', 'provider']\n",
+    )?;
+    resource(
+        &resources,
+        "caller",
+        r#"
+local previous
+AddEventHandler('fixture:vector', function(value, callback)
+    assert(type(value) == 'vector3')
+    Wait(0)
+    assert(value.z == 3)
+    print('live-event|' .. callback(value))
+end)
+AddEventHandler('onServerResourceStart', function(name)
+    if name ~= 'provider' then return end
+    local stale = previous
+    if stale then
+        CreateThread(function()
+            print('previous-ref|check')
+            stale()
+            print('previous-ref|called')
+        end)
+    end
+    local value, callback = exports.provider:transform(vector3(1, 2, 3))
+    assert(type(value) == 'vector3' and value.z == 6)
+    previous = callback
+    print('live-export|' .. callback(value))
+end)
+"#,
+    )?;
+    let provider = |generation: u8| {
+        format!(
+            r#"
+local generation = {generation}
+local function describe(value)
+    return ('%d/%.0f'):format(generation, value.z)
+end
+exports('transform', function(value)
+    Wait(0)
+    return value * 2, describe
+end)
+CreateThread(function()
+    TriggerEvent('fixture:vector', vector3(1, 2, 3), describe)
+end)
+"#
+        )
+    };
+    resource(&resources, "provider", &provider(1))?;
+
+    let log_path = root.join("server.log");
+    let (mut server, mut input) = launch(root)?;
+    wait_for_log(&mut server, &log_path, |log| {
+        log.contains("live-export|1/6") && log.contains("live-event|1/3")
+    })?;
+    fs::write(resources.join("provider/probe.lua"), provider(2))?;
+    writeln!(input, "restart provider")?;
+    let log = wait_for_log(&mut server, &log_path, |log| {
+        log.contains("live-export|2/6")
+            && log.contains("live-event|2/3")
+            && log.contains("previous-ref|check")
+    })?;
+    assert!(!log.contains("previous-ref|called"));
+    Ok(())
+}

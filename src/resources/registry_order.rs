@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+#[derive(Clone, Debug)]
 pub(crate) struct RegistryOrder {
     buckets: Vec<VecDeque<(u64, String)>>,
     order: Vec<usize>,
@@ -36,6 +37,7 @@ impl RegistryOrder {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn into_names(mut self) -> Vec<String> {
         self.order
             .into_iter()

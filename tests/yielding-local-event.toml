@@ -1,0 +1,3 @@
+bind = "127.0.0.1:0"
+resources_dir = "fixtures/yielding-local-events"
+start_resources = ["yielding_event_receiver", "yielding_event_sender"]

@@ -21,6 +21,7 @@ pub(in crate::scripting) struct Listeners {
 }
 
 struct Listener {
+    owner: Rc<str>,
     pattern: Option<LuaString>,
     callback: Option<RetainedReference>,
 }
@@ -28,6 +29,7 @@ struct Listener {
 impl Listeners {
     fn insert(
         &self,
+        owner: Rc<str>,
         pattern: Option<LuaString>,
         callback: Option<RetainedReference>,
     ) -> mlua::Result<i32> {
@@ -36,14 +38,31 @@ impl Listeners {
             .get()
             .checked_add(1)
             .ok_or_else(|| Error::runtime("convar listener limit reached"))?;
-        self.entries
-            .borrow_mut()
-            .insert(cookie, Rc::new(Listener { pattern, callback }));
+        self.entries.borrow_mut().insert(
+            cookie,
+            Rc::new(Listener {
+                owner,
+                pattern,
+                callback,
+            }),
+        );
         self.next_cookie.set(cookie);
         Ok(cookie)
     }
 
-    pub(super) fn notify(&self, lua: &Lua, references: &References, caller: &Rc<str>, name: &[u8]) {
+    pub(in crate::scripting) fn remove_resource(&self, resource: &str) {
+        self.entries
+            .borrow_mut()
+            .retain(|_, entry| entry.owner.as_ref() != resource);
+    }
+
+    pub(super) fn notify(
+        &self,
+        lua: &Lua,
+        references: &Rc<References>,
+        caller: &Rc<str>,
+        name: &[u8],
+    ) {
         let reserved = [b"sv_licenseKey".as_slice(), b"sv_licenseKeyToken"];
         if reserved.iter().any(|key| name.eq_ignore_ascii_case(key)) {
             return;
@@ -121,16 +140,18 @@ fn matches_alternative(mut pattern: &[u8], mut name: &[u8]) -> bool {
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
+    resource: &str,
     get_reference: Function,
     listeners: &Rc<Listeners>,
     references: &Rc<References>,
 ) -> mlua::Result<Function> {
     let entries = Rc::clone(listeners);
     let registry = Rc::clone(references);
+    let owner: Rc<str> = Rc::from(resource);
     let add = lua.create_function(
         move |_, (pattern, reference): (Option<LuaString>, LuaString)| {
             let callback = registry.retain(&reference.as_bytes())?;
-            entries.insert(pattern, callback)
+            entries.insert(Rc::clone(&owner), pattern, callback)
         },
     )?;
     let entries = Rc::clone(listeners);

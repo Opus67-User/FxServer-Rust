@@ -6,14 +6,18 @@ mod sessions;
 mod status;
 mod transport;
 
-use std::net::SocketAddr;
+use std::{
+    io::{self, BufRead},
+    net::SocketAddr,
+    thread,
+};
 
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
 use anyhow::{Context, Result};
 use tokio::{
     net::{TcpListener, UdpSocket},
-    sync::oneshot,
+    sync::{mpsc, oneshot},
 };
 
 use crate::{
@@ -51,7 +55,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let sessions = config
         .local_game
         .then(|| Sessions::new(config.max_clients()));
-    let scripts =
+    let mut scripts =
         ScriptRuntime::start_with_state(&catalog, config, state.clone(), sessions.clone())?;
     let started_resources: Vec<_> = scripts.names().collect();
     let custom_resources = if config.local_game {
@@ -59,7 +63,8 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     } else {
         client_resources::CustomResources::default()
     };
-    let (status, discovery) = status::router(state, &started_resources, sessions.clone());
+    let (status, discovery, mut resource_status) =
+        status::router(state, &started_resources, sessions.clone());
     let app = status.merge(client::router(
         sessions.clone(),
         address,
@@ -94,14 +99,37 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             None => discovery.serve(udp).await,
         }
     };
-    tokio::select! {
+    let commands = read_resource_console()?;
+    let result = tokio::select! {
         result = &mut server => result.context("HTTP server failed"),
         result = game_server => result,
-        () = scripts.run_scheduler() => Ok(()),
+        () = scripts.run(config, commands, |scripts| {
+            resource_status.publish(&scripts.names().collect::<Vec<_>>());
+        }) => Ok(()),
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;
             let _ = shutdown_tx.send(());
             server.await.context("HTTP server failed during shutdown")
         }
-    }
+    };
+    scripts.stop_all();
+    result
+}
+
+fn read_resource_console() -> Result<mpsc::Receiver<String>> {
+    let (sender, receiver) = mpsc::channel(32);
+    thread::Builder::new()
+        .name("resource-console".to_owned())
+        .spawn(move || {
+            for line in io::stdin().lock().lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                if sender.blocking_send(line).is_err() {
+                    break;
+                }
+            }
+        })
+        .context("could not start resource console")?;
+    Ok(receiver)
 }

@@ -1,4 +1,5 @@
 mod arguments;
+pub(super) mod build_tasks;
 pub(super) mod colshapes;
 pub(super) mod convar_listeners;
 mod convars;
@@ -11,7 +12,10 @@ pub(super) mod references;
 mod resource_files;
 mod resources;
 mod runtime;
+#[cfg(test)]
+mod script_host_tests;
 pub(super) mod stack_trace;
+pub(super) mod vectors;
 
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -19,6 +23,8 @@ use mlua::{Lua, Table};
 
 use super::ScriptResources;
 use crate::config::SharedStartupState;
+
+pub(super) use invoke::supports_hash;
 
 pub(super) fn register(
     lua: &Lua,
@@ -53,7 +59,8 @@ pub(super) fn register(
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
     direct.raw_set(0x4039_b485_i64, resource_state)?;
-    let manifest = &resources.entries[resource].definition.metadata;
+    let definition = resources.exact(resource).expect("registered resource");
+    let manifest = &definition.definition.metadata;
     let reference_helpers = references::register(
         lua,
         &globals,
@@ -62,9 +69,18 @@ pub(super) fn register(
         &resources.references,
     )?;
     let [(_, get_reference), ..] = &reference_helpers;
+    let build_factory_raw = build_tasks::register(
+        lua,
+        &globals,
+        resource,
+        &resources.references,
+        get_reference,
+    )?;
+    vectors::register(lua)?;
     let add_listener_raw = convar_listeners::register(
         lua,
         &globals,
+        resource,
         get_reference.clone(),
         &resources.convar_listeners,
         &resources.references,
@@ -73,6 +89,7 @@ pub(super) fn register(
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
         (convar_listeners::ADD_HASH, add_listener_raw),
+        (build_tasks::HASH, build_factory_raw),
     ];
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
     let citizen: Table = globals.raw_get("Citizen")?;
@@ -121,7 +138,10 @@ mod tests {
         let resources = directory.path().join("resources");
         let probe = resources.join("native_checklist_probe");
         fs::create_dir_all(&probe)?;
-        fs::write(probe.join("fxmanifest.lua"), "server_script 'probe.lua'")?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
         fs::write(probe.join("probe.lua"), "")?;
         let mut config = ServerConfig::default();
         config.start_resources.push("native_checklist_probe".into());

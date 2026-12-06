@@ -1,4 +1,4 @@
-local resolve, add = ...
+local resolve, add, generation = ...
 local kind, stringify, fail, set_mt = type, tostring, error, setmetatable
 local cached = {}
 
@@ -14,16 +14,19 @@ return set_mt({}, {
                     by_name = {}
                     cached[resource] = by_name
                 end
-                local callback = by_name[name]
-                if not callback then
-                    callback = resolve(stringify(resource), name)
+                local owner = stringify(resource)
+                local entry = by_name[name]
+                if not entry or entry.generation ~= generation(owner) then
+                    local callback, current_generation = resolve(owner, name)
                     if not callback then
+                        by_name[name] = nil
                         fail("No such export " .. name .. " in resource " .. stringify(resource), 2)
                     end
-                    by_name[name] = callback
+                    entry = { callback = callback, generation = current_generation }
+                    by_name[name] = entry
                 end
                 return function(self, ...)
-                    return callback(self, ...)
+                    return entry.callback(self, ...)
                 end
             end,
             __newindex = function()
