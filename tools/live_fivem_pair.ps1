@@ -217,10 +217,17 @@ Wait-ClientCondition -Clients @($first, $second) -Condition {
         $first.Observed.Contains($second.PlayerId) -and $second.Observed.Contains($first.PlayerId)
 } -Expected 'both spawns and mutual player visibility'
 
-$players = Invoke-RestMethod -Uri "http://$gameAddress/players.json" -MaximumRedirection 0 -TimeoutSec 5
-$ids = @($players | ForEach-Object { $_.id })
-if ($first.PlayerId -notin $ids -or $second.PlayerId -notin $ids) {
-    throw 'The server roster did not confirm both observed players were still connected.'
+if ($env:FXSERVER_PLAYERS_TOKEN) {
+    $players = Invoke-RestMethod -Uri "http://$gameAddress/players.json" -Headers @{ 'X-Players-Token' = $env:FXSERVER_PLAYERS_TOKEN } -MaximumRedirection 0 -TimeoutSec 5
+    $ids = @($players | ForEach-Object { $_.id })
+    if ($first.PlayerId -notin $ids -or $second.PlayerId -notin $ids) {
+        throw 'The authenticated roster did not confirm both observed players were still connected.'
+    }
+} else {
+    $status = Invoke-RestMethod -Uri "http://$gameAddress/dynamic.json" -MaximumRedirection 0 -TimeoutSec 5
+    if ($status.clients -lt 2) {
+        throw 'The server status did not confirm two connected players.'
+    }
 }
 
 $result = [ordered]@{
