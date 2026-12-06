@@ -16,13 +16,13 @@ return set_mt({}, {
                 end
                 local owner = stringify(resource)
                 local entry = by_name[name]
-                if not entry or entry.instance ~= generation(owner) then
-                    local callback, instance = resolve(owner, name)
+                if not entry or entry.generation ~= generation(owner) then
+                    local callback, current_generation = resolve(owner, name)
                     if not callback then
                         by_name[name] = nil
                         fail("No such export " .. name .. " in resource " .. stringify(resource), 2)
                     end
-                    entry = { callback = callback, instance = instance }
+                    entry = { callback = callback, generation = current_generation }
                     by_name[name] = entry
                 end
                 return function(self, ...)

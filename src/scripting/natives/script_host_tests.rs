@@ -3,7 +3,7 @@ use std::{fs, rc::Rc};
 use anyhow::{Result, ensure};
 use mlua::Lua;
 
-use crate::scripting::{new_vm, scheduler};
+use crate::scripting::{messagepack, new_vm, scheduler};
 
 use super::{
     build_tasks::{self, BuildState},
@@ -47,7 +47,7 @@ fn resumes_exports_across_vms_and_transfers_vectors_and_callbacks() -> Result<()
 exports('later', function(payload, callback)
     assert(GetInvokingResource() == 'caller')
     assert(type(payload.location) == 'vector3')
-    assert(payload.location == vector3(1, 2, 3))
+    assert(payload.location == vec(1, 2, 3) and -payload.location == vec3(-1, -2, -3))
     Wait(0)
     assert(GetInvokingResource() == 'caller')
     local next_location = callback(payload.location * 2)
@@ -69,7 +69,7 @@ CreateThread(function()
         assert(GetInvokingResource() == 'provider')
         return vector2(point.x, point.z)
     end)
-    assert(location == vector2(2, 6))
+    assert(location == vec2(2, vector(6)))
     local caller, rotation = describe()
     assert(caller == 'caller')
     assert(type(rotation) == 'quat' and rotation.w == 1 and rotation.z == 4)
@@ -95,7 +95,7 @@ fn reloads_exports_after_restart_and_rejects_old_references() -> Result<()> {
         .load("exports('version', function() return 'first', function() return 7 end end)")
         .exec()?;
     caller.load(
-        "held_export = exports.provider.version; version, held_ref = held_export(nil); assert(version == 'first' and held_ref() == 7)",
+        "held_export = exports.provider.version; version, held_ref = held_export(nil); raw_reference = held_ref.__cfx_functionReference; assert(version == 'first' and held_ref() == 7)",
     ).exec()?;
     references.remove_resource("provider");
     drop(provider);
@@ -103,18 +103,36 @@ fn reloads_exports_after_restart_and_rejects_old_references() -> Result<()> {
     ensure!(caller.load("return held_export(nil)").exec().is_err());
     ensure!(
         caller
-            .load("return exports.provider.version")
+            .load("return exports.provider.missing")
             .exec()
             .is_err()
     );
-    let replacement = resource(&references, "provider", 3)?;
+    let replacement = resource(&references, "provider", 1)?;
     replacement
         .load("exports('version', function() return 'second' end)")
         .exec()?;
     caller
-        .load("assert(exports.provider:version() == 'second')")
+        .load("assert(exports.provider:version() == 'second'); assert(DuplicateFunctionReference(raw_reference):match(':%-1$'))")
         .exec()?;
     ensure!(caller.load("return held_ref()").exec().is_err());
+    Ok(())
+}
+
+#[test]
+fn encodes_vector_extensions_in_reference_wire_format() -> Result<()> {
+    let references = Rc::new(References::default());
+    let lua = resource(&references, "vector_fixture", 1)?;
+    let vector = lua.load("return vec(1, -2, 0.5)").eval::<mlua::Value>()?;
+    let bytes = [
+        0x91, 0xc7, 0x0c, 21, 0, 0, 0x80, 0x3f, 0, 0, 0, 0xc0, 0, 0, 0, 0x3f,
+    ];
+    let encoded = messagepack::pack_for(&lua, mlua::MultiValue::from_vec(vec![vector]))?;
+    ensure!(encoded == bytes);
+    let decoded = messagepack::unpack_values(&lua, &bytes)?;
+    let check = lua
+        .load("return function(v) return type(v) == 'vector3' and v.y == -2 end")
+        .eval::<mlua::Function>()?;
+    ensure!(check.call::<bool>(decoded)?);
     Ok(())
 }
 

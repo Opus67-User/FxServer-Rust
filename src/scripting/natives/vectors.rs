@@ -43,8 +43,8 @@ impl Vector {
         if bytes.len() != vector.dimensions() * 4 {
             return None;
         }
-        for (component, bytes) in vector.components.iter_mut().zip(bytes.chunks_exact(4)) {
-            *component = f32::from_le_bytes(bytes.try_into().ok()?);
+        for (component, bytes) in vector.components.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *component = f32::from_le_bytes(*bytes);
         }
         Some(vector)
     }
@@ -79,6 +79,11 @@ impl UserData for Vector {
                 .map(|component| component * component)
                 .sum::<f32>()
                 .sqrt())
+        });
+        methods.add_meta_method(MetaMethod::Unm, |_, value, ()| {
+            let mut result = *value;
+            result.components = result.components.map(|component| -component);
+            Ok(result)
         });
         methods.add_meta_method(MetaMethod::ToString, |_, value, ()| {
             let parts = value.components[..value.dimensions()]
@@ -142,33 +147,51 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
             original_type.call(value)
         })?,
     )?;
-    for (name, tag, count) in [
-        ("vector2", 20, 2),
-        ("vector3", 21, 3),
-        ("vector4", 22, 4),
-        ("quat", 23, 4),
+    for (name, alias, tag, count) in [
+        ("vector2", "vec2", 20, 2),
+        ("vector3", "vec3", 21, 3),
+        ("vector4", "vec4", 22, 4),
+        ("quat", "quat", 23, 4),
     ] {
-        globals.raw_set(
-            name,
-            lua.create_function(move |lua, args: MultiValue| {
-                if args.len() != count {
-                    return Err(mlua::Error::runtime(format!(
-                        "{name} expects {count} numbers"
-                    )));
-                }
-                let mut components = [0.0; 4];
-                for (component, arg) in components.iter_mut().zip(args) {
-                    *component = lua
-                        .coerce_number(arg)?
-                        .ok_or_else(|| mlua::Error::runtime(format!("{name} expects numbers")))?
-                        as f32;
-                }
-                if tag == 23 {
-                    components.rotate_left(1);
-                }
-                Ok(Vector { tag, components })
-            })?,
-        )?;
+        let constructor = lua.create_function(move |lua, args: MultiValue| {
+            if args.len() != count {
+                return Err(mlua::Error::runtime(format!(
+                    "{name} expects {count} numbers"
+                )));
+            }
+            construct(lua, args, tag)
+        })?;
+        globals.raw_set(name, &constructor)?;
+        if name != alias {
+            globals.raw_set(alias, constructor)?;
+        }
     }
+    let generic = lua.create_function(|lua, mut args: MultiValue| match args.len() {
+        1 => lua
+            .coerce_number(args.pop_front().unwrap_or(Value::Nil))?
+            .map(Value::Number)
+            .ok_or_else(|| mlua::Error::runtime("vector expects numbers")),
+        count @ 2..=4 => lua
+            .create_userdata(construct(lua, args, 18 + count as i8)?)
+            .map(Value::UserData),
+        _ => Err(mlua::Error::runtime(
+            "vector expects between 1 and 4 numbers",
+        )),
+    })?;
+    globals.raw_set("vector", &generic)?;
+    globals.raw_set("vec", generic)?;
     Ok(())
+}
+
+fn construct(lua: &Lua, args: MultiValue, tag: i8) -> mlua::Result<Vector> {
+    let mut components = [0.0; 4];
+    for (component, arg) in components.iter_mut().zip(args) {
+        *component =
+            lua.coerce_number(arg)?
+                .ok_or_else(|| mlua::Error::runtime("vector expects numbers"))? as f32;
+    }
+    if tag == 23 {
+        components.rotate_left(1);
+    }
+    Ok(Vector { tag, components })
 }
