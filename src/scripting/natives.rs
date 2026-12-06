@@ -20,6 +20,8 @@ use mlua::{Lua, Table};
 use super::ScriptResources;
 use crate::config::SharedStartupState;
 
+pub(super) use invoke::supports_hash;
+
 pub(super) fn register(
     lua: &Lua,
     resource: &str,
@@ -121,7 +123,10 @@ mod tests {
         let resources = directory.path().join("resources");
         let probe = resources.join("native_checklist_probe");
         fs::create_dir_all(&probe)?;
-        fs::write(probe.join("fxmanifest.lua"), "server_script 'probe.lua'")?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
         fs::write(probe.join("probe.lua"), "")?;
         let mut config = ServerConfig::default();
         config.start_resources.push("native_checklist_probe".into());

@@ -1,3 +1,4 @@
+pub(super) mod admission;
 mod globs;
 
 use std::{
@@ -32,6 +33,13 @@ impl Manifest {
         self.entries(b"shared_script")
             .iter()
             .chain(self.entries(b"server_script"))
+            .map(Vec::as_slice)
+    }
+
+    pub(super) fn dependencies(&self) -> impl Iterator<Item = &[u8]> {
+        self.entries(b"dependency")
+            .iter()
+            .chain(self.entries(b"dependencie"))
             .map(Vec::as_slice)
     }
 }
