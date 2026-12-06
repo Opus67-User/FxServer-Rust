@@ -40,7 +40,8 @@ in a separate bucket. After returning to bucket 0, both clients reported
 network vehicle ID 2 and the expected entity, player and global bag values.
 The server logged cancellation and removal of the second creation. When
 player 1 disconnected, the server logged removal of the first vehicle and
-the roster still contained player 2.
+the roster still contained player 2. The gameplay and disconnect checks also passed
+after merging the lifecycle fixes from `b560be4` into the working branch.
 
 The automated tests use two ENet peers to verify registered events, local
 event isolation, payload types, authenticated source, targeted delivery
