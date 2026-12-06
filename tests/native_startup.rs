@@ -302,34 +302,158 @@ fn recovers_acknowledged_no_sync_mutations_after_process_termination() -> Result
     Ok(())
 }
 
-fn verify_startup_status(server: &mut Child, stdout_path: &Path) -> Result<()> {
+#[test]
+fn replays_cfg_commands_in_stock_startup_order() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let directory = root.path();
+    fs::create_dir(directory.join("configs"))?;
+    fs::create_dir(directory.join("base"))?;
+    for (name, contents) in [
+        (
+            "server.cfg",
+            include_str!("fixtures/startup_cfg/server.cfg"),
+        ),
+        (
+            "second.cfg",
+            include_str!("fixtures/startup_cfg/second.cfg"),
+        ),
+        ("grand.cfg", include_str!("fixtures/startup_cfg/grand.cfg")),
+        (
+            "configs/child space.cfg",
+            include_str!("fixtures/startup_cfg/configs/child space.cfg"),
+        ),
+        (
+            "base/server.toml",
+            "bind = '127.0.0.1:0'\nresources_dir = '../resources'\n",
+        ),
+    ] {
+        fs::write(directory.join(name), contents)?;
+    }
+
+    for name in [
+        "cfg_first",
+        "cfg_child_before",
+        "cfg_child_after",
+        "cfg_after",
+        "cfg_second",
+        "cfg_cli_end",
+    ] {
+        let resource = directory.join("resources").join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            resource.join("probe.lua"),
+            include_str!("fixtures/startup_cfg/probe.lua"),
+        )?;
+    }
+
+    let log_path = directory.join("startup.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .args([
+                "base/server.toml",
+                "+set",
+                "cfg_cli",
+                "first",
+                "+set",
+                "cfg_conflict",
+                "cli before",
+                "+exec",
+                "server.cfg",
+                "+sets",
+                "cfg_cli_public",
+                "from argv",
+                "+set",
+                "cfg_cli",
+                "last value",
+                "+set",
+                "cfg_conflict",
+                "cli after",
+                "+exec",
+                "second.cfg",
+                "+ensure",
+                "cfg_cli_end",
+            ])
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, output) =
+        wait_for_startup_listener(&mut server.0, &log_path, &["CFG_PROBE_DONE"])
+            .with_context(|| fs::read_to_string(&log_path).unwrap_or_default())?;
+    let observed: Vec<_> = output
+        .lines()
+        .filter(|line| line.starts_with("CFGPROBE|"))
+        .collect();
+    let expected: Vec<_> = include_str!("fixtures/startup_cfg/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(observed, expected);
+    assert_eq!(output.matches("No such config file: nope.cfg").count(), 2);
+    assert_eq!(
+        output
+            .matches("Argument count mismatch (passed 3, wanted 2)")
+            .count(),
+        2
+    );
+
+    let info = read_status_json(address, "/info.json")?;
+    assert_eq!(info["vars"]["cfg_public"], "public value");
+    assert_eq!(info["vars"]["cfg_cli_public"], "from argv");
+    assert!(info["vars"].get("cfg_replicated").is_none());
+    assert_eq!(
+        read_status_json(address, "/dynamic.json")?["hostname"],
+        "CFG parity host"
+    );
+    Ok(())
+}
+
+fn wait_for_startup_listener(
+    server: &mut Child,
+    log_path: &Path,
+    markers: &[&str],
+) -> Result<(SocketAddr, String)> {
     let deadline = Instant::now() + STARTUP_TIMEOUT;
-    let address = loop {
+    loop {
         if let Some(status) = server.try_wait()? {
             bail!("server exited before startup completed with {status}");
         }
-        let stdout = String::from_utf8_lossy(&fs::read(stdout_path)?).into_owned();
-        if stdout.contains("STARTUP_STATUS_CONVARS_DONE")
-            && stdout.contains("STARTUP_STATUS_OBSERVER_DONE")
-            && let Some(line) = stdout
-                .lines()
-                .find(|line| line.starts_with("FxServer-Rust HTTP status listening on "))
+        let output = String::from_utf8_lossy(&fs::read(log_path)?).into_owned();
+        if markers.iter().all(|marker| output.contains(marker))
+            && let Some(address) = output.lines().find_map(|line| {
+                line.strip_prefix("FxServer-Rust HTTP status listening on http://")
+            })
         {
-            let address = line
-                .split("http://")
-                .nth(1)
-                .and_then(|rest| rest.split_whitespace().next())
+            let address = address
+                .split_whitespace()
+                .next()
                 .context("listener line did not contain its bound address")?
-                .parse::<SocketAddr>()?;
-            break address;
+                .parse()?;
+            return Ok((address, output));
         }
         ensure!(
             Instant::now() < deadline,
             "server did not report status startup within {STARTUP_TIMEOUT:?}"
         );
         thread::sleep(Duration::from_millis(20));
-    };
-    let stdout = String::from_utf8_lossy(&fs::read(stdout_path)?).into_owned();
+    }
+}
+
+fn verify_startup_status(server: &mut Child, stdout_path: &Path) -> Result<()> {
+    let (address, stdout) = wait_for_startup_listener(
+        server,
+        stdout_path,
+        &[
+            "STARTUP_STATUS_CONVARS_DONE",
+            "STARTUP_STATUS_OBSERVER_DONE",
+        ],
+    )?;
     for expected in [
         "[startup-status-probe] set_gametype_result boolean false",
         "[startup-status-probe] set_mapname_result boolean false",

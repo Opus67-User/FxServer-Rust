@@ -68,7 +68,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Server configuration and administration
 
-- [ ] Load `+exec server.cfg` and command-line `+set` inputs using stock command ordering and startup phases. Compare quoting, nested `exec`, duplicated values, early settings, and missing config files. [Server startup][upstream-server-startup]
+- [x] Load local `+exec server.cfg` files and command-line `+set` inputs using stock command ordering and startup phases. Compare quoting, nested `exec`, duplicated values, early settings, and missing config files. [Startup CFG results](docs/native-compatibility.md#startup-cfg-command-processing)
 - [ ] Bind config-defined TCP and UDP endpoints and report binding errors at startup. Compare multiple listening endpoints and graceful `quit` with a reason. [Server startup][upstream-server-startup] · [Game server][upstream-game-server]
 - [ ] Implement the live console and resource-owned `RegisterCommand`, `ExecuteCommand`, and command enumeration. Compare callback source and arguments for console and authorized player commands, and command cleanup when a resource stops. [Console dispatcher][upstream-console] · [Resource natives][upstream-resource-natives]
 - [ ] Implement ACE entries and principal inheritance for console users, resources, and players. Test authorization after adding and removing grants, including command checks for all three caller types. [Access-control implementation][upstream-ace]

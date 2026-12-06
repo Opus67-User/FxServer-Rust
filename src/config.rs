@@ -1,5 +1,8 @@
+mod startup;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsString,
     fs,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
@@ -8,6 +11,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
+
+use startup::StartupCommand;
 
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
@@ -157,6 +162,8 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
     pub(crate) start_resources: Vec<String>,
+    #[serde(skip)]
+    pub(crate) startup_commands: Vec<StartupCommand>,
     pub(crate) resource_write_permissions: BTreeMap<String, Vec<String>>,
     hostname: String,
     gametype: Option<String>,
@@ -180,6 +187,7 @@ impl Default for ServerConfig {
             resources_dir: PathBuf::from("resources"),
             server_root: PathBuf::from("."),
             start_resources: Vec::new(),
+            startup_commands: Vec::new(),
             resource_write_permissions: BTreeMap::new(),
             convars: BTreeMap::new(),
         }
@@ -187,6 +195,32 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    pub(crate) fn load_args(args: &[OsString]) -> Result<Self> {
+        let Some((first, rest)) = args.split_first() else {
+            return Self::load(Path::new("server.toml"));
+        };
+        if first.to_str().is_some_and(|text| text.starts_with('+')) {
+            let root = std::env::current_dir()
+                .context("cannot read the working directory")?
+                .canonicalize()
+                .context("cannot resolve the working directory")?;
+            let mut config = Self {
+                server_root: root.clone(),
+                resources_dir: root.join("resources"),
+                ..Self::default()
+            };
+            startup::configure(&mut config, args, &root)?;
+            return Ok(config);
+        }
+
+        let mut config = Self::load(Path::new(first))?;
+        if !rest.is_empty() {
+            let root = std::env::current_dir().context("cannot read the working directory")?;
+            startup::configure(&mut config, rest, &root)?;
+        }
+        Ok(config)
+    }
+
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let contents = fs::read_to_string(path)
             .with_context(|| format!("cannot read configuration {}", path.display()))?;

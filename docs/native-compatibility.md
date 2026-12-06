@@ -133,6 +133,48 @@ dependency-driven startup and JavaScript builds remain pending.
 [Rust discovery](../src/resources.rs) · [Rust startup](../src/scripting/mod.rs)
 
 
+## Startup CFG command processing
+
+The CLI accepts `+exec` and `+set` with an optional leading TOML path.
+Plain `+set` arguments are applied in argument order before processing
+configuration files. A separate early pass visits queued files in
+breadth-first order and supplies initial convars for resource discovery
+and startup. The later pass executes each local `exec` inline and applies
+convar writes and named `start` or `ensure` commands in order. Startup
+resources share the resulting convar state.
+
+The Windows FXServer 38781 comparison produced 96 matching observations
+from six Lua resource starts. The fixture covers duplicate CLI and file
+values, ordinary and early-only reads, nested configs with a quoted path,
+empty quoted values, Unicode, escaped quotes, JSON tokens, semicolons,
+comments, a file with no final newline, and duplicate `ensure`. Both
+servers reported the invalid `set` argument count and the missing nested
+file twice and continued through startup. The compared `/info.json`
+values matched for two `sets` assignments and the absence of a `setr`
+assignment from the public vars. [Startup phase implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-main/src/ServerInstance.cpp) · [CLI tokenizer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/citicore/console/OptionTokenizer.h) · [Console tokenizer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/citicore/console/Console.cpp)
+
+Run `cargo test --locked --test native_startup replays_cfg_commands_in_stock_startup_order`
+for the Rust CLI comparison against the captured stock rows. For a live
+stock rerun, copy the four CFG files from the
+[fixture directory](../tests/fixtures/startup_cfg/) into an isolated
+working directory. Use `probe.lua` as a server script in each of
+`cfg_first`, `cfg_child_before`, `cfg_child_after`, `cfg_after`,
+`cfg_second`, and `cfg_cli_end`. Start stock with its loopback
+endpoints, LAN mode and private license config. Append these arguments.
+
+```text
++set cfg_cli first +set cfg_conflict "cli before" +exec server.cfg +sets cfg_cli_public "from argv" +set cfg_cli "last value" +set cfg_conflict "cli after" +exec second.cfg +ensure cfg_cli_end
+```
+
+Compare lines starting at the `CFGPROBE|` marker to the
+[captured observations](../tests/fixtures/startup_cfg/expected.log).
+The Rust loader caches local configs by command path, rejects circular includes
+and bounds file sizes, include depth, and command count. Known credential
+convars such as the stock license key are left out of the Rust script and
+status state. VFS paths such as `@resource/file.cfg`, category and live
+resource commands, endpoint commands, and client replication of `setr`
+remain separate work.
+
 ## Live comparison on Windows
 
 The Windows parity audit used the original FXServer build 38781 and the Rust
