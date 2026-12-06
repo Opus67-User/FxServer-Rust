@@ -470,6 +470,42 @@ Rust release passed the same restart sequence with its first phase run
 by the previous SQLite-based release. Power loss and live resource restart
 remain untested. Existing stock RocksDB files require a separate migration.
 
+#### Live resource KVP lifecycle
+
+Windows FXServer 38781 and Rust returned the same nine ordered records
+when the console seeded one resource's KVP, stopped and started that
+resource, and then restarted it. The fixture checks typed reads, a string
+containing a NUL byte, unsynchronized writes and deletes, and the sorted
+keys returned by a prefix scan. The stop handler adds an integer and
+flushes it. Both subsequent starts read the expected value. A second
+resource observes an empty namespace before and after the first stop.
+It receives the KVP integer through a local event whose payload comes
+from the hash-based binding. Its event and command handlers read back
+the values written from the console while the resources are running.
+
+Three additional records verify registry snapshot timing. The observer
+calls `GetNumResources` and records the indexed names. A new manifest is
+then added and `refresh` discovers it. The old indexes retain their names,
+and the first index past the snapshot still returns nil. The next
+`GetNumResources` adds one entry and makes the new name visible in the
+indexed results.
+[Fixture and stock records](../tests/fixtures/live-kvp-lifecycle/)
+
+Run `cargo test --locked --test resource_lifecycle preserves_resource_kvp_across_live_stop_and_restart`
+to replay the recorded stock result through the Rust console. For a live
+stock rerun, install each Lua script as the server script of a resource
+named after the file stem. Start both resources, then send
+`set kvp_fixture_round 7`, `kvp_seed`, `kvp_observe`, `stop kvp_owner`,
+`set kvp_fixture_round 8`, `kvp_observe`, `start kvp_owner`, and
+`restart kvp_owner` on standard input. Run `kvp_snapshot seed`, add a valid
+manifest under `resources/kvp_new_resource`, then send `refresh`,
+`kvp_snapshot cached`, and `kvp_snapshot refresh`. Capture the lines
+beginning at `KVP-LIVE|` before terminating either server.
+
+Process termination is a separate lifecycle case. When given `quit` after
+the probe, Rust ran the resource's stop handler once more. Stock exited
+without that final handler record.
+
 ### Startup native hash dispatch
 
 `Citizen.InvokeNative` exposes 87 Lua natives by their pinned hashes.
