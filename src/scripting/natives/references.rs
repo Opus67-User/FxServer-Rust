@@ -21,10 +21,11 @@ struct Runtime {
     lua: WeakLua,
     name: Rc<str>,
     instance: i32,
+    generation: u64,
     runtime_exports: Table,
     manifest_exports: HashSet<Vec<u8>>,
     callbacks: Table,
-    next_ref: Cell<i32>,
+    next_ref: Rc<Cell<i32>>,
     active: Cell<bool>,
 }
 
@@ -96,6 +97,8 @@ impl Runtime {
 #[derive(Default)]
 pub(in crate::scripting) struct References {
     runtimes: RefCell<HashMap<Rc<str>, Rc<Runtime>>>,
+    reference_ids: RefCell<HashMap<Rc<str>, Rc<Cell<i32>>>>,
+    next_generation: Cell<u64>,
     callers: RefCell<Vec<Rc<str>>>,
     build_tasks: BuildTasks,
 }
@@ -473,14 +476,28 @@ pub(super) fn register(
     references: &Rc<References>,
 ) -> mlua::Result<[(&'static str, Function); 3]> {
     let owner: Rc<str> = Rc::from(name);
+    let generation = references.next_generation.get();
+    references.next_generation.set(
+        generation
+            .checked_add(1)
+            .ok_or_else(|| Error::runtime("resource runtime generation limit reached"))?,
+    );
+    let next_ref = Rc::clone(
+        references
+            .reference_ids
+            .borrow_mut()
+            .entry(Rc::clone(&owner))
+            .or_default(),
+    );
     let runtime = Rc::new(Runtime {
         lua: lua.weak(),
         name: Rc::clone(&owner),
         instance: globals.raw_get::<Function>("GetInstanceId")?.call(())?,
+        generation,
         runtime_exports: lua.create_table()?,
         manifest_exports: manifest_exports.iter().cloned().collect(),
         callbacks: lua.create_table()?,
-        next_ref: Cell::new(0),
+        next_ref,
         active: Cell::new(true),
     });
     let wrapper = lua
@@ -558,7 +575,7 @@ pub(super) fn register(
         let Some(target_lua) = target.lua.try_upgrade() else { return Ok((None, None)) };
         let Some(callback) = target.export(&target_lua, &name.as_bytes())? else { return Ok((None, None)) };
         let id = target.add_reference(&target_lua, &callback, 1)?;
-        let instance = target.instance;
+        let generation = target.generation;
         let reference = RetainedReference { runtime: target, id };
         let registry = Rc::clone(&registry);
         let invoking = Rc::clone(&owner);
@@ -570,13 +587,13 @@ pub(super) fn register(
                     name.to_string_lossy(), resource.to_string_lossy()
             )))
         })?;
-        Ok((Some(wrapper.call::<Function>(begin)?), Some(instance)))
+        Ok((Some(wrapper.call::<Function>(begin)?), Some(generation)))
     })?;
     let registry = Rc::clone(references);
     let generation = lua.create_function(move |_, resource: LuaString| {
         Ok(registry
             .lookup_export(&resource.as_bytes())
-            .map(|runtime| runtime.instance))
+            .map(|runtime| runtime.generation))
     })?;
     let runtime_exports = runtime.runtime_exports.clone();
     let add = lua.create_function(move |_, (name, callback): (LuaString, Function)| {
