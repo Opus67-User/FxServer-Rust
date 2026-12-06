@@ -208,6 +208,7 @@ impl ScriptResources {
         world: Option<crate::server::ScriptWorld>,
     ) -> Self {
         let references = Rc::new(References::default());
+        let convar_listeners = Rc::new(Listeners::default());
         let state_bags = Rc::new(natives::state_bags::StateBags::new(
             world.clone().unwrap_or_default(),
             Rc::clone(&references),
@@ -216,6 +217,7 @@ impl ScriptResources {
             state,
             sessions.clone(),
             Rc::clone(&references),
+            Rc::clone(&convar_listeners),
         ));
         Self {
             registry: RefCell::new(ResourceRegistry::new(catalog)),
@@ -227,7 +229,7 @@ impl ScriptResources {
             world,
             state_bags,
             references,
-            convar_listeners: Rc::default(),
+            convar_listeners,
             admin,
         }
     }

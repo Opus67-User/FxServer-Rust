@@ -9,7 +9,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::de::IgnoredAny;
 
-use super::{MAX_CLIENTS, ServerConfig, SharedStartupState, StartupState, console_decimal};
+use super::{
+    ConvarMode, MAX_CLIENTS, ServerConfig, SharedStartupState, StartupState, console_decimal,
+};
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 8 * MAX_FILE_BYTES;
@@ -34,7 +36,7 @@ pub(crate) enum StartupCommand {
     Set {
         name: String,
         value: String,
-        server_info: bool,
+        mode: ConvarMode,
     },
     Assign(ConsoleInput),
     Console(ConsoleInput),
@@ -53,17 +55,8 @@ impl StartupCommand {
         match self {
             Self::Console(command) => return Some(command),
             Self::Endpoint { .. } => {}
-            Self::Set {
-                name,
-                value,
-                server_info,
-            } => {
-                let mut state = StartupState::write(state);
-                if *server_info {
-                    state.set_server_info(name.as_bytes(), value.as_bytes());
-                } else {
-                    state.set_convar(name.as_bytes(), value.as_bytes());
-                }
+            Self::Set { name, value, mode } => {
+                StartupState::write(state).update_convar(name.as_bytes(), value.as_bytes(), *mode);
             }
             Self::Assign(input) => {
                 let name = &input.name;
@@ -281,15 +274,11 @@ fn early_pass(
                         eprintln!("No such config file: {name}");
                     }
                 }
-                Command::Action(StartupCommand::Set {
-                    name,
-                    value,
-                    server_info,
-                }) => {
+                Command::Action(StartupCommand::Set { name, value, mode }) => {
                     let entry = variables
                         .entry(name.to_ascii_lowercase())
                         .or_insert(("", false));
-                    *entry = (value, entry.1 || *server_info);
+                    *entry = (value, entry.1 || matches!(mode, ConvarMode::ServerInfo));
                 }
                 Command::Action(StartupCommand::Assign(input)) => {
                     let name = &input.name;
@@ -503,7 +492,11 @@ fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command
         _ => StartupCommand::Set {
             name: args[0].to_owned(),
             value: args[1].to_owned(),
-            server_info: lower == "sets",
+            mode: match lower.as_str() {
+                "sets" => ConvarMode::ServerInfo,
+                "setr" => ConvarMode::Replicated,
+                _ => ConvarMode::Plain,
+            },
         },
     };
     Some(Command::Action(action))

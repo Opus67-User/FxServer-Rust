@@ -79,7 +79,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         client_resources::CustomResources::default()
     };
     let (status, discovery, mut resource_status) =
-        status::router(state, &started_resources, sessions.clone());
+        status::router(state.clone(), &started_resources, sessions.clone());
     let (shutdown, _) = watch::channel::<Option<String>>(None);
     let mut listeners = JoinSet::new();
     if let Some(address) = endpoints
@@ -129,6 +129,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             transport::Transport::new(sessions)
                 .with_onesync(onesync)
                 .with_script_events(game_events)
+                .with_convars(state)
                 .with_commands(command_tx, output_rx)
                 .run_many(endpoints.udp, discovery, game_shutdown)
                 .await

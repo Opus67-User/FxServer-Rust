@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
@@ -284,7 +285,14 @@ impl PlayerPeer {
         let content = format!(
             "method=initConnect&name=Administration+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
         );
-        let session = info(tcp, "/client", &content)?;
+        let deadline = Instant::now() + TIMEOUT;
+        let session = loop {
+            let session = info(tcp, "/client", &content)?;
+            if session["error"] != "The server is starting up." || Instant::now() >= deadline {
+                break session;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
         let token = session["token"]
             .as_str()
             .with_context(|| format!("missing local session token: {}", session["error"]))?;
@@ -338,6 +346,16 @@ impl PlayerPeer {
         Ok(())
     }
 
+    fn claim_legacy_host(&mut self) -> Result<()> {
+        let mut packet = rage_hash("msgIHost").to_le_bytes().to_vec();
+        packet.extend_from_slice(&1234u32.to_le_bytes());
+        self.host
+            .peer_mut(self.peer)
+            .send(0, &Packet::reliable(packet))?;
+        self.host.flush();
+        Ok(())
+    }
+
     fn command_print(&mut self) -> Result<Option<String>> {
         let Some(EventNoRef::Receive { packet, .. }) =
             self.host.service()?.map(rusty_enet::Event::no_ref)
@@ -369,6 +387,28 @@ impl PlayerPeer {
         }
     }
 
+    fn wait_convars(&mut self, name: &str, value: &str) -> Result<BTreeMap<String, String>> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(EventNoRef::Receive { packet, .. }) =
+                self.host.service()?.map(rusty_enet::Event::no_ref)
+                && let Some(data) = packet
+                    .data()
+                    .strip_prefix(&rage_hash("msgConVars").to_le_bytes())
+            {
+                let values: BTreeMap<String, String> = rmp_serde::from_slice(data)?;
+                if values.get(name).is_some_and(|actual| actual == value) {
+                    return Ok(values);
+                }
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "missing replicated convar {name}={value}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn wait_shutdown(&mut self, reason: &str) -> Result<()> {
         let expected = [
             b"\xff\xff\xff\xfferror Server shutting down: ",
@@ -393,6 +433,139 @@ impl PlayerPeer {
             thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+#[test]
+fn matches_stock_live_convar_permissions_and_listener_cleanup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for resource in ["convar_trusted", "convar_guest"] {
+        let directory = root.join("resources").join(resource);
+        fs::create_dir_all(&directory)?;
+        fs::write(
+            directory.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            directory.join("probe.lua"),
+            include_str!("fixtures/live-convars/probe.lua"),
+        )?;
+    }
+    fs::write(root.join("server.toml"), "bind = '127.0.0.1:0'\n")?;
+    fs::write(
+        root.join("server.cfg"),
+        "add_convar_permission convar_trusted read probe_hidden\nset probe_hidden 1\nensure convar_trusted\nensure convar_guest\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml", "+exec", "server.cfg"])?;
+    let log = server.wait_for(root, "HTTP status listening on ")?;
+    let address = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+
+    for command in [
+        "set probe_public 7",
+        "set probe_hidden 2",
+        "convar_trusted_read one",
+        "convar_guest_read one",
+        "convar_trusted_hidden 3",
+        "convar_guest_hidden 4",
+        "stop convar_guest",
+        "sets probe_public 8",
+        "start convar_guest",
+        "setr probe_public 9",
+        "convar_trusted_replicate 10",
+        "convar_trusted_replicate 11 hash",
+        "convar_trusted_read two",
+        "add_convar_permission convar_guest read probe_hidden",
+        "convar_guest_read late",
+        "convar_trusted_server_info 12",
+    ] {
+        server.send(command)?;
+    }
+    let log = server.wait_for(root, "CONVAR-LIVE|server-info|convar_trusted|12")?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("CONVAR-LIVE|"))
+        .collect();
+    let stock: Vec<_> = include_str!("fixtures/live-convars/expected.log")
+        .lines()
+        .filter(|line| line.starts_with("CONVAR-LIVE|"))
+        .collect();
+    assert_eq!(actual, stock);
+    let vars = &info(address, "/info.json", "")?["vars"];
+    assert_eq!(vars["probe_public"], "11");
+    assert_eq!(vars["probe_info_named"], "12");
+    assert!(vars.get("probe_hidden").is_none());
+    server.send("quit convar-listener-fixture")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
+fn replicates_startup_and_live_convars_to_admitted_peers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 8\n",
+    )?;
+    fs::write(
+        root.join("server.cfg"),
+        "setr example_boot 5\nset example_hidden 22\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml", "+exec", "server.cfg"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut first = PlayerPeer::connect(tcp, udp, 424242)?;
+    let initial = first.wait_convars("example_boot", "5")?;
+    assert!(!initial.contains_key("example_hidden"));
+
+    server.send("setr example_live 7")?;
+    assert_eq!(
+        first.wait_convars("example_live", "7")?,
+        BTreeMap::from([("example_live".to_owned(), "7".to_owned())])
+    );
+    server.send("set example_live 8")?;
+    first.wait_convars("example_live", "8")?;
+
+    first.claim_legacy_host()?;
+    let mut second = PlayerPeer::connect(tcp, udp, 424243)?;
+    let joining = second.wait_convars("example_live", "8")?;
+    assert_eq!(joining.get("example_boot").map(String::as_str), Some("5"));
+    assert!(!joining.contains_key("example_hidden"));
+    server.send("quit replication-fixture")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated FXServer instance and the live convar comparison driver"]
+fn drives_replicated_convar_comparison_peer() -> Result<()> {
+    let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;
+    let udp: SocketAddr = std::env::var("FX_ADMIN_UDP")?.parse()?;
+    ensure!(
+        tcp.ip().is_loopback() && udp.ip().is_loopback(),
+        "fixture is loopback-only"
+    );
+    let directory = std::path::PathBuf::from(
+        std::env::var_os("FX_ADMIN_STEPS").context("missing comparison directory")?,
+    );
+    let mut player = PlayerPeer::connect(tcp, udp, 424242)?;
+    let initial = player.wait_convars("probe_boot", "5")?;
+    assert!(!initial.contains_key("probe_hidden"));
+    assert!(!initial.contains_key("probe_public"));
+    fs::write(directory.join("joined-first"), "5")?;
+    for (name, value) in [("console", "9"), ("named", "10"), ("hash", "11")] {
+        let snapshot = player.wait_convars("probe_public", value)?;
+        assert!(!snapshot.contains_key("probe_hidden"));
+        fs::write(directory.join(name), value)?;
+    }
+    player.claim_legacy_host()?;
+    let mut second = PlayerPeer::connect(tcp, udp, 424243)?;
+    let snapshot = second.wait_convars("probe_public", "11")?;
+    assert_eq!(snapshot.get("probe_boot").map(String::as_str), Some("5"));
+    assert!(!snapshot.contains_key("probe_hidden"));
+    fs::write(directory.join("joined-second"), "5,11")?;
+    Ok(())
 }
 
 #[test]

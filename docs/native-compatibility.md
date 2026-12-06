@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **116 of 385** canonical natives in
-the Lua runtime. The other 269 are pending.
+The Rust server has named Lua bindings for **117 of 385** canonical natives in
+the Lua runtime. The other 268 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -421,6 +421,27 @@ To reproduce, start the observer and then the driver on stock Windows
 FXServer 38781 after setting `audit_existing` to `initial`. Collect the
 `WATCH-PARITY|` records and compare them with
 `cargo test --locked --test native_startup matches_stock_convar_listeners_across_lua_resources`.
+
+#### Live console variables and replication
+
+Windows FXServer 38781 and Rust matched **31 ordered records** in the
+live convar fixture. Two resources exercised console `set`, `setr` and
+`sets`, named `SetConvar`, `SetConvarServerInfo`, and named and hash
+`SetConvarReplicated`. Both servers published the tested `sets` and
+`SetConvarServerInfo` values through `/info.json`.
+
+A read grant restricted the variable to the designated resource.
+A console write to the restricted variable updated it without notifying
+listeners. A write by the permitted resource notified matching listeners.
+An unprivileged listener saw its getter's fallback. Stopping that resource
+removed its listener and starting it registered a fresh listener. Both
+servers also accepted the tested read grant entered after startup.
+
+An admitted LAN ENet peer received the configured replicated value on join
+and then three updates from the console, named native, and hash invocation.
+A second peer received the latest values on join. The restricted fixture
+variable was absent from those packets. The comparison used OneSync off.
+[Fixture and ordered records](../tests/fixtures/live-convars/)
 
 ### Resource key-value storage
 
