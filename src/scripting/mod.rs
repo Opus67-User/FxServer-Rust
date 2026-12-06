@@ -54,6 +54,7 @@ struct ScriptResources {
     events: Rc<Events>,
     server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
     world: Option<crate::server::ScriptWorld>,
+    state_bags: Rc<natives::state_bags::StateBags>,
     references: Rc<References>,
     convar_listeners: Rc<Listeners>,
     admin: Rc<administration::Administration>,
@@ -207,6 +208,10 @@ impl ScriptResources {
         world: Option<crate::server::ScriptWorld>,
     ) -> Self {
         let references = Rc::new(References::default());
+        let state_bags = Rc::new(natives::state_bags::StateBags::new(
+            world.clone().unwrap_or_default(),
+            Rc::clone(&references),
+        ));
         let admin = Rc::new(administration::Administration::new(
             state,
             sessions.clone(),
@@ -220,6 +225,7 @@ impl ScriptResources {
             events: Rc::default(),
             server_events,
             world,
+            state_bags,
             references,
             convar_listeners: Rc::default(),
             admin,

@@ -17,7 +17,7 @@ mod runtime;
 #[cfg(test)]
 mod script_host_tests;
 pub(super) mod stack_trace;
-mod state_bags;
+pub(super) mod state_bags;
 pub(super) mod vectors;
 
 use std::{collections::BTreeMap, rc::Rc};
@@ -65,7 +65,6 @@ pub(super) fn register(
         resource,
         resources.server_events.clone(),
     )?;
-    state_bags::register(lua, &globals, &resources.world)?;
     resource_files::register(
         lua,
         &globals,
@@ -89,6 +88,13 @@ pub(super) fn register(
     let [(_, get_reference), ..] = &reference_helpers;
     let register_command_raw =
         administration::register(lua, &globals, resource, &resources, get_reference)?;
+    let add_bag_handler_raw = state_bags::register(
+        lua,
+        &globals,
+        resource,
+        &resources.state_bags,
+        get_reference,
+    )?;
     let build_factory_raw = build_tasks::register(
         lua,
         &globals,
@@ -111,6 +117,7 @@ pub(super) fn register(
         (convar_listeners::ADD_HASH, add_listener_raw),
         (build_tasks::HASH, build_factory_raw),
         (administration::REGISTER, register_command_raw),
+        (state_bags::ADD_HANDLER, add_bag_handler_raw),
     ];
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
     let citizen: Table = globals.raw_get("Citizen")?;
