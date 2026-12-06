@@ -1,5 +1,173 @@
 # FXServer performance benchmarks
 
+## Concurrent HTTP regression investigation
+
+The earlier [Ryzen 5 5500 repeat](#repeat-benchmark-on-the-same-windows-host)
+measured 3.6% and 4.1% lower keep-alive throughput with 8 and 32 workers.
+The December 6, 2026 investigation rebuilt `380ff48`, `ee136a2` and the
+runtime on `21c56358d` with `cargo build --release --locked` and
+rustc 1.100.1. Measurements used Windows 11 Pro build 26300, an Intel
+Core i7-13700H with 20 logical processors and CPython 3.12.10 over
+IPv4 loopback. The Rust runtimes used the same status configuration.
+Local FiveM sessions and OneSync were disabled.
+
+### Original HTTP workload
+
+The runner uses `GET /dynamic.json`, with 192, 40 and 16 requests per
+worker at 1, 8 and 32 workers, respectively. It runs seven measured trials
+per configuration, alternating the selected server on successive trials,
+then repeats with the server launch order reversed. The historical pair
+completed 57,344 measured requests. The older server produced 109 JSON
+bytes with `Content-Length` and the later server produced 127 bytes with
+`Transfer-Encoding: chunked`.
+
+Each cell shows the reference and candidate median throughput, followed by
+the candidate's relative change. Compare the two launch orders separately.
+
+| Candidate and HTTP mode | Reference launched first | Candidate launched first |
+| --- | ---: | ---: |
+| `ee136a2`, keep-alive 8 | 14,482 → 14,796 req/s (+2.2%) | 14,165 → 14,970 req/s (+5.7%) |
+| `ee136a2`, keep-alive 32 | 14,657 → 14,297 req/s (−2.5%) | 14,221 → 14,141 req/s (−0.6%) |
+| `21c56358d`, keep-alive 8 | 15,277 → 13,535 req/s (−11.4%) | 14,704 → 14,496 req/s (−1.4%) |
+| `21c56358d`, keep-alive 32 | 14,750 → 14,308 req/s (−3.0%) | 14,499 → 14,393 req/s (−0.7%) |
+
+The earlier drop reproduced at 32 workers on this host. At 8 workers the
+short trials improved in both launch orders. At 32 workers p50/p95
+changed from 1.519/4.687 to 1.526/4.619 ms in reference-first order, and
+from 1.555/4.704 to 1.651/4.582 ms in candidate-first order.
+
+### Controlled response measurements
+
+The CPU runs use the same Python HTTP client with 16 times the requests per
+worker on the same connection. The runner reports process CPU time per
+request separately for the server (`GetProcessTimes`) and Python client
+(`process_time_ns`). These are aggregate user and kernel CPU times.
+They include runtime and client overhead beyond the HTTP handler. Windows
+reports process CPU time in discrete increments, so small per-request
+differences require caution. Windows Performance Recorder returned
+`0xc5585011` when enabling its CPU profile on this account. Function-level
+samples and system-wide network and scheduling attribution are unavailable.
+
+The separate sustained run of the historical pair showed a drop in both
+orders at 8 workers (−1.5% and −2.1%) and 32 workers (−2.3% and −1.8%).
+At 32 workers the reference and candidate achieved 15,839 and 15,471
+req/s in reference-first order, with server CPU costs of 15.3 and 22.9 µs
+per request. Candidate-first rates were 15,616 and 15,328 req/s, with
+19.1 and 21.0 µs of server CPU per request. The client cost moved from
+78.2 to 83.9 µs per request in the first order and was 82.0 µs for both
+builds in the second. The short and sustained workloads gave different
+results for 8 workers.
+
+The framing control used `ee136a2` and passed the original bytes directly
+to `Body::from` in the status handler. The response JSON and
+`Connection: keep-alive` header matched byte for byte. The candidate changed
+the transfer framing to `Content-Length: 127`. Each order contains seven
+trials per concurrency and build. Each two-order control validates 458,752
+responses and checks that no response requests connection closure.
+
+| Framing control | Reference launched first | Candidate launched first |
+| --- | ---: | ---: |
+| 8 workers | 15,781 → 16,292 req/s (+3.2%) | 15,575 → 16,449 req/s (+5.6%) |
+| 32 workers | 15,600 → 16,326 req/s (+4.7%) | 15,623 → 16,294 req/s (+4.3%) |
+
+At 32 workers, the median server CPU cost moved from 19.1 to 17.2 µs per
+request in both orders. The client cost moved from 83.9 to 82.0 µs.
+The 32-worker p95 fell from 4.708 to 4.358 ms and from 4.503 to
+4.223 ms. At 8 workers p95 rose from 0.938 to 1.067 ms in the first
+order and fell from 1.026 to 0.994 ms in the second.
+This control changes framing at both ends, including Python's response
+parsing and the Rust server's body adapter and chunk encoder.
+
+
+The payload control removed only the `iv` field from `ee136a2`'s dynamic
+status. Both binaries used chunked framing, and their JSON bodies measured
+127 and 109 bytes. At 8 workers shortening the payload changed median
+throughput by −0.9% and +0.7% in the two orders. At 32 workers the changes
+were +0.3% and +0.5%. The tested size change had a smaller effect than
+switching the framing.
+
+### Current release baseline and Lua timings
+
+Against `380ff48`, the current runtime's sustained keep-alive throughput
+was lower by 0.8% and 0.3% at 8 workers and 1.2% and 2.3% at 32 workers.
+At 32 workers median server CPU changed from 17.2 to 19.1 µs per request
+in reference-first order and from 22.9 to 21.0 µs in candidate-first
+order. Those CPU readings do not establish an extra current server cost
+across both orders. In the shorter standard trials the current runtime's
+32-worker p95 was 4.809 and 4.554 ms, against 4.733 ms in both orders
+for `380ff48`. Fresh TCP at 32 workers was 7,090 and 7,080 req/s
+for the current runtime against 7,091 and 7,068 for the reference.
+
+The diagnostic uses the four startup Lua workloads available in both
+historical builds. Each median pools 18 batches of 25,000 operations
+from both launch orders. All results matched the listed checksums.
+
+| Lua workload | Checksum | `380ff48` | `ee136a2` | `21c56358d` |
+| --- | ---: | ---: | ---: | ---: |
+| Arithmetic | 1,097,952,912 | 0.334 ms | 0.294 ms | 0.026 ms |
+| Model hashing | 249,328,651 | 2.800 ms | 2.587 ms | 1.552 ms |
+| Convar integer reads | 600,000 | 7.175 ms | 8.746 ms | 7.815 ms |
+| Resource state | 25,000 | 2.865 ms | 2.720 ms | 2.750 ms |
+
+The reference column is from the current comparison, while the
+`ee136a2` column is from the separate historical comparison. The
+stock runner still requires `CFX_BENCH_LICENSE_KEY`; no key was
+available for this investigation.
+
+### Chunked response prototype
+
+A current-runtime prototype replaced the nested `Body::from(body)` and
+`into_data_stream()` adapters with a one-item
+`futures_util::stream::iter([Ok::<_, Infallible>(body)])` passed directly
+to `Body::from_stream`. It used the already locked version of
+`futures-util` and kept all other dependency versions fixed.
+Twelve raw response pairs matched after removing `Date`, including
+HTTP/1.0, HTTP/1.1, HEAD, a Rockstar Host header, the case-insensitive
+status fallback, and other routes. The two sustained launch orders completed
+458,752 requests and all four startup Lua checksums matched.
+
+| Prototype metric | Reference launched first | Candidate launched first |
+| --- | ---: | ---: |
+| 8-worker throughput | 15,589 → 15,699 req/s (+0.7%) | 15,600 → 15,643 req/s (+0.3%) |
+| 32-worker throughput | 15,414 → 15,473 req/s (+0.4%) | 15,222 → 15,450 req/s (+1.5%) |
+| 32-worker p95 | 4.690 → 4.532 ms | 4.681 → 4.468 ms |
+| 32-worker server CPU | 21.0 → 21.0 µs/request | 21.0 → 21.0 µs/request |
+
+The current production handler keeps its stock-compatible framing and
+existing adapter. The one-item stream showed small throughput and p95
+improvements in this run and no reduction in 32-worker server CPU.
+The fixed-length control identifies an end-to-end framing cost under the
+benchmark client. The investigation cannot partition that cost among
+server encoding, client parsing and operating-system scheduling.
+
+### Reproduction
+
+Build both historical revisions in separate Git worktrees. Run the
+diagnostic from a checkout containing `tools/profile_concurrent_http.py`.
+Use `--profile-only` for sustained keep-alive and CPU measurements.
+Omit it to run the unchanged HTTP matrix first.
+
+```powershell
+git worktree add --detach ..\fx-http-old 380ff48
+git worktree add --detach ..\fx-http-later ee136a2
+cargo build --manifest-path ..\fx-http-old\Cargo.toml --release --locked
+cargo build --manifest-path ..\fx-http-later\Cargo.toml --release --locked
+python -B tools/profile_concurrent_http.py ..\fx-http-old\target\release\fxserver-rust.exe ..\fx-http-later\target\release\fxserver-rust.exe --output http-history.json
+```
+
+For the controls, use rebuilt copies of `ee136a2` as the candidate.
+Replace the response's body with `Body::from(body)` directly for the
+framing control, and remove only the dynamic JSON `iv` property for the
+separate payload control. Rebuild and save each executable under a distinct
+name with a distinct SHA-256. Inspect the captured response headers and
+JSON as well as throughput and latency. Measurements run over IPv4 loopback
+and no Cfx.re registration key is required for these Rust-only commands.
+
+A first profiling attempt hit WinSock error 10048 while repeatedly opening
+short-lived connections. The sustained profile uses a single connection
+per worker per trial, with more requests per connection. The standard
+suite still uses the original trial sizes and connection policy.
+
 ## Mixed numeric Lua prototype and transport measurements
 
 Windows release measurements on December 1, 2026 compare stock FXServer 38781 with Rust runtime `b56b1f67f`. The prior Rust runtime was `30d5c33e9`. Lua medians pool 18 measured batches, and HTTP throughput medians pool 14 trials. The table also gives the speed ratio in each launch order.

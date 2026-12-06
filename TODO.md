@@ -47,7 +47,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Match indexed enumeration and snapshot refresh timing after live resource registry changes.
 - [ ] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes as each becomes usable.
 - [x] Repeat the concurrent HTTP and native workloads on one host with the old optimized and current releases. [Repeat benchmark](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
-- [ ] Profile the observed concurrent HTTP drops to isolate their cause.
+- [x] Profile concurrent HTTP with 8 and 32 keep-alive workers. Isolate the measured cost of chunked response framing in the Windows loopback benchmark. [Comparison and remaining attribution limits](docs/benchmarks.md#concurrent-http-regression-investigation)
 
 ## Resource lifecycle and script hosting
 

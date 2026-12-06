@@ -126,6 +126,13 @@ python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\tar
 python -B tools/server_benchmark.py --stock C:\path\to\FXServer.exe --rust .\target\release\fxserver-rust.exe --dispatch-only --output dispatch.json
 ```
 
+A Windows Rust-to-Rust diagnostic found that switching a fixed 127-byte
+status response from chunked framing to `Content-Length` increased
+32-worker keep-alive throughput by 4.3–4.7% across both launch orders.
+Shortening the JSON to 109 bytes with chunked framing changed throughput
+by 0.3–0.5%. The diagnostic, latency and CPU measurements, and reproduction
+commands are in the [concurrent HTTP investigation](docs/benchmarks.md#concurrent-http-regression-investigation).
+
 [Historical same-host comparison](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
 
 ## Development
