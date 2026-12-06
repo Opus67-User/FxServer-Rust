@@ -258,6 +258,7 @@ impl Sessions {
             .count()
     }
 
+    #[cfg(test)]
     pub(super) fn connected_players(&self) -> Vec<(u16, String)> {
         self.live_entries()
             .slots
@@ -268,6 +269,25 @@ impl Sessions {
                 session
                     .peer
                     .map(|_| (player_id(index), session.name.clone()))
+            })
+            .collect()
+    }
+
+    pub(super) fn player_status(&self) -> Vec<(u16, String, String, i32)> {
+        self.live_entries()
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let session = entry.as_ref()?;
+                session.peer.map(|_| {
+                    (
+                        player_id(index),
+                        session.name.clone(),
+                        format!("ip:{}", session.ip),
+                        session.ping_ms,
+                    )
+                })
             })
             .collect()
     }

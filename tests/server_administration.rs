@@ -91,12 +91,16 @@ fn addresses(log: &str, prefix: &str) -> Result<Vec<SocketAddr>> {
 }
 
 fn info(address: SocketAddr, path: &str, content: &str) -> Result<Value> {
+    http_json(address, path, content, "")
+}
+
+fn http_json(address: SocketAddr, path: &str, content: &str, extra_headers: &str) -> Result<Value> {
     let mut connection = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
     connection.set_read_timeout(Some(Duration::from_secs(3)))?;
     let method = if content.is_empty() { "GET" } else { "POST" };
     write!(
         connection,
-        "{method} {path} HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{content}",
+        "{method} {path} HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\n{extra_headers}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{content}",
         content.len()
     )?;
     let mut response = Vec::new();
@@ -433,6 +437,109 @@ impl PlayerPeer {
             thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+#[test]
+fn publishes_live_status_and_protects_connected_player_details() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 8\nresources_dir = '{FIXTURES}'\nstart_resources = ['admin_owner']\n"
+        ),
+    )?;
+    fs::write(
+        root.join("server.cfg"),
+        "set sv_playersToken \"fixture token\"\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml", "+exec", "server.cfg"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let base = info(tcp, "/info.json", "")?;
+    let client = PlayerPeer::connect(tcp, udp, 424242)?;
+    let public = serde_json::json!([{"id": 0, "name": "Player", "identifiers": [],
+        "endpoint": "127.0.0.1", "ping": 0}]);
+    assert_eq!(info(tcp, "/players.json", "")?, public);
+    assert_eq!(info(tcp, "/players.json?token=wrong", "")?, public);
+    let authenticated = info(tcp, "/players.json?token=fixture%20token", "")?;
+    assert_eq!(authenticated[0]["id"], client.id);
+    assert_eq!(authenticated[0]["name"], "Administration Probe");
+    assert_eq!(
+        authenticated[0]["identifiers"],
+        serde_json::json!(["ip:127.0.0.1"])
+    );
+    assert_eq!(authenticated[0]["endpoint"], "127.0.0.1");
+
+    server.send(
+        "sets status_fixture changed; set sv_hostname \"Updated status\"; stop admin_owner",
+    )?;
+    server.wait_for(root, "ADMIN|owner-stop|")?;
+    server.send("set sv_playersToken replacement; sets status_token_rotated yes")?;
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let updated = info(tcp, "/info.json", "")?;
+        if updated["vars"]["status_fixture"] == "changed"
+            && updated["vars"]["status_token_rotated"] == "yes"
+            && !updated["resources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == "admin_owner")
+        {
+            assert_ne!(updated["version"], base["version"]);
+            assert!(updated["vars"].get("sv_playersToken").is_none());
+            assert!(updated["vars"].get("sv_hostname").is_none());
+            let dynamic = info(tcp, "/dynamic.json", "")?;
+            assert_eq!(
+                dynamic["iv"],
+                updated["version"].as_u64().unwrap().to_string()
+            );
+            assert_eq!(dynamic["hostname"], "Updated status");
+            assert_eq!(dynamic["clients"], 1);
+            break;
+        }
+        ensure!(Instant::now() < deadline, "published status did not change");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let accepted = http_json(tcp, "/players.json", "", "X-Players-Token: replacement\r\n")?;
+    assert_eq!(accepted[0]["id"], client.id);
+    assert_eq!(
+        info(tcp, "/players.json?token=fixture%20token", "")?,
+        public
+    );
+    server.send("quit status-fixture")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated FXServer instance and the live status comparison driver"]
+fn drives_public_status_comparison_peer() -> Result<()> {
+    let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;
+    let udp: SocketAddr = std::env::var("FX_ADMIN_UDP")?.parse()?;
+    ensure!(
+        tcp.ip().is_loopback() && udp.ip().is_loopback(),
+        "fixture is loopback-only"
+    );
+    let directory = std::path::PathBuf::from(
+        std::env::var_os("FX_ADMIN_STEPS").context("missing comparison directory")?,
+    );
+    let mut peer = PlayerPeer::connect(tcp, udp, 424242)?;
+    fs::write(directory.join("joined"), peer.id.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !directory.join("drop").is_file() {
+        peer.host.service()?;
+        ensure!(
+            Instant::now() < deadline,
+            "HTTP status comparison did not finish"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    peer.host.peer_mut(peer.peer).disconnect_now(0);
+    peer.host.flush();
+    Ok(())
 }
 
 #[test]
