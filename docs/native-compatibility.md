@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **106 of 385** canonical natives in
-the Lua runtime. The other 279 are pending.
+The Rust server has named Lua bindings for **113 of 385** canonical natives in
+the Lua runtime. The other 272 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -47,8 +47,9 @@ entry is marked.
 | `GetGameTimer` | Elapsed monotonic server time in integer milliseconds, shared across Lua resource VMs. |
 | `GetInstanceId` | Opaque pseudorandom integer per Lua resource VM, using the Windows reference range of 0 through 32767. |
 | `GetNumResources`, `GetResourceByFindIndex` | Resource enumeration in Windows registry order and a snapshot shared across Lua VMs. |
-| `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables and Lua mutations. Console access controls are pending. |
+| `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables, live console updates, and Lua mutations. |
 | `AddConvarChangeListener`, `RemoveConvarChangeListener` | Ordered synchronous notifications for Lua convar mutations, with pattern matching and explicit removal. |
+| `RegisterCommand`, `ExecuteCommand`, `GetRegisteredCommands`, `GetResourceCommands`, `IsAceAllowed`, `IsPrincipalAceAllowed`, `IsPlayerAceAllowed` | Live command registration, execution, enumeration, and ACE checks for the console, resources, and admitted players. |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 
@@ -171,9 +172,54 @@ Compare lines starting at the `CFGPROBE|` marker to the
 The Rust loader caches local configs by command path, rejects circular includes
 and bounds file sizes, include depth, and command count. Known credential
 convars such as the stock license key are left out of the Rust script and
-status state. VFS paths such as `@resource/file.cfg`, category and live
-resource commands, endpoint commands, and client replication of `setr`
-remain separate work.
+status state. VFS paths such as `@resource/file.cfg` and client replication of
+`setr` remain separate work.
+
+## Server configuration and administration
+
+On Windows, FXServer 38781 and FxServer-Rust produced the same **29 ordered
+records** for two TCP listeners, UDP discovery on two ports, command dispatch,
+ACE mutations, resource cleanup, and a reasoned shutdown. The TCP probes
+queried `/info.json`. Each UDP discovery request elicited replies from both
+bound UDP ports. A LAN ENet client admitted through `initConnect` used the
+second UDP endpoint and received `Server shutting down: fixture shutdown`.
+[Ordered capture](server-administration-38781.log) · [Stock discovery and ENet](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServerNet.ENet.cpp)
+
+In two separate occupied-port runs, both servers reported a TCP bind
+failure and kept the other TCP listener available. Both reported an
+occupied UDP endpoint without bringing the HTTP fixture into service.
+Stock prints a libuv address-in-use diagnostic for TCP and a fatal
+address diagnostic for UDP. Rust includes the protocol, socket address,
+and system error in its diagnostics.
+
+The command fixture used standard input in both processes. It recorded
+source `0` for the console and resource calls and the admitted player's
+network ID for player calls. The observations include a quoted argument,
+raw command text, command owner and arity, denial and restoration through
+console and resource inheritance, player grant and revocation, and
+unregistration on resource stop. The peer captured command prints and
+denials through `__cfx_internal:serverPrint`.
+[Fixture resources](../tests/fixtures/server-administration/) · [Stock player command handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/ServerCommandPacketHandler.cpp)
+
+To run the Rust integration scenarios, use
+`cargo test --locked --test server_administration`. To repeat the stock
+comparison, copy the same two resources to an isolated FXServer instance,
+configure two loopback endpoints per protocol, and start `admin_owner`
+and `admin_worker`. Use LAN mode with OneSync off and supply the
+registration key through private temporary configuration. The ignored
+`drives_admin_comparison_peer` test reads `FX_ADMIN_TCP`, `FX_ADMIN_UDP`,
+and `FX_ADMIN_STEPS`. It publishes the network ID, sends the scripted
+commands in the `initial`, `granted`, and `revoked` phases, and saves the
+server's printed replies and final disconnect reason.
+[Scenario and console sequence](../tests/server_administration.rs)
+
+The comparison uses named Lua calls. Hash dispatch covers
+`RegisterCommand`, `ExecuteCommand`, `IsAceAllowed`,
+`IsPrincipalAceAllowed`, and `IsPlayerAceAllowed`. Command enumeration
+returns Lua tables through its named bindings. External identity
+providers, remote console, and the stock unknown-player-command fallback
+event remain outside this coverage. Rust keeps replacement of a registered
+command within its owning resource.
 
 ## Live comparison on Windows
 

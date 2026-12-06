@@ -52,10 +52,15 @@ and broadcast. Additional tests cover script-only resource archives,
 token-to-handle resolution, bucket reentry without a positive removal ACK,
 state bag replay and rejected or disconnected clone cleanup.
 
-No stock runtime run was recorded. The local Rust result uses the pinned
-FXServer 38781 source and the actual GTA V Legacy clients described above.
-For an executable comparison, a registered stock server and a matching
-client spawn fixture are needed.
+After integrating server administration on 2026-12-07, the two-peer
+transport test sent a player command and registered Lua events over the
+same connection. The requesting peer received the command output before
+the targeted and broadcast event checks. The separate administration
+fixture matched Windows FXServer 38781 in 29 ordered records and both
+occupied-port scenarios. [Administration comparison](native-compatibility.md#server-configuration-and-administration)
+
+The OneSync gameplay executable comparison is pending. It requires a
+registered stock server and a matching client spawn fixture.
 
 ## Reproduce with two Windows clients
 

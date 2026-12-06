@@ -1,6 +1,7 @@
 mod client;
 mod client_resources;
 mod discovery;
+mod endpoints;
 mod onesync;
 mod script_events;
 mod sessions;
@@ -10,7 +11,9 @@ mod transport;
 use std::{
     io::{self, BufRead},
     net::SocketAddr,
+    sync::Arc,
     thread,
+    time::Duration,
 };
 
 pub(crate) use onesync::{ScriptEntity, ScriptWorld, WorldEvent};
@@ -20,13 +23,14 @@ pub(crate) use sessions::{PlayerSnapshot, Sessions};
 use anyhow::{Context, Result};
 use tokio::{
     net::{TcpListener, UdpSocket},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, watch},
+    task::JoinSet,
 };
 
 use crate::{
     config::{ServerConfig, StartupState},
     resources::ResourceCatalog,
-    scripting::ScriptRuntime,
+    scripting::{CommandRequest, ScriptRuntime},
 };
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
@@ -50,15 +54,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     });
     let catalog =
         ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
-    let listener = TcpListener::bind(config.bind)
-        .await
-        .with_context(|| format!("could not bind HTTP listener to {}", config.bind))?;
-    let address = listener
-        .local_addr()
-        .context("could not read listener address")?;
-    let udp = UdpSocket::bind(address)
-        .await
-        .with_context(|| format!("could not bind UDP discovery to {address}"))?;
+    let endpoints = endpoints::Bound::bind(config).await?;
     let state = StartupState::new(config);
     let sessions = config
         .local_game
@@ -84,60 +80,128 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     };
     let (status, discovery, mut resource_status) =
         status::router(state, &started_resources, sessions.clone());
-    let app = status.merge(client::router(
-        sessions.clone(),
-        address,
-        config.local_onesync,
-        config.local_onesync_population,
-        custom_resources,
-    ));
-    println!(
-        "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
-        catalog.names().count()
-    );
-    println!("FxServer-Rust UDP discovery listening on {address}");
+    let (shutdown, _) = watch::channel::<Option<String>>(None);
+    let mut listeners = JoinSet::new();
+    if let Some(address) = endpoints
+        .tcp
+        .first()
+        .map(TcpListener::local_addr)
+        .transpose()?
+    {
+        let app = status.merge(client::router(
+            sessions.clone(),
+            address,
+            config.local_onesync,
+            config.local_onesync_population,
+            custom_resources,
+        ));
+        for listener in endpoints.tcp {
+            let address = listener.local_addr()?;
+            println!(
+                "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
+                catalog.names().count()
+            );
+            let app = app.clone();
+            let graceful = shutdown.subscribe();
+            listeners.spawn(async move {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(wait_for_shutdown(graceful))
+                .await
+                .with_context(|| format!("HTTP server failed on {address}"))
+            });
+        }
+    }
+    for socket in &endpoints.udp {
+        println!(
+            "FxServer-Rust UDP discovery listening on {}",
+            socket.local_addr()?
+        );
+    }
 
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async {
-        let _ = shutdown_rx.await;
-    });
-    let mut server = std::pin::pin!(server.into_future());
-
-    let game_server = async {
-        match sessions {
-            Some(sessions) => {
-                transport::Transport::new(sessions)
-                    .with_onesync(onesync)
-                    .with_script_events(game_events)
-                    .run(udp, discovery)
-                    .await
-            }
-            None => discovery.serve(udp).await,
+    let (command_tx, commands) = read_resource_console()?;
+    let (output_tx, output_rx) = mpsc::channel(32);
+    let game_shutdown = shutdown.subscribe();
+    let game = async {
+        if let Some(sessions) = sessions {
+            transport::Transport::new(sessions)
+                .with_onesync(onesync)
+                .with_script_events(game_events)
+                .with_commands(command_tx, output_rx)
+                .run_many(endpoints.udp, discovery, game_shutdown)
+                .await
+        } else {
+            run_discovery(endpoints.udp, discovery, game_shutdown).await
         }
     };
-    let commands = read_resource_console()?;
-    let result = tokio::select! {
-        result = &mut server => result.context("HTTP server failed"),
-        result = game_server => result,
-        () = scripts.run(config, commands, client_events, |scripts| {
+    let mut game = std::pin::pin!(game);
+
+    let reason = tokio::select! {
+        result = listeners.join_next(), if !listeners.is_empty() => {
+            result.context("HTTP listener set ended")?.context("HTTP listener task failed")??;
+            None
+        }
+        result = &mut game => {
+            result?;
+            None
+        }
+        reason = scripts.run(config, commands, output_tx, client_events, |scripts| {
             resource_status.publish(&scripts.names().collect::<Vec<_>>());
-        }) => Ok(()),
+        }) => Some(reason),
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;
-            let _ = shutdown_tx.send(());
-            server.await.context("HTTP server failed during shutdown")
+            Some("Ctrl+C".to_owned())
         }
     };
     scripts.stop_all();
-    result
+    if let Some(reason) = reason {
+        println!("-> Quitting: {reason}");
+        shutdown.send_replace(Some(reason));
+        game.await?;
+        match tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(result) = listeners.join_next().await {
+                result.context("HTTP listener task failed")??;
+            }
+            anyhow::Ok(())
+        })
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) => listeners.shutdown().await,
+        }
+    }
+    Ok(())
 }
 
-fn read_resource_console() -> Result<mpsc::Receiver<String>> {
+async fn wait_for_shutdown(mut shutdown: watch::Receiver<Option<String>>) {
+    let _ = shutdown.wait_for(|reason| reason.is_some()).await;
+}
+
+async fn run_discovery(
+    sockets: Vec<UdpSocket>,
+    discovery: discovery::Discovery,
+    shutdown: watch::Receiver<Option<String>>,
+) -> Result<()> {
+    let sockets: Arc<[UdpSocket]> = sockets.into();
+    let mut listeners = JoinSet::new();
+    for endpoint in 0..sockets.len() {
+        let discovery = discovery.clone();
+        listeners.spawn(discovery.serve(Arc::clone(&sockets), endpoint));
+    }
+    tokio::select! {
+        () = wait_for_shutdown(shutdown) => Ok(()),
+        result = listeners.join_next(), if !listeners.is_empty() => {
+            result.context("UDP discovery listener set ended")?.context("UDP discovery task failed")?
+        }
+    }
+}
+
+fn read_resource_console() -> Result<(mpsc::Sender<CommandRequest>, mpsc::Receiver<CommandRequest>)>
+{
     let (sender, receiver) = mpsc::channel(32);
+    let console = sender.clone();
     thread::Builder::new()
         .name("resource-console".to_owned())
         .spawn(move || {
@@ -145,11 +209,14 @@ fn read_resource_console() -> Result<mpsc::Receiver<String>> {
                 let Ok(line) = line else {
                     break;
                 };
-                if sender.blocking_send(line).is_err() {
+                if console
+                    .blocking_send(CommandRequest::Terminal(line))
+                    .is_err()
+                {
                     break;
                 }
             }
         })
         .context("could not start resource console")?;
-    Ok(receiver)
+    Ok((sender, receiver))
 }

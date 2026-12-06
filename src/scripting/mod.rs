@@ -1,3 +1,4 @@
+mod administration;
 mod lifecycle;
 pub(crate) mod manifest;
 mod messagepack;
@@ -37,6 +38,7 @@ const HOOK_INTERVAL: u32 = 1_000;
 
 struct InstructionBudget(Cell<u32>);
 
+pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
 
 struct StartedResource {
@@ -54,6 +56,7 @@ struct ScriptResources {
     world: Option<crate::server::ScriptWorld>,
     references: Rc<References>,
     convar_listeners: Rc<Listeners>,
+    admin: Rc<administration::Administration>,
 }
 
 struct ResourceRegistry {
@@ -199,9 +202,16 @@ impl ScriptResources {
     fn new(
         catalog: &ResourceCatalog,
         sessions: Option<Sessions>,
+        state: SharedStartupState,
         server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
         world: Option<crate::server::ScriptWorld>,
     ) -> Self {
+        let references = Rc::new(References::default());
+        let admin = Rc::new(administration::Administration::new(
+            state,
+            sessions.clone(),
+            Rc::clone(&references),
+        ));
         Self {
             registry: RefCell::new(ResourceRegistry::new(catalog)),
             snapshot: RefCell::default(),
@@ -210,8 +220,9 @@ impl ScriptResources {
             events: Rc::default(),
             server_events,
             world,
-            references: Rc::default(),
+            references,
             convar_listeners: Rc::default(),
+            admin,
         }
     }
 

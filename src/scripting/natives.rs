@@ -1,3 +1,4 @@
+mod administration;
 mod arguments;
 pub(super) mod build_tasks;
 pub(super) mod colshapes;
@@ -86,6 +87,8 @@ pub(super) fn register(
         &resources.references,
     )?;
     let [(_, get_reference), ..] = &reference_helpers;
+    let register_command_raw =
+        administration::register(lua, &globals, resource, &resources, get_reference)?;
     let build_factory_raw = build_tasks::register(
         lua,
         &globals,
@@ -107,6 +110,7 @@ pub(super) fn register(
         (0xd70c_3bca, stack_trace_raw),
         (convar_listeners::ADD_HASH, add_listener_raw),
         (build_tasks::HASH, build_factory_raw),
+        (administration::REGISTER, register_command_raw),
     ];
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
     let citizen: Table = globals.raw_get("Citizen")?;

@@ -76,6 +76,12 @@ and resource settings. For a separate server folder, run the built
 executable from that folder. Nested `exec` paths resolve from the working
 directory. See the [startup command results and scope](docs/native-compatibility.md#startup-cfg-command-processing).
 
+Use `endpoint_add_tcp` and `endpoint_add_udp` in a CFG file, or set
+`tcp_endpoints` and `udp_endpoints` in TOML to arrays of socket addresses.
+The `bind` setting supplies one TCP and one UDP listener when no endpoints
+are specified. Local game sessions require a loopback listener for each
+protocol.
+
 Use `fxmanifest.lua` or `__resource.lua` inside a resource directory. Shared
 scripts run before server scripts. Script declarations accept local paths
 and globs such as `scripts/**/*.lua`. An explicit reference such as
@@ -89,6 +95,15 @@ to `start`, `ensure`, or `stop` to operate on its resources. `ensure` restarts
 a running resource once initial configuration finishes. Resource scripts can
 schedule Lua threads and timers and yield in local event handlers and exports.
 See the [lifecycle behavior and verification](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting).
+
+## Server administration
+
+The standard input console accepts resource-owned commands and
+`quit "reason"`. Use `add_ace`, `remove_ace`, `add_principal`, and
+`remove_principal` to manage permissions at startup or while the server is
+running. A resource executes commands as `resource.<name>`. Admitted local
+players use their `player.<id>` and `identifier.ip:<address>` principals.
+See the [administration comparison](docs/native-compatibility.md#server-configuration-and-administration).
 
 ## Lua startup and HTTP status
 

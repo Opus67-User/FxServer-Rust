@@ -9,13 +9,14 @@ use anyhow::{Context, Result, ensure};
 use tokio::sync::mpsc;
 
 use crate::{
-    config::{ResourceCommand, ServerConfig, SharedStartupState},
+    config::{ConsoleInput, ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
     resources::ResourceCatalog,
-    server::{ClientEvent, ScriptWorld, ServerEvent, Sessions, WorldEvent},
+    server::{ClientEvent, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions, WorldEvent},
 };
 
 use super::{
     ResourceState, ScriptResources, StartedResource,
+    administration::{CommandRequest, Effect},
     manifest::admission::{Admission, Dependencies},
     natives::{self, build_tasks::BuildState, kvp::KvpStore},
     scheduler, start_resource,
@@ -34,6 +35,7 @@ pub(crate) struct ScriptRuntime {
     pending_builds: BTreeSet<String>,
     notifications: VecDeque<(&'static [u8], String)>,
     resource_revision: u64,
+    quit_reason: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +68,7 @@ impl ScriptRuntime {
         let registry = Rc::new(ScriptResources::new(
             catalog,
             sessions,
+            Arc::clone(&state),
             server_events,
             world,
         ));
@@ -90,16 +93,29 @@ impl ScriptRuntime {
             pending_builds: BTreeSet::new(),
             notifications: VecDeque::new(),
             resource_revision: 0,
+            quit_reason: None,
         };
 
         for name in &config.start_resources {
             runtime.start_requested(config, name);
+            runtime.apply_commands(config, false);
+            if runtime.quit_reason.is_some() {
+                return Ok(runtime);
+            }
         }
         for command in &config.startup_commands {
-            if let Some(command) = command.apply(&runtime.state)
-                && let Err(error) = runtime.command(config, command, false)
-            {
-                eprintln!("{error:#}");
+            let input = match command {
+                StartupCommand::Assign(input) if runtime.registry.admin.handles(&input.name) => {
+                    Some(input)
+                }
+                command => command.apply(&runtime.state),
+            };
+            if let Some(input) = input {
+                runtime.registry.admin.terminal(input.clone());
+                runtime.apply_commands(config, false);
+                if runtime.quit_reason.is_some() {
+                    break;
+                }
             }
         }
         Ok(runtime)
@@ -134,14 +150,18 @@ impl ScriptRuntime {
     pub(crate) async fn run(
         &mut self,
         config: &ServerConfig,
-        mut commands: mpsc::Receiver<String>,
+        mut commands: mpsc::Receiver<CommandRequest>,
+        command_output: mpsc::Sender<(PlayerSnapshot, String)>,
         mut client_events: mpsc::Receiver<ClientEvent>,
         mut publish: impl FnMut(&Self),
-    ) {
+    ) -> String {
         let mut console_open = true;
         let mut network_open = true;
         let mut next_tick = Instant::now();
         loop {
+            if let Some(reason) = self.quit_reason.take() {
+                return reason;
+            }
             let revision = self.resource_revision;
             let time = Instant::now();
             let deadline = self
@@ -154,35 +174,44 @@ impl ScriptRuntime {
                 .map(|deadline| deadline.max(next_tick));
             tokio::select! {
                 command = commands.recv(), if console_open => {
-                    if let Some(line) = command {
-                        for command in ResourceCommand::console_line(&line) {
-                            match command {
-                                Ok(command) => {
-                                    if let Err(error) = self.command(config, &command, true) {
-                                        eprintln!("{error:#}");
-                                    }
+                    match command {
+                        Some(CommandRequest::Terminal(line)) => {
+                            self.reset_budgets();
+                            for input in ConsoleInput::line(&line) {
+                                self.registry.admin.terminal(input);
+                                self.apply_commands(config, true);
+                                if self.quit_reason.is_some() {
+                                    break;
                                 }
-                                Err(error) => eprintln!("{error}"),
                             }
                         }
-                    } else {
-                        console_open = false;
+                        Some(CommandRequest::Player(player, line)) => {
+                            self.reset_budgets();
+                            if let Some(output) = self.registry.admin.player(&player, &line) {
+                                let _ = command_output.try_send((player, output));
+                            }
+                            self.apply_commands(config, true);
+                        }
+                        None => console_open = false,
                     }
                 }
                 event = client_events.recv(), if network_open => {
                     if let Some(event) = event {
                         self.reset_budgets();
                         self.registry.events.trigger_network(&event);
+                        self.apply_commands(config, true);
                     } else {
                         network_open = false;
                     }
                 }
                 () = wait_for_world(self.registry.world.as_ref()) => {
                     self.dispatch_world_events();
+                    self.apply_commands(config, true);
                     tokio::task::yield_now().await;
                 }
                 () = wait_for_tick(deadline) => {
                     self.tick(config);
+                    self.apply_commands(config, true);
                     next_tick = Instant::now() + TICK;
                     tokio::task::yield_now().await;
                 }
@@ -242,6 +271,25 @@ impl ScriptRuntime {
                 }
             }
         }
+    }
+
+    fn apply_commands(&mut self, config: &ServerConfig, configured: bool) {
+        for _ in 0..1024 {
+            match self.registry.admin.take_effect() {
+                Some(Effect::Resource(command)) => {
+                    if let Err(error) = self.command(config, &command, configured) {
+                        eprintln!("{error:#}");
+                    }
+                }
+                Some(Effect::Quit(reason)) => {
+                    self.quit_reason = Some(reason);
+                    return;
+                }
+                None => return,
+            }
+        }
+        while self.registry.admin.take_effect().is_some() {}
+        eprintln!("Console command execution limit exceeded.");
     }
 
     fn tick(&mut self, config: &ServerConfig) {
@@ -393,6 +441,7 @@ impl ScriptRuntime {
             if result.is_err() {
                 self.registry.events.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
+                self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
             }
         }
@@ -503,6 +552,7 @@ impl ScriptRuntime {
                 scheduler::cancel_all(&self.resources[index]._lua);
                 self.registry.events.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
+                self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
                 resource.status.set(ResourceState::Stopped)?;
                 resource.status.own_lua_state.borrow_mut().take();

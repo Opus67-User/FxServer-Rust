@@ -13,6 +13,7 @@ use super::sessions::Sessions;
 
 const PREFIX: &[u8] = b"\xff\xff\xff\xffgetinfo";
 
+#[derive(Clone)]
 pub(super) struct Discovery {
     hostname: String,
     gametype: String,
@@ -53,7 +54,8 @@ impl Discovery {
         self.version.load(Ordering::Relaxed)
     }
 
-    pub(super) async fn serve(self, socket: UdpSocket) -> Result<()> {
+    pub(super) async fn serve(self, sockets: Arc<[UdpSocket]>, endpoint: usize) -> Result<()> {
+        let socket = &sockets[endpoint];
         let mut packet = vec![0; 65_536];
         loop {
             let (len, peer) = match socket.recv_from(&mut packet).await {
@@ -66,7 +68,9 @@ impl Discovery {
                 continue;
             }
             if let Some(response) = self.response(&packet[..len]) {
-                let _ = socket.send_to(&response, peer).await;
+                for socket in sockets.iter() {
+                    let _ = socket.send_to(&response, peer).await;
+                }
             }
         }
     }
