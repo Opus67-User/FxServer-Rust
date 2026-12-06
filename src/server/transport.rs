@@ -15,7 +15,8 @@ use tokio::{
 
 use super::{
     discovery::Discovery,
-    onesync::{GAME_EVENT_MESSAGE, OneSync, control, pistol},
+    onesync::{GAME_EVENT_MESSAGE, OneSync, control, pistol, state_bags::SentBags},
+    script_events::{ClientEvent, EventBudget, GameEvents, ServerEvent, split_client_event},
     sessions::Sessions,
 };
 use crate::{SERVER_START, hash::rage_hash};
@@ -38,6 +39,7 @@ const ENET_CONNECT_LENGTH: usize = 48;
 pub(super) struct Transport {
     sessions: Sessions,
     onesync: Option<OneSync>,
+    script_events: Option<GameEvents>,
 }
 
 impl Transport {
@@ -45,6 +47,7 @@ impl Transport {
         Self {
             sessions,
             onesync: None,
+            script_events: None,
         }
     }
 
@@ -53,15 +56,33 @@ impl Transport {
         self
     }
 
+    pub(super) fn with_script_events(mut self, events: Option<GameEvents>) -> Self {
+        self.script_events = events;
+        self
+    }
+
     pub(super) async fn run(self, socket: UdpSocket, discovery: Discovery) -> Result<()> {
         let socket = Arc::new(socket);
-        let mut game = GameHost::new(Arc::clone(&socket), discovery, self.sessions, self.onesync)?;
+        let mut game = GameHost::new(
+            Arc::clone(&socket),
+            discovery,
+            self.sessions,
+            self.onesync,
+            self.script_events,
+        )?;
         let mut tick = interval(SERVICE_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = tick.tick() => game.update_peers(),
                 result = socket.readable() => result.context("cannot wait on game UDP socket")?,
+                event = game.next_server_event() => {
+                    if let Some(event) = event {
+                        game.send_server_event(event);
+                    } else {
+                        game.script_events = None;
+                    }
+                }
             }
             game.service()?;
         }
@@ -73,6 +94,7 @@ struct GameHost {
     peers: HashMap<PeerID, GamePeer>,
     sessions: Sessions,
     onesync: Option<OneSync>,
+    script_events: Option<GameEvents>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
     trace_enabled: bool,
@@ -86,6 +108,8 @@ struct GamePeer {
     last_packet: Instant,
     last_frame: Instant,
     last_pistol_impact: Option<Instant>,
+    script_budget: EventBudget,
+    sent_bags: SentBags,
     routes: RouteStats,
 }
 
@@ -130,6 +154,7 @@ impl GameHost {
         discovery: Discovery,
         sessions: Sessions,
         onesync: Option<OneSync>,
+        script_events: Option<GameEvents>,
     ) -> Result<Self> {
         let host = Host::new(
             GameSocket {
@@ -151,6 +176,7 @@ impl GameHost {
             peers: HashMap::new(),
             sessions,
             onesync,
+            script_events,
             host_player: None,
             waiting_order: VecDeque::new(),
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
@@ -178,6 +204,8 @@ impl GameHost {
                             last_packet: Instant::now(),
                             last_frame: Instant::now(),
                             last_pistol_impact: None,
+                            script_budget: EventBudget::default(),
+                            sent_bags: SentBags::default(),
                             routes: RouteStats::default(),
                         },
                     );
@@ -226,6 +254,8 @@ impl GameHost {
         let source = player.id;
         if kind == packet_type("msgIQuit") {
             self.disconnect(peer);
+        } else if kind == packet_type(pistol::SERVER_EVENT) {
+            self.receive_server_event(peer, source, body);
         } else if self.onesync.is_some() {
             self.receive_onesync(peer, source, kind, body, packet.data());
         } else if kind == packet_type("msgIHost") {
@@ -264,8 +294,6 @@ impl GameHost {
             }
         } else if kind == packet_type(GAME_EVENT_MESSAGE) {
             self.route_game_event(source, body);
-        } else if kind == packet_type(pistol::SERVER_EVENT) {
-            self.route_pistol_impact(peer, source, body);
         } else if let Some(onesync) = &mut self.onesync {
             if kind == packet_type("msgRoute") {
                 let Some((u16::MAX, payload)) = read_route(body) else {
@@ -280,6 +308,79 @@ impl GameHost {
             } else if kind == packet_type("gameStateNAck") {
                 onesync.nack(source, packet);
             }
+        }
+    }
+
+    async fn next_server_event(&mut self) -> Option<ServerEvent> {
+        match &mut self.script_events {
+            Some(events) => events.outgoing.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn send_server_event(&mut self, event: ServerEvent) {
+        let (target, packet) = match event {
+            ServerEvent::Resource {
+                target,
+                mut name,
+                payload,
+            } => {
+                name.push(0);
+                (target, client_event(&name, &payload))
+            }
+            ServerEvent::CreateVehicle {
+                target,
+                resource,
+                token,
+                model,
+                transform,
+                networked,
+                mission,
+            } => {
+                let mut fields = Vec::with_capacity(38);
+                fields.extend_from_slice(&0xaf35_d0d2_5830_51b0_u64.to_le_bytes());
+                fields.extend_from_slice(&resource.to_le_bytes());
+                fields.extend_from_slice(&token.to_le_bytes());
+                fields.extend_from_slice(&model.to_le_bytes());
+                for value in transform {
+                    fields.extend_from_slice(&value.to_le_bytes());
+                }
+                fields.extend_from_slice(&[u8::from(networked), u8::from(mission)]);
+                (Some(target), message("msgRpcNative", &[&fields]))
+            }
+        };
+        for (&peer, state) in &self.peers {
+            if state
+                .player
+                .as_ref()
+                .is_some_and(|player| target.is_none_or(|target| target == player.id))
+            {
+                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+            }
+        }
+        self.host.flush();
+    }
+
+    fn receive_server_event(&mut self, peer: PeerID, source: u16, body: &[u8]) {
+        let Some((name, payload)) = split_client_event(body) else {
+            return;
+        };
+        if !self
+            .peers
+            .get_mut(&peer)
+            .is_some_and(|state| state.script_budget.consume(name, payload))
+        {
+            return;
+        }
+        if name == b"rustPistol:impact" {
+            self.route_pistol_impact(peer, source, body);
+        }
+        if let Some(events) = &self.script_events {
+            let _ = events.incoming.try_send(ClientEvent {
+                source,
+                name: name.to_vec(),
+                payload: payload.to_vec(),
+            });
         }
     }
 
@@ -305,7 +406,13 @@ impl GameHost {
             rmp_serde::to_vec(&(source, x, y, z)).expect("pistol impact serializes to MessagePack");
         let packet = client_event(pistol::RENDER_EVENT, &args);
         for (&target, state) in &self.peers {
-            if target != peer && state.player.is_some() {
+            if target != peer
+                && state.player.as_ref().is_some_and(|player| {
+                    self.onesync
+                        .as_ref()
+                        .is_some_and(|sync| sync.peers_share_bucket(source, player.id))
+                })
+            {
                 let _ = self.host.peer_mut(target).send(GAME_CHANNEL, &packet);
             }
         }
@@ -577,13 +684,20 @@ impl GameHost {
                     let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &packet);
                 }
             }
-            for (&peer, state) in &self.peers {
-                if let Some(player) = &state.player
-                    && let Some(fragments) = onesync.frame(player.id, now)
-                {
-                    let connection = self.host.peer_mut(peer);
+            for (&peer, state) in &mut self.peers {
+                let Some(player) = &state.player else {
+                    continue;
+                };
+                let connection = self.host.peer_mut(peer);
+                if let Some(fragments) = onesync.frame(player.id, now) {
                     for data in fragments {
                         let _ = connection.send(DATA_CHANNEL, &Packet::always_unreliable(data));
+                    }
+                }
+                for update in onesync.state_bag_updates(player.id, &mut state.sent_bags) {
+                    let packet = message("msgStateBag", &[&update.payload]);
+                    if connection.send(GAME_CHANNEL, &packet).is_ok() {
+                        update.mark_sent(&mut state.sent_bags);
                     }
                 }
             }
@@ -1020,6 +1134,129 @@ mod tests {
                 .is_err()
         );
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn dispatches_registered_resource_events_between_two_enet_clients() -> Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+        use tokio::sync::mpsc;
+
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await?;
+        let address = server.local_addr()?;
+        let sessions = Sessions::new(2);
+        let token_one = sessions
+            .admit(local.into(), 42, "First".into())
+            .map_err(anyhow::Error::msg)?;
+        let token_two = sessions
+            .admit(local.into(), 43, "Second".into())
+            .map_err(anyhow::Error::msg)?;
+        let (incoming, client_events) = mpsc::channel(16);
+        let (server_events, outgoing) = mpsc::channel(16);
+        let (_console, commands) = mpsc::channel(1);
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("resources");
+        let probe = root.join("network_probe");
+        fs::create_dir_all(&probe)?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
+        fs::write(
+            probe.join("probe.lua"),
+            r#"
+AddEventHandler('probe:private', function()
+    TriggerClientEvent('probe:unexpected', -1)
+end)
+
+RegisterNetEvent('probe:receive')
+AddEventHandler('probe:receive', function(...)
+    local text, absent, value, trailing = ...
+    assert(source == 1 and select('#', ...) == 4)
+    assert(text == 'a\0b' and absent == nil and trailing == nil and value.ready == true)
+    local requesting = source
+    Wait(0)
+    TriggerClientEvent('probe:target', 2, requesting, text, value.ready)
+    TriggerClientEvent('probe:broadcast', -1, requesting)
+end)
+"#,
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_path_buf();
+        config.start_resources.push("network_probe".to_owned());
+        let mut scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&root)?,
+            &config,
+            StartupState::new(&config),
+            Some(sessions.clone()),
+            Some(server_events),
+            None,
+        )?;
+        let transport = tokio::spawn(
+            Transport::new(sessions)
+                .with_onesync(Some(OneSync::for_test(2)))
+                .with_script_events(Some(GameEvents { incoming, outgoing }))
+                .run(server, Discovery::new("OneSync", "", "", "2".to_owned(), 0)),
+        );
+
+        let exercise = async {
+            let (mut first, first_peer) = connect_client(address, &token_one, 42).await;
+            next_kind(&mut first, HANDSHAKE).await;
+            let (mut second, _) = connect_client(address, &token_two, 43).await;
+            next_kind(&mut second, HANDSHAKE).await;
+
+            let args = b"\x94\xa3a\0b\xc0\x81\xa5ready\xc3\xc0";
+            for (event, payload) in [
+                (b"probe:private\0".as_slice(), b"\x90".as_slice()),
+                (b"probe:receive\0".as_slice(), b"\x91\xd4\x0a\0".as_slice()),
+                (b"probe:receive\0".as_slice(), args.as_slice()),
+            ] {
+                first.peer_mut(first_peer).send(
+                    GAME_CHANNEL,
+                    &message(
+                        pistol::SERVER_EVENT,
+                        &[&(event.len() as u16).to_le_bytes(), event, payload],
+                    ),
+                )?;
+            }
+            first.flush();
+
+            let first_event = next_probe_event(&mut first).await;
+            assert_eq!(first_event, (b"probe:broadcast".to_vec(), vec![0x91, 1]));
+            let target_event = next_probe_event(&mut second).await;
+            assert_eq!(
+                target_event,
+                (b"probe:target".to_vec(), b"\x93\x01\xa3a\0b\xc3".to_vec())
+            );
+            let second_event = next_probe_event(&mut second).await;
+            assert_eq!(second_event, first_event);
+            Ok::<(), anyhow::Error>(())
+        };
+
+        tokio::select! {
+            result = exercise => result?,
+            () = scripts.run(&config, commands, client_events, |_| {}) => unreachable!(),
+        }
+        transport.abort();
+        Ok(())
+    }
+
+    async fn next_probe_event(client: &mut Host<StdUdpSocket>) -> (Vec<u8>, Vec<u8>) {
+        loop {
+            let (_, packet) = next_kind(client, packet_type("msgNetEvent")).await;
+            let (_, message) = read_message(packet.data()).unwrap();
+            let (event, payload) = split_client_event(&message[2..]).unwrap();
+            if event.starts_with(b"probe:") {
+                assert_eq!(&message[..2], &u16::MAX.to_le_bytes());
+                return (event.to_vec(), payload.to_vec());
+            }
+        }
     }
 
     #[tokio::test]

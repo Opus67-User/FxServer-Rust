@@ -1,4 +1,4 @@
-local run_handler, register = ...
+local run_handler, register, network_names = ...
 local handlers, event_key = {}, 10
 local kind, iterate, metatable, unpack_args = type, pairs, getmetatable, table.unpack
 local fail = error
@@ -22,7 +22,17 @@ local function remove(handle)
     handlers[handle.name][handle.key] = nil
 end
 
-local function deliver(name, args)
+local function net(name, handler)
+    if kind(name) ~= "string" then
+        fail("event name must be a string", 2)
+    end
+    network_names[name] = true
+    if handler then
+        return add(name, handler)
+    end
+end
+
+local function deliver(name, args, count)
     local entries = handlers[name]
     if not entries then return end
     if not args then args = {} end
@@ -32,10 +42,10 @@ local function deliver(name, args)
         local callable = mt and mt.__call or handler
         if kind(callable) == "function" then
             run_handler(function()
-                handler(unpack_args(args))
+                handler(unpack_args(args, 1, count))
             end)
         end
     end
 end
 
-return add, remove, deliver
+return add, remove, deliver, net

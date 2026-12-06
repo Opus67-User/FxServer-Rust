@@ -3,6 +3,7 @@ pub(super) mod build_tasks;
 pub(super) mod colshapes;
 pub(super) mod convar_listeners;
 mod convars;
+mod entities;
 pub(super) mod events;
 mod invoke;
 pub(super) mod kvp;
@@ -15,6 +16,7 @@ mod runtime;
 #[cfg(test)]
 mod script_host_tests;
 pub(super) mod stack_trace;
+mod state_bags;
 pub(super) mod vectors;
 
 use std::{collections::BTreeMap, rc::Rc};
@@ -44,10 +46,25 @@ pub(super) fn register(
     );
     let (direct, float_word) = convars::register(lua, &globals, writes)?;
     passwords::register(lua, &globals)?;
-    events::register(lua, &globals, resource, &resources.events)?;
+    events::register(
+        lua,
+        &globals,
+        resource,
+        &resources.events,
+        resources.server_events.clone(),
+    )?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     let polygon_raw = colshapes::register(lua, &globals, &resources.shapes)?;
     players::register(lua, &globals, &resources.players)?;
+    entities::register(
+        lua,
+        &globals,
+        &resources.world,
+        &resources.events,
+        resource,
+        resources.server_events.clone(),
+    )?;
+    state_bags::register(lua, &globals, &resources.world)?;
     resource_files::register(
         lua,
         &globals,

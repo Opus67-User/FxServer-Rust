@@ -35,7 +35,7 @@ impl Players {
     }
 }
 
-fn player_id(bytes: &[u8]) -> Option<u16> {
+pub(super) fn player_id(bytes: &[u8]) -> Option<u16> {
     let bytes = c_string(bytes);
     let first = bytes
         .iter()

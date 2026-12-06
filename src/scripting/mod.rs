@@ -50,6 +50,8 @@ struct ScriptResources {
     shapes: Rc<RefCell<Shapes>>,
     players: Rc<Players>,
     events: Rc<Events>,
+    server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
+    world: Option<crate::server::ScriptWorld>,
     references: Rc<References>,
     convar_listeners: Rc<Listeners>,
 }
@@ -194,13 +196,20 @@ impl ResourceRegistry {
 }
 
 impl ScriptResources {
-    fn new(catalog: &ResourceCatalog, sessions: Option<Sessions>) -> Self {
+    fn new(
+        catalog: &ResourceCatalog,
+        sessions: Option<Sessions>,
+        server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
+        world: Option<crate::server::ScriptWorld>,
+    ) -> Self {
         Self {
             registry: RefCell::new(ResourceRegistry::new(catalog)),
             snapshot: RefCell::default(),
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),
             events: Rc::default(),
+            server_events,
+            world,
             references: Rc::default(),
             convar_listeners: Rc::default(),
         }

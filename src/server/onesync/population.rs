@@ -5,7 +5,7 @@ const ENTRY_BYTES: usize = 4;
 const GRID_BYTES: usize = ENTRIES * ENTRY_BYTES;
 const UPDATE_INTERVAL_MS: u64 = 250;
 
-type Sector = (u8, u8);
+type Sector = (i32, u8, u8);
 
 #[derive(Default)]
 pub(super) struct Population {
@@ -23,24 +23,24 @@ impl Population {
     pub(super) fn update(
         &mut self,
         now: u64,
-        positions: impl Iterator<Item = (u16, [f32; 2])>,
+        positions: impl Iterator<Item = (u16, i32, [f32; 2])>,
     ) -> Vec<(u16, Vec<u8>)> {
         if now < self.next_update {
             return Vec::new();
         }
         self.next_update = now + UPDATE_INTERVAL_MS;
         let coverage: BTreeMap<_, _> = positions
-            .map(|(player, [x, y])| (player, (sector_range(x), sector_range(y))))
+            .map(|(player, bucket, [x, y])| (player, (bucket, sector_range(x), sector_range(y))))
             .collect();
-        self.sectors.retain(|&(x, y), player| {
-            coverage
-                .get(player)
-                .is_some_and(|(xs, ys)| xs.contains(&x) && ys.contains(&y))
+        self.sectors.retain(|&(bucket, x, y), player| {
+            coverage.get(player).is_some_and(|(group, xs, ys)| {
+                *group == bucket && xs.contains(&x) && ys.contains(&y)
+            })
         });
-        for (&player, (xs, ys)) in &coverage {
+        for (&player, &(bucket, ref xs, ref ys)) in &coverage {
             for x in xs.clone() {
                 for y in ys.clone() {
-                    self.sectors.entry((x, y)).or_insert(player);
+                    self.sectors.entry((bucket, x, y)).or_insert(player);
                 }
             }
         }
@@ -49,7 +49,7 @@ impl Population {
         let recipients: BTreeSet<_> = coverage.keys().chain(self.sent.keys()).copied().collect();
         for player in recipients {
             let mut entries = [[0, 0, 255, 255]; ENTRIES];
-            for (entry, (&(x, y), _)) in entries
+            for (entry, (&(_, x, y), _)) in entries
                 .iter_mut()
                 .zip(self.sectors.iter().filter(|&(_, &owner)| owner == player))
             {
@@ -82,17 +82,17 @@ mod tests {
     fn shares_sectors_without_duplicate_owners_and_reassigns_on_disconnect() {
         let mut population = Population::default();
         let square = [195.17, -933.77];
-        let updates = population.update(0, [(1, square), (2, square)].into_iter());
+        let updates = population.update(0, [(1, 0, square), (2, 0, square)].into_iter());
         assert_eq!(&updates[0].1[..8], &[0, 0, 0, 0, 128, 0, 0, 0]);
         assert_eq!(&updates[0].1[8..12], &[53, 46, 1, 0]);
         assert_eq!(&updates[1].1[8..12], &[0, 0, 255, 255]);
         assert!(
             population
-                .update(250, [(1, square), (2, square)].into_iter())
+                .update(250, [(1, 0, square), (2, 0, square)].into_iter())
                 .is_empty()
         );
         population.remove(1);
-        let updates = population.update(500, [(2, square)].into_iter());
+        let updates = population.update(500, [(2, 0, square)].into_iter());
         assert_eq!(updates.len(), 1);
         assert_eq!(&updates[0].1[8..12], &[53, 46, 2, 0]);
     }

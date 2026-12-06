@@ -41,16 +41,15 @@ impl CustomResources {
             if matches!(
                 name,
                 SPAWN_RESOURCE | PISTOL_RESOURCE | "rust_onesync_probe"
-            ) || !definition.root.join("stream").exists()
-                || definition
-                    .metadata
-                    .entries(b"server_only")
-                    .iter()
-                    .any(|value| {
-                        [b"yes".as_slice(), b"true", b"1"]
-                            .iter()
-                            .any(|enabled| value.eq_ignore_ascii_case(enabled))
-                    })
+            ) || definition
+                .metadata
+                .entries(b"server_only")
+                .iter()
+                .any(|value| {
+                    [b"yes".as_slice(), b"true", b"1"]
+                        .iter()
+                        .any(|enabled| value.eq_ignore_ascii_case(enabled))
+                })
             {
                 continue;
             }
@@ -90,7 +89,12 @@ fn build(
     let root = &definition.root;
     let mut candidates = Vec::new();
     find_streams(root, &root.join("stream"), 0, &mut candidates)?;
-    if candidates.is_empty() {
+    let client_files = [b"file".as_slice(), b"client_script", b"shared_script"];
+    if candidates.is_empty()
+        && client_files
+            .iter()
+            .all(|key| definition.metadata.entries(key).is_empty())
+    {
         return Ok(None);
     }
     candidates.sort();
@@ -117,7 +121,7 @@ fn build(
         "fxmanifest.lua"
     };
     let mut paths = BTreeSet::from([PathBuf::from(manifest)]);
-    for key in [b"file".as_slice(), b"client_script", b"shared_script"] {
+    for key in client_files {
         for pattern in definition.metadata.entries(key) {
             let pattern = str::from_utf8(pattern).context("invalid client resource path")?;
             if !pattern.starts_with('@') {
@@ -243,6 +247,30 @@ fn stream_entry(bytes: &[u8]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_client_scripts_without_streamed_assets() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("client_scripts");
+        fs::create_dir(&root)?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nclient_script 'main.lua'",
+        )?;
+        fs::write(root.join("main.lua"), "return 'client-script-probe'")?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let custom = CustomResources::load(&catalog, &["client_scripts"])?;
+        let config = custom.configuration(&[]).next().unwrap();
+        assert_eq!(config["name"], "client_scripts");
+        assert_eq!(config["streamFiles"], json!({}));
+        let archive = custom.download("client_scripts", ARCHIVE_NAME).unwrap();
+        assert!(
+            archive
+                .windows(b"client-script-probe".len())
+                .any(|bytes| bytes == b"client-script-probe")
+        );
+        Ok(())
+    }
 
     #[test]
     fn packages_vehicle_metadata_and_publishes_stream_hashes() -> Result<()> {

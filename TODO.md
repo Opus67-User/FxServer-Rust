@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 87 of 385 named bindings. The other 298 are pending.** The native
+**The Lua runtime exposes 106 of 385 named bindings. The other 279 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 87 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 106 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -128,6 +128,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [ ] Support per-resource file server selection and invalidation on configuration changes. Compare the advertised URLs after adding and removing `fileserver` mappings. [Client configuration][upstream-client-config]
 
 ## Network events and OneSync
+
+- [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
 
 - [ ] Deliver registered client/server events and preserve MessagePack types, sender context, target lists, and broadcast behavior. Verify ordering, registration requirements, and rate limits with two real clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
 - [ ] Deliver latent events with throttling and reassembly. Compare delivery of a large payload, the disabled-reassembly result, and cleanup when a recipient disconnects. [Event reassembly][upstream-reassembly] · [Server event routing][upstream-resources]
@@ -242,7 +244,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `CreateObjectNoOffset`
 - [ ] `CreatePed`
 - [ ] `CreatePedInsideVehicle`
-- [ ] `CreateVehicle`
+- [x] `CreateVehicle`
 - [ ] `CreateVehicleServerSetter`
 - [x] `DeleteColshape`
 - [ ] `DeleteEntity`
@@ -252,7 +254,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `DeleteTrain`
 - [ ] `DoesBoatSinkWhenWrecked`
 - [x] `DoesColshapeExist`
-- [ ] `DoesEntityExist`
+- [x] `DoesEntityExist`
 - [x] `DoesPlayerExist`
 - [ ] `DoesPlayerOwnSku`
 - [ ] `DoesPlayerOwnSkuExt`
@@ -261,7 +263,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `DuplicateFunctionReference`
 - [x] `EnableEnhancedHostSupport`
 - [x] `EndFindKvp`
-- [ ] `EnsureEntityStateBag`
+- [x] `EnsureEntityStateBag`
 - [ ] `ExecuteCommand`
 - [x] `FindKvp`
 - [ ] `FlagServerAsPrivate`
@@ -306,10 +308,10 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
 - [ ] `GetEntityRotation`
 - [ ] `GetEntityRotationVelocity`
-- [ ] `GetEntityRoutingBucket`
+- [x] `GetEntityRoutingBucket`
 - [ ] `GetEntityScript`
 - [ ] `GetEntitySpeed`
-- [ ] `GetEntityType`
+- [x] `GetEntityType`
 - [ ] `GetEntityVelocity`
 - [x] `GetGameBuildNumber`
 - [x] `GetGameName`
@@ -374,10 +376,10 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetPlayerMaxHealth`
 - [ ] `GetPlayerMeleeWeaponDamageModifier`
 - [x] `GetPlayerName`
-- [ ] `GetPlayerPed`
+- [x] `GetPlayerPed`
 - [ ] `GetPlayerPeerStatistics`
 - [x] `GetPlayerPing`
-- [ ] `GetPlayerRoutingBucket`
+- [x] `GetPlayerRoutingBucket`
 - [ ] `GetPlayerTeam`
 - [ ] `GetPlayerTimeInPursuit`
 - [x] `GetPlayerTimeOnline`
@@ -398,8 +400,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetResourceState`
 - [ ] `GetSeatPedIsUsing`
 - [ ] `GetSelectedPedWeapon`
-- [ ] `GetStateBagKeys`
-- [ ] `GetStateBagValue`
+- [x] `GetStateBagKeys`
+- [x] `GetStateBagValue`
 - [ ] `GetThrusterSideRcsThrottle`
 - [ ] `GetThrusterThrottle`
 - [ ] `GetTrainBackwardCarriage`
@@ -499,10 +501,10 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `MumbleCreateChannel`
 - [ ] `MumbleIsPlayerMuted`
 - [ ] `MumbleSetPlayerMuted`
-- [ ] `NetworkGetEntityFromNetworkId`
-- [ ] `NetworkGetEntityOwner`
+- [x] `NetworkGetEntityFromNetworkId`
+- [x] `NetworkGetEntityOwner`
 - [ ] `NetworkGetFirstEntityOwner`
-- [ ] `NetworkGetNetworkIdFromEntity`
+- [x] `NetworkGetNetworkIdFromEntity`
 - [ ] `NetworkGetVoiceProximityOverrideForPlayer`
 - [ ] `PerformHttpRequestInternal`
 - [ ] `PerformHttpRequestInternalEx`
@@ -544,7 +546,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetEntityOrphanMode`
 - [ ] `SetEntityRemoteSyncedScenesAllowed`
 - [ ] `SetEntityRotation`
-- [ ] `SetEntityRoutingBucket`
+- [x] `SetEntityRoutingBucket`
 - [ ] `SetEntityVelocity`
 - [x] `SetGameType`
 - [ ] `SetHttpHandler`
@@ -573,7 +575,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetPlayerInvincible`
 - [ ] `SetPlayerModel`
 - [ ] `SetPlayerName`
-- [ ] `SetPlayerRoutingBucket`
+- [x] `SetPlayerRoutingBucket`
 - [ ] `SetPlayerWantedLevel`
 - [x] `SetResourceKvp`
 - [x] `SetResourceKvpFloat`
@@ -582,8 +584,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `SetResourceKvpIntNoSync`
 - [x] `SetResourceKvpNoSync`
 - [ ] `SetRoutingBucketEntityLockdownMode`
-- [ ] `SetRoutingBucketPopulationEnabled`
-- [ ] `SetStateBagValue`
+- [x] `SetRoutingBucketPopulationEnabled`
+- [x] `SetStateBagValue`
 - [ ] `SetVehicleAlarm`
 - [ ] `SetVehicleBodyHealth`
 - [ ] `SetVehicleColourCombination`
@@ -596,7 +598,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetVehicleNumberPlateText`
 - [x] `StartFindKvp`
 - [ ] `StartResource`
-- [ ] `StateBagHasKey`
+- [x] `StateBagHasKey`
 - [ ] `StopResource`
 - [ ] `TaskCombatPed`
 - [ ] `TaskDriveBy`
@@ -615,7 +617,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `TaskShootAtEntity`
 - [ ] `TaskWarpPedIntoVehicle`
 - [ ] `TempBanPlayer`
-- [ ] `TriggerClientEventInternal`
+- [x] `TriggerClientEventInternal`
 - [x] `TriggerEventInternal`
 - [ ] `TriggerLatentClientEventInternal`
 - [x] `VerifyPasswordHash`

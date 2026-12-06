@@ -1,0 +1,231 @@
+use std::rc::Rc;
+
+use mlua::{Error, Lua, LuaString, Table, Value};
+
+use super::{
+    arguments::{scalar_argument, string_argument},
+    events::Events,
+    players::player_id,
+};
+use crate::{
+    hash::rage_hash,
+    server::{ScriptEntity, ScriptWorld, ServerEvent},
+};
+use tokio::sync::mpsc;
+
+fn entity(world: Option<&ScriptWorld>, handle: i32) -> mlua::Result<Option<ScriptEntity>> {
+    match (world, handle) {
+        (Some(world), handle) if handle != 0 => world
+            .entity_for_handle(handle)
+            .map(Some)
+            .ok_or_else(|| Error::runtime(format!("Tried to access invalid entity: {handle}"))),
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn register(
+    lua: &Lua,
+    globals: &Table,
+    world: &Option<ScriptWorld>,
+    events: &Rc<Events>,
+    resource: &str,
+    send: Option<mpsc::Sender<ServerEvent>>,
+) -> mlua::Result<()> {
+    for (name, hash, query) in [
+        (
+            "GetEntityType",
+            0x0b1b_d08d,
+            (|entity: ScriptEntity| i32::from(entity.kind)) as fn(ScriptEntity) -> i32,
+        ),
+        ("GetEntityRoutingBucket", 0xed4b_0486, |entity| {
+            entity.bucket
+        }),
+        ("NetworkGetEntityOwner", 0x526f_ee31, |entity| {
+            i32::from(entity.owner)
+        }),
+        ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
+            i32::from(entity.object_id)
+        }),
+    ] {
+        let world = world.clone();
+        let handle_slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = handle_slot.call::<i32>(handle)?;
+                Ok(entity(world.as_ref(), handle)?.map_or(0, query))
+            })?,
+        )?;
+    }
+
+    let read = world.clone();
+    let handle_slot = scalar_argument(lua, 0x3ac9_0869)?;
+    globals.raw_set(
+        "DoesEntityExist",
+        lua.create_function(move |_, handle: Value| {
+            let handle = handle_slot.call::<i32>(handle)?;
+            Ok(read
+                .as_ref()
+                .and_then(|world| world.entity_for_handle(handle))
+                .is_some())
+        })?,
+    )?;
+
+    let read = world.clone();
+    let id_slot = scalar_argument(lua, 0x5b91_2c3f)?;
+    globals.raw_set(
+        "NetworkGetEntityFromNetworkId",
+        lua.create_function(move |_, id: Value| {
+            let id = id_slot.call::<i32>(id)?;
+            Ok(u16::try_from(id)
+                .ok()
+                .and_then(|id| read.as_ref()?.entity_for_object(id))
+                .map_or(0, |entity| entity.handle))
+        })?,
+    )?;
+
+    for (name, query) in [
+        (
+            "GetPlayerPed",
+            ScriptWorld::player_ped as fn(&ScriptWorld, u16) -> Option<i32>,
+        ),
+        ("GetPlayerRoutingBucket", ScriptWorld::player_bucket),
+    ] {
+        let read = world.clone();
+        let stringify = string_argument(lua)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, id: Value| {
+                let text = stringify.call::<Option<LuaString>>(id)?;
+                Ok(text
+                    .as_ref()
+                    .and_then(|text| player_id(&text.as_bytes()))
+                    .and_then(|id| query(read.as_ref()?, id))
+                    .unwrap_or_default())
+            })?,
+        )?;
+    }
+
+    let write = world.clone();
+    let bus = Rc::clone(events);
+    let stringify = string_argument(lua)?;
+    let bucket_slot = scalar_argument(lua, 0x6504_eb38)?;
+    globals.raw_set(
+        "SetPlayerRoutingBucket",
+        lua.create_function(move |_, (id, bucket): (Value, Value)| {
+            let text = stringify.call::<Option<LuaString>>(id)?;
+            let bucket = bucket_slot.call::<i32>(bucket)?;
+            if let Some(text) = text
+                && let Some(id) = player_id(&text.as_bytes())
+                && let Some(world) = &write
+                && bucket >= 0
+                && let Some(previous) = world.set_player_bucket(id, bucket)
+            {
+                bus.trigger_args(
+                    b"onPlayerBucketChange",
+                    [Value::String(text), int(bucket), int(previous)],
+                )?;
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let write = world.clone();
+    let bus = Rc::clone(events);
+    let value_slot = scalar_argument(lua, 0x635e_5289)?;
+    globals.raw_set(
+        "SetEntityRoutingBucket",
+        lua.create_function(move |_, (handle, bucket): (Value, Value)| {
+            let handle = value_slot.call::<i32>(handle)?;
+            let bucket = value_slot.call::<i32>(bucket)?;
+            let found = entity(write.as_ref(), handle)?;
+            if let (Some(world), Some(found)) = (&write, found) {
+                if bucket >= 0 {
+                    world.set_entity_bucket(handle, bucket);
+                }
+                bus.trigger_args(
+                    b"onEntityBucketChange",
+                    [int(handle), int(bucket), int(found.bucket)],
+                )?;
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let write = world.clone();
+    let bucket_slot = scalar_argument(lua, 0xce51_ac2c)?;
+    globals.raw_set(
+        "SetRoutingBucketPopulationEnabled",
+        lua.create_function(move |_, (bucket, enabled): (Value, Value)| {
+            let bucket = bucket_slot.call::<i32>(bucket)?;
+            let enabled = bucket_slot.call::<i32>(enabled)? != 0;
+            if let Some(world) = &write
+                && bucket >= 0
+            {
+                world.set_population(bucket, enabled);
+            }
+            Ok(())
+        })?,
+    )?;
+    let world = world.clone();
+    let resource = rage_hash(resource.bytes().map(|byte| byte.to_ascii_lowercase()));
+    let slot = scalar_argument(lua, 0xdd75_460a)?;
+    globals.raw_set(
+        "CreateVehicle",
+        lua.create_function(
+            move |_,
+                  (model, x, y, z, heading, networked, mission): (
+                Value,
+                f32,
+                f32,
+                f32,
+                f32,
+                Value,
+                Value,
+            )| {
+                let (Some(world), Some(send)) = (&world, &send) else {
+                    return Ok(0);
+                };
+                let transform = [x, y, z, heading];
+                if !transform.iter().all(|coordinate| coordinate.is_finite()) {
+                    return Ok(0);
+                }
+                let model = match model {
+                    Value::String(name) => rage_hash(
+                        name.as_bytes()
+                            .iter()
+                            .copied()
+                            .map(|byte| byte.to_ascii_lowercase()),
+                    ),
+                    other => slot.call::<i32>(other)? as u32,
+                };
+                let networked = slot.call::<i32>(networked)? != 0;
+                let mission = slot.call::<i32>(mission)? != 0;
+                let Some((token, handle, target)) = world.reserve_vehicle([x, y]) else {
+                    return Ok(0);
+                };
+                if send
+                    .try_send(ServerEvent::CreateVehicle {
+                        target,
+                        resource,
+                        token,
+                        model,
+                        transform,
+                        networked,
+                        mission,
+                    })
+                    .is_err()
+                {
+                    world.release_vehicle(token);
+                    return Ok(0);
+                }
+                Ok(handle)
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
+fn int(value: i32) -> Value {
+    Value::Integer(i64::from(value))
+}

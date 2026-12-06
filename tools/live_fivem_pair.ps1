@@ -10,7 +10,8 @@ param(
     [switch]$VerifyDriving,
     [switch]$VerifyPistol,
     [switch]$VerifyPistolDamage,
-    [switch]$VerifyClothing
+    [switch]$VerifyClothing,
+    [switch]$VerifyLuaGameplay
 )
 
 $ErrorActionPreference = 'Stop'
@@ -132,6 +133,12 @@ function Update-ClientState {
                     [void]$Client.Observed.Add([int]$Matches[2])
                 }
             }
+            'ONESYNC-LUA\|unexpected\|(.+)$' {
+                throw "$($Client.Label) reported Lua gameplay probe failure: $($Matches[1])."
+            }
+            'ONESYNC-LUA\|([a-z-]+)\|(.+)$' {
+                $Client.Measurements["lua-$($Matches[1])"] = $Matches[2].Trim()
+            }
             '\[OneSync probe\] ([a-z-]+) (.+)$' {
                 $Client.Measurements[$Matches[1]] = $Matches[2].Trim()
             }
@@ -187,9 +194,9 @@ if (![Net.IPEndPoint]::TryParse($ServerAddress, [ref]$gameAddress) -or
     ![Net.IPAddress]::IsLoopback($gameAddress.Address) -or $gameAddress.Port -eq 0) {
     throw 'ServerAddress must be a loopback IP endpoint with a nonzero port.'
 }
-$probes = @($VerifyEntities, $VerifyDriving, $VerifyPistol, $VerifyPistolDamage, $VerifyClothing)
+$probes = @($VerifyEntities, $VerifyDriving, $VerifyPistol, $VerifyPistolDamage, $VerifyClothing, $VerifyLuaGameplay)
 if ($probes.Where({ $_ }).Count -gt 0 -and $ExpectedGameBuild -ne 3889) {
-    throw 'The entity probe requires -ExpectedGameBuild 3889.'
+    throw 'OneSync probes require -ExpectedGameBuild 3889.'
 }
 if ($probes.Where({ $_ }).Count -gt 1) {
     throw 'Run each probe in a separate session.'
@@ -422,6 +429,27 @@ if ($VerifyClothing) {
         Read-ProbeMeasurement $second 'clothing-remote' ('^' + [regex]::Escape($outfit) + '$')
     }
     $result.ClothingVariation = $outfit
+}
+
+if ($VerifyLuaGameplay) {
+    $both = @($first, $second)
+    Wait-ClientCondition -Clients $both -Expected 'Lua round trips, bucket isolation and replicated bags' -Condition {
+        (Read-ProbeMeasurement $first 'lua-target' ('^' + $first.PlayerId + '$')) -and
+            (Read-ProbeMeasurement $second 'lua-target' ('^' + $second.PlayerId + '$')) -and
+            (Read-ProbeMeasurement $first 'lua-broadcast' ('^' + $first.PlayerId + '$')) -and
+            (Read-ProbeMeasurement $second 'lua-broadcast' ('^' + $second.PlayerId + '$')) -and
+            (($first.Measurements['lua-isolated'] -eq [string]$first.PlayerId) -xor
+                ($second.Measurements['lua-isolated'] -eq [string]$second.PlayerId)) -and
+            (Read-ProbeMeasurement $first 'lua-observed-bags' ('^' + $first.PlayerId + '\|[1-9][0-9]*$')) -and
+            (Read-ProbeMeasurement $second 'lua-observed-bags' ('^' + $second.PlayerId + '\|[1-9][0-9]*$'))
+    }
+    $firstVehicle = [int]($first.Measurements['lua-observed-bags'].Split('|')[1])
+    $secondVehicle = [int]($second.Measurements['lua-observed-bags'].Split('|')[1])
+    if ($firstVehicle -ne $secondVehicle) {
+        throw 'Lua gameplay clients observed different vehicle network IDs.'
+    }
+    $result.LuaGameplayVehicleId = $firstVehicle
+    $result.IsolatedPlayerId = [int]($first.Measurements['lua-isolated'] ?? $second.Measurements['lua-isolated'])
 }
 
 [pscustomobject]$result
