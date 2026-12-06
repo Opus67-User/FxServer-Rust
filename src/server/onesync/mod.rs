@@ -4,6 +4,8 @@ mod events;
 pub(super) mod pistol;
 mod population;
 mod replication;
+pub(super) mod state_bags;
+mod world;
 
 use std::path::Path;
 
@@ -12,6 +14,7 @@ use anyhow::Result;
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 
 pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
+pub(crate) use world::{Entity as ScriptEntity, ScriptWorld, WorldEvent};
 
 pub(super) struct OneSync {
     dictionary: Dictionary,
@@ -49,6 +52,14 @@ impl OneSync {
             population: None,
             player_capacity,
         }
+    }
+
+    pub(super) fn set_script_world(&mut self, world: ScriptWorld) {
+        self.replication.set_script_world(world);
+    }
+
+    pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {
+        self.replication.peers_share_bucket(sender, target)
     }
 
     pub(super) fn add_peer(&mut self, player: u16) {
@@ -98,6 +109,7 @@ impl OneSync {
     ) -> Option<(&'a [u8], &'static str)> {
         let event = events::GameEvent::read(body)?;
         (sender != target
+            && self.peers_share_bucket(sender, target)
             && event.targets(target)
             && event
                 .vehicle
@@ -108,6 +120,21 @@ impl OneSync {
     pub(super) fn pistol_impact(&self, player: u16, body: &[u8]) -> Option<[f32; 3]> {
         let position = self.replication.player_position(player)?;
         pistol::impact(body, position)
+    }
+
+    pub(super) fn reap_state_bags<'a>(
+        &self,
+        recipients: impl Iterator<Item = &'a state_bags::SentBags>,
+    ) {
+        self.replication.reap_state_bags(recipients);
+    }
+
+    pub(super) fn state_bag_updates(
+        &self,
+        player: u16,
+        sent: &mut state_bags::SentBags,
+    ) -> Vec<state_bags::BagUpdate> {
+        self.replication.state_bag_updates(player, sent)
     }
 
     pub(super) fn nack(&mut self, player: u16, packet: &[u8]) {

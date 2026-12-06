@@ -1,0 +1,95 @@
+# OneSync Lua gameplay
+
+A client resource can send a registered event to a server resource with
+`TriggerServerEvent`. Server handlers receive the authenticated player ID in
+`source` and can yield. They can send a reliable reply to one player or use
+`-1` to broadcast. The Rust decoder preserves positional nils and binary
+strings and rejects executable function references in client payloads.
+The transport bounds the packet size, queue length and per-peer event rate.
+
+In local OneSync, `CreateVehicle` sends the stock vehicle RPC to a selected
+client. The returned script handle is reserved while the game creates the
+clone. The server binds that handle to a network ID when the selected client
+returns a vehicle with its creation token. The Lua resource can read the
+entity type, owner and network ID, get the player ped, set routing buckets
+and change server-owned state bags. The server handles cancellable
+`entityCreating`, accepted `entityCreated`, `entityRemoved`, and player
+scope and bucket events for the supported clone types.
+
+A resource can write `Entity(handle).state`, `Player(id).state` and
+`GlobalState`. Entity and remote player bags follow the recipient's clone
+scope. Global data goes to all players. Leaving scope invalidates the
+recipient's state snapshot so the current values are sent on reentry. Deleting
+an absent key leaves capacity available. A replicated deletion stays
+queued until the connected recipients that knew the old value have been
+sent the deletion or left its scope.
+The local NAK transport sends bounded removal retries and admits reentry
+after the retry window without a positive removal ACK.
+
+This milestone covers local GTA V Legacy 3889 sessions. Latent events,
+stock flood-disconnect behavior, the other OneSync RPCs, server-created
+entities without a client via `CreateVehicleServerSetter`, entity lockdown
+modes, client-originated state bag updates and change-handler natives remain
+open. The older OneSync code supports only selected clone types and the
+player scope events follow that scope. Client resources are packaged at
+server startup. Live client resource package invalidation remains open.
+
+## Verified Windows session
+
+On 2026-12-06, two GTA V Legacy 3889 FiveM clients connected to the Rust
+loopback server. Both received the targeted reply for their own ID and a
+broadcast after a yielding Lua handler. Player 2 could not see the vehicle
+in a separate bucket. After returning to bucket 0, both clients reported
+network vehicle ID 2 and the expected entity, player and global bag values.
+The server logged cancellation and removal of the second creation. When
+player 1 disconnected, the server logged removal of the first vehicle and
+the roster still contained player 2. The gameplay and disconnect checks also passed
+after merging the lifecycle fixes from `b560be4` into the working branch.
+
+The automated tests use two ENet peers to verify registered events, local
+event isolation, payload types, authenticated source, targeted delivery
+and broadcast. Additional tests cover script-only resource archives,
+token-to-handle resolution, bucket reentry without a positive removal ACK,
+state bag replay and rejected or disconnected clone cleanup.
+
+After integrating server administration on 2026-12-07, the two-peer
+transport test sent a player command and registered Lua events over the
+same connection. The requesting peer received the command output before
+the targeted and broadcast event checks. The separate administration
+fixture matched Windows FXServer 38781 in 29 ordered records and both
+occupied-port scenarios. [Administration comparison](native-compatibility.md#server-configuration-and-administration)
+
+The OneSync gameplay executable comparison is pending. It requires a
+registered stock server and a matching client spawn fixture.
+
+## Reproduce with two Windows clients
+
+Prepare the OneSync dictionary using the pinned source instructions in
+[Local GTA V 3889 OneSync](local-onesync.md#start-the-server).
+Start from `server.local-onesync.toml`, use an isolated loopback port and
+resource directory, and place the
+[fixture resource](../tests/fixtures/onesync_lua_events/) in that directory.
+Set `start_resources = ["onesync_lua_events"]`. For this probe, set
+`local_onesync_population = false` so ambient entities cannot interfere.
+Launch the two existing FiveM clients with `-b3889` and `-cl2 -b3889`, a few
+seconds apart so that their client logs are distinct, and wait for both
+DevCon listeners.
+
+```powershell
+cargo run --release --locked -- C:\path\to\probe.toml
+pwsh -NoProfile -File .\tools\live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30144 -ExpectedGameBuild 3889 -VerifyLuaGameplay
+```
+
+The client must report a targeted reply and the broadcast, exactly one
+client must report bucket isolation, and both must report the same network
+ID and all three replicated bags. Check server output for
+`ONESYNC-LUA|vehicle`, `ONESYNC-LUA|canceled` and
+`ONESYNC-LUA|removed-canceled`. Disconnect the reported vehicle owner to
+exercise `ONESYNC-LUA|removed-vehicle`. Inspect the server and client logs
+for `ONESYNC-LUA|unexpected` markers.
+
+The pinned source contract is in the
+[server event handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/ServerEventPacketHandler.cpp),
+[server RPC implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerRPC.cpp),
+[OneSync state](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp)
+and [state bag component](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/StateBagComponent.cpp).

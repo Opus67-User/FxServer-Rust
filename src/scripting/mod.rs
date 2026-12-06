@@ -52,6 +52,8 @@ struct ScriptResources {
     shapes: Rc<RefCell<Shapes>>,
     players: Rc<Players>,
     events: Rc<Events>,
+    server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
+    world: Option<crate::server::ScriptWorld>,
     references: Rc<References>,
     convar_listeners: Rc<Listeners>,
     admin: Rc<administration::Administration>,
@@ -201,6 +203,8 @@ impl ScriptResources {
         catalog: &ResourceCatalog,
         sessions: Option<Sessions>,
         state: SharedStartupState,
+        server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
+        world: Option<crate::server::ScriptWorld>,
     ) -> Self {
         let references = Rc::new(References::default());
         let admin = Rc::new(administration::Administration::new(
@@ -214,6 +218,8 @@ impl ScriptResources {
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),
             events: Rc::default(),
+            server_events,
+            world,
             references,
             convar_listeners: Rc::default(),
             admin,

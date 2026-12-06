@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use crate::{
     config::{ConsoleInput, ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
     resources::ResourceCatalog,
-    server::{PlayerSnapshot, Sessions},
+    server::{ClientEvent, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions, WorldEvent},
 };
 
 use super::{
@@ -52,6 +52,8 @@ impl ScriptRuntime {
             config,
             crate::config::StartupState::new(config),
             None,
+            None,
+            None,
         )
     }
 
@@ -60,8 +62,16 @@ impl ScriptRuntime {
         config: &ServerConfig,
         state: SharedStartupState,
         sessions: Option<Sessions>,
+        server_events: Option<mpsc::Sender<ServerEvent>>,
+        world: Option<ScriptWorld>,
     ) -> Result<Self> {
-        let registry = Rc::new(ScriptResources::new(catalog, sessions, Arc::clone(&state)));
+        let registry = Rc::new(ScriptResources::new(
+            catalog,
+            sessions,
+            Arc::clone(&state),
+            server_events,
+            world,
+        ));
         let mut seen = HashSet::new();
         for name in &config.start_resources {
             ensure!(
@@ -142,9 +152,11 @@ impl ScriptRuntime {
         config: &ServerConfig,
         mut commands: mpsc::Receiver<CommandRequest>,
         command_output: mpsc::Sender<(PlayerSnapshot, String)>,
+        mut client_events: mpsc::Receiver<ClientEvent>,
         mut publish: impl FnMut(&Self),
     ) -> String {
         let mut console_open = true;
+        let mut network_open = true;
         let mut next_tick = Instant::now();
         loop {
             if let Some(reason) = self.quit_reason.take() {
@@ -183,6 +195,20 @@ impl ScriptRuntime {
                         None => console_open = false,
                     }
                 }
+                event = client_events.recv(), if network_open => {
+                    if let Some(event) = event {
+                        self.reset_budgets();
+                        self.registry.events.trigger_network(&event);
+                        self.apply_commands(config, true);
+                    } else {
+                        network_open = false;
+                    }
+                }
+                () = wait_for_world(self.registry.world.as_ref()) => {
+                    self.dispatch_world_events();
+                    self.apply_commands(config, true);
+                    tokio::task::yield_now().await;
+                }
                 () = wait_for_tick(deadline) => {
                     self.tick(config);
                     self.apply_commands(config, true);
@@ -192,6 +218,57 @@ impl ScriptRuntime {
             }
             if self.resource_revision != revision {
                 publish(self);
+            }
+        }
+    }
+
+    fn dispatch_world_events(&self) {
+        let Some(world) = &self.registry.world else {
+            return;
+        };
+        self.reset_budgets();
+        for event in world.events() {
+            match event {
+                WorldEvent::Creating(handle) => {
+                    if world.entity_for_handle(handle).is_none() {
+                        continue;
+                    }
+                    let allowed = self
+                        .registry
+                        .events
+                        .trigger_args(b"entityCreating", [mlua::Value::Integer(i64::from(handle))])
+                        .unwrap_or(false);
+                    if world.resolve_creation(handle, allowed)
+                        && let Err(error) = self.registry.events.trigger_args(
+                            b"entityCreated",
+                            [mlua::Value::Integer(i64::from(handle))],
+                        )
+                    {
+                        eprintln!("could not dispatch entityCreated: {error:#}");
+                    }
+                }
+                WorldEvent::Scope {
+                    observer,
+                    player,
+                    entered,
+                } => {
+                    if let Err(error) = self
+                        .registry
+                        .events
+                        .trigger_scope(observer, player, entered)
+                    {
+                        eprintln!("could not dispatch player scope event: {error:#}");
+                    }
+                }
+                WorldEvent::Removed(handle) => {
+                    if let Err(error) = self
+                        .registry
+                        .events
+                        .trigger_args(b"entityRemoved", [mlua::Value::Integer(i64::from(handle))])
+                    {
+                        eprintln!("could not dispatch entityRemoved: {error:#}");
+                    }
+                }
             }
         }
     }
@@ -528,6 +605,14 @@ impl ScriptRuntime {
         for resource in &self.resources {
             scheduler::reset_budget(&resource._lua);
         }
+    }
+}
+
+async fn wait_for_world(world: Option<&ScriptWorld>) {
+    if let Some(world) = world {
+        world.changed().await;
+    } else {
+        std::future::pending().await
     }
 }
 

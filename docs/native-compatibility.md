@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **95 of 385** canonical natives in
-the Lua runtime. The other 290 are pending.
+The Rust server has named Lua bindings for **113 of 385** canonical natives in
+the Lua runtime. The other 272 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical

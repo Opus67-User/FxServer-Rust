@@ -3,6 +3,7 @@ mod client_resources;
 mod discovery;
 mod endpoints;
 mod onesync;
+mod script_events;
 mod sessions;
 mod status;
 mod transport;
@@ -15,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+pub(crate) use onesync::{ScriptEntity, ScriptWorld, WorldEvent};
+pub(crate) use script_events::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent};
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
 use anyhow::{Context, Result};
@@ -31,7 +34,7 @@ use crate::{
 };
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
-    let onesync = if config.local_onesync {
+    let mut onesync = if config.local_onesync {
         let path = config
             .onesync_dictionary
             .as_deref()
@@ -44,6 +47,11 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     } else {
         None
     };
+    let world = onesync.as_mut().map(|onesync| {
+        let world = ScriptWorld::default();
+        onesync.set_script_world(world.clone());
+        world
+    });
     let catalog =
         ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
     let endpoints = endpoints::Bound::bind(config).await?;
@@ -51,8 +59,19 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let sessions = config
         .local_game
         .then(|| Sessions::new(config.max_clients()));
-    let mut scripts =
-        ScriptRuntime::start_with_state(&catalog, config, state.clone(), sessions.clone())?;
+    let (incoming, client_events) = mpsc::channel(64);
+    let (server_events, outgoing) = mpsc::channel(64);
+    let game_events = sessions
+        .as_ref()
+        .map(|_| script_events::GameEvents { incoming, outgoing });
+    let mut scripts = ScriptRuntime::start_with_state(
+        &catalog,
+        config,
+        state.clone(),
+        sessions.clone(),
+        sessions.as_ref().map(|_| server_events),
+        world,
+    )?;
     let started_resources: Vec<_> = scripts.names().collect();
     let custom_resources = if config.local_game {
         client_resources::CustomResources::load(&catalog, &started_resources)?
@@ -109,6 +128,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         if let Some(sessions) = sessions {
             transport::Transport::new(sessions)
                 .with_onesync(onesync)
+                .with_script_events(game_events)
                 .with_commands(command_tx, output_rx)
                 .run_many(endpoints.udp, discovery, game_shutdown)
                 .await
@@ -127,7 +147,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             result?;
             None
         }
-        reason = scripts.run(config, commands, output_tx, |scripts| {
+        reason = scripts.run(config, commands, output_tx, client_events, |scripts| {
             resource_status.publish(&scripts.names().collect::<Vec<_>>());
         }) => Some(reason),
         result = tokio::signal::ctrl_c() => {

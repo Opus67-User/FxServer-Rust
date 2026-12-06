@@ -1,0 +1,408 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+use tokio::sync::Notify;
+
+use super::state_bags::{BagId, BagUpdate, Bags, SentBags};
+
+const FIRST_HANDLE: i32 = 0x2_0000;
+const MAX_PENDING_EVENTS: usize = 8192;
+const EVENTS_PER_TICK: usize = 64;
+const MAX_PENDING_VEHICLES: usize = 128;
+const VEHICLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Default)]
+pub(crate) struct ScriptWorld(Arc<SharedWorld>);
+
+#[derive(Default)]
+struct SharedWorld {
+    data: Mutex<World>,
+    changed: Notify,
+}
+
+pub(super) struct World {
+    next_handle: i32,
+    entities: BTreeMap<u16, Entity>,
+    handles: BTreeMap<i32, u16>,
+    pending_vehicles: BTreeMap<u32, PendingVehicle>,
+    players: BTreeMap<u16, Player>,
+    disabled_population: BTreeSet<i32>,
+    events: VecDeque<WorldEvent>,
+    rejected: Vec<u16>,
+    bags: Bags,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self {
+            next_handle: FIRST_HANDLE,
+            entities: BTreeMap::new(),
+            handles: BTreeMap::new(),
+            pending_vehicles: BTreeMap::new(),
+            players: BTreeMap::new(),
+            disabled_population: BTreeSet::new(),
+            events: VecDeque::new(),
+            rejected: Vec::new(),
+            bags: Bags::default(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Player {
+    bucket: i32,
+    ped: Option<u16>,
+    focus: Option<[f32; 2]>,
+}
+
+struct PendingVehicle {
+    handle: i32,
+    owner: u16,
+    expires: Instant,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Entity {
+    pub(crate) handle: i32,
+    pub(crate) object_id: u16,
+    pub(crate) owner: u16,
+    pub(crate) kind: u8,
+    pub(crate) bucket: i32,
+    player: bool,
+    state: CloneState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloneState {
+    Pending,
+    Visible,
+    Removed,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WorldEvent {
+    Creating(i32),
+    Removed(i32),
+    Scope {
+        observer: u16,
+        player: u16,
+        entered: bool,
+    },
+}
+
+impl World {
+    pub(super) fn player_bucket(&self, player: u16) -> Option<i32> {
+        self.players.get(&player).map(|state| state.bucket)
+    }
+
+    pub(super) fn entity(&self, object_id: u16) -> Option<Entity> {
+        self.entities.get(&object_id).copied()
+    }
+
+    pub(super) fn entity_in_scope(&self, object_id: u16, bucket: i32) -> bool {
+        self.entities
+            .get(&object_id)
+            .is_some_and(|entity| entity.bucket == bucket && entity.state == CloneState::Visible)
+    }
+
+    pub(super) fn state_bag_updates(
+        &self,
+        sent: &mut SentBags,
+        visible: impl Fn(BagId) -> bool,
+    ) -> Vec<BagUpdate> {
+        self.bags.updates(sent, visible)
+    }
+
+    fn has_bag(&self, id: BagId) -> bool {
+        match id {
+            BagId::Global => true,
+            BagId::Player(player) => self.players.contains_key(&player),
+            BagId::Entity(id) => self
+                .entities
+                .get(&id)
+                .is_some_and(|entity| entity.state != CloneState::Removed),
+        }
+    }
+
+    pub(super) fn population_enabled(&self, bucket: i32) -> bool {
+        !self.disabled_population.contains(&bucket)
+    }
+}
+
+impl ScriptWorld {
+    pub(super) fn read(&self) -> MutexGuard<'_, World> {
+        self.0.data.lock().expect("OneSync world lock")
+    }
+
+    pub(crate) async fn changed(&self) {
+        self.0.changed.notified().await;
+    }
+
+    pub(super) fn add_player(&self, id: u16) {
+        self.read().players.entry(id).or_default();
+    }
+
+    pub(super) fn remove_player(&self, id: u16) {
+        let mut world = self.read();
+        world.players.remove(&id);
+        world.bags.remove(BagId::Player(id));
+        world
+            .pending_vehicles
+            .retain(|_, vehicle| vehicle.owner != id);
+    }
+
+    pub(super) fn update_player_focus(&self, id: u16, focus: Option<[f32; 2]>) {
+        if let Some(player) = self.read().players.get_mut(&id) {
+            player.focus = focus;
+        }
+    }
+
+    pub(crate) fn reserve_vehicle(&self, [x, y]: [f32; 2]) -> Option<(u32, i32, u16)> {
+        let mut world = self.read();
+        let now = Instant::now();
+        world
+            .pending_vehicles
+            .retain(|_, vehicle| vehicle.expires > now);
+        if world.pending_vehicles.len() >= MAX_PENDING_VEHICLES {
+            return None;
+        }
+        let (&owner, _) = world.players.iter().min_by(|(_, first), (_, second)| {
+            let distance = |player: &Player| {
+                player
+                    .focus
+                    .map_or(f32::INFINITY, |[a, b]| (x - a).powi(2) + (y - b).powi(2))
+            };
+            distance(first).total_cmp(&distance(second))
+        })?;
+        let token = getrandom::u32().ok()? & 0x7fff_ffff;
+        if token == 0 || world.pending_vehicles.contains_key(&token) {
+            return None;
+        }
+        let handle = world.next_handle;
+        world.next_handle = handle.checked_add(1)?;
+        world.pending_vehicles.insert(
+            token,
+            PendingVehicle {
+                handle,
+                owner,
+                expires: now + VEHICLE_TIMEOUT,
+            },
+        );
+        Some((token, handle, owner))
+    }
+
+    pub(crate) fn release_vehicle(&self, token: u32) {
+        self.read().pending_vehicles.remove(&token);
+    }
+
+    pub(super) fn add_entity(
+        &self,
+        object_id: u16,
+        owner: u16,
+        entity_type: u8,
+        creation_token: u32,
+    ) -> Option<()> {
+        let mut world = self.read();
+        if world.events.len() >= MAX_PENDING_EVENTS {
+            return None;
+        }
+        let bucket = world.player_bucket(owner)?;
+        let reserved = world.pending_vehicles.get(&creation_token);
+        let handle = match reserved.filter(|vehicle| vehicle.expires > Instant::now()) {
+            Some(vehicle) if vehicle.owner == owner && matches!(entity_type, 0 | 1) => {
+                world.pending_vehicles.remove(&creation_token)?.handle
+            }
+            Some(_) => return None,
+            None => {
+                let handle = world.next_handle;
+                world.next_handle = handle.checked_add(1)?;
+                handle
+            }
+        };
+        let player = entity_type == 11;
+        let kind = if matches!(entity_type, 6 | 11) { 1 } else { 2 };
+        world.entities.insert(
+            object_id,
+            Entity {
+                handle,
+                object_id,
+                owner,
+                kind,
+                bucket,
+                player,
+                state: CloneState::Pending,
+            },
+        );
+        world.handles.insert(handle, object_id);
+        if player {
+            world.players.get_mut(&owner)?.ped = Some(object_id);
+        }
+        world.events.push_back(WorldEvent::Creating(handle));
+        self.0.changed.notify_one();
+        Some(())
+    }
+
+    pub(super) fn transfer_entity(&self, object_id: u16, owner: u16) {
+        if let Some(entity) = self.read().entities.get_mut(&object_id) {
+            entity.owner = owner;
+        }
+    }
+
+    pub(super) fn remove_entity(&self, object_id: u16) {
+        let mut world = self.read();
+        if let Some(entity) = world.entities.remove(&object_id) {
+            world.handles.remove(&entity.handle);
+            world.bags.remove(BagId::Entity(object_id));
+            if let Some(player) = world.players.get_mut(&entity.owner)
+                && player.ped == Some(object_id)
+            {
+                player.ped = None;
+            }
+            if world.events.len() < MAX_PENDING_EVENTS {
+                world.events.push_back(WorldEvent::Removed(entity.handle));
+                self.0.changed.notify_one();
+            }
+        }
+    }
+
+    pub(crate) fn events(&self) -> Vec<WorldEvent> {
+        let mut world = self.read();
+        let count = world.events.len().min(EVENTS_PER_TICK);
+        let events = world.events.drain(..count).collect();
+        if !world.events.is_empty() {
+            self.0.changed.notify_one();
+        }
+        events
+    }
+
+    pub(super) fn notify_scope(&self, observer: u16, player: u16, entered: bool) {
+        let mut world = self.read();
+        if world.events.len() < MAX_PENDING_EVENTS {
+            world.events.push_back(WorldEvent::Scope {
+                observer,
+                player,
+                entered,
+            });
+            self.0.changed.notify_one();
+        }
+    }
+
+    pub(crate) fn resolve_creation(&self, handle: i32, allowed: bool) -> bool {
+        let mut world = self.read();
+        let Some(object) = world.handles.get(&handle).copied() else {
+            return false;
+        };
+        let entity = world
+            .entities
+            .get_mut(&object)
+            .expect("mapped OneSync entity");
+        if entity.state != CloneState::Pending {
+            return false;
+        }
+        entity.state = if allowed || entity.player {
+            CloneState::Visible
+        } else {
+            CloneState::Removed
+        };
+        if entity.state == CloneState::Removed {
+            world.rejected.push(object);
+        }
+        allowed
+    }
+
+    pub(super) fn rejected_entities(&self) -> Vec<u16> {
+        let mut world = self.read();
+        std::mem::take(&mut world.rejected)
+            .into_iter()
+            .filter(|id| {
+                world
+                    .entities
+                    .get(id)
+                    .is_some_and(|entity| entity.state == CloneState::Removed)
+            })
+            .collect()
+    }
+
+    pub(crate) fn entity_for_handle(&self, handle: i32) -> Option<Entity> {
+        let world = self.read();
+        let entity = world.entity(*world.handles.get(&handle)?)?;
+        (entity.state != CloneState::Removed).then_some(entity)
+    }
+
+    pub(crate) fn entity_for_object(&self, object_id: u16) -> Option<Entity> {
+        self.read()
+            .entity(object_id)
+            .filter(|entity| entity.state != CloneState::Removed)
+    }
+
+    pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
+        let world = self.read();
+        Some(world.entity(world.players.get(&player)?.ped?)?.handle)
+    }
+
+    pub(crate) fn player_bucket(&self, player: u16) -> Option<i32> {
+        self.read().player_bucket(player)
+    }
+
+    pub(crate) fn set_player_bucket(&self, player: u16, bucket: i32) -> Option<i32> {
+        let mut world = self.read();
+        let state = world.players.get_mut(&player)?;
+        let before = std::mem::replace(&mut state.bucket, bucket);
+        if let Some(id) = state.ped
+            && let Some(entity) = world.entities.get_mut(&id)
+        {
+            entity.bucket = bucket;
+        }
+        Some(before)
+    }
+
+    pub(crate) fn set_entity_bucket(&self, handle: i32, bucket: i32) -> Option<i32> {
+        let mut world = self.read();
+        let object_id = *world.handles.get(&handle)?;
+        let entity = world.entities.get_mut(&object_id)?;
+        if entity.state == CloneState::Removed {
+            return None;
+        }
+        let before = std::mem::replace(&mut entity.bucket, bucket);
+        Some(before)
+    }
+
+    pub(super) fn reap_state_bags<'a>(&self, recipients: impl Iterator<Item = &'a SentBags>) {
+        self.read().bags.reap_deletions(recipients);
+    }
+
+    pub(crate) fn state_bag_value(&self, name: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+        let id = BagId::parse(name)?;
+        self.read().bags.get(id, key).map(<[u8]>::to_vec)
+    }
+
+    pub(crate) fn state_bag_keys(&self, name: &[u8]) -> Vec<Vec<u8>> {
+        BagId::parse(name).map_or_else(Vec::new, |id| self.read().bags.keys(id))
+    }
+
+    pub(crate) fn set_state_bag(
+        &self,
+        name: &[u8],
+        key: &[u8],
+        value: &[u8],
+        replicated: bool,
+    ) -> bool {
+        let Some(id) = BagId::parse(name) else {
+            return false;
+        };
+        let mut world = self.read();
+        world.has_bag(id) && world.bags.set(id, key, value, replicated)
+    }
+
+    pub(crate) fn set_population(&self, bucket: i32, enabled: bool) {
+        let mut world = self.read();
+        if enabled {
+            world.disabled_population.remove(&bucket);
+        } else {
+            world.disabled_population.insert(bucket);
+        }
+    }
+}

@@ -116,7 +116,7 @@ fn pack_in(mut writer: Writer<'_>, args: MultiValue) -> mlua::Result<Vec<u8>> {
     Ok(writer.0)
 }
 
-struct Reader<'a>(&'a [u8]);
+struct Reader<'a>(&'a [u8], bool);
 
 impl<'a> Reader<'a> {
     fn take(&mut self, length: usize) -> mlua::Result<&'a [u8]> {
@@ -209,7 +209,9 @@ impl<'a> Reader<'a> {
         let tag = i8::from_be_bytes(self.fixed()?);
         let payload = self.take(length)?;
         match tag {
-            FUNCTION_REF | LOCAL_FUNCTION_REF => references::decode_callable(lua, payload),
+            FUNCTION_REF | LOCAL_FUNCTION_REF if self.1 => {
+                references::decode_callable(lua, payload)
+            }
             20..=23 => {
                 let vector = Vector::from_bytes(tag, payload).ok_or_else(invalid_payload)?;
                 lua.create_userdata(vector).map(Value::UserData)
@@ -254,7 +256,45 @@ pub(super) fn unpack(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
     if bytes.is_empty() {
         return Ok(Value::Nil);
     }
-    Reader(bytes).value(lua, 0)
+    Reader(bytes, true).value(lua, 0)
+}
+
+pub(super) fn pack_state(value: Value) -> mlua::Result<Vec<u8>> {
+    let mut writer = Writer(Vec::new(), None);
+    writer.value(value, 0)?;
+    Ok(writer.0)
+}
+
+pub(super) fn unpack_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid_payload());
+    }
+    let mut reader = Reader(bytes, false);
+    let value = reader.value(lua, 0)?;
+    if !reader.0.is_empty() {
+        return Err(invalid_payload());
+    }
+    Ok(value)
+}
+
+pub(super) fn unpack_network(lua: &Lua, bytes: &[u8]) -> mlua::Result<(Table, usize)> {
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid_payload());
+    }
+    let mut reader = Reader(bytes, false);
+    let count = match Marker::from_u8(reader.fixed::<1>()?[0]) {
+        Marker::FixArray(count) => usize::from(count),
+        Marker::Array16 => usize::from(u16::from_be_bytes(reader.fixed()?)),
+        Marker::Array32 => u32::from_be_bytes(reader.fixed()?) as usize,
+        _ => return Err(invalid_payload()),
+    };
+    let Value::Table(args) = reader.array(lua, count, 1)? else {
+        unreachable!("array reader returns a Lua table");
+    };
+    if !reader.0.is_empty() {
+        return Err(invalid_payload());
+    }
+    Ok((args, count))
 }
 
 pub(super) fn unpack_values(lua: &Lua, bytes: &[u8]) -> mlua::Result<MultiValue> {

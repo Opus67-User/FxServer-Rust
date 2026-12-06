@@ -5,11 +5,15 @@ use std::{
 };
 
 use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
+use tokio::sync::mpsc;
+
+use crate::server::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::scripting::{InstructionBudget, messagepack, scheduler};
 
 const TRIGGER: u32 = 0x9131_0870;
+const TRIGGER_CLIENT: u32 = 0x2f7a_49e6;
 const REGISTER: u32 = 0xd233_a168;
 const VOID_RESULT_SENTINEL: i64 = 0x7fed_cafe;
 const MAX_DISPATCH_DEPTH: usize = 32;
@@ -18,12 +22,14 @@ const MAX_DISPATCH_DEPTH: usize = 32;
 struct Route {
     resource: Rc<str>,
     handler: Function,
+    network_names: Table,
     active: Rc<Cell<bool>>,
 }
 
 struct Receiver {
     deliver: Function,
     subscriptions: Table,
+    network_names: Table,
     active: Rc<Cell<bool>>,
 }
 
@@ -58,6 +64,7 @@ impl Events {
             .push(Route {
                 resource: Rc::clone(resource),
                 handler: receiver.deliver.clone(),
+                network_names: receiver.network_names.clone(),
                 active: Rc::clone(&receiver.active),
             });
         Ok(())
@@ -97,7 +104,44 @@ impl Events {
         self.trigger(event, &[0x90])
     }
 
+    pub(in crate::scripting) fn trigger_args(
+        &self,
+        event: &[u8],
+        values: impl IntoIterator<Item = Value>,
+    ) -> mlua::Result<bool> {
+        self.trigger(event, &messagepack::pack(values.into_iter().collect())?)
+    }
+
+    pub(in crate::scripting) fn trigger_scope(
+        &self,
+        observer: u16,
+        player: u16,
+        entered: bool,
+    ) -> mlua::Result<bool> {
+        let data = std::collections::BTreeMap::from([
+            ("for", observer.to_string()),
+            ("player", player.to_string()),
+        ]);
+        let payload = rmp_serde::to_vec(&(data,)).map_err(Error::external)?;
+        let name = if entered {
+            b"playerEnteredScope".as_slice()
+        } else {
+            b"playerLeftScope"
+        };
+        self.trigger(name, &payload)
+    }
+
+    pub(in crate::scripting) fn trigger_network(&self, event: &ClientEvent) {
+        if let Err(error) = self.dispatch(&event.name, &event.payload, Some(event.source)) {
+            eprintln!("could not dispatch a client resource event: {error:#}");
+        }
+    }
+
     fn trigger(&self, event: &[u8], payload: &[u8]) -> mlua::Result<bool> {
+        self.dispatch(event, payload, None)
+    }
+
+    fn dispatch(&self, event: &[u8], payload: &[u8], source: Option<u16>) -> mlua::Result<bool> {
         {
             let mut frames = self.frames.borrow_mut();
             if frames.len() >= MAX_DISPATCH_DEPTH {
@@ -108,16 +152,17 @@ impl Events {
         if !event.starts_with(b"__cfx_nui:") {
             let deliveries = {
                 let routes = self.routes.borrow();
-                [b"*".as_slice(), event]
+                [source.is_none().then_some(b"*".as_slice()), Some(event)]
                     .into_iter()
+                    .flatten()
                     .filter_map(|name| routes.get(name))
                     .flat_map(|entries| entries.iter().rev().cloned())
                     .collect::<Vec<_>>()
             };
             for entry in deliveries {
-                if let Err(error) = entry.deliver(event, payload) {
+                if let Err(error) = entry.deliver(event, payload, source) {
                     eprintln!(
-                        "resource {:?} could not deliver a local event: {error:#}",
+                        "resource {:?} could not deliver an event: {error:#}",
                         entry.resource
                     );
                 }
@@ -130,7 +175,7 @@ impl Events {
 }
 
 impl Route {
-    fn deliver(&self, event: &[u8], payload: &[u8]) -> mlua::Result<()> {
+    fn deliver(&self, event: &[u8], payload: &[u8], source: Option<u16>) -> mlua::Result<()> {
         if !self.active.get() {
             return Ok(());
         }
@@ -139,10 +184,22 @@ impl Route {
         };
         let globals = lua.globals();
         let name = lua.create_string(event)?;
-        let args = messagepack::unpack(&lua, payload)?;
+        let (args, count) = if source.is_some() {
+            if self.network_names.raw_get::<Option<bool>>(&name)? != Some(true) {
+                return Ok(());
+            }
+            let (args, count) = messagepack::unpack_network(&lua, payload)?;
+            (Value::Table(args), Some(count))
+        } else {
+            (messagepack::unpack(&lua, payload)?, None)
+        };
         let previous = globals.raw_get::<Value>("source")?;
-        globals.raw_set("source", "")?;
-        let result = self.handler.call::<()>((name, args));
+        if let Some(source) = source {
+            globals.raw_set("source", source)?;
+        } else {
+            globals.raw_set("source", "")?;
+        }
+        let result = self.handler.call::<()>((name, args, count));
         let restore = globals.raw_set("source", previous);
         result.and(restore)
     }
@@ -169,6 +226,7 @@ pub(super) fn register(
     globals: &Table,
     resource: &str,
     events: &Rc<Events>,
+    server_events: Option<mpsc::Sender<ServerEvent>>,
 ) -> mlua::Result<()> {
     let bus = Rc::clone(events);
     globals.raw_set(
@@ -235,6 +293,52 @@ pub(super) fn register(
         })?,
     )?;
 
+    let transmit = server_events.clone();
+    let stringify = string_argument(lua)?;
+    let length_slot = scalar_argument(lua, TRIGGER_CLIENT)?;
+    globals.raw_set(
+        "TriggerClientEventInternal",
+        lua.create_function(
+            move |_, (event, target, payload, length): (Value, Value, Value, Value)| {
+                let name = text(&stringify, event, TRIGGER_CLIENT, 0)?;
+                let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
+                let payload = text(&stringify, payload, TRIGGER_CLIENT, 2)?;
+                let length = length_slot.call::<i32>(length)? as u32 as usize;
+                let name = name.as_bytes();
+                let target = target.as_bytes();
+                let payload = payload.as_bytes();
+                let payload = payload.get(..length).ok_or_else(|| {
+                    Error::runtime("client event payload length exceeds its input")
+                })?;
+                send_client_event(
+                    transmit.as_ref(),
+                    c_string(&name),
+                    c_string(&target),
+                    payload,
+                )?;
+                Ok(Value::Integer(VOID_RESULT_SENTINEL))
+            },
+        )?,
+    )?;
+    let stringify = string_argument(lua)?;
+    globals.raw_set(
+        "TriggerClientEvent",
+        lua.create_function(
+            move |_, (event, target, args): (Value, Value, MultiValue)| {
+                let name = text(&stringify, event, TRIGGER_CLIENT, 0)?;
+                let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
+                let payload = messagepack::pack(args)?;
+                send_client_event(
+                    server_events.as_ref(),
+                    c_string(&name.as_bytes()),
+                    c_string(&target.as_bytes()),
+                    &payload,
+                )?;
+                Ok(Value::Integer(VOID_RESULT_SENTINEL))
+            },
+        )?,
+    )?;
+
     let run_handler = lua.create_function(move |lua, handler: Function| {
         if lua
             .app_data_ref::<InstructionBudget>()
@@ -245,17 +349,60 @@ pub(super) fn register(
         }
         Ok(())
     })?;
-    let (add, remove, deliver): (Function, Function, Function) = lua
+    let network_names = lua.create_table()?;
+    let (add, remove, deliver, net): (Function, Function, Function, Function) = lua
         .load(include_str!("events.lua"))
         .set_name("Local event handlers")
-        .call((run_handler, register_event))?;
+        .call((run_handler, register_event, &network_names))?;
     globals.raw_set("AddEventHandler", add)?;
     globals.raw_set("RemoveEventHandler", remove)?;
+    globals.raw_set("RegisterNetEvent", &net)?;
+    globals.raw_set("RegisterServerEvent", net)?;
     lua.set_app_data(Receiver {
         deliver,
         subscriptions: lua.create_table()?,
+        network_names,
         active: Rc::new(Cell::new(true)),
     });
+    Ok(())
+}
+
+fn send_client_event(
+    transmit: Option<&mpsc::Sender<ServerEvent>>,
+    name: &[u8],
+    target: &[u8],
+    payload: &[u8],
+) -> mlua::Result<()> {
+    if name.is_empty() || name.len() > MAX_EVENT_NAME || payload.len() > MAX_EVENT_PAYLOAD {
+        return Err(Error::runtime(
+            "client event name or payload exceeds its limit",
+        ));
+    }
+    let target = if target == b"-1" {
+        None
+    } else {
+        let Some(id) = std::str::from_utf8(target)
+            .ok()
+            .and_then(|value| value.parse::<u16>().ok())
+        else {
+            return Ok(());
+        };
+        Some(id)
+    };
+    if let Some(transmit) = transmit {
+        transmit
+            .try_send(ServerEvent::Resource {
+                target,
+                name: name.to_vec(),
+                payload: payload.to_vec(),
+            })
+            .map_err(|error| {
+                Error::runtime(match error {
+                    mpsc::error::TrySendError::Full(_) => "client event queue is full",
+                    mpsc::error::TrySendError::Closed(_) => "client event transport stopped",
+                })
+            })?;
+    }
     Ok(())
 }
 
@@ -268,7 +415,7 @@ mod tests {
         let globals = lua.globals();
         globals.raw_set("Citizen", lua.create_table()?)?;
         scheduler::register(&lua)?;
-        register(&lua, &globals, "probe", events)?;
+        register(&lua, &globals, "probe", events, None)?;
         lua.load(source).exec()?;
         Ok(lua)
     }
