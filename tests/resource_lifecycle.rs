@@ -93,6 +93,60 @@ fn listener(log: &str) -> Result<SocketAddr> {
 }
 
 #[test]
+fn matches_stock_state_bag_callbacks_across_resource_stop_and_start() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "bag_listener",
+        include_str!("fixtures/state-bag-handlers/bag_listener.lua"),
+    )?;
+    resource(
+        &resources,
+        "bag_writer",
+        include_str!("fixtures/state-bag-handlers/bag_writer.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['bag_listener', 'bag_writer']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("HTTP status listening")
+    })?;
+    for (command, marker) in [
+        ("bag_write_probe seed", "BAG-PROBE|after|seed|"),
+        ("bag_write_probe repeat", "BAG-PROBE|after|repeat|"),
+        ("bag_write_probe local", "BAG-PROBE|after|local|"),
+        ("bag_write_probe delete", "BAG-PROBE|after|delete|"),
+        ("bag_remove_probe", "BAG-PROBE|removed"),
+        ("bag_write_probe 11", "BAG-PROBE|after|11|"),
+        (
+            "stop bag_listener; bag_write_probe 12",
+            "BAG-PROBE|after|12|",
+        ),
+    ] {
+        writeln!(input, "{command}")?;
+        wait_for_log(&mut server, &path, |log| log.contains(marker))?;
+    }
+    writeln!(input, "start bag_listener; bag_write_probe 13")?;
+    let log = wait_for_log(&mut server, &path, |log| {
+        log.contains("BAG-PROBE|after|13|")
+    })?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("BAG-PROBE|"))
+        .collect();
+    let expected: Vec<_> = include_str!("fixtures/state-bag-handlers/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
 fn preserves_resource_kvp_across_live_stop_and_restart() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

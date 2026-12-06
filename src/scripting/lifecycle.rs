@@ -440,6 +440,7 @@ impl ScriptRuntime {
             self.dependencies.remove_dependant(&name);
             if result.is_err() {
                 self.registry.events.unregister(&name);
+                self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
@@ -551,6 +552,7 @@ impl ScriptRuntime {
             {
                 scheduler::cancel_all(&self.resources[index]._lua);
                 self.registry.events.unregister(&name);
+                self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
