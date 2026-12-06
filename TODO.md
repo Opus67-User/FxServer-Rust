@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 113 of 385 named bindings. The other 272 are pending.** The native
+**The Lua runtime exposes 117 of 385 named bindings. The other 268 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 113 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 117 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -44,8 +44,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 - [x] Identify the stock system resources and document their roles, discovery, and source-backed startup conditions. [System resources](docs/native-compatibility.md#bundled-system-resources)
 - [ ] Decide which stock built-ins to ship and verify their lifecycle. Windows parity tests supply the stock system resource directory for discovery.
-- [ ] Match indexed enumeration and snapshot refresh timing after live resource registry changes.
-- [ ] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes as each becomes usable.
+- [x] Match indexed enumeration and snapshot refresh timing after a live resource registry change. The stock and Rust snapshots retained their prior indexed entries until the next `GetNumResources` call. [Live registry probe](docs/native-compatibility.md#live-resource-kvp-lifecycle)
+- [x] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes. The same fixture matched Windows FXServer 38781 across all four paths. [Live probe](docs/native-compatibility.md#live-resource-kvp-lifecycle)
 - [x] Repeat the concurrent HTTP and native workloads on one host with the old optimized and current releases. [Repeat benchmark](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
 - [x] Profile concurrent HTTP with 8 and 32 keep-alive workers. Isolate the measured cost of chunked response framing in the Windows loopback benchmark. [Comparison and remaining attribution limits](docs/benchmarks.md#concurrent-http-regression-investigation)
 
@@ -94,13 +94,13 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Compare decimal startup convar boundaries, including long significands, exponent limits, signed zero, and rounding ties.
 - [x] Match named `GetConvarFloat()` results for NaN payload tokens and infinity in startup convars. [Special float values](docs/native-compatibility.md#special-convar-float-values)
 - [x] Preserve the signaling NaN bit in the integer result of hash-based `GetConvarFloat()` calls. [Special float values](docs/native-compatibility.md#special-convar-float-values)
-- [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
+- [x] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Readback, permission checks, ENet replication and `/info.json` matched the Windows FXServer 38781 probe. [Live convar comparison](docs/native-compatibility.md#live-console-variables-and-replication)
 - [x] Register and remove Lua convar listeners during startup. Compare name matching, callback arguments and ordering, and no-op assignments. [Convar listener comparison](docs/native-compatibility.md#convar-change-listeners)
-- [ ] Apply convar permissions to live notifications and release listeners when a resource stops or restarts. [Console native handlers][upstream-console-natives]
+- [x] Apply convar permissions to live notifications and release listeners when a resource stops or restarts. [Live convar comparison](docs/native-compatibility.md#live-console-variables-and-replication)
 - [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
 - [x] Reopen typed resource KVP in a new server process after synchronized writes and an explicit `FlushResourceKvp`. Verify `*NoSync` readback and deletion of persisted keys. [Server KVP handlers][upstream-kvp]
 - [x] Compare acknowledged no-sync inserts, overwrites and deletes after abrupt process termination before a flush. [Three-launch recovery probe](tests/kvp_recovery/probe.lua)
-- [ ] Verify KVP behavior during live resource stop and restart. [Server KVP handlers][upstream-kvp]
+- [x] Verify KVP behavior during live resource stop and restart. Nine ordered Windows FXServer 38781 records cover retained values, writes and flushes during resource stop, deletion, prefix scans, and isolation. [Live KVP lifecycle](docs/native-compatibility.md#live-resource-kvp-lifecycle)
 - [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
 
 ## Client sessions and resource delivery
@@ -132,6 +132,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 ## Network events and OneSync
 
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
+- [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 
 - [ ] Deliver registered client/server events and preserve MessagePack types, sender context, target lists, and broadcast behavior. Verify ordering, registration requirements, and rate limits with two real clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
 - [ ] Deliver latent events with throttling and reassembly. Compare delivery of a large payload, the disabled-reassembly result, and cleanup when a recipient disconnects. [Event reassembly][upstream-reassembly] · [Server event routing][upstream-resources]
@@ -227,7 +228,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `AddBlipForRadius`
 - [x] `AddConvarChangeListener`
 - [ ] `AddPedDecorationFromHashes`
-- [ ] `AddStateBagChangeHandler`
+- [x] `AddStateBagChangeHandler`
 - [ ] `ApplyForceToEntity`
 - [ ] `CanPlayerStartCommerceSession`
 - [x] `CancelEvent`
@@ -300,7 +301,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntityAttachedTo`
 - [ ] `GetEntityCollisionDisabled`
 - [ ] `GetEntityCoords`
-- [ ] `GetEntityFromStateBagName`
+- [x] `GetEntityFromStateBagName`
 - [ ] `GetEntityHeading`
 - [ ] `GetEntityHealth`
 - [ ] `GetEntityMaxHealth`
@@ -522,7 +523,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `RemoveAllPedWeapons`
 - [ ] `RemoveBlip`
 - [x] `RemoveConvarChangeListener`
-- [ ] `RemoveStateBagChangeHandler`
+- [x] `RemoveStateBagChangeHandler`
 - [ ] `RemoveWeaponComponentFromPed`
 - [ ] `RemoveWeaponFromPed`
 - [ ] `RequestPlayerCommerceSession`
@@ -538,7 +539,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetBlipSprite`
 - [x] `SetColshapeEntityType`
 - [x] `SetConvar`
-- [ ] `SetConvarReplicated`
+- [x] `SetConvarReplicated`
 - [x] `SetConvarServerInfo`
 - [ ] `SetCurrentPedWeapon`
 - [ ] `SetEntityCoords`
