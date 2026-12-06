@@ -51,6 +51,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Resource lifecycle and script hosting
 
+Implementation landed in [the resource lifecycle merge](https://github.com/Pandatean/FxServer-Rust/commit/f65e740eb31835b78ff36c53711e77c7d1cb289c).
+
 - [x] Add live discovery and lifecycle commands for `refresh`, `start`, `ensure`, `stop`, and `restart`, including category selection and refresh after removal or relocation. [Server resource commands][upstream-resources]
 - [x] Resolve `dependency` and `provide` across start, stop, and restart, including missing and cyclic dependencies and competing providers. [Dependency loader][upstream-dependencies]
 - [x] Enforce manifest `game` and `fx_version` requirements and the `/server`, `/onesync`, `/gameBuild`, and `/native` dependency constraints. [Resource admission rules][upstream-resources]
