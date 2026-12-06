@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_KEYS: usize = 4096;
 const MAX_KEY: usize = 1024;
@@ -43,6 +43,7 @@ pub(super) struct Bags {
     keys: usize,
     bytes: usize,
     revision: u64,
+    deletions: BTreeSet<(BagId, Vec<u8>)>,
 }
 
 struct Entry {
@@ -57,15 +58,25 @@ pub(in crate::server) struct BagUpdate {
     id: BagId,
     key: Vec<u8>,
     revision: u64,
+    deleted: bool,
     pub(in crate::server) payload: Vec<u8>,
 }
 
 impl BagUpdate {
     pub(in crate::server) fn mark_sent(self, sent: &mut SentBags) {
-        sent.0
-            .entry(self.id)
-            .or_default()
-            .insert(self.key, self.revision);
+        if self.deleted {
+            if let Some(bag) = sent.0.get_mut(&self.id) {
+                bag.remove(&self.key);
+                if bag.is_empty() {
+                    sent.0.remove(&self.id);
+                }
+            }
+        } else {
+            sent.0
+                .entry(self.id)
+                .or_default()
+                .insert(self.key, self.revision);
+        }
     }
 }
 
@@ -97,6 +108,22 @@ impl Bags {
             return false;
         }
         let existing = self.entries.get(&id).and_then(|bag| bag.get(key));
+        if data == [0xc0] {
+            let Some(entry) = existing else {
+                return true;
+            };
+            if entry.replicated.is_none() {
+                let bytes = entry.local.len();
+                let bag = self.entries.get_mut(&id).expect("existing state bag entry");
+                bag.remove(key);
+                if bag.is_empty() {
+                    self.entries.remove(&id);
+                }
+                self.keys -= 1;
+                self.bytes -= bytes;
+                return true;
+            }
+        }
         if existing.is_none() && self.keys >= MAX_KEYS {
             return false;
         }
@@ -130,6 +157,11 @@ impl Bags {
         {
             self.revision += 1;
             entry.replicated = Some((self.revision, data.to_vec()));
+            if data == [0xc0] {
+                self.deletions.insert((id, key.to_vec()));
+            } else {
+                self.deletions.remove(&(id, key.to_vec()));
+            }
         }
         entry.local = data.to_vec();
         true
@@ -138,6 +170,7 @@ impl Bags {
     pub(super) fn remove(&mut self, id: BagId) {
         if let Some(bag) = self.entries.remove(&id) {
             self.keys -= bag.len();
+            self.deletions.retain(|(bag, _)| *bag != id);
             self.bytes -= bag
                 .values()
                 .map(|entry| {
@@ -145,6 +178,37 @@ impl Bags {
                 })
                 .sum::<usize>();
         }
+    }
+
+    pub(super) fn reap_deletions<'a>(&mut self, recipients: impl Iterator<Item = &'a SentBags>) {
+        if self.deletions.is_empty() {
+            return;
+        }
+        let recipients: Vec<_> = recipients.collect();
+        self.deletions.retain(|(id, key)| {
+            if recipients
+                .iter()
+                .any(|sent| sent.0.get(id).is_some_and(|bag| bag.contains_key(key)))
+            {
+                return true;
+            }
+            if let Some(bag) = self.entries.get_mut(id)
+                && let Some(entry) = bag.get_mut(key)
+            {
+                if let Some((_, data)) = entry.replicated.take() {
+                    self.bytes -= data.len();
+                }
+                if entry.local == [0xc0] {
+                    self.keys -= 1;
+                    self.bytes -= entry.local.len();
+                    bag.remove(key);
+                    if bag.is_empty() {
+                        self.entries.remove(id);
+                    }
+                }
+            }
+            false
+        });
     }
 
     pub(super) fn updates(
@@ -164,7 +228,9 @@ impl Bags {
                 let Some((revision, data)) = &entry.replicated else {
                     continue;
                 };
-                if known.and_then(|bag| bag.get(key)) == Some(revision) {
+                let previous = known.and_then(|bag| bag.get(key));
+                let deleted = data == &[0xc0];
+                if previous == Some(revision) || (deleted && previous.is_none()) {
                     continue;
                 }
                 let name = id.name();
@@ -180,6 +246,7 @@ impl Bags {
                     id,
                     key: key.clone(),
                     revision: *revision,
+                    deleted,
                     payload,
                 });
                 if updates.len() == MAX_UPDATES {
@@ -188,5 +255,58 @@ impl Bags {
             }
         }
         updates
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reclaims_replicated_deletions_after_the_last_recipient_is_updated() {
+        let mut bags = Bags::default();
+        let mut first = SentBags::default();
+        let mut second = SentBags::default();
+        let mut fresh = SentBags::default();
+        for index in 0..=MAX_KEYS {
+            let key = format!("temporary-{index}");
+            let key = key.as_bytes();
+            assert!(bags.set(BagId::Global, key, &[0xc3], true));
+            for sent in [&mut first, &mut second] {
+                let mut updates = bags.updates(sent, |_| true);
+                assert_eq!(updates.len(), 1);
+                updates.pop().unwrap().mark_sent(sent);
+            }
+            assert!(bags.set(BagId::Global, key, &[0xc0], true));
+            assert!(bags.updates(&mut fresh, |_| true).is_empty());
+            let update = bags.updates(&mut first, |_| true).pop().unwrap();
+            assert_eq!(update.payload.last(), Some(&0xc0));
+            update.mark_sent(&mut first);
+            bags.reap_deletions([&first, &second].into_iter());
+            assert_eq!(bags.keys, 1);
+            let update = bags.updates(&mut second, |_| true).pop().unwrap();
+            assert_eq!(update.payload.last(), Some(&0xc0));
+            update.mark_sent(&mut second);
+            bags.reap_deletions([&first, &second].into_iter());
+            assert_eq!(bags.keys, 0);
+            assert_eq!(bags.bytes, 0);
+        }
+    }
+
+    #[test]
+    fn deleting_missing_and_local_keys_does_not_consume_state_bag_capacity() {
+        let mut bags = Bags::default();
+        for index in 0..=MAX_KEYS {
+            let key = format!("temporary-{index}");
+            let key = key.as_bytes();
+            assert!(bags.set(BagId::Global, key, &[0xc0], true));
+            assert!(bags.set(BagId::Global, key, &[0xc3], false));
+            assert!(bags.set(BagId::Global, key, &[0xc0], false));
+        }
+        assert!(bags.keys(BagId::Global).is_empty());
+        assert_eq!(bags.keys, 0);
+        assert_eq!(bags.bytes, 0);
+        assert!(bags.updates(&mut SentBags::default(), |_| true).is_empty());
+        assert!(bags.set(BagId::Global, b"still-available", &[0xc3], true));
     }
 }

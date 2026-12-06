@@ -370,6 +370,10 @@ impl ScriptWorld {
         Some(before)
     }
 
+    pub(super) fn reap_state_bags<'a>(&self, recipients: impl Iterator<Item = &'a SentBags>) {
+        self.read().bags.reap_deletions(recipients);
+    }
+
     pub(crate) fn state_bag_value(&self, name: &[u8], key: &[u8]) -> Option<Vec<u8>> {
         let id = BagId::parse(name)?;
         self.read().bags.get(id, key).map(<[u8]>::to_vec)

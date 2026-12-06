@@ -701,6 +701,7 @@ impl GameHost {
                     }
                 }
             }
+            onesync.reap_state_bags(self.peers.values().map(|state| &state.sent_bags));
         }
     }
 

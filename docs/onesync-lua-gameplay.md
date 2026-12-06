@@ -19,7 +19,10 @@ scope and bucket events for the supported clone types.
 A resource can write `Entity(handle).state`, `Player(id).state` and
 `GlobalState`. Entity and remote player bags follow the recipient's clone
 scope. Global data goes to all players. Leaving scope invalidates the
-recipient's state snapshot so the current values are sent on reentry.
+recipient's state snapshot so the current values are sent on reentry. Deleting
+an absent key leaves capacity available. A replicated deletion stays
+queued until the connected recipients that knew the old value have been
+sent the deletion or left its scope.
 The local NAK transport sends bounded removal retries and admits reentry
 after the retry window without a positive removal ACK.
 

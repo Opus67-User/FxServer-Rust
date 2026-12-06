@@ -122,6 +122,13 @@ impl OneSync {
         pistol::impact(body, position)
     }
 
+    pub(super) fn reap_state_bags<'a>(
+        &self,
+        recipients: impl Iterator<Item = &'a state_bags::SentBags>,
+    ) {
+        self.replication.reap_state_bags(recipients);
+    }
+
     pub(super) fn state_bag_updates(
         &self,
         player: u16,

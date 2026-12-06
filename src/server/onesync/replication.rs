@@ -537,6 +537,12 @@ impl Replication {
         }
     }
 
+    pub(super) fn reap_state_bags<'a>(&self, recipients: impl Iterator<Item = &'a SentBags>) {
+        if let Some(world) = &self.script_world {
+            world.reap_state_bags(recipients);
+        }
+    }
+
     pub(super) fn state_bag_updates(&self, player: u16, sent: &mut SentBags) -> Vec<BagUpdate> {
         let (Some(world), Some(client)) = (&self.script_world, self.players.get(&player)) else {
             return Vec::new();
