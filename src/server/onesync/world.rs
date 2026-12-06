@@ -383,6 +383,16 @@ impl ScriptWorld {
         BagId::parse(name).map_or_else(Vec::new, |id| self.read().bags.keys(id))
     }
 
+    pub(crate) fn entity_from_state_bag_name(&self, name: &[u8]) -> Option<Entity> {
+        let id = crate::config::console_decimal(name.strip_prefix(b"entity:")?)?;
+        self.entity_for_object(u16::try_from(id).ok()?)
+    }
+
+    pub(crate) fn can_set_state_bag(&self, name: &[u8], key: &[u8], value: &[u8]) -> bool {
+        Bags::valid_write(key, value)
+            && BagId::parse(name).is_some_and(|id| self.read().has_bag(id))
+    }
+
     pub(crate) fn set_state_bag(
         &self,
         name: &[u8],

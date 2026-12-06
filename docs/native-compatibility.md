@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **113 of 385** canonical natives in
-the Lua runtime. The other 272 are pending.
+The Rust server has named Lua bindings for **117 of 385** canonical natives in
+the Lua runtime. The other 268 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -50,6 +50,7 @@ entry is marked.
 | `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables, live console updates, and Lua mutations. |
 | `AddConvarChangeListener`, `RemoveConvarChangeListener` | Ordered synchronous notifications for Lua convar mutations, with pattern matching and explicit removal. |
 | `RegisterCommand`, `ExecuteCommand`, `GetRegisteredCommands`, `GetResourceCommands`, `IsAceAllowed`, `IsPrincipalAceAllowed`, `IsPlayerAceAllowed` | Live command registration, execution, enumeration, and ACE checks for the console, resources, and admitted players. |
+| `AddStateBagChangeHandler`, `RemoveStateBagChangeHandler`, `GetEntityFromStateBagName` | Filtered callbacks for server-written state, callback cleanup, and lookup of an entity's script handle by bag name. [Stock callback comparison](onesync-lua-gameplay.md#state-bag-change-handlers) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 
@@ -421,6 +422,27 @@ FXServer 38781 after setting `audit_existing` to `initial`. Collect the
 `WATCH-PARITY|` records and compare them with
 `cargo test --locked --test native_startup matches_stock_convar_listeners_across_lua_resources`.
 
+#### Live console variables and replication
+
+Windows FXServer 38781 and Rust matched **31 ordered records** in the
+live convar fixture. Two resources exercised console `set`, `setr` and
+`sets`, named `SetConvar`, `SetConvarServerInfo`, and named and hash
+`SetConvarReplicated`. Both servers published the tested `sets` and
+`SetConvarServerInfo` values through `/info.json`.
+
+A read grant restricted the variable to the designated resource.
+A console write to the restricted variable updated it without notifying
+listeners. A write by the permitted resource notified matching listeners.
+An unprivileged listener saw its getter's fallback. Stopping that resource
+removed its listener and starting it registered a fresh listener. Both
+servers also accepted the tested read grant entered after startup.
+
+An admitted LAN ENet peer received the configured replicated value on join
+and then three updates from the console, named native, and hash invocation.
+A second peer received the latest values on join. The restricted fixture
+variable was absent from those packets. The comparison used OneSync off.
+[Fixture and ordered records](../tests/fixtures/live-convars/)
+
 ### Resource key-value storage
 
 All 15 inventoried resource KVP bindings are available at Lua startup.
@@ -469,6 +491,42 @@ termination and restart, yielding a checksum of 2,001,000. The updated
 Rust release passed the same restart sequence with its first phase run
 by the previous SQLite-based release. Power loss and live resource restart
 remain untested. Existing stock RocksDB files require a separate migration.
+
+#### Live resource KVP lifecycle
+
+Windows FXServer 38781 and Rust returned the same nine ordered records
+when the console seeded one resource's KVP, stopped and started that
+resource, and then restarted it. The fixture checks typed reads, a string
+containing a NUL byte, unsynchronized writes and deletes, and the sorted
+keys returned by a prefix scan. The stop handler adds an integer and
+flushes it. Both subsequent starts read the expected value. A second
+resource observes an empty namespace before and after the first stop.
+It receives the KVP integer through a local event whose payload comes
+from the hash-based binding. Its event and command handlers read back
+the values written from the console while the resources are running.
+
+Three additional records verify registry snapshot timing. The observer
+calls `GetNumResources` and records the indexed names. A new manifest is
+then added and `refresh` discovers it. The old indexes retain their names,
+and the first index past the snapshot still returns nil. The next
+`GetNumResources` adds one entry and makes the new name visible in the
+indexed results.
+[Fixture and stock records](../tests/fixtures/live-kvp-lifecycle/)
+
+Run `cargo test --locked --test resource_lifecycle preserves_resource_kvp_across_live_stop_and_restart`
+to replay the recorded stock result through the Rust console. For a live
+stock rerun, install each Lua script as the server script of a resource
+named after the file stem. Start both resources, then send
+`set kvp_fixture_round 7`, `kvp_seed`, `kvp_observe`, `stop kvp_owner`,
+`set kvp_fixture_round 8`, `kvp_observe`, `start kvp_owner`, and
+`restart kvp_owner` on standard input. Run `kvp_snapshot seed`, add a valid
+manifest under `resources/kvp_new_resource`, then send `refresh`,
+`kvp_snapshot cached`, and `kvp_snapshot refresh`. Capture the lines
+beginning at `KVP-LIVE|` before terminating either server.
+
+Process termination is a separate lifecycle case. When given `quit` after
+the probe, Rust ran the resource's stop handler once more. Stock exited
+without that final handler record.
 
 ### Startup native hash dispatch
 

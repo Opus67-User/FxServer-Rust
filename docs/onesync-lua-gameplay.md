@@ -29,7 +29,7 @@ after the retry window without a positive removal ACK.
 This milestone covers local GTA V Legacy 3889 sessions. Latent events,
 stock flood-disconnect behavior, the other OneSync RPCs, server-created
 entities without a client via `CreateVehicleServerSetter`, entity lockdown
-modes, client-originated state bag updates and change-handler natives remain
+modes, and client-originated state bag updates remain
 open. The older OneSync code supports only selected clone types and the
 player scope events follow that scope. Client resources are packaged at
 server startup. Live client resource package invalidation remains open.
@@ -61,6 +61,26 @@ occupied-port scenarios. [Administration comparison](native-compatibility.md#ser
 
 The OneSync gameplay executable comparison is pending. It requires a
 registered stock server and a matching client spawn fixture.
+
+## State bag change handlers
+
+Windows FXServer 38781 and Rust returned the same **28 ordered records**
+for global state bag changes from two live Lua resources. Named and hash
+registrations match exact filters and wildcard filters. The callbacks
+run before the value changes and receive the old value when reading the
+bag. The probe covers repeated writes, nested MessagePack values with
+embedded NUL bytes, local-only writes, deletions, explicit removal,
+and callback cleanup on resource stop followed by a fresh registration.
+Both returned zero for an absent entity and a name from another bag
+type. The three new named natives also support hash invocation.
+[Fixture and stock records](../tests/fixtures/state-bag-handlers/)
+
+Run `cargo test --locked --test resource_lifecycle matches_stock_state_bag_callbacks_across_resource_stop_and_start`
+to replay these records against Rust. The stock run used LAN mode with
+OneSync off and no connected players. The existing OneSync tests cover
+recipient scope and replay for server-written values. Executable
+comparisons for client-originated writes and positive entity lookup
+remain pending.
 
 ## Reproduce with two Windows clients
 
