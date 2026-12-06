@@ -52,6 +52,39 @@ fn matches_stock_local_events_across_lua_resources() -> Result<()> {
 }
 
 #[test]
+fn resumes_yielding_event_handlers_in_the_receiving_lua_vm() -> Result<()> {
+    check_reference_records(
+        "yielding-local-event.toml",
+        "yielding-local-event ",
+        concat!(
+            "yielding-local-event before\n",
+            "yielding-local-event trigger-returned\n",
+            "yielding-local-event after\n",
+            "yielding-local-event complete\n",
+        ),
+        &["expected resumed event fixture error"],
+    )
+}
+
+#[test]
+fn matches_recorded_stock_scheduler_results_through_the_server_cli() -> Result<()> {
+    check_reference_records(
+        "roster-scheduler-parity.toml",
+        "roster-scheduler ",
+        concat!(
+            "roster-scheduler cancel 3 string:integer|boolean:true|boolean:false\n",
+            "roster-scheduler create 1 string:integer\n",
+            "roster-scheduler before 0\n",
+            "roster-scheduler after-nil-wait 0\n",
+            "roster-scheduler after-number-wait 0\n",
+            "roster-scheduler nested-timeout 0\n",
+            "roster-scheduler complete 0\n",
+        ),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_exports_and_function_references() -> Result<()> {
     check_reference_records(
         "export-parity.toml",
