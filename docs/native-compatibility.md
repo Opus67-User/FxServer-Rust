@@ -719,7 +719,8 @@ resource list. Local client asset packages still load at server startup.
 
 The dependency loader starts providers before their dependants and stops
 dependants before their providers. A cyclic edge to a resource that is
-already starting satisfies that edge. Restart starts the requested resource
+already starting satisfies that edge. The loader retries deferred dependants
+before the provider leaves `starting`. Restart starts the requested resource
 again. Its stopped dependants remain stopped until requested. Discovery
 order determines the Rust selection among competing alias providers.
 Admission checks the manifest game and version, server build, OneSync,
@@ -742,34 +743,37 @@ also checks seven previously recorded scheduler rows, 29 local-event
 observations and one completion marker, and 27 export observations and
 one completion marker against the stored Windows FXServer 38781 records.
 
-The live comparison ran the same Lua fixtures against the authenticated
-Windows FXServer 38781 build and the Rust release at `f65e740`. Both ran
-on IPv4 loopback with OneSync off, game build 3889, and the same reference
+The live comparison ran the same Lua fixtures on authenticated Windows
+FXServer 38781 and on Rust. Both ran on IPv4 loopback with OneSync off,
+game build 3889, and the same reference
 system resources. The stock command driver called `ExecuteCommand` with
 an ACE grant scoped to the driver. Rust received the same commands on
 standard input. Both granted the build provider permission to write to the
 generated resource. The capture preserves Lua record order within each
 command phase, selected diagnostic text, and resource membership from
-`/info.json`. [Ordered records from both servers](../tests/fixtures/resource-lifecycle-live-38781.json)
+`/info.json`. [Initial ordered records](../tests/fixtures/resource-lifecycle-live-38781.json) · [Ordered records after both fixes](../tests/fixtures/resource-lifecycle-live-38781-after-fixes.json)
 
-| Fixture | Ordered matches | Observed result |
-| --- | ---: | --- |
-| Lifecycle commands and events | 67 / 67 | Category commands, cancellation, visible states, reload after a move, retention after deletion, and status membership matched. |
-| Dependencies and admission | 21 / 21 | Dependency and cycle order, provider restart, and five rejection diagnostics matched. Both selected `provider_one` in this discovery order. |
-| Build-task factories | 11 / 12 | Both loaded the generated Lua file, rejected the failed build, and started it after the factory owner stopped. The resumed dependant's assertion failed on stock and printed its success marker on Rust. |
-| Callable and vector transfers | 4 / 5 | Both transferred the expected values and rejected the old callback after restart. Stock completed the export before the local event on initial startup. Rust completed the event first. The three restart records matched in order. |
-| Scheduler | 7 / 7 | The timer cancellation result, thread handle type, two waits, and nested timeout matched. |
+| Fixture | Initial matches | Matches after fixes | Observed result after fixes |
+| --- | ---: | ---: | --- |
+| Lifecycle commands and events | 67 / 67 | 67 / 67 | Category commands, cancellation, visible states, reload after a move, retention after deletion, and status membership matched. |
+| Dependencies and admission | 21 / 21 | 21 / 21 | Dependency and cycle order, provider restart, and five rejection diagnostics matched. Both selected `provider_one` in this discovery order. |
+| Build-task factories | 11 / 12 | 12 / 12 | Both loaded the generated file, started the waiting dependant while the provider was still `starting`, rejected the failed build, and started it after the factory owner stopped. |
+| Callable and vector transfers | 4 / 5 | 5 / 5 | Both completed the export before the local event on startup and after restart, transferred the expected values, and rejected the old callback after restart. |
+| Scheduler | 7 / 7 | 7 / 7 | The timer cancellation result, thread handle type, two waits, and nested timeout matched. |
 
-The matched-configuration run produced 110 ordered matches out of 112
-records on each server and 12 exact phases out of 14. A supplemental probe
-observed `starting` on stock and `started` on Rust for the generated
-dependency while the waiting script ran. It also confirmed that both
-accepted `/gameBuild:3889` and rejected `/gameBuild:4000` with the same
-requirement diagnostic. The same export and event order difference
-appeared in the initial run. That run also showed why the explicit OneSync
-setting matters. Stock admitted the OneSync-constrained resource with its
-default configuration. Both rejected it after OneSync was explicitly
-disabled on stock.
+The Rust release at `1e197ed` matched all 112 records across all 14
+phases. The supplemental probe matched all 36 records across four phases.
+Both servers reported `starting` in the waiting script, accepted
+`/gameBuild:3889`, and rejected `/gameBuild:4000` with the same
+requirement diagnostic. The tests now assert the previously divergent
+provider state and initial completion order. Rust resumes the waiting
+caller when the provider completes the function reference. Zero-delay
+coroutines become eligible for the shared scheduler turn, whose cutoff
+is sampled after queued lifecycle events. [Pinned dependency loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceDependencyLoader.cpp) · [Pinned Lua runtime](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
+
+Stock admitted the OneSync-constrained resource with its default
+configuration. Both rejected it after OneSync was explicitly disabled on
+stock.
 
 For a repeat capture, copy the resource declarations and Lua bodies from
 `tests/resource_lifecycle.rs` to an isolated resource directory and apply
