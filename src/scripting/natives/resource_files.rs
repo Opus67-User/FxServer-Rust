@@ -272,7 +272,7 @@ mod tests {
         }
         fs::write(
             resources.join("probe/fxmanifest.lua"),
-            "provide 'probe_alias'\ntags {'one', 'two'}\ntag 'three' { text = 'value' }\nserver_script 'server.lua'",
+            "fx_version 'cerulean'\ngame 'gta5'\nprovide 'probe_alias'\ntags {'one', 'two'}\ntag 'three' { text = 'value' }\nserver_script 'server.lua'",
         )?;
         fs::write(resources.join("probe/seed.bin"), b"A\0B\xff\n")?;
         fs::create_dir(resources.join("probe/folder"))?;

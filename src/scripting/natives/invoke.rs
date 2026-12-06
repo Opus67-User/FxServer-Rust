@@ -136,6 +136,10 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x5838_2a19, "WasEventCanceled", "", "int32"),
 ];
 
+pub(in crate::scripting) fn supports_hash(hash: u64) -> bool {
+    i64::try_from(hash).is_ok_and(|hash| BINDINGS.iter().any(|binding| binding.0 == hash))
+}
+
 struct ResultMarker;
 
 impl UserData for ResultMarker {}
