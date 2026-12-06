@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use mlua::{Function, Lua, LuaString, Table, Value};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
+use super::{convar_listeners::Listeners, references::References};
 use crate::config::{SharedStartupState, StartupState, console_decimal};
 
 const WINDOWS_DECIMAL_SIGNIFICAND_DIGITS: usize = 768;
@@ -13,12 +14,53 @@ pub(super) struct FloatWordBindings {
     pub(super) wrapped: Function,
 }
 
+#[derive(Clone)]
+pub(super) struct Writes {
+    state: SharedStartupState,
+    owner: Rc<str>,
+    listeners: Rc<Listeners>,
+    references: Rc<References>,
+}
+
+impl Writes {
+    pub(super) fn new(
+        state: SharedStartupState,
+        owner: &str,
+        listeners: Rc<Listeners>,
+        references: Rc<References>,
+    ) -> Self {
+        Self {
+            state,
+            owner: Rc::from(owner),
+            listeners,
+            references,
+        }
+    }
+
+    fn set(&self, lua: &Lua, name: &[u8], value: &[u8], server_info: bool) -> mlua::Result<bool> {
+        let changed = {
+            let mut state = StartupState::write(&self.state);
+            if server_info {
+                state.set_server_info(name, value)
+            } else {
+                state.set_convar(name, value)
+            }
+        };
+        if let Some(name) = changed {
+            self.listeners
+                .notify(lua, &self.references, &self.owner, &name);
+        }
+        Ok(false)
+    }
+}
+
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
-    state: SharedStartupState,
+    writes: Writes,
 ) -> mlua::Result<(Table, FloatWordBindings)> {
-    let string_state = Arc::clone(&state);
+    let state = &writes.state;
+    let string_state = Arc::clone(state);
     let get_string = lua.create_function(
         move |lua, (name, default): (LuaString, Option<LuaString>)| {
             let name = name.as_bytes();
@@ -30,7 +72,7 @@ pub(super) fn register(
                 .transpose()
         },
     )?;
-    let int_state = Arc::clone(&state);
+    let int_state = Arc::clone(state);
     let get_int = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         let state = StartupState::read(&int_state);
         Ok(state
@@ -38,7 +80,7 @@ pub(super) fn register(
             .and_then(parse_integer)
             .unwrap_or(default))
     })?;
-    let float_state = Arc::clone(&state);
+    let float_state = Arc::clone(state);
     let get_float = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         Ok(f32::from_bits(read_float_bits(
             &float_state,
@@ -46,11 +88,11 @@ pub(super) fn register(
             default,
         )))
     })?;
-    let float_state = Arc::clone(&state);
+    let float_state = Arc::clone(state);
     let get_float_word = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         Ok(read_float_bits(&float_state, &name, default) as i32)
     })?;
-    let bool_state = Arc::clone(&state);
+    let bool_state = Arc::clone(state);
     let get_bool = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         let state = StartupState::read(&bool_state);
         let value = state
@@ -111,7 +153,7 @@ return wrap(get_string, "000000006ccd2564", native_string),
     globals.raw_set("GetConvarBool", get_bool)?;
     globals.raw_set("GetConvarFloat", get_float)?;
 
-    register_setters(lua, globals, state)?;
+    register_setters(lua, globals, writes)?;
     Ok((
         direct,
         FloatWordBindings {
@@ -128,42 +170,45 @@ fn read_float_bits(state: &SharedStartupState, name: &LuaString, default: i32) -
         .map_or(default as u32, f32::to_bits)
 }
 
-fn register_setters(lua: &Lua, globals: &Table, state: SharedStartupState) -> mlua::Result<()> {
-    let set_game_type_state = Arc::clone(&state);
-    let set_game_type = lua.create_function(move |_, value: LuaString| {
-        StartupState::write(&set_game_type_state)
-            .set_convar(b"gametype", c_string(&value.as_bytes()));
-        Ok(false)
+fn register_setters(lua: &Lua, globals: &Table, writes: Writes) -> mlua::Result<()> {
+    let game_type = writes.clone();
+    let set_game_type = lua.create_function(move |lua, value: LuaString| {
+        game_type.set(lua, b"gametype", c_string(&value.as_bytes()), false)
     })?;
-    let set_map_name_state = Arc::clone(&state);
-    let set_map_name = lua.create_function(move |_, value: LuaString| {
-        StartupState::write(&set_map_name_state)
-            .set_convar(b"mapname", c_string(&value.as_bytes()));
-        Ok(false)
+    let map_name = writes.clone();
+    let set_map_name = lua.create_function(move |lua, value: LuaString| {
+        map_name.set(lua, b"mapname", c_string(&value.as_bytes()), false)
     })?;
-    let set_enhanced_state = Arc::clone(&state);
-    let set_enhanced = lua.create_function(move |_, enabled: i32| {
-        StartupState::write(&set_enhanced_state).set_convar(
+    let enhanced = writes.clone();
+    let set_enhanced = lua.create_function(move |lua, enabled: i32| {
+        enhanced.set(
+            lua,
             b"sv_enhancedHostSupport",
             if enabled as u8 != 0 {
                 b"true"
             } else {
                 b"false"
             },
-        );
-        Ok(false)
+            false,
+        )
     })?;
-    let set_convar_state = Arc::clone(&state);
-    let set_convar = lua.create_function(move |_, (name, value): (LuaString, LuaString)| {
-        StartupState::write(&set_convar_state)
-            .set_convar(c_string(&name.as_bytes()), c_string(&value.as_bytes()));
-        Ok(false)
+    let convars = writes.clone();
+    let set_convar = lua.create_function(move |lua, (name, value): (LuaString, LuaString)| {
+        convars.set(
+            lua,
+            c_string(&name.as_bytes()),
+            c_string(&value.as_bytes()),
+            false,
+        )
     })?;
     let set_server_info =
-        lua.create_function(move |_, (name, value): (LuaString, LuaString)| {
-            StartupState::write(&state)
-                .set_server_info(c_string(&name.as_bytes()), c_string(&value.as_bytes()));
-            Ok(false)
+        lua.create_function(move |lua, (name, value): (LuaString, LuaString)| {
+            writes.set(
+                lua,
+                c_string(&name.as_bytes()),
+                c_string(&value.as_bytes()),
+                true,
+            )
         })?;
 
     let (set_game_type, set_map_name, set_enhanced, set_convar, set_server_info) = lua
@@ -509,7 +554,8 @@ mod tests {
     fn special_float_values_match_stock_named_lua_results() -> mlua::Result<()> {
         let lua = Lua::new();
         let state = StartupState::new(&ServerConfig::default());
-        register(&lua, &lua.globals(), state)?;
+        let writes = Writes::new(state, "convar_test", Rc::default(), Rc::default());
+        register(&lua, &lua.globals(), writes)?;
         lua.load(
             r#"
 local cases = {
@@ -572,7 +618,8 @@ end
         for (name, value) in values {
             StartupState::write(&state).set_convar(name.as_bytes(), value.as_bytes());
         }
-        register(&lua, &lua.globals(), state)?;
+        let writes = Writes::new(state, "convar_test", Rc::default(), Rc::default());
+        register(&lua, &lua.globals(), writes)?;
         lua.load(
             r#"
 assert(GetConvar("CASE_TEST\0ignored", false) == "Mixed Case")

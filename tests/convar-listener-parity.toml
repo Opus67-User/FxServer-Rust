@@ -1,0 +1,6 @@
+bind = "127.0.0.1:0"
+resources_dir = "fixtures"
+start_resources = ["convar_watch_observer", "convar_watch_driver"]
+
+[convars]
+audit_existing = "initial"

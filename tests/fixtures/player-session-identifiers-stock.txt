@@ -1,0 +1,9 @@
+SESSION-IDENTIFIERS|missing|integer=0|nil=nil|nil=nil|nil=nil|integer=0|nil=nil|nil=nil
+SESSION-IDENTIFIERS|ready|
+SESSION-IDENTIFIERS|connected|
+SESSION-IDENTIFIERS|identity-count|integer=1|integer=1|integer=1
+SESSION-IDENTIFIERS|identity-value|boolean=true|boolean=true|boolean=true|boolean=true|boolean=true
+SESSION-IDENTIFIERS|identity-type|boolean=true|boolean=true|boolean=true|boolean=true|boolean=true|boolean=true
+SESSION-IDENTIFIERS|progress|
+SESSION-IDENTIFIERS|disconnected|integer=0|nil=nil|nil=nil|nil=nil|integer=0|nil=nil|nil=nil
+SESSION-IDENTIFIERS|complete|
