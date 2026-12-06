@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     rc::{Rc, Weak},
 };
 
@@ -101,6 +101,8 @@ pub(in crate::scripting) struct References {
     next_generation: Cell<u64>,
     callers: RefCell<Vec<Rc<str>>>,
     build_tasks: BuildTasks,
+    ready_callers: RefCell<VecDeque<scheduler::Awaited>>,
+    resuming_callers: Cell<bool>,
 }
 
 pub(super) struct RetainedReference {
@@ -126,6 +128,7 @@ enum Invocation {
 struct PendingResult {
     value: Option<Vec<u8>>,
     callback: Option<Function>,
+    waiter: Option<scheduler::Awaited>,
 }
 
 impl Drop for RetainedReference {
@@ -221,6 +224,7 @@ impl References {
         let owner = lua.weak();
         let weak = lua.weak();
         let name = Rc::clone(&runtime.name);
+        let registry = Rc::clone(self);
         let complete = move |result| {
             let Some(lua) = weak.try_upgrade() else {
                 return;
@@ -231,10 +235,10 @@ impl References {
                 );
                 vec![PACKED_NIL]
             });
-            let callback = {
+            let (callback, waiter) = {
                 let mut pending = completion.borrow_mut();
                 pending.value = Some(encoded.clone());
-                pending.callback.take()
+                (pending.callback.take(), pending.waiter.take())
             };
             if let Some(callback) = callback
                 && let Err(error) = send_result(&lua, &callback, &encoded)
@@ -242,6 +246,9 @@ impl References {
                 eprintln!(
                     "resource {name:?} could not deliver function reference results: {error:#}"
                 );
+            }
+            if let Some(waiter) = waiter {
+                registry.resume_caller(waiter);
             }
         };
         match self.start_callback(&lua, Some(Rc::clone(caller)), callback, args, complete)? {
@@ -255,6 +262,21 @@ impl References {
                 result: pending,
             }),
         }
+    }
+
+    fn resume_caller(&self, waiter: scheduler::Awaited) {
+        self.ready_callers.borrow_mut().push_back(waiter);
+        if self.resuming_callers.replace(true) {
+            return;
+        }
+        loop {
+            let waiter = self.ready_callers.borrow_mut().pop_front();
+            let Some(waiter) = waiter else {
+                break;
+            };
+            waiter.wake();
+        }
+        self.resuming_callers.set(false);
     }
 
     pub(super) fn start_callback(
@@ -347,17 +369,24 @@ impl Invocation {
 
     fn poll(self, lua: &Lua, error_message: Option<String>) -> mlua::Result<Function> {
         lua.create_function(move |lua, ()| {
-            let result;
+            let mut result;
             let payload = match &self {
                 Self::Complete(payload) => payload,
                 Self::Pending {
                     result: pending, ..
                 } => {
-                    result = pending.borrow();
-                    let Some(payload) = result.value.as_ref() else {
-                        return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
-                    };
-                    payload
+                    result = pending.borrow_mut();
+                    if result.value.is_none() {
+                        let waiter = result.waiter.get_or_insert_with(Default::default);
+                        return Ok(MultiValue::from_vec(vec![
+                            Value::Boolean(false),
+                            Value::UserData(lua.create_userdata(waiter.clone())?),
+                        ]));
+                    }
+                    result
+                        .value
+                        .as_ref()
+                        .expect("completed function reference result")
                 }
             };
             if payload == &[PACKED_NIL] {

@@ -1,0 +1,431 @@
+{
+  "stock_version": "FXServer-master SERVER v1.0.0.38781 win32",
+  "rust_build_commit": "1e197ed6732063f55c59dd85173222daee75921b",
+  "conditions": {
+    "game_build": 3889,
+    "onesync": "off",
+    "listener": "IPv4 loopback"
+  },
+  "same_fixture_phases": {
+    "lifecycle": {
+      "startup": {
+        "stock": [
+          "lifecycle|onResourceStart|observer|starting",
+          "lifecycle|onResourceStarting|gone|starting",
+          "script|gone|starting",
+          "lifecycle|onResourceStart|gone|starting",
+          "lifecycle|onResourceStarting|moving|starting",
+          "script|moving|starting",
+          "lifecycle|onResourceStart|moving|starting",
+          "lifecycle|onResourceStarting|lifecycle_driver|starting",
+          "lifecycle|onResourceStart|lifecycle_driver|starting",
+          "lifecycle|onServerResourceStart|observer|started",
+          "lifecycle|onServerResourceStart|gone|started",
+          "lifecycle|onServerResourceStart|moving|started",
+          "lifecycle|onServerResourceStart|lifecycle_driver|started",
+          "advertised|moving|true"
+        ],
+        "rust": [
+          "lifecycle|onResourceStart|observer|starting",
+          "lifecycle|onResourceStarting|gone|starting",
+          "script|gone|starting",
+          "lifecycle|onResourceStart|gone|starting",
+          "lifecycle|onResourceStarting|moving|starting",
+          "script|moving|starting",
+          "lifecycle|onResourceStart|moving|starting",
+          "lifecycle|onResourceStarting|lifecycle_driver|starting",
+          "lifecycle|onResourceStart|lifecycle_driver|starting",
+          "lifecycle|onServerResourceStart|observer|started",
+          "lifecycle|onServerResourceStart|gone|started",
+          "lifecycle|onServerResourceStart|moving|started",
+          "lifecycle|onServerResourceStart|lifecycle_driver|started",
+          "advertised|moving|true"
+        ]
+      },
+      "category_start": {
+        "stock": [
+          "lifecycle|onResourceStarting|a|starting",
+          "script|a|starting",
+          "lifecycle|onResourceStart|a|starting",
+          "lifecycle|onResourceStarting|b|starting",
+          "script|b|starting",
+          "lifecycle|onResourceStart|b|starting",
+          "lifecycle|onResourceStarting|blocked|starting",
+          "lifecycle|onServerResourceStart|a|started",
+          "lifecycle|onServerResourceStart|b|started",
+          "advertised|a|true",
+          "advertised|b|true",
+          "advertised|blocked|false"
+        ],
+        "rust": [
+          "lifecycle|onResourceStarting|a|starting",
+          "script|a|starting",
+          "lifecycle|onResourceStart|a|starting",
+          "lifecycle|onResourceStarting|b|starting",
+          "script|b|starting",
+          "lifecycle|onResourceStart|b|starting",
+          "lifecycle|onResourceStarting|blocked|starting",
+          "lifecycle|onServerResourceStart|a|started",
+          "lifecycle|onServerResourceStart|b|started",
+          "advertised|a|true",
+          "advertised|b|true",
+          "advertised|blocked|false"
+        ]
+      },
+      "ensure": {
+        "stock": [
+          "self-stop|a|started",
+          "lifecycle|onResourceStop|a|started",
+          "lifecycle|onResourceStarting|a|starting",
+          "script|a|starting",
+          "lifecycle|onResourceStart|a|starting",
+          "lifecycle|onServerResourceStop|a|started",
+          "lifecycle|onServerResourceStart|a|started",
+          "advertised|a|true"
+        ],
+        "rust": [
+          "self-stop|a|started",
+          "lifecycle|onResourceStop|a|started",
+          "lifecycle|onResourceStarting|a|starting",
+          "script|a|starting",
+          "lifecycle|onResourceStart|a|starting",
+          "lifecycle|onServerResourceStop|a|started",
+          "lifecycle|onServerResourceStart|a|started",
+          "advertised|a|true"
+        ]
+      },
+      "restart": {
+        "stock": [
+          "self-stop|b|started",
+          "lifecycle|onResourceStop|b|started",
+          "lifecycle|onResourceStarting|b|starting",
+          "script|b|starting",
+          "lifecycle|onResourceStart|b|starting",
+          "lifecycle|onServerResourceStop|b|started",
+          "lifecycle|onServerResourceStart|b|started",
+          "advertised|b|true"
+        ],
+        "rust": [
+          "self-stop|b|started",
+          "lifecycle|onResourceStop|b|started",
+          "lifecycle|onResourceStarting|b|starting",
+          "script|b|starting",
+          "lifecycle|onResourceStart|b|starting",
+          "lifecycle|onServerResourceStop|b|started",
+          "lifecycle|onServerResourceStart|b|started",
+          "advertised|b|true"
+        ]
+      },
+      "category_stop": {
+        "stock": [
+          "self-stop|a|started",
+          "lifecycle|onResourceStop|a|started",
+          "self-stop|b|started",
+          "lifecycle|onResourceStop|b|started",
+          "lifecycle|onServerResourceStop|a|stopped",
+          "lifecycle|onServerResourceStop|b|stopped",
+          "advertised|a|false",
+          "advertised|b|false"
+        ],
+        "rust": [
+          "self-stop|a|started",
+          "lifecycle|onResourceStop|a|started",
+          "self-stop|b|started",
+          "lifecycle|onResourceStop|b|started",
+          "lifecycle|onServerResourceStop|a|stopped",
+          "lifecycle|onServerResourceStop|b|stopped",
+          "advertised|a|false",
+          "advertised|b|false"
+        ]
+      },
+      "refresh": {
+        "stock": [
+          "self-stop|moving|started",
+          "lifecycle|onResourceStop|moving|started",
+          "refresh|started|stopped|stopped|stopped",
+          "lifecycle|onServerResourceStop|moving|stopped",
+          "advertised|gone|true",
+          "advertised|moving|false",
+          "advertised|fresh|false"
+        ],
+        "rust": [
+          "self-stop|moving|started",
+          "lifecycle|onResourceStop|moving|started",
+          "refresh|started|stopped|stopped|stopped",
+          "lifecycle|onServerResourceStop|moving|stopped",
+          "advertised|gone|true",
+          "advertised|moving|false",
+          "advertised|fresh|false"
+        ]
+      },
+      "start_moved": {
+        "stock": [
+          "lifecycle|onResourceStarting|moving|starting",
+          "script|moving|starting",
+          "lifecycle|onResourceStart|moving|starting",
+          "lifecycle|onResourceStarting|fresh|starting",
+          "script|fresh|starting",
+          "lifecycle|onResourceStart|fresh|starting",
+          "lifecycle|onServerResourceStart|moving|started",
+          "lifecycle|onServerResourceStart|fresh|started",
+          "advertised|moving|true",
+          "advertised|fresh|true"
+        ],
+        "rust": [
+          "lifecycle|onResourceStarting|moving|starting",
+          "script|moving|starting",
+          "lifecycle|onResourceStart|moving|starting",
+          "lifecycle|onResourceStarting|fresh|starting",
+          "script|fresh|starting",
+          "lifecycle|onResourceStart|fresh|starting",
+          "lifecycle|onServerResourceStart|moving|started",
+          "lifecycle|onServerResourceStart|fresh|started",
+          "advertised|moving|true",
+          "advertised|fresh|true"
+        ]
+      }
+    },
+    "dependencies": {
+      "startup": {
+        "stock": [
+          "begin|dependency",
+          "begin|dependent",
+          "begin|cycle_b",
+          "begin|cycle_a",
+          "diagnostic|Could not find dependency absent_entry",
+          "diagnostic|server needs to be 38782 or higher",
+          "diagnostic|OneSync needs to be enabled",
+          "diagnostic|does not support the current game (gta5)",
+          "diagnostic|does not specify an `fx_version`",
+          "begin|provider_one",
+          "begin|alias_consumer",
+          "begin|done",
+          "advertised|dependent|true",
+          "advertised|cycle_a|true",
+          "advertised|cycle_b|true",
+          "advertised|alias_consumer|true"
+        ],
+        "rust": [
+          "begin|dependency",
+          "begin|dependent",
+          "begin|cycle_b",
+          "begin|cycle_a",
+          "diagnostic|Could not find dependency absent_entry",
+          "diagnostic|server needs to be 38782 or higher",
+          "diagnostic|OneSync needs to be enabled",
+          "diagnostic|does not support the current game (gta5)",
+          "diagnostic|does not specify an `fx_version`",
+          "begin|provider_one",
+          "begin|alias_consumer",
+          "begin|done",
+          "advertised|dependent|true",
+          "advertised|cycle_a|true",
+          "advertised|cycle_b|true",
+          "advertised|alias_consumer|true"
+        ]
+      },
+      "restart": {
+        "stock": [
+          "stop|dependent",
+          "stop|dependency",
+          "begin|dependency",
+          "advertised|dependency|true",
+          "advertised|dependent|false"
+        ],
+        "rust": [
+          "stop|dependent",
+          "stop|dependency",
+          "begin|dependency",
+          "advertised|dependency|true",
+          "advertised|dependent|false"
+        ]
+      }
+    },
+    "build": {
+      "build": {
+        "stock": [
+          "build-start|generated",
+          "build-start|failed_build",
+          "diagnostic|fixture build failure",
+          "build-done|generated",
+          "build-script|generated",
+          "build-script|dependent",
+          "advertised|generated|true",
+          "advertised|dependent|true",
+          "advertised|failed_build|false"
+        ],
+        "rust": [
+          "build-start|generated",
+          "build-start|failed_build",
+          "diagnostic|fixture build failure",
+          "build-done|generated",
+          "build-script|generated",
+          "build-script|dependent",
+          "advertised|generated|true",
+          "advertised|dependent|true",
+          "advertised|failed_build|false"
+        ]
+      },
+      "after_provider_stop": {
+        "stock": [
+          "build-script|failed_build",
+          "advertised|builder|false",
+          "advertised|failed_build|true"
+        ],
+        "rust": [
+          "build-script|failed_build",
+          "advertised|builder|false",
+          "advertised|failed_build|true"
+        ]
+      }
+    },
+    "transfers": {
+      "original": {
+        "stock": [
+          "live-export|1/6",
+          "live-event|1/3"
+        ],
+        "rust": [
+          "live-export|1/6",
+          "live-event|1/3"
+        ]
+      },
+      "restart": {
+        "stock": [
+          "previous-ref|check",
+          "live-export|2/6",
+          "live-event|2/3"
+        ],
+        "rust": [
+          "previous-ref|check",
+          "live-export|2/6",
+          "live-event|2/3"
+        ]
+      }
+    },
+    "scheduler": {
+      "scheduler": {
+        "stock": [
+          "roster-scheduler cancel 3 string:integer|boolean:true|boolean:false",
+          "roster-scheduler create 1 string:integer",
+          "roster-scheduler before 0",
+          "roster-scheduler after-nil-wait 0",
+          "roster-scheduler after-number-wait 0",
+          "roster-scheduler nested-timeout 0",
+          "roster-scheduler complete 0"
+        ],
+        "rust": [
+          "roster-scheduler cancel 3 string:integer|boolean:true|boolean:false",
+          "roster-scheduler create 1 string:integer",
+          "roster-scheduler before 0",
+          "roster-scheduler after-nil-wait 0",
+          "roster-scheduler after-number-wait 0",
+          "roster-scheduler nested-timeout 0",
+          "roster-scheduler complete 0"
+        ]
+      }
+    }
+  },
+  "supplemental_phases": {
+    "dependencies": {
+      "startup": {
+        "stock": [
+          "begin|dependency",
+          "begin|dependent",
+          "begin|cycle_b",
+          "begin|cycle_a",
+          "diagnostic|Could not find dependency absent_entry",
+          "diagnostic|server needs to be 38782 or higher",
+          "diagnostic|OneSync needs to be enabled",
+          "diagnostic|does not support the current game (gta5)",
+          "diagnostic|does not specify an `fx_version`",
+          "begin|provider_one",
+          "begin|alias_consumer",
+          "begin|game_build_matches",
+          "diagnostic|sv_enforceGameBuild needs to be at least 4000 (current is 3889)",
+          "begin|done",
+          "advertised|dependent|true",
+          "advertised|cycle_a|true",
+          "advertised|cycle_b|true",
+          "advertised|alias_consumer|true"
+        ],
+        "rust": [
+          "begin|dependency",
+          "begin|dependent",
+          "begin|cycle_b",
+          "begin|cycle_a",
+          "diagnostic|Could not find dependency absent_entry",
+          "diagnostic|server needs to be 38782 or higher",
+          "diagnostic|OneSync needs to be enabled",
+          "diagnostic|does not support the current game (gta5)",
+          "diagnostic|does not specify an `fx_version`",
+          "begin|provider_one",
+          "begin|alias_consumer",
+          "begin|game_build_matches",
+          "diagnostic|sv_enforceGameBuild needs to be at least 4000 (current is 3889)",
+          "begin|done",
+          "advertised|dependent|true",
+          "advertised|cycle_a|true",
+          "advertised|cycle_b|true",
+          "advertised|alias_consumer|true"
+        ]
+      },
+      "restart": {
+        "stock": [
+          "stop|dependent",
+          "stop|dependency",
+          "begin|dependency",
+          "advertised|dependency|true",
+          "advertised|dependent|false"
+        ],
+        "rust": [
+          "stop|dependent",
+          "stop|dependency",
+          "begin|dependency",
+          "advertised|dependency|true",
+          "advertised|dependent|false"
+        ]
+      }
+    },
+    "build": {
+      "build": {
+        "stock": [
+          "build-start|generated",
+          "build-start|failed_build",
+          "diagnostic|fixture build failure",
+          "build-done|generated",
+          "build-script|generated",
+          "dependency-state|starting",
+          "build-script|dependent",
+          "advertised|generated|true",
+          "advertised|dependent|true",
+          "advertised|failed_build|false"
+        ],
+        "rust": [
+          "build-start|generated",
+          "build-start|failed_build",
+          "diagnostic|fixture build failure",
+          "build-done|generated",
+          "build-script|generated",
+          "dependency-state|starting",
+          "build-script|dependent",
+          "advertised|generated|true",
+          "advertised|dependent|true",
+          "advertised|failed_build|false"
+        ]
+      },
+      "after_provider_stop": {
+        "stock": [
+          "build-script|failed_build",
+          "advertised|builder|false",
+          "advertised|failed_build|true"
+        ],
+        "rust": [
+          "build-script|failed_build",
+          "advertised|builder|false",
+          "advertised|failed_build|true"
+        ]
+      }
+    }
+  }
+}

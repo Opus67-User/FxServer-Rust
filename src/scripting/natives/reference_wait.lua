@@ -7,7 +7,7 @@ return function(begin)
             if result[1] then
                 return unpack(result, 2, result.n)
             end
-            Citizen.Wait(0)
+            Citizen.Wait(result[2])
         end
     end
 end
