@@ -312,6 +312,20 @@ impl Sessions {
         self.connected_player(id, |session| format!("ip:{}", session.ip))
     }
 
+    pub(super) fn command_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
+        self.connected_player(id, |session| PlayerSnapshot {
+            id,
+            lifetime: Arc::downgrade(&session.lifetime),
+        })
+    }
+
+    pub(crate) fn command_principals(&self, player: &PlayerSnapshot) -> Option<(u16, String)> {
+        self.connected_player(player.id, |session| {
+            Weak::ptr_eq(&player.lifetime, &Arc::downgrade(&session.lifetime))
+                .then(|| (player.id, format!("identifier.ip:{}", session.ip)))
+        })?
+    }
+
     pub(crate) fn player_ping(&self, id: u16) -> Option<i32> {
         self.connected_player(id, |session| session.ping_ms)
     }

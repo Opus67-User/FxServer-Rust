@@ -36,8 +36,12 @@ pub(crate) enum StartupCommand {
         value: String,
         server_info: bool,
     },
-    Assign(String, String),
-    Resource(ResourceCommand),
+    Assign(ConsoleInput),
+    Console(ConsoleInput),
+    Endpoint {
+        tcp: bool,
+        address: String,
+    },
     Notice {
         message: String,
         early: bool,
@@ -45,9 +49,10 @@ pub(crate) enum StartupCommand {
 }
 
 impl StartupCommand {
-    pub(crate) fn apply(&self, state: &SharedStartupState) -> Option<&ResourceCommand> {
+    pub(crate) fn apply(&self, state: &SharedStartupState) -> Option<&ConsoleInput> {
         match self {
-            Self::Resource(command) => return Some(command),
+            Self::Console(command) => return Some(command),
+            Self::Endpoint { .. } => {}
             Self::Set {
                 name,
                 value,
@@ -60,7 +65,9 @@ impl StartupCommand {
                     state.set_convar(name.as_bytes(), value.as_bytes());
                 }
             }
-            Self::Assign(name, value) => {
+            Self::Assign(input) => {
+                let name = &input.name;
+                let value = &input.args[0];
                 let mut state = StartupState::write(state);
                 if state.convar(name.as_bytes()).is_some() || early_convar(name) {
                     state.set_convar(name.as_bytes(), value.as_bytes());
@@ -84,29 +91,7 @@ pub(crate) enum ResourceCommand {
 }
 
 impl ResourceCommand {
-    pub(crate) fn console_line(line: &str) -> Vec<Result<Self, String>> {
-        split_commands(line)
-            .into_iter()
-            .filter_map(|command| {
-                let tokens = tokenize(command);
-                let (name, args) = tokens.split_first()?;
-                let lower = name.to_ascii_lowercase();
-                if Self::argument_count(&lower).is_none() {
-                    return Some(Err(format!("No such command {name}.")));
-                }
-                let args: Vec<_> = args.iter().map(String::as_str).collect();
-                match parse_command(&lower, &args) {
-                    Some(Command::Action(StartupCommand::Resource(command))) => Some(Ok(command)),
-                    Some(Command::Action(StartupCommand::Notice { message, .. })) => {
-                        Some(Err(message))
-                    }
-                    _ => None,
-                }
-            })
-            .collect()
-    }
-
-    fn argument_count(name: &str) -> Option<usize> {
+    pub(crate) fn argument_count(name: &str) -> Option<usize> {
         match name {
             "refresh" => Some(0),
             "start" | "ensure" | "stop" | "restart" => Some(1),
@@ -114,7 +99,7 @@ impl ResourceCommand {
         }
     }
 
-    fn from_args(name: &str, args: &[&str]) -> Self {
+    pub(crate) fn from_args(name: &str, args: &[&str]) -> Self {
         match name {
             "refresh" => Self::Refresh,
             "start" => Self::Start(args[0].to_owned()),
@@ -122,6 +107,50 @@ impl ResourceCommand {
             "stop" => Self::Stop(args[0].to_owned()),
             "restart" => Self::Restart(args[0].to_owned()),
             _ => unreachable!("validated resource command"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ConsoleInput {
+    pub(crate) name: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) raw: String,
+}
+
+impl ConsoleInput {
+    pub(crate) fn line(line: &str) -> impl Iterator<Item = Self> + '_ {
+        split_commands(line).into_iter().filter_map(Self::single)
+    }
+
+    pub(crate) fn single(raw: &str) -> Option<Self> {
+        let mut tokens = tokenize(raw.trim_end_matches(['\r', '\n'])).into_iter();
+        Some(Self {
+            name: tokens.next()?.to_ascii_lowercase(),
+            args: tokens.collect(),
+            raw: raw.trim_end_matches(['\r', '\n']).to_owned(),
+        })
+    }
+
+    fn from_args(name: &str, args: &[&str], raw: Option<&str>) -> Self {
+        Self {
+            name: name.to_ascii_lowercase(),
+            args: args.iter().map(|value| (*value).to_owned()).collect(),
+            raw: raw.map_or_else(
+                || {
+                    std::iter::once(name.to_owned())
+                        .chain(args.iter().map(|value| {
+                            if value.is_empty() || value.contains([' ', '\t', '"']) {
+                                format!("\"{}\"", value.replace('"', "\\\""))
+                            } else {
+                                (*value).to_owned()
+                            }
+                        }))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                },
+                str::to_owned,
+            ),
         }
     }
 }
@@ -201,7 +230,7 @@ pub(super) fn configure(
             .unwrap_or(remaining.len());
         let (args, tail) = remaining.split_at(end);
         remaining = tail;
-        if let Some(command) = parse_command(command, args) {
+        if let Some(command) = parse_command(command, args, None) {
             commands.push(command);
         }
     }
@@ -217,6 +246,19 @@ pub(super) fn configure(
         &mut replay,
     )?;
     early_pass(config, &commands, &files, &mut known);
+    for action in &replay {
+        if let StartupCommand::Endpoint { tcp, address } = action {
+            let protocol = if *tcp { "TCP" } else { "UDP" };
+            let parsed = address
+                .parse()
+                .with_context(|| format!("invalid {protocol} endpoint {address:?}"))?;
+            if *tcp {
+                config.tcp_endpoints.push(parsed);
+            } else {
+                config.udp_endpoints.push(parsed);
+            }
+        }
+    }
     config.startup_commands = replay;
     config.validate().context("invalid startup configuration")
 }
@@ -249,7 +291,9 @@ fn early_pass(
                         .or_insert(("", false));
                     *entry = (value, entry.1 || *server_info);
                 }
-                Command::Action(StartupCommand::Assign(name, value)) => {
+                Command::Action(StartupCommand::Assign(input)) => {
+                    let name = &input.name;
+                    let value = &input.args[0];
                     let normalized = name.to_ascii_lowercase();
                     if let Some(entry) = variables.get_mut(&normalized) {
                         entry.0 = value;
@@ -300,7 +344,7 @@ fn early_convar(name: &str) -> bool {
         .any(|entry| entry.eq_ignore_ascii_case(name))
 }
 
-fn private_convar(name: &str) -> bool {
+pub(crate) fn private_convar(name: &str) -> bool {
     [
         "sv_licensekey",
         "sv_licensekeytoken",
@@ -373,7 +417,7 @@ fn load_file(root: &Path, name: &str, bytes_remaining: &mut u64) -> Result<Optio
             let tokens = tokenize(command);
             if let Some((name, args)) = tokens.split_first() {
                 let args: Vec<_> = args.iter().map(String::as_str).collect();
-                if let Some(command) = parse_command(name, &args) {
+                if let Some(command) = parse_command(name, &args, Some(command)) {
                     commands.push(command);
                 }
             }
@@ -420,22 +464,20 @@ fn expand<'a>(
     Ok(())
 }
 
-fn parse_command(name: &str, args: &[&str]) -> Option<Command> {
+fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command> {
     let lower = name.to_ascii_lowercase();
     let (wanted, early) = match lower.as_str() {
         "set" | "setr" | "sets" => (2, true),
         "exec" => (1, true),
+        "endpoint_add_tcp" | "endpoint_add_udp" => (1, false),
         command if let Some(count) = ResourceCommand::argument_count(command) => (count, false),
         _ => {
             if private_convar(name) {
                 return None;
             }
             return Some(Command::Action(match args {
-                [value] => StartupCommand::Assign(name.to_owned(), (*value).to_owned()),
-                _ => StartupCommand::Notice {
-                    message: format!("No such command {name}."),
-                    early: false,
-                },
+                [_] => StartupCommand::Assign(ConsoleInput::from_args(name, args, raw)),
+                _ => StartupCommand::Console(ConsoleInput::from_args(name, args, raw)),
             }));
         }
     };
@@ -450,8 +492,12 @@ fn parse_command(name: &str, args: &[&str]) -> Option<Command> {
     }
     let action = match lower.as_str() {
         "exec" => return Some(Command::Exec(args[0].to_owned())),
+        "endpoint_add_tcp" | "endpoint_add_udp" => StartupCommand::Endpoint {
+            tcp: lower == "endpoint_add_tcp",
+            address: args[0].to_owned(),
+        },
         command if ResourceCommand::argument_count(command).is_some() => {
-            StartupCommand::Resource(ResourceCommand::from_args(command, args))
+            StartupCommand::Console(ConsoleInput::from_args(name, args, raw))
         }
         _ if private_convar(args[0]) || args[0].contains('\0') => return None,
         _ => StartupCommand::Set {

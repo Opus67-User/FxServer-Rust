@@ -279,7 +279,7 @@ impl References {
         self.resuming_callers.set(false);
     }
 
-    pub(super) fn start_callback(
+    pub(in crate::scripting) fn start_callback(
         self: &Rc<Self>,
         lua: &Lua,
         caller: Option<Rc<str>>,

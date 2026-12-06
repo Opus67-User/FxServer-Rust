@@ -1,0 +1,412 @@
+mod acl;
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    rc::Rc,
+};
+
+use mlua::{Error, Function, Lua, MultiValue, Table, Value};
+
+use crate::{
+    config::{ConsoleInput, ResourceCommand, SharedStartupState, StartupState, private_convar},
+    server::{PlayerSnapshot, Sessions},
+};
+
+use self::acl::{Access, Acl, CONSOLE, EVERYONE};
+use super::natives::references::References;
+
+const MAX_NESTING: usize = 32;
+const MAX_PENDING: usize = 1024;
+const MAX_PLAYER_OUTPUT: usize = 64 * 1024;
+const BUILTINS: &[(&str, i32)] = &[
+    ("add_ace", 3),
+    ("add_principal", 2),
+    ("ensure", 1),
+    ("list_aces", 0),
+    ("list_principals", 0),
+    ("quit", 0),
+    ("quit", 1),
+    ("refresh", 0),
+    ("remove_ace", 3),
+    ("remove_principal", 2),
+    ("restart", 1),
+    ("set", 2),
+    ("setr", 2),
+    ("sets", 2),
+    ("start", 1),
+    ("stop", 1),
+    ("test_ace", 2),
+];
+
+pub(crate) enum CommandRequest {
+    Terminal(String),
+    Player(PlayerSnapshot, String),
+}
+
+pub(super) enum Effect {
+    Resource(ResourceCommand),
+    Quit(String),
+}
+
+struct Registered {
+    name: String,
+    resource: String,
+    unrestricted: bool,
+    handler: Function,
+}
+
+pub(super) struct Administration {
+    state: SharedStartupState,
+    sessions: Option<Sessions>,
+    references: Rc<References>,
+    acl: RefCell<Acl>,
+    registered: RefCell<BTreeMap<String, Registered>>,
+    contexts: RefCell<Vec<Vec<String>>>,
+    effects: RefCell<VecDeque<Effect>>,
+    player_output: RefCell<Option<String>>,
+}
+
+impl Administration {
+    pub(super) fn new(
+        state: SharedStartupState,
+        sessions: Option<Sessions>,
+        references: Rc<References>,
+    ) -> Self {
+        let mut acl = Acl::default();
+        acl.entry(CONSOLE, "command", Access::Allow, true);
+        Self {
+            state,
+            sessions,
+            references,
+            acl: RefCell::new(acl),
+            registered: RefCell::default(),
+            contexts: RefCell::default(),
+            effects: RefCell::default(),
+            player_output: RefCell::default(),
+        }
+    }
+
+    pub(super) fn handles(&self, name: &str) -> bool {
+        BUILTINS.iter().any(|&(builtin, _)| builtin == name)
+            || self.registered.borrow().contains_key(name)
+    }
+
+    pub(super) fn register(&self, resource: &str, name: &str, restricted: bool, handler: Function) {
+        let key = name.to_ascii_lowercase();
+        if key.is_empty() || BUILTINS.iter().any(|&(builtin, _)| builtin == key) {
+            return;
+        }
+
+        let mut registered = self.registered.borrow_mut();
+        if let Some(command) = registered.get_mut(&key) {
+            if command.resource == resource {
+                command.handler = handler;
+            }
+            return;
+        }
+
+        let object = format!("command.{key}");
+        let mut acl = self.acl.borrow_mut();
+        acl.entry(
+            &format!("resource.{resource}"),
+            &object,
+            Access::Allow,
+            true,
+        );
+        if !restricted {
+            acl.entry(EVERYONE, &object, Access::Allow, true);
+        }
+        registered.insert(
+            key,
+            Registered {
+                name: name.to_owned(),
+                resource: resource.to_owned(),
+                unrestricted: !restricted,
+                handler,
+            },
+        );
+    }
+
+    pub(super) fn unregister(&self, resource: &str) {
+        let mut acl = self.acl.borrow_mut();
+        let owner = format!("resource.{resource}");
+        self.registered.borrow_mut().retain(|key, entry| {
+            if entry.resource != resource {
+                return true;
+            }
+            let object = format!("command.{key}");
+            acl.entry(&owner, &object, Access::Allow, false);
+            if entry.unrestricted {
+                acl.entry(EVERYONE, &object, Access::Allow, false);
+            }
+            false
+        });
+    }
+
+    pub(super) fn enumerate(&self, lua: &Lua, resource: Option<&str>) -> mlua::Result<Table> {
+        let mut entries = Vec::new();
+        if resource.is_none() {
+            entries.extend(
+                BUILTINS
+                    .iter()
+                    .map(|&(name, arity)| (name.to_owned(), String::new(), arity)),
+            );
+        }
+        entries.extend(
+            self.registered
+                .borrow()
+                .values()
+                .filter(|command| resource.is_none_or(|resource| command.resource == resource))
+                .map(|command| (command.name.clone(), command.resource.clone(), -1)),
+        );
+        entries.sort_by_cached_key(|(name, _, _)| name.to_ascii_lowercase());
+        lua.create_sequence_from(
+            entries
+                .into_iter()
+                .map(|(name, resource, arity)| {
+                    let entry = lua.create_table_with_capacity(0, 3)?;
+                    entry.raw_set("name", name)?;
+                    entry.raw_set("resource", resource)?;
+                    entry.raw_set("arity", arity)?;
+                    Ok(entry)
+                })
+                .collect::<mlua::Result<Vec<_>>>()?,
+        )
+    }
+
+    pub(super) fn principal_allowed(&self, principal: &str, object: &str) -> bool {
+        self.acl.borrow().allowed(principal, object)
+    }
+
+    fn player_principals(&self, id: u16) -> Option<Vec<String>> {
+        let identifier = self.sessions.as_ref()?.player_ip_identifier(id)?;
+        Some(vec![
+            format!("identifier.{identifier}"),
+            format!("player.{id}"),
+        ])
+    }
+
+    pub(super) fn player_allowed(&self, id: u16, object: &str) -> bool {
+        self.player_principals(id)
+            .is_some_and(|principals| self.allowed(&principals, object))
+    }
+
+    pub(super) fn current_allowed(&self, object: &str) -> bool {
+        let contexts = self.contexts.borrow();
+        self.allowed(contexts.last().map_or(&[], Vec::as_slice), object)
+    }
+
+    fn allowed(&self, principals: &[String], object: &str) -> bool {
+        let acl = self.acl.borrow();
+        if principals.is_empty() {
+            return acl.allowed(EVERYONE, object);
+        }
+        principals
+            .iter()
+            .any(|principal| acl.allowed(principal, object))
+    }
+
+    pub(super) fn terminal(&self, input: ConsoleInput) {
+        self.dispatch(input, vec![CONSOLE.to_owned()], 0);
+    }
+
+    pub(super) fn player(&self, player: &PlayerSnapshot, line: &str) -> Option<String> {
+        if let Some((id, identifier)) = self
+            .sessions
+            .as_ref()
+            .and_then(|sessions| sessions.command_principals(player))
+            && let Some(input) = ConsoleInput::single(line)
+        {
+            self.player_output.replace(Some(String::new()));
+            self.dispatch(input, vec![identifier, format!("player.{id}")], id);
+            return self
+                .player_output
+                .take()
+                .filter(|output| !output.is_empty());
+        }
+        None
+    }
+
+    pub(super) fn capturing_print(&self) -> bool {
+        self.player_output.borrow().is_some()
+    }
+
+    pub(super) fn capture_print(&self, text: &str) -> bool {
+        let mut capture = self.player_output.borrow_mut();
+        let Some(output) = capture.as_mut() else {
+            return false;
+        };
+        let limit = (MAX_PLAYER_OUTPUT - output.len()).min(text.len());
+        output.push_str(&text[..text.floor_char_boundary(limit)]);
+        true
+    }
+
+    fn diagnostic(&self, text: &str) {
+        if !self.capture_print(text) {
+            eprint!("{text}");
+        }
+    }
+
+    pub(super) fn execute(&self, resource: &str, raw: &str) {
+        let mut principals = self.contexts.borrow().last().cloned().unwrap_or_default();
+        principals.push(format!("resource.{resource}"));
+        if let Some(input) = ConsoleInput::single(raw) {
+            self.dispatch(input, principals, 0);
+        }
+    }
+
+    pub(super) fn take_effect(&self) -> Option<Effect> {
+        self.effects.borrow_mut().pop_front()
+    }
+
+    fn dispatch(&self, input: ConsoleInput, principals: Vec<String>, source: u16) {
+        if self.contexts.borrow().len() >= MAX_NESTING {
+            eprintln!("Console command nesting limit exceeded.");
+            return;
+        }
+        if private_convar(&input.name) {
+            return;
+        }
+
+        let args: Vec<_> = input.args.iter().map(String::as_str).collect();
+        let ConsoleInput { name, raw, .. } = &input;
+        let builtin = BUILTINS.iter().any(|&(builtin, _)| builtin == name);
+        let handler = self
+            .registered
+            .borrow()
+            .get(name)
+            .map(|command| command.handler.clone());
+        let convar = StartupState::read(&self.state)
+            .convar(name.as_bytes())
+            .is_some();
+        if !builtin && handler.is_none() && !convar {
+            if source == 0 {
+                eprintln!("No such command {name}.");
+            }
+            return;
+        }
+        if !self.allowed(&principals, &format!("command.{name}")) {
+            self.diagnostic(&format!("Access denied for command {name}.\n"));
+            return;
+        }
+        if builtin
+            && !BUILTINS.iter().any(|&(builtin, arity)| {
+                builtin == name && usize::try_from(arity).ok() == Some(args.len())
+            })
+        {
+            let wanted = BUILTINS
+                .iter()
+                .find(|&(builtin, _)| builtin == name)
+                .expect("builtin")
+                .1;
+            self.diagnostic(&format!(
+                "Argument count mismatch (passed {}, wanted {wanted})\n",
+                args.len()
+            ));
+            return;
+        }
+        if let Some(handler) = handler {
+            self.contexts.borrow_mut().push(principals);
+            self.run_handler(name, source, &input.args, raw, handler);
+            self.contexts.borrow_mut().pop();
+            return;
+        }
+
+        if ResourceCommand::argument_count(name).is_some() {
+            self.queue(Effect::Resource(ResourceCommand::from_args(name, &args)));
+            return;
+        }
+        match (name.as_str(), args.as_slice()) {
+            ("quit", [] | [""]) => self.queue(Effect::Quit("Quit command executed.".to_owned())),
+            ("quit", [reason]) => self.queue(Effect::Quit((*reason).to_owned())),
+            ("add_ace" | "remove_ace", [principal, object, access]) => {
+                let Some(access) = Access::parse(access) else {
+                    eprintln!("Access type needs to be 'allow' or 'deny'.");
+                    return;
+                };
+                if principals
+                    .iter()
+                    .any(|value| value.eq_ignore_ascii_case(principal))
+                {
+                    eprintln!("Changing ones own access is not permitted.");
+                    return;
+                }
+                self.acl
+                    .borrow_mut()
+                    .entry(principal, object, access, name == "add_ace");
+            }
+            ("add_principal" | "remove_principal", [child, parent]) => {
+                self.acl
+                    .borrow_mut()
+                    .inherit(child, parent, name == "add_principal");
+            }
+            ("test_ace", [principal, object]) => {
+                println!(
+                    "{principal} -> {object} = {}",
+                    self.principal_allowed(principal, object)
+                );
+            }
+            ("list_aces", []) => self.acl.borrow().list_entries(),
+            ("list_principals", []) => self.acl.borrow().list_principals(),
+            ("sets", [variable, value]) if !private_convar(variable) => {
+                StartupState::write(&self.state)
+                    .set_server_info(variable.as_bytes(), value.as_bytes());
+            }
+            ("set" | "setr", [variable, value]) if !private_convar(variable) => {
+                StartupState::write(&self.state).set_convar(variable.as_bytes(), value.as_bytes());
+            }
+            (_, [value]) if convar => {
+                StartupState::write(&self.state).set_convar(name.as_bytes(), value.as_bytes());
+            }
+            (_, []) if convar => {
+                println!(
+                    "\"{name}\" is \"{}\"",
+                    StartupState::read(&self.state).text_convar(name)
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn queue(&self, effect: Effect) {
+        let mut effects = self.effects.borrow_mut();
+        if effects.len() == MAX_PENDING {
+            eprintln!("Pending console command limit exceeded.");
+        } else {
+            effects.push_back(effect);
+        }
+    }
+
+    fn run_handler(&self, name: &str, source: u16, args: &[String], raw: &str, handler: Function) {
+        let Some(lua) = handler.weak_lua().try_upgrade() else {
+            return;
+        };
+        let report = |result: mlua::Result<MultiValue>| {
+            if let Err(error) = result {
+                eprintln!("Console command callback failed: {error:#}");
+            }
+        };
+        let result = (|| {
+            let args = lua.create_sequence_from(args.iter().map(String::as_str))?;
+            let values = MultiValue::from_vec(vec![
+                Value::Integer(i64::from(source)),
+                Value::Table(args),
+                Value::String(lua.create_string(raw)?),
+            ]);
+            self.references
+                .start_callback(&lua, None, handler, values, report)
+        })();
+        match result {
+            Ok(Some(result)) => report(result),
+            Ok(None) => {}
+            Err(error) => eprintln!("Could not execute command {name:?}: {error:#}"),
+        }
+    }
+}
+
+pub(super) fn invalid_argument(hash: u32, position: usize) -> Error {
+    Error::runtime(format!(
+        "native {hash:016x}: Argument at index {position} was null."
+    ))
+}

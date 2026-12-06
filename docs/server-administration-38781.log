@@ -1,0 +1,31 @@
+ENDPOINT|primary|tcp|udp-both-source-ports
+ENDPOINT|secondary|tcp|udp-both-source-ports
+ADMIN|owner-ready|
+ADMIN|worker-ready
+ADMIN|owned|integer:0|integer:2|string:two words|string:tail|string:admin_owned "two words" tail
+DENIED|admin_owned
+ADMIN|owned|integer:0|integer:1|string:console-restored|nil:nil|string:admin_owned console-restored
+DENIED|admin_owned
+ADMIN|worker-done|before
+ADMIN|owned|integer:0|integer:1|string:resource-granted|nil:nil|string:admin_owned resource-granted
+ADMIN|worker-done|granted
+DENIED|admin_owned
+ADMIN|worker-done|denied
+ADMIN|owned|integer:0|integer:1|string:resource-restored|nil:nil|string:admin_owned resource-restored
+ADMIN|worker-done|restored
+DENIED|admin_owned
+ADMIN|worker-done|removed
+ADMIN|snapshot|string:resource-removed|integer:1|boolean:false|boolean:false|boolean:false|string:admin_owner|integer:-1|string:admin_open,admin_owned,admin_report
+ADMIN|open|integer:player|integer:1|string:player-open|string:admin_open player-open
+DENIED|admin_owned
+ADMIN|snapshot|string:player-granted|integer:1|boolean:false|integer:1|integer:1|string:admin_owner|integer:-1|string:admin_open,admin_owned,admin_report
+ADMIN|owned|integer:player|integer:1|string:player argument|nil:nil|string:admin_owned "player argument"
+ADMIN|snapshot|string:player-revoked|integer:1|boolean:false|boolean:false|boolean:false|string:admin_owner|integer:-1|string:admin_open,admin_owned,admin_report
+DENIED|admin_owned
+ADMIN|open|integer:player|integer:1|string:player-done|string:admin_open player-done
+ADMIN|owner-stop|string:admin_owner
+ADMIN|released|0
+QUIT|client-received|fixture shutdown
+QUIT|fixture shutdown
+BIND|tcp|reported|other-endpoint-ready
+BIND|udp|reported|other-endpoint-unavailable

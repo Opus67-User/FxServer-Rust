@@ -3,22 +3,26 @@ use std::{
     io::{self, ErrorKind},
     net::SocketAddr,
     sync::Arc,
+    task::Poll,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
-use rusty_enet::{EventNoRef, Host, HostSettings, MTU_MAX, Packet, PacketReceived, PeerID, Socket};
+use rusty_enet::{
+    Address, EventNoRef, Host, HostSettings, MTU_MAX, Packet, PacketReceived, PeerID, Socket,
+};
 use tokio::{
     net::UdpSocket,
+    sync::{mpsc, watch},
     time::{MissedTickBehavior, interval},
 };
 
 use super::{
     discovery::Discovery,
     onesync::{GAME_EVENT_MESSAGE, OneSync, control, pistol},
-    sessions::Sessions,
+    sessions::{PlayerSnapshot, Sessions},
 };
-use crate::{SERVER_START, hash::rage_hash};
+use crate::{SERVER_START, hash::rage_hash, scripting::CommandRequest};
 
 const TRANSPORT_TRACE: &str = "FXSERVER_RUST_LOG_TRANSPORT";
 const GAME_CHANNEL: u8 = 0;
@@ -38,6 +42,8 @@ const ENET_CONNECT_LENGTH: usize = 48;
 pub(super) struct Transport {
     sessions: Sessions,
     onesync: Option<OneSync>,
+    commands: Option<mpsc::Sender<CommandRequest>>,
+    command_output: Option<mpsc::Receiver<(PlayerSnapshot, String)>>,
 }
 
 impl Transport {
@@ -45,6 +51,8 @@ impl Transport {
         Self {
             sessions,
             onesync: None,
+            commands: None,
+            command_output: None,
         }
     }
 
@@ -53,17 +61,66 @@ impl Transport {
         self
     }
 
+    pub(super) fn with_commands(
+        mut self,
+        commands: mpsc::Sender<CommandRequest>,
+        output: mpsc::Receiver<(PlayerSnapshot, String)>,
+    ) -> Self {
+        self.commands = Some(commands);
+        self.command_output = Some(output);
+        self
+    }
+
+    #[cfg(test)]
     pub(super) async fn run(self, socket: UdpSocket, discovery: Discovery) -> Result<()> {
-        let socket = Arc::new(socket);
-        let mut game = GameHost::new(Arc::clone(&socket), discovery, self.sessions, self.onesync)?;
+        let (_shutdown, receiver) = watch::channel(None);
+        self.run_many(vec![socket], discovery, receiver).await
+    }
+
+    pub(super) async fn run_many(
+        mut self,
+        sockets: Vec<UdpSocket>,
+        discovery: Discovery,
+        mut shutdown: watch::Receiver<Option<String>>,
+    ) -> Result<()> {
+        let sockets: Arc<[UdpSocket]> = sockets.into();
+        let mut game = GameHost::new(
+            Arc::clone(&sockets),
+            discovery,
+            self.sessions,
+            self.onesync,
+            self.commands,
+        )?;
         let mut tick = interval(SERVICE_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = tick.tick() => game.update_peers(),
-                result = socket.readable() => result.context("cannot wait on game UDP socket")?,
+                result = std::future::poll_fn(|context| {
+                    for socket in sockets.iter() {
+                        if let Poll::Ready(result) = socket.poll_recv_ready(context) {
+                            return Poll::Ready(result);
+                        }
+                    }
+                    Poll::Pending
+                }) => result.context("cannot wait on game UDP socket")?,
+                _ = shutdown.changed() => {
+                    if let Some(reason) = shutdown.borrow().as_ref() {
+                        game.shutdown(reason);
+                    }
+                    return Ok(());
+                }
             }
             game.service()?;
+            if let Some(output) = self.command_output.as_mut() {
+                for _ in 0..SERVICE_BUDGET {
+                    let Ok((player, text)) = output.try_recv() else {
+                        break;
+                    };
+                    game.send_command_print(&player, &text);
+                }
+                game.host.flush();
+            }
         }
     }
 }
@@ -75,11 +132,13 @@ struct GameHost {
     onesync: Option<OneSync>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
+    commands: Option<mpsc::Sender<CommandRequest>>,
     trace_enabled: bool,
 }
 
 struct GamePeer {
     address: SocketAddr,
+    endpoint: usize,
     token_hash: u32,
     player: Option<Player>,
     waiting: Option<WaitingConnection>,
@@ -87,6 +146,37 @@ struct GamePeer {
     last_frame: Instant,
     last_pistol_impact: Option<Instant>,
     routes: RouteStats,
+    command_budget: CommandBudget,
+}
+
+struct CommandBudget {
+    count: f64,
+    bytes: f64,
+    updated: Instant,
+}
+
+impl CommandBudget {
+    fn new() -> Self {
+        Self {
+            count: 14.0,
+            bytes: 8192.0,
+            updated: Instant::now(),
+        }
+    }
+
+    fn consume(&mut self, length: usize) -> bool {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.updated).as_secs_f64();
+        self.updated = now;
+        self.count = (self.count + elapsed * 7.0).min(14.0);
+        self.bytes = (self.bytes + elapsed * 1024.0).min(8192.0);
+        if self.count < 1.0 || self.bytes < length as f64 {
+            return false;
+        }
+        self.count -= 1.0;
+        self.bytes -= length as f64;
+        true
+    }
 }
 
 struct WaitingConnection {
@@ -126,14 +216,16 @@ struct HostPlayer {
 
 impl GameHost {
     fn new(
-        socket: Arc<UdpSocket>,
+        sockets: Arc<[UdpSocket]>,
         discovery: Discovery,
         sessions: Sessions,
         onesync: Option<OneSync>,
+        commands: Option<mpsc::Sender<CommandRequest>>,
     ) -> Result<Self> {
         let host = Host::new(
             GameSocket {
-                socket,
+                sockets,
+                next_socket: 0,
                 discovery,
                 sessions: sessions.clone(),
                 incoming: vec![0; 65_536],
@@ -153,6 +245,7 @@ impl GameHost {
             onesync,
             host_player: None,
             waiting_order: VecDeque::new(),
+            commands,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
         })
     }
@@ -171,7 +264,8 @@ impl GameHost {
                     self.peers.insert(
                         peer,
                         GamePeer {
-                            address,
+                            address: address.remote,
+                            endpoint: address.endpoint,
                             token_hash: data,
                             player: None,
                             waiting: None,
@@ -179,6 +273,7 @@ impl GameHost {
                             last_frame: Instant::now(),
                             last_pistol_impact: None,
                             routes: RouteStats::default(),
+                            command_budget: CommandBudget::new(),
                         },
                     );
                 }
@@ -226,6 +321,15 @@ impl GameHost {
         let source = player.id;
         if kind == packet_type("msgIQuit") {
             self.disconnect(peer);
+        } else if kind == packet_type("msgServerCommand") {
+            if channel == GAME_CHANNEL
+                && let Some(command) = read_command(body)
+                && state.command_budget.consume(command.len())
+                && let Some(commands) = &self.commands
+                && let Some(player) = self.sessions.command_snapshot(source)
+            {
+                let _ = commands.try_send(CommandRequest::Player(player, command.to_owned()));
+            }
         } else if self.onesync.is_some() {
             self.receive_onesync(peer, source, kind, body, packet.data());
         } else if kind == packet_type("msgIHost") {
@@ -245,6 +349,22 @@ impl GameHost {
             let response = message("msgTimeSync", &[body, &time.to_le_bytes()]);
             let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &response);
         }
+    }
+
+    fn send_command_print(&mut self, player: &PlayerSnapshot, text: &str) {
+        let Some((id, _)) = self.sessions.command_principals(player) else {
+            return;
+        };
+        let Some((&peer, _)) = self
+            .peers
+            .iter()
+            .find(|(_, state)| state.player.as_ref().is_some_and(|player| player.id == id))
+        else {
+            return;
+        };
+        let args = rmp_serde::to_vec(&(text,)).expect("console output serializes to MessagePack");
+        let event = client_event(b"__cfx_internal:serverPrint\0", &args);
+        let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &event);
     }
 
     fn receive_onesync(
@@ -470,9 +590,24 @@ impl GameHost {
             let mut error = OOB_PREFIX.to_vec();
             error.extend_from_slice(b"error ");
             error.extend_from_slice(reason.as_bytes());
-            self.host.socket().send_datagram(state.address, &error);
+            self.host.socket().send_datagram(
+                EndpointPeer {
+                    remote: state.address,
+                    endpoint: state.endpoint,
+                },
+                &error,
+            );
         }
         self.disconnect(peer);
+    }
+
+    fn shutdown(&mut self, reason: &str) {
+        let reason = format!("Server shutting down: {reason}");
+        let peers: Vec<_> = self.peers.keys().copied().collect();
+        for peer in peers {
+            self.reject(peer, &reason);
+        }
+        self.host.flush();
     }
 
     fn send_frame(&mut self, peer: PeerID) {
@@ -649,45 +784,90 @@ impl Drop for GameHost {
 }
 
 struct GameSocket {
-    socket: Arc<UdpSocket>,
+    sockets: Arc<[UdpSocket]>,
+    next_socket: usize,
     discovery: Discovery,
     sessions: Sessions,
     incoming: Vec<u8>,
     receive_budget: usize,
 }
 
+#[derive(Clone, Copy)]
+struct EndpointPeer {
+    remote: SocketAddr,
+    endpoint: usize,
+}
+
+impl Address for EndpointPeer {
+    fn same_host(&self, other: &Self) -> bool {
+        self.endpoint == other.endpoint && self.remote.same_host(&other.remote)
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.endpoint == other.endpoint && self.remote == other.remote
+    }
+
+    fn is_broadcast(&self) -> bool {
+        self.remote.is_broadcast()
+    }
+}
+
 impl GameSocket {
-    fn send_datagram(&self, address: SocketAddr, packet: &[u8]) -> usize {
-        self.socket.try_send_to(packet, address).unwrap_or(0)
+    fn send_datagram(&self, address: EndpointPeer, packet: &[u8]) -> usize {
+        self.sockets[address.endpoint]
+            .try_send_to(packet, address.remote)
+            .unwrap_or(0)
+    }
+
+    fn send_out_of_band(&self, remote: SocketAddr, packet: &[u8]) {
+        for socket in self.sockets.iter() {
+            let _ = socket.try_send_to(packet, remote);
+        }
+    }
+
+    fn receive_datagram(&mut self) -> io::Result<Option<(usize, EndpointPeer)>> {
+        for _ in 0..self.sockets.len() {
+            let endpoint = self.next_socket;
+            self.next_socket = (self.next_socket + 1) % self.sockets.len();
+            match self.sockets[endpoint].try_recv_from(&mut self.incoming) {
+                Ok((length, remote)) => {
+                    return Ok(Some((length, EndpointPeer { remote, endpoint })));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::ConnectionReset
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
     }
 }
 
 impl Socket for GameSocket {
-    type Address = SocketAddr;
+    type Address = EndpointPeer;
     type Error = io::Error;
 
-    fn send(&mut self, address: SocketAddr, buffer: &[u8]) -> io::Result<usize> {
+    fn send(&mut self, address: EndpointPeer, buffer: &[u8]) -> io::Result<usize> {
         Ok(self.send_datagram(address, buffer))
     }
 
     fn receive(
         &mut self,
         buffer: &mut [u8; MTU_MAX],
-    ) -> io::Result<Option<(SocketAddr, PacketReceived)>> {
+    ) -> io::Result<Option<(EndpointPeer, PacketReceived)>> {
         while self.receive_budget != 0 {
             self.receive_budget -= 1;
-            let (len, peer) = match self.socket.try_recv_from(&mut self.incoming) {
-                Ok(datagram) => datagram,
-                Err(err) if err.kind() == ErrorKind::WouldBlock => return Ok(None),
-                Err(err) if err.kind() == ErrorKind::ConnectionReset => continue,
-                Err(err) => return Err(err),
+            let Some((len, peer)) = self.receive_datagram()? else {
+                return Ok(None);
             };
             let packet = &self.incoming[..len];
             if packet.starts_with(OOB_PREFIX) {
-                if peer.ip().to_canonical().is_loopback()
+                if peer.remote.ip().to_canonical().is_loopback()
                     && let Some(response) = self.discovery.response(packet)
                 {
-                    self.send_datagram(peer, &response);
+                    self.send_out_of_band(peer.remote, &response);
                 }
                 continue;
             }
@@ -698,7 +878,7 @@ impl Socket for GameSocket {
             if len > MTU_MAX
                 || (header & ENET_HEADER_PEER_MASK == ENET_HEADER_PEER_MASK
                     && !initial_connect_hash(header, packet)
-                        .is_some_and(|hash| self.sessions.allows_token_hash(hash, peer)))
+                        .is_some_and(|hash| self.sessions.allows_token_hash(hash, peer.remote)))
             {
                 continue;
             }
@@ -724,6 +904,15 @@ fn initial_connect_hash(header: u16, packet: &[u8]) -> Option<u32> {
 fn read_message(packet: &[u8]) -> Option<(u32, &[u8])> {
     let (kind, body) = packet.split_at_checked(4)?;
     Some((u32::from_le_bytes(kind.try_into().ok()?), body))
+}
+
+fn read_command(body: &[u8]) -> Option<&str> {
+    let length = usize::from(u16::from_le_bytes(*body.first_chunk::<2>()?));
+    if !(1..=4096).contains(&length) || body.len() != length + 6 {
+        return None;
+    }
+    let command = std::str::from_utf8(body.get(2..2 + length)?).ok()?;
+    (!command.contains('\0')).then_some(command)
 }
 
 fn read_route(body: &[u8]) -> Option<(u16, &[u8])> {
