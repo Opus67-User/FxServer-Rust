@@ -67,7 +67,9 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Resume yielding export callbacks, transfer callable and vector values, and invalidate cached exports and references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
 - [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
 - [x] Run a standalone CfxLua host fixture for vectors, MessagePack and JSON conversion, script loading, and error traces. Record the observed differences against stock. [Host probe](docs/native-compatibility.md#cfxlua-host-probe)
-- [ ] Run the new lifecycle and script hosting scenarios on Windows FXServer 38781 with a registration key, capture ordered records, and compare them to the Rust fixtures. [Current evidence and remaining differences](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
+- [x] Run the new lifecycle and script hosting scenarios on Windows FXServer 38781 with a registration key, capture ordered records, and compare them to the Rust fixtures. [Live comparison](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
+- [x] Match the dependency state observed when a successful asynchronous build resumes a waiting resource. [Live verification](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
+- [x] Match the initial completion order of the yielding export and local event in the shared fixture. [Live verification](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
 
 ## Server configuration and administration
 
