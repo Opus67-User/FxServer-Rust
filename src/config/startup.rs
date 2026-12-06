@@ -10,7 +10,8 @@ use anyhow::{Context, Result, ensure};
 use serde::de::IgnoredAny;
 
 use super::{
-    ConvarMode, MAX_CLIENTS, ServerConfig, SharedStartupState, StartupState, console_decimal,
+    ConvarMode, MAX_CLIENTS, PlayersToken, ServerConfig, SharedStartupState, StartupState,
+    console_decimal,
 };
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -39,6 +40,7 @@ pub(crate) enum StartupCommand {
         mode: ConvarMode,
     },
     Assign(ConsoleInput),
+    PlayersToken(PlayersToken),
     Console(ConsoleInput),
     Endpoint {
         tcp: bool,
@@ -54,6 +56,7 @@ impl StartupCommand {
     pub(crate) fn apply(&self, state: &SharedStartupState) -> Option<&ConsoleInput> {
         match self {
             Self::Console(command) => return Some(command),
+            Self::PlayersToken(token) => StartupState::write(state).set_players_token(*token),
             Self::Endpoint { .. } => {}
             Self::Set { name, value, mode } => {
                 StartupState::write(state).update_convar(name.as_bytes(), value.as_bytes(), *mode);
@@ -196,7 +199,9 @@ pub(super) fn configure(
             && let [name, value, tail @ ..] = remaining
         {
             let name = name.to_ascii_lowercase();
-            if !private_convar(&name) {
+            if name == "sv_playerstoken" {
+                config.players_token = PlayersToken::new(value);
+            } else if !private_convar(&name) {
                 set_early(config, &name, value);
                 known.insert(name);
             }
@@ -455,6 +460,13 @@ fn expand<'a>(
 
 fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command> {
     let lower = name.to_ascii_lowercase();
+    if let ("set", [name, value]) = (lower.as_str(), args)
+        && name.eq_ignore_ascii_case("sv_playersToken")
+    {
+        return Some(Command::Action(StartupCommand::PlayersToken(
+            PlayersToken::new(value),
+        )));
+    }
     let (wanted, early) = match lower.as_str() {
         "set" | "setr" | "sets" => (2, true),
         "exec" => (1, true),

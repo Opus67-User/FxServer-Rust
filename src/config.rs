@@ -12,6 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
@@ -42,6 +44,27 @@ pub(crate) enum ConvarMode {
     Replicated,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PlayersToken(Option<[u8; 32]>);
+
+impl std::fmt::Debug for PlayersToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PlayersToken")
+    }
+}
+
+impl PlayersToken {
+    pub(crate) fn new(token: &str) -> Self {
+        Self((!token.is_empty()).then(|| Sha256::digest(token.as_bytes()).into()))
+    }
+
+    fn matches(self, token: &str) -> bool {
+        self.0.is_some_and(|expected| {
+            !token.is_empty() && bool::from(expected.ct_eq(Sha256::digest(token).as_slice()))
+        })
+    }
+}
+
 pub(crate) struct StartupState {
     convars: HashMap<Vec<u8>, Vec<u8>>,
     convar_names: HashMap<Vec<u8>, Vec<u8>>,
@@ -50,6 +73,7 @@ pub(crate) struct StartupState {
     replicated: HashSet<Vec<u8>>,
     replication_revision: u64,
     convar_readers: HashMap<Vec<u8>, HashSet<String>>,
+    players_token: PlayersToken,
 }
 
 impl StartupState {
@@ -83,6 +107,7 @@ impl StartupState {
             replicated: HashSet::new(),
             replication_revision: 0,
             convar_readers: HashMap::new(),
+            players_token: config.players_token,
         }))
     }
 
@@ -158,6 +183,14 @@ impl StartupState {
 
     pub(crate) fn status_revision(&self) -> u64 {
         self.status_revision
+    }
+
+    pub(crate) fn set_players_token(&mut self, token: PlayersToken) {
+        self.players_token = token;
+    }
+
+    pub(crate) fn authorizes_players_view(&self, token: &str) -> bool {
+        self.players_token.matches(token)
     }
 
     pub(crate) fn update_convar(
@@ -251,6 +284,8 @@ pub(crate) struct ServerConfig {
     pub(crate) bind: SocketAddr,
     pub(crate) tcp_endpoints: Vec<SocketAddr>,
     pub(crate) udp_endpoints: Vec<SocketAddr>,
+    #[serde(skip)]
+    players_token: PlayersToken,
     pub(crate) local_game: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
@@ -275,6 +310,7 @@ impl Default for ServerConfig {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
             tcp_endpoints: Vec::new(),
             udp_endpoints: Vec::new(),
+            players_token: PlayersToken(None),
             local_game: false,
             local_onesync: false,
             local_onesync_population: false,
@@ -325,6 +361,14 @@ impl ServerConfig {
             .with_context(|| format!("cannot read configuration {}", path.display()))?;
         let mut config: Self = toml::from_str(&contents)
             .with_context(|| format!("cannot parse configuration {}", path.display()))?;
+        config.convars.retain(|name, value| {
+            if name.eq_ignore_ascii_case("sv_playersToken") {
+                config.players_token = PlayersToken::new(value);
+                false
+            } else {
+                true
+            }
+        });
         config
             .validate()
             .with_context(|| format!("invalid configuration {}", path.display()))?;

@@ -10,7 +10,8 @@ use mlua::{Error, Function, Lua, MultiValue, Table, Value};
 
 use crate::{
     config::{
-        ConsoleInput, ConvarMode, ResourceCommand, SharedStartupState, StartupState, private_convar,
+        ConsoleInput, ConvarMode, PlayersToken, ResourceCommand, SharedStartupState, StartupState,
+        private_convar,
     },
     server::{PlayerSnapshot, Sessions},
 };
@@ -386,6 +387,13 @@ impl Administration {
                 }
             }
             ("set" | "setr" | "sets", [variable, value]) => {
+                if name == "set" && variable.eq_ignore_ascii_case("sv_playersToken") {
+                    if source == 0 && caller.is_none() {
+                        StartupState::write(&self.state)
+                            .set_players_token(PlayersToken::new(value));
+                    }
+                    return;
+                }
                 let mode = match name.as_str() {
                     "setr" => ConvarMode::Replicated,
                     "sets" => ConvarMode::ServerInfo,
