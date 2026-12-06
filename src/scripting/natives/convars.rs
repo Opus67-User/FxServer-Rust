@@ -414,7 +414,7 @@ fn parse_hex_float(value: &str) -> Option<f32> {
         if has_point {
             fractional_nibbles += 1;
         }
-        if leading <= u32::MAX >> 4 {
+        if leading <= 0x00ff_ffff {
             leading = (leading << 4) | digit;
         } else {
             discarded_nibbles += 1;
@@ -424,6 +424,12 @@ fn parse_hex_float(value: &str) -> Option<f32> {
 
     if leading == 0 {
         return Some(0.0);
+    }
+
+    if !discarded_nonzero {
+        let trailing_nibbles = leading.trailing_zeros() / 4;
+        leading >>= trailing_nibbles * 4;
+        discarded_nibbles += i64::from(trailing_nibbles);
     }
 
     let bit_count = u32::BITS - leading.leading_zeros();
@@ -448,6 +454,9 @@ fn parse_hex_float(value: &str) -> Option<f32> {
         kept + u32::from(round_up)
     };
 
+    if exponent == -127 && rounded == 0x0080_0000 {
+        return Some(f32::from_bits((bit_count - 24) << 23));
+    }
     let exponent_bits = (exponent + 126).max(0) as u32;
     let bits = (exponent_bits << 23) + rounded;
     (bits != 0 && bits < f32::INFINITY.to_bits()).then(|| f32::from_bits(bits))
@@ -533,6 +542,10 @@ mod tests {
             ("0x1.000002ffffffffffffffp0", Some(0x3f80_0001)),
             ("0x1.000003p0", Some(0x3f80_0002)),
             ("0x1p-150", None),
+            ("0x0.ffffffp-126", Some(0x0000_0000)),
+            ("-0x0.ffffffp-126", Some(0x8000_0000)),
+            ("0x0.ffffff000001p-126", Some(0x0200_0000)),
+            ("0x1.fffffep-127", Some(0x0080_0000)),
             ("0x1.000000000000000001p-150", Some(0x0000_0001)),
             ("0x1.fffffep127", Some(0x7f7f_ffff)),
             ("0x1.ffffffp127", None),

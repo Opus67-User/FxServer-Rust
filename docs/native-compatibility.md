@@ -311,6 +311,31 @@ mixed hash workload, 24 alternating launch pairs gave pooled medians of
 0.903 and 0.889 ms across 216 samples per build. All batches produced the
 same checksum of 735157513.
 
+#### Typed reads after live console writes
+
+The Windows FXServer 38781 console fixture and Rust matched **41 ordered
+records** for live string, boolean, integer and floating-point reads.
+The same record captures the named read and the raw hash result where
+float or integer representations matter. Inputs include missing and
+empty values, non-ASCII text, signed and overflowing integers, partial
+exponents, NaN and infinity, and decimal and hexadecimal values at
+single-precision boundaries.
+
+The reference's hexadecimal conversion can round a subnormal mantissa up
+to the normal boundary. Its exponent in that case depends on the number
+of bits in the retained hexadecimal mantissa. The fixture records
+`0x0.ffffffp-126` as zero, `0x1.fffffep-127` as `0x00800000`, and
+`0x0.ffffff000001p-126` as `0x02000000`. Rust preserves the same word for
+hash invocation and the matching float for the named getter.
+[Inputs, Lua probe, and stock records](../tests/fixtures/live-typed-convars/)
+
+Run `cargo test --locked --test server_administration matches_stock_typed_reads_after_live_console_assignments`.
+To reproduce on stock, start the fixture as a Lua resource. Send
+`typed_convar_read missing never_set_fixture` on standard input, then
+send `set typed_fixture "<value>"` and
+`typed_convar_read <label> typed_fixture` for each case in order. Collect
+the lines starting at `TYPED-LIVE|`.
+
 ### Explicit resource script references
 
 Both runtimes loaded shared and server scripts from a stopped provider
