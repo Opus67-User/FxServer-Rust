@@ -468,6 +468,35 @@ A second peer received the latest values on join. The restricted fixture
 variable was absent from those packets. The comparison used OneSync off.
 [Fixture and ordered records](../tests/fixtures/live-convars/)
 
+#### Live status and player privacy
+
+Windows FXServer 38781 and Rust matched **12 ordered observations** with
+an admitted LAN ENet peer. `/players.json` showed an anonymous record for
+unauthenticated requests and returned the peer's ID, name, IP identifier,
+loopback endpoint, and an integer ping with a valid token. Header and
+percent-encoded query credentials both worked. Rotating the token
+invalidated the old one.
+
+After a live `sets` write and a resource stop, `/info.json` changed its
+version and resource list. `/dynamic.json` and UDP discovery both reported
+the new version and hostname. The matching version observations compare
+the relationship between endpoints on each implementation. Advertised
+server metadata can produce different hash values between implementations.
+After the peer disconnected the roster emptied and the client count was zero.
+[Ordered observations](../tests/fixtures/live-public-status/expected.log)
+
+Run `cargo test --locked --test server_administration publishes_live_status_and_protects_connected_player_details`
+for the Rust process test. For a live comparison, start the
+`admin_owner` fixture on two isolated loopback servers in LAN mode with
+OneSync off and configure `set sv_playersToken` privately. The ignored
+`drives_public_status_comparison_peer` test reads `FX_ADMIN_TCP`,
+`FX_ADMIN_UDP`, and `FX_ADMIN_STEPS`. It publishes the network ID to
+`joined` and disconnects when the driver creates `drop`.
+
+Rust keeps the token out of Lua, public status, and replicated convars.
+The stock probe waits for the reference's periodic roster update. Rust
+builds the roster from current local sessions.
+
 ### Resource key-value storage
 
 All 15 inventoried resource KVP bindings are available at Lua startup.
