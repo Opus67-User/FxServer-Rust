@@ -129,6 +129,7 @@ impl ScriptRuntime {
         mut publish: impl FnMut(&Self),
     ) {
         let mut console_open = true;
+        let mut next_tick = Instant::now();
         loop {
             let revision = self.resource_revision;
             let time = Instant::now();
@@ -138,7 +139,8 @@ impl ScriptRuntime {
                 .filter_map(|resource| scheduler::next_deadline(&resource._lua))
                 .chain((!self.notifications.is_empty()).then_some(time))
                 .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
-                .min();
+                .min()
+                .map(|deadline| deadline.max(next_tick));
             tokio::select! {
                 command = commands.recv(), if console_open => {
                     if let Some(line) = command {
@@ -158,6 +160,7 @@ impl ScriptRuntime {
                 }
                 () = wait_for_tick(deadline) => {
                     self.tick(config);
+                    next_tick = Instant::now() + TICK;
                     tokio::task::yield_now().await;
                 }
             }
@@ -168,11 +171,11 @@ impl ScriptRuntime {
     }
 
     fn tick(&mut self, config: &ServerConfig) {
-        let now = Instant::now();
         self.reset_budgets();
         for (event, name) in std::mem::take(&mut self.notifications) {
             self.notify(event, &name);
         }
+        let now = Instant::now();
         for resource in &self.resources {
             scheduler::tick(&resource._lua, &resource.name, now);
         }
@@ -384,10 +387,12 @@ impl ScriptRuntime {
         self.notifications
             .push_back((b"onServerResourceStart", name.to_owned()));
         self.notify(b"onResourceStart", name);
-        resource.status.set(ResourceState::Started)?;
         for dependant in self.dependencies.take_pending(name) {
-            self.start_requested(config, &dependant);
+            if let Err(error) = self.start_one(config, &dependant, depth + 1) {
+                eprintln!("Couldn't start resource {dependant}: {error:#}");
+            }
         }
+        resource.status.set(ResourceState::Started)?;
         Ok(StartOutcome::Started)
     }
 

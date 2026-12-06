@@ -1,14 +1,16 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
-use mlua::{Error, Function, Lua, MultiValue, StdLib, Table, Thread, Value, thread::ThreadStatus};
+use mlua::{
+    Error, Function, Lua, MultiValue, StdLib, Table, Thread, UserData, Value, WeakLua,
+    thread::ThreadStatus,
+};
 
 use super::{InstructionBudget, MAX_INSTRUCTIONS, instruction_hook, instruction_triggers};
-
-const TICK: Duration = Duration::from_millis(15);
 
 #[derive(Default)]
 struct Pending {
@@ -21,10 +23,38 @@ type Completion = Box<dyn FnOnce(mlua::Result<MultiValue>)>;
 
 struct Scheduled {
     id: i64,
-    deadline: Instant,
+    deadline: Option<Instant>,
     thread: Thread,
     resume: Option<Resume>,
     complete: Option<Completion>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Awaited(Rc<RefCell<Option<WaitingThread>>>);
+
+struct WaitingThread {
+    owner: WeakLua,
+    id: i64,
+}
+
+impl UserData for Awaited {}
+
+impl Awaited {
+    pub(super) fn wake(&self) {
+        let Some(WaitingThread { owner, id }) = self.0.borrow_mut().take() else {
+            return;
+        };
+        let Some(lua) = owner.try_upgrade() else {
+            return;
+        };
+        let pending = lua.app_data_ref::<RefCell<Pending>>().expect("scheduler");
+        let entry = pending.borrow_mut().remove(id);
+        if let Some(entry) = entry
+            && let Err(error) = resume(&lua, entry, Instant::now())
+        {
+            eprintln!("Lua thread failed after a function reference completed: {error:#}");
+        }
+    }
 }
 
 impl Pending {
@@ -49,7 +79,7 @@ impl Pending {
 }
 
 impl Scheduled {
-    fn new(thread: Thread, deadline: Instant) -> Self {
+    fn new(thread: Thread, deadline: Option<Instant>) -> Self {
         Self {
             id: 0,
             deadline,
@@ -64,6 +94,15 @@ impl Scheduled {
             complete(Err(Error::runtime("Lua thread was canceled")));
         }
     }
+
+    fn finish(self, result: mlua::Result<MultiValue>) -> mlua::Result<()> {
+        if let Some(complete) = self.complete {
+            complete(result);
+            Ok(())
+        } else {
+            result.map(|_| ())
+        }
+    }
 }
 
 fn delay_ms(delay: f64) -> i32 {
@@ -71,7 +110,7 @@ fn delay_ms(delay: f64) -> i32 {
 }
 
 fn wake_time(now: Instant, delay: i64) -> Option<Instant> {
-    now.checked_add(Duration::from_millis(delay.max(0) as u64).max(TICK))
+    now.checked_add(Duration::from_millis(delay.max(0) as u64))
 }
 
 fn resume_deadline(now: Instant, values: &MultiValue) -> mlua::Result<Instant> {
@@ -100,7 +139,37 @@ fn enqueue(lua: &Lua, entry: Scheduled) -> mlua::Result<i64> {
 fn schedule(lua: &Lua, callback: Function, delay: i32) -> mlua::Result<i64> {
     let deadline = wake_time(Instant::now(), i64::from(delay))
         .ok_or_else(|| Error::runtime("scheduler deadline is out of range"))?;
-    enqueue(lua, Scheduled::new(new_thread(lua, callback)?, deadline))
+    enqueue(
+        lua,
+        Scheduled::new(new_thread(lua, callback)?, Some(deadline)),
+    )
+}
+
+fn defer(lua: &Lua, mut entry: Scheduled, values: &MultiValue, now: Instant) -> mlua::Result<()> {
+    if let Some(Value::UserData(value)) = values.back()
+        && let Ok(awaited) = value.borrow::<Awaited>()
+    {
+        let mut waiter = awaited.0.borrow_mut();
+        if waiter.is_some() {
+            drop(waiter);
+            return entry.finish(Err(Error::runtime(
+                "function reference already has a waiting thread",
+            )));
+        }
+        entry.deadline = None;
+        let id = enqueue(lua, entry)?;
+        *waiter = Some(WaitingThread {
+            owner: lua.weak(),
+            id,
+        });
+    } else {
+        match resume_deadline(now, values) {
+            Ok(deadline) => entry.deadline = Some(deadline),
+            Err(error) => return entry.finish(Err(error)),
+        }
+        enqueue(lua, entry)?;
+    }
+    Ok(())
 }
 
 pub(super) fn schedule_resume(
@@ -110,21 +179,17 @@ pub(super) fn schedule_resume(
     on_resume: impl Fn(&Thread) -> mlua::Result<MultiValue> + 'static,
     on_done: impl FnOnce(mlua::Result<MultiValue>) + 'static,
 ) -> mlua::Result<()> {
-    let deadline = resume_deadline(Instant::now(), &first_values)?;
-    let mut entry = Scheduled::new(thread, deadline);
+    let mut entry = Scheduled::new(thread, None);
     entry.resume = Some(Box::new(on_resume));
     entry.complete = Some(Box::new(on_done));
-    enqueue(lua, entry)?;
-    Ok(())
+    defer(lua, entry, &first_values, Instant::now())
 }
 
 pub(super) fn run_immediate(lua: &Lua, callback: Function) -> mlua::Result<()> {
     let thread = new_thread(lua, callback)?;
     let values = thread.resume::<MultiValue>(())?;
-    if thread.status() == ThreadStatus::Resumable
-        && let Ok(deadline) = resume_deadline(Instant::now(), &values)
-    {
-        enqueue(lua, Scheduled::new(thread, deadline))?;
+    if thread.status() == ThreadStatus::Resumable {
+        defer(lua, Scheduled::new(thread, None), &values, Instant::now())?;
     }
     Ok(())
 }
@@ -177,7 +242,11 @@ end
 pub(super) fn next_deadline(lua: &Lua) -> Option<Instant> {
     let pending = lua.app_data_ref::<RefCell<Pending>>()?;
     let pending = pending.borrow();
-    pending.entries.values().map(|entry| entry.deadline).min()
+    pending
+        .entries
+        .values()
+        .filter_map(|entry| entry.deadline)
+        .min()
 }
 
 pub(super) fn cancel_all(lua: &Lua) {
@@ -206,42 +275,44 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) {
         .borrow()
         .entries
         .iter()
-        .filter_map(|(&sequence, entry)| (entry.deadline <= now).then_some(sequence))
+        .filter_map(|(&sequence, entry)| {
+            entry
+                .deadline
+                .filter(|&deadline| deadline <= now)
+                .map(|_| sequence)
+        })
         .collect();
     for sequence in due {
         if budget.0.get() == 0 {
             break;
         }
         let entry = pending.borrow_mut().entries.remove(&sequence);
-        let Some(mut entry) = entry else {
-            continue;
-        };
-        let result = match &entry.resume {
-            Some(resume) => resume(&entry.thread),
-            None => entry.thread.resume::<MultiValue>(()),
-        };
-        let result = match result {
-            Ok(values) if entry.thread.status() == ThreadStatus::Resumable => {
-                match resume_deadline(Instant::now().max(now), &values) {
-                    Ok(deadline) => {
-                        entry.deadline = deadline;
-                        if let Err(error) = pending.borrow_mut().enqueue(entry) {
-                            eprintln!(
-                                "resource {resource:?} Lua thread could not be scheduled: {error:#}"
-                            );
-                        }
-                        continue;
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            result => result,
-        };
-        if let Some(complete) = entry.complete {
-            complete(result);
-        } else if let Err(error) = result {
+        if let Some(entry) = entry
+            && let Err(error) = resume(lua, entry, now)
+        {
             eprintln!("resource {resource:?} Lua thread failed: {error:#}");
         }
+    }
+}
+
+fn resume(lua: &Lua, mut entry: Scheduled, now: Instant) -> mlua::Result<()> {
+    if lua
+        .app_data_ref::<InstructionBudget>()
+        .is_some_and(|budget| budget.0.get() == 0)
+    {
+        entry.deadline = Some(now);
+        enqueue(lua, entry)?;
+        return Ok(());
+    }
+    let result = match &entry.resume {
+        Some(resume) => resume(&entry.thread),
+        None => entry.thread.resume::<MultiValue>(()),
+    };
+    match result {
+        Ok(values) if entry.thread.status() == ThreadStatus::Resumable => {
+            defer(lua, entry, &values, Instant::now().max(now))
+        }
+        result => entry.finish(result),
     }
 }
 
@@ -282,7 +353,7 @@ Citizen.SetTimeout(0, function() steps[#steps + 1] = 'timeout' end)
             .borrow()
             .entries
             .values()
-            .map(|entry| entry.deadline)
+            .filter_map(|entry| entry.deadline)
             .max()
             .unwrap();
         run_tick(&lua, "probe", last_deadline);

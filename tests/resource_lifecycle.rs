@@ -373,7 +373,7 @@ Citizen.InvokeNative(0x285B43CA, 'hash', Citizen.GetFunctionReference(factory('f
     resource(
         &resources,
         "dependent",
-        "assert(GetResourceState('generated') == 'started')\nprint('build-script|dependent')",
+        "assert(GetResourceState('generated') == 'starting')\nprint('build-script|dependent')",
     )?;
     let manifest = resources.join("dependent/fxmanifest.lua");
     let mut contents = fs::read_to_string(&manifest)?;
@@ -466,9 +466,10 @@ end)
 
     let log_path = root.join("server.log");
     let (mut server, mut input) = launch(root)?;
-    wait_for_log(&mut server, &log_path, |log| {
+    let log = wait_for_log(&mut server, &log_path, |log| {
         log.contains("live-export|1/6") && log.contains("live-event|1/3")
     })?;
+    assert!(log.find("live-export|1/6") < log.find("live-event|1/3"));
     fs::write(resources.join("provider/probe.lua"), provider(2))?;
     writeln!(input, "restart provider")?;
     let log = wait_for_log(&mut server, &log_path, |log| {
