@@ -93,6 +93,68 @@ fn listener(log: &str) -> Result<SocketAddr> {
 }
 
 #[test]
+fn preserves_resource_kvp_across_live_stop_and_restart() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "kvp_owner",
+        include_str!("fixtures/live-kvp-lifecycle/kvp_owner.lua"),
+    )?;
+    resource(
+        &resources,
+        "kvp_observer",
+        include_str!("fixtures/live-kvp-lifecycle/kvp_observer.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['kvp_owner', 'kvp_observer']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("HTTP status listening")
+    })?;
+    writeln!(input, "set kvp_fixture_round 7")?;
+    for (command, phase, count) in [
+        ("kvp_seed", "KVP-LIVE|event|", 1),
+        ("kvp_observe", "KVP-LIVE|observer|", 1),
+        ("stop kvp_owner", "KVP-LIVE|stop|", 1),
+        (
+            "set kvp_fixture_round 8; kvp_observe",
+            "KVP-LIVE|observer|",
+            2,
+        ),
+        ("start kvp_owner", "KVP-LIVE|start|", 2),
+        ("restart kvp_owner", "KVP-LIVE|start|", 3),
+    ] {
+        writeln!(input, "{command}")?;
+        wait_for_log(&mut server, &path, |log| {
+            log.matches(phase).count() >= count
+        })?;
+    }
+    writeln!(input, "kvp_snapshot seed")?;
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("KVP-LIVE|snapshot|seed|")
+    })?;
+    resource(&resources, "kvp_new_resource", "")?;
+    writeln!(input, "refresh; kvp_snapshot cached; kvp_snapshot refresh")?;
+    let log = wait_for_log(&mut server, &path, |log| {
+        log.contains("KVP-LIVE|snapshot|refresh|")
+    })?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("KVP-LIVE|"))
+        .collect();
+    let expected: Vec<_> = include_str!("fixtures/live-kvp-lifecycle/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
 fn refreshes_starts_stops_and_restarts_from_the_resource_console() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
