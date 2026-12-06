@@ -38,18 +38,22 @@ pub(super) struct ResourceStatusPublisher {
     state: SharedStartupState,
     sessions: Option<Sessions>,
     names: Vec<String>,
+    status_revision: u64,
 }
 
 impl ResourceStatusPublisher {
     pub(super) fn publish(&mut self, names: &[&str]) {
-        if self
-            .names
-            .iter()
-            .map(String::as_str)
-            .eq(names.iter().copied())
+        let revision = StartupState::read(&self.state).status_revision();
+        if revision == self.status_revision
+            && self
+                .names
+                .iter()
+                .map(String::as_str)
+                .eq(names.iter().copied())
         {
             return;
         }
+        self.status_revision = revision;
         self.names = names.iter().map(|name| (*name).to_owned()).collect();
         let (responses, discovery) =
             StatusResponses::new(self.state.clone(), names, self.sessions.clone());
@@ -162,9 +166,11 @@ pub(super) fn router(
         )
         .fallback(stock_status)
         .with_state(receiver);
+    let status_revision = StartupState::read(&state).status_revision();
     let publisher = ResourceStatusPublisher {
         responses,
         discovery_version: discovery.version_handle(),
+        status_revision,
         state,
         sessions,
         names: started_resources
