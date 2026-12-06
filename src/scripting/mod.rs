@@ -1,17 +1,16 @@
+mod lifecycle;
 pub(crate) mod manifest;
 mod messagepack;
 mod natives;
 mod scheduler;
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
-    collections::{BTreeMap, HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap},
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
-    time::Instant,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -21,8 +20,8 @@ use mlua::{
 };
 
 use crate::{
-    config::{ServerConfig, SharedStartupState},
-    resources::{ResourceCatalog, ResourceDefinition},
+    config::SharedStartupState,
+    resources::{RegistryOrder, ResourceCatalog, ResourceDefinition},
     server::Sessions,
 };
 
@@ -38,9 +37,7 @@ const HOOK_INTERVAL: u32 = 1_000;
 
 struct InstructionBudget(Cell<u32>);
 
-pub(crate) struct ScriptRuntime {
-    resources: Vec<StartedResource>,
-}
+pub(crate) use lifecycle::ScriptRuntime;
 
 struct StartedResource {
     name: String,
@@ -48,10 +45,8 @@ struct StartedResource {
 }
 
 struct ScriptResources {
-    entries: HashMap<Rc<str>, ScriptResource>,
-    providers: HashMap<String, Vec<Rc<str>>>,
-    names: Vec<Rc<str>>,
-    has_snapshot: Cell<bool>,
+    registry: RefCell<ResourceRegistry>,
+    snapshot: RefCell<Vec<Rc<str>>>,
     shapes: Rc<RefCell<Shapes>>,
     players: Rc<Players>,
     events: Rc<Events>,
@@ -59,14 +54,21 @@ struct ScriptResources {
     convar_listeners: Rc<Listeners>,
 }
 
+struct ResourceRegistry {
+    entries: HashMap<Rc<str>, Rc<ScriptResource>>,
+    providers: HashMap<String, Vec<Rc<str>>>,
+    discovery_names: Vec<Rc<str>>,
+    order: RegistryOrder,
+}
+
 struct ScriptResource {
     definition: Rc<ResourceDefinition>,
-    status: ResourceStatus,
+    status: Rc<ResourceStatus>,
 }
 
 struct ResourceStatus {
     state: Cell<ResourceState>,
-    own_lua_state: OnceCell<Box<OwnLuaState>>,
+    own_lua_state: RefCell<Option<OwnLuaState>>,
 }
 
 struct OwnLuaState {
@@ -78,7 +80,7 @@ impl ResourceStatus {
     fn new() -> Self {
         Self {
             state: Cell::new(ResourceState::Stopped),
-            own_lua_state: OnceCell::new(),
+            own_lua_state: RefCell::new(None),
         }
     }
 
@@ -90,17 +92,21 @@ impl ResourceStatus {
             lua.create_string(started)?,
         ];
         let slot = lua.create_sequence_from([&names[self.state.get() as usize]])?;
-        self.own_lua_state
-            .set(Box::new(OwnLuaState {
-                slot: slot.clone(),
-                names,
-            }))
-            .map_err(|_| mlua::Error::runtime("resource already has a Lua state slot"))?;
+        let mut own_state = self.own_lua_state.borrow_mut();
+        if own_state.is_some() {
+            return Err(mlua::Error::runtime(
+                "resource already has a Lua state slot",
+            ));
+        }
+        *own_state = Some(OwnLuaState {
+            slot: slot.clone(),
+            names,
+        });
         Ok(slot)
     }
 
     fn set(&self, state: ResourceState) -> mlua::Result<()> {
-        if let Some(own) = self.own_lua_state.get() {
+        if let Some(own) = self.own_lua_state.borrow().as_ref() {
             own.slot.raw_set(1, &own.names[state as usize])?;
         }
         self.state.set(state);
@@ -108,36 +114,90 @@ impl ResourceStatus {
     }
 }
 
-impl ScriptResources {
-    fn new(catalog: &ResourceCatalog, sessions: Option<Sessions>) -> Self {
-        let names: Vec<Rc<str>> = catalog.registry_names().map(Rc::from).collect();
-        let mut providers: HashMap<String, Vec<Rc<str>>> = HashMap::new();
-        let entries = names
+impl ResourceRegistry {
+    fn new(catalog: &ResourceCatalog) -> Self {
+        let discovery_names: Vec<_> = catalog.discovery_names().map(Rc::<str>::from).collect();
+        let entries = discovery_names
             .iter()
             .map(|name| {
-                let definition = Rc::clone(catalog.resource(name).expect("catalog registry entry"));
-                for provided in definition.metadata.entries(b"provide") {
-                    if let Ok(provided) = std::str::from_utf8(provided) {
-                        providers
-                            .entry(provided.to_owned())
-                            .or_default()
-                            .push(Rc::clone(name));
-                    }
-                }
-                (
-                    Rc::clone(name),
-                    ScriptResource {
-                        definition,
-                        status: ResourceStatus::new(),
-                    },
-                )
+                let definition =
+                    Rc::clone(catalog.resource(name).expect("catalog discovery entry"));
+                let resource = ScriptResource {
+                    definition,
+                    status: Rc::new(ResourceStatus::new()),
+                };
+                (Rc::clone(name), Rc::new(resource))
             })
             .collect();
-        Self {
+        let mut registry = Self {
             entries,
-            providers,
-            names,
-            has_snapshot: Cell::new(false),
+            providers: HashMap::new(),
+            discovery_names,
+            order: catalog.registry_order.clone(),
+        };
+        registry.refresh_providers();
+        registry
+    }
+
+    fn refresh(&mut self, catalog: &ResourceCatalog) {
+        for name in catalog.discovery_names() {
+            let definition = Rc::clone(catalog.resource(name).expect("catalog discovery entry"));
+            let previous = self.entries.get(name);
+            let name: Rc<str> = Rc::from(name);
+            let status = match previous {
+                Some(resource) if resource.definition.root == definition.root => {
+                    Rc::clone(&resource.status)
+                }
+                _ => {
+                    self.order.remove(&name);
+                    self.order.insert(name.to_string());
+                    self.discovery_names.retain(|entry| entry != &name);
+                    self.discovery_names.push(Rc::clone(&name));
+                    Rc::new(ResourceStatus::new())
+                }
+            };
+            self.entries
+                .insert(name, Rc::new(ScriptResource { definition, status }));
+        }
+        self.refresh_providers();
+    }
+
+    fn refresh_providers(&mut self) {
+        self.providers.clear();
+        for name in &self.discovery_names {
+            let resource = &self.entries[name];
+            for provided in resource.definition.metadata.entries(b"provide") {
+                if let Ok(provided) = std::str::from_utf8(provided) {
+                    self.providers
+                        .entry(provided.to_owned())
+                        .or_default()
+                        .push(Rc::clone(name));
+                }
+            }
+        }
+    }
+
+    fn find(&self, name: &str) -> Option<(Rc<str>, Rc<ScriptResource>)> {
+        let exact = self.entries.get_key_value(name);
+        if exact.is_none_or(|(_, resource)| resource.status.state.get() == ResourceState::Stopped)
+            && let Some(providers) = self.providers.get(name)
+        {
+            for provider in providers {
+                let resource = &self.entries[provider];
+                if exact.is_none() || resource.status.state.get() == ResourceState::Started {
+                    return Some((Rc::clone(provider), Rc::clone(resource)));
+                }
+            }
+        }
+        exact.map(|(name, resource)| (Rc::clone(name), Rc::clone(resource)))
+    }
+}
+
+impl ScriptResources {
+    fn new(catalog: &ResourceCatalog, sessions: Option<Sessions>) -> Self {
+        Self {
+            registry: RefCell::new(ResourceRegistry::new(catalog)),
+            snapshot: RefCell::default(),
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),
             events: Rc::default(),
@@ -146,31 +206,32 @@ impl ScriptResources {
         }
     }
 
-    fn find(&self, name: &str) -> Option<(&str, &ScriptResource)> {
-        let exact = self.entries.get_key_value(name);
-        if exact.is_none_or(|(_, resource)| resource.status.state.get() == ResourceState::Stopped)
-            && let Some(providers) = self.providers.get(name)
-        {
-            for provider in providers {
-                let resource = &self.entries[provider];
-                if exact.is_none() || resource.status.state.get() == ResourceState::Started {
-                    return Some((provider, resource));
-                }
-            }
-        }
-        exact.map(|(name, resource)| (name.as_ref(), resource))
+    fn find(&self, name: &str) -> Option<(Rc<str>, Rc<ScriptResource>)> {
+        self.registry.borrow().find(name)
+    }
+
+    fn exact(&self, name: &str) -> Option<Rc<ScriptResource>> {
+        self.registry.borrow().entries.get(name).cloned()
     }
 
     fn snapshot_count(&self) -> i32 {
-        self.has_snapshot.set(true);
-        self.names.len() as i32
+        let registry = self.registry.borrow();
+        let mut snapshot = self.snapshot.borrow_mut();
+        snapshot.clear();
+        snapshot.extend(registry.order.names().map(|name| {
+            Rc::clone(
+                registry
+                    .entries
+                    .get_key_value(name)
+                    .expect("registry entry")
+                    .0,
+            )
+        }));
+        snapshot.len() as i32
     }
 
-    fn snapshot_name(&self, index: usize) -> Option<&str> {
-        if !self.has_snapshot.get() {
-            return None;
-        }
-        self.names.get(index).map(Rc::as_ref)
+    fn snapshot_name(&self, index: usize) -> Option<Rc<str>> {
+        self.snapshot.borrow().get(index).cloned()
     }
 }
 
@@ -187,109 +248,6 @@ impl ResourceState {
 
     fn as_str(self) -> &'static str {
         Self::NAMES[self as usize]
-    }
-}
-
-impl ScriptRuntime {
-    #[cfg(test)]
-    pub(crate) fn start(catalog: &ResourceCatalog, config: &ServerConfig) -> Result<Self> {
-        Self::start_with_state(
-            catalog,
-            config,
-            crate::config::StartupState::new(config),
-            None,
-        )
-    }
-
-    pub(crate) fn start_with_state(
-        catalog: &ResourceCatalog,
-        config: &ServerConfig,
-        state: SharedStartupState,
-        sessions: Option<Sessions>,
-    ) -> Result<Self> {
-        let requested = &config.start_resources;
-        if requested.is_empty() && config.startup_commands.is_empty() {
-            return Ok(Self {
-                resources: Vec::new(),
-            });
-        }
-
-        let script_resources = Rc::new(ScriptResources::new(catalog, sessions));
-        let mut seen = HashSet::new();
-        for name in requested {
-            ensure!(
-                seen.insert(name.as_str()),
-                "start_resources contains duplicate resource {name:?}"
-            );
-            ensure!(
-                script_resources.find(name).is_some(),
-                "start_resources refers to unknown resource {name:?}"
-            );
-        }
-
-        let write_permissions = Rc::new(config.resource_write_permissions.clone());
-        let kvp_store = Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state)));
-        let mut resources = HashMap::with_capacity(requested.len());
-        let startup_names = config
-            .startup_commands
-            .iter()
-            .filter_map(|command| command.apply(&state));
-        for requested_name in requested.iter().map(String::as_str).chain(startup_names) {
-            let Some((name, resource)) = script_resources.find(requested_name) else {
-                eprintln!("Couldn't find resource {requested_name}.");
-                continue;
-            };
-            if resource.status.state.get() == ResourceState::Started {
-                continue;
-            }
-            resource.status.set(ResourceState::Starting)?;
-            let lua = start_resource(
-                name,
-                &resource.definition,
-                Rc::clone(&script_resources),
-                Arc::clone(&state),
-                Rc::clone(&write_permissions),
-                Rc::clone(&kvp_store),
-            )
-            .with_context(|| format!("could not start resource {name:?}"))?;
-            resource.status.set(ResourceState::Started)?;
-            resources.insert(
-                name,
-                StartedResource {
-                    name: name.to_owned(),
-                    _lua: lua,
-                },
-            );
-        }
-
-        let resources = catalog
-            .registry_names()
-            .filter_map(|name| resources.remove(name))
-            .collect();
-        Ok(Self { resources })
-    }
-
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        self.resources.iter().map(|resource| resource.name.as_str())
-    }
-
-    pub(crate) async fn run_scheduler(&self) {
-        loop {
-            let deadline = self
-                .resources
-                .iter()
-                .filter_map(|resource| scheduler::next_deadline(&resource._lua))
-                .min();
-            let Some(deadline) = deadline else {
-                return std::future::pending().await;
-            };
-            tokio::time::sleep_until(deadline.into()).await;
-            let now = Instant::now();
-            for resource in &self.resources {
-                scheduler::tick(&resource._lua, &resource.name, now);
-            }
-            tokio::task::yield_now().await;
-        }
     }
 }
 
@@ -350,7 +308,7 @@ fn start_resource(
             } else {
                 format!("@{name}/{}", relative.to_string_lossy().replace('\\', "/"))
             };
-            let result = resolve_file(root, &root.join(relative))
+            let result = resolve_file(&root, &root.join(relative))
                 .and_then(|file| exec_file(&lua, &file, Some(&reference)));
             if let Err(error) = result {
                 eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
@@ -360,14 +318,14 @@ fn start_resource(
     Ok(lua)
 }
 
-fn startup_script_paths<'a>(
-    resources: &'a ScriptResources,
-    resource_root: &'a Path,
+fn startup_script_paths(
+    resources: &ScriptResources,
+    resource_root: &Path,
     script: &str,
-) -> Result<(&'a Path, Vec<PathBuf>)> {
+) -> Result<(PathBuf, Vec<PathBuf>)> {
     let Some(reference) = script.strip_prefix('@') else {
         return Ok((
-            resource_root,
+            resource_root.to_path_buf(),
             manifest::script_paths(resource_root, script)?,
         ));
     };
@@ -383,7 +341,7 @@ fn startup_script_paths<'a>(
     let (_, target) = resources
         .find(target_name)
         .with_context(|| format!("referenced resource {target_name:?} was not found"))?;
-    Ok((&target.definition.root, vec![path]))
+    Ok((target.definition.root.clone(), vec![path]))
 }
 
 fn resolve_file(root: &Path, path: &Path) -> Result<PathBuf> {
@@ -480,6 +438,14 @@ mod tests {
     use mlua::debug::DebugEvent;
 
     use super::*;
+    use crate::config::ServerConfig;
+
+    fn write_manifest(path: PathBuf, declarations: &str) -> std::io::Result<()> {
+        fs::write(
+            path,
+            format!("fx_version 'cerulean'\ngame 'gta5'\n{declarations}"),
+        )
+    }
 
     fn start_scripts(catalog: &ResourceCatalog, requested: &[&str]) -> Result<ScriptRuntime> {
         let mut config = ServerConfig::default();
@@ -528,7 +494,7 @@ SV_MAXCLIENTS = "100"
         for name in ["first", "second"] {
             let directory = root.path().join(name);
             fs::create_dir(&directory)?;
-            fs::write(
+            write_manifest(
                 directory.join("fxmanifest.lua"),
                 "server_script 'server.lua'",
             )?;
@@ -560,11 +526,9 @@ fixture_verified = true
         let root = tempfile::tempdir()?;
         let first = root.path().join("first");
         fs::create_dir_all(first.join("scripts"))?;
-        fs::write(
+        write_manifest(
             first.join("fxmanifest.lua"),
-            "fx_version 'cerulean'
-game 'gta5'
-manifest_only = true
+            "manifest_only = true
 server_scripts {'scripts/server.lua', 'scripts/check.lua'}
 shared_script 'scripts/shared.lua'",
         )?;
@@ -655,7 +619,14 @@ fixture_verified = true",
         ] {
             let path = root.path().join(relative);
             fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(path, contents)?;
+            if path
+                .file_name()
+                .is_some_and(|name| name == "fxmanifest.lua")
+            {
+                write_manifest(path, contents)?;
+            } else {
+                fs::write(path, contents)?;
+            }
         }
 
         let catalog = ResourceCatalog::discover(root.path())?;
@@ -682,7 +653,7 @@ fixture_verified = true",
             fs::create_dir_all(file.parent().unwrap())?;
             fs::write(file, "")?;
         }
-        fs::write(
+        write_manifest(
             resource.join("fxmanifest.lua"),
             "shared_script {'shared/*.lua', 'shared/**/*.lua'}\nshared_script 'fault/*.lua'\nserver_script 'server/*.lua'",
         )?;
@@ -782,7 +753,7 @@ fixture_verified = true
         ] {
             let directory = root.path().join(name);
             fs::create_dir(&directory)?;
-            fs::write(
+            write_manifest(
                 directory.join("fxmanifest.lua"),
                 "server_script 'server.lua'",
             )?;
@@ -791,7 +762,7 @@ fixture_verified = true
         for name in ["idle", "17", "true"] {
             let directory = root.path().join(name);
             fs::create_dir(&directory)?;
-            fs::write(directory.join("fxmanifest.lua"), "")?;
+            write_manifest(directory.join("fxmanifest.lua"), "")?;
         }
 
         let catalog = ResourceCatalog::discover(root.path())?;
@@ -865,7 +836,7 @@ fixture_verified = true
         ] {
             let directory = root.path().join(name);
             fs::create_dir(&directory)?;
-            fs::write(
+            write_manifest(
                 directory.join("fxmanifest.lua"),
                 "server_script 'server.lua'",
             )?;
@@ -873,7 +844,7 @@ fixture_verified = true
         }
         let idle = root.path().join("idle");
         fs::create_dir(&idle)?;
-        fs::write(idle.join("fxmanifest.lua"), "")?;
+        write_manifest(idle.join("fxmanifest.lua"), "")?;
 
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["first", "second"])?;
@@ -887,14 +858,14 @@ fixture_verified = true
         for name in ["real", "replaced", "passive"] {
             fs::create_dir(root.path().join(name))?;
         }
-        fs::write(
+        write_manifest(
             root.path().join("real/fxmanifest.lua"),
             "provide 'alias'
 provide 'replaced'
 server_script 'server.lua'",
         )?;
-        fs::write(root.path().join("replaced/fxmanifest.lua"), "")?;
-        fs::write(
+        write_manifest(root.path().join("replaced/fxmanifest.lua"), "")?;
+        write_manifest(
             root.path().join("passive/fxmanifest.lua"),
             "provide 'inactive_alias'",
         )?;
@@ -933,7 +904,7 @@ fixture_verified = true
         let root = tempfile::tempdir()?;
         let directory = root.path().join("test");
         fs::create_dir(&directory)?;
-        fs::write(
+        write_manifest(
             directory.join("fxmanifest.lua"),
             "server_script 'server.lua'",
         )?;
@@ -1246,7 +1217,7 @@ fixture_verified = true
         let root = tempfile::tempdir()?;
         let directory = root.path().join("broken");
         fs::create_dir(&directory)?;
-        fs::write(
+        write_manifest(
             directory.join("fxmanifest.lua"),
             "server_scripts {'first.lua', 'second.lua'}",
         )?;

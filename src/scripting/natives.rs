@@ -59,7 +59,8 @@ pub(super) fn register(
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
     direct.raw_set(0x4039_b485_i64, resource_state)?;
-    let manifest = &resources.entries[resource].definition.metadata;
+    let definition = resources.exact(resource).expect("registered resource");
+    let manifest = &definition.definition.metadata;
     let reference_helpers = references::register(
         lua,
         &globals,

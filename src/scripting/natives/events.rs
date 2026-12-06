@@ -227,8 +227,8 @@ pub(super) fn register(
     let stringify = string_argument(lua)?;
     globals.raw_set(
         "TriggerEvent",
-        lua.create_function(move |_, (event, args): (Value, MultiValue)| {
-            let payload = messagepack::pack(args)?;
+        lua.create_function(move |lua, (event, args): (Value, MultiValue)| {
+            let payload = messagepack::pack_for(lua, args)?;
             let event = text(&stringify, event, TRIGGER, 0)?;
             bus.trigger(c_string(&event.as_bytes()), &payload)
                 .map(trigger_result)

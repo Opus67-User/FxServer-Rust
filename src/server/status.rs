@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicI32, Ordering},
+};
 
 use axum::{
     Router,
@@ -9,6 +12,7 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::{client_resources::SPAWN_RESOURCE, discovery::Discovery, sessions::Sessions};
 use crate::{
@@ -26,6 +30,33 @@ struct StatusResponses {
 struct LiveStatus {
     dynamic: Value,
     sessions: Sessions,
+}
+
+pub(super) struct ResourceStatusPublisher {
+    responses: watch::Sender<StatusResponses>,
+    discovery_version: Arc<AtomicI32>,
+    state: SharedStartupState,
+    sessions: Option<Sessions>,
+    names: Vec<String>,
+}
+
+impl ResourceStatusPublisher {
+    pub(super) fn publish(&mut self, names: &[&str]) {
+        if self
+            .names
+            .iter()
+            .map(String::as_str)
+            .eq(names.iter().copied())
+        {
+            return;
+        }
+        self.names = names.iter().map(|name| (*name).to_owned()).collect();
+        let (responses, discovery) =
+            StatusResponses::new(self.state.clone(), names, self.sessions.clone());
+        self.discovery_version
+            .store(discovery.version(), Ordering::Relaxed);
+        self.responses.send_replace(responses);
+    }
 }
 
 impl StatusResponses {
@@ -115,8 +146,10 @@ pub(super) fn router(
     state: SharedStartupState,
     started_resources: &[&str],
     sessions: Option<Sessions>,
-) -> (Router, Discovery) {
-    let (responses, discovery) = StatusResponses::new(state, started_resources, sessions);
+) -> (Router, Discovery, ResourceStatusPublisher) {
+    let (responses, discovery) =
+        StatusResponses::new(state.clone(), started_resources, sessions.clone());
+    let (responses, receiver) = watch::channel(responses);
     let app = Router::new()
         .route(
             "/healthz",
@@ -128,23 +161,35 @@ pub(super) fn router(
             }),
         )
         .fallback(stock_status)
-        .with_state(responses);
-    (app, discovery)
+        .with_state(receiver);
+    let publisher = ResourceStatusPublisher {
+        responses,
+        discovery_version: discovery.version_handle(),
+        state,
+        sessions,
+        names: started_resources
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+    };
+    (app, discovery, publisher)
 }
 
 async fn stock_status(
-    State(responses): State<StatusResponses>,
+    State(responses): State<watch::Receiver<StatusResponses>>,
     uri: Uri,
     method: Method,
     version: Version,
     headers: HeaderMap,
 ) -> Response {
     let (status, body) = if has_prefix(uri.path(), "/info.json") {
-        (StatusCode::OK, responses.info)
+        (StatusCode::OK, responses.borrow().info.clone())
     } else if has_prefix(uri.path(), "/dynamic.json") {
-        (StatusCode::OK, responses.dynamic())
+        let snapshot = responses.borrow().clone();
+        (StatusCode::OK, snapshot.dynamic())
     } else if has_prefix(uri.path(), "/players.json") {
-        (StatusCode::OK, responses.players())
+        let snapshot = responses.borrow().clone();
+        (StatusCode::OK, snapshot.players())
     } else {
         let target = uri
             .path_and_query()
@@ -267,7 +312,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let config = crate::config::ServerConfig::default();
-        let (app, _) = router(StartupState::new(&config), &[], None);
+        let (app, _, _publisher) = router(StartupState::new(&config), &[], None);
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let response = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             let mut stream = TcpStream::connect(address)?;

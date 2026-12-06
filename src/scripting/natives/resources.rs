@@ -12,7 +12,11 @@ pub(super) fn register(
     resource: &str,
     resources: Rc<ScriptResources>,
 ) -> mlua::Result<Function> {
-    let own_state = resources.entries[resource].status.bind_own_lua_slot(lua)?;
+    let own_state = resources
+        .exact(resource)
+        .expect("registered resource")
+        .status
+        .bind_own_lua_slot(lua)?;
     let states = Rc::clone(&resources);
     let get_state = lua.create_function(move |_, name: LuaString| {
         let state = std::str::from_utf8(c_string(&name.as_bytes()))
@@ -33,7 +37,7 @@ pub(super) fn register(
         usize::try_from(index)
             .ok()
             .and_then(|index| resources.snapshot_name(index))
-            .map(|name| lua.create_string(name))
+            .map(|name| lua.create_string(name.as_bytes()))
             .transpose()
     })?;
 

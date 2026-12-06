@@ -51,20 +51,21 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Resource lifecycle and script hosting
 
-- [ ] Add live discovery and lifecycle commands for `refresh`, `start`, `ensure`, `stop`, and `restart`. Compare named resources and categories, removal after a refresh, and resource state during successful and failed starts. [Server resource commands][upstream-resources]
-- [ ] Resolve `dependency` and `provide` across start, stop, and restart. Compare dependency order, missing or cyclic dependencies, and selection when multiple resources provide the same alias. [Dependency loader][upstream-dependencies]
-- [ ] Enforce manifest `game` and `fx_version` requirements and the `/server`, `/onesync`, `/gameBuild`, and `/native` dependency constraints. Compare why accepted and rejected resources do or do not start. [Resource admission rules][upstream-resources]
+- [x] Add live discovery and lifecycle commands for `refresh`, `start`, `ensure`, `stop`, and `restart`, including category selection and refresh after removal or relocation. [Server resource commands][upstream-resources]
+- [x] Resolve `dependency` and `provide` across start, stop, and restart, including missing and cyclic dependencies and competing providers. [Dependency loader][upstream-dependencies]
+- [x] Enforce manifest `game` and `fx_version` requirements and the `/server`, `/onesync`, `/gameBuild`, and `/native` dependency constraints. [Resource admission rules][upstream-resources]
 - [x] Expand local Lua script globs from `shared_script` and `server_script` at startup and verify the execution order against stock.
 - [x] Load explicit local `@resource/path` Lua scripts into the consuming VM. Compare shared and server script order, resource identity, alias lookup, and continuation after a missing resource or file. [Script loader][upstream-script-loader]
-- [ ] Support resource build-task factories and gate startup on their callbacks. Verify when generated files become visible, how failed builds affect startup, and whether stopping the provider unregisters its factories. [Resource build tasks][upstream-build-tasks]
-- [ ] Add `Citizen.CreateThread`, `Wait`, and `SetTimeout` to the live Lua scheduler. Compare same-tick ordering, error handling, and cancellation of pending work on stop or restart. [Lua scheduler][upstream-scheduler]
+- [x] Gate resource startup on build-task callbacks, expose generated scripts on success, and unregister factories when their owner stops. [Resource build tasks][upstream-build-tasks]
+- [x] Run `Citizen.CreateThread`, `Wait`, and `SetTimeout` in the live Lua scheduler and cancel work when its VM stops. [Lua scheduler][upstream-scheduler]
 - [x] Implement local event registration, removal, dispatch, and cancellation during startup. Compare argument types, `source`, handler order, and error continuation. [Local event comparison](docs/native-compatibility.md#local-lua-events)
-- [ ] Resume yielding local event handlers and clear their registrations when resources stop or restart. Compare scheduler boundaries and transferred CfxLua values. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
-- [ ] Emit stock resource lifecycle events, including cancellable `onResourceStarting` and start and stop notifications. Compare event order and visible resource state from a separate resource during startup, rejection, stop, and restart. [Resource lifecycle][upstream-resource-lifecycle] · [Server resource commands][upstream-resources]
+- [x] Resume yielding local event handlers, transfer callable and vector values, and clear registrations on stop or restart. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
+- [x] Emit cancellable `onResourceStarting` and the immediate and queued start and stop notifications. [Resource lifecycle][upstream-resource-lifecycle] · [Server resource commands][upstream-resources]
 - [x] Implement synchronous startup exports from manifests and Lua registration. Compare arguments, return values, calling resources, reference lifetimes, and missing exports. [Resource export comparison](docs/native-compatibility.md#resource-exports-and-function-references)
-- [ ] Resume yielding export callbacks, transfer callable and vector values, and invalidate cached exports and references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
+- [x] Resume yielding export callbacks, transfer callable and vector values, and invalidate cached exports and references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
 - [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
 - [x] Run a standalone CfxLua host fixture for vectors, MessagePack and JSON conversion, script loading, and error traces. Record the observed differences against stock. [Host probe](docs/native-compatibility.md#cfxlua-host-probe)
+- [ ] Run the new lifecycle and script hosting scenarios on Windows FXServer 38781 with a registration key, capture ordered records, and compare them to the Rust fixtures. [Current evidence and remaining differences](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
 
 ## Server configuration and administration
 
@@ -511,7 +512,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `RegisterConsoleListener`
 - [x] `RegisterResourceAsEventHandler`
 - [ ] `RegisterResourceAsset`
-- [ ] `RegisterResourceBuildTaskFactory`
+- [x] `RegisterResourceBuildTaskFactory`
 - [ ] `RemoveAllPedWeapons`
 - [ ] `RemoveBlip`
 - [x] `RemoveConvarChangeListener`

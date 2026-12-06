@@ -1,4 +1,10 @@
-use std::net::IpAddr;
+use std::{
+    net::IpAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicI32, Ordering},
+    },
+};
 
 use anyhow::{Context, Result};
 use tokio::net::UdpSocket;
@@ -12,7 +18,7 @@ pub(super) struct Discovery {
     gametype: String,
     mapname: String,
     max_clients: String,
-    version: i32,
+    version: Arc<AtomicI32>,
     sessions: Option<Sessions>,
 }
 
@@ -29,7 +35,7 @@ impl Discovery {
             gametype: info_field(gametype),
             mapname: info_field(mapname),
             max_clients,
-            version,
+            version: Arc::new(AtomicI32::new(version)),
             sessions: None,
         }
     }
@@ -37,6 +43,14 @@ impl Discovery {
     pub(super) fn with_sessions(mut self, sessions: Option<Sessions>) -> Self {
         self.sessions = sessions;
         self
+    }
+
+    pub(super) fn version_handle(&self) -> Arc<AtomicI32> {
+        Arc::clone(&self.version)
+    }
+
+    pub(super) fn version(&self) -> i32 {
+        self.version.load(Ordering::Relaxed)
     }
 
     pub(super) async fn serve(self, socket: UdpSocket) -> Result<()> {
@@ -84,7 +98,7 @@ impl Discovery {
             self.hostname,
             self.gametype,
             self.mapname,
-            self.version,
+            self.version(),
         );
         let mut packet = vec![0xff; 4];
         packet.extend_from_slice(body.as_bytes());

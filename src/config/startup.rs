@@ -37,7 +37,7 @@ pub(crate) enum StartupCommand {
         server_info: bool,
     },
     Assign(String, String),
-    Start(String),
+    Resource(ResourceCommand),
     Notice {
         message: String,
         early: bool,
@@ -45,9 +45,9 @@ pub(crate) enum StartupCommand {
 }
 
 impl StartupCommand {
-    pub(crate) fn apply(&self, state: &SharedStartupState) -> Option<&str> {
+    pub(crate) fn apply(&self, state: &SharedStartupState) -> Option<&ResourceCommand> {
         match self {
-            Self::Start(name) => return Some(name),
+            Self::Resource(command) => return Some(command),
             Self::Set {
                 name,
                 value,
@@ -71,6 +71,58 @@ impl StartupCommand {
             Self::Notice { message, .. } => eprintln!("{message}"),
         }
         None
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ResourceCommand {
+    Refresh,
+    Start(String),
+    Ensure(String),
+    Stop(String),
+    Restart(String),
+}
+
+impl ResourceCommand {
+    pub(crate) fn console_line(line: &str) -> Vec<Result<Self, String>> {
+        split_commands(line)
+            .into_iter()
+            .filter_map(|command| {
+                let tokens = tokenize(command);
+                let (name, args) = tokens.split_first()?;
+                let lower = name.to_ascii_lowercase();
+                if Self::argument_count(&lower).is_none() {
+                    return Some(Err(format!("No such command {name}.")));
+                }
+                let args: Vec<_> = args.iter().map(String::as_str).collect();
+                match parse_command(&lower, &args) {
+                    Some(Command::Action(StartupCommand::Resource(command))) => Some(Ok(command)),
+                    Some(Command::Action(StartupCommand::Notice { message, .. })) => {
+                        Some(Err(message))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    fn argument_count(name: &str) -> Option<usize> {
+        match name {
+            "refresh" => Some(0),
+            "start" | "ensure" | "stop" | "restart" => Some(1),
+            _ => None,
+        }
+    }
+
+    fn from_args(name: &str, args: &[&str]) -> Self {
+        match name {
+            "refresh" => Self::Refresh,
+            "start" => Self::Start(args[0].to_owned()),
+            "ensure" => Self::Ensure(args[0].to_owned()),
+            "stop" => Self::Stop(args[0].to_owned()),
+            "restart" => Self::Restart(args[0].to_owned()),
+            _ => unreachable!("validated resource command"),
+        }
     }
 }
 
@@ -373,7 +425,7 @@ fn parse_command(name: &str, args: &[&str]) -> Option<Command> {
     let (wanted, early) = match lower.as_str() {
         "set" | "setr" | "sets" => (2, true),
         "exec" => (1, true),
-        "start" | "ensure" => (1, false),
+        command if let Some(count) = ResourceCommand::argument_count(command) => (count, false),
         _ => {
             if private_convar(name) {
                 return None;
@@ -398,7 +450,9 @@ fn parse_command(name: &str, args: &[&str]) -> Option<Command> {
     }
     let action = match lower.as_str() {
         "exec" => return Some(Command::Exec(args[0].to_owned())),
-        "start" | "ensure" => StartupCommand::Start(args[0].to_owned()),
+        command if ResourceCommand::argument_count(command).is_some() => {
+            StartupCommand::Resource(ResourceCommand::from_args(command, args))
+        }
         _ if private_convar(args[0]) || args[0].contains('\0') => return None,
         _ => StartupCommand::Set {
             name: args[0].to_owned(),

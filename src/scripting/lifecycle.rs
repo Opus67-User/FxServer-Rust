@@ -1,0 +1,488 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use tokio::sync::mpsc;
+
+use crate::{
+    config::{ResourceCommand, ServerConfig, SharedStartupState},
+    resources::ResourceCatalog,
+    server::Sessions,
+};
+
+use super::{
+    ResourceState, ScriptResources, StartedResource,
+    manifest::admission::{Admission, Dependencies},
+    natives::{self, build_tasks::BuildState, kvp::KvpStore},
+    scheduler, start_resource,
+};
+
+const TICK: Duration = Duration::from_millis(15);
+const MAX_DEPENDENCY_DEPTH: usize = 128;
+
+pub(crate) struct ScriptRuntime {
+    pub(super) resources: Vec<StartedResource>,
+    registry: Rc<ScriptResources>,
+    state: SharedStartupState,
+    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
+    kvp_store: Rc<KvpStore>,
+    dependencies: Dependencies,
+    pending_builds: BTreeSet<String>,
+    notifications: VecDeque<(&'static [u8], String)>,
+    resource_revision: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartOutcome {
+    Started,
+    Deferred,
+}
+
+impl ScriptRuntime {
+    #[cfg(test)]
+    pub(crate) fn start(catalog: &ResourceCatalog, config: &ServerConfig) -> Result<Self> {
+        Self::start_with_state(
+            catalog,
+            config,
+            crate::config::StartupState::new(config),
+            None,
+        )
+    }
+
+    pub(crate) fn start_with_state(
+        catalog: &ResourceCatalog,
+        config: &ServerConfig,
+        state: SharedStartupState,
+        sessions: Option<Sessions>,
+    ) -> Result<Self> {
+        let registry = Rc::new(ScriptResources::new(catalog, sessions));
+        let mut seen = HashSet::new();
+        for name in &config.start_resources {
+            ensure!(
+                seen.insert(name.as_str()),
+                "start_resources contains duplicate resource {name:?}"
+            );
+            ensure!(
+                registry.find(name).is_some(),
+                "start_resources refers to unknown resource {name:?}"
+            );
+        }
+        let mut runtime = Self {
+            resources: Vec::new(),
+            registry,
+            write_permissions: Rc::new(config.resource_write_permissions.clone()),
+            kvp_store: Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state))),
+            state,
+            dependencies: Dependencies::default(),
+            pending_builds: BTreeSet::new(),
+            notifications: VecDeque::new(),
+            resource_revision: 0,
+        };
+
+        for name in &config.start_resources {
+            runtime.start_requested(config, name);
+        }
+        for command in &config.startup_commands {
+            if let Some(command) = command.apply(&runtime.state)
+                && let Err(error) = runtime.command(config, command, false)
+            {
+                eprintln!("{error:#}");
+            }
+        }
+        Ok(runtime)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        let started: HashSet<_> = self
+            .resources
+            .iter()
+            .map(|resource| resource.name.as_str())
+            .collect();
+        self.registry
+            .registry
+            .borrow()
+            .order
+            .names()
+            .filter_map(|name| started.get(name).copied())
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    pub(crate) fn stop_all(&mut self) {
+        while let Some(last) = self.resources.last() {
+            let name = last.name.clone();
+            if let Err(error) = self.stop_one(&name) {
+                eprintln!("Couldn't stop resource {name}: {error:#}");
+                break;
+            }
+        }
+    }
+
+    pub(crate) async fn run(
+        &mut self,
+        config: &ServerConfig,
+        mut commands: mpsc::Receiver<String>,
+        mut publish: impl FnMut(&Self),
+    ) {
+        let mut console_open = true;
+        loop {
+            let revision = self.resource_revision;
+            let time = Instant::now();
+            let deadline = self
+                .resources
+                .iter()
+                .filter_map(|resource| scheduler::next_deadline(&resource._lua))
+                .chain((!self.notifications.is_empty()).then_some(time))
+                .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
+                .min();
+            tokio::select! {
+                command = commands.recv(), if console_open => {
+                    if let Some(line) = command {
+                        for command in ResourceCommand::console_line(&line) {
+                            match command {
+                                Ok(command) => {
+                                    if let Err(error) = self.command(config, &command, true) {
+                                        eprintln!("{error:#}");
+                                    }
+                                }
+                                Err(error) => eprintln!("{error}"),
+                            }
+                        }
+                    } else {
+                        console_open = false;
+                    }
+                }
+                () = wait_for_tick(deadline) => {
+                    self.tick(config);
+                    tokio::task::yield_now().await;
+                }
+            }
+            if self.resource_revision != revision {
+                publish(self);
+            }
+        }
+    }
+
+    fn tick(&mut self, config: &ServerConfig) {
+        let now = Instant::now();
+        self.reset_budgets();
+        for (event, name) in std::mem::take(&mut self.notifications) {
+            self.notify(event, &name);
+        }
+        for resource in &self.resources {
+            scheduler::tick(&resource._lua, &resource.name, now);
+        }
+        let pending: Vec<_> = self.pending_builds.iter().cloned().collect();
+        for name in pending {
+            match self.registry.references.build_tasks().poll(&name) {
+                Ok(BuildState::Pending) => {}
+                Ok(BuildState::Ready) => {
+                    self.pending_builds.remove(&name);
+                    if let Err(error) = self.start_one(config, &name, 0) {
+                        eprintln!("Couldn't start resource {name}: {error:#}");
+                    }
+                }
+                Err(error) => {
+                    self.pending_builds.remove(&name);
+                    eprintln!("Couldn't start resource {name}: {error:#}");
+                }
+            }
+        }
+    }
+
+    fn command(
+        &mut self,
+        config: &ServerConfig,
+        command: &ResourceCommand,
+        configured: bool,
+    ) -> Result<()> {
+        if configured {
+            self.reset_budgets();
+        }
+        let name = match command {
+            ResourceCommand::Refresh => return self.refresh(config),
+            ResourceCommand::Start(name)
+            | ResourceCommand::Ensure(name)
+            | ResourceCommand::Stop(name)
+            | ResourceCommand::Restart(name) => name,
+        };
+        if name.is_empty() {
+            return Ok(());
+        }
+        if name.starts_with('[')
+            && name.ends_with(']')
+            && !matches!(command, ResourceCommand::Restart(_))
+        {
+            let resources = self
+                .registry
+                .registry
+                .borrow()
+                .entries
+                .iter()
+                .filter(|(_, resource)| {
+                    resource
+                        .definition
+                        .categories
+                        .iter()
+                        .any(|category| category == name)
+                })
+                .map(|(name, _)| Rc::clone(name))
+                .collect::<BTreeSet<_>>();
+            ensure!(
+                !resources.is_empty(),
+                "Couldn't find resource category {name}."
+            );
+            for resource in resources {
+                if let Err(error) = self.command_resource(config, command, &resource, configured) {
+                    eprintln!("{error:#}");
+                }
+            }
+            return Ok(());
+        }
+        self.command_resource(config, command, name, configured)
+    }
+
+    fn command_resource(
+        &mut self,
+        config: &ServerConfig,
+        command: &ResourceCommand,
+        requested: &str,
+        configured: bool,
+    ) -> Result<()> {
+        let (name, resource) = self
+            .registry
+            .find(requested)
+            .with_context(|| format!("Couldn't find resource {requested}."))?;
+        let running = resource.status.state.get() == ResourceState::Started;
+        match command {
+            ResourceCommand::Stop(_) => self.stop_one(&name),
+            ResourceCommand::Restart(_) => {
+                ensure!(running, "Can't restart a stopped resource.");
+                self.stop_one(&name)?;
+                self.start_requested(config, requested);
+                Ok(())
+            }
+            ResourceCommand::Ensure(_) if configured && running => {
+                self.stop_one(&name)?;
+                self.start_requested(config, requested);
+                Ok(())
+            }
+            ResourceCommand::Start(_) | ResourceCommand::Ensure(_) => {
+                self.start_requested(config, requested);
+                Ok(())
+            }
+            ResourceCommand::Refresh => unreachable!("refresh has no resource"),
+        }
+    }
+
+    fn start_requested(&mut self, config: &ServerConfig, requested: &str) {
+        if let Err(error) = self.start_one(config, requested, 0) {
+            eprintln!("Couldn't start resource {requested}: {error:#}");
+        }
+    }
+
+    fn start_one(
+        &mut self,
+        config: &ServerConfig,
+        requested: &str,
+        depth: usize,
+    ) -> Result<StartOutcome> {
+        ensure!(
+            depth < MAX_DEPENDENCY_DEPTH,
+            "resource dependency depth exceeds {MAX_DEPENDENCY_DEPTH}"
+        );
+        let (name, resource) = self
+            .registry
+            .find(requested)
+            .with_context(|| format!("Couldn't find resource {requested}."))?;
+        if resource.status.state.get() != ResourceState::Stopped {
+            return Ok(StartOutcome::Started);
+        }
+        if self.pending_builds.contains(name.as_ref()) {
+            return Ok(StartOutcome::Deferred);
+        }
+
+        self.dependencies.remove_pending(&name);
+        resource.status.set(ResourceState::Starting)?;
+        let result = self.prepare_start(config, &name, &resource, depth);
+        if !matches!(result, Ok(StartOutcome::Started)) {
+            resource.status.set(ResourceState::Stopped)?;
+            resource.status.own_lua_state.borrow_mut().take();
+            self.dependencies.remove_dependant(&name);
+            if result.is_err() {
+                self.registry.events.unregister(&name);
+                self.registry.convar_listeners.remove_resource(&name);
+                self.registry.references.remove_resource(&name);
+            }
+        }
+        result
+    }
+
+    fn prepare_start(
+        &mut self,
+        config: &ServerConfig,
+        name: &str,
+        resource: &super::ScriptResource,
+        depth: usize,
+    ) -> Result<StartOutcome> {
+        ensure!(
+            self.registry
+                .events
+                .trigger_resource(b"onResourceStarting", name)?,
+            "onResourceStarting canceled"
+        );
+        let metadata = &resource.definition.metadata;
+        let state = Arc::clone(&self.state);
+        let admission = Admission::new(config, &state, natives::supports_hash);
+        for dependency in metadata.dependencies() {
+            let Some(dependency) = admission
+                .dependency(dependency)
+                .map_err(anyhow::Error::msg)?
+            else {
+                continue;
+            };
+            let (provider, _) = self.registry.find(dependency).with_context(|| {
+                format!("Could not find dependency {dependency} for resource {name}.")
+            })?;
+            match self.start_one(config, dependency, depth + 1) {
+                Ok(StartOutcome::Started) => self.dependencies.record(&provider, name),
+                outcome => {
+                    self.dependencies.record_pending(&provider, name);
+                    return outcome.with_context(|| {
+                        format!("Could not start dependency {dependency} for resource {name}.")
+                    });
+                }
+            }
+        }
+        let errors = admission.manifest_errors(name, metadata);
+        ensure!(errors.is_empty(), "{}", errors.join("\n"));
+        if matches!(
+            self.registry.references.build_tasks().poll(name)?,
+            BuildState::Pending
+        ) {
+            self.pending_builds.insert(name.to_owned());
+            return Ok(StartOutcome::Deferred);
+        }
+
+        let lua = start_resource(
+            name,
+            &resource.definition,
+            Rc::clone(&self.registry),
+            Arc::clone(&self.state),
+            Rc::clone(&self.write_permissions),
+            Rc::clone(&self.kvp_store),
+        )?;
+        self.resources.push(StartedResource {
+            name: name.to_owned(),
+            _lua: lua,
+        });
+        self.resource_revision = self.resource_revision.wrapping_add(1);
+        self.notifications
+            .push_back((b"onServerResourceStart", name.to_owned()));
+        self.notify(b"onResourceStart", name);
+        resource.status.set(ResourceState::Started)?;
+        for dependant in self.dependencies.take_pending(name) {
+            self.start_requested(config, &dependant);
+        }
+        Ok(StartOutcome::Started)
+    }
+
+    fn stop_one(&mut self, name: &str) -> Result<()> {
+        let mut seen = HashSet::new();
+        let mut stack = vec![(name.to_owned(), false)];
+        while let Some((name, stopping)) = stack.pop() {
+            let Some(resource) = self.registry.exact(&name) else {
+                continue;
+            };
+            if !stopping {
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                self.dependencies.remove_pending(&name);
+                if self.pending_builds.remove(&name) {
+                    self.registry.references.remove_resource(&name);
+                }
+                if resource.status.state.get() == ResourceState::Stopped {
+                    continue;
+                }
+                let dependants = self.dependencies.take_dependants(&name);
+                stack.push((name, true));
+                stack.extend(dependants.into_iter().rev().map(|name| (name, false)));
+                continue;
+            }
+
+            self.notify(b"onResourceStop", &name);
+            if let Some(index) = self
+                .resources
+                .iter()
+                .position(|resource| resource.name == name)
+            {
+                scheduler::cancel_all(&self.resources[index]._lua);
+                self.registry.events.unregister(&name);
+                self.registry.convar_listeners.remove_resource(&name);
+                self.registry.references.remove_resource(&name);
+                resource.status.set(ResourceState::Stopped)?;
+                resource.status.own_lua_state.borrow_mut().take();
+                self.resources.remove(index);
+                self.resource_revision = self.resource_revision.wrapping_add(1);
+            } else {
+                resource.status.set(ResourceState::Stopped)?;
+            }
+            self.dependencies.remove_dependant(&name);
+            self.notifications
+                .push_back((b"onServerResourceStop", name));
+        }
+        Ok(())
+    }
+
+    fn refresh(&mut self, config: &ServerConfig) -> Result<()> {
+        let catalog =
+            ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
+        let moved: Vec<_> = catalog
+            .discovery_names()
+            .filter(|name| {
+                self.registry.exact(name).is_some_and(|existing| {
+                    existing.definition.root
+                        != catalog
+                            .resource(name)
+                            .expect("catalog discovery entry")
+                            .root
+                })
+            })
+            .map(str::to_owned)
+            .collect();
+        for name in moved {
+            self.stop_one(&name)?;
+        }
+        self.registry.registry.borrow_mut().refresh(&catalog);
+        self.registry
+            .events
+            .trigger_empty(b"onResourceListRefresh")?;
+        println!("Refreshed resources.");
+        Ok(())
+    }
+
+    fn notify(&self, event: &[u8], name: &str) {
+        if let Err(error) = self.registry.events.trigger_resource(event, name) {
+            eprintln!("resource {name:?} could not deliver lifecycle event: {error:#}");
+        }
+    }
+
+    fn reset_budgets(&self) {
+        for resource in &self.resources {
+            scheduler::reset_budget(&resource._lua);
+        }
+    }
+}
+
+async fn wait_for_tick(deadline: Option<Instant>) {
+    if let Some(deadline) = deadline {
+        tokio::time::sleep_until(deadline.into()).await;
+    } else {
+        std::future::pending().await
+    }
+}

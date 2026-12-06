@@ -189,6 +189,12 @@ pub(super) fn cancel_all(lua: &Lua) {
     }
 }
 
+pub(super) fn reset_budget(lua: &Lua) {
+    if let Some(budget) = lua.app_data_ref::<InstructionBudget>() {
+        budget.0.set(MAX_INSTRUCTIONS);
+    }
+}
+
 pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) {
     let Some(pending) = lua.app_data_ref::<RefCell<Pending>>() else {
         return;
@@ -196,7 +202,6 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) {
     let Some(budget) = lua.app_data_ref::<InstructionBudget>() else {
         return;
     };
-    budget.0.set(MAX_INSTRUCTIONS);
     let due: Vec<_> = pending
         .borrow()
         .entries
@@ -246,6 +251,11 @@ mod tests {
 
     use super::*;
 
+    fn run_tick(lua: &Lua, resource: &str, now: Instant) {
+        reset_budget(lua);
+        tick(lua, resource, now);
+    }
+
     #[test]
     fn cancels_timers_and_resumes_threads_after_yield() -> Result<()> {
         let lua = super::super::new_vm()?;
@@ -275,12 +285,12 @@ Citizen.SetTimeout(0, function() steps[#steps + 1] = 'timeout' end)
             .map(|entry| entry.deadline)
             .max()
             .unwrap();
-        tick(&lua, "probe", last_deadline);
+        run_tick(&lua, "probe", last_deadline);
         assert_eq!(
             lua.globals().get::<Vec<String>>("steps")?,
             ["before wait", "timeout"]
         );
-        tick(&lua, "probe", next_deadline(&lua).unwrap());
+        run_tick(&lua, "probe", next_deadline(&lua).unwrap());
         assert_eq!(
             lua.globals().get::<Vec<String>>("steps")?,
             ["before wait", "timeout", "after wait"]
@@ -302,13 +312,13 @@ SetTimeout(0, function() continued = true end)
         )
         .exec()?;
         let first = next_deadline(&lua).unwrap();
-        tick(&lua, "probe", first);
+        run_tick(&lua, "probe", first);
         assert!(
             !lua.globals()
                 .get::<Option<bool>>("continued")?
                 .unwrap_or(false)
         );
-        tick(&lua, "probe", next_deadline(&lua).unwrap());
+        run_tick(&lua, "probe", next_deadline(&lua).unwrap());
         assert!(lua.globals().get::<bool>("continued")?);
         Ok(())
     }
@@ -334,12 +344,12 @@ end)
         )
         .exec()?;
         let now = Instant::now() + Duration::from_secs(1);
-        tick(&lua, "probe", now);
+        run_tick(&lua, "probe", now);
         assert_eq!(
             lua.globals().get::<Vec<String>>("steps")?,
             ["first timeout", "second thread"]
         );
-        tick(&lua, "probe", now + Duration::from_secs(1));
+        run_tick(&lua, "probe", now + Duration::from_secs(1));
         assert_eq!(
             lua.globals().get::<Vec<String>>("steps")?,
             [
@@ -375,7 +385,7 @@ end)
             if cancel {
                 cancel_all(&lua);
             } else {
-                tick(&lua, "probe", next_deadline(&lua).unwrap());
+                run_tick(&lua, "probe", next_deadline(&lua).unwrap());
             }
         }
         let completed = completed.borrow();
