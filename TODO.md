@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 87 of 385 named bindings. The other 298 are pending.** The native
+**The Lua runtime exposes 95 of 385 named bindings. The other 290 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -74,9 +74,9 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 ## Server configuration and administration
 
 - [x] Load local `+exec server.cfg` files and command-line `+set` inputs using stock command ordering and startup phases. Compare quoting, nested `exec`, duplicated values, early settings, and missing config files. [Startup CFG results](docs/native-compatibility.md#startup-cfg-command-processing)
-- [ ] Bind config-defined TCP and UDP endpoints and report binding errors at startup. Compare multiple listening endpoints and graceful `quit` with a reason. [Server startup][upstream-server-startup] · [Game server][upstream-game-server]
-- [ ] Implement the live console and resource-owned `RegisterCommand`, `ExecuteCommand`, and command enumeration. Compare callback source and arguments for console and authorized player commands, and command cleanup when a resource stops. [Console dispatcher][upstream-console] · [Resource natives][upstream-resource-natives]
-- [ ] Implement ACE entries and principal inheritance for console users, resources, and players. Test authorization after adding and removing grants, including command checks for all three caller types. [Access-control implementation][upstream-ace]
+- [x] Bind config-defined TCP and UDP endpoints and report binding errors at startup. Stock and Rust served two endpoints for each protocol, reported both occupied-port cases, and delivered the `quit` reason to the client. [Live administration comparison](docs/native-compatibility.md#server-configuration-and-administration)
+- [x] Implement the live console and resource-owned `RegisterCommand`, `ExecuteCommand`, and command enumeration. The callback source, parsed and raw arguments, resource ownership, and stop cleanup matched stock. [Live administration comparison](docs/native-compatibility.md#server-configuration-and-administration)
+- [x] Implement ACE entries and principal inheritance for console users, resources, and players. The tested authorization decisions matched after adding and removing grants and inherited principals. [Live administration comparison](docs/native-compatibility.md#server-configuration-and-administration)
 
 ## Native call bridge, console, and storage
 
@@ -264,7 +264,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `EnableEnhancedHostSupport`
 - [x] `EndFindKvp`
 - [ ] `EnsureEntityStateBag`
-- [ ] `ExecuteCommand`
+- [x] `ExecuteCommand`
 - [x] `FindKvp`
 - [ ] `FlagServerAsPrivate`
 - [x] `FlushResourceKvp`
@@ -389,9 +389,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetPlayerWeaponDamageModifier`
 - [ ] `GetPlayerWeaponDefenseModifier`
 - [ ] `GetPlayerWeaponDefenseModifier_2`
-- [ ] `GetRegisteredCommands`
+- [x] `GetRegisteredCommands`
 - [x] `GetResourceByFindIndex`
-- [ ] `GetResourceCommands`
+- [x] `GetResourceCommands`
 - [x] `GetResourceKvpFloat`
 - [x] `GetResourceKvpInt`
 - [x] `GetResourceKvpString`
@@ -457,7 +457,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `HasEntityBeenMarkedAsNoLongerNeeded`
 - [ ] `HasVehicleBeenDamagedByBullets`
 - [ ] `HasVehicleBeenOwnedByPlayer`
-- [ ] `IsAceAllowed`
+- [x] `IsAceAllowed`
 - [ ] `IsBoatAnchoredAndFrozen`
 - [ ] `IsBoatWrecked`
 - [x] `IsColshapeCircle`
@@ -481,14 +481,14 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsPedRagdoll`
 - [ ] `IsPedStrafing`
 - [ ] `IsPedUsingActionMode`
-- [ ] `IsPlayerAceAllowed`
+- [x] `IsPlayerAceAllowed`
 - [ ] `IsPlayerCommerceInfoLoaded`
 - [ ] `IsPlayerCommerceInfoLoadedExt`
 - [ ] `IsPlayerEvadingWantedLevel`
 - [ ] `IsPlayerInFreeCamMode`
 - [ ] `IsPlayerUsingSuperJump`
 - [x] `IsPointInsideColshape`
-- [ ] `IsPrincipalAceAllowed`
+- [x] `IsPrincipalAceAllowed`
 - [ ] `IsTrainCaboose`
 - [ ] `IsVehicleEngineStarting`
 - [ ] `IsVehicleExtraTurnedOn`
@@ -512,7 +512,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `ProfilerEnterScope`
 - [ ] `ProfilerExitScope`
 - [ ] `ProfilerIsRecording`
-- [ ] `RegisterCommand`
+- [x] `RegisterCommand`
 - [ ] `RegisterConsoleListener`
 - [x] `RegisterResourceAsEventHandler`
 - [ ] `RegisterResourceAsset`

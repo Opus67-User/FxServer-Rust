@@ -1,5 +1,5 @@
 mod startup;
-pub(crate) use startup::ResourceCommand;
+pub(crate) use startup::{ConsoleInput, ResourceCommand, StartupCommand, private_convar};
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -12,8 +12,6 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-
-use startup::StartupCommand;
 
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
@@ -155,6 +153,8 @@ impl StartupState {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
     pub(crate) bind: SocketAddr,
+    pub(crate) tcp_endpoints: Vec<SocketAddr>,
+    pub(crate) udp_endpoints: Vec<SocketAddr>,
     pub(crate) local_game: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
@@ -177,6 +177,8 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
+            tcp_endpoints: Vec::new(),
+            udp_endpoints: Vec::new(),
             local_game: false,
             local_onesync: false,
             local_onesync_population: false,
@@ -332,8 +334,20 @@ impl ServerConfig {
             "local_onesync requires an onesync_dictionary path"
         );
         ensure!(
-            !self.local_game || self.bind.ip().to_canonical().is_loopback(),
+            !self.local_game
+                || self
+                    .tcp_endpoints
+                    .iter()
+                    .chain(&self.udp_endpoints)
+                    .chain((!self.has_explicit_endpoints()).then_some(&self.bind))
+                    .all(|address| address.ip().to_canonical().is_loopback()),
             "local_game requires a loopback bind address"
+        );
+        ensure!(
+            !self.local_game
+                || !self.has_explicit_endpoints()
+                || (!self.tcp_endpoints.is_empty() && !self.udp_endpoints.is_empty()),
+            "local_game requires both TCP and UDP endpoints"
         );
         ensure!(
             (1..=MAX_CLIENTS).contains(&self.max_clients()),
@@ -365,6 +379,10 @@ impl ServerConfig {
         }
 
         Ok(())
+    }
+
+    pub(crate) fn has_explicit_endpoints(&self) -> bool {
+        !(self.tcp_endpoints.is_empty() && self.udp_endpoints.is_empty())
     }
 }
 
