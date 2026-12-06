@@ -1,4 +1,5 @@
 mod arguments;
+pub(super) mod build_tasks;
 pub(super) mod colshapes;
 pub(super) mod convar_listeners;
 mod convars;
@@ -11,7 +12,10 @@ pub(super) mod references;
 mod resource_files;
 mod resources;
 mod runtime;
+#[cfg(test)]
+mod script_host_tests;
 pub(super) mod stack_trace;
+pub(super) mod vectors;
 
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -64,9 +68,18 @@ pub(super) fn register(
         &resources.references,
     )?;
     let [(_, get_reference), ..] = &reference_helpers;
+    let build_factory_raw = build_tasks::register(
+        lua,
+        &globals,
+        resource,
+        &resources.references,
+        get_reference,
+    )?;
+    vectors::register(lua)?;
     let add_listener_raw = convar_listeners::register(
         lua,
         &globals,
+        resource,
         get_reference.clone(),
         &resources.convar_listeners,
         &resources.references,
@@ -75,6 +88,7 @@ pub(super) fn register(
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
         (convar_listeners::ADD_HASH, add_listener_raw),
+        (build_tasks::HASH, build_factory_raw),
     ];
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
     let citizen: Table = globals.raw_get("Citizen")?;
