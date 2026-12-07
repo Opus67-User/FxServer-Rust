@@ -424,6 +424,38 @@ limiter. Stock's proxy exemptions and socket cooldown behavior are outside
 the matched cases.
 [Ordered metric and HTTP records](../tests/fixtures/server-metrics/) · [Stock performance handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp)
 
+## Structured script trace output
+
+`PrintStructuredTrace` and `Citizen.InvokeNative(0x90892DED, ...)` submit
+JSON payloads to inherited writable descriptor 3. Both return one Lua
+boolean `false` on a successful call or a JSON parse warning. A missing
+argument raises a native error. With no descriptor, valid input produces no
+trace and malformed JSON still reports a diagnostic.
+[Pinned native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp) ·
+[Pinned descriptor writer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/citicore/StructuredTraceImpl.cpp)
+
+On Windows, FXServer 38781 and Rust matched 18 normalized records. The
+comparison covered eight Lua probe lines, one descriptor handshake, six
+trace payloads, and three native errors. The payload cases included named
+and hash calls, a NUL-terminated string, invalid UTF-8 replaced with
+U+FFFD, a leading UTF-8 BOM, and number-to-string coercion through the
+named binding. Each runtime also reported one parse warning and emitted
+no trace for the malformed input.
+
+For reproduction, start `structured_probe` from
+`tests/fixtures/structured_trace/` on both hosts. Use a launcher that gives
+each process a writable descriptor 3 and captures the console output separately.
+For Rust, use `tests/structured-trace.toml`. Decode the descriptor capture
+as consecutive JSON values. Compare the handshake and each event's
+`channel` and `data` fields for `script_structured_trace`. Strip colored
+console prefixes for the `STRUCTURED-PROBE|` lines and compare the Lua error
+text from one script diagnostic per exception.
+
+The source metadata (`file`, `func`, `line`) identifies the originating
+implementation. Parse diagnostics use their respective JSON parser's text.
+Rust bounds the output queue to 32 records and skips records larger than
+1 MiB or arriving while that queue is full.
+
 ## Server loop watchdog
 
 The Rust watchdog samples monitored work on a separate OS thread. The main lane

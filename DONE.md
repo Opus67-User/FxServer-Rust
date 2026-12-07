@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 209 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 210 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -157,6 +157,7 @@ claiming an item.
 - [x] Implement outbound script HTTP requests and callback delivery. Nine stock records matched for redirects, response bytes and headers, errors, native entry points, and suppression of callbacks after resource stop. [Outbound HTTP comparison](docs/native-compatibility.md#outbound-script-http-requests)
 - [x] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Version propagation, roster privacy, and `sv_playersToken` rotation matched the Windows FXServer 38781 probe. [Live status comparison](docs/native-compatibility.md#live-status-and-player-privacy)
 - [x] Implement profiler recording and export, including script scopes and `/profileData.json`. Eight Windows FXServer 38781 records matched, and Perfetto opened both traces with the nested Lua scopes attributed to their resource. [Trace comparison](docs/native-compatibility.md#script-profiler-recording-and-export) [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
+- [x] Emit JSON events on inherited descriptor 3 through the named and hash bindings for `PrintStructuredTrace`. Eighteen normalized records matched Windows FXServer 38781. [Structured trace comparison](docs/native-compatibility.md#structured-script-trace-output)
 - [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
 - [x] Add tick and resource metrics plus the `/perf` endpoint. Eight Windows FXServer 38781 records matched for tick histogram structure, live authentication, and loopback requests. [Metrics comparison and rate-limit difference](docs/native-compatibility.md#live-server-metrics)
 - [x] Report stalled script and game transport loops, including the active Lua resource or callback. Verify warning and watchdog termination with a controlled Lua callback stall in an isolated server process. [Watchdog verification](docs/native-compatibility.md#server-loop-watchdog) · [Stock watchdog][upstream-watchdog]
@@ -354,6 +355,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `NetworkGetNetworkIdFromEntity`
 - [x] `PerformHttpRequestInternal`
 - [x] `PerformHttpRequestInternalEx`
+- [x] `PrintStructuredTrace`
 - [x] `ProfilerEnterScope`
 - [x] `ProfilerExitScope`
 - [x] `ProfilerIsRecording`

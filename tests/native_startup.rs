@@ -249,6 +249,20 @@ fn starts_the_live_state_bag_probe_and_compiles_its_client_script() -> Result<()
 }
 
 #[test]
+fn matches_stock_structured_trace_lua_results_without_a_listener() -> Result<()> {
+    check_reference_records(
+        "structured-trace.toml",
+        "STRUCTURED-PROBE|",
+        include_str!("fixtures/structured-trace-stock.txt"),
+        &[
+            "PRINT_STRUCTURED_TRACE failed:",
+            "native 0000000090892ded: Argument at index 0 was null.",
+            "native 0000000090892ded: arg[0]: expected pointer, got non-zero integer",
+        ],
+    )
+}
+
+#[test]
 fn runs_the_multi_native_lua_resource_through_the_server_cli() -> Result<()> {
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-parity.toml");
     let logs = tempfile::tempdir()?;

@@ -2,6 +2,7 @@ fn main() {
     let sources = [
         "src/scripting/natives/invoke_fast.c",
         "src/scripting/natives/named_fast.c",
+        "src/structured_trace_fd.c",
     ];
     for source in sources {
         println!("cargo:rerun-if-changed={source}");
