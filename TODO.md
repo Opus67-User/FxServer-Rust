@@ -134,7 +134,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
 
 - [ ] Deliver registered client/server events and preserve MessagePack types, sender context, target lists, and broadcast behavior. Verify ordering, registration requirements, and rate limits with two real clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
-- [ ] Deliver latent events with throttling and reassembly. Compare delivery of a large payload, the disabled-reassembly result, and cleanup when a recipient disconnects. [Event reassembly][upstream-reassembly] · [Server event routing][upstream-resources]
+- [x] Deliver latent resource events through the admitted ENet session. Reassemble legacy and V2 uploads, and send throttled V2 fragments from Lua. [Local ENet evidence](docs/latent-resource-events.md)
+- [ ] Compare latent event pacing, large payload delivery, disabled reassembly, and disconnect cleanup with GTA V Legacy 3889 against FXServer 38781. [Event reassembly][upstream-reassembly] · [Server event routing][upstream-resources]
 - [ ] Compare entity creation, network IDs, scope, and ownership migration with two clients. Cover which operations are available under the stock OneSync modes and what changes when the owner disconnects. [OneSync state][upstream-onesync]
 - [ ] Implement state bag replication and change-handler lifecycle for global, player, and entity state. Compare recipients, callback arguments, and cleanup when handlers are removed or resources restart. [State bag implementation][upstream-state-bags]
 - [ ] Implement routing buckets and their population and entity lockdown settings. Compare scope when moving players and entities between buckets with two real clients. [OneSync natives][upstream-onesync-natives]
@@ -621,7 +622,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `TempBanPlayer`
 - [x] `TriggerClientEventInternal`
 - [x] `TriggerEventInternal`
-- [ ] `TriggerLatentClientEventInternal`
+- [x] `TriggerLatentClientEventInternal`
 - [x] `VerifyPasswordHash`
 - [x] `WasEventCanceled`
 
