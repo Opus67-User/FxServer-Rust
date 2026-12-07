@@ -303,8 +303,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetEntityCoords`
 - [x] `GetEntityFromStateBagName`
 - [x] `GetEntityHeading`
-- [ ] `GetEntityHealth`
-- [ ] `GetEntityMaxHealth`
+- [x] `GetEntityHealth`
+- [x] `GetEntityMaxHealth`
 - [x] `GetEntityModel`
 - [ ] `GetEntityOrphanMode`
 - [x] `GetEntityPopulationType`
@@ -352,16 +352,16 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetNumResourceMetadata`
 - [x] `GetNumResources`
 - [x] `GetPasswordHash`
-- [ ] `GetPedArmour`
-- [ ] `GetPedCauseOfDeath`
+- [x] `GetPedArmour`
+- [x] `GetPedCauseOfDeath`
 - [x] `GetPedDesiredHeading`
 - [ ] `GetPedInVehicleSeat`
-- [ ] `GetPedMaxHealth`
+- [x] `GetPedMaxHealth`
 - [ ] `GetPedRelationshipGroupHash`
 - [ ] `GetPedScriptTaskCommand`
 - [ ] `GetPedScriptTaskStage`
-- [ ] `GetPedSourceOfDamage`
-- [ ] `GetPedSourceOfDeath`
+- [x] `GetPedSourceOfDamage`
+- [x] `GetPedSourceOfDeath`
 - [ ] `GetPedSpecificTaskType`
 - [ ] `GetPedStealthMovement`
 - [ ] `GetPlayerCameraRotation`
@@ -415,7 +415,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetTrainForwardCarriage`
 - [ ] `GetTrainState`
 - [ ] `GetTrainTrackIndex`
-- [ ] `GetVehicleBodyHealth`
+- [x] `GetVehicleBodyHealth`
 - [ ] `GetVehicleColours`
 - [ ] `GetVehicleCustomPrimaryColour`
 - [ ] `GetVehicleCustomSecondaryColour`
@@ -424,7 +424,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetVehicleDoorLockStatus`
 - [ ] `GetVehicleDoorStatus`
 - [ ] `GetVehicleDoorsLockedForPlayer`
-- [ ] `GetVehicleEngineHealth`
+- [x] `GetVehicleEngineHealth`
 - [ ] `GetVehicleExtraColours`
 - [ ] `GetVehicleFlightNozzlePosition`
 - [ ] `GetVehicleHandbrake`
@@ -440,7 +440,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetVehicleNumberPlateText`
 - [ ] `GetVehicleNumberPlateTextIndex`
 - [ ] `GetVehiclePedIsIn`
-- [ ] `GetVehiclePetrolTankHealth`
+- [x] `GetVehiclePetrolTankHealth`
 - [ ] `GetVehicleRadioStationIndex`
 - [ ] `GetVehicleRoofLivery`
 - [ ] `GetVehicleSteeringAngle`
@@ -496,7 +496,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsVehicleEngineStarting`
 - [ ] `IsVehicleExtraTurnedOn`
 - [ ] `IsVehicleSirenOn`
-- [ ] `IsVehicleTyreBurst`
+- [x] `IsVehicleTyreBurst`
 - [ ] `IsVehicleWindowIntact`
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`

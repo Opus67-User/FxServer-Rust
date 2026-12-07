@@ -95,6 +95,7 @@ pub(crate) struct Entity {
     pub(crate) angular_velocity: [f32; 3],
     pub(crate) rotation: [f32; 3],
     pub(crate) desired_heading: f32,
+    pub(crate) health: Health,
     player: bool,
     state: CloneState,
     creation: u64,
@@ -115,6 +116,21 @@ pub(super) struct EntityData {
     pub(super) angular_velocity: [f32; 3],
     pub(super) rotation: [f32; 3],
     pub(super) desired_heading: f32,
+    pub(super) health: Health,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Health {
+    pub(crate) current: i32,
+    pub(crate) maximum: i32,
+    pub(crate) armour: i32,
+    pub(crate) cause_of_death: i32,
+    pub(crate) damage_source: u16,
+    pub(crate) engine: i32,
+    pub(crate) body: i32,
+    pub(crate) petrol_tank: i32,
+    pub(crate) tyres_fine: bool,
+    pub(crate) tyres: [u8; 16],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -308,6 +324,7 @@ impl ScriptWorld {
                 angular_velocity: data.angular_velocity,
                 rotation: data.rotation,
                 desired_heading: data.desired_heading,
+                health: data.health,
                 player,
                 state: CloneState::Pending,
                 creation,
@@ -332,6 +349,7 @@ impl ScriptWorld {
             entity.angular_velocity = data.angular_velocity;
             entity.rotation = data.rotation;
             entity.desired_heading = data.desired_heading;
+            entity.health = data.health;
         }
     }
 

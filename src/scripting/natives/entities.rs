@@ -52,6 +52,19 @@ pub(super) fn register(
         ("GetEntityPopulationType", 0xfc30_ddff, |entity| {
             i32::from(entity.population)
         }),
+        ("GetEntityHealth", 0x8e32_22b7, |entity| {
+            entity.health.current
+        }),
+        ("GetEntityMaxHealth", 0xc7ae_6aa1, |entity| {
+            entity.health.maximum
+        }),
+        ("GetPedMaxHealth", 0xa45b_6c8d, |entity| {
+            entity.health.maximum
+        }),
+        ("GetPedArmour", 0x2ce3_11a7, |entity| entity.health.armour),
+        ("GetPedCauseOfDeath", 0x6345_8c27, |entity| {
+            entity.health.cause_of_death
+        }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
         }),
@@ -105,6 +118,15 @@ pub(super) fn register(
         ("GetPedDesiredHeading", 0xc182_f76e, |entity| {
             heading(entity.desired_heading)
         }),
+        ("GetVehicleEngineHealth", 0x8880_038a, |entity| {
+            entity.health.engine as f32
+        }),
+        ("GetVehiclePetrolTankHealth", 0xe415_95ce, |entity| {
+            entity.health.petrol_tank as f32
+        }),
+        ("GetVehicleBodyHealth", 0x2b2f_cc28, |entity| {
+            entity.health.body as f32
+        }),
     ] {
         let read = world.clone();
         let slot = scalar_argument(lua, hash)?;
@@ -116,6 +138,53 @@ pub(super) fn register(
             })?,
         )?;
     }
+
+    for (name, hash, only_dead) in [
+        ("GetPedSourceOfDamage", 0x535d_b43f, false),
+        ("GetPedSourceOfDeath", 0x84ad_f9eb, true),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                let result = entity(read.as_ref(), handle)?
+                    .filter(|entity| !only_dead || entity.health.current <= 0)
+                    .and_then(|entity| {
+                        read.as_ref()?
+                            .entity_for_object(entity.health.damage_source)
+                    });
+                Ok(result.map_or(0, |entity| entity.handle))
+            })?,
+        )?;
+    }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x48c8_0210)?;
+    globals.raw_set(
+        "IsVehicleTyreBurst",
+        lua.create_function(
+            move |_, (handle, index, completely): (Value, Value, Value)| {
+                let handle = slot.call::<i32>(handle)?;
+                let index = slot.call::<i32>(index)?;
+                let completely = slot.call::<i32>(completely)? != 0;
+                let expected = if completely { 2 } else { 1 };
+                let burst = entity(read.as_ref(), handle)?.is_some_and(|entity| {
+                    !entity.health.tyres_fine
+                        && usize::try_from(index)
+                            .ok()
+                            .and_then(|index| entity.health.tyres.get(index))
+                            .is_some_and(|&status| status == expected)
+                });
+                Ok(if burst {
+                    Value::Integer(1)
+                } else {
+                    Value::Boolean(false)
+                })
+            },
+        )?,
+    )?;
 
     let read = world.clone();
     let slot = scalar_argument(lua, 0x1647_f1cb)?;
