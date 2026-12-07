@@ -189,6 +189,10 @@ impl Replication {
             .collect()
     }
 
+    pub(super) fn player_ped(&self, player: u16) -> Option<i32> {
+        self.script_world.as_ref()?.player_ped(player)
+    }
+
     pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
         let target = self.script_world.as_ref()?.rpc_target(handle)?;
         if let RpcTarget::Peer { context, .. } = target

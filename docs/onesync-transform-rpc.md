@@ -26,7 +26,7 @@ tracked separately.
 
 ## Evidence
 
-`cargo test --locked routes_lua_transform_rpcs_to_current_owner_over_enet`
+`cargo test --locked routes_lua_transform_and_alias_rpcs_over_enet`
 starts the actual resource runtime and OneSync transport with two admitted
 local ENet peers. It submits player and vehicle clones using the network
 route, captures all five RPC packet layouts, checks that a second peer
@@ -47,3 +47,32 @@ owner acknowledges creation or sends the first sync for the matching
 entity. Pending creation-token calls can be sent immediately because
 the GTA client waits for the token there. The ENet handover test covers
 that distinction.
+
+## Lua aliases
+
+The four aliases in the native inventory share the Lua function objects of
+their canonical names. [The pinned RPC definitions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/natives/rpc_spec_natives.lua)
+classify ped decoration and hair tint as contextual calls and area blips as
+object creation.
+
+- `ApplyPedOverlay` and `SetPedDecoration` call `AddPedDecorationFromHashes`.
+  String collection and overlay names go through the resource's `GetHashKey`
+  and numeric hashes retain their low 32 bits. The decoration and hair tint
+  RPCs use the current ped owner, accept a player ID as the context, and
+  return one Lua boolean `false`.
+- `SetPedHairColor` calls `SetPedHairTint` and includes both color indices
+  in the owner-targeted packet.
+- `N_0xce5d0e5e315db238` calls `AddBlipForArea`. The call returns an
+  integer script handle and broadcasts the five float slots to admitted
+  OneSync peers. The transport replays saved area blips when it receives
+  a newly created player ped. Rust allocates sequential handles in the
+  stock script handle range and keeps up to 8,192 area blips per server run.
+  A call returns zero if OneSync is disabled,
+  the RPC queue is unavailable, or the area blip limit has been reached.
+
+The ENet test above checks alias identity, the Lua result count and types,
+numeric and string decoration hashes, owner routing, scalar and vector
+blip arguments, the broadcast to two admitted peers, and replay to a third
+peer after ped creation. It checks ten alias-related RPC deliveries using
+local ENet peers. Windows FXServer 38781 and GTA V client effects remain
+to be verified live. This change covers the named Lua surface.

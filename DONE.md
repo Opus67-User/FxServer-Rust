@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 204 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 207 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -119,6 +119,13 @@ claiming an item.
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 - [x] Expose `GetAllObjects` by name and hash. Six stock observations matched, including ordered server-created handles and visibility before and after the sync worker processed deletion. [Object pool comparison](docs/onesync-lua-gameplay.md#getallobjects)
 
+### State bags
+
+[Two-client comparison fixture and rate trials](docs/onesync-lua-gameplay.md#live-state-bag-comparison-fixture)
+
+- [x] Compare client-originated V2 state bag writes, ownership changes, and rate-limit outcomes against FXServer 38781 with two GTA V Legacy 3889 clients. The legacy ingress check uses local ENet coverage. The project owner closed the live legacy comparison because the test clients negotiate V2. [Live state bag comparison](docs/onesync-lua-gameplay.md#live-state-bag-comparison-fixture)
+- [x] Compare live entity and player bags, filters, callback order, scope replay and deletion with stock. Both runtimes produced the same 19 ordered records with two GTA V Legacy 3889 clients. [Live state bag comparison](docs/onesync-lua-gameplay.md#live-state-bag-comparison-fixture)
+
 ### Network events and voice
 
 - [x] Run opt-in local TLS Mumble control and tunneled channel audio for admitted players. Verify channels, mute changes, and reconnect cleanup. [Local voice evidence](docs/local-mumble-voice.md)
@@ -158,7 +165,9 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <details>
 <summary>A–F</summary>
 
+- [x] `AddBlipForArea`
 - [x] `AddConvarChangeListener`
+- [x] `AddPedDecorationFromHashes`
 - [x] `AddStateBagChangeHandler`
 - [x] `CancelEvent`
 - [x] `CreateColshapeCircle`
@@ -363,6 +372,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `SetGameType`
 - [x] `SetHttpHandler`
 - [x] `SetMapName`
+- [x] `SetPedHairTint`
 - [x] `SetPlayerCullingRadius`
 - [x] `SetPlayerRoutingBucket`
 - [x] `SetResourceKvp`
@@ -386,7 +396,12 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 
 ### Lua aliases
 
-Available aliases will be listed here as they land.
+[RPC behavior and local verification](docs/onesync-transform-rpc.md#lua-aliases)
+
+- [x] `ApplyPedOverlay` → `AddPedDecorationFromHashes`
+- [x] `N_0xce5d0e5e315db238` → `AddBlipForArea`
+- [x] `SetPedDecoration` → `AddPedDecorationFromHashes`
+- [x] `SetPedHairColor` → `SetPedHairTint`
 
 [upstream-resources]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp
 [upstream-dependencies]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceDependencyLoader.cpp

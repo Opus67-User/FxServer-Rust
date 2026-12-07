@@ -46,6 +46,11 @@ pub(crate) enum ServerEvent {
         bps: i32,
     },
     EntityRpc(EntityRpc),
+    CreateAreaBlip {
+        resource: u32,
+        token: u32,
+        dimensions: [i32; 5],
+    },
     CreateVehicle {
         target: u16,
         resource: u32,
@@ -69,6 +74,8 @@ pub(crate) enum EntityRpcOperation {
     Rotation([f32; 3], i32, bool),
     Velocity([f32; 3]),
     Freeze(bool),
+    PedDecoration([i32; 2]),
+    PedHairTint([i32; 2]),
 }
 
 impl EntityRpcOperation {
@@ -79,6 +86,8 @@ impl EntityRpcOperation {
             Self::Rotation(..) => 0x8524_a8b0_171d_5e07,
             Self::Velocity(_) => 0x1c99_bb7b_6e96_d16f,
             Self::Freeze(_) => 0x428c_a6db_d109_4446,
+            Self::PedDecoration(_) => 0x5f5d_1665_e352_a839,
+            Self::PedHairTint(_) => 0x4cff_c654_54c9_3a49,
         };
         let mut data = Vec::with_capacity(33);
         data.extend(hash.to_le_bytes());
@@ -100,6 +109,9 @@ impl EntityRpcOperation {
                 data.extend(velocity.into_iter().flat_map(f32::to_le_bytes))
             }
             Self::Freeze(frozen) => data.push(u8::from(frozen)),
+            Self::PedDecoration(values) | Self::PedHairTint(values) => {
+                data.extend(values.into_iter().flat_map(i32::to_le_bytes));
+            }
         }
         data
     }
