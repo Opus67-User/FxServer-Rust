@@ -377,6 +377,22 @@ script event scopes. Stock runtime-specific resource profiling,
 screenshots, and allocator counters remain outside this capture.
 [Lua fixture and ordered records](../tests/fixtures/resource-profiler/) · [Perfetto Chrome JSON support](https://perfetto.dev/docs/getting-started/other-formats)
 
+## Client resource downloads and streaming
+
+The authenticated client configuration reports each streamed file's SHA-1,
+byte size, resource flags, and resource header version. RSC7 assets also
+advertise the virtual and physical page fields and the unencrypted
+resource flag. Opaque files report version 0.
+
+Three ordered stream-download records matched Windows FXServer 38781 with
+an RSC7 test file and an opaque file containing a NUL byte. Both servers
+advertised the same SHA-1 and metadata, returned HTTP 200 with the expected
+length for both files, and returned 404 for a missing asset. Rust served
+the fixture bytes directly. Stock applied its file filter to the response
+body. The SHA-1 in the comparison is taken from client configuration
+and verified against the files on disk.
+[Ordered stream records](../tests/fixtures/resource-downloads/stream-expected.log)
+
 ## Live comparison on Windows
 
 The Windows parity audit used the original FXServer build 38781 and the Rust

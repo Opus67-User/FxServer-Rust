@@ -222,12 +222,14 @@ fn checked_read(root: &Path, path: &Path, remaining: &mut usize) -> Result<Vec<u
 
 fn stream_entry(bytes: &[u8]) -> Result<Value> {
     let hash = sha1_hex(bytes);
-    let mut entry = json!({ "size": bytes.len(), "hash": hash });
+    let mut entry =
+        json!({ "size": bytes.len(), "hash": hash, "rscFlags": bytes.len(), "rscVersion": 0 });
     if bytes.starts_with(b"RSC7") {
         let header = bytes.get(..16).context("truncated RSC7 header")?;
         let value =
             |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
         entry["rscVersion"] = value(4).into();
+        entry["e"] = false.into();
         entry["rscPagesVirtual"] = value(8).into();
         entry["rscPagesPhysical"] = value(12).into();
     }
@@ -298,6 +300,8 @@ data_file 'VEHICLE_METADATA_FILE' 'data/vehicles.meta'
         assert_eq!(stream["hash"], sha1_hex(&asset));
         assert_eq!(stream["size"], 16);
         assert_eq!(stream["rscVersion"], 165);
+        assert_eq!(stream["rscFlags"], stream["size"]);
+        assert_eq!(stream["e"], false);
         assert_eq!(stream["rscPagesVirtual"], 1);
         assert_eq!(stream["rscPagesPhysical"], 2);
         assert_eq!(
