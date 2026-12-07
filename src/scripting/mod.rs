@@ -544,16 +544,14 @@ mod tests {
 
         let state = StartupState::new(&config);
         StartupState::write(&state).set_convar(b"object_pool_spawn", b"true");
-        let runtime = ScriptRuntime::start_with_state(
-            &catalog,
-            &config,
-            state,
-            None,
-            None,
-            Some(crate::server::ScriptWorld::default()),
-        )?;
+        let (world, mut process_world) = crate::server::test_onesync_world();
+        let runtime =
+            ScriptRuntime::start_with_state(&catalog, &config, state, None, None, Some(world))?;
         let resource = &runtime.resources[0];
-        scheduler::tick(&resource._lua, &resource.name, std::time::Instant::now());
+        for _ in 0..2 {
+            process_world();
+            scheduler::tick(&resource._lua, &resource.name, std::time::Instant::now());
+        }
         verify_resource_assertions(&runtime)
     }
 

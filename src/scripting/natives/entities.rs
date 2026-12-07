@@ -728,7 +728,7 @@ pub(super) fn register(
             if entity(write.as_ref(), handle)?.is_some()
                 && let Some(world) = &write
             {
-                world.delete_entity(handle);
+                world.request_entity_deletion(handle);
             }
             Ok(())
         })?,

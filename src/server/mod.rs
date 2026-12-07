@@ -45,6 +45,13 @@ use crate::{
     watchdog::{Lane, Monitor},
 };
 
+#[cfg(test)]
+pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
+    let mut onesync = onesync::OneSync::for_test(8);
+    let world = onesync.create_script_world();
+    (world, move || onesync.process_world(0))
+}
+
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let state = StartupState::new(config);
     let listing = listing::Listing::configured(&state);

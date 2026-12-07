@@ -992,7 +992,7 @@ impl Replication {
         let Some(world) = self.script_world.clone() else {
             return;
         };
-        for id in world.rejected_entities() {
+        for id in world.take_script_removals() {
             if let Some(entity) = self.entities.get(&id) {
                 if let Some(owner) = self.players.get_mut(&entity.owner) {
                     owner.queue_removal(id, entity.uniqifier, false);
@@ -3305,7 +3305,7 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
         sync.frame(10, 70).unwrap();
         assert!(sync.players[&10].visible.contains_key(&id));
 
-        world.delete_entity(handle);
+        world.request_entity_deletion(handle);
         sync.process_world(80);
         assert!(world.entity_for_handle(handle).is_none());
         assert!(!sync.entities.contains_key(&id));
@@ -3457,8 +3457,8 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
         assert!(sync.players[&20].visible.contains_key(&3));
         assert!(sync.players[&20].visible.contains_key(&object_id));
 
-        world.delete_entity(door_entity.handle);
-        world.delete_entity(object_handle);
+        world.request_entity_deletion(door_entity.handle);
+        world.request_entity_deletion(object_handle);
         sync.process_world(103);
         assert!(!sync.entities.contains_key(&3));
         assert!(!sync.entities.contains_key(&object_id));

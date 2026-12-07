@@ -107,7 +107,7 @@ entities, including doors and pickups. Rust returns the handles for objects
 in its local registry, including decoded doors. Pickup clones remain outside
 the supported registry. [Pinned handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1237-L1260)
 
-Windows FXServer 38781 and Rust matched five of six observations without
+Windows FXServer 38781 and Rust matched all six observations without
 connected clients. Both entry points returned one Lua table. The populated
 case checked the exact handles in creation order across two routing buckets,
 compared the two `GetGamePool` selectors, and excluded a server-created vehicle.
@@ -117,23 +117,32 @@ compared the two `GetGamePool` selectors, and excluded a server-created vehicle.
 | Empty pool with OneSync off | 0 | 0 |
 | Empty pool with OneSync on | 0 | 0 |
 | Two server-created objects | 2 | 2 |
-| Immediately after deleting the first object | 2 | 1 |
+| Immediately after requesting the first deletion | 2 | 2 |
 | After the first deletion took effect | 1 | 1 |
 | After both deletions took effect | 0 | 0 |
 
-The immediate observation runs in the same Lua invocation as `DeleteEntity`.
-Rust's shared registry hides the removed handle immediately. The reference
-still returned it during the startup invocation. Client-created object classes
-and live removal remain in the [roadmap](../TODO.md#entity-creation-ownership-and-scope).
+The immediate observation runs in the same startup Lua invocation as
+`DeleteEntity`. Rust now queues script deletion requests for the OneSync
+worker. The handle remains in all four queried pools until the worker processes
+the request. The fixture repeats the first deletion request before yielding
+and verifies that the other object remains. Client-created object classes and
+live removal remain in the [roadmap](../TODO.md#entity-creation-ownership-and-scope).
+[Pinned deletion handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/ServerGameState.h#L1485-L1527)
 
-Run the [same Lua fixture](../tests/fixtures/onesync-object-pool/) in both
-runtimes. For Rust, run
+Copy the [same Lua fixture](../tests/fixtures/onesync-object-pool/) to
+`resources/object_pool` in isolated instances with the bundled 38781 system
+resources. On FXServer, start with `+set onesync off` and `ensure object_pool`.
+Then start a fresh instance with `+set onesync on` and run
+`set object_pool_spawn true` before `ensure object_pool`. On Rust, start
+`object_pool` alone in both runs. For the second run set `local_game = true`,
+`local_onesync = true`, and the convar `object_pool_spawn = "true"`. Use the
+[pinned OneSync dictionary](local-onesync.md#start-the-server).
+
+Combine the OneSync-off and OneSync-on log sections in that order for each
+runtime. Keep the two runtime captures separate and compare them with
+`python -B tools/native_parity.py --object-pool stock.log rust.log`.
+For a local regression check without the executables, run
 `cargo test --locked get_all_objects_lists_live_objects_in_creation_order -- --nocapture`.
-For FXServer, copy the fixture to `resources/object_pool` in an isolated 38781
-instance with the bundled system resources. Start with `+set onesync off` and
-`ensure object_pool`. Then start a fresh instance with `+set onesync on` and
-run `set object_pool_spawn true` before `ensure object_pool`. Compare the
-`OBJECT-POOL` records in order through each completion marker.
 
 ## Entity coordinates
 
