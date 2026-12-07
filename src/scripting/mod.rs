@@ -491,7 +491,7 @@ mod tests {
     use mlua::debug::DebugEvent;
 
     use super::*;
-    use crate::config::ServerConfig;
+    use crate::config::{ServerConfig, StartupState};
 
     fn write_manifest(path: PathBuf, declarations: &str) -> std::io::Result<()> {
         fs::write(
@@ -521,6 +521,40 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn get_all_objects_lists_live_objects_in_creation_order() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("object_pool");
+        fs::create_dir(&directory)?;
+        fs::write(
+            directory.join("fxmanifest.lua"),
+            include_str!("../../tests/fixtures/onesync-object-pool/fxmanifest.lua"),
+        )?;
+        fs::write(
+            directory.join("server.lua"),
+            include_str!("../../tests/fixtures/onesync-object-pool/server.lua"),
+        )?;
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let mut config = ServerConfig::default();
+        config.server_root = root.path().to_owned();
+        config.start_resources.push("object_pool".to_owned());
+        verify_resource_assertions(&ScriptRuntime::start(&catalog, &config)?)?;
+
+        let state = StartupState::new(&config);
+        StartupState::write(&state).set_convar(b"object_pool_spawn", b"true");
+        let runtime = ScriptRuntime::start_with_state(
+            &catalog,
+            &config,
+            state,
+            None,
+            None,
+            Some(crate::server::ScriptWorld::default()),
+        )?;
+        let resource = &runtime.resources[0];
+        scheduler::tick(&resource._lua, &resource.name, std::time::Instant::now());
+        verify_resource_assertions(&runtime)
     }
 
     #[test]

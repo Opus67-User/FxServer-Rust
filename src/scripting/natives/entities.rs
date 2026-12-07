@@ -521,7 +521,11 @@ pub(super) fn register(
         })?,
     )?;
 
-    for (name, kind) in [("GetAllPeds", 1), ("GetAllVehicles", 2)] {
+    for (name, kind) in [
+        ("GetAllPeds", 1),
+        ("GetAllVehicles", 2),
+        ("GetAllObjects", 3),
+    ] {
         let world = world.clone();
         globals.raw_set(
             name,

@@ -79,6 +79,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xa273_060e, "GetVehicleType", "n", "string"),
     (0xb858_4fef, "GetAllPeds", "", "object"),
     (0x3321_69f5, "GetAllVehicles", "", "object"),
+    (0x6886_c3fe, "GetAllObjects", "", "object"),
     (0x2b9d_4f50, "GetGamePool", "s", "object"),
     (0xd4be_f069, "GetRegisteredCommands", "", "object"),
     (0x9762_8584, "GetResourceCommands", "s", "object"),

@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 204 of 385 named bindings. The other 181 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 205 of 385 named bindings. The other 180 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
@@ -43,6 +43,7 @@ claiming an item.
 ### Entity creation, ownership, and scope
 
 - [ ] Compare server-created vehicles and objects, owner assignment, and state bag visibility with two stock GTA V clients. [Implementation and local checks](docs/onesync-server-entities.md)
+- [ ] Compare `GetAllObjects` for client-created objects, doors, and pickups with connected GTA V clients. Resolve the immediate deletion visibility difference measured against FXServer 38781. [Object pool evidence](docs/onesync-lua-gameplay.md#getallobjects)
 - [ ] Compare explicit deletion, orphan modes, owner disconnect and retargeting with stock GTA V clients. [Local lifecycle checks](docs/onesync-server-entities.md)
 - [ ] Compare boat, aircraft, trailer, train, object and door clones with stock clients. Check linked train carriages, controller changes and removal. [Implemented clone schemas](docs/onesync-server-entities.md)
 - [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
@@ -124,7 +125,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <summary>G</summary>
 
 - [ ] `GetAirDragMultiplierForPlayersVehicle`
-- [ ] `GetAllObjects`
 - [ ] `GetBlipSprite`
 - [ ] `GetConsoleBuffer`
 - [ ] `GetCurrentPedWeapon`

@@ -81,13 +81,12 @@ remain pending.
 
 ## Entity pool and type queries
 
-The Lua runtime exposes `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
+The Lua runtime exposes `GetAllObjects`, `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
 `GetNetTypeFromEntity`, and `GetVehicleType`. Pools return script handles
 in creation order and exclude removed entities. The ped pool includes
 player peds. Vehicle type results cover the eight supported vehicle classes
 currently decoded by the local server. The two type queries also accept
-their pinned hashes. Object clone decoding and populated object pools
-remain pending.
+their pinned hashes.
 
 Windows FXServer 38781 with OneSync off and Rust returned the same **two
 ordered records** for empty pools, the case-sensitive pool name, and
@@ -98,6 +97,43 @@ and raw entity types, and positive state bag lookup. It verified that both
 of a peer's entries were gone after its removal. A populated comparison
 against the stock executable with real FiveM clients remains open.
 [Fixture and stock records](../tests/fixtures/onesync-entity-pools/)
+
+### `GetAllObjects`
+
+`GetAllObjects()` and `Citizen.InvokeNative(0x6886C3FE, Citizen.ResultAsObject2(...))`
+use the same registry query as `GetGamePool('CObject')` and
+`GetGamePool('CNetObject')`. The pinned handler enumerates valid object-class
+entities, including doors and pickups. Rust returns the handles for objects
+in its local registry, including decoded doors. Pickup clones remain outside
+the supported registry. [Pinned handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1237-L1260)
+
+Windows FXServer 38781 and Rust matched five of six observations without
+connected clients. Both entry points returned one Lua table. The populated
+case checked the exact handles in creation order across two routing buckets,
+compared the two `GetGamePool` selectors, and excluded a server-created vehicle.
+
+| Observation | FXServer 38781 | Rust |
+| --- | ---: | ---: |
+| Empty pool with OneSync off | 0 | 0 |
+| Empty pool with OneSync on | 0 | 0 |
+| Two server-created objects | 2 | 2 |
+| Immediately after deleting the first object | 2 | 1 |
+| After the first deletion took effect | 1 | 1 |
+| After both deletions took effect | 0 | 0 |
+
+The immediate observation runs in the same Lua invocation as `DeleteEntity`.
+Rust's shared registry hides the removed handle immediately. The reference
+still returned it during the startup invocation. Client-created object classes
+and live removal remain in the [roadmap](../TODO.md#entity-creation-ownership-and-scope).
+
+Run the [same Lua fixture](../tests/fixtures/onesync-object-pool/) in both
+runtimes. For Rust, run
+`cargo test --locked get_all_objects_lists_live_objects_in_creation_order -- --nocapture`.
+For FXServer, copy the fixture to `resources/object_pool` in an isolated 38781
+instance with the bundled system resources. Start with `+set onesync off` and
+`ensure object_pool`. Then start a fresh instance with `+set onesync on` and
+run `set object_pool_spawn true` before `ensure object_pool`. Compare the
+`OBJECT-POOL` records in order through each completion marker.
 
 ## Entity coordinates
 
