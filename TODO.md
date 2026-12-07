@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 113 of 385 named bindings. The other 272 are pending.** The native
+**The Lua runtime exposes 124 of 385 named bindings. The other 261 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 113 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 124 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -132,7 +132,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 ## Network events and OneSync
 
 The current live baseline is loopback GTA V Legacy 3889 with non-big
-OneSync. The checked items describe work on `main`. See
+OneSync. The checked items describe implemented behavior in this checkout. See
 [WORKING.md](WORKING.md) for in-progress and reviewed branches before
 claiming an item.
 
@@ -140,25 +140,25 @@ claiming an item.
 
 ### Entity creation, ownership, and scope
 
-- [ ] Create an `automobile` with `CreateVehicleServerSetter` before any client connects. Allocate a server-owned network ID without colliding with client grants. Verify immediate Lua queries and the `serverEntityCreated` event before a nearby client takes ownership, then check vehicle and state bag visibility with a second client. [Server entity creation][upstream-server-entity-creation]
-- [ ] Complete entity removal and persistence with `DeleteEntity`, `GetEntityOrphanMode`, and `SetEntityOrphanMode`. Compare explicit deletion, owner disconnect with and without a replacement owner, and late join after `KeepEntity`. Verify network IDs, `entityRemoved`, and state bag cleanup. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
-- [ ] Add clone schemas beyond the current player, ped, automobile, and bike types. Cover objects and doors, then boats, aircraft, trailers, and trains. Verify create, update, controller changes, and removal through real clients before expanding the associated Lua getters. [OneSync state][upstream-onesync]
+- [ ] Compare server-created vehicles and objects, owner assignment, and state bag visibility with two stock GTA V clients. [Implementation and local checks](docs/onesync-server-entities.md)
+- [ ] Compare explicit deletion, orphan modes, owner disconnect and retargeting with stock GTA V clients. [Local lifecycle checks](docs/onesync-server-entities.md)
+- [ ] Compare boat, aircraft, trailer, train, object and door clones with stock clients. Check linked train carriages, controller changes and removal. [Implemented clone schemas](docs/onesync-server-entities.md)
 - [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
-- [ ] Match entity and player culling overrides, including `SetEntityDistanceCullingRadius` and `SetPlayerCullingRadius`. Compare scope changes while moving on foot or in a vehicle and when a client crosses a bucket boundary. [OneSync natives][upstream-onesync-natives]
-- [ ] Verify bucket transitions for both players and entities, isolated population grids, and lockdown inheritance and overrides. Compare disabled population, bucket moves with an occupied vehicle, and the stock admission rules for ambient and server-reserved entities. [Lockdown branch ready for review](https://github.com/Pandatean/FxServer-Rust/commit/8b2924f) · [OneSync natives][upstream-onesync-natives]
-- [ ] Implement GTA V network array updates (`msgArrayUpdate`) in OneSync. Verify initialization for late join, update and removal, ownership cleanup, and isolation when two clients are in different routing buckets. [Array packet handler][upstream-array-updates] · [OneSync state][upstream-onesync]
+- [ ] Compare culling overrides against stock while crossing the distance and bucket boundaries. Verify the world-grid exception. [Local Lua and clone checks](docs/onesync-wire.md#culling-overrides)
+- [ ] Compare population deltas and bucket transitions, including occupied vehicles and disabled population, with stock clients. [Population wire evidence](docs/local-onesync.md) � [Lockdown branch ready for review](https://github.com/Pandatean/FxServer-Rust/commit/8b2924f)
+- [ ] Compare GTA V network array updates with stock clients. Local ENet tests covered late join, binary payloads, bucket isolation and release on disconnect. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Extend the OneSync RPC bridge beyond the existing `CreateVehicle` path. Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
 
 ### State bags
 
-- [ ] Handle client-originated state bag updates in the packet formats used by the pinned server. Verify that only the player or entity owner can change its permitted keys, clients cannot write global state, and ownership transfers update write permissions. Compare oversize or rate-limited writes and the pinned strict-mode behavior. [State bag packet handler][upstream-state-bag-packets]
-- [ ] Extend state bag callback coverage from global server writes to player and entity bags and client-originated changes. Compare filters, callback order and arguments, resource restart and removal, scope replay, late join, and deletion. Verify `GetEntityFromStateBagName` as a clone enters and leaves scope. [Global callback branch ready for review](https://github.com/Pandatean/FxServer-Rust/commit/2208b45) · [State bag implementation][upstream-state-bags]
+- [ ] Compare legacy and V2 client-originated state bag writes, ownership changes and stock rate-limit outcomes with real clients. [Local ENet and Lua verification](docs/onesync-lua-gameplay.md#client-state-bag-writes)
+- [ ] Compare live entity and player bags, filters, callback order, scope replay and deletion with stock. [Stock global callback baseline](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 
 ### Network events and voice
 
 - [ ] Extend the stock comparison for registered client/server Lua events. Cover binary and nested MessagePack values, sender context, targeted delivery and broadcasts, rejection of unregistered events, ordering across yields, and stock rate-limit outcomes with two clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
-- [ ] Deliver latent events with throttling and reassembly in both directions. Compare concurrent ordinary events, large payloads, the disabled-reassembly result, and cleanup when a recipient disconnects. [Event reassembly][upstream-reassembly] · [Server event routing][upstream-resources]
-- [ ] Deliver script callbacks for supported OneSync game events, including cancellable control or vehicle-component events where stock exposes callbacks. Verify cancellation before forwarding, payload fields, target lists, recipient scope, and the stock control-request and event-blocking policies. [Game event packet handler][upstream-net-game-events] · [OneSync state][upstream-onesync]
+- [ ] Compare bidirectional latent event delivery with stock. Local ENet covers throttling, duplicate fragments, binary data and reconnect. [Local verification](docs/latent-resource-events.md)
+- [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. Compare additional callback families, request-control policy and blocking options with stock clients. [Local cancellable event verification](docs/onesync-game-events.md)
 - [ ] Integrate the built-in Mumble server with player sessions. Compare channel creation, mute changes, and reconnect cleanup with two voice-enabled clients. [Voice server natives][upstream-voice]
 
 ### Protocol modes and live verification
@@ -258,7 +258,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `AddBlipForRadius`
 - [x] `AddConvarChangeListener`
 - [ ] `AddPedDecorationFromHashes`
-- [ ] `AddStateBagChangeHandler`
+- [x] `AddStateBagChangeHandler`
 - [ ] `ApplyForceToEntity`
 - [ ] `CanPlayerStartCommerceSession`
 - [x] `CancelEvent`
@@ -274,13 +274,13 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `CreateColshapeRectangle`
 - [x] `CreateColshapeSphere`
 - [ ] `CreateObject`
-- [ ] `CreateObjectNoOffset`
+- [x] `CreateObjectNoOffset`
 - [ ] `CreatePed`
 - [ ] `CreatePedInsideVehicle`
 - [x] `CreateVehicle`
-- [ ] `CreateVehicleServerSetter`
+- [x] `CreateVehicleServerSetter`
 - [x] `DeleteColshape`
-- [ ] `DeleteEntity`
+- [x] `DeleteEntity`
 - [x] `DeleteFunctionReference`
 - [x] `DeleteResourceKvp`
 - [x] `DeleteResourceKvpNoSync`
@@ -331,12 +331,12 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntityAttachedTo`
 - [ ] `GetEntityCollisionDisabled`
 - [ ] `GetEntityCoords`
-- [ ] `GetEntityFromStateBagName`
+- [x] `GetEntityFromStateBagName`
 - [ ] `GetEntityHeading`
 - [ ] `GetEntityHealth`
 - [ ] `GetEntityMaxHealth`
 - [ ] `GetEntityModel`
-- [ ] `GetEntityOrphanMode`
+- [x] `GetEntityOrphanMode`
 - [ ] `GetEntityPopulationType`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
 - [ ] `GetEntityRotation`
@@ -553,7 +553,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `RemoveAllPedWeapons`
 - [ ] `RemoveBlip`
 - [x] `RemoveConvarChangeListener`
-- [ ] `RemoveStateBagChangeHandler`
+- [x] `RemoveStateBagChangeHandler`
 - [ ] `RemoveWeaponComponentFromPed`
 - [ ] `RemoveWeaponFromPed`
 - [ ] `RequestPlayerCommerceSession`
@@ -573,10 +573,10 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `SetConvarServerInfo`
 - [ ] `SetCurrentPedWeapon`
 - [ ] `SetEntityCoords`
-- [ ] `SetEntityDistanceCullingRadius`
+- [x] `SetEntityDistanceCullingRadius`
 - [ ] `SetEntityHeading`
 - [ ] `SetEntityIgnoreRequestControlFilter`
-- [ ] `SetEntityOrphanMode`
+- [x] `SetEntityOrphanMode`
 - [ ] `SetEntityRemoteSyncedScenesAllowed`
 - [ ] `SetEntityRotation`
 - [x] `SetEntityRoutingBucket`
@@ -604,7 +604,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetPedToRagdoll`
 - [ ] `SetPedToRagdollWithFall`
 - [ ] `SetPlayerControl`
-- [ ] `SetPlayerCullingRadius`
+- [x] `SetPlayerCullingRadius`
 - [ ] `SetPlayerInvincible`
 - [ ] `SetPlayerModel`
 - [ ] `SetPlayerName`
@@ -652,7 +652,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `TempBanPlayer`
 - [x] `TriggerClientEventInternal`
 - [x] `TriggerEventInternal`
-- [ ] `TriggerLatentClientEventInternal`
+- [x] `TriggerLatentClientEventInternal`
 - [x] `VerifyPasswordHash`
 - [x] `WasEventCanceled`
 

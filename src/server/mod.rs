@@ -21,7 +21,8 @@ pub(crate) use onesync::{
     ClientStateBagWrite, OrphanMode, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent,
 };
 pub(crate) use script_events::{
-    ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
+    ClientEvent, IncomingEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD,
+    ServerEvent,
 };
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 

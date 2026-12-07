@@ -182,6 +182,22 @@ impl Replication {
         })
     }
 
+    pub(super) fn player_relevant_to(&self, sender: u16, target: u16) -> bool {
+        let Some(entity_id) = self
+            .players
+            .get(&sender)
+            .and_then(|player| player.entity_id)
+        else {
+            return false;
+        };
+        self.players.get(&target).is_some_and(|player| {
+            player
+                .visible
+                .get(&entity_id)
+                .is_some_and(|scope| scope.create_frame.is_some())
+        })
+    }
+
     pub(super) fn can_request_control(&self, sender: u16, owner: u16, id: u16) -> bool {
         self.entities.get(&id).is_some_and(|entity| {
             self.peers_share_bucket(sender, owner)

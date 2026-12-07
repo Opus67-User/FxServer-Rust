@@ -17,6 +17,11 @@ const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
+const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
+    ("sv_enablenetworkedsounds", true),
+    ("sv_enablenetworkedphoneexplosions", false),
+    ("sv_enablenetworkedscriptentitystates", true),
+];
 
 pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("gamename", "gta5"),
@@ -103,7 +108,10 @@ impl StartupState {
             | b"sv_enforcesteamauth"
             | b"sv_statebagstrictmode"
             | b"resources_usesystemchat"
-            | b"sv_enableneteventreassembly" => {
+            | b"sv_enableneteventreassembly"
+            | b"sv_enablenetworkedsounds"
+            | b"sv_enablenetworkedphoneexplosions"
+            | b"sv_enablenetworkedscriptentitystates" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
@@ -318,6 +326,12 @@ impl ServerConfig {
             .entry(LATENT_EVENTS_ENABLED.into())
             .or_insert_with(|| "true".into());
         *latent_events = console_bool(latent_events).to_string();
+        for (name, default) in GAME_EVENT_CONVARS {
+            let value = variables
+                .entry(name.to_owned())
+                .or_insert_with(|| default.to_string());
+            *value = console_bool(value).to_string();
+        }
         variables.insert(
             "resources_usesystemchat".into(),
             self.use_system_chat().to_string(),

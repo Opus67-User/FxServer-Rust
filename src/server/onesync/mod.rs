@@ -21,7 +21,7 @@ use crate::config::SharedStartupState;
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
-pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
+pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
 pub(crate) use world::{
     ClientStateBagWrite, Entity as ScriptEntity, OrphanMode, ScriptWorld, SpawnKind, WorldEvent,
 };
@@ -168,20 +168,23 @@ impl OneSync {
         codec::encode_acks(batch.frame, &batch.acks, false)
     }
 
-    pub(super) fn game_event<'a>(
+    pub(super) fn can_route_game_event(
         &self,
         sender: u16,
         target: u16,
-        body: &'a [u8],
-    ) -> Option<(&'a [u8], &'static str)> {
-        let event = events::GameEvent::read(body)?;
-        (sender != target
-            && self.peers_share_bucket(sender, target)
-            && event.targets(target)
+        event: &GameEvent<'_>,
+    ) -> bool {
+        event.targets(target)
+            && self.game_event_in_scope(sender, target)
             && event
                 .vehicle
-                .is_none_or(|id| self.replication.can_request_control(sender, target, id)))
-        .then(|| (event.event(), event.name))
+                .is_none_or(|id| self.replication.can_request_control(sender, target, id))
+    }
+
+    pub(super) fn game_event_in_scope(&self, sender: u16, target: u16) -> bool {
+        sender != target
+            && self.peers_share_bucket(sender, target)
+            && self.replication.player_relevant_to(sender, target)
     }
 
     pub(super) fn pistol_impact(&self, player: u16, body: &[u8]) -> Option<[f32; 3]> {
