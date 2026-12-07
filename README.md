@@ -66,6 +66,13 @@ start_resources = ["example"]
 feature_enabled = "true"
 ```
 
+Use `system_resources_dir` to point to an existing FXServer installation's
+`citizen/system_resources` directory. When omitted, the server looks for
+`citizen/system_resources` alongside the configured resource directory.
+The stock files come from the FXServer installation. Use `ensure chat` to start
+its Lua chat resource. `monitor`, `yarn`, and `webpack` require the JavaScript
+server runtime. See the [system resource policy and checks](docs/native-compatibility.md#bundled-system-resources).
+
 With `server.cfg` and `resources` in the repository root, let Cargo start
 the server with the FXServer-style configuration.
 

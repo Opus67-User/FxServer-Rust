@@ -63,8 +63,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let world = onesync
         .as_mut()
         .map(|onesync| onesync.create_script_world());
-    let catalog =
-        ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
+    let catalog = ResourceCatalog::from_config(config)?;
     let endpoints = endpoints::Bound::bind(config).await?;
     let voice = config.local_voice.then(voice::Voice::default);
     let voice_tls = config

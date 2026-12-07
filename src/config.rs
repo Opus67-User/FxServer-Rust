@@ -335,6 +335,7 @@ pub(crate) struct ServerConfig {
     local_onesync_extended_ids: bool,
     pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
+    pub(crate) system_resources_dir: Option<PathBuf>,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
     pub(crate) start_resources: Vec<String>,
@@ -373,6 +374,7 @@ impl Default for ServerConfig {
             mapname: None,
             max_clients: None,
             resources_dir: PathBuf::from("resources"),
+            system_resources_dir: None,
             server_root: PathBuf::from("."),
             start_resources: Vec::new(),
             startup_commands: Vec::new(),
@@ -439,6 +441,12 @@ impl ServerConfig {
 
         if config.resources_dir.is_relative() {
             config.resources_dir = directory.join(&config.resources_dir);
+        }
+
+        if let Some(path) = config.system_resources_dir.as_mut()
+            && path.is_relative()
+        {
+            *path = directory.join(&*path);
         }
 
         if let Some(path) = config.onesync_dictionary.as_mut()
@@ -589,6 +597,13 @@ impl ServerConfig {
         ensure!(
             !self.resources_dir.to_string_lossy().trim().is_empty(),
             "resources_dir cannot be blank"
+        );
+
+        ensure!(
+            self.system_resources_dir
+                .as_ref()
+                .is_none_or(|path| !path.to_string_lossy().trim().is_empty()),
+            "system_resources_dir cannot be blank"
         );
 
         let mut names = HashSet::new();
