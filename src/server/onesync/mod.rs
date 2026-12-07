@@ -1,3 +1,4 @@
+mod arrays;
 mod codec;
 pub(super) mod control;
 mod events;
@@ -7,21 +8,38 @@ mod replication;
 pub(super) mod state_bags;
 mod world;
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use anyhow::Result;
 
-use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
+use crate::config::SharedStartupState;
 
-pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
-pub(crate) use world::{Entity as ScriptEntity, ScriptWorld, WorldEvent};
+use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
+use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
+
+pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
+pub(crate) use world::{
+    ClientStateBagWrite, Entity as ScriptEntity, OrphanMode, ScriptWorld, SpawnKind, WorldEvent,
+};
+
+pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
+
+#[cfg(test)]
+pub(super) use codec::encode_test_clone_bits;
+pub(super) use world::RpcTarget;
 
 pub(super) struct OneSync {
+    arrays: arrays::Arrays,
     dictionary: Dictionary,
-    objects: ObjectIds,
+    objects: Arc<Mutex<ObjectIds>>,
     replication: Replication,
     population: Option<population::Population>,
     player_capacity: u16,
+    state_bag_ingress: StateBagIngress,
 }
 
 impl OneSync {
@@ -29,33 +47,54 @@ impl OneSync {
         dictionary_path: &Path,
         population_enabled: bool,
         player_capacity: u16,
+        state: SharedStartupState,
     ) -> Result<Self> {
         let mut replication = Replication::default();
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
         Ok(Self {
+            arrays: arrays::Arrays::default(),
             dictionary: Dictionary::load(dictionary_path)?,
-            objects: ObjectIds::default(),
+            objects: Arc::default(),
             replication,
             population: population_enabled.then(population::Population::default),
             player_capacity,
+            state_bag_ingress: StateBagIngress::new(state),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test(player_capacity: u16) -> Self {
         Self {
+            arrays: arrays::Arrays::default(),
             dictionary: Dictionary::for_test(),
-            objects: ObjectIds::default(),
+            objects: Arc::default(),
             replication: Replication::default(),
             population: None,
             player_capacity,
+            state_bag_ingress: StateBagIngress::new(crate::config::StartupState::new(
+                &crate::config::ServerConfig::default(),
+            )),
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn enable_population_for_test(&mut self) {
+        self.population = Some(population::Population::default());
+    }
+
     pub(super) fn set_script_world(&mut self, world: ScriptWorld) {
+        self.objects = world.object_ids();
         self.replication.set_script_world(world);
+    }
+
+    pub(super) fn process_world(&mut self, now: u64) {
+        self.replication.process_world(now);
+    }
+
+    pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
+        self.replication.rpc_target(handle)
     }
 
     pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {
@@ -67,12 +106,38 @@ impl OneSync {
     }
 
     pub(super) fn remove_peer(&mut self, player: u16) {
-        for (vehicle, owner) in self.replication.remove_peer(player) {
-            self.objects.transfer(vehicle, player, owner);
+        let transfers = self.replication.remove_peer(player);
+        let mut objects = self.objects.lock().expect("OneSync object ID lock");
+        for (vehicle, owner) in transfers {
+            objects.transfer(vehicle, player, owner);
         }
-        self.objects.remove_player(player);
+        objects.remove_player(player);
+        drop(objects);
+        self.arrays.remove_player(player);
         if let Some(population) = &mut self.population {
             population.remove(player);
+        }
+    }
+
+    pub(super) fn receive_array_update(&mut self, player: u16, body: &[u8]) {
+        if let Some(bucket) = self.replication.player_bucket(player) {
+            self.arrays
+                .receive(player, bucket, control::clock_millis(), body);
+        }
+    }
+
+    pub(super) fn prune_arrays(&mut self) {
+        if self.arrays.has_elements() {
+            let active_buckets = self.replication.active_buckets();
+            self.arrays.prune(|bucket| active_buckets.contains(&bucket));
+        }
+    }
+
+    pub(super) fn send_array_updates(&mut self, player: u16, send: impl FnMut(&[u8]) -> bool) {
+        if self.arrays.has_elements()
+            && let Some(bucket) = self.replication.player_bucket(player)
+        {
+            self.arrays.send(player, bucket, send);
         }
     }
 
@@ -84,37 +149,50 @@ impl OneSync {
             })
     }
 
+    pub(super) fn resend_population_snapshot(&mut self, player: u16) {
+        if let Some(population) = &mut self.population {
+            population.resend_snapshot(player);
+        }
+    }
+
     pub(super) fn grant(&mut self, player: u16, count: usize) -> Vec<u8> {
-        let count = count.min(self.objects.remaining_share(player, self.player_capacity));
-        self.objects
-            .grant(player, count, |id| self.replication.id_is_pending(id))
+        let mut objects = self.objects.lock().expect("OneSync object ID lock");
+        let count = count.min(objects.remaining_share(player, self.player_capacity));
+        objects.grant(player, count, |id| self.replication.id_is_pending(id))
     }
 
     pub(super) fn route(&mut self, player: u16, payload: &[u8]) -> Option<Vec<u8>> {
         let packet = codec::decode_client(payload, false, &self.dictionary)?;
-        let batch = self
-            .replication
-            .handle(player, packet, |id| self.objects.owns(player, id))?;
+        let batch = self.replication.handle(player, packet, |id| {
+            self.objects
+                .lock()
+                .expect("OneSync object ID lock")
+                .owns(player, id)
+        })?;
+        let mut objects = self.objects.lock().expect("OneSync object ID lock");
         for (object, owner) in batch.transfers {
-            self.objects.transfer(object, player, owner);
+            objects.transfer(object, player, owner);
         }
         codec::encode_acks(batch.frame, &batch.acks, false)
     }
 
-    pub(super) fn game_event<'a>(
+    pub(super) fn can_route_game_event(
         &self,
         sender: u16,
         target: u16,
-        body: &'a [u8],
-    ) -> Option<(&'a [u8], &'static str)> {
-        let event = events::GameEvent::read(body)?;
-        (sender != target
-            && self.peers_share_bucket(sender, target)
-            && event.targets(target)
+        event: &GameEvent<'_>,
+    ) -> bool {
+        event.targets(target)
+            && self.game_event_in_scope(sender, target)
             && event
                 .vehicle
-                .is_none_or(|id| self.replication.can_request_control(sender, target, id)))
-        .then(|| (event.event(), event.name))
+                .is_none_or(|id| self.replication.can_request_control(sender, target, id))
+    }
+
+    pub(super) fn game_event_in_scope(&self, sender: u16, target: u16) -> bool {
+        sender != target
+            && self.peers_share_bucket(sender, target)
+            && self.replication.player_relevant_to(sender, target)
     }
 
     pub(super) fn pistol_impact(&self, player: u16, body: &[u8]) -> Option<[f32; 3]> {
@@ -127,6 +205,26 @@ impl OneSync {
         recipients: impl Iterator<Item = &'a state_bags::SentBags>,
     ) {
         self.replication.reap_state_bags(recipients);
+    }
+
+    pub(super) fn receive_state_bag(
+        &self,
+        player: u16,
+        budget: &mut PeerBudget,
+        legacy: bool,
+        body: &[u8],
+    ) -> PacketDecision {
+        let decision = self
+            .state_bag_ingress
+            .check(budget, legacy, body.len(), Instant::now());
+        if decision == PacketDecision::Accept
+            && !legacy
+            && let Some(packet) = StateBagPacket::parse_v2(body)
+            && let Some(slot) = control::slot_id(player)
+        {
+            self.replication.queue_state_bag_write(player, slot, packet);
+        }
+        decision
     }
 
     pub(super) fn state_bag_updates(

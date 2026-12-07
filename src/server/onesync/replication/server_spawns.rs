@@ -1,0 +1,110 @@
+use super::{BitOutput, NODE_COUNT, NodeData, ServerSpawn, SpawnKind, SyncTree, entity_schema};
+
+const MISSION_POPULATION_TYPE: usize = 7;
+
+impl SyncTree {
+    pub(super) fn server_spawn(spawn: &ServerSpawn, timestamp: u32) -> Self {
+        let mut nodes = [const { None }; NODE_COUNT];
+        let [x, y, z, heading] = spawn.transform;
+        let (sector_x, offset_x) = sector_axis(x, 512.0, 54.0);
+        let (sector_y, offset_y) = sector_axis(y, 512.0, 54.0);
+        let (sector_z, offset_z) = sector_axis(z + 1700.0, 0.0, 69.0);
+        nodes[16] = Some(node(&[(10, sector_x), (10, sector_y), (6, sector_z)]));
+
+        let orientation = heading_components(heading);
+        if let SpawnKind::Object { dynamic } = spawn.kind {
+            nodes[0] = Some(node(&[
+                (5, 4),
+                (32, spawn.model as usize),
+                (1, usize::from(dynamic)),
+                (6, 0),
+            ]));
+            nodes[2] = Some(node(&[(8, 4), (5, 0)]));
+            nodes[17] = Some(node(&[
+                (1, 1),
+                (20, offset(offset_x, 20)),
+                (20, offset(offset_y, 20)),
+                (20, offset(offset_z, 20)),
+            ]));
+            nodes[18] = Some(node(&[
+                (1, 0),
+                orientation[0],
+                orientation[1],
+                orientation[2],
+                orientation[3],
+            ]));
+        } else {
+            nodes[0] = Some(node(&[
+                (32, spawn.model as usize),
+                (4, MISSION_POPULATION_TYPE),
+                (16, usize::from(spawn.random_seed)),
+                (1, 0),
+                (19, 1000),
+                (3, 2),
+                (32, timestamp as usize),
+                (3, 0),
+            ]));
+            if matches!(
+                spawn.kind,
+                SpawnKind::Automobile | SpawnKind::Helicopter | SpawnKind::Trailer
+            ) {
+                nodes[1] = Some(node(&[(1, 1)]));
+            }
+            nodes[17] = Some(node(&[
+                (12, offset(offset_x, 12)),
+                (12, offset(offset_y, 12)),
+                (12, offset(offset_z, 12)),
+            ]));
+            nodes[18] = Some(node(&orientation));
+        }
+
+        if spawn.resource != 0 {
+            nodes[9] = Some(node(&[
+                (1, 1),
+                (32, spawn.resource as usize),
+                (32, timestamp as usize),
+                (2, 0),
+                (32, 12),
+                (4, 0),
+            ]));
+        }
+
+        Self {
+            nodes,
+            ..Self::empty(entity_schema(spawn.kind.wire_type()).expect("server spawn schema"))
+        }
+    }
+}
+
+fn heading_components(heading: f32) -> [(usize, usize); 4] {
+    let (sine, cosine) = (heading.to_radians() * 0.5).sin_cos();
+    let (largest, remaining) = if cosine.abs() > sine.abs() {
+        (3, sine.copysign(sine * cosine))
+    } else {
+        (2, cosine.copysign(sine * cosine))
+    };
+    let half_range = std::f32::consts::FRAC_1_SQRT_2;
+    let component = ((remaining + half_range) / (2.0 * half_range) * 2047.0).round() as usize;
+    [(2, largest), (11, 1024), (11, 1024), (11, component)]
+}
+
+fn sector_axis(value: f32, origin: f32, width: f32) -> (usize, f32) {
+    let index = (f64::from(value) / f64::from(width) + f64::from(origin)) as usize;
+    let relative = value - (index as f32 - origin) * width;
+    (index, relative / width)
+}
+
+fn offset(ratio: f32, resolution: usize) -> usize {
+    (ratio * ((1 << resolution) - 1) as f32) as usize
+}
+
+fn node(fields: &[(usize, usize)]) -> NodeData {
+    let mut bits = BitOutput::default();
+    for &(width, value) in fields {
+        bits.write(width, value);
+    }
+    NodeData {
+        bits: bits.bytes,
+        len: bits.offset,
+    }
+}

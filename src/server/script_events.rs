@@ -2,8 +2,13 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
+use crate::config::SharedStartupState;
+
+use super::PlayerSnapshot;
+
 pub(crate) const MAX_EVENT_NAME: usize = 1024;
 pub(crate) const MAX_EVENT_PAYLOAD: usize = 384 * 1024;
+pub(crate) const MAX_LATENT_EVENT_PAYLOAD: usize = 1024 * 1024;
 
 pub(crate) struct ClientEvent {
     pub(crate) source: u16,
@@ -11,12 +16,36 @@ pub(crate) struct ClientEvent {
     pub(crate) payload: Vec<u8>,
 }
 
+pub(crate) enum IncomingEvent {
+    Resource(ClientEvent),
+    Game {
+        name: &'static [u8],
+        arguments: Vec<u8>,
+        relay: GameEventRelay,
+    },
+}
+
+pub(crate) struct GameEventRelay {
+    pub(crate) source: PlayerSnapshot,
+    pub(super) targets: Vec<PlayerSnapshot>,
+    pub(super) name: &'static str,
+    pub(super) event: Vec<u8>,
+}
+
 pub(crate) enum ServerEvent {
+    RelayGame(GameEventRelay),
     Resource {
         target: Option<u16>,
         name: Vec<u8>,
         payload: Vec<u8>,
     },
+    Latent {
+        target: Option<u16>,
+        name: Vec<u8>,
+        payload: Vec<u8>,
+        bps: i32,
+    },
+    EntityRpc(EntityRpc),
     CreateVehicle {
         target: u16,
         resource: u32,
@@ -28,9 +57,85 @@ pub(crate) enum ServerEvent {
     },
 }
 
+pub(crate) struct EntityRpc {
+    pub(crate) handle: i32,
+    pub(crate) resource: u32,
+    pub(crate) operation: EntityRpcOperation,
+}
+
+pub(crate) enum EntityRpcOperation {
+    Coordinates([f32; 3], [bool; 4]),
+    Heading(f32),
+    Rotation([f32; 3], i32, bool),
+    Velocity([f32; 3]),
+    Freeze(bool),
+}
+
+impl EntityRpcOperation {
+    pub(super) fn encode(self, resource: u32, context: u32) -> Vec<u8> {
+        let hash: u64 = match self {
+            Self::Coordinates(..) => 0x0684_3da7_060a_026b,
+            Self::Heading(_) => 0x8e25_30aa_8ada_980e,
+            Self::Rotation(..) => 0x8524_a8b0_171d_5e07,
+            Self::Velocity(_) => 0x1c99_bb7b_6e96_d16f,
+            Self::Freeze(_) => 0x428c_a6db_d109_4446,
+        };
+        let mut data = Vec::with_capacity(33);
+        data.extend(hash.to_le_bytes());
+        data.extend(resource.to_le_bytes());
+        data.extend(context.to_le_bytes());
+
+        match self {
+            Self::Coordinates(position, flags) => {
+                data.extend(position.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(flags.map(u8::from));
+            }
+            Self::Heading(heading) => data.extend(heading.to_le_bytes()),
+            Self::Rotation(euler, order, check) => {
+                data.extend(euler.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(order.to_le_bytes());
+                data.push(u8::from(check));
+            }
+            Self::Velocity(velocity) => {
+                data.extend(velocity.into_iter().flat_map(f32::to_le_bytes))
+            }
+            Self::Freeze(frozen) => data.push(u8::from(frozen)),
+        }
+        data
+    }
+}
+
 pub(super) struct GameEvents {
-    pub(super) incoming: mpsc::Sender<ClientEvent>,
+    pub(super) incoming: mpsc::Sender<IncomingEvent>,
     pub(super) outgoing: mpsc::Receiver<ServerEvent>,
+    pub(super) state: SharedStartupState,
+}
+
+pub(super) struct GameEventBudget {
+    last: Instant,
+    tokens: f64,
+}
+
+impl Default for GameEventBudget {
+    fn default() -> Self {
+        Self {
+            last: Instant::now(),
+            tokens: 300.0,
+        }
+    }
+}
+
+impl GameEventBudget {
+    pub(super) fn consume(&mut self, now: Instant) -> bool {
+        self.tokens =
+            (self.tokens + now.duration_since(self.last).as_secs_f64() * 200.0).min(300.0);
+        self.last = now;
+        if self.tokens < 1.0 {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
 }
 
 pub(super) fn split_client_event(body: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -44,9 +149,18 @@ pub(super) fn split_client_event(body: &[u8]) -> Option<(&[u8], &[u8])> {
         .then_some((name, payload))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ResourceEventDecision {
+    Accept,
+    Throttle,
+    Flood,
+    ByteLimit,
+}
+
 pub(super) struct EventBudget {
     last: Instant,
     events: f64,
+    overflow: f64,
     bytes: f64,
 }
 
@@ -55,24 +169,67 @@ impl Default for EventBudget {
         Self {
             last: Instant::now(),
             events: 200.0,
+            overflow: 300.0,
             bytes: MAX_EVENT_PAYLOAD as f64,
         }
     }
 }
 
 impl EventBudget {
-    pub(super) fn consume(&mut self, name: &[u8], payload: &[u8]) -> bool {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.last).as_secs_f64();
+    pub(super) fn consume(&mut self, now: Instant, length: usize) -> ResourceEventDecision {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
         self.last = now;
         self.events = (self.events + elapsed * 50.0).min(200.0);
+        self.overflow = (self.overflow + elapsed * 75.0).min(300.0);
         self.bytes = (self.bytes + elapsed * (128 * 1024) as f64).min(MAX_EVENT_PAYLOAD as f64);
-        let length = (name.len() + payload.len()) as f64;
-        if self.events < 1.0 || self.bytes < length {
-            return false;
+        if self.events < 1.0 {
+            if self.overflow < 1.0 {
+                return ResourceEventDecision::Flood;
+            }
+            self.overflow -= 1.0;
+            return ResourceEventDecision::Throttle;
         }
         self.events -= 1.0;
+        let length = length as f64;
+        if self.bytes < length {
+            return ResourceEventDecision::ByteLimit;
+        }
         self.bytes -= length;
-        true
+        ResourceEventDecision::Accept
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn distinguishes_resource_event_throttling_flood_and_size_rejection() {
+        let mut budget = EventBudget::default();
+        let now = budget.last;
+        for _ in 0..200 {
+            assert_eq!(budget.consume(now, 4), ResourceEventDecision::Accept);
+        }
+        for _ in 0..300 {
+            assert_eq!(budget.consume(now, 4), ResourceEventDecision::Throttle);
+        }
+        assert_eq!(budget.consume(now, 4), ResourceEventDecision::Flood);
+        let refill = now + Duration::from_secs(1);
+        assert_eq!(budget.consume(refill, 4), ResourceEventDecision::Accept);
+
+        let mut budget = EventBudget::default();
+        let now = budget.last;
+        assert_eq!(
+            budget.consume(now, MAX_EVENT_PAYLOAD),
+            ResourceEventDecision::Accept
+        );
+        assert_eq!(budget.consume(now, 4), ResourceEventDecision::ByteLimit);
+        assert_eq!(budget.events, 198.0);
+        assert_eq!(budget.overflow, 300.0);
+        assert_eq!(
+            budget.consume(now + Duration::from_secs(1), 4),
+            ResourceEventDecision::Accept
+        );
     }
 }

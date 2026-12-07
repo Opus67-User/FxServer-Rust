@@ -1,4 +1,5 @@
 const MAX_OBJECT_ID: u16 = (1 << 13) - 1;
+pub(super) const SERVER_OBJECT_SLOT: u16 = u16::MAX;
 const HIGHEST_SLOT: u8 = 128;
 const RESERVED_SLOT: u8 = 31;
 
@@ -45,6 +46,18 @@ impl ObjectIds {
             }
         }
         encode_ranges(&granted)
+    }
+
+    pub(super) fn reserve_server(&mut self, pending: impl Fn(u16) -> bool) -> Option<u16> {
+        let id = (1..=MAX_OBJECT_ID)
+            .rev()
+            .find(|&id| self.owners[usize::from(id)] == 0 && !pending(id))?;
+        self.owners[usize::from(id)] = SERVER_OBJECT_SLOT;
+        Some(id)
+    }
+
+    pub(super) fn release_server(&mut self, id: u16) {
+        self.transfer(id, SERVER_OBJECT_SLOT, 0);
     }
 
     pub(crate) fn owns(&self, owner: u16, id: u16) -> bool {

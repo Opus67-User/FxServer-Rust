@@ -34,6 +34,8 @@ damage with 200 ms nominal round-trip delay and 1% configured UDP loss.
 See the [driving probe and results](docs/local-onesync.md#vehicle-control-and-weapons-under-delay).
 The [Lua gameplay probe](docs/onesync-lua-gameplay.md) verifies client/server events,
 vehicle creation, routing buckets and server-written state bags with two clients.
+Set `local_voice = true` to enable the experimental loopback Mumble voice
+listener. [Configuration and automated checks](docs/local-mumble-voice.md)
 
 ### Run with Cargo
 

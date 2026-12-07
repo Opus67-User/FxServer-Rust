@@ -20,6 +20,12 @@ use subtle::ConstantTimeEq;
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
+const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
+const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
+    ("sv_enablenetworkedsounds", true),
+    ("sv_enablenetworkedphoneexplosions", false),
+    ("sv_enablenetworkedscriptentitystates", true),
+];
 
 pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("gamename", "gta5"),
@@ -140,10 +146,21 @@ impl StartupState {
         value.map(Vec::as_slice)
     }
 
+    pub(crate) fn latent_events_enabled(&self) -> bool {
+        self.convar(LATENT_EVENTS_ENABLED.as_bytes()) == Some(b"true")
+    }
+
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
-            b"sv_enhancedhostsupport" | b"sv_enforcesteamauth" | b"resources_usesystemchat" => {
+            b"sv_enhancedhostsupport"
+            | b"sv_enforcesteamauth"
+            | b"sv_statebagstrictmode"
+            | b"resources_usesystemchat"
+            | b"sv_enableneteventreassembly"
+            | b"sv_enablenetworkedsounds"
+            | b"sv_enablenetworkedphoneexplosions"
+            | b"sv_enablenetworkedscriptentitystates" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
@@ -295,6 +312,7 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     players_token: PlayersToken,
     pub(crate) local_game: bool,
+    pub(crate) local_voice: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
     pub(crate) onesync_dictionary: Option<PathBuf>,
@@ -320,6 +338,7 @@ impl Default for ServerConfig {
             udp_endpoints: Vec::new(),
             players_token: PlayersToken(None),
             local_game: false,
+            local_voice: false,
             local_onesync: false,
             local_onesync_population: false,
             onesync_dictionary: None,
@@ -449,6 +468,20 @@ impl ServerConfig {
         }
         let value = console_bool(&variables["sv_enforcesteamauth"]);
         variables.insert("sv_enforcesteamauth".into(), value.to_string());
+        let strict = variables
+            .get("sv_statebagstrictmode")
+            .is_some_and(|value| console_bool(value));
+        variables.insert("sv_statebagstrictmode".into(), strict.to_string());
+        let latent_events = variables
+            .entry(LATENT_EVENTS_ENABLED.into())
+            .or_insert_with(|| "true".into());
+        *latent_events = console_bool(latent_events).to_string();
+        for (name, default) in GAME_EVENT_CONVARS {
+            let value = variables
+                .entry(name.to_owned())
+                .or_insert_with(|| default.to_string());
+            *value = console_bool(value).to_string();
+        }
         variables.insert(
             "resources_usesystemchat".into(),
             self.use_system_chat().to_string(),
@@ -476,6 +509,10 @@ impl ServerConfig {
         ensure!(
             !self.local_onesync || self.local_game,
             "local_onesync requires local_game"
+        );
+        ensure!(
+            !self.local_voice || self.local_game,
+            "local_voice requires local_game"
         );
         ensure!(
             !self.local_onesync || self.onesync_dictionary.is_some(),

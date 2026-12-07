@@ -251,6 +251,33 @@ The scope is client-owned entities in a single local session. Public
 admission, routing buckets, other entity classes, and larger OneSync modes
 remain on the [roadmap](../TODO.md).
 
+## Population grid updates
+
+The local OneSync population grid gives each routing bucket its own
+sector ownership. A peer can acquire a free sector after covering it
+for at least 100 ms. Moving out of coverage frees the corresponding
+slot without moving the peer's other slots. Bucket changes and
+disconnects release old ownership. Disabling population for a bucket
+clears its peers' grids. Re-enabling population starts a new acquisition
+period for that bucket.
+
+The server sends the 32-entry snapshot and four-byte slot changes in
+reliable `msgWorldGrid3` packets on ENet channel 1. Packet offsets are
+relative to the recipient's grid. The server sends a new snapshot when
+the recipient's bucket changes and after a failed ENet enqueue.
+[Pinned world-grid implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L2219)
+
+Run `cargo test --locked population` to exercise the exact 100 ms
+eligibility window, position bounds, stable slots, reassignments after a
+bucket move or disconnect, and bucket-scoped clearing and re-enable.
+The ENet test admits a loopback client, creates a positioned player clone
+and checks its empty snapshot, 25 sector updates and a cleared grid on
+the production transport. Rust clears grid allocations directly when
+population is disabled. The pinned GTA grid update follows player focus
+and the stock request-control path checks the bucket population setting.
+The stock and GTA V comparison
+of live population toggles and ownership migration remains open.
+
 ## Pending live verification
 
 Vehicle and pedestrian streaming uses a 424-unit entry radius and a 480-unit

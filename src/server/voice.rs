@@ -1,0 +1,401 @@
+mod listener;
+mod protocol;
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use tokio::sync::{mpsc, watch};
+
+use super::PlayerSnapshot;
+use protocol::*;
+
+pub(super) use listener::{MixedListener, tls};
+
+const MAX_CHANNELS: usize = 256;
+const MAX_BANDWIDTH: u32 = 72_000;
+const MAX_PENDING_PACKETS: usize = 96;
+
+#[derive(Clone, Default)]
+pub(crate) struct Voice(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    channels: BTreeMap<u32, Channel>,
+    players: BTreeMap<u16, Member>,
+    next_channel: u32,
+    next_session: u32,
+}
+
+struct Channel {
+    name: String,
+    temporary: bool,
+}
+
+struct Member {
+    identity: PlayerSnapshot,
+    session: u32,
+    name: String,
+    channel: u32,
+    mute: bool,
+    self_mute: bool,
+    self_deaf: bool,
+    outgoing: mpsc::Sender<Packet>,
+    closing: watch::Sender<bool>,
+}
+
+struct Connection {
+    lease: Lease,
+    outgoing: mpsc::Receiver<Packet>,
+    closing: watch::Receiver<bool>,
+    welcome: Vec<Packet>,
+}
+
+struct Lease {
+    voice: Voice,
+    player: u16,
+    session: u32,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut state = self.voice.state();
+        if state
+            .players
+            .get(&self.player)
+            .is_some_and(|member| member.session == self.session)
+        {
+            state.remove(self.player);
+        }
+    }
+}
+
+impl Voice {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn create_channel(&self, id: i32) {
+        if id != 0 {
+            self.state()
+                .create_channel(format!("Game Channel {id}"), false);
+        }
+    }
+
+    pub(crate) fn player_muted(&self, player: i32) -> bool {
+        u16::try_from(player)
+            .ok()
+            .and_then(|id| {
+                self.state()
+                    .players
+                    .get(&id)
+                    .map(|member| member.identity.id().is_some() && member.mute)
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn set_player_muted(&self, player: i32, muted: bool) {
+        let Ok(player) = u16::try_from(player) else {
+            return;
+        };
+        let mut state = self.state();
+        let Some(member) = state.players.get_mut(&player) else {
+            return;
+        };
+        if member.identity.id().is_none() || member.mute == muted {
+            return;
+        }
+        member.mute = muted;
+        let update = encode(
+            USER_STATE,
+            UserState {
+                session: Some(member.session),
+                mute: Some(muted),
+                ..Default::default()
+            },
+        );
+        state.broadcast(&update);
+    }
+
+    fn connect(&self, identity: PlayerSnapshot, name: String) -> Result<Connection, Reject> {
+        let Some(player) = identity.id() else {
+            return Err(invalid_player());
+        };
+        let mut keys = [0; 48];
+        getrandom::fill(&mut keys).map_err(|_| Reject {
+            kind: 0,
+            reason: "Voice could not initialize".into(),
+        })?;
+        let mut state = self.state();
+        if let Some(previous) = state.players.get(&player) {
+            if previous.identity.id().is_some() {
+                return Err(Reject {
+                    kind: 5,
+                    reason: "Player already has a voice connection".into(),
+                });
+            }
+            state.remove(player);
+        }
+        state.next_session = state.next_session.checked_add(1).ok_or_else(|| Reject {
+            kind: 6,
+            reason: "Voice sessions exhausted".into(),
+        })?;
+        let session = state.next_session;
+        let (send, outgoing) = mpsc::channel(MAX_PENDING_PACKETS);
+        let (close, closing) = watch::channel(false);
+        let mut welcome = vec![
+            encode(
+                CRYPT_SETUP,
+                CryptSetup {
+                    key: keys[..16].to_vec(),
+                    client_nonce: keys[16..32].to_vec(),
+                    server_nonce: keys[32..].to_vec(),
+                },
+            ),
+            encode(
+                CODEC_VERSION,
+                CodecVersion {
+                    alpha: 0,
+                    beta: 0,
+                    prefer_alpha: false,
+                    opus: Some(true),
+                },
+            ),
+            channel_packet(0, "Root", false),
+        ];
+        welcome.extend(
+            state
+                .channels
+                .iter()
+                .map(|(&id, channel)| channel_packet(id, &channel.name, channel.temporary)),
+        );
+        welcome.extend(
+            state
+                .players
+                .values()
+                .filter(|member| member.identity.id().is_some())
+                .map(Member::state_packet),
+        );
+        let member = Member {
+            identity,
+            session,
+            name,
+            channel: 0,
+            mute: false,
+            self_mute: false,
+            self_deaf: false,
+            outgoing: send,
+            closing: close,
+        };
+        let joined = member.state_packet();
+        state.broadcast(&joined);
+        welcome.push(joined);
+        welcome.push(encode(
+            SERVER_SYNC,
+            ServerSync {
+                session,
+                max_bandwidth: MAX_BANDWIDTH,
+            },
+        ));
+        state.players.insert(player, member);
+        Ok(Connection {
+            lease: Lease {
+                voice: self.clone(),
+                player,
+                session,
+            },
+            outgoing,
+            closing,
+            welcome,
+        })
+    }
+}
+
+impl Lease {
+    fn active(&self) -> bool {
+        self.voice
+            .state()
+            .players
+            .get(&self.player)
+            .is_some_and(|member| member.session == self.session && member.identity.id().is_some())
+    }
+
+    fn update(&self, update: UserState) {
+        if update
+            .session
+            .is_some_and(|session| session != self.session)
+        {
+            return;
+        }
+        let mut state = self.voice.state();
+        let proposed_channel = update
+            .channel_id
+            .filter(|id| *id == 0 || state.channels.contains_key(id));
+        let Some(member) = state.players.get_mut(&self.player) else {
+            return;
+        };
+        if member.session != self.session || member.identity.id().is_none() {
+            return;
+        }
+        let old_channel = member.channel;
+        if let Some(channel) = proposed_channel {
+            member.channel = channel;
+        }
+        if let Some(mute) = update.self_mute {
+            member.self_mute = mute;
+        }
+        if let Some(deaf) = update.self_deaf {
+            member.self_deaf = deaf;
+        }
+        let changed = member.state_packet();
+        state.broadcast(&changed);
+        state.remove_empty_channel(old_channel);
+    }
+
+    fn temporary_channel(&self, request: ChannelState) {
+        let name = request.name;
+        if request.channel_id.is_some()
+            || request.parent != Some(0)
+            || request.temporary != Some(true)
+            || !name
+                .strip_prefix("Game Channel ")
+                .and_then(|id| id.parse::<i32>().ok())
+                .is_some_and(|id| id != 0)
+        {
+            return;
+        }
+        if !self.active() {
+            return;
+        }
+        let channel = self.voice.state().create_channel(name, true);
+        if let Some(channel) = channel {
+            self.update(UserState {
+                channel_id: Some(channel),
+                ..Default::default()
+            });
+            self.voice.state().remove_empty_channel(channel);
+        }
+    }
+
+    fn audio(&self, data: &[u8]) {
+        let state = self.voice.state();
+        let Some(sender) = state.players.get(&self.player) else {
+            return;
+        };
+        if sender.session != self.session
+            || sender.mute
+            || sender.self_mute
+            || sender.self_deaf
+            || sender.identity.id().is_none()
+        {
+            return;
+        }
+        let Some((target, packet)) = relay_audio(self.session, data) else {
+            return;
+        };
+        for (&id, receiver) in &state.players {
+            let addressed = if target == 31 {
+                id == self.player
+            } else {
+                id != self.player && receiver.channel == sender.channel
+            };
+            if addressed && !receiver.self_deaf && receiver.identity.id().is_some() {
+                let _ = receiver.outgoing.try_send(Arc::clone(&packet));
+            }
+        }
+    }
+}
+
+impl State {
+    fn broadcast(&self, packet: &Packet) {
+        for member in self.players.values() {
+            if member.identity.id().is_none() {
+                continue;
+            }
+            if member.outgoing.try_send(Arc::clone(packet)).is_err() {
+                member.closing.send_replace(true);
+            }
+        }
+    }
+
+    fn create_channel(&mut self, name: String, temporary: bool) -> Option<u32> {
+        if let Some((&id, _)) = self
+            .channels
+            .iter()
+            .find(|(_, channel)| channel.name == name)
+        {
+            return Some(id);
+        }
+        if self.channels.len() >= MAX_CHANNELS {
+            return None;
+        }
+        self.next_channel = self.next_channel.checked_add(1)?;
+        let id = self.next_channel;
+        self.broadcast(&channel_packet(id, &name, temporary));
+        self.channels.insert(id, Channel { name, temporary });
+        Some(id)
+    }
+
+    fn remove(&mut self, player: u16) {
+        if let Some(member) = self.players.remove(&player) {
+            member.closing.send_replace(true);
+            self.broadcast(&encode(
+                USER_REMOVE,
+                UserRemove {
+                    session: member.session,
+                },
+            ));
+            self.remove_empty_channel(member.channel);
+        }
+    }
+
+    fn remove_empty_channel(&mut self, id: u32) {
+        if self
+            .channels
+            .get(&id)
+            .is_some_and(|channel| channel.temporary)
+            && !self.players.values().any(|member| member.channel == id)
+        {
+            self.channels.remove(&id);
+            self.broadcast(&encode(CHANNEL_REMOVE, ChannelRemove { channel_id: id }));
+        }
+    }
+}
+
+impl Member {
+    fn state_packet(&self) -> Packet {
+        encode(
+            USER_STATE,
+            UserState {
+                session: Some(self.session),
+                name: Some(self.name.clone()),
+                channel_id: Some(self.channel),
+                mute: Some(self.mute),
+                self_mute: Some(self.self_mute),
+                self_deaf: Some(self.self_deaf),
+            },
+        )
+    }
+}
+
+fn channel_packet(id: u32, name: &str, temporary: bool) -> Packet {
+    encode(
+        CHANNEL_STATE,
+        ChannelState {
+            channel_id: Some(id),
+            parent: (id != 0).then_some(0),
+            name: name.into(),
+            temporary: Some(temporary),
+        },
+    )
+}
+
+fn invalid_player() -> Reject {
+    Reject {
+        kind: 2,
+        reason: "Voice requires a matching admitted game player".into(),
+    }
+}

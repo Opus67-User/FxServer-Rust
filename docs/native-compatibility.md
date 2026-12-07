@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **122 of 385** canonical natives in
-the Lua runtime. The other 263 are pending.
+The Rust server has named Lua bindings for **199 of 385** canonical natives in
+the Lua runtime. The other 186 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -762,6 +762,28 @@ string, vector, and object markers. A separate local replication test
 verifies that the populated ped and vehicle tables match the named queries.
 Vector-producing natives and the pinned aliases are tracked separately.
 [Fixture and stock records](../tests/fixtures/native-object-results/)
+
+### Live colshape events
+
+The server samples supported OneSync clones with decoded coordinates every
+50 milliseconds while shapes exist. Lua receives `onColshapeEnter(entity,
+shape)` and `onColshapeExit(entity, shape)` with the script entity handle and
+numeric shape ID. Movement, entity type filters, and disappearance change
+membership. A resource stop frees the resource's shapes. Deleting a shape
+during callback dispatch also invalidates pending events for that shape
+generation.
+
+The [pinned FXServer entity feed](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ColshapeEntityFeed.cpp)
+samples entity positions and forwards enter and exit callbacks. Rust runs
+shape comparisons from the script tick and caps one pass at 4,096 transitions.
+The current feed uses the decoded clone position for players, peds, cars,
+and bikes. Attachment-relative positions and GTA V client comparison
+remain open.
+
+Run `cargo test --locked replicated_positions_drive_colshape_lua_events_and_owner_cleanup`
+to feed automobile clone updates into two Lua resources. The test checks
+vertical movement across a sphere, the raw type filter, exit after
+disconnect, and cleanup when the creating resource stops.
 
 ### Colshape natives
 

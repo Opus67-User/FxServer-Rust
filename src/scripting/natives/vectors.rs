@@ -31,6 +31,10 @@ impl Vector {
         }
     }
 
+    pub(super) fn components(self) -> impl Iterator<Item = f32> {
+        self.components.into_iter().take(self.dimensions())
+    }
+
     pub(in crate::scripting) fn tag(self) -> i8 {
         self.tag
     }

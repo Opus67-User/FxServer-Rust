@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 122 of 385 named bindings. The other 263 are pending.** The native
+**The Lua runtime exposes 199 of 385 named bindings. The other 186 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 122 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 199 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -84,7 +84,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
 - [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer and vector results. Seven object-returning hashes and the tested coordinate result forms have stock comparisons. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge) · [Entity coordinates](docs/onesync-lua-gameplay.md#entity-coordinates)
 - [x] Add 23 colshape instantiation, geometry, and query natives with float pointer results for the getters. [Colshape comparison](docs/native-compatibility.md#colshape-natives)
-- [ ] Feed live OneSync entities into colshapes, deliver enter and exit events, and release owned shapes when a resource stops. Compare with two connected clients.
+- [ ] Compare live OneSync colshape enter and exit delivery against FXServer 38781 with two connected GTA V clients. Local tests cover clone movement, altitude, type filters, disconnect, and resource stop. [Live colshape behavior](docs/native-compatibility.md#live-colshape-events)
 - [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
@@ -131,16 +131,43 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Network events and OneSync
 
+The current live baseline is loopback GTA V Legacy 3889 with non-big
+OneSync. The checked items describe implemented behavior in this checkout. See
+[WORKING.md](WORKING.md) for in-progress and reviewed branches before
+claiming an item.
+
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 
-- [ ] Deliver registered client/server events and preserve MessagePack types, sender context, target lists, and broadcast behavior. Verify ordering, registration requirements, and rate limits with two real clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
-- [ ] Deliver latent events with throttling and reassembly. Compare delivery of a large payload, the disabled-reassembly result, and cleanup when a recipient disconnects. [Event reassembly][upstream-reassembly] · [Server event routing][upstream-resources]
-- [ ] Compare entity creation, network IDs, scope, and ownership migration with two clients. Cover which operations are available under the stock OneSync modes and what changes when the owner disconnects. [OneSync state][upstream-onesync]
-- [ ] Implement state bag replication and change-handler lifecycle for global, player, and entity state. Compare recipients, callback arguments, and cleanup when handlers are removed or resources restart. [State bag implementation][upstream-state-bags]
-- [ ] Implement routing buckets and their population and entity lockdown settings. Compare scope when moving players and entities between buckets with two real clients. [OneSync natives][upstream-onesync-natives]
-- [ ] Make the 78 inventoried OneSync RPC entries callable through the appropriate client or entity context. Verify their return values, failure paths, synchronization, and side effects using real connected clients.
-- [ ] Integrate the built-in Mumble server with player sessions. Compare channel creation, mute changes, and reconnect cleanup with two voice-enabled clients. [Voice server natives][upstream-voice]
+### Entity creation, ownership, and scope
+
+- [ ] Compare server-created vehicles and objects, owner assignment, and state bag visibility with two stock GTA V clients. [Implementation and local checks](docs/onesync-server-entities.md)
+- [ ] Compare explicit deletion, orphan modes, owner disconnect and retargeting with stock GTA V clients. [Local lifecycle checks](docs/onesync-server-entities.md)
+- [ ] Compare boat, aircraft, trailer, train, object and door clones with stock clients. Check linked train carriages, controller changes and removal. [Implemented clone schemas](docs/onesync-server-entities.md)
+- [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
+- [ ] Compare culling overrides against stock while crossing the distance and bucket boundaries. Verify the world-grid exception. [Local Lua and clone checks](docs/onesync-wire.md#culling-overrides)
+- [ ] Compare population deltas and bucket transitions, including occupied vehicles and disabled population, with stock clients. [Population wire evidence](docs/local-onesync.md) · [Lockdown branch ready for review](https://github.com/Pandatean/FxServer-Rust/commit/8b2924f)
+- [ ] Compare GTA V network array updates with stock clients. Local ENet tests covered late join, binary payloads, bucket isolation and release on disconnect. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
+- [ ] Expand the OneSync RPC bridge beyond entity transforms and `CreateVehicle`. [Transform payload and owner tests](docs/onesync-transform-rpc.md) Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
+
+### State bags
+
+- [ ] Compare legacy and V2 client-originated state bag writes, ownership changes and stock rate-limit outcomes with real clients. [Local ENet and Lua verification](docs/onesync-lua-gameplay.md#client-state-bag-writes)
+- [ ] Compare live entity and player bags, filters, callback order, scope replay and deletion with stock. [Stock global callback baseline](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
+
+### Network events and voice
+
+- [ ] Extend the stock comparison for registered client/server Lua events. Cover MessagePack, sender context, targeted delivery, broadcasts, registration, ordering and rate limits with two stock clients. [Local event budget evidence](docs/onesync-wire.md#regular-resource-event-limits) [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
+- [ ] Compare bidirectional latent event delivery with stock. Local ENet covers throttling, duplicate fragments, binary data and reconnect. [Local verification](docs/latent-resource-events.md)
+- [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. Compare additional callback families, request-control policy and blocking options with stock clients. [Local cancellable event verification](docs/onesync-game-events.md)
+- [x] Run opt-in local TLS Mumble control and tunneled channel audio for admitted players. Verify channels, mute changes, and reconnect cleanup. [Local voice evidence](docs/local-mumble-voice.md)
+- [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Verify UDP media, proximity, whispers, listeners, and external voice-server coexistence. [Voice server natives][upstream-voice]
+
+### Protocol modes and live verification
+
+- [ ] Integrate the separately reviewed 16-bit OneSync ID mode after verifying the shared object allocator, server-created sync nodes, and vehicle-component event widths. Verify stock big mode and fixed-slot modes with real clients. [Fixed-slot handshake and ENet test](https://github.com/Pandatean/FxServer-Rust/commit/36238a9)
+- [ ] Compare the clone acknowledgment styles with two stock GTA V clients under induced packet loss. Local NAK tests cover missing fragments, updates and removals, stale acknowledgments, scope events and ID reuse. [Recovery tests](docs/onesync-wire.md)
+- [ ] Run the local Lua gameplay fixture on stock Windows FXServer 38781 with equivalent spawn, OneSync, and resource settings. Compare ordered results for event delivery, vehicle creation, bucket reentry, state bags, cancellation, and owner disconnect. [Gameplay probe](docs/onesync-lua-gameplay.md)
 
 ## Script HTTP, public status, and diagnostics
 
@@ -203,6 +230,11 @@ python -B tools/native_inventory.py
 [upstream-streams]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceStreamComponent.cpp
 [upstream-reassembly]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/EventReassemblyComponent.cpp
 [upstream-onesync]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp
+[upstream-server-entity-creation]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L3285
+[upstream-array-updates]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/ArrayUpdatePacketHandler.cpp
+[upstream-onesync-rpc]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerRPC.cpp
+[upstream-state-bag-packets]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/StateBagPacketHandler.cpp
+[upstream-net-game-events]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/NetGameEventPacketHandler.cpp
 [upstream-onesync-natives]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp
 [upstream-state-bags]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/StateBagComponent.cpp
 [upstream-voice]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/ServerMumbleVoice.cpp
@@ -244,13 +276,13 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `CreateColshapeRectangle`
 - [x] `CreateColshapeSphere`
 - [ ] `CreateObject`
-- [ ] `CreateObjectNoOffset`
+- [x] `CreateObjectNoOffset`
 - [ ] `CreatePed`
 - [ ] `CreatePedInsideVehicle`
 - [x] `CreateVehicle`
-- [ ] `CreateVehicleServerSetter`
+- [x] `CreateVehicleServerSetter`
 - [x] `DeleteColshape`
-- [ ] `DeleteEntity`
+- [x] `DeleteEntity`
 - [x] `DeleteFunctionReference`
 - [x] `DeleteResourceKvp`
 - [x] `DeleteResourceKvpNoSync`
@@ -272,7 +304,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `FlagServerAsPrivate`
 - [x] `FlushResourceKvp`
 - [x] `FormatStackTrace`
-- [ ] `FreezeEntityPosition`
+- [x] `FreezeEntityPosition`
 
 </details>
 
@@ -306,7 +338,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetEntityHealth`
 - [x] `GetEntityMaxHealth`
 - [x] `GetEntityModel`
-- [ ] `GetEntityOrphanMode`
+- [x] `GetEntityOrphanMode`
 - [x] `GetEntityPopulationType`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
 - [x] `GetEntityRotation`
@@ -501,9 +533,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
 - [x] `LoadResourceFile`
-- [ ] `MumbleCreateChannel`
-- [ ] `MumbleIsPlayerMuted`
-- [ ] `MumbleSetPlayerMuted`
+- [x] `MumbleCreateChannel`
+- [x] `MumbleIsPlayerMuted`
+- [x] `MumbleSetPlayerMuted`
 - [x] `NetworkGetEntityFromNetworkId`
 - [x] `NetworkGetEntityOwner`
 - [x] `NetworkGetFirstEntityOwner`
@@ -542,15 +574,15 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `SetConvarReplicated`
 - [x] `SetConvarServerInfo`
 - [ ] `SetCurrentPedWeapon`
-- [ ] `SetEntityCoords`
-- [ ] `SetEntityDistanceCullingRadius`
-- [ ] `SetEntityHeading`
+- [x] `SetEntityCoords`
+- [x] `SetEntityDistanceCullingRadius`
+- [x] `SetEntityHeading`
 - [ ] `SetEntityIgnoreRequestControlFilter`
-- [ ] `SetEntityOrphanMode`
+- [x] `SetEntityOrphanMode`
 - [ ] `SetEntityRemoteSyncedScenesAllowed`
-- [ ] `SetEntityRotation`
+- [x] `SetEntityRotation`
 - [x] `SetEntityRoutingBucket`
-- [ ] `SetEntityVelocity`
+- [x] `SetEntityVelocity`
 - [x] `SetGameType`
 - [x] `SetHttpHandler`
 - [x] `SetMapName`
@@ -574,7 +606,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetPedToRagdoll`
 - [ ] `SetPedToRagdollWithFall`
 - [ ] `SetPlayerControl`
-- [ ] `SetPlayerCullingRadius`
+- [x] `SetPlayerCullingRadius`
 - [ ] `SetPlayerInvincible`
 - [ ] `SetPlayerModel`
 - [ ] `SetPlayerName`
@@ -622,7 +654,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `TempBanPlayer`
 - [x] `TriggerClientEventInternal`
 - [x] `TriggerEventInternal`
-- [ ] `TriggerLatentClientEventInternal`
+- [x] `TriggerLatentClientEventInternal`
 - [x] `VerifyPasswordHash`
 - [x] `WasEventCanceled`
 

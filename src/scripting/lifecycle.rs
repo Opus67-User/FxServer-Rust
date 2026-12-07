@@ -12,7 +12,7 @@ use crate::{
     config::{ConsoleInput, ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
     resources::ResourceCatalog,
     server::{
-        ClientEvent, CustomResources, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions,
+        CustomResources, IncomingEvent, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions,
         WorldEvent,
     },
 };
@@ -26,6 +26,7 @@ use super::{
 };
 
 const TICK: Duration = Duration::from_millis(15);
+const COLSHAPE_TICK: Duration = Duration::from_millis(50);
 const MAX_DEPENDENCY_DEPTH: usize = 128;
 
 pub(crate) struct ScriptRuntime {
@@ -40,6 +41,7 @@ pub(crate) struct ScriptRuntime {
     resource_revision: u64,
     client_packages: CustomResources,
     quit_reason: Option<String>,
+    next_colshape_tick: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,6 +101,7 @@ impl ScriptRuntime {
             resource_revision: 0,
             client_packages: CustomResources::default(),
             quit_reason: None,
+            next_colshape_tick: Instant::now(),
         };
 
         for name in &config.start_resources {
@@ -168,7 +171,7 @@ impl ScriptRuntime {
         config: &ServerConfig,
         mut commands: mpsc::Receiver<CommandRequest>,
         command_output: mpsc::Sender<(PlayerSnapshot, String)>,
-        mut client_events: mpsc::Receiver<ClientEvent>,
+        mut client_events: mpsc::Receiver<IncomingEvent>,
         mut http_requests: mpsc::Receiver<crate::server::resource_http::Request>,
         mut publish: impl FnMut(&Self),
     ) -> String {
@@ -191,6 +194,10 @@ impl ScriptRuntime {
                 .resources
                 .iter()
                 .filter_map(|resource| scheduler::next_deadline(&resource._lua))
+                .chain(
+                    (self.registry.world.is_some() && self.registry.shapes.borrow().has_shapes())
+                        .then_some(self.next_colshape_tick),
+                )
                 .chain((!self.notifications.is_empty()).then_some(time))
                 .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
                 .chain(self.registry.http.pending().then_some(time + TICK))
@@ -223,7 +230,17 @@ impl ScriptRuntime {
                 event = client_events.recv(), if network_open => {
                     if let Some(event) = event {
                         self.reset_budgets();
-                        self.registry.events.trigger_network(&event);
+                        match event {
+                            IncomingEvent::Resource(event) => self.registry.events.trigger_network(&event),
+                            IncomingEvent::Game { name, arguments, relay } => {
+                                if relay.source.id().is_some()
+                                    && self.registry.events.trigger_game(name, &arguments)
+                                    && let Some(server) = &self.registry.server_events
+                                {
+                                    let _ = server.try_send(ServerEvent::RelayGame(relay));
+                                }
+                            }
+                        }
                         self.apply_commands(config, true);
                     } else {
                         network_open = false;
@@ -293,6 +310,14 @@ impl ScriptRuntime {
                         eprintln!("could not dispatch entityCreated: {error:#}");
                     }
                 }
+                WorldEvent::ServerCreated(handle) => {
+                    if let Err(error) = self.registry.events.trigger_args(
+                        b"serverEntityCreated",
+                        [mlua::Value::Integer(i64::from(handle))],
+                    ) {
+                        eprintln!("could not dispatch serverEntityCreated: {error:#}");
+                    }
+                }
                 WorldEvent::Scope {
                     observer,
                     player,
@@ -313,6 +338,11 @@ impl ScriptRuntime {
                         .trigger_args(b"entityRemoved", [mlua::Value::Integer(i64::from(handle))])
                     {
                         eprintln!("could not dispatch entityRemoved: {error:#}");
+                    }
+                }
+                WorldEvent::StateBagWrite(update) => {
+                    if let Err(error) = self.registry.state_bags.write_from_client(&update) {
+                        eprintln!("could not dispatch client state bag write: {error:#}");
                     }
                 }
             }
@@ -338,12 +368,47 @@ impl ScriptRuntime {
         eprintln!("Console command execution limit exceeded.");
     }
 
+    fn dispatch_colshape_events(&mut self, now: Instant) {
+        let Some(world) = &self.registry.world else {
+            return;
+        };
+        if now < self.next_colshape_tick || !self.registry.shapes.borrow().has_shapes() {
+            return;
+        }
+        self.next_colshape_tick = now + COLSHAPE_TICK;
+        let events = self
+            .registry
+            .shapes
+            .borrow_mut()
+            .sample(world.colshape_samples());
+        for (entity, shape, generation, enters) in events {
+            if !self.registry.shapes.borrow().is_live(shape, generation) {
+                continue;
+            }
+            let name = if enters {
+                b"onColshapeEnter".as_slice()
+            } else {
+                b"onColshapeExit"
+            };
+            if let Err(error) = self.registry.events.trigger_args(
+                name,
+                [
+                    mlua::Value::Integer(i64::from(entity)),
+                    mlua::Value::Integer(i64::from(shape)),
+                ],
+            ) {
+                eprintln!("could not dispatch colshape event: {error:#}");
+            }
+        }
+    }
+
     fn tick(&mut self, config: &ServerConfig, metrics: &crate::metrics::Metrics) {
         self.reset_budgets();
         for (event, name) in std::mem::take(&mut self.notifications) {
             self.notify(event, &name);
         }
         let now = Instant::now();
+        self.dispatch_colshape_events(now);
         for resource in &self.resources {
             let started = Instant::now();
             if scheduler::tick(&resource._lua, &resource.name, now) {
@@ -493,6 +558,7 @@ impl ScriptRuntime {
                 self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
                 self.registry.http.remove_resource(&name);
+                self.registry.shapes.borrow_mut().remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
             }
@@ -609,6 +675,7 @@ impl ScriptRuntime {
                 self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
                 self.registry.http.remove_resource(&name);
+                self.registry.shapes.borrow_mut().remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
                 resource.status.set(ResourceState::Stopped)?;
@@ -682,5 +749,111 @@ async fn wait_for_tick(deadline: Option<Instant>) {
         tokio::time::sleep_until(deadline.into()).await;
     } else {
         std::future::pending().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_server_vehicle_natives_and_dispatches_creation_at_resource_startup() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let resource = root.join("spawn_test");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+        )?;
+        std::fs::write(
+            resource.join("server.lua"),
+            r#"
+local observed = 0
+
+AddEventHandler('serverEntityCreated', function(entity)
+    local kind = GetEntityType(entity)
+    assert(kind == 2 or kind == 3)
+    assert(NetworkGetEntityOwner(entity) == -1)
+    assert(GetEntityOrphanMode(entity) == 2)
+    observed = observed + 1
+end)
+
+AddEventHandler('entityCreating', function()
+    error('a server-owned entity must bypass the creation filter')
+end)
+
+local car = CreateVehicleServerSetter('blista', 'automobile', 25.25, -50.5, 64.0, 60.0)
+local bike = CreateVehicleServerSetter(0x5C23C867, 'bike', 25.25, -50.5, 64.0, 60.0)
+assert(car ~= 0 and bike ~= 0 and car ~= bike)
+local object = CreateObjectNoOffset('prop_roadcone02a', 20.25, 30.875, 15.01, false, false, true)
+assert(GetEntityType(object) == 3)
+local entities = {car, bike, object}
+for _, kind in ipairs({'boat', 'heli', 'plane', 'submarine', 'trailer', 'train'}) do
+    local handle = CreateVehicleServerSetter(1, kind, 25.25, -50.5, 64.0, 60.0)
+    assert(GetEntityType(handle) == 2)
+    entities[#entities + 1] = handle
+end
+for _, entity in ipairs(entities) do
+    assert(DoesEntityExist(entity))
+    local id = NetworkGetNetworkIdFromEntity(entity)
+    assert(id > 0 and NetworkGetEntityFromNetworkId(id) == entity)
+    assert(GetEntityOrphanMode(entity) == 0)
+    SetEntityOrphanMode(entity, 2)
+end
+assert(SetEntityRoutingBucket(car, 9) == nil)
+assert(GetEntityRoutingBucket(car) == 9)
+assert(CreateVehicleServerSetter('blista', 'automobile', 1e99, 0, 0, 0) == 0)
+assert(observed == 0)
+
+function finish_spawn_test()
+    assert(observed == 9)
+    local id = NetworkGetNetworkIdFromEntity(bike)
+    assert(DeleteEntity(bike) == nil)
+    assert(not DoesEntityExist(bike))
+    assert(NetworkGetEntityFromNetworkId(id) == 0)
+    assert(DoesEntityExist(car))
+end
+"#,
+        )?;
+        let catalog = ResourceCatalog::discover(root)?;
+        let mut config = ServerConfig::default();
+        config.server_root = root.to_path_buf();
+        config.start_resources.push("spawn_test".to_owned());
+        let runtime = ScriptRuntime::start_with_state(
+            &catalog,
+            &config,
+            crate::config::StartupState::new(&config),
+            None,
+            None,
+            Some(ScriptWorld::default()),
+        )?;
+        runtime.dispatch_world_events();
+        let globals = runtime.resources[0]._lua.globals();
+        let invalid_type = globals
+            .get::<mlua::Function>("CreateVehicleServerSetter")?
+            .call::<i32>((1, "spaceship", 0, 0, 0, 0))
+            .unwrap_err();
+        assert!(
+            invalid_type
+                .to_string()
+                .contains("Invalid entity type spaceship")
+        );
+        let valid = globals
+            .get::<mlua::Function>("CreateVehicleServerSetter")?
+            .call::<i32>((1, "automobile", 0, 0, 0, 0))?;
+        let invalid_mode = globals
+            .get::<mlua::Function>("SetEntityOrphanMode")?
+            .call::<()>((valid, 3))
+            .unwrap_err();
+        assert!(
+            invalid_mode
+                .to_string()
+                .contains("to an invalid orphan mode: 3")
+        );
+        globals
+            .get::<mlua::Function>("finish_spawn_test")?
+            .call::<()>(())?;
+        Ok(())
     }
 }

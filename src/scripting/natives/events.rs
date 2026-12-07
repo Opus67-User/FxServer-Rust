@@ -7,13 +7,19 @@ use std::{
 use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
 use tokio::sync::mpsc;
 
-use crate::server::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent};
+use crate::{
+    config::{SharedStartupState, StartupState},
+    server::{
+        ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
+    },
+};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::scripting::{InstructionBudget, messagepack, scheduler};
 
 const TRIGGER: u32 = 0x9131_0870;
 const TRIGGER_CLIENT: u32 = 0x2f7a_49e6;
+const TRIGGER_LATENT_CLIENT: u32 = 0x70b3_5890;
 const REGISTER: u32 = 0xd233_a168;
 const VOID_RESULT_SENTINEL: i64 = 0x7fed_cafe;
 const MAX_DISPATCH_DEPTH: usize = 32;
@@ -137,6 +143,16 @@ impl Events {
         }
     }
 
+    pub(in crate::scripting) fn trigger_game(&self, name: &[u8], arguments: &[u8]) -> bool {
+        match self.trigger(name, arguments) {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                eprintln!("could not dispatch a game event: {error:#}");
+                false
+            }
+        }
+    }
+
     fn trigger(&self, event: &[u8], payload: &[u8]) -> mlua::Result<bool> {
         self.dispatch(event, payload, None)
     }
@@ -227,6 +243,7 @@ pub(super) fn register(
     resource: &str,
     events: &Rc<Events>,
     server_events: Option<mpsc::Sender<ServerEvent>>,
+    state: SharedStartupState,
 ) -> mlua::Result<()> {
     let bus = Rc::clone(events);
     globals.raw_set(
@@ -315,12 +332,14 @@ pub(super) fn register(
                     c_string(&name),
                     c_string(&target),
                     payload,
+                    None,
                 )?;
                 Ok(Value::Integer(VOID_RESULT_SENTINEL))
             },
         )?,
     )?;
     let stringify = string_argument(lua)?;
+    let transmit = server_events.clone();
     globals.raw_set(
         "TriggerClientEvent",
         lua.create_function(
@@ -329,12 +348,60 @@ pub(super) fn register(
                 let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
                 let payload = messagepack::pack(args)?;
                 send_client_event(
-                    server_events.as_ref(),
+                    transmit.as_ref(),
                     c_string(&name.as_bytes()),
                     c_string(&target.as_bytes()),
                     &payload,
+                    None,
                 )?;
                 Ok(Value::Integer(VOID_RESULT_SENTINEL))
+            },
+        )?,
+    )?;
+
+    let stringify = string_argument(lua)?;
+    let scalar = scalar_argument(lua, TRIGGER_LATENT_CLIENT)?;
+    let latent = lua.create_function(
+        move |_, (event, target, payload, length, bps): (Value, Value, Value, Value, Value)| {
+            if !StartupState::read(&state).latent_events_enabled() {
+                eprintln!("TRIGGER_LATENT_CLIENT_EVENT_INTERNAL requires setr sv_enableNetEventReassembly true");
+                return Ok(Value::Integer(VOID_RESULT_SENTINEL));
+            }
+            let name = text(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
+            let target = text(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
+            let payload = text(&stringify, payload, TRIGGER_LATENT_CLIENT, 2)?;
+            let length = scalar.call::<i32>(length)? as u32 as usize;
+            let bps = scalar.call::<i32>(bps)?;
+            let bytes = payload.as_bytes();
+            let data = bytes.get(..length).ok_or_else(|| {
+                Error::runtime("latent client event payload length exceeds its input")
+            })?;
+            send_client_event(
+                server_events.as_ref(),
+                c_string(&name.as_bytes()),
+                c_string(&target.as_bytes()),
+                data,
+                Some(bps),
+            )?;
+            Ok(Value::Integer(VOID_RESULT_SENTINEL))
+        },
+    )?;
+    let tonumber: Function = globals.raw_get("tonumber")?;
+    let trigger = latent.clone();
+    globals.raw_set("TriggerLatentClientEventInternal", latent)?;
+    globals.raw_set(
+        "TriggerLatentClientEvent",
+        lua.create_function(
+            move |lua, (event, target, bps, args): (Value, Value, Value, MultiValue)| {
+                let payload = messagepack::pack_for(lua, args)?;
+                let bps = tonumber.call::<Value>(bps)?;
+                trigger.call::<Value>((
+                    event,
+                    target,
+                    lua.create_string(&payload)?,
+                    payload.len(),
+                    bps,
+                ))
             },
         )?,
     )?;
@@ -372,8 +439,14 @@ fn send_client_event(
     name: &[u8],
     target: &[u8],
     payload: &[u8],
+    latent_bps: Option<i32>,
 ) -> mlua::Result<()> {
-    if name.is_empty() || name.len() > MAX_EVENT_NAME || payload.len() > MAX_EVENT_PAYLOAD {
+    let max_payload = if latent_bps.is_some() {
+        MAX_LATENT_EVENT_PAYLOAD
+    } else {
+        MAX_EVENT_PAYLOAD
+    };
+    if name.is_empty() || name.len() > MAX_EVENT_NAME || payload.len() > max_payload {
         return Err(Error::runtime(
             "client event name or payload exceeds its limit",
         ));
@@ -390,18 +463,27 @@ fn send_client_event(
         Some(id)
     };
     if let Some(transmit) = transmit {
-        transmit
-            .try_send(ServerEvent::Resource {
+        let name = name.to_vec();
+        let payload = payload.to_vec();
+        let event = match latent_bps {
+            Some(bps) => ServerEvent::Latent {
                 target,
-                name: name.to_vec(),
-                payload: payload.to_vec(),
+                name,
+                payload,
+                bps,
+            },
+            None => ServerEvent::Resource {
+                target,
+                name,
+                payload,
+            },
+        };
+        transmit.try_send(event).map_err(|error| {
+            Error::runtime(match error {
+                mpsc::error::TrySendError::Full(_) => "client event queue is full",
+                mpsc::error::TrySendError::Closed(_) => "client event transport stopped",
             })
-            .map_err(|error| {
-                Error::runtime(match error {
-                    mpsc::error::TrySendError::Full(_) => "client event queue is full",
-                    mpsc::error::TrySendError::Closed(_) => "client event transport stopped",
-                })
-            })?;
+        })?;
     }
     Ok(())
 }
@@ -415,7 +497,14 @@ mod tests {
         let globals = lua.globals();
         globals.raw_set("Citizen", lua.create_table()?)?;
         scheduler::register(&lua)?;
-        register(&lua, &globals, "probe", events, None)?;
+        register(
+            &lua,
+            &globals,
+            "probe",
+            events,
+            None,
+            StartupState::new(&crate::config::ServerConfig::default()),
+        )?;
         lua.load(source).exec()?;
         Ok(lua)
     }

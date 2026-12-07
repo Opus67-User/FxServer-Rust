@@ -1,12 +1,15 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::BTreeMap,
     rc::Rc,
 };
 
-use mlua::{Error, Function, MultiValue, Value};
+use mlua::{Error, Function, Lua, LuaOptions, MultiValue, StdLib, Value};
 
-use crate::{scripting::messagepack, server::ScriptWorld};
+use crate::{
+    scripting::{MAX_LUA_MEMORY, messagepack},
+    server::{ClientStateBagWrite, ScriptWorld},
+};
 
 use super::super::references::References;
 
@@ -26,6 +29,7 @@ pub(in crate::scripting) struct StateBags {
     next_cookie: Cell<i32>,
     handlers: RefCell<BTreeMap<i32, Handler>>,
     depth: Cell<usize>,
+    client_decoder: OnceCell<Lua>,
 }
 
 impl StateBags {
@@ -36,6 +40,7 @@ impl StateBags {
             next_cookie: Cell::new(0),
             handlers: RefCell::default(),
             depth: Cell::default(),
+            client_decoder: OnceCell::new(),
         }
     }
 
@@ -94,6 +99,45 @@ impl StateBags {
         if !self.world.can_set_state_bag(bag, key, data) {
             return Ok(false);
         }
+        self.notify_changes(bag, key, data, 0, replicated)?;
+        Ok(self.world.set_state_bag(bag, key, data, replicated))
+    }
+
+    pub(in crate::scripting) fn write_from_client(
+        &self,
+        update: &ClientStateBagWrite,
+    ) -> mlua::Result<()> {
+        if !self.world.can_apply_client_state_bag_write(update) {
+            return Ok(());
+        }
+        if self.client_decoder.get().is_none() {
+            let lua = Lua::new_with(StdLib::NONE, LuaOptions::default())?;
+            lua.set_memory_limit(MAX_LUA_MEMORY)?;
+            let _ = self.client_decoder.set(lua);
+        }
+        let decoder = self.client_decoder.get().expect("state bag decoder");
+        if messagepack::unpack_state(decoder, &update.value).is_err() {
+            return Ok(());
+        }
+        self.notify_changes(
+            update.name.as_bytes(),
+            &update.key,
+            &update.value,
+            i64::from(update.slot),
+            true,
+        )?;
+        self.world.apply_client_state_bag_write(update);
+        Ok(())
+    }
+
+    fn notify_changes(
+        &self,
+        bag: &[u8],
+        key: &[u8],
+        data: &[u8],
+        source: i64,
+        replicated: bool,
+    ) -> mlua::Result<()> {
         let depth = self.depth.get();
         if depth >= MAX_NESTING {
             return Err(Error::runtime("state bag handler nesting limit exceeded"));
@@ -116,14 +160,22 @@ impl StateBags {
                 .get(&cookie)
                 .map(|h| h.callback.clone());
             if let Some(callback) = callback {
-                self.notify(callback, bag, key, data, replicated);
+                self.notify(callback, bag, key, data, source, replicated);
             }
         }
         self.depth.set(depth);
-        Ok(self.world.set_state_bag(bag, key, data, replicated))
+        Ok(())
     }
 
-    fn notify(&self, callback: Function, bag: &[u8], key: &[u8], data: &[u8], replicated: bool) {
+    fn notify(
+        &self,
+        callback: Function,
+        bag: &[u8],
+        key: &[u8],
+        data: &[u8],
+        source: i64,
+        replicated: bool,
+    ) {
         let Some(lua) = callback.weak_lua().try_upgrade() else {
             return;
         };
@@ -137,7 +189,7 @@ impl StateBags {
                 Value::String(lua.create_string(bag)?),
                 Value::String(lua.create_string(key)?),
                 messagepack::unpack_state(&lua, data)?,
-                Value::Integer(0),
+                Value::Integer(source),
                 Value::Boolean(replicated),
             ]);
             self.references

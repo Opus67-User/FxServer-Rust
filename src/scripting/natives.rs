@@ -5,6 +5,7 @@ pub(super) mod colshapes;
 pub(super) mod convar_listeners;
 mod convars;
 mod entities;
+mod entity_rpc;
 pub(super) mod events;
 pub(super) mod http;
 mod invoke;
@@ -41,7 +42,7 @@ pub(super) fn register(
     let globals = lua.globals();
     let hash_text = runtime::register(lua, &globals)?;
     let writes = convars::Writes::new(
-        state,
+        state.clone(),
         resource,
         Rc::clone(&resources.convar_listeners),
         Rc::clone(&resources.references),
@@ -54,9 +55,10 @@ pub(super) fn register(
         resource,
         &resources.events,
         resources.server_events.clone(),
+        state,
     )?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
-    let polygon_raw = colshapes::register(lua, &globals, &resources.shapes)?;
+    let polygon_raw = colshapes::register(lua, &globals, &resources.shapes, resource)?;
     players::register(lua, &globals, &resources.players)?;
     let mut raw_bindings = entities::register(lua, &globals, &resources, resource)?;
     resource_files::register(
