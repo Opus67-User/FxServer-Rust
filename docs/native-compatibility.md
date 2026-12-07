@@ -1516,5 +1516,21 @@ Install and start `admission_card` on both servers. Use loopback with
 `sv_lan` and GTA V build 3889 on stock and `local_game = true` on Rust.
 Run `python -B tests/fixtures/admission_card/probe.py PORT` against each
 server and compare the normalized JSON. An optional second argument changes
-the base GUID for repeated runs. This fixture exercises the HTTP exchange
-and Lua callbacks; GTA V card rendering and UI interaction remain untested.
+the base GUID for repeated runs.
+
+The same fixture was exercised from the FiveM connection UI with GTA V
+Legacy build 3889 against stock Windows FXServer 38781 and Rust. Both
+servers displayed the Local admission card with Continue and Decline.
+Each server produced one `CARD-UI|no|true` callback and displayed
+`Card declined.` when Decline was submitted. Continue produced one
+`CARD-UI|yes|true` callback on each server and both clients reached
+the GTA V loading phase. The Rust client also spawned. Both HTTP probe
+cases still matched with the two-button card.
+
+For the live check, connect to each loopback server and activate Decline.
+Reconnect and activate Continue. The buttons can be selected with reverse
+Tab navigation and activated with Space. Compare the callback lines with
+the client connection messages. The stock acceptance run required a
+FiveM client restart after the ticket service rejected the previous
+client version. Signed Cfx.re admission remains a separate verification
+item.
