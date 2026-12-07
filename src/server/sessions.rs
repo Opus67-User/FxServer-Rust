@@ -35,6 +35,7 @@ impl Registry {
 }
 
 struct ConnectingPlayer {
+    card_token: String,
     guid: u64,
     name: String,
     ip: IpAddr,
@@ -43,6 +44,7 @@ struct ConnectingPlayer {
 pub(super) struct ConnectingPlayerGuard {
     entries: Arc<Mutex<Registry>>,
     pub(super) id: u32,
+    pub(super) card_token: String,
 }
 
 impl Drop for ConnectingPlayerGuard {
@@ -140,13 +142,30 @@ impl Sessions {
         }
         let id = entries.next_temporary_id;
         entries.next_temporary_id = id.checked_add(1).ok_or("Temporary player IDs exhausted.")?;
-        entries
-            .connecting
-            .insert(id, ConnectingPlayer { guid, name, ip });
+        let card_token = generate_token().ok_or("Could not create a card token.")?;
+        entries.connecting.insert(
+            id,
+            ConnectingPlayer {
+                guid,
+                name,
+                ip,
+                card_token: card_token.clone(),
+            },
+        );
         Ok(ConnectingPlayerGuard {
             entries: Arc::clone(&self.entries),
             id,
+            card_token,
         })
+    }
+
+    pub(super) fn card_source(&self, ip: IpAddr, token: &str) -> Option<u32> {
+        self.live_entries()
+            .connecting
+            .iter()
+            .find_map(|(&id, player)| {
+                (player.ip == ip.to_canonical() && player.card_token == token).then_some(id)
+            })
     }
 
     #[cfg(test)]
@@ -164,7 +183,7 @@ impl Sessions {
         ip: IpAddr,
         guid: u64,
         name: String,
-        temporary_id: Option<u32>,
+        reservation: Option<&ConnectingPlayerGuard>,
     ) -> Result<String, &'static str> {
         let ip = ip.to_canonical();
         if !ip.is_loopback() {
@@ -190,7 +209,10 @@ impl Sessions {
         };
 
         for _ in 0..8 {
-            let token = generate_token().ok_or("Could not create a connection token.")?;
+            let token = reservation
+                .map(|entry| entry.card_token.clone())
+                .or_else(generate_token)
+                .ok_or("Could not create a connection token.")?;
             let token_hash = rage_hash(token.bytes());
             if entries
                 .slots
@@ -212,7 +234,7 @@ impl Sessions {
                 token: token.clone(),
                 token_hash,
                 peer: None,
-                temporary_id,
+                temporary_id: reservation.map(|entry| entry.id),
                 first_seen: now,
                 last_seen: now,
                 ping_ms: -1,

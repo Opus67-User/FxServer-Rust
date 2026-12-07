@@ -81,6 +81,9 @@ impl Events {
     }
 
     pub(in crate::scripting) fn unregister(&self, resource: &str) {
+        for connection in self.connecting.borrow().iter() {
+            connection.borrow_mut().remove_card_callback(resource);
+        }
         self.routes.borrow_mut().retain(|_, entries| {
             entries.retain(|entry| {
                 if entry.resource.as_ref() != resource {
@@ -169,6 +172,29 @@ impl Events {
         if connection.borrow().active() {
             self.connecting.borrow_mut().push(connection);
         }
+    }
+
+    pub(in crate::scripting) fn submit_card(&self, source: u32, raw: &str) -> mlua::Result<()> {
+        let callback = self.connecting.borrow().iter().find_map(|connection| {
+            let connection = connection.borrow();
+            (connection.source == source)
+                .then(|| connection.submission_callback())
+                .flatten()
+        });
+        let Some(callback) = callback else {
+            return Ok(());
+        };
+        let Some(lua) = callback.weak_lua().try_upgrade() else {
+            return Ok(());
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return Ok(());
+        };
+        let payload = rmp_serde::to_vec(&(parsed,)).map_err(Error::external)?;
+        let Value::Table(args) = messagepack::unpack(&lua, &payload)? else {
+            return Ok(());
+        };
+        scheduler::run_immediate(&lua, callback.bind((args.raw_get::<Value>(1)?, raw))?)
     }
 
     pub(in crate::scripting) fn reap_connections(&self) {

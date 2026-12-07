@@ -1490,9 +1490,31 @@ both clients after startup and compare the two `ADMISSION-JOIN|` lines.
 Use the normal stock spawn resource or stage the repository's local
 `spawn.lua` in a separate client resource when also checking spawn.
 
-Adaptive Cards and their submission callbacks remain open. Local deferrals
-do not enable signed Cfx.re admission. Drop callbacks, server-initiated
+Local deferrals do not enable signed Cfx.re admission. Drop callbacks, server-initiated
 disconnects, and full player-registry parity remain separate work.
 
 [admission-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp
 [deferral-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ClientDeferral.cpp
+
+### Adaptive Card deferrals
+
+After `defer()`, `presentCard` can send a Lua table or serialized JSON in a
+version 2 deferral frame. The loopback `submitCard` method uses the pending
+connection's token and delivers the parsed JSON and original JSON text to
+the resource callback. The token grants a game session only after admission
+succeeds.
+
+Windows FXServer 38781 and Rust matched two end-to-end HTTP cases in
+`tests/fixtures/admission_card`. A table card accepted the user and
+preserved the token in the final reply. A serialized card rejected the
+user with the callback's reason. Both cases compared the card JSON,
+missing fields, an unknown token, and malformed submission JSON before a
+valid submission. The acceptance case also checks the reply to a later
+submission with the accepted token.
+
+Install and start `admission_card` on both servers. Use loopback with
+`sv_lan` and GTA V build 3889 on stock and `local_game = true` on Rust.
+Run `python -B tests/fixtures/admission_card/probe.py PORT` against each
+server and compare the normalized JSON. An optional second argument changes
+the base GUID for repeated runs. This fixture exercises the HTTP exchange
+and Lua callbacks; GTA V card rendering and UI interaction remain untested.

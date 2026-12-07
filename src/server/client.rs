@@ -96,6 +96,10 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
         Some("initConnect") => {
             return init_connect(&fields, local_session, state.onesync, admission_events).await;
         }
+        Some("submitCard") => (
+            submit_card(&fields, local_session, admission_events),
+            "\r\n",
+        ),
         Some("getEndpoints") => {
             let value = match field(&fields, "token") {
                 Some(token) => match local_session {
@@ -136,6 +140,38 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
     format!("{value}{line_ending}").into_response()
 }
 
+fn submit_card(
+    fields: &Fields<'_>,
+    local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
+    events: Option<mpsc::Sender<IncomingEvent>>,
+) -> Value {
+    let (Some(token), Some(data)) = (field(fields, "token"), field(fields, "data")) else {
+        return error("fields missing");
+    };
+    let Some((sessions, ConnectInfo(peer))) = local_session else {
+        return error("no client");
+    };
+    let Some(source) = sessions.card_source(peer.ip(), token) else {
+        return if sessions.authorizes_http(peer.ip(), token) {
+            json!({"result": "ok"})
+        } else {
+            error("no client")
+        };
+    };
+    if let Some(events) = events
+        && events
+            .try_send(IncomingEvent::CardSubmission {
+                source,
+                data: data.to_owned(),
+            })
+            .is_ok()
+    {
+        json!({"result": "ok"})
+    } else {
+        error("The server is busy. Please retry.")
+    }
+}
+
 async fn init_connect(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
@@ -174,25 +210,25 @@ async fn init_connect(
     }
     let mut pending = PendingAdmission {
         admission,
-        _reservation: reservation,
+        reservation,
         notices: receiver,
         deadline,
     };
     match pending.next(false).await {
-        ConnectionNotice::Progress(message) => {
-            let first = stream::once(async move { Ok::<_, Infallible>(progress(Some(message))) });
+        ConnectionNotice::Frame(frame) => {
+            let frame = pending.frame(frame);
+            let first = stream::once(async move { Ok::<_, Infallible>(frame) });
             let rest = stream::unfold(Some(pending), |pending| async {
                 let mut pending = pending?;
                 match pending.next(true).await {
-                    ConnectionNotice::Progress(message) => {
-                        let message = (!message.is_empty()).then_some(message);
-                        Some((Ok(progress(message)), Some(pending)))
+                    ConnectionNotice::Frame(frame) => {
+                        Some((Ok(pending.frame(frame)), Some(pending)))
                     }
                     ConnectionNotice::Finished(outcome) => Some((
                         Ok(connect_line(
                             pending
                                 .admission
-                                .complete(outcome, Some(pending._reservation.id)),
+                                .complete(outcome, Some(&pending.reservation)),
                         )),
                         None,
                     )),
@@ -203,7 +239,7 @@ async fn init_connect(
         ConnectionNotice::Finished(outcome) => connect_line(
             pending
                 .admission
-                .complete(outcome, Some(pending._reservation.id)),
+                .complete(outcome, Some(&pending.reservation)),
         )
         .into_response(),
     }
@@ -211,12 +247,19 @@ async fn init_connect(
 
 struct PendingAdmission {
     admission: Admission,
-    _reservation: ConnectingPlayerGuard,
+    reservation: ConnectingPlayerGuard,
     notices: mpsc::Receiver<ConnectionNotice>,
     deadline: Instant,
 }
 
 impl PendingAdmission {
+    fn frame(&self, mut frame: Value) -> String {
+        if frame.get("card").is_some() {
+            frame["token"] = json!(self.reservation.card_token);
+        }
+        connect_line(frame)
+    }
+
     async fn next(&mut self, deferred: bool) -> ConnectionNotice {
         tokio::select! {
             biased;
@@ -225,17 +268,13 @@ impl PendingAdmission {
             notice = self.notices.recv() => notice.unwrap_or_else(||
                 ConnectionNotice::Finished(Err("Connection deferral ended before completion.".into()))),
             () = sleep(Duration::from_secs(1)), if deferred =>
-                ConnectionNotice::Progress(String::new()),
+                ConnectionNotice::Frame(json!({"defer": true, "deferVersion": 2, "message": null})),
         }
     }
 }
 
 fn connect_line(value: Value) -> String {
     format!("{value}\r\n")
-}
-
-fn progress(message: Option<String>) -> String {
-    connect_line(json!({"defer": true, "deferVersion": 2, "message": message}))
 }
 
 struct Admission {
@@ -295,14 +334,18 @@ fn parse_connection(
 }
 
 impl Admission {
-    fn complete(self, outcome: Result<Map<String, Value>, String>, source: Option<u32>) -> Value {
+    fn complete(
+        self,
+        outcome: Result<Map<String, Value>, String>,
+        reservation: Option<&ConnectingPlayerGuard>,
+    ) -> Value {
         let handover = match outcome {
             Ok(handover) => handover,
             Err(reason) => return error(reason),
         };
         match self
             .sessions
-            .admit_with_source(self.address.ip(), self.guid, self.name, source)
+            .admit_with_source(self.address.ip(), self.guid, self.name, reservation)
         {
             Ok(token) => json!({
                 "protocol": 5,

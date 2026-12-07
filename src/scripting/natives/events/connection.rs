@@ -10,6 +10,9 @@ use crate::{
 };
 
 pub(super) struct Connection {
+    pub(super) source: u32,
+    card_callback: Option<CardCallback>,
+    pending_card: Option<(String, Option<CardCallback>)>,
     notices: mpsc::Sender<ConnectionNotice>,
     finish: Option<mpsc::OwnedPermit<ConnectionNotice>>,
     dispatched: bool,
@@ -17,6 +20,8 @@ pub(super) struct Connection {
     resources: BTreeMap<Rc<str>, ResourceDeferral>,
     handover: Map<String, Json>,
 }
+
+type CardCallback = (Rc<str>, Function);
 
 #[derive(Default)]
 struct ResourceDeferral {
@@ -27,6 +32,9 @@ struct ResourceDeferral {
 impl Connection {
     pub(super) fn new(request: ConnectionRequest) -> Rc<RefCell<Self>> {
         Rc::new(RefCell::new(Self {
+            source: request.source,
+            card_callback: None,
+            pending_card: None,
             notices: request.notices,
             finish: Some(request.finish),
             dispatched: false,
@@ -44,6 +52,9 @@ impl Connection {
         self.dispatched = true;
         if allowed {
             self.publish();
+            if let Some((card, callback)) = self.pending_card.take() {
+                self.present(card, callback);
+            }
         } else {
             let reason = std::mem::take(&mut self.kick_reason);
             self.complete(Err(reason));
@@ -56,6 +67,43 @@ impl Connection {
         }
         self.resources.clear();
         self.handover.clear();
+        self.card_callback = None;
+        self.pending_card = None;
+    }
+
+    fn present(&mut self, card: String, callback: Option<CardCallback>) {
+        if !self.active() {
+            return;
+        }
+        if !self.dispatched {
+            self.pending_card = Some((card, callback));
+        } else if self
+            .notices
+            .try_send(ConnectionNotice::Frame(
+                serde_json::json!({"defer": true, "deferVersion": 2, "card": card}),
+            ))
+            .is_ok()
+            && callback.is_some()
+        {
+            self.card_callback = callback;
+        }
+    }
+
+    pub(super) fn submission_callback(&self) -> Option<Function> {
+        self.card_callback
+            .as_ref()
+            .filter(|_| self.active())
+            .map(|(_, function)| function.clone())
+    }
+
+    pub(super) fn remove_card_callback(&mut self, resource: &str) {
+        if self
+            .card_callback
+            .as_ref()
+            .is_some_and(|(owner, _)| owner.as_ref() == resource)
+        {
+            self.card_callback = None;
+        }
     }
 
     fn publish(&mut self) {
@@ -83,7 +131,9 @@ impl Connection {
             let handover = std::mem::take(&mut self.handover);
             self.complete(Ok(handover));
         } else {
-            let _ = self.notices.try_send(ConnectionNotice::Progress(pending));
+            let _ = self.notices.try_send(ConnectionNotice::Frame(
+                serde_json::json!({"defer": true, "deferVersion": 2, "message": pending}),
+            ));
         }
     }
 }
@@ -186,6 +236,28 @@ pub(super) fn arguments(
             }
             Ok(())
         })?,
+    )?;
+    let owner = Rc::clone(resource);
+    deferrals.raw_set(
+        "presentCard",
+        callback(
+            lua,
+            connection,
+            move |connection, (card, handler): (Value, Option<Function>)| {
+                let card = if let Value::String(card) = card {
+                    card.to_string_lossy()
+                } else {
+                    let payload = messagepack::pack(vec![card].into())?;
+                    let (card,) = rmp_serde::from_slice::<(Json,)>(&payload)
+                        .map_err(mlua::Error::external)?;
+                    card.to_string()
+                };
+                if card.len() <= MAX_EVENT_PAYLOAD {
+                    connection.present(card, handler.map(|function| (Rc::clone(&owner), function)));
+                }
+                Ok(())
+            },
+        )?,
     )?;
     args.raw_set(3, deferrals)?;
     Ok(args)

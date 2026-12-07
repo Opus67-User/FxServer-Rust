@@ -19,6 +19,10 @@ pub(crate) struct ClientEvent {
 pub(crate) enum IncomingEvent {
     Resource(ClientEvent),
     Connecting(ConnectionRequest),
+    CardSubmission {
+        source: u32,
+        data: String,
+    },
     PlayerJoining {
         source: u16,
         previous: u32,
@@ -38,7 +42,7 @@ pub(crate) struct ConnectionRequest {
 }
 
 pub(crate) enum ConnectionNotice {
-    Progress(String),
+    Frame(serde_json::Value),
     Finished(Result<serde_json::Map<String, serde_json::Value>, String>),
 }
 
