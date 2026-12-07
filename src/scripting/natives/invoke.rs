@@ -17,6 +17,13 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x0b1b_d08d, "GetEntityType", "n", "int32"),
     (0x23b2_a641, "GetNetTypeFromEntity", "n", "int32"),
     (0xa273_060e, "GetVehicleType", "n", "string"),
+    (0xb858_4fef, "GetAllPeds", "", "object"),
+    (0x3321_69f5, "GetAllVehicles", "", "object"),
+    (0x2b9d_4f50, "GetGamePool", "s", "object"),
+    (0xd4be_f069, "GetRegisteredCommands", "", "object"),
+    (0x9762_8584, "GetResourceCommands", "s", "object"),
+    (0x78d8_64c7, "GetStateBagKeys", "s", "object"),
+    (0x637f_4c75, "GetStateBagValue", "ss", "object"),
     (0xed4b_0486, "GetEntityRoutingBucket", "n", "int32"),
     (0x6e31_e993, "GetPlayerPed", "s", "int32"),
     (0x5244_1c34, "GetPlayerRoutingBucket", "s", "int32"),
@@ -202,7 +209,7 @@ pub(super) fn register(
     let natives = lua.create_table()?;
     let fast = lua.create_table()?;
     let markers = lua.create_sequence_from(
-        (0..5)
+        (0..7)
             .map(|_| lua.create_userdata(ResultMarker))
             .collect::<mlua::Result<Vec<_>>>()?,
     )?;
