@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 199 of 385 named bindings. The other 186 are pending.** The native
+**The Lua runtime exposes 204 of 385 named bindings. The other 181 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 199 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 204 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -127,7 +127,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Expose the validated loopback endpoint as the player IP identifier, with indexed and typed lookups by name and hash. [Player session identifiers](docs/native-compatibility.md#player-session-identifiers)
 - [x] Resolve `player:` state bag names through the connected player registry by name and hash. [Player state bag name lookup](docs/native-compatibility.md#player-state-bag-name-lookup)
 - [x] Build resource packages from manifest `files`, shared scripts, and client scripts. Five stock records matched, including archive bytes and advertised hashes before and after restart, and `server_only` and stopped-resource exclusions. [Resource package comparison](docs/native-compatibility.md#client-resource-packages)
-- [ ] Serve resource downloads and streamed assets. Run a real client through a clean download, a cached reconnect, and a reconnect after a resource update. Compare file hashes and the handling of missing assets. [Download handler][upstream-downloads] · [Streaming assets][upstream-streams]
+- [x] Serve resource downloads and streamed assets. GTA V Legacy 3889 verified a clean download, reuse from the local cache after relaunch, and a new archive after a resource refresh. Authenticated HTTP tests check streamed bytes, hashes, live refresh, and missing assets. [Download evidence](docs/native-compatibility.md#client-resource-downloads-and-streaming)
 - [x] Support per-resource file server selection and invalidation on configuration changes. Six authenticated client configuration records matched after adding and removing live `fileserver` mappings. [File server comparison](docs/native-compatibility.md#per-resource-file-servers)
 
 ## Network events and OneSync

@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
+use sha1::{Digest, Sha1};
 
 const COMPLETION_GROUPS: [&str; 6] = [
     "IsDuplicityVersion, GetGameName, GetHashKey",
@@ -606,6 +607,12 @@ fn verify_client_entry_points(address: SocketAddr, dynamic: &Value) -> Result<()
 
 #[test]
 fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
+    let digest = |bytes: &[u8]| -> String {
+        Sha1::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
     let directory = tempfile::tempdir()?;
     let assets = directory.path().join("resources/local_clothing");
     fs::create_dir_all(assets.join("stream"))?;
@@ -767,6 +774,9 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     for (index, (name, expected)) in streams.into_iter().enumerate() {
         let entry = &custom["streamFiles"][name];
         ensure!(entry["size"] == expected.len() && entry["rscPagesPhysical"] == index + 3);
+        ensure!(entry["rscFlags"] == expected.len());
+        ensure!(entry["rscVersion"] == index + 1 && entry["e"] == false);
+        ensure!(entry["hash"] == digest(expected));
         let (status, bytes) = request_http(
             address,
             "GET",
@@ -820,6 +830,9 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     }
     let updated_apparel = b"<ShopPedApparel>updated</ShopPedApparel>";
     fs::write(assets.join("data/clothing.meta"), updated_apparel)?;
+    let updated_stream = b"RSC7\x07\0\0\0\x08\0\0\0\x09\0\0\0new";
+    fs::write(assets.join("stream/local_top.ytd"), updated_stream)?;
+    fs::remove_file(assets.join("stream/local_top.ydd"))?;
     let input = server.0.stdin.as_mut().context("missing console input")?;
     writeln!(input, "refresh; restart local_clothing")?;
     let deadline = Instant::now() + STARTUP_TIMEOUT;
@@ -836,6 +849,29 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         if advertised["files"]["resource.rpf"].is_string() && advertised["files"] != custom["files"]
         {
             ensure!(advertised["fileServer"] == "https://live.example.test/files");
+            let stream = &advertised["streamFiles"]["local_top.ytd"];
+            ensure!(stream["hash"] == digest(updated_stream));
+            ensure!(stream["rscVersion"] == 7 && stream["rscPagesPhysical"] == 9);
+            ensure!(advertised["streamFiles"].get("local_top.ydd").is_none());
+            ensure!(
+                request_http(
+                    address,
+                    "GET",
+                    "/files/local_clothing/local_top.ytd",
+                    &token_header,
+                    ""
+                )? == (200, updated_stream.to_vec())
+            );
+            ensure!(
+                request_http(
+                    address,
+                    "GET",
+                    "/files/local_clothing/local_top.ydd",
+                    &token_header,
+                    ""
+                )?
+                .0 == 404
+            );
             let (status, archive) = request_http(
                 address,
                 "GET",

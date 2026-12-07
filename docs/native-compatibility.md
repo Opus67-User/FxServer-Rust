@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **199 of 385** canonical natives in
-the Lua runtime. The other 186 are pending.
+The Rust server has named Lua bindings for **204 of 385** canonical natives in
+the Lua runtime. The other 181 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -392,6 +392,34 @@ the fixture bytes directly. Stock applied its file filter to the response
 body. The SHA-1 in the comparison is taken from client configuration
 and verified against the files on disk.
 [Ordered stream records](../tests/fixtures/resource-downloads/stream-expected.log)
+
+
+One Windows GTA V Legacy 3889 client used the same local cache over three
+connections to one Rust server process. A resource with a unique name
+contained a client script and a text payload. The script checked the
+mounted payload and printed its revision. A loopback file-server relay
+counted requests and recorded SHA-1 over each returned archive.
+
+| Connection | Archive requests in this phase | Mounted revision | Downloaded archive SHA-1 |
+| --- | ---: | ---: | --- |
+| First connection | 1 | 1 | `c65e21a6510821d237c52aecf2e197fb54cbbd9b` |
+| Relaunch with the same cache | 0 | 1 | Reused the first archive |
+| Relaunch after stop, refresh, and start | 1 | 2 | `897b57a45a209f571d454ccd66e1a1da957cb68e` |
+
+Both downloads returned HTTP 200 and 10,240 bytes. During the first
+connection, the same Rust process recorded the resource's Lua activity,
+delivered a binary outbound HTTP response, and published the trace at
+`/profileData.json`.
+
+Reproduce the cache sequence with a new client resource name, a unique
+payload, and a client script that checks it with `LoadResourceFile`.
+Connect once, quit and relaunch FiveM without clearing its cache, then
+update the payload and script and run `stop`, `refresh`, and `start`
+before the third connection. Use a loopback `fileserver_add` relay to
+count requests under that resource's archive URL. The native-startup test
+`serves_client_configuration_and_archive_for_a_local_session` also
+checks SHA-1 and RSC7 metadata, replacement of a streamed file, and a 404
+after a streamed file is removed from the refreshed package.
 
 ## Live comparison on Windows
 
