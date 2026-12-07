@@ -149,6 +149,14 @@ The Windows FXServer 38781 startup probe matched four ordered default
 records including completion. Separate local replication tests cover
 signed model hashes, population overrides, rejected updates from a
 nonowner, and first-owner state across transfer and disconnect.
+
+The real GTA V Legacy 3889 player produced one matching stock and Rust
+record for model `0xa1435105`, population type zero, and first owner equal
+to the connected player. Each server also agreed between the named and
+hash forms. Use the same setup as the live coordinate fixture and swap
+in the property fixture's `live_server.lua`. Populated stock comparisons
+for vehicles, population overrides, and first-owner state after transfer
+remain open.
 [Fixture and stock records](../tests/fixtures/onesync-entity-properties/)
 
 ## Reproduce with two Windows clients
