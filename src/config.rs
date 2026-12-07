@@ -16,6 +16,7 @@ use serde::Deserialize;
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
+const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
 
 pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("gamename", "gta5"),
@@ -91,13 +92,18 @@ impl StartupState {
         value.map(Vec::as_slice)
     }
 
+    pub(crate) fn latent_events_enabled(&self) -> bool {
+        self.convar(LATENT_EVENTS_ENABLED.as_bytes()) == Some(b"true")
+    }
+
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
             b"sv_enhancedhostsupport"
             | b"sv_enforcesteamauth"
             | b"sv_statebagstrictmode"
-            | b"resources_usesystemchat" => {
+            | b"resources_usesystemchat"
+            | b"sv_enableneteventreassembly" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
@@ -308,6 +314,10 @@ impl ServerConfig {
             .get("sv_statebagstrictmode")
             .is_some_and(|value| console_bool(value));
         variables.insert("sv_statebagstrictmode".into(), strict.to_string());
+        let latent_events = variables
+            .entry(LATENT_EVENTS_ENABLED.into())
+            .or_insert_with(|| "true".into());
+        *latent_events = console_bool(latent_events).to_string();
         variables.insert(
             "resources_usesystemchat".into(),
             self.use_system_chat().to_string(),

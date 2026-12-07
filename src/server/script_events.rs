@@ -2,8 +2,11 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
+use crate::config::SharedStartupState;
+
 pub(crate) const MAX_EVENT_NAME: usize = 1024;
 pub(crate) const MAX_EVENT_PAYLOAD: usize = 384 * 1024;
+pub(crate) const MAX_LATENT_EVENT_PAYLOAD: usize = 1024 * 1024;
 
 pub(crate) struct ClientEvent {
     pub(crate) source: u16,
@@ -16,6 +19,12 @@ pub(crate) enum ServerEvent {
         target: Option<u16>,
         name: Vec<u8>,
         payload: Vec<u8>,
+    },
+    Latent {
+        target: Option<u16>,
+        name: Vec<u8>,
+        payload: Vec<u8>,
+        bps: i32,
     },
     CreateVehicle {
         target: u16,
@@ -31,6 +40,7 @@ pub(crate) enum ServerEvent {
 pub(super) struct GameEvents {
     pub(super) incoming: mpsc::Sender<ClientEvent>,
     pub(super) outgoing: mpsc::Receiver<ServerEvent>,
+    pub(super) state: SharedStartupState,
 }
 
 pub(super) fn split_client_event(body: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -61,13 +71,13 @@ impl Default for EventBudget {
 }
 
 impl EventBudget {
-    pub(super) fn consume(&mut self, name: &[u8], payload: &[u8]) -> bool {
+    pub(super) fn consume(&mut self, length: usize) -> bool {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last).as_secs_f64();
         self.last = now;
         self.events = (self.events + elapsed * 50.0).min(200.0);
         self.bytes = (self.bytes + elapsed * (128 * 1024) as f64).min(MAX_EVENT_PAYLOAD as f64);
-        let length = (name.len() + payload.len()) as f64;
+        let length = length as f64;
         if self.events < 1.0 || self.bytes < length {
             return false;
         }

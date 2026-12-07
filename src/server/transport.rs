@@ -19,6 +19,9 @@ use tokio::{
 
 use super::{
     discovery::Discovery,
+    latent_events::{
+        LatentPeer, Receive as LatentReceive, Version as LatentVersion, outgoing_payload,
+    },
     onesync::{
         ARRAY_UPDATE_MESSAGE, GAME_EVENT_MESSAGE, OneSync, control, pistol,
         state_bags::{SentBags, ingress as state_bag_ingress},
@@ -26,7 +29,7 @@ use super::{
     script_events::{ClientEvent, EventBudget, GameEvents, ServerEvent, split_client_event},
     sessions::{PlayerSnapshot, Sessions},
 };
-use crate::{SERVER_START, hash::rage_hash, scripting::CommandRequest};
+use crate::{SERVER_START, config::StartupState, hash::rage_hash, scripting::CommandRequest};
 
 const TRANSPORT_TRACE: &str = "FXSERVER_RUST_LOG_TRANSPORT";
 const GAME_CHANNEL: u8 = 0;
@@ -154,6 +157,7 @@ struct GameHost {
     waiting_order: VecDeque<PeerID>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     trace_enabled: bool,
+    next_latent_event: u64,
 }
 
 struct GamePeer {
@@ -166,6 +170,7 @@ struct GamePeer {
     last_frame: Instant,
     last_pistol_impact: Option<Instant>,
     script_budget: EventBudget,
+    latent: LatentPeer,
     sent_bags: SentBags,
     state_bag_budget: state_bag_ingress::PeerBudget,
     routes: RouteStats,
@@ -272,6 +277,7 @@ impl GameHost {
             waiting_order: VecDeque::new(),
             commands,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
+            next_latent_event: 0,
         })
     }
 
@@ -298,6 +304,7 @@ impl GameHost {
                             last_frame: Instant::now(),
                             last_pistol_impact: None,
                             script_budget: EventBudget::default(),
+                            latent: LatentPeer::default(),
                             sent_bags: SentBags::default(),
                             state_bag_budget: state_bag_ingress::PeerBudget::default(),
                             routes: RouteStats::default(),
@@ -351,6 +358,10 @@ impl GameHost {
             self.disconnect(peer);
         } else if kind == packet_type(pistol::SERVER_EVENT) {
             self.receive_server_event(peer, source, body);
+        } else if kind == packet_type(LatentVersion::V2.message()) {
+            self.receive_latent_event(peer, source, LatentVersion::V2, body);
+        } else if kind == packet_type(LatentVersion::Legacy.message()) {
+            self.receive_latent_event(peer, source, LatentVersion::Legacy, body);
         } else if kind == packet_type("msgServerCommand") {
             if channel == GAME_CHANNEL
                 && let Some(command) = read_command(body)
@@ -463,6 +474,15 @@ impl GameHost {
                 name.push(0);
                 (target, client_event(&name, &payload))
             }
+            ServerEvent::Latent {
+                target,
+                name,
+                payload,
+                bps,
+            } => {
+                self.queue_latent_event(target, &name, &payload, bps);
+                return;
+            }
             ServerEvent::CreateVehicle {
                 target,
                 resource,
@@ -503,7 +523,7 @@ impl GameHost {
         if !self
             .peers
             .get_mut(&peer)
-            .is_some_and(|state| state.script_budget.consume(name, payload))
+            .is_some_and(|state| state.script_budget.consume(name.len() + payload.len()))
         {
             return;
         }
@@ -516,6 +536,63 @@ impl GameHost {
                 name: name.to_vec(),
                 payload: payload.to_vec(),
             });
+        }
+    }
+
+    fn latent_events_enabled(&self) -> bool {
+        self.script_events
+            .as_ref()
+            .is_some_and(|events| StartupState::read(&events.state).latent_events_enabled())
+    }
+
+    fn queue_latent_event(&mut self, target: Option<u16>, name: &[u8], payload: &[u8], bps: i32) {
+        if !self.latent_events_enabled() {
+            return;
+        }
+        let id = self.next_latent_event;
+        self.next_latent_event = id.wrapping_add(1);
+        let bytes = outgoing_payload(name, payload);
+        let now = Instant::now();
+        for state in self.peers.values_mut() {
+            if state
+                .player
+                .as_ref()
+                .is_some_and(|player| target.is_none_or(|target| target == player.id))
+            {
+                state.latent.enqueue(id, Arc::clone(&bytes), bps, now);
+            }
+        }
+    }
+
+    fn receive_latent_event(
+        &mut self,
+        peer: PeerID,
+        source: u16,
+        version: LatentVersion,
+        body: &[u8],
+    ) {
+        if !self.latent_events_enabled() {
+            return;
+        }
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        match state.latent.receive(version, body, Instant::now()) {
+            LatentReceive::Ignored => {}
+            LatentReceive::Overflow(reason) => self.reject(peer, reason),
+            LatentReceive::Data { ack, complete } => {
+                let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &ack);
+                if let Some((name, payload)) = complete
+                    && state.script_budget.consume(0)
+                    && let Some(events) = &self.script_events
+                {
+                    let _ = events.incoming.try_send(ClientEvent {
+                        source,
+                        name,
+                        payload,
+                    });
+                }
+            }
         }
     }
 
@@ -821,6 +898,19 @@ impl GameHost {
             }));
         for peer in frames {
             self.send_frame(peer);
+        }
+        if self.latent_events_enabled() {
+            let now = Instant::now();
+            for (&peer, state) in self
+                .peers
+                .iter_mut()
+                .filter(|(_, state)| state.player.is_some())
+            {
+                let connection = self.host.peer_mut(peer);
+                state.latent.tick(now, |packet| {
+                    let _ = connection.send(DATA_CHANNEL, &packet);
+                });
+            }
         }
         if let Some(onesync) = &mut self.onesync {
             let now = control::clock_millis();
@@ -1559,23 +1649,38 @@ AddEventHandler('probe:receive', function(...)
     TriggerClientEvent('probe:target', 2, requesting, text, value.ready)
     TriggerClientEvent('probe:broadcast', -1, requesting)
 end)
+
+RegisterNetEvent('probe:latent', function(blob, absent, number)
+    assert(source == 1 and blob == string.rep('a\0b', 1500) and absent == nil and number == 71)
+    TriggerLatentClientEvent('probe:latent-return', 2, '1000000', blob, absent, number)
+end)
+
+RegisterNetEvent('probe:attempt-latent', function()
+    Citizen.InvokeNative(0x70B35890, 'probe:latent-broadcast', '-1', '\145\1', 2, 0)
+    TriggerClientEvent('probe:latent-barrier', source)
+end)
 "#,
         )?;
         let mut config = ServerConfig::default();
         config.server_root = directory.path().to_path_buf();
         config.start_resources.push("network_probe".to_owned());
+        let state = StartupState::new(&config);
         let mut scripts = ScriptRuntime::start_with_state(
             &ResourceCatalog::discover(&root)?,
             &config,
-            StartupState::new(&config),
+            state.clone(),
             Some(sessions.clone()),
             Some(server_events),
             None,
         )?;
         let transport = tokio::spawn(
-            Transport::new(sessions)
+            Transport::new(sessions.clone())
                 .with_onesync(Some(OneSync::for_test(2)))
-                .with_script_events(Some(GameEvents { incoming, outgoing }))
+                .with_script_events(Some(GameEvents {
+                    incoming,
+                    outgoing,
+                    state: state.clone(),
+                }))
                 .with_commands(command_tx, output_rx)
                 .run(server, Discovery::new("OneSync", "", "", "2".to_owned(), 0)),
         );
@@ -1583,7 +1688,7 @@ end)
         let exercise = async {
             let (mut first, first_peer) = connect_client(address, &token_one, 42).await;
             next_kind(&mut first, HANDSHAKE).await;
-            let (mut second, _) = connect_client(address, &token_two, 43).await;
+            let (mut second, second_peer) = connect_client(address, &token_two, 43).await;
             next_kind(&mut second, HANDSHAKE).await;
 
             let command = b"probe_command \"two words\"";
@@ -1625,6 +1730,137 @@ end)
             );
             let second_event = next_probe_event(&mut second).await;
             assert_eq!(second_event, first_event);
+
+            let name = b"probe:latent\0";
+            let blob = "a\0b".repeat(1500);
+            let arguments = (blob.as_str(), None::<bool>, 71_u8);
+            let payload = rmp_serde::to_vec(&arguments)?;
+            let encoded: Vec<_> = (name.len() as u16)
+                .to_le_bytes()
+                .into_iter()
+                .chain(name.iter().chain(&payload).copied())
+                .collect();
+            let pieces = encoded.chunks(2047).collect::<Vec<_>>();
+            let id = 81;
+            let count = pieces.len() as u16;
+            let latent_kind = packet_type(LatentVersion::V2.message());
+            for index in [2, 2, 0, 1, 1] {
+                let packet = latent_datagram(id, index, count, pieces[index as usize]);
+                first.peer_mut(first_peer).send(GAME_CHANNEL, &packet)?;
+                first.flush();
+                let (channel, ack) = next_kind(&mut first, latent_kind).await;
+                assert_eq!(channel, DATA_CHANNEL);
+                assert_eq!(ack.data(), latent_datagram(id, index, count, &[]).data());
+            }
+
+            let mut outbound = vec![None; pieces.len()];
+            let mut outgoing_id = None;
+            while outbound.iter().any(Option::is_none) {
+                let (channel, response) = next_kind(&mut second, latent_kind).await;
+                assert_eq!(channel, DATA_CHANNEL);
+                let response = response.data();
+                let event_id = u64::from_le_bytes(response[4..12].try_into()?);
+                assert_eq!(*outgoing_id.get_or_insert(event_id), event_id);
+                let index = u16::from_le_bytes(response[12..14].try_into()?);
+                assert_eq!(u16::from_le_bytes(response[14..16].try_into()?), count);
+                outbound[index as usize] = Some(response[16..].to_vec());
+                if index + 1 != count {
+                    second
+                        .peer_mut(second_peer)
+                        .send(GAME_CHANNEL, &latent_datagram(event_id, index, count, &[]))?;
+                    second.flush();
+                }
+            }
+            let outbound: Vec<_> = outbound.into_iter().flatten().flatten().collect();
+            let reply_name = b"probe:latent-return";
+            assert_eq!(
+                usize::from(u16::from_le_bytes(outbound[..2].try_into()?)),
+                reply_name.len()
+            );
+            assert_eq!(&outbound[2..2 + reply_name.len()], reply_name);
+            let reply: (String, Option<bool>, u8) =
+                rmp_serde::from_slice(&outbound[2 + reply_name.len()..])?;
+            assert_eq!(reply, (blob, None, 71));
+
+            second
+                .peer_mut(second_peer)
+                .send(GAME_CHANNEL, &message("msgIQuit", &[]))?;
+            second.flush();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while sessions.connected_count() != 1 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await?;
+            let replacement_token = sessions
+                .admit(local.into(), 44, "Replacement".into())
+                .map_err(anyhow::Error::msg)?;
+            let (mut replacement, replacement_peer) =
+                connect_client(address, &replacement_token, 44).await;
+            let (_, handshake) = next_kind(&mut replacement, HANDSHAKE).await;
+            assert!(handshake.data()[4..].starts_with(b" 2 "));
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(300),
+                    next_kind(&mut replacement, latent_kind)
+                )
+                .await
+                .is_err()
+            );
+
+            StartupState::write(&state).set_convar(b"sv_enableNetEventReassembly", b"false");
+            let ask = b"probe:attempt-latent\0";
+            let ask_packet = message(
+                pistol::SERVER_EVENT,
+                &[&(ask.len() as u16).to_le_bytes(), ask, b"\x90"],
+            );
+            first
+                .peer_mut(first_peer)
+                .send(GAME_CHANNEL, &latent_datagram(90, 0, 1, b"\x01\0a\x90"))?;
+            first.peer_mut(first_peer).send(GAME_CHANNEL, &ask_packet)?;
+            first.flush();
+            assert_eq!(
+                next_probe_event(&mut first).await,
+                (b"probe:latent-barrier".to_vec(), b"\x90".to_vec())
+            );
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(100),
+                    next_kind(&mut first, latent_kind)
+                )
+                .await
+                .is_err()
+            );
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(100),
+                    next_kind(&mut replacement, latent_kind)
+                )
+                .await
+                .is_err()
+            );
+
+            StartupState::write(&state).set_convar(b"sv_enableNetEventReassembly", b"true");
+            first.peer_mut(first_peer).send(GAME_CHANNEL, &ask_packet)?;
+            first.flush();
+            let (_, first_broadcast) = next_kind(&mut first, latent_kind).await;
+            let (_, second_broadcast) = next_kind(&mut replacement, latent_kind).await;
+            assert_eq!(first_broadcast.data(), second_broadcast.data());
+            let broadcast = first_broadcast.data();
+            let name = b"probe:latent-broadcast";
+            assert_eq!(broadcast[16..18], (name.len() as u16).to_le_bytes());
+            assert_eq!(&broadcast[18..18 + name.len()], name);
+            assert_eq!(&broadcast[18 + name.len()..], b"\x91\x01");
+            let broadcast_id = u64::from_le_bytes(broadcast[4..12].try_into()?);
+            for (client, peer) in [
+                (&mut first, first_peer),
+                (&mut replacement, replacement_peer),
+            ] {
+                client
+                    .peer_mut(peer)
+                    .send(GAME_CHANNEL, &latent_datagram(broadcast_id, 0, 1, &[]))?;
+                client.flush();
+            }
             Ok::<(), anyhow::Error>(())
         };
 
@@ -1634,6 +1870,18 @@ end)
         }
         transport.abort();
         Ok(())
+    }
+
+    fn latent_datagram(id: u64, index: u16, count: u16, data: &[u8]) -> Packet {
+        message(
+            LatentVersion::V2.message(),
+            &[
+                &id.to_le_bytes(),
+                &index.to_le_bytes(),
+                &count.to_le_bytes(),
+                data,
+            ],
+        )
     }
 
     async fn next_probe_event(client: &mut Host<StdUdpSocket>) -> (Vec<u8>, Vec<u8>) {

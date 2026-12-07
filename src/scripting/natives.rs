@@ -40,7 +40,7 @@ pub(super) fn register(
     let globals = lua.globals();
     let hash_text = runtime::register(lua, &globals)?;
     let writes = convars::Writes::new(
-        state,
+        state.clone(),
         resource,
         Rc::clone(&resources.convar_listeners),
         Rc::clone(&resources.references),
@@ -53,6 +53,7 @@ pub(super) fn register(
         resource,
         &resources.events,
         resources.server_events.clone(),
+        state,
     )?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     let polygon_raw = colshapes::register(lua, &globals, &resources.shapes)?;

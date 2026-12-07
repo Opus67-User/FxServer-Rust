@@ -2,6 +2,7 @@ mod client;
 mod client_resources;
 mod discovery;
 mod endpoints;
+mod latent_events;
 mod onesync;
 mod script_events;
 mod sessions;
@@ -17,7 +18,9 @@ use std::{
 };
 
 pub(crate) use onesync::{ClientStateBagWrite, ScriptEntity, ScriptWorld, WorldEvent};
-pub(crate) use script_events::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent};
+pub(crate) use script_events::{
+    ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
+};
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
 use anyhow::{Context, Result};
@@ -62,9 +65,11 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         .then(|| Sessions::new(config.max_clients()));
     let (incoming, client_events) = mpsc::channel(64);
     let (server_events, outgoing) = mpsc::channel(64);
-    let game_events = sessions
-        .as_ref()
-        .map(|_| script_events::GameEvents { incoming, outgoing });
+    let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
+        incoming,
+        outgoing,
+        state: state.clone(),
+    });
     let mut scripts = ScriptRuntime::start_with_state(
         &catalog,
         config,

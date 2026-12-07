@@ -176,6 +176,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x0cf9_a2ff, "SetResourceKvpNoSync", "ss", "int32"),
     (0xdd37_9006, "StartFindKvp", "s", "int32"),
     (0x2f7a_49e6, "TriggerClientEventInternal", "sssn", "void"),
+    (
+        0x70b3_5890,
+        "TriggerLatentClientEventInternal",
+        "sssnn",
+        "void",
+    ),
     (0x9131_0870, "TriggerEventInternal", "ssn", "void"),
     (0x2e31_0acd, "VerifyPasswordHash", "ss", "int32"),
     (0x5838_2a19, "WasEventCanceled", "", "int32"),
