@@ -1,0 +1,12 @@
+STATUS|startup|owner-started|version:int
+STATUS|startup|empty-public-roster
+STATUS|joined|public-anonymized
+STATUS|joined|invalid-header-public
+STATUS|joined|query-auth|same-id|same-name|endpoint-loopback|ping-integer
+STATUS|joined|identifiers|ip:127.0.0.1
+STATUS|joined|header-auth
+STATUS|live|info-updated|owner-stopped|version-changed
+STATUS|live|dynamic-updated|version-linked|one-client
+STATUS|live|discovery-updated|version-linked
+STATUS|live|rotated-header|old-token-public
+STATUS|left|empty-roster|zero-clients

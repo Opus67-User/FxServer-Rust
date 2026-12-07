@@ -1,0 +1,5 @@
+PACKAGE|startup|da4987b06812cf794d67734520c2875111195332|base.bin,extra/a.txt,extra/deeper/b.txt,fxmanifest.lua,main.lua,shared.lua
+PACKAGE|server-only|both-excluded
+PACKAGE|before-restart|da4987b06812cf794d67734520c2875111195332|base.bin,extra/a.txt,extra/deeper/b.txt,fxmanifest.lua,main.lua,shared.lua
+PACKAGE|after-restart|96e6e8678db2294a73599ac90648d5d63d4f0601|base.bin,extra/a.txt,extra/deeper/b.txt,extra/new.txt,fxmanifest.lua,main.lua,shared.lua
+PACKAGE|stopped|absent

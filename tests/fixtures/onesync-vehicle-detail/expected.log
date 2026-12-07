@@ -1,0 +1,5 @@
+DETAIL-PROBE|ownership|boolean:false|number:0
+DETAIL-PROBE|repairs|number:0|number:0
+DETAIL-PROBE|steering|number:0.0|number:0.0
+DETAIL-PROBE|neon|0|0|0|11|12|13
+DETAIL-PROBE|done

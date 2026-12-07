@@ -81,6 +81,14 @@ impl BagUpdate {
 }
 
 impl Bags {
+    pub(super) fn valid_write(key: &[u8], data: &[u8]) -> bool {
+        !key.is_empty()
+            && key.len() <= MAX_KEY
+            && !key.contains(&0)
+            && !data.is_empty()
+            && data.len() <= MAX_VALUE
+    }
+
     pub(super) fn get(&self, id: BagId, key: &[u8]) -> Option<&[u8]> {
         self.entries
             .get(&id)?
@@ -99,12 +107,7 @@ impl Bags {
     }
 
     pub(super) fn set(&mut self, id: BagId, key: &[u8], data: &[u8], replicate: bool) -> bool {
-        if key.is_empty()
-            || key.len() > MAX_KEY
-            || key.contains(&0)
-            || data.is_empty()
-            || data.len() > MAX_VALUE
-        {
+        if !Self::valid_write(key, data) {
             return false;
         }
         let existing = self.entries.get(&id).and_then(|bag| bag.get(key));
