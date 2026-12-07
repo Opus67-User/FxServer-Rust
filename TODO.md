@@ -133,11 +133,12 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
+- [x] Receive V2 state bag writes from the owning OneSync client and apply strict mode and ingress rate limits. [Local ENet and Lua verification](docs/onesync-lua-gameplay.md#client-state-bag-writes)
 
 - [ ] Deliver registered client/server events and preserve MessagePack types, sender context, target lists, and broadcast behavior. Verify ordering, registration requirements, and rate limits with two real clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
 - [ ] Deliver latent events with throttling and reassembly. Compare delivery of a large payload, the disabled-reassembly result, and cleanup when a recipient disconnects. [Event reassembly][upstream-reassembly] · [Server event routing][upstream-resources]
 - [ ] Compare entity creation, network IDs, scope, and ownership migration with two clients. Cover which operations are available under the stock OneSync modes and what changes when the owner disconnects. [OneSync state][upstream-onesync]
-- [ ] Implement state bag replication and change-handler lifecycle for global, player, and entity state. Compare recipients, callback arguments, and cleanup when handlers are removed or resources restart. [State bag implementation][upstream-state-bags]
+- [ ] Compare client-originated player and entity state bag writes against FXServer 38781 with two GTA V Legacy 3889 clients. Cover scope, ownership changes, strict mode, and overflow disconnects. [State bag implementation][upstream-state-bags]
 - [ ] Implement routing buckets and their population and entity lockdown settings. Compare scope when moving players and entities between buckets with two real clients. [OneSync natives][upstream-onesync-natives]
 - [ ] Make the 78 inventoried OneSync RPC entries callable through the appropriate client or entity context. Verify their return values, failure paths, synchronization, and side effects using real connected clients.
 - [ ] Integrate the built-in Mumble server with player sessions. Compare channel creation, mute changes, and reconnect cleanup with two voice-enabled clients. [Voice server natives][upstream-voice]

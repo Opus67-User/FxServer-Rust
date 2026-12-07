@@ -9,7 +9,7 @@ use crate::hash::rage_hash;
 use super::{
     ScriptWorld,
     codec::{self, Ack, ClientClone, ClientPacket, ServerClone},
-    state_bags::{BagId, BagUpdate, SentBags},
+    state_bags::{BagId, BagUpdate, SentBags, ingress::StateBagPacket},
 };
 
 mod schemas;
@@ -540,6 +540,12 @@ impl Replication {
     pub(super) fn reap_state_bags<'a>(&self, recipients: impl Iterator<Item = &'a SentBags>) {
         if let Some(world) = &self.script_world {
             world.reap_state_bags(recipients);
+        }
+    }
+
+    pub(super) fn queue_state_bag_write(&self, player: u16, slot: u8, packet: StateBagPacket<'_>) {
+        if let Some(world) = &self.script_world {
+            world.queue_client_state_bag_write(player, slot, packet);
         }
     }
 

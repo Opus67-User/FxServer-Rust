@@ -19,7 +19,10 @@ use tokio::{
 
 use super::{
     discovery::Discovery,
-    onesync::{GAME_EVENT_MESSAGE, OneSync, control, pistol, state_bags::SentBags},
+    onesync::{
+        GAME_EVENT_MESSAGE, OneSync, control, pistol,
+        state_bags::{SentBags, ingress as state_bag_ingress},
+    },
     script_events::{ClientEvent, EventBudget, GameEvents, ServerEvent, split_client_event},
     sessions::{PlayerSnapshot, Sessions},
 };
@@ -164,6 +167,7 @@ struct GamePeer {
     last_pistol_impact: Option<Instant>,
     script_budget: EventBudget,
     sent_bags: SentBags,
+    state_bag_budget: state_bag_ingress::PeerBudget,
     routes: RouteStats,
     command_budget: CommandBudget,
 }
@@ -295,6 +299,7 @@ impl GameHost {
                             last_pistol_impact: None,
                             script_budget: EventBudget::default(),
                             sent_bags: SentBags::default(),
+                            state_bag_budget: state_bag_ingress::PeerBudget::default(),
                             routes: RouteStats::default(),
                             command_budget: CommandBudget::new(),
                         },
@@ -422,6 +427,19 @@ impl GameHost {
                 }
             } else if kind == packet_type("gameStateNAck") {
                 onesync.nack(source, packet);
+            } else if (kind == packet_type(state_bag_ingress::LEGACY)
+                || kind == packet_type(state_bag_ingress::V2))
+                && let Some(state) = self.peers.get_mut(&peer)
+            {
+                let decision = onesync.receive_state_bag(
+                    source,
+                    &mut state.state_bag_budget,
+                    kind == packet_type(state_bag_ingress::LEGACY),
+                    body,
+                );
+                if decision == state_bag_ingress::PacketDecision::Disconnect {
+                    self.reject(peer, "Reliable state bag packet overflow.");
+                }
             }
         }
     }
@@ -825,8 +843,8 @@ impl GameHost {
                     }
                 }
                 for update in onesync.state_bag_updates(player.id, &mut state.sent_bags) {
-                    let packet = message("msgStateBag", &[&update.payload]);
-                    if connection.send(GAME_CHANNEL, &packet).is_ok() {
+                    let packet = message(state_bag_ingress::LEGACY, &[&update.payload]);
+                    if connection.send(DATA_CHANNEL, &packet).is_ok() {
                         update.mark_sent(&mut state.sent_bags);
                     }
                 }
@@ -1462,6 +1480,150 @@ end)
                 return (event.to_vec(), payload.to_vec());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn applies_admitted_v2_state_bag_writes_through_lua_and_replicates_them() -> Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+            server::ScriptWorld,
+        };
+        use std::fs;
+
+        let local = Ipv4Addr::LOCALHOST;
+        let socket = UdpSocket::bind((local, 0)).await?;
+        let address = socket.local_addr()?;
+        let sessions = Sessions::new(1);
+        let token = sessions
+            .admit(local.into(), 42, "First".into())
+            .map_err(anyhow::Error::msg)?;
+        let (incoming, client_events) = mpsc::channel(16);
+        let (server_events, outgoing) = mpsc::channel(16);
+        let (_command_tx, commands) = mpsc::channel(1);
+        let (output_tx, _output_rx) = mpsc::channel(1);
+        let world = ScriptWorld::default();
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("resources");
+        let probe = root.join("state_bag_probe");
+        fs::create_dir_all(&probe)?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
+        fs::write(
+            probe.join("probe.lua"),
+            r#"
+AddStateBagChangeHandler("key", nil, function(bag, key, value, slot, replicated)
+    TriggerClientEvent("probe:state", 1, bag, key, value, slot, replicated, GetStateBagValue(bag, key))
+end)
+"#,
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_path_buf();
+        config.start_resources.push("state_bag_probe".to_owned());
+        let mut scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&root)?,
+            &config,
+            StartupState::new(&config),
+            Some(sessions.clone()),
+            Some(server_events),
+            Some(world.clone()),
+        )?;
+        let mut onesync = OneSync::for_test(1);
+        onesync.set_script_world(world.clone());
+        let transport = tokio::spawn(
+            Transport::new(sessions)
+                .with_onesync(Some(onesync))
+                .with_script_events(Some(GameEvents { incoming, outgoing }))
+                .run(socket, Discovery::new("OneSync", "", "", "1".to_owned(), 0)),
+        );
+        let exercise = async {
+            let (mut client, peer) = connect_client(address, &token, 42).await;
+            next_kind(&mut client, HANDSHAKE).await;
+            for (kind, body) in [
+                (
+                    state_bag_ingress::LEGACY,
+                    &b"\x00\x09player:1\0\x00\x04key\0\xc3"[..],
+                ),
+                (state_bag_ingress::V2, &b"\x06\x00global\x03\x00key\xc3"[..]),
+                (
+                    state_bag_ingress::V2,
+                    &b"\x08\x00player:2\x03\x00key\xc3"[..],
+                ),
+                (
+                    state_bag_ingress::V2,
+                    &b"\x08\x00player:1\x03\x00key\xc1"[..],
+                ),
+                (
+                    state_bag_ingress::V2,
+                    &b"\x08\x00player:1\x03\x00key\xc4\x03a\0b"[..],
+                ),
+            ] {
+                client
+                    .peer_mut(peer)
+                    .send(DATA_CHANNEL, &message(kind, &[body]))?;
+            }
+            client.flush();
+            let (event, payload) = next_probe_event(&mut client).await;
+            assert_eq!(event, b"probe:state");
+            let fields: (String, String, String, u8, bool, Option<String>) =
+                rmp_serde::from_slice(&payload)?;
+            assert_eq!(
+                fields,
+                (
+                    "player:1".into(),
+                    "key".into(),
+                    "a\0b".into(),
+                    128,
+                    true,
+                    None
+                )
+            );
+            let (channel, packet) =
+                next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
+            assert_eq!(channel, DATA_CHANNEL);
+            assert_eq!(
+                read_message(packet.data()).unwrap().1,
+                b"\x00\x09player:1\0\x00\x04key\0\xc4\x03a\0b"
+            );
+            assert_eq!(world.state_bag_value(b"global", b"key"), None);
+            assert_eq!(world.state_bag_value(b"player:2", b"key"), None);
+
+            client.peer_mut(peer).send(
+                DATA_CHANNEL,
+                &message(state_bag_ingress::V2, &[b"\x08\x00player:1\x03\x00key\xc0"]),
+            )?;
+            client.flush();
+            let (event, payload) = next_probe_event(&mut client).await;
+            assert_eq!(event, b"probe:state");
+            let fields: (String, String, Option<String>, u8, bool, String) =
+                rmp_serde::from_slice(&payload)?;
+            assert_eq!(
+                fields,
+                (
+                    "player:1".into(),
+                    "key".into(),
+                    None,
+                    128,
+                    true,
+                    "a\0b".into()
+                )
+            );
+            let (_, packet) = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
+            assert_eq!(
+                read_message(packet.data()).unwrap().1,
+                b"\x00\x09player:1\0\x00\x04key\0\xc0"
+            );
+            Ok::<(), anyhow::Error>(())
+        };
+        tokio::select! {
+            result = exercise => result?,
+            _ = scripts.run(&config, commands, output_tx, client_events, |_| {}) => unreachable!(),
+        }
+        transport.abort();
+        Ok(())
     }
 
     #[tokio::test]

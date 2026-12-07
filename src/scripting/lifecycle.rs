@@ -269,6 +269,11 @@ impl ScriptRuntime {
                         eprintln!("could not dispatch entityRemoved: {error:#}");
                     }
                 }
+                WorldEvent::StateBagWrite(update) => {
+                    if let Err(error) = self.registry.state_bags.write_from_client(&update) {
+                        eprintln!("could not dispatch client state bag write: {error:#}");
+                    }
+                }
             }
         }
     }
