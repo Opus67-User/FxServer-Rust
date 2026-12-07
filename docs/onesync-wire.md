@@ -18,6 +18,33 @@ the final fragment has its flag set. Packet bit fields use
 most-significant-bit order. The server sends these packets on the
 unreliable data channel.
 
+## Local NAK recovery
+
+The local server uses the OneSync negative acknowledgment path. For a
+valid missing-frame report, it retries a create that was sent in the
+reported range and resends the current full sync state when its last
+update fell in the range. A missing fragment is reported using the
+same frame index for both ends of the missing range. A matching
+removal is queued for retry, and reuse of that network ID remains
+blocked for the recipient until the removal retry window allows it.
+
+The regression tests send raw compressed client packets through
+`OneSync::route` and decode the server's numbered, compressed clone
+fragments. They omit a middle fragment and verify recovery of its
+creates, omit a sync frame and verify the replacement's exact payload,
+and omit a removal before reusing its ID with a new uniqifier. A late
+positive create acknowledgment cannot clear an already scheduled
+recreation. Lua player scope emits one enter and one exit across a lost
+or retried creation.
+
+Run `cargo test --locked server::onesync::replication` to reproduce
+the deterministic wire tests. They exercise local NAK recovery
+without launching a GTA V client. Stock Windows FXServer 38781 under
+packet loss and positive-acknowledgment mode are separate open
+verification targets.
+[Pinned server NAK handling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L4353) ·
+[Pinned NAK packet declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/GameStateNAck.h)
+
 ## Client dictionary
 
 Provide the raw 65,536 dictionary bytes as a local binary file. The reference

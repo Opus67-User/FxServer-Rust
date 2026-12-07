@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
 };
 
 use crate::config::MAX_LOCAL_ONESYNC_CLIENTS;
@@ -266,6 +266,7 @@ impl Replication {
                         } => {
                             if let Some(known) = player.visible.get_mut(&object_id)
                                 && known.uniqifier == uniqifier
+                                && known.sent_frame != 0
                             {
                                 known.create_frame.get_or_insert(known.sent_frame);
                             }
@@ -525,10 +526,9 @@ impl Replication {
             world.remove_entity(object_id);
         }
         for (&observer, player) in &mut self.players {
-            if let Some(known) = player.visible.remove(&object_id) {
+            if player.visible.remove(&object_id).is_some() {
                 player.queue_removal(object_id, entity.uniqifier, false);
                 if entity.entity_type == PLAYER_TYPE
-                    && known.create_frame.is_some()
                     && let Some(world) = &self.script_world
                 {
                     world.notify_scope(observer, entity.owner, false);
@@ -762,13 +762,16 @@ impl Replication {
             }
         }
         for (object_id, entity, create, _) in written {
-            let known = player
-                .visible
-                .entry(object_id)
-                .or_insert_with(|| Visibility {
-                    uniqifier: entity.uniqifier,
-                    ..Visibility::default()
-                });
+            let (known, entered_scope) = match player.visible.entry(object_id) {
+                Entry::Occupied(entry) => (entry.into_mut(), false),
+                Entry::Vacant(entry) => (
+                    entry.insert(Visibility {
+                        uniqifier: entity.uniqifier,
+                        ..Visibility::default()
+                    }),
+                    true,
+                ),
+            };
             if create.is_some() {
                 let prior = player
                     .pending_removals
@@ -778,7 +781,7 @@ impl Replication {
                 for key in prior {
                     player.pending_removals.remove(&key);
                 }
-                if entity.entity_type == PLAYER_TYPE && known.create_frame.is_none() {
+                if entity.entity_type == PLAYER_TYPE && entered_scope {
                     scope_events.push((entity.owner, true));
                 }
                 known.create_frame = Some(frame);
@@ -1251,10 +1254,13 @@ impl BitOutput {
 
 #[cfg(test)]
 mod tests {
-    use lz4_flex::block::decompress;
+    use lz4_flex::block::{compress, decompress};
 
     use super::*;
-    use crate::server::onesync::codec::BitReader;
+    use crate::server::{
+        WorldEvent,
+        onesync::{OneSync, codec::BitReader},
+    };
 
     fn client_create() -> Vec<u8> {
         let mut bits = BitOutput::default();
@@ -1770,5 +1776,345 @@ mod tests {
         let mut malformed = nak;
         malformed.push(0);
         assert!(!sync.handle_nak(20, &malformed));
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum WireRecord {
+        Create(u16, u16),
+        Update(u16, u16, Vec<u8>),
+        Remove(u16, u16),
+    }
+
+    fn outbound_records(packet: &[u8]) -> Vec<WireRecord> {
+        let payload = frame_records(packet);
+        let mut reader = BitReader::new(&payload);
+        let mut records = Vec::new();
+        loop {
+            match reader.read(3).unwrap() {
+                kind @ (1 | 2) => {
+                    let object = reader.read(13).unwrap() as u16;
+                    reader.read(16).unwrap();
+                    if kind == 1 {
+                        reader.read(4).unwrap();
+                        reader.read(32).unwrap();
+                    }
+                    let uniqifier = reader.read(16).unwrap() as u16;
+                    reader.read(64).unwrap();
+                    reader.read(32).unwrap();
+                    let length = reader.read(12).unwrap();
+                    let payload: Vec<_> =
+                        (0..length).map(|_| reader.read(8).unwrap() as u8).collect();
+                    records.push(if kind == 1 {
+                        WireRecord::Create(object, uniqifier)
+                    } else {
+                        WireRecord::Update(object, uniqifier, payload)
+                    });
+                }
+                3 => {
+                    reader.read(1).unwrap();
+                    let object = reader.read(13).unwrap() as u16;
+                    let uniqifier = reader.read(16).unwrap() as u16;
+                    records.push(WireRecord::Remove(object, uniqifier));
+                }
+                5 => {
+                    reader.read(64).unwrap();
+                }
+                7 => return records,
+                _ => panic!("unexpected clone record"),
+            }
+        }
+    }
+
+    fn clone_wire(records: &[ClientClone]) -> Vec<u8> {
+        let mut bits = BitOutput::default();
+        for record in records {
+            let payload = match record {
+                ClientClone::Create {
+                    uniqifier,
+                    object_id,
+                    creation_token,
+                    entity_type,
+                    payload,
+                } => {
+                    bits.write(3, 1);
+                    bits.write(16, usize::from(*uniqifier));
+                    bits.write(13, usize::from(*object_id));
+                    bits.write(32, *creation_token as usize);
+                    bits.write(4, usize::from(*entity_type));
+                    payload
+                }
+                ClientClone::Sync {
+                    uniqifier,
+                    object_id,
+                    payload,
+                } => {
+                    bits.write(3, 2);
+                    bits.write(16, usize::from(*uniqifier));
+                    bits.write(13, usize::from(*object_id));
+                    payload
+                }
+                ClientClone::Remove {
+                    object_id,
+                    uniqifier,
+                } => {
+                    bits.write(3, 3);
+                    bits.write(13, usize::from(*object_id));
+                    bits.write(16, usize::from(*uniqifier));
+                    continue;
+                }
+                _ => panic!("unsupported fixture clone"),
+            };
+            bits.write(12, payload.len());
+            for byte in payload {
+                bits.write(8, usize::from(*byte));
+            }
+        }
+        client_wire("netclones", bits)
+    }
+
+    fn client_wire(kind: &str, mut bits: BitOutput) -> Vec<u8> {
+        bits.write(3, 7);
+        let mut packet = rage_hash(kind.bytes()).to_le_bytes().to_vec();
+        packet.extend(compress(&bits.bytes));
+        packet
+    }
+
+    fn missing_frames(frame: u64, first: u64, last: u64) -> Vec<u8> {
+        let mut packet = rage_hash(b"gameStateNAck".iter().copied())
+            .to_le_bytes()
+            .to_vec();
+        packet.push(9);
+        for value in [frame, first, last] {
+            packet.extend(value.to_le_bytes());
+        }
+        packet
+    }
+
+    fn wire_pair(world: Option<&ScriptWorld>) -> OneSync {
+        let mut onesync = OneSync::for_test(2);
+        if let Some(world) = world {
+            onesync.set_script_world(world.clone());
+        }
+        for player in [1, 2] {
+            onesync.add_peer(player);
+            onesync.grant(player, 64);
+        }
+        onesync
+    }
+
+    fn wide_vehicle(object_id: u16) -> ClientClone {
+        let mut bits = BitOutput::default();
+        bits.write(13, 7_200);
+        for byte in (0..900).map(|index| (index + usize::from(object_id)) & 255) {
+            bits.write(8, byte);
+        }
+        bits.write(13, 5);
+        bits.write(5, 0b11001);
+        bits.write(24, 0);
+        ClientClone::Create {
+            object_id,
+            uniqifier: 14,
+            creation_token: 7,
+            entity_type: 0,
+            payload: bits.bytes,
+        }
+    }
+
+    fn scope_events(world: &ScriptWorld) -> Vec<(u16, u16, bool)> {
+        world
+            .events()
+            .iter()
+            .filter_map(|event| match *event {
+                WorldEvent::Scope {
+                    observer,
+                    player,
+                    entered,
+                } => Some((observer, player, entered)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn recovers_lost_multipart_creates_and_updates_from_wire_reports() {
+        let world = ScriptWorld::default();
+        let mut sync = wire_pair(Some(&world));
+        let mut owner_clones = vec![create(1)];
+        owner_clones.extend((2..=5).map(wide_vehicle));
+        sync.route(1, &clone_wire(&owner_clones)).unwrap();
+        sync.route(2, &clone_wire(&[create(65)])).unwrap();
+        for event in world.events() {
+            if let WorldEvent::Creating(handle) = event {
+                assert!(world.resolve_creation(handle, true));
+            }
+        }
+
+        let fragments = sync.frame(2, 20).unwrap();
+        assert!(fragments.len() >= 3);
+        let packet_header = |packet: &[u8]| u64::from_le_bytes(packet[4..12].try_into().unwrap());
+        assert_eq!(packet_header(&fragments[0]), 0x102);
+        assert_eq!(packet_header(&fragments[2]), 0x106);
+        let delivered: Vec<_> = fragments
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| index != 1)
+            .flat_map(|(_, fragment)| outbound_records(fragment))
+            .collect();
+        let missed = outbound_records(&fragments[1]);
+        assert!(
+            missed
+                .iter()
+                .any(|record| matches!(record, WireRecord::Create(..)))
+        );
+        assert!(missed.iter().all(|record| !delivered.contains(record)));
+        assert_eq!(scope_events(&world), [(2, 1, true)]);
+        sync.nack(2, &missing_frames(1, 1, 1));
+
+        let mut old_ack = BitOutput::default();
+        old_ack.write(3, 1);
+        old_ack.write(13, 1);
+        old_ack.write(16, 14);
+        sync.route(2, &client_wire("netacks", old_ack));
+        let retried: Vec<_> = sync
+            .frame(2, 40)
+            .unwrap()
+            .iter()
+            .flat_map(|packet| outbound_records(packet))
+            .collect();
+        assert!(missed.iter().all(|record| retried.contains(record)));
+        assert!(retried.contains(&WireRecord::Create(1, 14)));
+        assert!(scope_events(&world).is_empty());
+
+        sync.route(
+            1,
+            &clone_wire(&[ClientClone::Sync {
+                object_id: 1,
+                uniqifier: 14,
+                payload: client_update(0b10101),
+            }]),
+        )
+        .unwrap();
+        let missed_frame: Vec<_> = sync
+            .frame(2, 60)
+            .unwrap()
+            .iter()
+            .flat_map(|packet| outbound_records(packet))
+            .collect();
+        assert!(
+            matches!(missed_frame.as_slice(), [WireRecord::Update(1, 14, bytes)] if !bytes.is_empty())
+        );
+        assert!(
+            sync.frame(2, 80)
+                .unwrap()
+                .iter()
+                .flat_map(|packet| outbound_records(packet))
+                .next()
+                .is_none()
+        );
+        sync.nack(2, &missing_frames(4, 3, 3));
+        let repaired: Vec<_> = sync
+            .frame(2, 100)
+            .unwrap()
+            .iter()
+            .flat_map(|packet| outbound_records(packet))
+            .collect();
+        assert_eq!(repaired, missed_frame);
+        assert!(scope_events(&world).is_empty());
+    }
+
+    #[test]
+    fn recovers_a_lost_removal_before_reusing_the_network_id() {
+        let mut sync = wire_pair(None);
+        sync.route(1, &clone_wire(&[create(1), land_entity(2, 0, 2)]))
+            .unwrap();
+        sync.route(2, &clone_wire(&[create(65)])).unwrap();
+        assert!(
+            sync.frame(2, 20)
+                .unwrap()
+                .iter()
+                .flat_map(|packet| outbound_records(packet))
+                .any(|record| record == WireRecord::Create(2, 14))
+        );
+        let mut replacement = land_entity(2, 0, 2);
+        let ClientClone::Create { uniqifier, .. } = &mut replacement else {
+            unreachable!()
+        };
+        *uniqifier = 99;
+        sync.route(
+            1,
+            &clone_wire(&[
+                ClientClone::Remove {
+                    object_id: 2,
+                    uniqifier: 14,
+                },
+                replacement,
+            ]),
+        )
+        .unwrap();
+
+        let missed_frame: Vec<_> = sync
+            .frame(2, 40)
+            .unwrap()
+            .iter()
+            .flat_map(|packet| outbound_records(packet))
+            .collect();
+        assert_eq!(missed_frame, [WireRecord::Remove(2, 14)]);
+        assert!(
+            sync.frame(2, 60)
+                .unwrap()
+                .iter()
+                .flat_map(|packet| outbound_records(packet))
+                .next()
+                .is_none()
+        );
+        sync.nack(2, &missing_frames(3, 2, 2));
+        let retry: Vec<_> = sync
+            .frame(2, 80)
+            .unwrap()
+            .iter()
+            .flat_map(|packet| outbound_records(packet))
+            .collect();
+        assert_eq!(retry, missed_frame);
+
+        let mut received = Vec::new();
+        for tick in 5..=18 {
+            received.extend(
+                sync.frame(2, tick * 20)
+                    .unwrap()
+                    .iter()
+                    .flat_map(|packet| outbound_records(packet)),
+            );
+        }
+        assert_eq!(
+            received,
+            [WireRecord::Remove(2, 14), WireRecord::Create(2, 99)]
+        );
+        sync.nack(2, &missing_frames(18, 2, 2));
+        assert!(
+            sync.frame(2, 380)
+                .unwrap()
+                .iter()
+                .flat_map(|packet| outbound_records(packet))
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn preserves_player_scope_exit_when_a_create_is_waiting_for_recovery() {
+        let world = ScriptWorld::default();
+        let mut sync = wire_pair(Some(&world));
+        sync.route(1, &clone_wire(&[create(1)])).unwrap();
+        sync.route(2, &clone_wire(&[create(65)])).unwrap();
+        for event in world.events() {
+            if let WorldEvent::Creating(handle) = event {
+                assert!(world.resolve_creation(handle, true));
+            }
+        }
+        sync.frame(2, 20).unwrap();
+        assert_eq!(scope_events(&world), [(2, 1, true)]);
+        sync.nack(2, &missing_frames(1, 1, 1));
+        sync.remove_peer(1);
+        assert_eq!(scope_events(&world), [(2, 1, false)]);
     }
 }
