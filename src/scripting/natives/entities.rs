@@ -170,13 +170,18 @@ pub(super) fn register(
                 let index = slot.call::<i32>(index)?;
                 let completely = slot.call::<i32>(completely)? != 0;
                 let expected = if completely { 2 } else { 1 };
-                Ok(entity(read.as_ref(), handle)?.is_some_and(|entity| {
+                let burst = entity(read.as_ref(), handle)?.is_some_and(|entity| {
                     !entity.health.tyres_fine
                         && usize::try_from(index)
                             .ok()
                             .and_then(|index| entity.health.tyres.get(index))
                             .is_some_and(|&status| status == expected)
-                }))
+                });
+                Ok(if burst {
+                    Value::Integer(1)
+                } else {
+                    Value::Boolean(false)
+                })
             },
         )?,
     )?;
