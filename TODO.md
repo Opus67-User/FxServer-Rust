@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 113 of 385 named bindings. The other 272 are pending.** The native
+**The Lua runtime exposes 115 of 385 named bindings. The other 270 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 113 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 115 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -138,6 +138,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [ ] Compare entity creation, network IDs, scope, and ownership migration with two clients. Cover which operations are available under the stock OneSync modes and what changes when the owner disconnects. [OneSync state][upstream-onesync]
 - [ ] Implement state bag replication and change-handler lifecycle for global, player, and entity state. Compare recipients, callback arguments, and cleanup when handlers are removed or resources restart. [State bag implementation][upstream-state-bags]
 - [ ] Implement routing buckets and their population and entity lockdown settings. Compare scope when moving players and entities between buckets with two real clients. [OneSync natives][upstream-onesync-natives]
+- [ ] Compare entity and player culling radius overrides with stock FXServer 38781 and GTA V Legacy 3889. [Local behavior and reproduction](docs/onesync-wire.md#culling-overrides)
 - [ ] Make the 78 inventoried OneSync RPC entries callable through the appropriate client or entity context. Verify their return values, failure paths, synchronization, and side effects using real connected clients.
 - [ ] Integrate the built-in Mumble server with player sessions. Compare channel creation, mute changes, and reconnect cleanup with two voice-enabled clients. [Voice server natives][upstream-voice]
 
@@ -542,7 +543,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `SetConvarServerInfo`
 - [ ] `SetCurrentPedWeapon`
 - [ ] `SetEntityCoords`
-- [ ] `SetEntityDistanceCullingRadius`
+- [x] `SetEntityDistanceCullingRadius`
 - [ ] `SetEntityHeading`
 - [ ] `SetEntityIgnoreRequestControlFilter`
 - [ ] `SetEntityOrphanMode`
@@ -573,7 +574,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetPedToRagdoll`
 - [ ] `SetPedToRagdollWithFall`
 - [ ] `SetPlayerControl`
-- [ ] `SetPlayerCullingRadius`
+- [x] `SetPlayerCullingRadius`
 - [ ] `SetPlayerInvincible`
 - [ ] `SetPlayerModel`
 - [ ] `SetPlayerName`

@@ -56,6 +56,7 @@ struct Player {
     bucket: i32,
     ped: Option<u16>,
     focus: Option<[f32; 2]>,
+    culling_radius_squared: f32,
 }
 
 struct PendingVehicle {
@@ -72,6 +73,7 @@ pub(crate) struct Entity {
     pub(crate) kind: u8,
     pub(crate) bucket: i32,
     player: bool,
+    culling_radius_squared: f32,
     state: CloneState,
 }
 
@@ -100,6 +102,15 @@ impl World {
 
     pub(super) fn entity(&self, object_id: u16) -> Option<Entity> {
         self.entities.get(&object_id).copied()
+    }
+
+    pub(super) fn culling_radius_squared(&self, player: u16, object_id: u16) -> Option<f32> {
+        let entity = self.entities.get(&object_id)?;
+        if entity.culling_radius_squared != 0.0 {
+            return Some(entity.culling_radius_squared);
+        }
+        let radius = self.players.get(&player)?.culling_radius_squared;
+        (radius != 0.0).then_some(radius)
     }
 
     pub(super) fn entity_in_scope(&self, object_id: u16, bucket: i32) -> bool {
@@ -233,6 +244,7 @@ impl ScriptWorld {
                 kind,
                 bucket,
                 player,
+                culling_radius_squared: 0.0,
                 state: CloneState::Pending,
             },
         );
@@ -357,6 +369,24 @@ impl ScriptWorld {
             entity.bucket = bucket;
         }
         Some(before)
+    }
+
+    pub(crate) fn set_player_culling_radius(&self, player: u16, radius: f32) {
+        if radius >= 0.0
+            && let Some(state) = self.read().players.get_mut(&player)
+        {
+            state.culling_radius_squared = radius * radius;
+        }
+    }
+
+    pub(crate) fn set_entity_culling_radius(&self, handle: i32, radius: f32) {
+        let mut world = self.read();
+        if let Some(&id) = world.handles.get(&handle)
+            && let Some(entity) = world.entities.get_mut(&id)
+            && entity.state != CloneState::Removed
+        {
+            entity.culling_radius_squared = radius * radius;
+        }
     }
 
     pub(crate) fn set_entity_bucket(&self, handle: i32, bucket: i32) -> Option<i32> {
