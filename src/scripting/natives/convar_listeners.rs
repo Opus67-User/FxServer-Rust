@@ -10,13 +10,13 @@ use super::{
     arguments::{c_string, scalar_argument, string_argument},
     references::{References, RetainedReference},
 };
-use crate::scripting::messagepack;
-
 pub(super) const ADD_HASH: i64 = 0xab7f_7241;
+const MAX_NOTIFICATION_DEPTH: usize = 32;
 
 #[derive(Default)]
 pub(in crate::scripting) struct Listeners {
     next_cookie: Cell<i32>,
+    notification_depth: Cell<usize>,
     entries: RefCell<BTreeMap<i32, Rc<Listener>>>,
 }
 
@@ -56,17 +56,17 @@ impl Listeners {
             .retain(|_, entry| entry.owner.as_ref() != resource);
     }
 
-    pub(super) fn notify(
+    pub(in crate::scripting) fn notify(
         &self,
-        lua: &Lua,
         references: &Rc<References>,
-        caller: &Rc<str>,
+        caller: Option<&str>,
         name: &[u8],
     ) {
-        let reserved = [b"sv_licenseKey".as_slice(), b"sv_licenseKeyToken"];
-        if reserved.iter().any(|key| name.eq_ignore_ascii_case(key)) {
+        let depth = self.notification_depth.get();
+        if depth >= MAX_NOTIFICATION_DEPTH {
             return;
         }
+        self.notification_depth.set(depth + 1);
         let cookies: Vec<_> = self
             .entries
             .borrow()
@@ -74,30 +74,33 @@ impl Listeners {
             .filter(|(_, entry)| matches_pattern(entry.pattern.as_ref(), name))
             .map(|(&cookie, _)| cookie)
             .collect();
-        if cookies.is_empty() {
-            return;
-        }
-        let payload = (|| {
-            messagepack::pack(MultiValue::from_vec(vec![
-                Value::String(lua.create_string(name)?),
-                Value::String(lua.create_string(b"")?),
-            ]))
-        })();
-        let payload = match payload {
-            Ok(payload) => payload,
-            Err(error) => {
-                eprintln!("resource {caller:?} could not encode convar notification: {error:#}");
-                return;
-            }
-        };
         for cookie in cookies {
             let entry = self.entries.borrow().get(&cookie).cloned();
-            if let Some(callback) = entry.as_ref().and_then(|entry| entry.callback.as_ref())
-                && let Err(error) = references.invoke_retained(caller, callback, &payload)
-            {
-                eprintln!("resource {caller:?} could not notify convar listener: {error:#}");
+            let Some(reference) = entry.as_ref().and_then(|entry| entry.callback.as_ref()) else {
+                continue;
+            };
+            let report = |result: mlua::Result<MultiValue>| {
+                if let Err(error) = result {
+                    eprintln!("Convar listener failed: {error:#}");
+                }
+            };
+            let result = (|| {
+                let Some((lua, callback)) = reference.resolve()? else {
+                    return Ok(None);
+                };
+                let args = MultiValue::from_vec(vec![
+                    Value::String(lua.create_string(name)?),
+                    Value::String(lua.create_string(b"")?),
+                ]);
+                references.start_callback(&lua, caller.map(Rc::from), callback, args, report)
+            })();
+            match result {
+                Ok(Some(result)) => report(result),
+                Ok(None) => {}
+                Err(error) => report(Err(error)),
             }
         }
+        self.notification_depth.set(depth);
     }
 }
 

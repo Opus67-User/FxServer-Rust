@@ -3,15 +3,15 @@ use std::rc::Rc;
 use mlua::{Error, Lua, LuaString, Table, Value};
 
 use super::{
-    arguments::{scalar_argument, string_argument},
-    events::Events,
+    arguments::{c_string, scalar_argument, string_argument},
     players::player_id,
+    vectors::Vector,
 };
 use crate::{
     hash::rage_hash,
+    scripting::{ScriptResources, administration::invalid_argument},
     server::{ScriptEntity, ScriptWorld, ServerEvent},
 };
-use tokio::sync::mpsc;
 
 fn entity(world: Option<&ScriptWorld>, handle: i32) -> mlua::Result<Option<ScriptEntity>> {
     match (world, handle) {
@@ -26,11 +26,12 @@ fn entity(world: Option<&ScriptWorld>, handle: i32) -> mlua::Result<Option<Scrip
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
-    world: &Option<ScriptWorld>,
-    events: &Rc<Events>,
+    resources: &Rc<ScriptResources>,
     resource: &str,
-    send: Option<mpsc::Sender<ServerEvent>>,
 ) -> mlua::Result<()> {
+    let world = &resources.world;
+    let events = &resources.events;
+    let send = resources.server_events.clone();
     for (name, hash, query) in [
         (
             "GetEntityType",
@@ -42,6 +43,29 @@ pub(super) fn register(
         }),
         ("NetworkGetEntityOwner", 0x526f_ee31, |entity| {
             i32::from(entity.owner)
+        }),
+        ("NetworkGetFirstEntityOwner", 0x1e54_6224, |entity| {
+            entity.first_owner.map_or(-1, i32::from)
+        }),
+        ("GetEntityModel", 0xdafc_b3ec, |entity| entity.model as i32),
+        ("GetEntityPopulationType", 0xfc30_ddff, |entity| {
+            i32::from(entity.population)
+        }),
+        ("GetEntityHealth", 0x8e32_22b7, |entity| {
+            entity.health.current
+        }),
+        ("GetEntityMaxHealth", 0xc7ae_6aa1, |entity| {
+            entity.health.maximum
+        }),
+        ("GetPedMaxHealth", 0xa45b_6c8d, |entity| {
+            entity.health.maximum
+        }),
+        ("GetPedArmour", 0x2ce3_11a7, |entity| entity.health.armour),
+        ("GetPedCauseOfDeath", 0x6345_8c27, |entity| {
+            entity.health.cause_of_death
+        }),
+        ("GetVehicleRadioStationIndex", 0x5703_7960, |entity| {
+            i32::from(entity.flags.radio_station)
         }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
@@ -57,6 +81,245 @@ pub(super) fn register(
             })?,
         )?;
     }
+
+    for (name, hash, query) in [
+        (
+            "IsEntityVisible",
+            0x120b_4ed5,
+            (|entity: ScriptEntity| entity.flags.visible) as fn(ScriptEntity) -> bool,
+        ),
+        ("GetEntityCollisionDisabled", 0xe8c0_c629, |entity| {
+            !entity.flags.uses_collision
+        }),
+        ("IsEntityPositionFrozen", 0xedbe_6add, |entity| {
+            entity.flags.frozen
+        }),
+        ("GetIsVehicleEngineRunning", 0x7dc6_d022, |entity| {
+            entity.flags.engine_running
+        }),
+        ("IsVehicleEngineStarting", 0xbb34_0d04, |entity| {
+            entity.flags.engine_starting
+        }),
+        ("GetVehicleHandbrake", 0x483b_013c, |entity| {
+            entity.flags.handbrake
+        }),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                let result = entity(read.as_ref(), handle)?.is_some_and(query);
+                Ok(if result {
+                    Value::Integer(1)
+                } else {
+                    Value::Boolean(false)
+                })
+            })?,
+        )?;
+    }
+
+    let registry = Rc::clone(resources);
+    let slot = scalar_argument(lua, 0xb7f7_0784)?;
+    globals.raw_set(
+        "GetEntityScript",
+        lua.create_function(move |lua, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let script = entity(registry.world.as_ref(), handle)?
+                .and_then(|entity| entity.flags.script_hash)
+                .and_then(|hash| registry.name_for_script_hash(hash));
+            script
+                .map(|name| lua.create_string(name.as_bytes()))
+                .transpose()
+        })?,
+    )?;
+
+    for (name, hash, query) in [
+        (
+            "GetEntityVelocity",
+            0xc14c_9b6b,
+            (|entity: ScriptEntity| entity.velocity) as fn(ScriptEntity) -> [f32; 3],
+        ),
+        ("GetEntityRotationVelocity", 0x9bf8_a73f, |entity| {
+            entity.angular_velocity
+        }),
+        ("GetEntityRotation", 0x8ff4_5b04, |entity| entity.rotation),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                let components = entity(read.as_ref(), handle)?.map_or([0.0; 3], query);
+                Ok(Vector::xyz(components))
+            })?,
+        )?;
+    }
+
+    for (name, hash, query) in [
+        (
+            "GetEntitySpeed",
+            0x9e1e_4798,
+            (|entity: ScriptEntity| {
+                let [x, y, z] = entity.velocity.map(f64::from);
+                (x * x + y * y + z * z).sqrt() as f32
+            }) as fn(ScriptEntity) -> f32,
+        ),
+        ("GetEntityHeading", 0x972c_c383, |entity| {
+            heading(entity.rotation[2])
+        }),
+        ("GetPedDesiredHeading", 0xc182_f76e, |entity| {
+            heading(entity.desired_heading)
+        }),
+        ("GetVehicleEngineHealth", 0x8880_038a, |entity| {
+            entity.health.engine as f32
+        }),
+        ("GetVehiclePetrolTankHealth", 0xe415_95ce, |entity| {
+            entity.health.petrol_tank as f32
+        }),
+        ("GetVehicleBodyHealth", 0x2b2f_cc28, |entity| {
+            entity.health.body as f32
+        }),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                Ok(entity(read.as_ref(), handle)?.map_or(0.0, query))
+            })?,
+        )?;
+    }
+
+    for (name, hash, only_dead) in [
+        ("GetPedSourceOfDamage", 0x535d_b43f, false),
+        ("GetPedSourceOfDeath", 0x84ad_f9eb, true),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                let result = entity(read.as_ref(), handle)?
+                    .filter(|entity| !only_dead || entity.health.current <= 0)
+                    .and_then(|entity| {
+                        read.as_ref()?
+                            .entity_for_object(entity.health.damage_source)
+                    });
+                Ok(result.map_or(0, |entity| entity.handle))
+            })?,
+        )?;
+    }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x48c8_0210)?;
+    globals.raw_set(
+        "IsVehicleTyreBurst",
+        lua.create_function(
+            move |_, (handle, index, completely): (Value, Value, Value)| {
+                let handle = slot.call::<i32>(handle)?;
+                let index = slot.call::<i32>(index)?;
+                let completely = slot.call::<i32>(completely)? != 0;
+                let expected = if completely { 2 } else { 1 };
+                let burst = entity(read.as_ref(), handle)?.is_some_and(|entity| {
+                    !entity.health.tyres_fine
+                        && usize::try_from(index)
+                            .ok()
+                            .and_then(|index| entity.health.tyres.get(index))
+                            .is_some_and(|&status| status == expected)
+                });
+                Ok(if burst {
+                    Value::Integer(1)
+                } else {
+                    Value::Boolean(false)
+                })
+            },
+        )?,
+    )?;
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x1647_f1cb)?;
+    globals.raw_set(
+        "GetEntityCoords",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let position = if handle == 0 {
+                [0.0; 3]
+            } else {
+                read.as_ref()
+                    .and_then(|world| world.entity_coordinates(handle))
+                    .ok_or_else(|| {
+                        Error::runtime(format!("Tried to access invalid entity: {handle}"))
+                    })?
+            };
+            Ok(Vector::xyz(position))
+        })?,
+    )?;
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x23b2_a641)?;
+    globals.raw_set(
+        "GetNetTypeFromEntity",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call(handle)?;
+            Ok(entity(read.as_ref(), handle)?.map_or(-1, |entity| i32::from(entity.net_type)))
+        })?,
+    )?;
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0xa273_060e)?;
+    globals.raw_set(
+        "GetVehicleType",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call(handle)?;
+            Ok(
+                match entity(read.as_ref(), handle)?.map(|entity| entity.net_type) {
+                    Some(0) => Some("automobile"),
+                    Some(1) => Some("bike"),
+                    _ => None,
+                },
+            )
+        })?,
+    )?;
+
+    for (name, kind) in [("GetAllPeds", 1), ("GetAllVehicles", 2)] {
+        let world = world.clone();
+        globals.raw_set(
+            name,
+            lua.create_function(move |lua, ()| {
+                lua.create_sequence_from(
+                    world
+                        .as_ref()
+                        .map_or_else(Vec::new, |world| world.entity_pool(kind)),
+                )
+            })?,
+        )?;
+    }
+
+    let read = world.clone();
+    let string = string_argument(lua)?;
+    globals.raw_set(
+        "GetGamePool",
+        lua.create_function(move |lua, name: Value| {
+            let name = string
+                .call::<Option<LuaString>>(name)?
+                .ok_or_else(|| invalid_argument(0x2b9d_4f50, 0))?;
+            let kind = match c_string(&name.as_bytes()) {
+                b"CPed" => 1,
+                b"CVehicle" => 2,
+                b"CObject" | b"CNetObject" => 3,
+                _ => 0,
+            };
+            lua.create_sequence_from(
+                read.as_ref()
+                    .map_or_else(Vec::new, |world| world.entity_pool(kind)),
+            )
+        })?,
+    )?;
 
     let read = world.clone();
     let handle_slot = scalar_argument(lua, 0x3ac9_0869)?;
@@ -167,6 +430,22 @@ pub(super) fn register(
             Ok(())
         })?,
     )?;
+    let write = world.clone();
+    let bucket_slot = scalar_argument(lua, 0xa0f2_201f)?;
+    let stringify = string_argument(lua)?;
+    globals.raw_set(
+        "SetRoutingBucketEntityLockdownMode",
+        lua.create_function(move |_, (bucket, mode): (Value, Value)| {
+            let bucket = bucket_slot.call::<i32>(bucket)?;
+            let mode = stringify
+                .call::<Option<LuaString>>(mode)?
+                .ok_or_else(|| invalid_argument(0xa0f2_201f, 1))?;
+            if let Some(world) = &write {
+                world.set_lockdown(bucket, c_string(&mode.as_bytes()));
+            }
+            Ok(())
+        })?,
+    )?;
     let world = world.clone();
     let resource = rage_hash(resource.bytes().map(|byte| byte.to_ascii_lowercase()));
     let slot = scalar_argument(lua, 0xdd75_460a)?;
@@ -228,4 +507,8 @@ pub(super) fn register(
 
 fn int(value: i32) -> Value {
     Value::Integer(i64::from(value))
+}
+
+fn heading(value: f32) -> f32 {
+    if value < 0.0 { value + 360.0 } else { value }
 }

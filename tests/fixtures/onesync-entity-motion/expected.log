@@ -1,0 +1,4 @@
+ENTITY-MOTION|velocity|number|number|number|number|number|number
+ENTITY-MOTION|angular|number|number|number|number|number|number
+ENTITY-MOTION|speed|0|0
+ENTITY-MOTION|done
