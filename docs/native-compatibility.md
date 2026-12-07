@@ -268,6 +268,24 @@ patterns in order. The Rust executable test also checks that the advertised
 archive hash survives a live update.
 [Ordered URL records](file-servers-38781.log) · [Stock client configuration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GetConfigurationMethod.cpp)
 
+## Resource-scoped HTTP handlers
+
+`SetHttpHandler` registers a Lua function under the active resource's URL
+prefix. The callback receives the request method, resource-relative path
+and query, peer address, headers, and body and cancellation hooks.
+`writeHead`, `write`, and `send` set the response metadata and stream the
+body without moving Lua functions out of their owning VM. Stopping a resource
+releases its handler and pending request state.
+
+Windows FXServer 38781 and Rust matched five ordered records from loopback
+requests. The fixture checks an escaped path with a query string, the method
+and peer address, two cookies, text containing NUL, binary bytes including
+`ff`, the callback after an interrupted upload, and the 404 after resource
+stop. Rust exposes lowercase request header keys. FXServer preserves the
+sent spelling, so the comparison uses a lowercase request header. The
+stock per-peer request-rate limit and monitor routing are still open.
+[Lua fixture and ordered records](../tests/fixtures/resource-http/)
+
 ## Live comparison on Windows
 
 The Windows parity audit used the original FXServer build 38781 and the Rust

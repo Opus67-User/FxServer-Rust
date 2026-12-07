@@ -860,6 +860,62 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn serves_resource_http_through_the_script_vm() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/http_fixture");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        include_str!("fixtures/resource-http/probe.lua"),
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['http_fixture']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let (status, body) = request_http(
+        address,
+        "GET",
+        "/http_fixture/nested%20path?tag=1",
+        "x-fixture: value\r\n",
+        "",
+    )?;
+    ensure!(status == 201 && body == b"GET|/nested%20path?tag=1|value|true");
+    let (status, body) = request_http(address, "POST", "/http_fixture/binary", "", "a\0b")?;
+    ensure!(status == 202 && body == b"string|610062");
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(input, "stop http_fixture")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(address, "GET", "/http_fixture/after-stop", "", "")?;
+        if status == 404 {
+            ensure!(body == b"Route /http_fixture/after-stop not found.");
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "resource HTTP endpoint survived stop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
 fn request_http(
     address: SocketAddr,
     method: &str,

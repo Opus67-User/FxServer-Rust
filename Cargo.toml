@@ -13,6 +13,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 bcrypt = "0.19.3"
 crc32fast = "1"
 form_urlencoded = "1"
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 lz4_flex = { version = "0.14", default-features = false, features = ["alloc", "safe-decode", "safe-encode"] }
 mlua = { version = "0.12", features = ["lua54", "vendored", "error-send"] }
