@@ -31,6 +31,7 @@ struct SharedWorld {
 pub(super) struct World {
     next_handle: i32,
     next_creation: u64,
+    area_blips: u16,
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
@@ -52,6 +53,7 @@ impl Default for World {
         Self {
             next_handle: FIRST_HANDLE,
             next_creation: 0,
+            area_blips: 0,
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
             pending_vehicles: BTreeMap::new(),
@@ -985,6 +987,16 @@ impl ScriptWorld {
             owner: pending.owner,
             context: token | 0x8000_0000,
         })
+    }
+
+    pub(crate) fn reserve_blip_token(&self) -> Option<u32> {
+        const MAX_AREA_BLIPS: u16 = 8192;
+        let mut world = self.read();
+        if world.area_blips == MAX_AREA_BLIPS {
+            return None;
+        }
+        world.area_blips += 1;
+        Some(u32::from(world.area_blips))
     }
 
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {

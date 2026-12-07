@@ -111,6 +111,10 @@ impl OneSync {
         self.replication.process_world(now);
     }
 
+    pub(super) fn player_ped(&self, player: u16) -> Option<i32> {
+        self.replication.player_ped(player)
+    }
+
     pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
         self.replication.rpc_target(handle)
     }
