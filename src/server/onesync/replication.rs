@@ -1,5 +1,5 @@
 use std::{
-    cmp::Reverse,
+    cmp::{Ordering, Reverse},
     collections::{BTreeMap, BTreeSet},
 };
 
@@ -656,10 +656,17 @@ impl Replication {
             } else {
                 STREAM_IN_DISTANCE
             };
+            let override_radius = world
+                .as_ref()
+                .and_then(|world| world.culling_radius_squared(net_id, object_id));
             if entity.entity_type != PLAYER_TYPE
                 && local_vehicle != Some(object_id)
                 && !entity.awaiting_owner
-                && distance_squared.is_some_and(|distance| distance > distance_limit.powi(2))
+                && !(override_radius.is_some() && occupied.contains(&object_id))
+                && distance_squared.is_some_and(|distance| match override_radius {
+                    Some(radius) => distance.partial_cmp(&radius) != Some(Ordering::Less),
+                    None => distance > distance_limit.powi(2),
+                })
             {
                 if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
                     player.visible.remove(&object_id);
@@ -1684,6 +1691,113 @@ mod tests {
         sync.remove_peer(10);
         assert!(world.entity_for_handle(handle).is_none());
         assert!(world.state_bag_value(b"entity:3", b"key").is_none());
+    }
+
+    #[test]
+    fn lua_culling_overrides_change_one_sync_clone_scope() -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+            server::WorldEvent,
+        };
+        use std::fs;
+
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![create(24), land_entity(25, 0, 2)]),
+            |_| true,
+        );
+        sync.handle(20, ClientPacket::Clones(vec![create(27)]), |_| true);
+        for event in world.events() {
+            if let WorldEvent::Creating(handle) = event {
+                assert!(world.resolve_creation(handle, true));
+            }
+        }
+        let vehicle = world.entity_for_object(25).unwrap().handle;
+        set_position(
+            &mut sync.entities.get_mut(&27).unwrap().tree,
+            28,
+            29,
+            512,
+            true,
+        );
+        set_position(
+            &mut sync.entities.get_mut(&25).unwrap().tree,
+            16,
+            17,
+            514,
+            false,
+        );
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("resources");
+        let probe = root.join("culling_probe");
+        fs::create_dir_all(&probe)?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
+        fs::write(
+            probe.join("probe.lua"),
+            r#"
+local entity = NetworkGetEntityFromNetworkId(25)
+assert(entity ~= 0)
+assert(select('#', SetPlayerCullingRadius('20', 108.0)) == 0)
+assert(select('#', SetPlayerCullingRadius('20', -1.0)) == 0)
+assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
+"#,
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_path_buf();
+        config.start_resources.push("culling_probe".into());
+        let _scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&root)?,
+            &config,
+            StartupState::new(&config),
+            None,
+            None,
+            Some(world.clone()),
+        )?;
+
+        sync.frame(20, 1).unwrap();
+        assert!(sync.players[&20].visible.contains_key(&25));
+        assert_eq!(
+            world.read().culling_radius_squared(20, 25),
+            Some(120.0 * 120.0)
+        );
+        world.set_entity_culling_radius(vehicle, 0.0);
+        assert_eq!(
+            world.read().culling_radius_squared(20, 25),
+            Some(108.0 * 108.0)
+        );
+        sync.frame(20, 2).unwrap();
+        assert!(!sync.players[&20].visible.contains_key(&25));
+        assert!(sync.players[&20].pending_removals[&(25, 14)].still_alive);
+        assert!(sync.players[&20].visible.contains_key(&24));
+
+        world.set_player_culling_radius(20, 0.0);
+        assert_eq!(world.read().culling_radius_squared(20, 25), None);
+        sync.handle(
+            20,
+            ClientPacket::Acks(vec![Ack::Remove {
+                object_id: 25,
+                uniqifier: 14,
+            }]),
+            |_| false,
+        );
+        assert_eq!(world.set_player_bucket(20, 7), Some(0));
+        sync.frame(20, 3).unwrap();
+        assert!(!sync.players[&20].visible.contains_key(&25));
+        assert_eq!(world.set_player_bucket(20, 0), Some(7));
+        sync.frame(20, 4).unwrap();
+        assert!(sync.players[&20].visible.contains_key(&25));
+        Ok(())
     }
 
     #[test]

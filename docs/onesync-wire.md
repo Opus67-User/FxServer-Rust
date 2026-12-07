@@ -53,3 +53,23 @@ The local ENet test covers a binary element, bucket isolation, late replay,
 and replacement after the owner leaves. A focused test covers release,
 rejected foreign writes, the burst, and retry after a failed enqueue.
 Stock runtime and the GTA V array consumer still need comparison.
+## Culling overrides
+
+The named Lua bindings store squared radii in the OneSync world. An entity
+override takes precedence over the observing player's override. Zero
+clears an override, and a negative player radius leaves the old value in
+place. The distance comparison uses the horizontal plane and excludes an
+entity at the exact override boundary. Bucket isolation still applies.
+
+Without an override, the Rust streaming path keeps its existing 424-unit
+entry and 480-unit exit distances. It still keeps remote player peds and
+the local occupied vehicle in scope within the same bucket. An occupied
+remote vehicle is exempt from the override in the supported non-big mode,
+consistent with stock's default vehicle setting. The stock world-grid
+exception remains open.
+
+Run `cargo test --locked lua_culling_overrides_change_one_sync_clone_scope`
+to exercise a real Lua startup with two registered OneSync peer identities.
+The test checks override priority, a negative player radius, exact boundary
+removal, reset, and bucket isolation. Stock FXServer and retail GTA V
+clients still need a paired run for these bindings.
