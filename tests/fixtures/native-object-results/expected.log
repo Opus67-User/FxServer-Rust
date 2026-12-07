@@ -9,7 +9,7 @@ OBJECT-PROBE|all-vehicles|table:0
 OBJECT-PROBE|pool|table:0
 OBJECT-PROBE|implicit|number:2146290430
 OBJECT-PROBE|legacy-marker|number:2146290430
+OBJECT-PROBE|done
 OBJECT-PROBE|integer-as-object|false|result type is not an object
 OBJECT-PROBE|integer-as-vector|false|result type is not a vector
 OBJECT-PROBE|object-as-string|false|result type is not a string
-OBJECT-PROBE|done

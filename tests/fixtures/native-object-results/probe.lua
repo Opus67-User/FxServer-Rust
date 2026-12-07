@@ -37,13 +37,13 @@ emit('pool', raw(0x2B9D4F50, 'CVehicle', as_object))
 emit('implicit', raw(0x332169F5))
 emit('legacy-marker', raw(0x332169F5, Citizen.ResultAsObject()))
 
-local function mismatch(label, hash, marker)
-    local ok, error = pcall(raw, hash, marker)
-    print(('OBJECT-PROBE|%s|%s|%s'):format(label, tostring(ok),
-        ok and tostring(error) or tostring(error):match('result type is not .*')))
-end
-
-mismatch('integer-as-object', 0x804B9F7B, as_object)
-mismatch('integer-as-vector', 0x804B9F7B, as_vector)
-mismatch('object-as-string', 0x332169F5, Citizen.ResultAsString())
+local mismatches = {
+    ['integer-as-object'] = {0x804B9F7B, as_object},
+    ['integer-as-vector'] = {0x804B9F7B, as_vector},
+    ['object-as-string'] = {0x332169F5, Citizen.ResultAsString()},
+}
+RegisterCommand('object_result_mismatch', function(_, args)
+    local probe = mismatches[args[1]]
+    raw(probe[1], probe[2])
+end, true)
 print('OBJECT-PROBE|done')
