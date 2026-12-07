@@ -317,6 +317,28 @@ fixture with `live_server.lua` and `live_client.lua` in the vehicle door
 fixture. Compare the `DOORS-LIVE` records to `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-vehicle-doors/)
 
+## Vehicle appearance
+
+The 17 Lua appearance queries read the accepted automobile and bike
+appearance node. The bindings expose paint, custom RGB colours, interior and
+dashboard colours, extra colours, dirt, livery, horn, plate text and index,
+tyre smoke, wheel type, and window tint. Hash dispatch supports both scalar
+results and the stock integer pointer forms for colour outputs.
+
+Windows FXServer 38781 and Rust matched 18 ordered startup records. These
+include return types for a missing entity and preservation of initialized
+integer pointers. The Rust replication fixture exercises populated values
+across all 17 queries. A real FiveM GTA V Legacy 3889 client produced two
+matching live records for primary and secondary paint, custom primary RGB,
+number plate text, dirt and tint. The other populated appearance fields still
+need live comparisons.
+
+Use the loopback configuration from the live coordinate fixture with
+`live_server.lua` and `live_client.lua` in the appearance fixture. Compare
+the `APPEARANCE-LIVE` records to `live_expected.log`.
+
+[Startup and live appearance fixtures](../tests/fixtures/onesync-vehicle-appearance/)
+
 ## Vehicle seats and player peds
 
 The server tracks a replicated ped's current vehicle and most recent vehicle,

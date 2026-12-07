@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use mlua::{Error, Function, Lua, LuaString, Table, Value};
+use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
 
 use super::{
     arguments::{c_string, scalar_argument, string_argument},
@@ -14,6 +14,40 @@ use crate::{
 };
 
 pub(super) const VEHICLE_LIGHTS: u32 = 0x7c27_8621;
+
+type ColourQuery = fn(ScriptEntity) -> [u8; 3];
+
+pub(super) const VEHICLE_COLOURS: &[(u32, &str, &str, ColourQuery)] = &[
+    (0x40d8_2d88, "GetVehicleColours", "nPP", |entity| {
+        let [primary, secondary] = entity.appearance.paint;
+        [primary, secondary, 0]
+    }),
+    (0x80e4_659b, "GetVehicleExtraColours", "nPP", |entity| {
+        let [pearl, wheel] = entity.appearance.extras;
+        [pearl, wheel, 0]
+    }),
+    (
+        0x1c2b_9fef,
+        "GetVehicleCustomPrimaryColour",
+        "nPPP",
+        |entity| entity.appearance.primary_rgb.unwrap_or_default(),
+    ),
+    (
+        0x3ff2_47a2,
+        "GetVehicleCustomSecondaryColour",
+        "nPPP",
+        |entity| entity.appearance.secondary_rgb.unwrap_or_default(),
+    ),
+    (0xccff_3b6e, "GetVehicleInteriorColour", "nP", |entity| {
+        [entity.appearance.interior, 0, 0]
+    }),
+    (0xa0db_d08d, "GetVehicleDashboardColour", "nP", |entity| {
+        [entity.appearance.dashboard, 0, 0]
+    }),
+    (0x7528_0015, "GetVehicleTyreSmokeColor", "nPPP", |entity| {
+        entity.appearance.smoke
+    }),
+];
 
 fn entity(world: Option<&ScriptWorld>, handle: i32) -> mlua::Result<Option<ScriptEntity>> {
     match (world, handle) {
@@ -30,7 +64,7 @@ pub(super) fn register(
     globals: &Table,
     resources: &Rc<ScriptResources>,
     resource: &str,
-) -> mlua::Result<Function> {
+) -> mlua::Result<Vec<(i64, Function)>> {
     let world = &resources.world;
     let events = &resources.events;
     let send = resources.server_events.clone();
@@ -59,6 +93,37 @@ pub(super) fn register(
             Ok((result, on.unwrap_or_default(), high.unwrap_or_default()))
         })?,
     )?;
+    let mut raw = vec![(i64::from(VEHICLE_LIGHTS), vehicle_lights)];
+    for &(hash, name, arguments, query) in VEHICLE_COLOURS {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        let count = arguments.len() - 1;
+        let read_colour = lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let colour = entity(read.as_ref(), handle)?.map(query);
+            let mut values = MultiValue::new();
+            values.push_back(int(i32::from(colour.is_some())));
+            for index in 0..count {
+                values.push_back(colour.map_or(Value::Nil, |values| int(i32::from(values[index]))));
+            }
+            Ok(values)
+        })?;
+        let named = read_colour.clone();
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let mut values = named.call::<MultiValue>(handle)?;
+                values.pop_front();
+                for value in values.iter_mut() {
+                    if value.is_nil() {
+                        *value = int(0);
+                    }
+                }
+                Ok(values)
+            })?,
+        )?;
+        raw.push((i64::from(hash), read_colour));
+    }
     for (name, hash, query) in [
         (
             "GetEntityType",
@@ -100,6 +165,27 @@ pub(super) fn register(
         ("GetVehicleDoorsLockedForPlayer", 0x1dc5_0247, |entity| {
             i32::from(entity.flags.doors.locked_for_all)
         }),
+        ("GetVehicleLivery", 0xec82_a51d, |entity| {
+            i32::from(entity.appearance.livery)
+        }),
+        ("GetVehicleRoofLivery", 0x0872_cf42, |entity| {
+            i32::from(entity.appearance.roof_livery)
+        }),
+        ("GetVehicleWheelType", 0xda58_d7ae, |entity| {
+            i32::from(entity.appearance.wheel)
+        }),
+        ("GetVehicleWindowTint", 0x13d5_3892, |entity| {
+            match entity.appearance.tint {
+                255 => -1,
+                tint => i32::from(tint),
+            }
+        }),
+        ("GetVehicleNumberPlateTextIndex", 0x4997_47b6, |entity| {
+            entity.appearance.plate_index
+        }),
+        ("GetVehicleHornType", 0xdea4_9773, |entity| {
+            entity.appearance.horn
+        }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
         }),
@@ -139,6 +225,12 @@ pub(super) fn register(
         ("IsPedAPlayer", 0x4047_94ca, |entity| entity.player),
         ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
             entity.flags.doors.siren
+        }),
+        ("GetIsVehiclePrimaryColourCustom", 0xd7ec_8760, |entity| {
+            entity.appearance.primary_rgb.is_some()
+        }),
+        ("GetIsVehicleSecondaryColourCustom", 0x288a_d228, |entity| {
+            entity.appearance.secondary_rgb.is_some()
         }),
     ] {
         let read = world.clone();
@@ -270,6 +362,9 @@ pub(super) fn register(
         ("GetVehicleBodyHealth", 0x2b2f_cc28, |entity| {
             entity.health.body as f32
         }),
+        ("GetVehicleDirtLevel", 0xfd15_c065, |entity| {
+            f32::from(entity.appearance.dirt)
+        }),
     ] {
         let read = world.clone();
         let slot = scalar_argument(lua, hash)?;
@@ -281,6 +376,18 @@ pub(super) fn register(
             })?,
         )?;
     }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0xe852_2d58)?;
+    globals.raw_set(
+        "GetVehicleNumberPlateText",
+        lua.create_function(move |lua, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            entity(read.as_ref(), handle)?
+                .map(|entity| lua.create_string(c_string(&entity.appearance.plate)))
+                .transpose()
+        })?,
+    )?;
 
     for (name, hash, only_dead) in [
         ("GetPedSourceOfDamage", 0x535d_b43f, false),
@@ -590,7 +697,7 @@ pub(super) fn register(
             },
         )?,
     )?;
-    Ok(vehicle_lights)
+    Ok(raw)
 }
 
 fn int(value: i32) -> Value {

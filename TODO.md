@@ -340,8 +340,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetInvokingResource`
 - [ ] `GetIsHeliEngineRunning`
 - [x] `GetIsVehicleEngineRunning`
-- [ ] `GetIsVehiclePrimaryColourCustom`
-- [ ] `GetIsVehicleSecondaryColourCustom`
+- [x] `GetIsVehiclePrimaryColourCustom`
+- [x] `GetIsVehicleSecondaryColourCustom`
 - [ ] `GetLandingGearState`
 - [x] `GetLastPedInVehicleSeat`
 - [ ] `GetMount`
@@ -416,39 +416,39 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetTrainState`
 - [ ] `GetTrainTrackIndex`
 - [x] `GetVehicleBodyHealth`
-- [ ] `GetVehicleColours`
-- [ ] `GetVehicleCustomPrimaryColour`
-- [ ] `GetVehicleCustomSecondaryColour`
-- [ ] `GetVehicleDashboardColour`
-- [ ] `GetVehicleDirtLevel`
+- [x] `GetVehicleColours`
+- [x] `GetVehicleCustomPrimaryColour`
+- [x] `GetVehicleCustomSecondaryColour`
+- [x] `GetVehicleDashboardColour`
+- [x] `GetVehicleDirtLevel`
 - [x] `GetVehicleDoorLockStatus`
 - [x] `GetVehicleDoorStatus`
 - [x] `GetVehicleDoorsLockedForPlayer`
 - [x] `GetVehicleEngineHealth`
-- [ ] `GetVehicleExtraColours`
+- [x] `GetVehicleExtraColours`
 - [ ] `GetVehicleFlightNozzlePosition`
 - [x] `GetVehicleHandbrake`
 - [ ] `GetVehicleHeadlightsColour`
 - [ ] `GetVehicleHomingLockonState`
-- [ ] `GetVehicleHornType`
-- [ ] `GetVehicleInteriorColour`
+- [x] `GetVehicleHornType`
+- [x] `GetVehicleInteriorColour`
 - [x] `GetVehicleLightsState`
-- [ ] `GetVehicleLivery`
+- [x] `GetVehicleLivery`
 - [ ] `GetVehicleLockOnTarget`
 - [ ] `GetVehicleNeonColour`
 - [ ] `GetVehicleNeonEnabled`
-- [ ] `GetVehicleNumberPlateText`
-- [ ] `GetVehicleNumberPlateTextIndex`
+- [x] `GetVehicleNumberPlateText`
+- [x] `GetVehicleNumberPlateTextIndex`
 - [x] `GetVehiclePedIsIn`
 - [x] `GetVehiclePetrolTankHealth`
 - [x] `GetVehicleRadioStationIndex`
-- [ ] `GetVehicleRoofLivery`
+- [x] `GetVehicleRoofLivery`
 - [ ] `GetVehicleSteeringAngle`
 - [ ] `GetVehicleTotalRepairs`
 - [x] `GetVehicleType`
-- [ ] `GetVehicleTyreSmokeColor`
-- [ ] `GetVehicleWheelType`
-- [ ] `GetVehicleWindowTint`
+- [x] `GetVehicleTyreSmokeColor`
+- [x] `GetVehicleWheelType`
+- [x] `GetVehicleWindowTint`
 - [ ] `GiveWeaponComponentToPed`
 - [ ] `GiveWeaponToPed`
 
