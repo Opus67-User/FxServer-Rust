@@ -76,6 +76,7 @@ pub(super) struct Administration {
     contexts: RefCell<Vec<Vec<String>>>,
     effects: RefCell<VecDeque<Effect>>,
     player_output: RefCell<Option<String>>,
+    pub(super) console: super::natives::console_output::ConsoleOutput,
 }
 
 impl Administration {
@@ -97,6 +98,7 @@ impl Administration {
             contexts: RefCell::default(),
             effects: RefCell::default(),
             player_output: RefCell::default(),
+            console: super::natives::console_output::ConsoleOutput::default(),
         }
     }
 
@@ -142,6 +144,7 @@ impl Administration {
     }
 
     pub(super) fn unregister(&self, resource: &str) {
+        self.console.remove_resource(resource);
         let mut acl = self.acl.borrow_mut();
         let owner = format!("resource.{resource}");
         self.registered.borrow_mut().retain(|key, entry| {
@@ -261,6 +264,8 @@ impl Administration {
     fn diagnostic(&self, text: &str) {
         if !self.capture_print(text) {
             eprint!("{text}");
+            self.console
+                .record(&self.references, "cmd", text.as_bytes());
         }
     }
 

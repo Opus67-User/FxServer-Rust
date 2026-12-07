@@ -148,6 +148,13 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xb321_0203, "EndFindKvp", "n", "int32"),
     (0xbd7b_ebc5, "FindKvp", "n", "string"),
     (0x561c_060b, "ExecuteCommand", "s", "void"),
+    (0xe574_29fa, "GetConsoleBuffer", "", "string"),
+    (
+        super::administration::CONSOLE_LISTENER,
+        "RegisterConsoleListener",
+        "s",
+        "void",
+    ),
     (0xe27c_97a0, "FlushResourceKvp", "", "int32"),
     (0xd70c_3bca, "FormatStackTrace", "sn", "string"),
     (0x1dc0_d547, "GetColshapeCircleData", "nppp", "int32"),

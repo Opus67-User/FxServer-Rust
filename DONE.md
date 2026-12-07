@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 207 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 209 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -69,6 +69,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Implement ACE entries and principal inheritance for console users, resources, and players. The tested authorization decisions matched after adding and removing grants and inherited principals. [Live administration comparison](docs/native-compatibility.md#server-configuration-and-administration)
 
 ## Native call bridge, console, and storage
+
+- [x] Add named and hash bindings for the Lua console buffer and output listeners. Seven stock records matched, including callback removal on resource stop. [Lua console output](docs/native-compatibility.md#lua-console-output)
 
 - [x] Match OneSync colshape enter and exit delivery against FXServer 38781 with two connected GTA V clients. [Live colshape behavior](docs/native-compatibility.md#live-colshape-events)
 
@@ -219,6 +221,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetColshapePolygonData`
 - [x] `GetColshapeRectangleData`
 - [x] `GetColshapeSphereData`
+- [x] `GetConsoleBuffer`
 - [x] `GetConvar`
 - [x] `GetConvarBool`
 - [x] `GetConvarFloat`
@@ -355,6 +358,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `ProfilerExitScope`
 - [x] `ProfilerIsRecording`
 - [x] `RegisterCommand`
+- [x] `RegisterConsoleListener`
 - [x] `RegisterResourceAsEventHandler`
 - [x] `RegisterResourceBuildTaskFactory`
 - [x] `RemoveConvarChangeListener`

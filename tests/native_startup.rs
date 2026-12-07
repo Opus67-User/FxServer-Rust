@@ -1185,6 +1185,64 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_console_output_and_listener_cleanup() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    for (name, manifest, script) in [
+        (
+            "console_probe",
+            include_str!("fixtures/console_output/console_probe/fxmanifest.lua"),
+            include_str!("fixtures/console_output/console_probe/server.lua"),
+        ),
+        (
+            "console_watch",
+            include_str!("fixtures/console_output/console_watch/fxmanifest.lua"),
+            include_str!("fixtures/console_output/console_watch/server.lua"),
+        ),
+    ] {
+        let resource = directory.path().join("resources").join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(resource.join("fxmanifest.lua"), manifest)?;
+        fs::write(resource.join("server.lua"), script)?;
+    }
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['console_probe', 'console_watch']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let expected = [
+        "CONSOLE-PROBE|ready",
+        "CONSOLE-PROBE|register|false",
+        "CONSOLE-PROBE|register-hash|false",
+        "CONSOLE-PROBE|named|script:console_probe|before",
+        "CONSOLE-PROBE|hash|script:console_probe|before",
+        "CONSOLE-PROBE|buffer|before|false|true",
+        "CONSOLE-PROBE|buffer|after|true|true",
+    ];
+    wait_for_startup_listener(&mut server.0, &log_path, &expected[..3])?;
+    let mut input = server.0.stdin.take().context("missing console input")?;
+    writeln!(input, "console_fixture_emit before")?;
+    wait_for_startup_listener(&mut server.0, &log_path, &expected[3..6])?;
+    writeln!(input, "stop console_watch")?;
+    writeln!(input, "console_fixture_emit after")?;
+    let (_, output) = wait_for_startup_listener(&mut server.0, &log_path, &expected[6..])?;
+    let records: Vec<_> = output
+        .lines()
+        .filter(|line| line.starts_with("CONSOLE-PROBE|"))
+        .collect();
+    assert_eq!(records, expected);
+    Ok(())
+}
+
+#[test]
 fn captures_and_exports_lua_resource_profile() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let resource = directory.path().join("resources/profiler_fixture");
