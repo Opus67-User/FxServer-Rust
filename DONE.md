@@ -1,0 +1,388 @@
+# FxServer-Rust DONE
+
+Completed milestones and available Lua bindings for Windows FXServer 38781.
+See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compatibility.md).
+
+## 1.5× benchmark targets
+
+Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#mixed-numeric-lua-prototype-and-transport-measurements) · [Feasibility plan](docs/performance-next-steps.md)
+
+- [x] Repeated model-name hashing and reads of distinct absent resource KVP keys.
+- [x] Integer Lua arithmetic with the normal instruction budget.
+- [x] Mixed Lua arithmetic with the normal instruction budget.
+
+### Startup capabilities
+
+- [x] Run the Rust server with TOML configuration, a configurable loopback listener, and Ctrl+C shutdown.
+- [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
+- [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
+- [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
+- [x] Expose 204 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
+- [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
+- [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
+- [x] Compare resource enumeration in stock registry order with identical startup inputs, including a 73-resource cohort.
+- [x] Verify the upstream native inventory against the pinned FXServer artifact.
+- [x] Run the 23-case Lua probe against the actual reference executable and reproduce the resource count and ordering differences.
+- [x] Compare 16 live edge cases for `GetHashKey()` and `GetResourceState()`, including coercion, embedded NUL bytes, signed hashes, and case-sensitive names.
+- [x] Re-run the same HTTP and Lua benchmark after optimizing both natives. In the repeated-name and own-resource workloads, Rust was 1.73× and 1.82× faster, respectively, than the prior Rust release build.
+- [x] Pass the Rust tests in debug and release on Windows and the Python parity-comparator suite.
+
+## Resolve differences already measured
+
+- [x] Identify the stock system resources and document their roles, discovery, and source-backed startup conditions. [System resources](docs/native-compatibility.md#bundled-system-resources)
+- [x] Define the stock built-in distribution policy. Verify externally supplied chat startup, refresh, restart, and stop, and verify that JavaScript built-ins report an unsupported runtime and stay stopped. [System resources](docs/native-compatibility.md#bundled-system-resources)
+- [x] Match indexed enumeration and snapshot refresh timing after a live resource registry change. The stock and Rust snapshots retained their prior indexed entries until the next `GetNumResources` call. [Live registry probe](docs/native-compatibility.md#live-resource-kvp-lifecycle)
+- [x] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes. The same fixture matched Windows FXServer 38781 across all four paths. [Live probe](docs/native-compatibility.md#live-resource-kvp-lifecycle)
+- [x] Repeat the concurrent HTTP and native workloads on one host with the old optimized and current releases. [Repeat benchmark](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
+- [x] Profile concurrent HTTP with 8 and 32 keep-alive workers. Isolate the measured cost of chunked response framing in the Windows loopback benchmark. [Comparison and remaining attribution limits](docs/benchmarks.md#concurrent-http-regression-investigation)
+
+## Resource lifecycle and script hosting
+
+Implementation landed in [the resource lifecycle merge](https://github.com/Pandatean/FxServer-Rust/commit/f65e740eb31835b78ff36c53711e77c7d1cb289c).
+
+- [x] Add live discovery and lifecycle commands for `refresh`, `start`, `ensure`, `stop`, and `restart`, including category selection and refresh after removal or relocation. [Server resource commands][upstream-resources]
+- [x] Resolve `dependency` and `provide` across start, stop, and restart, including missing and cyclic dependencies and competing providers. [Dependency loader][upstream-dependencies]
+- [x] Enforce manifest `game` and `fx_version` requirements and the `/server`, `/onesync`, `/gameBuild`, and `/native` dependency constraints. [Resource admission rules][upstream-resources]
+- [x] Expand local Lua script globs from `shared_script` and `server_script` at startup and verify the execution order against stock.
+- [x] Load explicit local `@resource/path` Lua scripts into the consuming VM. Compare shared and server script order, resource identity, alias lookup, and continuation after a missing resource or file. [Script loader][upstream-script-loader]
+- [x] Gate resource startup on build-task callbacks, expose generated scripts on success, and unregister factories when their owner stops. [Resource build tasks][upstream-build-tasks]
+- [x] Run `Citizen.CreateThread`, `Wait`, and `SetTimeout` in the live Lua scheduler and cancel work when its VM stops. [Lua scheduler][upstream-scheduler]
+- [x] Implement local event registration, removal, dispatch, and cancellation during startup. Compare argument types, `source`, handler order, and error continuation. [Local event comparison](docs/native-compatibility.md#local-lua-events)
+- [x] Resume yielding local event handlers, transfer callable and vector values, and clear registrations on stop or restart. [Resource events][upstream-resource-events] · [Lua scheduler][upstream-scheduler]
+- [x] Emit cancellable `onResourceStarting` and the immediate and queued start and stop notifications. [Resource lifecycle][upstream-resource-lifecycle] · [Server resource commands][upstream-resources]
+- [x] Implement synchronous startup exports from manifests and Lua registration. Compare arguments, return values, calling resources, reference lifetimes, and missing exports. [Resource export comparison](docs/native-compatibility.md#resource-exports-and-function-references)
+- [x] Resume yielding export callbacks, transfer callable and vector values, and invalidate cached exports and references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
+- [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
+- [x] Run a standalone CfxLua host fixture for vectors, MessagePack and JSON conversion, script loading, and error traces. Record the observed differences against stock. [Host probe](docs/native-compatibility.md#cfxlua-host-probe)
+- [x] Run the new lifecycle and script hosting scenarios on Windows FXServer 38781 with a registration key, capture ordered records, and compare them to the Rust fixtures. [Live comparison](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
+- [x] Match the dependency state observed when a successful asynchronous build resumes a waiting resource. [Live verification](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
+- [x] Match the initial completion order of the yielding export and local event in the shared fixture. [Live verification](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
+
+## Server configuration and administration
+
+- [x] Load local `+exec server.cfg` files and command-line `+set` inputs using stock command ordering and startup phases. Compare quoting, nested `exec`, duplicated values, early settings, and missing config files. [Startup CFG results](docs/native-compatibility.md#startup-cfg-command-processing)
+- [x] Bind config-defined TCP and UDP endpoints and report binding errors at startup. Stock and Rust served two endpoints for each protocol, reported both occupied-port cases, and delivered the `quit` reason to the client. [Live administration comparison](docs/native-compatibility.md#server-configuration-and-administration)
+- [x] Implement the live console and resource-owned `RegisterCommand`, `ExecuteCommand`, and command enumeration. The callback source, parsed and raw arguments, resource ownership, and stop cleanup matched stock. [Live administration comparison](docs/native-compatibility.md#server-configuration-and-administration)
+- [x] Implement ACE entries and principal inheritance for console users, resources, and players. The tested authorization decisions matched after adding and removing grants and inherited principals. [Live administration comparison](docs/native-compatibility.md#server-configuration-and-administration)
+
+## Native call bridge, console, and storage
+
+- [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
+- [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
+- [x] Add 23 colshape instantiation, geometry, and query natives with float pointer results for the getters. [Colshape comparison](docs/native-compatibility.md#colshape-natives)
+- [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
+- [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
+- [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
+- [x] Verify typed reads for live console values and the observed floating-point edge cases. The Windows FXServer 38781 probe matched all 41 records, including hexadecimal rounding from subnormal to normal. [Typed live convar comparison](docs/native-compatibility.md#typed-reads-after-live-console-writes)
+- [x] Share startup changes from `SetGameType`, `SetMapName`, `EnableEnhancedHostSupport`, `SetConvar`, and `SetConvarServerInfo` across Lua resources and publish the resulting HTTP status.
+- [x] Compare decimal startup convar boundaries, including long significands, exponent limits, signed zero, and rounding ties.
+- [x] Match named `GetConvarFloat()` results for NaN payload tokens and infinity in startup convars. [Special float values](docs/native-compatibility.md#special-convar-float-values)
+- [x] Preserve the signaling NaN bit in the integer result of hash-based `GetConvarFloat()` calls. [Special float values](docs/native-compatibility.md#special-convar-float-values)
+- [x] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Readback, permission checks, ENet replication and `/info.json` matched the Windows FXServer 38781 probe. [Live convar comparison](docs/native-compatibility.md#live-console-variables-and-replication)
+- [x] Register and remove Lua convar listeners during startup. Compare name matching, callback arguments and ordering, and no-op assignments. [Convar listener comparison](docs/native-compatibility.md#convar-change-listeners)
+- [x] Apply convar permissions to live notifications and release listeners when a resource stops or restarts. [Live convar comparison](docs/native-compatibility.md#live-console-variables-and-replication)
+- [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
+- [x] Reopen typed resource KVP in a new server process after synchronized writes and an explicit `FlushResourceKvp`. Verify `*NoSync` readback and deletion of persisted keys. [Server KVP handlers][upstream-kvp]
+- [x] Compare acknowledged no-sync inserts, overwrites and deletes after abrupt process termination before a flush. [Three-launch recovery probe](tests/kvp_recovery/probe.lua)
+- [x] Verify KVP behavior during live resource stop and restart. Nine ordered Windows FXServer 38781 records cover retained values, writes and flushes during resource stop, deletion, prefix scans, and isolation. [Live KVP lifecycle](docs/native-compatibility.md#live-resource-kvp-lifecycle)
+- [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
+
+## Client sessions and resource delivery
+
+- [x] Bind local UDP discovery alongside HTTP and validate the first FiveM client request in the Rust server. Check discovery fields and admission responses through the CLI.
+- [x] Establish a one-player loopback FiveM session from `initConnect` through resource download, ENet, and spawn using a real Windows client. [Live verification](docs/local-fivem-session.md)
+- [x] Verify two live GTA V Legacy 3258 clients spawn and observe each other through the Rust LAN server. [Live verification](docs/local-fivem-session.md#two-client-multiplayer-verification)
+- [x] Verify that two live GTA V Legacy 3889 clients spawn and observe each other through the Rust loopback server in OneSync mode. [Live verification](docs/local-onesync.md#windows-live-verification)
+- [x] Verify automobile creation and position updates, player ladder ascent, and game-generated ped replication between two live GTA V Legacy 3889 clients. [Entity probe](docs/local-onesync.md#entity-probe-results)
+- [x] Verify a client-owned car handoff and a mounted vehicle weapon's remote damage with two live GTA V Legacy 3889 clients under injected delay and loss. [Driving probe](docs/local-onesync.md#driving-probe-results)
+- [x] Verify that the effect from a real player pistol shot appears at the shooter-reported impact coordinates on a second live 3889 client. [Pistol probe](docs/local-onesync.md#player-pistol-impacts)
+- [x] Negotiate 13-bit or opt-in 16-bit object IDs in the fixed-slot local OneSync mode. Verify HTTP admission, object grants, client clones, and acknowledgments with ENet peers. [Mode and packet widths](docs/onesync-wire.md#mode-and-packet-widths)
+- [x] Run the built-in outfit replication probe on two GTA V Legacy 3889 clients. Both clients observed the same model, component, drawable, and texture. [Outfit replication](docs/local-onesync.md#outfit-replication)
+- [x] Implement the roster queries `GetNumPlayerIndices`, `GetPlayerFromIndex`, `DoesPlayerExist`, and `GetPlayerName` by name and hash. [Player roster](docs/native-compatibility.md#player-roster)
+- [x] Read the connected player's GUID and TCP endpoint by name and hash. [Player identity queries](docs/native-compatibility.md#player-identity-queries)
+- [x] Read actual ENet round-trip time, last received message age, and online time by name and hash. [Player connection metrics](docs/native-compatibility.md#player-connection-metrics)
+- [x] Expose the validated loopback endpoint as the player IP identifier, with indexed and typed lookups by name and hash. [Player session identifiers](docs/native-compatibility.md#player-session-identifiers)
+- [x] Resolve `player:` state bag names through the connected player registry by name and hash. [Player state bag name lookup](docs/native-compatibility.md#player-state-bag-name-lookup)
+- [x] Build resource packages from manifest `files`, shared scripts, and client scripts. Five stock records matched, including archive bytes and advertised hashes before and after restart, and `server_only` and stopped-resource exclusions. [Resource package comparison](docs/native-compatibility.md#client-resource-packages)
+- [x] Serve resource downloads and streamed assets. GTA V Legacy 3889 verified a clean download, reuse from the local cache after relaunch, and a new archive after a resource refresh. Authenticated HTTP tests check streamed bytes, hashes, live refresh, and missing assets. [Download evidence](docs/native-compatibility.md#client-resource-downloads-and-streaming)
+- [x] Support per-resource file server selection and invalidation on configuration changes. Six authenticated client configuration records matched after adding and removing live `fileserver` mappings. [File server comparison](docs/native-compatibility.md#per-resource-file-servers)
+
+## Network events and OneSync
+
+The current live baseline is loopback GTA V Legacy 3889 with non-big
+OneSync. See
+[WORKING.md](WORKING.md) for in-progress and reviewed branches before
+claiming an item.
+
+- [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
+- [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
+
+### Network events and voice
+
+- [x] Run opt-in local TLS Mumble control and tunneled channel audio for admitted players. Verify channels, mute changes, and reconnect cleanup. [Local voice evidence](docs/local-mumble-voice.md)
+
+## Script HTTP, public status, and diagnostics
+
+- [x] Implement resource-scoped `SetHttpHandler`. Five stock records matched for request metadata, text and binary bodies, cancellation, response headers, and removal on resource stop. [HTTP handler comparison](docs/native-compatibility.md#resource-scoped-http-handlers)
+- [x] Implement outbound script HTTP requests and callback delivery. Nine stock records matched for redirects, response bytes and headers, errors, native entry points, and suppression of callbacks after resource stop. [Outbound HTTP comparison](docs/native-compatibility.md#outbound-script-http-requests)
+- [x] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Version propagation, roster privacy, and `sv_playersToken` rotation matched the Windows FXServer 38781 probe. [Live status comparison](docs/native-compatibility.md#live-status-and-player-privacy)
+- [x] Implement profiler recording and export, including script scopes and `/profileData.json`. Eight Windows FXServer 38781 records matched, and Perfetto opened both traces with the nested Lua scopes attributed to their resource. [Trace comparison](docs/native-compatibility.md#script-profiler-recording-and-export) [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
+- [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
+- [x] Add tick and resource metrics plus the `/perf` endpoint. Eight Windows FXServer 38781 records matched for tick histogram structure, live authentication, and loopback requests. [Metrics comparison and rate-limit difference](docs/native-compatibility.md#live-server-metrics)
+- [x] Report stalled script and game transport loops, including the active Lua resource or callback. Verify warning and watchdog termination with a controlled Lua callback stall in an isolated server process. [Watchdog verification](docs/native-compatibility.md#server-loop-watchdog) · [Stock watchdog][upstream-watchdog]
+
+## Release gates
+
+- [x] Audit the checked canonical names against the functions registered in a startup Lua VM.
+- [x] Exercise the 19 startup query and file bindings from the dev compatibility batch in the checked-in stock comparison.
+
+## Native-by-native checklist
+
+Available named Lua bindings. The [release gates](TODO.md#release-gates) track behavioral compatibility.
+See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
+
+<details>
+<summary>A–F</summary>
+
+- [x] `AddConvarChangeListener`
+- [x] `AddStateBagChangeHandler`
+- [x] `CancelEvent`
+- [x] `CreateColshapeCircle`
+- [x] `CreateColshapeCuboid`
+- [x] `CreateColshapeCylinder`
+- [x] `CreateColshapePolygon`
+- [x] `CreateColshapeRectangle`
+- [x] `CreateColshapeSphere`
+- [x] `CreateObjectNoOffset`
+- [x] `CreateVehicle`
+- [x] `CreateVehicleServerSetter`
+- [x] `DeleteColshape`
+- [x] `DeleteEntity`
+- [x] `DeleteFunctionReference`
+- [x] `DeleteResourceKvp`
+- [x] `DeleteResourceKvpNoSync`
+- [x] `DoesColshapeExist`
+- [x] `DoesEntityExist`
+- [x] `DoesPlayerExist`
+- [x] `DuplicateFunctionReference`
+- [x] `EnableEnhancedHostSupport`
+- [x] `EndFindKvp`
+- [x] `EnsureEntityStateBag`
+- [x] `ExecuteCommand`
+- [x] `FindKvp`
+- [x] `FlushResourceKvp`
+- [x] `FormatStackTrace`
+- [x] `FreezeEntityPosition`
+
+</details>
+
+<details>
+<summary>G</summary>
+
+- [x] `GetAllPeds`
+- [x] `GetAllVehicles`
+- [x] `GetColshapeCircleData`
+- [x] `GetColshapeCuboidData`
+- [x] `GetColshapeCylinderData`
+- [x] `GetColshapePolygonData`
+- [x] `GetColshapeRectangleData`
+- [x] `GetColshapeSphereData`
+- [x] `GetConvar`
+- [x] `GetConvarBool`
+- [x] `GetConvarFloat`
+- [x] `GetConvarInt`
+- [x] `GetCurrentResourceName`
+- [x] `GetEntityCollisionDisabled`
+- [x] `GetEntityCoords`
+- [x] `GetEntityFromStateBagName`
+- [x] `GetEntityHeading`
+- [x] `GetEntityHealth`
+- [x] `GetEntityMaxHealth`
+- [x] `GetEntityModel`
+- [x] `GetEntityOrphanMode`
+- [x] `GetEntityPopulationType`
+- [x] `GetEntityRotation`
+- [x] `GetEntityRotationVelocity`
+- [x] `GetEntityRoutingBucket`
+- [x] `GetEntityScript`
+- [x] `GetEntitySpeed`
+- [x] `GetEntityType`
+- [x] `GetEntityVelocity`
+- [x] `GetGameBuildNumber`
+- [x] `GetGameName`
+- [x] `GetGamePool`
+- [x] `GetGameTimer`
+- [x] `GetHashKey`
+- [x] `GetInstanceId`
+- [x] `GetInvokingResource`
+- [x] `GetIsVehicleEngineRunning`
+- [x] `GetIsVehiclePrimaryColourCustom`
+- [x] `GetIsVehicleSecondaryColourCustom`
+- [x] `GetLastPedInVehicleSeat`
+- [x] `GetNetTypeFromEntity`
+- [x] `GetNumPlayerIdentifiers`
+- [x] `GetNumPlayerIndices`
+- [x] `GetNumResourceMetadata`
+- [x] `GetNumResources`
+- [x] `GetPasswordHash`
+- [x] `GetPedArmour`
+- [x] `GetPedCauseOfDeath`
+- [x] `GetPedDesiredHeading`
+- [x] `GetPedInVehicleSeat`
+- [x] `GetPedMaxHealth`
+- [x] `GetPedSourceOfDamage`
+- [x] `GetPedSourceOfDeath`
+- [x] `GetPlayerEndpoint`
+- [x] `GetPlayerFromIndex`
+- [x] `GetPlayerFromStateBagName`
+- [x] `GetPlayerGuid`
+- [x] `GetPlayerIdentifier`
+- [x] `GetPlayerIdentifierByType`
+- [x] `GetPlayerLastMsg`
+- [x] `GetPlayerName`
+- [x] `GetPlayerPed`
+- [x] `GetPlayerPing`
+- [x] `GetPlayerRoutingBucket`
+- [x] `GetPlayerTimeOnline`
+- [x] `GetRegisteredCommands`
+- [x] `GetResourceByFindIndex`
+- [x] `GetResourceCommands`
+- [x] `GetResourceKvpFloat`
+- [x] `GetResourceKvpInt`
+- [x] `GetResourceKvpString`
+- [x] `GetResourceMetadata`
+- [x] `GetResourcePath`
+- [x] `GetResourceState`
+- [x] `GetStateBagKeys`
+- [x] `GetStateBagValue`
+- [x] `GetVehicleBodyHealth`
+- [x] `GetVehicleColours`
+- [x] `GetVehicleCustomPrimaryColour`
+- [x] `GetVehicleCustomSecondaryColour`
+- [x] `GetVehicleDashboardColour`
+- [x] `GetVehicleDirtLevel`
+- [x] `GetVehicleDoorLockStatus`
+- [x] `GetVehicleDoorStatus`
+- [x] `GetVehicleDoorsLockedForPlayer`
+- [x] `GetVehicleEngineHealth`
+- [x] `GetVehicleExtraColours`
+- [x] `GetVehicleHandbrake`
+- [x] `GetVehicleHornType`
+- [x] `GetVehicleInteriorColour`
+- [x] `GetVehicleLightsState`
+- [x] `GetVehicleLivery`
+- [x] `GetVehicleNeonColour`
+- [x] `GetVehicleNumberPlateText`
+- [x] `GetVehicleNumberPlateTextIndex`
+- [x] `GetVehiclePedIsIn`
+- [x] `GetVehiclePetrolTankHealth`
+- [x] `GetVehicleRadioStationIndex`
+- [x] `GetVehicleRoofLivery`
+- [x] `GetVehicleSteeringAngle`
+- [x] `GetVehicleTotalRepairs`
+- [x] `GetVehicleType`
+- [x] `GetVehicleTyreSmokeColor`
+- [x] `GetVehicleWheelType`
+- [x] `GetVehicleWindowTint`
+
+</details>
+
+<details>
+<summary>H–R</summary>
+
+- [x] `HasVehicleBeenOwnedByPlayer`
+- [x] `IsAceAllowed`
+- [x] `IsColshapeCircle`
+- [x] `IsColshapeCuboid`
+- [x] `IsColshapeCylinder`
+- [x] `IsColshapeEntityTypeSet`
+- [x] `IsColshapePolygon`
+- [x] `IsColshapeRectangle`
+- [x] `IsColshapeSphere`
+- [x] `IsDuplicityVersion`
+- [x] `IsEntityPositionFrozen`
+- [x] `IsEntityVisible`
+- [x] `IsPedAPlayer`
+- [x] `IsPlayerAceAllowed`
+- [x] `IsPointInsideColshape`
+- [x] `IsPrincipalAceAllowed`
+- [x] `IsVehicleEngineStarting`
+- [x] `IsVehicleSirenOn`
+- [x] `IsVehicleTyreBurst`
+- [x] `LoadResourceFile`
+- [x] `MumbleCreateChannel`
+- [x] `MumbleIsPlayerMuted`
+- [x] `MumbleSetPlayerMuted`
+- [x] `NetworkGetEntityFromNetworkId`
+- [x] `NetworkGetEntityOwner`
+- [x] `NetworkGetFirstEntityOwner`
+- [x] `NetworkGetNetworkIdFromEntity`
+- [x] `PerformHttpRequestInternal`
+- [x] `PerformHttpRequestInternalEx`
+- [x] `ProfilerEnterScope`
+- [x] `ProfilerExitScope`
+- [x] `ProfilerIsRecording`
+- [x] `RegisterCommand`
+- [x] `RegisterResourceAsEventHandler`
+- [x] `RegisterResourceBuildTaskFactory`
+- [x] `RemoveConvarChangeListener`
+- [x] `RemoveStateBagChangeHandler`
+
+</details>
+
+<details>
+<summary>S–Z</summary>
+
+- [x] `SaveResourceFile`
+- [x] `SetColshapeEntityType`
+- [x] `SetConvar`
+- [x] `SetConvarReplicated`
+- [x] `SetConvarServerInfo`
+- [x] `SetEntityCoords`
+- [x] `SetEntityDistanceCullingRadius`
+- [x] `SetEntityHeading`
+- [x] `SetEntityOrphanMode`
+- [x] `SetEntityRotation`
+- [x] `SetEntityRoutingBucket`
+- [x] `SetEntityVelocity`
+- [x] `SetGameType`
+- [x] `SetHttpHandler`
+- [x] `SetMapName`
+- [x] `SetPlayerCullingRadius`
+- [x] `SetPlayerRoutingBucket`
+- [x] `SetResourceKvp`
+- [x] `SetResourceKvpFloat`
+- [x] `SetResourceKvpFloatNoSync`
+- [x] `SetResourceKvpInt`
+- [x] `SetResourceKvpIntNoSync`
+- [x] `SetResourceKvpNoSync`
+- [x] `SetRoutingBucketEntityLockdownMode`
+- [x] `SetRoutingBucketPopulationEnabled`
+- [x] `SetStateBagValue`
+- [x] `StartFindKvp`
+- [x] `StateBagHasKey`
+- [x] `TriggerClientEventInternal`
+- [x] `TriggerEventInternal`
+- [x] `TriggerLatentClientEventInternal`
+- [x] `VerifyPasswordHash`
+- [x] `WasEventCanceled`
+
+</details>
+
+### Lua aliases
+
+Available aliases will be listed here as they land.
+
+[upstream-resources]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp
+[upstream-dependencies]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceDependencyLoader.cpp
+[upstream-script-loader]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ResourceScriptingComponent.cpp
+[upstream-build-tasks]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceBuildTasks.cpp
+[upstream-scheduler]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua
+[upstream-resource-events]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/ResourceEventComponent.cpp
+[upstream-resource-lifecycle]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/Resource.cpp
+[upstream-lua-host]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp
+[upstream-kvp]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerKVScriptFunctions.cpp
+[upstream-status]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InfoHttpHandler.cpp
+[upstream-profiler]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/Profiler.cpp
+[upstream-watchdog]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerWatchdog.cpp

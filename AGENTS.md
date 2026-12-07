@@ -40,6 +40,11 @@ For a handoff, record the branch and commit, the checks that actually passed,
 and any known differences or work still open. Keep the ledger entry current
 so another chat can pick up the same branch and evidence.
 
+## Roadmap
+
+Keep pending items in `TODO.md` and completed items in `DONE.md`. Preserve the
+item and its verification links when moving it to `DONE.md`.
+
 ## Code style
 
 - Write new handwritten Rust, Lua, and Python code without line comments, block comments, Rust doc comments, or explanatory Python docstrings. Use descriptive names, types, tests, and direct control flow to explain behavior. Put compatibility reasoning and measurements in Markdown.
@@ -87,8 +92,8 @@ reference system resources and reproduce the same discovery order for
 Windows registry comparisons. Keep any measured differences visible.
 Use real client and entity contexts for any claim about networking or OneSync.
 
-Mark the `TODO.md` binding checkbox when the named Lua entry point is
-available. Record which actual stock scenarios matched in the compatibility
+Move a binding from `TODO.md` to `DONE.md` when the named Lua entry point
+is available. Record which actual stock scenarios matched in the compatibility
 notes. A source review, a passing unit test, or a registered name alone is
 insufficient evidence for a 1:1 claim.
 

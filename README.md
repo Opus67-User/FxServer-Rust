@@ -126,7 +126,7 @@ Startup natives cover resource queries and files, runtime identity, hashing,
 convars and change listeners, status setters, password hashing, resource KVP,
 collision shape geometry, the live player roster, local events, and resource exports. Lua
 scripts can call supported natives through `Citizen.InvokeNative`. See the
-[checked bindings](TODO.md#native-by-native-checklist) and [FXServer 38781
+[checked bindings](DONE.md#native-by-native-checklist) and [FXServer 38781
 comparisons](docs/native-compatibility.md).
 
 | Route | Response |
