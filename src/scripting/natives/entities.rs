@@ -306,6 +306,22 @@ pub(super) fn register(
             Ok(())
         })?,
     )?;
+    let write = world.clone();
+    let bucket_slot = scalar_argument(lua, 0xa0f2_201f)?;
+    let stringify = string_argument(lua)?;
+    globals.raw_set(
+        "SetRoutingBucketEntityLockdownMode",
+        lua.create_function(move |_, (bucket, mode): (Value, Value)| {
+            let bucket = bucket_slot.call::<i32>(bucket)?;
+            let mode = stringify
+                .call::<Option<LuaString>>(mode)?
+                .ok_or_else(|| invalid_argument(0xa0f2_201f, 1))?;
+            if let Some(world) = &write {
+                world.set_lockdown(bucket, c_string(&mode.as_bytes()));
+            }
+            Ok(())
+        })?,
+    )?;
     let world = world.clone();
     let resource = rage_hash(resource.bytes().map(|byte| byte.to_ascii_lowercase()));
     let slot = scalar_argument(lua, 0xdd75_460a)?;

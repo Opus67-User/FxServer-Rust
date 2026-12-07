@@ -213,6 +213,33 @@ with the orientation fixture's `live_server.lua` and `live_client.lua`.
 Compare the `ORIENTATION-LIVE|rotation` row with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-orientation/)
 
+## Routing-bucket entity lockdown
+
+`SetRoutingBucketEntityLockdownMode` accepts `strict`, `relaxed`,
+`inactive`, and `no_dummy` by name or by hash. Strict mode blocks client
+creation of supported vehicles and non-player peds. Relaxed mode allows
+ambient population types 1 through 5. Player clones and legitimate
+server vehicle creation reservations remain admissible. A rejected
+clone is removed from the sender before its identity can be reused.
+Dummy object replication remains outside the supported clone types.
+
+The local Lua and replication test covers per-bucket scope, invalid mode
+names, ambient admission, token ownership, and acknowledgement of rejected
+clones. The Windows FXServer 38781 run matched six ordered records with a
+real FiveM GTA V Legacy 3889 client. With ambient population disabled on
+both servers, the test identifies the requested mission automobile by
+its model and population type. Both servers rejected creation in relaxed
+and strict modes and accepted it in inactive and no-dummy modes. The
+baseline probe had counted a stock ambient automobile that reused the
+requested object's network ID.
+
+To reproduce, use the same loopback setup as the live coordinate fixture
+with the lockdown fixture's `live_server.lua` and `live_client.lua`.
+Start stock with `+set onesync on +set onesync_population false` and set
+`local_onesync_population = false` on Rust. Compare the `LOCKDOWN-LIVE`
+records with `live_expected.log`.
+[Fixture and stock records](../tests/fixtures/onesync-bucket-lockdown/)
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in

@@ -13,7 +13,7 @@ use super::{
 };
 
 mod schemas;
-use super::world::{Coordinates, EntityData};
+use super::world::{Coordinates, EntityAdmissionError, EntityData};
 use schemas::{AUTOMOBILE_TREE, BIKE_TREE, PED_TREE};
 
 const PLAYER_TYPE: u8 = 11;
@@ -338,6 +338,11 @@ impl Replication {
                             Err("ungranted ID")
                         } else if !can_create {
                             Err("pending removals full")
+                        } else if player
+                            .pending_removals
+                            .contains_key(&(object_id, uniqifier))
+                        {
+                            Err("pending removal")
                         } else if (entity_type == PLAYER_TYPE && player.entity_id.is_some())
                             || self.entities.contains_key(&object_id)
                         {
@@ -349,22 +354,29 @@ impl Replication {
                         } else {
                             Err("unsupported type")
                         };
-                    let status = match result {
-                        Ok(ref tree)
-                            if self.script_world.as_ref().is_some_and(|world| {
-                                world
-                                    .add_entity(
-                                        object_id,
-                                        net_id,
-                                        entity_type,
-                                        creation_token,
-                                        tree.entity_data(entity_type),
-                                    )
-                                    .is_none()
-                            }) =>
+                    let result = result.and_then(|tree| {
+                        if let Some(world) = &self.script_world
+                            && let Err(error) = world.add_entity(
+                                object_id,
+                                net_id,
+                                entity_type,
+                                creation_token,
+                                tree.entity_data(entity_type),
+                            )
                         {
-                            "script event queue full"
+                            return match error {
+                                EntityAdmissionError::Lockdown => {
+                                    player.queue_removal(object_id, uniqifier, false);
+                                    Err("bucket lockdown")
+                                }
+                                EntityAdmissionError::Unavailable => {
+                                    Err("script entity unavailable")
+                                }
+                            };
                         }
+                        Ok(tree)
+                    });
+                    let status = match result {
                         Ok(tree) => {
                             self.entities.insert(
                                 object_id,
@@ -1631,6 +1643,23 @@ mod tests {
         }
     }
 
+    fn automobile(object_id: u16, model: usize, population: usize, token: u32) -> ClientClone {
+        let mut creation = BitOutput::default();
+        creation.write(13, 36);
+        creation.write(32, model);
+        creation.write(4, population);
+        creation.write(13, 1);
+        creation.write(1, 1);
+        creation.write(24, 0);
+        ClientClone::Create {
+            object_id,
+            entity_type: 0,
+            uniqifier: 14,
+            creation_token: token,
+            payload: creation.bytes,
+        }
+    }
+
     #[test]
     fn batches_vehicle_and_ped_clones_and_removes_them_with_the_owner() {
         let mut sync = Replication::default();
@@ -1876,22 +1905,10 @@ mod tests {
         sync.set_script_world(world.clone());
         sync.add_peer(10);
         sync.add_peer(20);
-        let mut automobile = land_entity(11, 0, 2);
-        let ClientClone::Create { payload, .. } = &mut automobile else {
-            unreachable!();
-        };
-        let mut creation = BitOutput::default();
-        creation.write(13, 36);
-        creation.write(32, 0xfedc_ba98);
-        creation.write(4, 5);
-        creation.write(13, 1);
-        creation.write(1, 1);
-        creation.write(24, 0);
-        *payload = creation.bytes;
         for (player, clone) in [
             (10, create(9)),
             (20, create(2)),
-            (10, automobile),
+            (10, automobile(11, 0xfedc_ba98, 5, 0)),
             (20, land_entity(3, 1, 2)),
         ] {
             assert!(
@@ -2081,6 +2098,109 @@ mod tests {
     }
 
     #[test]
+    fn lua_bucket_lockdown_validates_clone_admission_and_preserves_reservations()
+    -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+
+        let directory = tempfile::tempdir()?;
+        let resources = directory.path().join("resources");
+        let resource = resources.join("bucket_lockdown");
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            resource.join("probe.lua"),
+            include_str!("../../../tests/fixtures/onesync-bucket-lockdown/config.lua"),
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_owned();
+        config.start_resources.push("bucket_lockdown".to_owned());
+        let world = ScriptWorld::default();
+        let _scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&resources)?,
+            &config,
+            StartupState::new(&config),
+            None,
+            None,
+            Some(world.clone()),
+        )?;
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.add_peer(30);
+        assert_eq!(world.set_player_bucket(10, 5), Some(0));
+        assert_eq!(world.set_player_bucket(20, 6), Some(0));
+        assert_eq!(world.set_player_bucket(30, 8), Some(0));
+        let (token, handle, owner) = world.reserve_vehicle([0.0, 0.0]).unwrap();
+        assert_eq!(owner, 10);
+        for (peer, clones) in [
+            (
+                20,
+                vec![
+                    create(20),
+                    automobile(21, 100, 7, 0),
+                    automobile(22, 100, 5, 0),
+                    automobile(23, 100, 7, token),
+                ],
+            ),
+            (
+                10,
+                vec![
+                    create(10),
+                    automobile(11, 100, 5, 0),
+                    automobile(12, 100, 7, token),
+                ],
+            ),
+            (30, vec![create(30), automobile(31, 100, 7, 0)]),
+        ] {
+            sync.handle(peer, ClientPacket::Clones(clones), |_| true)
+                .unwrap();
+        }
+        assert_eq!(
+            sync.entities.keys().copied().collect::<Vec<_>>(),
+            [10, 12, 20, 22, 30, 31]
+        );
+        assert_eq!(world.entity_for_object(12).unwrap().handle, handle);
+        assert!(sync.players[&10].pending_removals.contains_key(&(11, 14)));
+        assert!(sync.players[&20].pending_removals.contains_key(&(21, 14)));
+
+        world.set_lockdown(5, b"inactive");
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![automobile(11, 100, 7, 0)]),
+            |_| true,
+        )
+        .unwrap();
+        assert!(world.entity_for_object(11).is_none());
+        assert!(sync.frame(10, 1).is_some());
+        sync.handle(
+            10,
+            ClientPacket::Acks(vec![Ack::Remove {
+                object_id: 11,
+                uniqifier: 14,
+            }]),
+            |_| true,
+        );
+        assert!(!sync.players[&10].pending_removals.contains_key(&(11, 14)));
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![automobile(11, 100, 7, 0)]),
+            |_| true,
+        )
+        .unwrap();
+        assert!(world.entity_for_object(11).is_some());
+        Ok(())
+    }
+
+    #[test]
     fn script_world_filters_clone_scope_and_replays_bag_state_on_bucket_entry() {
         let world = ScriptWorld::default();
         let mut sync = Replication::default();
@@ -2120,7 +2240,7 @@ mod tests {
                         desired_heading: 0.0,
                     }
                 )
-                .is_none()
+                .is_err()
         );
         let mut clone = land_entity(3, 0, 2);
         let ClientClone::Create { creation_token, .. } = &mut clone else {
