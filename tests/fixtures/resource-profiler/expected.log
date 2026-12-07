@@ -1,0 +1,8 @@
+PROFILER|before|false|0
+PROFILER|during|1|1
+PROFILER|work|2001000
+PROFILER|after|false|0
+PROFILER|unpublished|404
+PROFILER|trace|nested-scopes|resource|cors
+PROFILER|saveJSON|same-trace
+PROFILER|token|401|401|200

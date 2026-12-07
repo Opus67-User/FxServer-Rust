@@ -220,6 +220,17 @@ impl Route {
         } else {
             globals.raw_set("source", "")?;
         }
+        let startup = lua.app_data_ref::<crate::config::SharedStartupState>();
+        let _span = startup.as_ref().and_then(|state| {
+            if !crate::config::StartupState::read(state)
+                .profiler
+                .recording()
+            {
+                return None;
+            }
+            let event = String::from_utf8_lossy(event);
+            crate::profiler::resource(state, &self.resource, &format!("event:{event}"))
+        });
         let result = self.handler.call::<()>((name, args, count));
         let restore = globals.raw_set("source", previous);
         result.and(restore)

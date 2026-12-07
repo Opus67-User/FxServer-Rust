@@ -310,11 +310,13 @@ fn start_resource(
     kvp_store: Rc<KvpStore>,
 ) -> Result<Lua> {
     let lua = new_vm()?;
+    lua.set_app_data(state.clone());
+    let _span = crate::profiler::resource(&state, name, "start");
     natives::register(
         &lua,
         name,
         Rc::clone(&resources),
-        state,
+        state.clone(),
         write_permissions,
         kvp_store,
     )?;

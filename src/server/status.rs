@@ -182,6 +182,7 @@ pub(super) fn router(
         StatusResponses::new(state.clone(), started_resources, sessions.clone());
     let (responses, receiver) = watch::channel(responses);
     let state_for_perf = state.clone();
+    let profile = state.clone();
     let app = Router::new()
         .route(
             "/healthz",
@@ -201,6 +202,10 @@ pub(super) fn router(
                 },
             ),
         )
+        .route(
+            "/profileData.json",
+            any(move |uri: Uri| async move { profile_data(&profile, &uri) }),
+        )
         .fallback(stock_status)
         .with_state(receiver);
     let status_revision = StartupState::read(&state).status_revision();
@@ -216,6 +221,21 @@ pub(super) fn router(
             .collect(),
     };
     (app, discovery, publisher)
+}
+
+fn profile_data(state: &SharedStartupState, uri: &Uri) -> Response {
+    let startup = StartupState::read(state);
+    let token = uri.query().and_then(|query| {
+        form_urlencoded::parse(query.as_bytes())
+            .find_map(|(name, token)| (name == "token").then_some(token))
+    });
+    if !startup.authorizes_profile_view(token.as_deref()) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let Some(profile) = startup.profiler.published() else {
+        return (StatusCode::NOT_FOUND, "[]").into_response();
+    };
+    ([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], profile).into_response()
 }
 
 async fn stock_status(

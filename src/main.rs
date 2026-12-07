@@ -1,6 +1,7 @@
 mod config;
 mod hash;
 mod metrics;
+mod profiler;
 mod resources;
 mod scripting;
 mod server;
