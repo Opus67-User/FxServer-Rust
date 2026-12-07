@@ -310,12 +310,12 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetEntityPopulationType`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
 - [ ] `GetEntityRotation`
-- [ ] `GetEntityRotationVelocity`
+- [x] `GetEntityRotationVelocity`
 - [x] `GetEntityRoutingBucket`
 - [ ] `GetEntityScript`
-- [ ] `GetEntitySpeed`
+- [x] `GetEntitySpeed`
 - [x] `GetEntityType`
-- [ ] `GetEntityVelocity`
+- [x] `GetEntityVelocity`
 - [x] `GetGameBuildNumber`
 - [x] `GetGameName`
 - [x] `GetGamePool`

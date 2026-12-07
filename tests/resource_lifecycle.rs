@@ -168,28 +168,42 @@ fn matches_stock_coordinate_result_shapes() -> Result<()> {
 
 #[test]
 fn matches_stock_entity_property_defaults() -> Result<()> {
+    check_startup_records(
+        "entity_properties",
+        "ENTITY-PROPERTIES|",
+        include_str!("fixtures/onesync-entity-properties/probe.lua"),
+        include_str!("fixtures/onesync-entity-properties/expected.log"),
+    )
+}
+
+#[test]
+fn matches_stock_motion_result_shapes() -> Result<()> {
+    check_startup_records(
+        "entity_motion",
+        "ENTITY-MOTION|",
+        include_str!("fixtures/onesync-entity-motion/probe.lua"),
+        include_str!("fixtures/onesync-entity-motion/expected.log"),
+    )
+}
+
+fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
-    resource(
-        &root.join("resources"),
-        "entity_properties",
-        include_str!("fixtures/onesync-entity-properties/probe.lua"),
-    )?;
+    resource(&root.join("resources"), name, script)?;
     fs::write(
         root.join("server.toml"),
-        "bind = '127.0.0.1:0'\nstart_resources = ['entity_properties']\n",
+        format!("bind = '127.0.0.1:0'\nstart_resources = ['{name}']\n"),
     )?;
     let (mut server, _input) = launch(root)?;
+    let done = format!("{prefix}done");
     let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
-        log.contains("ENTITY-PROPERTIES|done")
+        log.contains(&done)
     })?;
     let actual: Vec<_> = log
         .lines()
-        .filter(|line| line.starts_with("ENTITY-PROPERTIES|"))
+        .filter(|line| line.starts_with(prefix))
         .collect();
-    let stock: Vec<_> = include_str!("fixtures/onesync-entity-properties/expected.log")
-        .lines()
-        .collect();
+    let stock: Vec<_> = expected.lines().collect();
     assert_eq!(actual, stock);
     Ok(())
 }

@@ -151,6 +151,21 @@ signed model hashes, population overrides, rejected updates from a
 nonowner, and first-owner state across transfer and disconnect.
 [Fixture and stock records](../tests/fixtures/onesync-entity-properties/)
 
+## Entity velocity and speed
+
+`GetEntityVelocity` and `GetEntityRotationVelocity` expose the linear and
+angular velocity of supported automobiles and bikes. `GetEntitySpeed`
+returns the magnitude of the same linear velocity. All three are also
+available by hash. Supported ped and player clones have no velocity node
+for these natives and return zero components and speed.
+
+The Windows FXServer 38781 startup probe matched four ordered default
+records including completion. It checks the three-component vector shape
+and zero scalar speed. The Rust replication test checks the signed linear
+and angular components, magnitude, and resetting the angular velocity after
+a zero-velocity update.
+[Fixture and stock records](../tests/fixtures/onesync-entity-motion/)
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in
