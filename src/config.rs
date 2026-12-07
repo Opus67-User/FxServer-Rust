@@ -156,6 +156,7 @@ pub(crate) struct ServerConfig {
     pub(crate) tcp_endpoints: Vec<SocketAddr>,
     pub(crate) udp_endpoints: Vec<SocketAddr>,
     pub(crate) local_game: bool,
+    pub(crate) local_voice: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
     pub(crate) onesync_dictionary: Option<PathBuf>,
@@ -180,6 +181,7 @@ impl Default for ServerConfig {
             tcp_endpoints: Vec::new(),
             udp_endpoints: Vec::new(),
             local_game: false,
+            local_voice: false,
             local_onesync: false,
             local_onesync_population: false,
             onesync_dictionary: None,
@@ -328,6 +330,10 @@ impl ServerConfig {
         ensure!(
             !self.local_onesync || self.local_game,
             "local_onesync requires local_game"
+        );
+        ensure!(
+            !self.local_voice || self.local_game,
+            "local_voice requires local_game"
         );
         ensure!(
             !self.local_onesync || self.onesync_dictionary.is_some(),

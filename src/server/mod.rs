@@ -7,6 +7,7 @@ mod script_events;
 mod sessions;
 mod status;
 mod transport;
+mod voice;
 
 use std::{
     io::{self, BufRead},
@@ -21,6 +22,7 @@ pub(crate) use script_events::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, S
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
 use anyhow::{Context, Result};
+use axum::serve::ListenerExt;
 use tokio::{
     net::{TcpListener, UdpSocket},
     sync::{mpsc, watch},
@@ -56,9 +58,15 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
     let endpoints = endpoints::Bound::bind(config).await?;
     let state = StartupState::new(config);
+    let voice = config.local_voice.then(voice::Voice::default);
+    let voice_tls = config
+        .local_voice
+        .then(voice::tls)
+        .transpose()?
+        .map(|(acceptor, _)| acceptor);
     let sessions = config
         .local_game
-        .then(|| Sessions::new(config.max_clients()));
+        .then(|| Sessions::new(config.max_clients()).with_voice(voice.clone()));
     let (incoming, client_events) = mpsc::channel(64);
     let (server_events, outgoing) = mpsc::channel(64);
     let game_events = sessions
@@ -103,14 +111,23 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             );
             let app = app.clone();
             let graceful = shutdown.subscribe();
+            let voice = voice.clone().zip(voice_tls.clone()).zip(sessions.clone());
             listeners.spawn(async move {
-                axum::serve(
-                    listener,
-                    app.into_make_service_with_connect_info::<SocketAddr>(),
-                )
-                .with_graceful_shutdown(wait_for_shutdown(graceful))
-                .await
-                .with_context(|| format!("HTTP server failed on {address}"))
+                let app = app.into_make_service_with_connect_info::<SocketAddr>();
+                let shutdown = wait_for_shutdown(graceful);
+                let result = if let Some(((voice, tls), sessions)) = voice {
+                    axum::serve(
+                        voice::MixedListener::new(listener, sessions, voice, tls).tap_io(|_| {}),
+                        app,
+                    )
+                    .with_graceful_shutdown(shutdown)
+                    .await
+                } else {
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(shutdown)
+                        .await
+                };
+                result.with_context(|| format!("HTTP server failed on {address}"))
             });
         }
     }

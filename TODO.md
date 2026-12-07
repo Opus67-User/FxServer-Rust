@@ -139,7 +139,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [ ] Implement state bag replication and change-handler lifecycle for global, player, and entity state. Compare recipients, callback arguments, and cleanup when handlers are removed or resources restart. [State bag implementation][upstream-state-bags]
 - [ ] Implement routing buckets and their population and entity lockdown settings. Compare scope when moving players and entities between buckets with two real clients. [OneSync natives][upstream-onesync-natives]
 - [ ] Make the 78 inventoried OneSync RPC entries callable through the appropriate client or entity context. Verify their return values, failure paths, synchronization, and side effects using real connected clients.
-- [ ] Integrate the built-in Mumble server with player sessions. Compare channel creation, mute changes, and reconnect cleanup with two voice-enabled clients. [Voice server natives][upstream-voice]
+- [x] Run opt-in local TLS Mumble control and tunneled channel audio for admitted players. Verify channels, mute changes, and reconnect cleanup. [Local voice evidence](docs/local-mumble-voice.md)
+- [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Verify UDP media, proximity, whispers, listeners, and external voice-server coexistence. [Voice server natives][upstream-voice]
 
 ## Script HTTP, public status, and diagnostics
 
@@ -500,9 +501,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
 - [x] `LoadResourceFile`
-- [ ] `MumbleCreateChannel`
-- [ ] `MumbleIsPlayerMuted`
-- [ ] `MumbleSetPlayerMuted`
+- [x] `MumbleCreateChannel`
+- [x] `MumbleIsPlayerMuted`
+- [x] `MumbleSetPlayerMuted`
 - [x] `NetworkGetEntityFromNetworkId`
 - [x] `NetworkGetEntityOwner`
 - [ ] `NetworkGetFirstEntityOwner`
