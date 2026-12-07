@@ -93,6 +93,238 @@ fn listener(log: &str) -> Result<SocketAddr> {
 }
 
 #[test]
+fn matches_stock_native_object_result_markers() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    resource(
+        &root.join("resources"),
+        "object_results",
+        include_str!("fixtures/native-object-results/probe.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['object_results']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    let log = wait_for_log(&mut server, &path, |log| log.contains("OBJECT-PROBE|done"))?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("OBJECT-PROBE|"))
+        .collect();
+    let mut actual: Vec<_> = actual.into_iter().map(str::to_owned).collect();
+    for (label, reason) in [
+        ("integer-as-object", "result type is not an object"),
+        ("integer-as-vector", "result type is not a vector"),
+        ("object-as-string", "result type is not a string"),
+    ] {
+        writeln!(input, "object_result_mismatch {label}")?;
+        wait_for_log(&mut server, &path, |log| log.contains(reason))?;
+        actual.push(format!("OBJECT-PROBE|{label}|false|{reason}"));
+    }
+    let stock: Vec<_> = include_str!("fixtures/native-object-results/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, stock);
+    Ok(())
+}
+
+#[test]
+fn matches_stock_coordinate_result_shapes() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    resource(
+        &root.join("resources"),
+        "coords_probe",
+        include_str!("fixtures/onesync-entity-coordinates/probe.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['coords_probe']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    let log = wait_for_log(&mut server, &path, |log| log.contains("COORDS-PROBE|done"))?;
+    assert!(log.contains("COORDS-DETAIL|zero|0|0|0|0|0|0"));
+    let mut actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("COORDS-PROBE|"))
+        .map(str::to_owned)
+        .collect();
+    let reason = "result type is not a string";
+    writeln!(input, "coords_probe_error string-marker")?;
+    wait_for_log(&mut server, &path, |log| log.contains(reason))?;
+    actual.push(format!("COORDS-PROBE|string-marker|{reason}"));
+    let stock: Vec<_> = include_str!("fixtures/onesync-entity-coordinates/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, stock);
+    writeln!(input, "coords_probe_error missing")?;
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("Tried to access invalid entity: 187654")
+    })?;
+    Ok(())
+}
+
+#[test]
+fn matches_stock_entity_property_defaults() -> Result<()> {
+    check_startup_records(
+        "entity_properties",
+        "ENTITY-PROPERTIES|",
+        include_str!("fixtures/onesync-entity-properties/probe.lua"),
+        include_str!("fixtures/onesync-entity-properties/expected.log"),
+    )
+}
+
+#[test]
+fn matches_stock_motion_result_shapes() -> Result<()> {
+    check_startup_records(
+        "entity_motion",
+        "ENTITY-MOTION|",
+        include_str!("fixtures/onesync-entity-motion/probe.lua"),
+        include_str!("fixtures/onesync-entity-motion/expected.log"),
+    )
+}
+
+fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    resource(&root.join("resources"), name, script)?;
+    fs::write(
+        root.join("server.toml"),
+        format!("bind = '127.0.0.1:0'\nstart_resources = ['{name}']\n"),
+    )?;
+    let (mut server, _input) = launch(root)?;
+    let done = format!("{prefix}done");
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains(&done)
+    })?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with(prefix))
+        .collect();
+    let stock: Vec<_> = expected.lines().collect();
+    assert_eq!(actual, stock);
+    Ok(())
+}
+
+#[test]
+fn matches_stock_state_bag_callbacks_across_resource_stop_and_start() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "bag_listener",
+        include_str!("fixtures/state-bag-handlers/bag_listener.lua"),
+    )?;
+    resource(
+        &resources,
+        "bag_writer",
+        include_str!("fixtures/state-bag-handlers/bag_writer.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['bag_listener', 'bag_writer']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("HTTP status listening")
+    })?;
+    for (command, marker) in [
+        ("bag_write_probe seed", "BAG-PROBE|after|seed|"),
+        ("bag_write_probe repeat", "BAG-PROBE|after|repeat|"),
+        ("bag_write_probe local", "BAG-PROBE|after|local|"),
+        ("bag_write_probe delete", "BAG-PROBE|after|delete|"),
+        ("bag_remove_probe", "BAG-PROBE|removed"),
+        ("bag_write_probe 11", "BAG-PROBE|after|11|"),
+        (
+            "stop bag_listener; bag_write_probe 12",
+            "BAG-PROBE|after|12|",
+        ),
+    ] {
+        writeln!(input, "{command}")?;
+        wait_for_log(&mut server, &path, |log| log.contains(marker))?;
+    }
+    writeln!(input, "start bag_listener; bag_write_probe 13")?;
+    let log = wait_for_log(&mut server, &path, |log| {
+        log.contains("BAG-PROBE|after|13|")
+    })?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("BAG-PROBE|"))
+        .collect();
+    let expected: Vec<_> = include_str!("fixtures/state-bag-handlers/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
+fn preserves_resource_kvp_across_live_stop_and_restart() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "kvp_owner",
+        include_str!("fixtures/live-kvp-lifecycle/kvp_owner.lua"),
+    )?;
+    resource(
+        &resources,
+        "kvp_observer",
+        include_str!("fixtures/live-kvp-lifecycle/kvp_observer.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['kvp_owner', 'kvp_observer']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("HTTP status listening")
+    })?;
+    writeln!(input, "set kvp_fixture_round 7")?;
+    for (command, phase, count) in [
+        ("kvp_seed", "KVP-LIVE|event|", 1),
+        ("kvp_observe", "KVP-LIVE|observer|", 1),
+        ("stop kvp_owner", "KVP-LIVE|stop|", 1),
+        (
+            "set kvp_fixture_round 8; kvp_observe",
+            "KVP-LIVE|observer|",
+            2,
+        ),
+        ("start kvp_owner", "KVP-LIVE|start|", 2),
+        ("restart kvp_owner", "KVP-LIVE|start|", 3),
+    ] {
+        writeln!(input, "{command}")?;
+        wait_for_log(&mut server, &path, |log| {
+            log.matches(phase).count() >= count
+        })?;
+    }
+    writeln!(input, "kvp_snapshot seed")?;
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("KVP-LIVE|snapshot|seed|")
+    })?;
+    resource(&resources, "kvp_new_resource", "")?;
+    writeln!(input, "refresh; kvp_snapshot cached; kvp_snapshot refresh")?;
+    let log = wait_for_log(&mut server, &path, |log| {
+        log.contains("KVP-LIVE|snapshot|refresh|")
+    })?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("KVP-LIVE|"))
+        .collect();
+    let expected: Vec<_> = include_str!("fixtures/live-kvp-lifecycle/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
 fn refreshes_starts_stops_and_restarts_from_the_resource_console() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

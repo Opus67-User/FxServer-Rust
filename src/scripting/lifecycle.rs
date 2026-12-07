@@ -105,6 +105,13 @@ impl ScriptRuntime {
         }
         for command in &config.startup_commands {
             let input = match command {
+                StartupCommand::Set { name, value, mode } => {
+                    runtime
+                        .registry
+                        .admin
+                        .update_convar(None, name, value, *mode);
+                    None
+                }
                 StartupCommand::Assign(input) if runtime.registry.admin.handles(&input.name) => {
                     Some(input)
                 }
@@ -163,6 +170,7 @@ impl ScriptRuntime {
                 return reason;
             }
             let revision = self.resource_revision;
+            let status_revision = crate::config::StartupState::read(&self.state).status_revision();
             let time = Instant::now();
             let deadline = self
                 .resources
@@ -216,7 +224,10 @@ impl ScriptRuntime {
                     tokio::task::yield_now().await;
                 }
             }
-            if self.resource_revision != revision {
+            if self.resource_revision != revision
+                || crate::config::StartupState::read(&self.state).status_revision()
+                    != status_revision
+            {
                 publish(self);
             }
         }
@@ -440,6 +451,7 @@ impl ScriptRuntime {
             self.dependencies.remove_dependant(&name);
             if result.is_err() {
                 self.registry.events.unregister(&name);
+                self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
@@ -551,6 +563,7 @@ impl ScriptRuntime {
             {
                 scheduler::cancel_all(&self.resources[index]._lua);
                 self.registry.events.unregister(&name);
+                self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);

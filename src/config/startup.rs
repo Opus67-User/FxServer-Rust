@@ -9,7 +9,10 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::de::IgnoredAny;
 
-use super::{MAX_CLIENTS, ServerConfig, SharedStartupState, StartupState, console_decimal};
+use super::{
+    ConvarMode, MAX_CLIENTS, PlayersToken, ServerConfig, SharedStartupState, StartupState,
+    console_decimal,
+};
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 8 * MAX_FILE_BYTES;
@@ -34,9 +37,10 @@ pub(crate) enum StartupCommand {
     Set {
         name: String,
         value: String,
-        server_info: bool,
+        mode: ConvarMode,
     },
     Assign(ConsoleInput),
+    PlayersToken(PlayersToken),
     Console(ConsoleInput),
     Endpoint {
         tcp: bool,
@@ -52,18 +56,10 @@ impl StartupCommand {
     pub(crate) fn apply(&self, state: &SharedStartupState) -> Option<&ConsoleInput> {
         match self {
             Self::Console(command) => return Some(command),
+            Self::PlayersToken(token) => StartupState::write(state).set_players_token(*token),
             Self::Endpoint { .. } => {}
-            Self::Set {
-                name,
-                value,
-                server_info,
-            } => {
-                let mut state = StartupState::write(state);
-                if *server_info {
-                    state.set_server_info(name.as_bytes(), value.as_bytes());
-                } else {
-                    state.set_convar(name.as_bytes(), value.as_bytes());
-                }
+            Self::Set { name, value, mode } => {
+                StartupState::write(state).update_convar(name.as_bytes(), value.as_bytes(), *mode);
             }
             Self::Assign(input) => {
                 let name = &input.name;
@@ -203,7 +199,9 @@ pub(super) fn configure(
             && let [name, value, tail @ ..] = remaining
         {
             let name = name.to_ascii_lowercase();
-            if !private_convar(&name) {
+            if name == "sv_playerstoken" {
+                config.players_token = PlayersToken::new(value);
+            } else if !private_convar(&name) {
                 set_early(config, &name, value);
                 known.insert(name);
             }
@@ -281,15 +279,11 @@ fn early_pass(
                         eprintln!("No such config file: {name}");
                     }
                 }
-                Command::Action(StartupCommand::Set {
-                    name,
-                    value,
-                    server_info,
-                }) => {
+                Command::Action(StartupCommand::Set { name, value, mode }) => {
                     let entry = variables
                         .entry(name.to_ascii_lowercase())
                         .or_insert(("", false));
-                    *entry = (value, entry.1 || *server_info);
+                    *entry = (value, entry.1 || matches!(mode, ConvarMode::ServerInfo));
                 }
                 Command::Action(StartupCommand::Assign(input)) => {
                     let name = &input.name;
@@ -466,6 +460,13 @@ fn expand<'a>(
 
 fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command> {
     let lower = name.to_ascii_lowercase();
+    if let ("set", [name, value]) = (lower.as_str(), args)
+        && name.eq_ignore_ascii_case("sv_playersToken")
+    {
+        return Some(Command::Action(StartupCommand::PlayersToken(
+            PlayersToken::new(value),
+        )));
+    }
     let (wanted, early) = match lower.as_str() {
         "set" | "setr" | "sets" => (2, true),
         "exec" => (1, true),
@@ -503,7 +504,11 @@ fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command
         _ => StartupCommand::Set {
             name: args[0].to_owned(),
             value: args[1].to_owned(),
-            server_info: lower == "sets",
+            mode: match lower.as_str() {
+                "sets" => ConvarMode::ServerInfo,
+                "setr" => ConvarMode::Replicated,
+                _ => ConvarMode::Plain,
+            },
         },
     };
     Some(Command::Action(action))
