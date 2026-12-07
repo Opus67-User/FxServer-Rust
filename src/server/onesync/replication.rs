@@ -13,7 +13,7 @@ use super::{
 };
 
 mod schemas;
-use super::world::Coordinates;
+use super::world::{Coordinates, EntityData};
 use schemas::{AUTOMOBILE_TREE, BIKE_TREE, PED_TREE};
 
 const PLAYER_TYPE: u8 = 11;
@@ -358,7 +358,7 @@ impl Replication {
                                         net_id,
                                         entity_type,
                                         creation_token,
-                                        tree.coordinates(entity_type),
+                                        tree.entity_data(entity_type),
                                     )
                                     .is_none()
                             }) =>
@@ -419,9 +419,9 @@ impl Replication {
                             entity.timestamp = player.timestamp;
                             entity.revision += 1;
                             if let Some(world) = &self.script_world {
-                                world.set_entity_coordinates(
+                                world.update_entity(
                                     object_id,
-                                    entity.tree.coordinates(entity.entity_type),
+                                    entity.tree.entity_data(entity.entity_type),
                                 );
                             }
                             "accepted sync"
@@ -926,6 +926,59 @@ struct NodeData {
 }
 
 impl SyncTree {
+    fn entity_data(&self, net_type: u8) -> EntityData {
+        let (model, population) = self.model_and_population(net_type);
+        EntityData {
+            coordinates: self.coordinates(net_type),
+            model,
+            population,
+        }
+    }
+
+    fn model_and_population(&self, net_type: u8) -> (u32, u8) {
+        let read_node = |index: usize| self.nodes[index].as_ref().map(NodeData::reader);
+        match net_type {
+            0 | 1 => {
+                let mut creation = read_node(0);
+                let model = creation.as_mut().and_then(|bits| bits.read(32));
+                let population = read_node(8)
+                    .and_then(|mut bits| {
+                        bits.read(35)?;
+                        if bits.read(1)? != 0 {
+                            bits.read(16)?;
+                        }
+                        bits.read(4)
+                    })
+                    .or_else(|| creation.as_mut()?.read(4));
+                (
+                    model.unwrap_or_default() as u32,
+                    population.unwrap_or_default() as u8,
+                )
+            }
+            6 => {
+                let mut creation = read_node(0);
+                let population = creation.as_mut().and_then(|bits| {
+                    bits.read(2)?;
+                    bits.read(4)
+                });
+                let model = creation.as_mut().and_then(|bits| bits.read(32));
+                let population = read_node(9)
+                    .and_then(|mut bits| bits.read(4))
+                    .or(population);
+                (
+                    model.unwrap_or_default() as u32,
+                    population.unwrap_or_default() as u8,
+                )
+            }
+            _ => (
+                read_node(12)
+                    .and_then(|mut bits| bits.read(32))
+                    .unwrap_or_default() as u32,
+                0,
+            ),
+        }
+    }
+
     fn coordinates(&self, net_type: u8) -> Coordinates {
         let (sector_node, offset_node, player) = match net_type {
             0 | 1 => (16, 17, false),
@@ -1516,7 +1569,9 @@ mod tests {
 
     #[test]
     fn transfers_only_visible_vehicles_from_their_current_owner() {
+        let world = ScriptWorld::default();
         let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
         sync.add_peer(10);
         sync.add_peer(20);
         sync.handle(
@@ -1525,6 +1580,13 @@ mod tests {
             |_| true,
         );
         sync.handle(20, ClientPacket::Clones(vec![create(27)]), |_| true);
+        for event in world.events() {
+            let crate::server::WorldEvent::Creating(handle) = event else {
+                panic!("unexpected initial world event");
+            };
+            assert!(world.resolve_creation(handle, true));
+        }
+        assert_eq!(world.entity_for_object(25).unwrap().first_owner, Some(10));
         assert!(!sync.can_request_control(20, 10, 25));
         sync.frame(20, 42).unwrap();
         assert!(sync.can_request_control(20, 10, 25));
@@ -1540,9 +1602,16 @@ mod tests {
             .unwrap();
         assert_eq!(batch.transfers, [(25, 20)]);
         assert_eq!(sync.entities[&25].owner, 20);
+        let transferred = world.entity_for_object(25).unwrap();
+        assert_eq!(transferred.owner, 20);
+        assert_eq!(transferred.first_owner, Some(10));
         assert!(sync.entities[&25].awaiting_owner);
         assert!(sync.remove_peer(10).is_empty());
         assert!(sync.entities.contains_key(&25));
+        sync.add_peer(10);
+        let retained = world.entity_for_handle(transferred.handle).unwrap();
+        assert_eq!(retained.owner, 20);
+        assert_eq!(retained.first_owner, None);
         let frame = frame_records(&sync.frame(20, 43).unwrap()[0]);
         let mut reader = BitReader::new(&frame);
         assert_eq!(reader.read(3), Some(5));
@@ -1645,8 +1714,13 @@ mod tests {
         });
     }
 
-    fn emit_client_update(node: &Node, bits: &mut BitOutput, nodes: &[Option<NodeData>]) {
-        if node.modes & UPDATE == 0 || node.additional {
+    fn emit_client_update(
+        node: &Node,
+        bits: &mut BitOutput,
+        nodes: &[Option<NodeData>],
+        additional: bool,
+    ) {
+        if node.modes & UPDATE == 0 || (node.additional && !additional) {
             return;
         }
         match node.kind {
@@ -1655,7 +1729,7 @@ mod tests {
                     bits.write(1, 1);
                 }
                 for child in children {
-                    emit_client_update(child, bits, nodes);
+                    emit_client_update(child, bits, nodes, additional);
                 }
             }
             NodeKind::Data(index) => {
@@ -1675,6 +1749,29 @@ mod tests {
     }
 
     #[test]
+    fn decodes_entity_model_and_population_from_clone_leaves() {
+        let mut tree = SyncTree {
+            schema: &PED_TREE,
+            nodes: [const { None }; NODE_COUNT],
+        };
+        let mut creation = BitOutput::default();
+        creation.write(2, 0);
+        creation.write(4, 4);
+        creation.write(32, 0xfedc_ba98);
+        tree.nodes[0] = Some(NodeData {
+            bits: creation.bytes,
+            len: creation.offset,
+        });
+        assert_eq!(tree.model_and_population(6), (0xfedc_ba98, 4));
+        tree.nodes[9] = Some(NodeData {
+            bits: vec![0x70],
+            len: 4,
+        });
+        assert_eq!(tree.model_and_population(6), (0xfedc_ba98, 7));
+        assert_eq!(tree.model_and_population(PLAYER_TYPE), (0, 0));
+    }
+
+    #[test]
     fn exposes_replicated_peds_and_vehicles_through_lua_entity_pools() -> anyhow::Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},
@@ -1688,10 +1785,22 @@ mod tests {
         sync.set_script_world(world.clone());
         sync.add_peer(10);
         sync.add_peer(20);
+        let mut automobile = land_entity(11, 0, 2);
+        let ClientClone::Create { payload, .. } = &mut automobile else {
+            unreachable!();
+        };
+        let mut creation = BitOutput::default();
+        creation.write(13, 36);
+        creation.write(32, 0xfedc_ba98);
+        creation.write(4, 5);
+        creation.write(13, 1);
+        creation.write(1, 1);
+        creation.write(24, 0);
+        *payload = creation.bytes;
         for (player, clone) in [
             (10, create(9)),
             (20, create(2)),
-            (10, land_entity(11, 0, 2)),
+            (10, automobile),
             (20, land_entity(3, 1, 2)),
         ] {
             assert!(
@@ -1710,9 +1819,18 @@ mod tests {
             nodes: [const { None }; NODE_COUNT],
         };
         set_position(&mut tree, 16, 17, 510, false);
+        let mut script_state = BitOutput::default();
+        script_state.write(35, 0);
+        script_state.write(1, 1);
+        script_state.write(16, 0);
+        script_state.write(4, 7);
+        tree.nodes[8] = Some(NodeData {
+            bits: script_state.bytes,
+            len: script_state.offset,
+        });
         let mut payload = BitOutput::default();
-        payload.write(1, 0);
-        emit_client_update(tree.schema, &mut payload, &tree.nodes);
+        payload.write(1, 1);
+        emit_client_update(tree.schema, &mut payload, &tree.nodes, true);
         let update = || {
             ClientPacket::Clones(vec![ClientClone::Sync {
                 object_id: 11,
@@ -1721,9 +1839,14 @@ mod tests {
             }])
         };
         let vehicle = world.entity_for_object(11).unwrap();
+        assert_eq!(vehicle.population, 5);
         let original = world.entity_coordinates(vehicle.handle).unwrap();
         sync.handle(20, update(), |_| true).unwrap();
         assert_eq!(world.entity_coordinates(vehicle.handle), Some(original));
+        assert_eq!(
+            world.entity_for_handle(vehicle.handle).unwrap().population,
+            5
+        );
         sync.handle(10, update(), |_| true).unwrap();
         assert_eq!(
             world.entity_coordinates(vehicle.handle),
@@ -1745,9 +1868,13 @@ mod tests {
             bits: state.bytes,
             len: state.offset,
         });
+        tree.nodes[12] = Some(NodeData {
+            bits: 0x1234_5678_u32.to_be_bytes().to_vec(),
+            len: 32,
+        });
         let mut payload = BitOutput::default();
         payload.write(1, 0);
-        emit_client_update(tree.schema, &mut payload, &tree.nodes);
+        emit_client_update(tree.schema, &mut payload, &tree.nodes, false);
         sync.handle(
             20,
             ClientPacket::Clones(vec![ClientClone::Sync {
@@ -1830,9 +1957,13 @@ mod tests {
                     20,
                     0,
                     token,
-                    Coordinates {
-                        position: [0.0; 3],
-                        vehicle: None,
+                    EntityData {
+                        coordinates: Coordinates {
+                            position: [0.0; 3],
+                            vehicle: None,
+                        },
+                        model: 0,
+                        population: 0,
                     }
                 )
                 .is_none()

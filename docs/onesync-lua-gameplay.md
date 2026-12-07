@@ -136,6 +136,21 @@ game resources. Connect the 3889 client and compare the two `COORDS-LIVE`
 records with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-coordinates/)
 
+## Entity model, population type, and first owner
+
+The Lua names and hash bindings read the model and population type from the
+accepted automobile, bike, ped, and player clone data. The ped and vehicle
+script state can override the population type supplied on creation.
+`NetworkGetFirstEntityOwner` retains the creating peer's ID across a vehicle
+handoff and returns `-1` after that peer disconnects. Reusing the peer ID
+does not restore the former owner on existing entities.
+
+The Windows FXServer 38781 startup probe matched four ordered default
+records including completion. Separate local replication tests cover
+signed model hashes, population overrides, rejected updates from a
+nonowner, and first-owner state across transfer and disconnect.
+[Fixture and stock records](../tests/fixtures/onesync-entity-properties/)
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in
