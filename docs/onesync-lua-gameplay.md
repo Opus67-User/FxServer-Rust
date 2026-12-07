@@ -415,7 +415,7 @@ an embedded NUL, the Lua callback's slot and previous value, global and
 other-player isolation, stale ownership, session and entity ID reuse,
 live strict mode, and limiter refill. The
 [live comparison](#live-state-bag-comparison-fixture) verifies V2 with
-Windows FXServer 38781. Live legacy ingress remains open.
+Windows FXServer 38781. Legacy ingress is covered by the local ENet test.
 
 ## Live state bag comparison fixture
 
@@ -475,15 +475,14 @@ attempted V2 writes and disconnected the sender. Both clients displayed
 `Reliable state bag packet overflow.` as the disconnect reason. Stock
 also reported the reason through the server Lua `playerDropped` event.
 The Rust comparison used the client log for the disconnect reason.
-The separately configured soft-limit run and legacy live ingress were
-not part of this comparison.
+The separately configured soft-limit run was outside this comparison.
 
-A normal 3889 client negotiates V2 for client-originated writes. The
-Lua fixture exercises that path. Comparing legacy ingress against stock
-still requires a compatible sender that can select the legacy message.
-The checked Rust ENet test sends both packet layouts, checks that only
-the valid V2 write reaches Lua, verifies callback order for bag and key
-filters and checks the outbound legacy write and deletion. The limiter
+The GTA V Legacy 3889 clients negotiated V2 for client-originated writes.
+The project owner closed the live legacy comparison because the available
+clients send V2. The checked Rust ENet test sends both packet layouts,
+checks that only the valid V2 write reaches Lua, verifies callback order
+for bag and key filters and checks the outbound legacy write and deletion.
+The limiter
 test separately verifies independent packet-format budgets and strict
 mode. Use `cargo test --locked state_bag` to run the local checks.
 
