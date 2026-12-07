@@ -254,7 +254,12 @@ impl Metrics {
     }
 }
 
-pub(crate) fn serve(state: &SharedStartupState, peer: IpAddr, headers: &HeaderMap) -> Response {
+pub(crate) fn serve(
+    state: &SharedStartupState,
+    peer: IpAddr,
+    local: IpAddr,
+    headers: &HeaderMap,
+) -> Response {
     let (authenticated, metrics) = {
         let state = StartupState::read(state);
         let Ok(authenticated) = state.perf_credentials.authenticate(headers) else {
@@ -262,9 +267,11 @@ pub(crate) fn serve(state: &SharedStartupState, peer: IpAddr, headers: &HeaderMa
         };
         (authenticated, state.metrics.clone())
     };
+    let peer = peer.to_canonical();
     let mut samples = metrics.lock();
     if !authenticated
-        && !peer.to_canonical().is_loopback()
+        && !peer.is_loopback()
+        && peer != local.to_canonical()
         && !samples.allows_peer(peer, Instant::now())
     {
         return (StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded.").into_response();

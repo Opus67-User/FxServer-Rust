@@ -151,7 +151,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Implement profiler recording and export, including script scopes and `/profileData.json`. Eight Windows FXServer 38781 records matched, and Perfetto opened both traces with the nested Lua scopes attributed to their resource. [Trace comparison](docs/native-compatibility.md#script-profiler-recording-and-export) [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
 - [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
 - [ ] Compare stack traces across scheduler boundaries and runtime transitions when those hosts are available.
-- [x] Add tick and resource metrics plus the `/perf` endpoint. Eight Windows FXServer 38781 records matched for tick histogram structure, live authentication, and loopback requests. [Metrics comparison and rate-limit difference](docs/native-compatibility.md#live-server-metrics)
+- [x] Add tick and resource metrics plus the `/perf` endpoint. Nine Windows FXServer 38781 records matched for tick histograms, live authentication, and request bursts over loopback and the server's own private IPv4 interface. [Metrics comparison](docs/native-compatibility.md#live-server-metrics)
 - [ ] Report stalled server loops, the active resource or callback, and watchdog shutdown behavior. Verify diagnostics with a controlled stall in an isolated test run. [Server watchdog][upstream-watchdog]
 
 ## Release gates

@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
-    Router,
+    Extension, Router,
     body::{Body, Bytes},
     extract::{ConnectInfo, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header},
@@ -196,9 +196,11 @@ pub(super) fn router(
         .route(
             "/perf",
             any(
-                move |ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap| {
+                move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
+                      Extension(local): Extension<SocketAddr>,
+                      headers: HeaderMap| {
                     let state = state_for_perf.clone();
-                    async move { crate::metrics::serve(&state, peer.ip(), &headers) }
+                    async move { crate::metrics::serve(&state, peer.ip(), local.ip(), &headers) }
                 },
             ),
         )

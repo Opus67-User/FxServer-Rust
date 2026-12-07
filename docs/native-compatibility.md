@@ -341,12 +341,12 @@ server console and repeat the requests with missing, incorrect, and
 current credentials. The local executable test also exercises TOML
 credentials and verifies the Lua and HTTP visibility rules.
 
-In a separate same-host test through a private IPv4 interface, stock
-accepted six public requests in a burst while the Rust status server
-returned 429 on the sixth and accepted the next request after refill.
-Rust currently exempts loopback and authenticated requests from the public
-limiter. Stock's proxy exemptions and socket cooldown behavior are outside
-the matched cases.
+A ninth record matched when the same host accessed the endpoint through
+its private IPv4 interface. Both servers accepted all six public requests
+in the burst and the follow-up request. Rust exempts loopback, the
+listener's own bound IP, and authenticated requests. Other peers still
+use the per-IP limiter. Stock's broader proxy exemptions and socket
+cooldown behavior remain unverified.
 [Ordered metric and HTTP records](../tests/fixtures/server-metrics/) · [Stock performance handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp)
 
 ## Script profiler recording and export
