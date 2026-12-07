@@ -119,8 +119,21 @@ diagnostic for an unknown nonzero handle.
 The local replication test sends an owner update and a nonowner update
 through the clone parser, checks that only the owner can move the vehicle,
 and observes the moved vehicle and its rider through Lua. After the vehicle
-is removed, the rider's own position becomes visible again. Populated
-coordinate comparisons against stock with real FiveM clients remain open.
+is removed, the rider's own position becomes visible again.
+
+A real FiveM GTA V Legacy 3889 client reported positions at two fixed
+points. Windows FXServer 38781 and Rust matched both ordered records.
+On each server the named and hash vector components agreed exactly,
+and each component was within 0.1 units of the client observation.
+Stock comparisons for seated peds and other populated clone types
+remain open.
+
+To reproduce, start an isolated loopback OneSync server with the fixture
+`live_server.lua` as a server script and `live_client.lua` as a client script.
+On stock, declare the repository's `src/server/client_resources/spawn.lua`
+as the first client script. Rust starts that spawn script with its local
+game resources. Connect the 3889 client and compare the two `COORDS-LIVE`
+records with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-coordinates/)
 
 ## Reproduce with two Windows clients
