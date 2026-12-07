@@ -155,8 +155,8 @@ claiming an item.
 
 [Two-client comparison fixture and rate trials](docs/onesync-lua-gameplay.md#live-state-bag-comparison-fixture)
 
-- [ ] Compare legacy and V2 client-originated state bag writes, ownership changes and stock rate-limit outcomes with real clients. [Local ENet and Lua verification](docs/onesync-lua-gameplay.md#client-state-bag-writes)
-- [ ] Compare live entity and player bags, filters, callback order, scope replay and deletion with stock. [Stock global callback baseline](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
+- [ ] Compare legacy client-originated state bag ingress against FXServer 38781 with a compatible real client. Two GTA V Legacy 3889 clients verified V2 writes before and after ownership migration, rejected non-owner writes, and the same accepted count and disconnect reason in the rate trial. [Live state bag comparison](docs/onesync-lua-gameplay.md#live-state-bag-comparison-fixture)
+- [x] Compare live entity and player bags, filters, callback order, scope replay and deletion with stock. Both runtimes produced the same 19 ordered records with two GTA V Legacy 3889 clients. [Live state bag comparison](docs/onesync-lua-gameplay.md#live-state-bag-comparison-fixture)
 
 ### Network events and voice
 

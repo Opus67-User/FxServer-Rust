@@ -413,8 +413,9 @@ over-budget peer with the state bag overflow message.
 V2 write and deletion, reliable outbound legacy packets, binary data with
 an embedded NUL, the Lua callback's slot and previous value, global and
 other-player isolation, stale ownership, session and entity ID reuse,
-live strict mode, and limiter refill. A new Windows FXServer 38781
-comparison with GTA V Legacy 3889 clients remains open.
+live strict mode, and limiter refill. The
+[live comparison](#live-state-bag-comparison-fixture) verifies V2 with
+Windows FXServer 38781. Live legacy ingress remains open.
 
 ## Live state bag comparison fixture
 
@@ -423,9 +424,13 @@ with an isolated Rust OneSync server and a registered Windows FXServer
 38781 instance. Match the loopback configuration, game build 3889, a
 two-slot OneSync server, disabled ambient population and normal initial
 player spawning. Set `sv_stateBagStrictMode` to false. Use the same
-two GTA V Legacy 3889 clients for each run. Supply the stock registration
-key through `CFX_BENCH_LICENSE_KEY` and the temporary configuration
-outside the checkout. The Rust startup test uses
+two GTA V Legacy 3889 clients for each run. Start stock with
+`+set onesync on +set onesync_population false`, and set
+`local_onesync_population = false` on Rust. In the temporary stock resource,
+copy `src/server/client_resources/spawn.lua` and declare it before `client.lua`
+in the manifest. Rust includes the same spawn script with its local game
+resources. Supply the stock registration key through `CFX_BENCH_LICENSE_KEY`
+and the temporary configuration outside the checkout. The Rust startup test uses
 `tests/state-bag-probe.toml` and validates that the server registrations
 complete and the client script compiles.
 
@@ -458,11 +463,20 @@ Keep client writes and the server tick settings equivalent and retain
 the raw packet traces if the accepted counts differ. The client sends
 distinct keys so that key reuse cannot hide writes from the count.
 
-On the Rust server, two GTA V Legacy 3889 clients completed the probe.
-The captured Rust trace contains 17 ordered case records between the
-startup and completion markers, including ten callbacks. Both clients
-confirmed deletion. The observer received scope replay and wrote as the
-new entity owner. [Captured Rust trace](../tests/fixtures/onesync-state-bags/live_rust_expected.log)
+Windows FXServer 38781 and Rust produced the same 19 ordered server
+records with two GTA V Legacy 3889 clients. This includes the startup
+and completion markers, ten callbacks and seven case results. Both clients
+confirmed deletion, and the observer received scope replay and wrote as
+the new entity owner. A second Rust run produced the same trace.
+[Matched trace](../tests/fixtures/onesync-state-bags/live_expected.log)
+
+In the default-limiter trial, both servers accepted 125 of the 250
+attempted V2 writes and disconnected the sender. Both clients displayed
+`Reliable state bag packet overflow.` as the disconnect reason. Stock
+also reported the reason through the server Lua `playerDropped` event.
+The Rust comparison used the client log for the disconnect reason.
+The separately configured soft-limit run and legacy live ingress were
+not part of this comparison.
 
 A normal 3889 client negotiates V2 for client-originated writes. The
 Lua fixture exercises that path. Comparing legacy ingress against stock
