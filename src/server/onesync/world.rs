@@ -96,6 +96,7 @@ pub(crate) struct Entity {
     pub(crate) rotation: [f32; 3],
     pub(crate) desired_heading: f32,
     pub(crate) health: Health,
+    pub(crate) flags: EntityFlags,
     player: bool,
     state: CloneState,
     creation: u64,
@@ -117,6 +118,19 @@ pub(super) struct EntityData {
     pub(super) rotation: [f32; 3],
     pub(super) desired_heading: f32,
     pub(super) health: Health,
+    pub(super) flags: EntityFlags,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct EntityFlags {
+    pub(crate) script_hash: Option<u32>,
+    pub(crate) visible: bool,
+    pub(crate) uses_collision: bool,
+    pub(crate) frozen: bool,
+    pub(crate) radio_station: u8,
+    pub(crate) engine_running: bool,
+    pub(crate) engine_starting: bool,
+    pub(crate) handbrake: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -325,6 +339,7 @@ impl ScriptWorld {
                 rotation: data.rotation,
                 desired_heading: data.desired_heading,
                 health: data.health,
+                flags: data.flags,
                 player,
                 state: CloneState::Pending,
                 creation,
@@ -350,6 +365,7 @@ impl ScriptWorld {
             entity.rotation = data.rotation;
             entity.desired_heading = data.desired_heading;
             entity.health = data.health;
+            entity.flags = data.flags;
         }
     }
 

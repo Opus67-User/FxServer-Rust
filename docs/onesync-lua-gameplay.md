@@ -136,6 +136,26 @@ game resources. Connect the 3889 client and compare the two `COORDS-LIVE`
 records with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-coordinates/)
 
+## Entity script, physics flags, and vehicle controls
+
+The Lua names and hash forms read the accepted clone state for
+visibility, collision, frozen position, radio, engine, and handbrake.
+The script query resolves the replicated script hash against the current
+resource registry, using up to 63 bytes of the resource's name.
+
+Windows FXServer 38781 and Rust matched nine ordered startup records
+and three live records with a GTA V Legacy 3889 FiveM client. The
+live car was visible, frozen, and had collision disabled. Both
+servers reported the creating resource, a running engine, a set
+handbrake, and station 17. The positive engine-starting case was not
+observed in that run.
+
+To reproduce, use the loopback configuration from the live coordinate
+fixture, name the resource `flags_live`, and declare this fixture's
+`live_server.lua` and `live_client.lua`. Compare the `FLAGS-LIVE`
+records with `live_expected.log`.
+[Fixture and stock records](../tests/fixtures/onesync-entity-flags/)
+
 ## Ped and vehicle health
 
 The health natives read accepted GTA V 3889 clone snapshots. Ped and player

@@ -299,7 +299,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetCurrentResourceName`
 - [ ] `GetEntitiesInRadius`
 - [ ] `GetEntityAttachedTo`
-- [ ] `GetEntityCollisionDisabled`
+- [x] `GetEntityCollisionDisabled`
 - [x] `GetEntityCoords`
 - [x] `GetEntityFromStateBagName`
 - [x] `GetEntityHeading`
@@ -312,7 +312,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetEntityRotation`
 - [x] `GetEntityRotationVelocity`
 - [x] `GetEntityRoutingBucket`
-- [ ] `GetEntityScript`
+- [x] `GetEntityScript`
 - [x] `GetEntitySpeed`
 - [x] `GetEntityType`
 - [x] `GetEntityVelocity`
@@ -339,7 +339,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetInstanceId`
 - [x] `GetInvokingResource`
 - [ ] `GetIsHeliEngineRunning`
-- [ ] `GetIsVehicleEngineRunning`
+- [x] `GetIsVehicleEngineRunning`
 - [ ] `GetIsVehiclePrimaryColourCustom`
 - [ ] `GetIsVehicleSecondaryColourCustom`
 - [ ] `GetLandingGearState`
@@ -427,7 +427,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetVehicleEngineHealth`
 - [ ] `GetVehicleExtraColours`
 - [ ] `GetVehicleFlightNozzlePosition`
-- [ ] `GetVehicleHandbrake`
+- [x] `GetVehicleHandbrake`
 - [ ] `GetVehicleHeadlightsColour`
 - [ ] `GetVehicleHomingLockonState`
 - [ ] `GetVehicleHornType`
@@ -441,7 +441,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetVehicleNumberPlateTextIndex`
 - [ ] `GetVehiclePedIsIn`
 - [x] `GetVehiclePetrolTankHealth`
-- [ ] `GetVehicleRadioStationIndex`
+- [x] `GetVehicleRadioStationIndex`
 - [ ] `GetVehicleRoofLivery`
 - [ ] `GetVehicleSteeringAngle`
 - [ ] `GetVehicleTotalRepairs`
@@ -471,8 +471,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `IsColshapeRectangle`
 - [x] `IsColshapeSphere`
 - [x] `IsDuplicityVersion`
-- [ ] `IsEntityPositionFrozen`
-- [ ] `IsEntityVisible`
+- [x] `IsEntityPositionFrozen`
+- [x] `IsEntityVisible`
 - [ ] `IsFlashLightOn`
 - [ ] `IsHeliTailBoomBreakable`
 - [ ] `IsHeliTailBoomBroken`
@@ -493,7 +493,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `IsPointInsideColshape`
 - [x] `IsPrincipalAceAllowed`
 - [ ] `IsTrainCaboose`
-- [ ] `IsVehicleEngineStarting`
+- [x] `IsVehicleEngineStarting`
 - [ ] `IsVehicleExtraTurnedOn`
 - [ ] `IsVehicleSirenOn`
 - [x] `IsVehicleTyreBurst`

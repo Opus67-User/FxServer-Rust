@@ -4,16 +4,14 @@ use mlua::{Error, Lua, LuaString, Table, Value};
 
 use super::{
     arguments::{c_string, scalar_argument, string_argument},
-    events::Events,
     players::player_id,
     vectors::Vector,
 };
 use crate::{
     hash::rage_hash,
-    scripting::administration::invalid_argument,
+    scripting::{ScriptResources, administration::invalid_argument},
     server::{ScriptEntity, ScriptWorld, ServerEvent},
 };
-use tokio::sync::mpsc;
 
 fn entity(world: Option<&ScriptWorld>, handle: i32) -> mlua::Result<Option<ScriptEntity>> {
     match (world, handle) {
@@ -28,11 +26,12 @@ fn entity(world: Option<&ScriptWorld>, handle: i32) -> mlua::Result<Option<Scrip
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
-    world: &Option<ScriptWorld>,
-    events: &Rc<Events>,
+    resources: &Rc<ScriptResources>,
     resource: &str,
-    send: Option<mpsc::Sender<ServerEvent>>,
 ) -> mlua::Result<()> {
+    let world = &resources.world;
+    let events = &resources.events;
+    let send = resources.server_events.clone();
     for (name, hash, query) in [
         (
             "GetEntityType",
@@ -65,6 +64,9 @@ pub(super) fn register(
         ("GetPedCauseOfDeath", 0x6345_8c27, |entity| {
             entity.health.cause_of_death
         }),
+        ("GetVehicleRadioStationIndex", 0x5703_7960, |entity| {
+            i32::from(entity.flags.radio_station)
+        }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
         }),
@@ -79,6 +81,59 @@ pub(super) fn register(
             })?,
         )?;
     }
+
+    for (name, hash, query) in [
+        (
+            "IsEntityVisible",
+            0x120b_4ed5,
+            (|entity: ScriptEntity| entity.flags.visible) as fn(ScriptEntity) -> bool,
+        ),
+        ("GetEntityCollisionDisabled", 0xe8c0_c629, |entity| {
+            !entity.flags.uses_collision
+        }),
+        ("IsEntityPositionFrozen", 0xedbe_6add, |entity| {
+            entity.flags.frozen
+        }),
+        ("GetIsVehicleEngineRunning", 0x7dc6_d022, |entity| {
+            entity.flags.engine_running
+        }),
+        ("IsVehicleEngineStarting", 0xbb34_0d04, |entity| {
+            entity.flags.engine_starting
+        }),
+        ("GetVehicleHandbrake", 0x483b_013c, |entity| {
+            entity.flags.handbrake
+        }),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                let result = entity(read.as_ref(), handle)?.is_some_and(query);
+                Ok(if result {
+                    Value::Integer(1)
+                } else {
+                    Value::Boolean(false)
+                })
+            })?,
+        )?;
+    }
+
+    let registry = Rc::clone(resources);
+    let slot = scalar_argument(lua, 0xb7f7_0784)?;
+    globals.raw_set(
+        "GetEntityScript",
+        lua.create_function(move |lua, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let script = entity(registry.world.as_ref(), handle)?
+                .and_then(|entity| entity.flags.script_hash)
+                .and_then(|hash| registry.name_for_script_hash(hash));
+            script
+                .map(|name| lua.create_string(name.as_bytes()))
+                .transpose()
+        })?,
+    )?;
 
     for (name, hash, query) in [
         (
