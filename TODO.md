@@ -89,7 +89,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
 - [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
-- [ ] Verify remaining floating-point conversion cases and complete typed reads for live console values.
+- [x] Verify typed reads for live console values and the observed floating-point edge cases. The Windows FXServer 38781 probe matched all 41 records, including hexadecimal rounding from subnormal to normal. [Typed live convar comparison](docs/native-compatibility.md#typed-reads-after-live-console-writes)
 - [x] Share startup changes from `SetGameType`, `SetMapName`, `EnableEnhancedHostSupport`, `SetConvar`, and `SetConvarServerInfo` across Lua resources and publish the resulting HTTP status.
 - [x] Compare decimal startup convar boundaries, including long significands, exponent limits, signed zero, and rounding ties.
 - [x] Match named `GetConvarFloat()` results for NaN payload tokens and infinity in startup convars. [Special float values](docs/native-compatibility.md#special-convar-float-values)

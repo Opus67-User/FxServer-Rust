@@ -440,6 +440,52 @@ impl PlayerPeer {
 }
 
 #[test]
+fn matches_stock_typed_reads_after_live_console_assignments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let resource = root.join("resources/typed_convars");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        include_str!("fixtures/live-typed-convars/probe.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['typed_convars']\n",
+    )?;
+    let (mut server, cases) = (
+        Server::launch(root, &["server.toml"])?,
+        serde_json::from_str::<Vec<(String, String)>>(include_str!(
+            "fixtures/live-typed-convars/cases.json"
+        ))?,
+    );
+    server.wait_for(root, "HTTP status listening on ")?;
+    server.send("typed_convar_read missing never_set_fixture")?;
+    let mut log = server.wait_for(root, "TYPED-LIVE|missing|")?;
+    for (label, value) in cases {
+        server.send(&format!(
+            "set typed_fixture \"{value}\"; typed_convar_read {label} typed_fixture"
+        ))?;
+        log = server.wait_for(root, &format!("TYPED-LIVE|{label}|"))?;
+    }
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("TYPED-LIVE|"))
+        .collect();
+    let stock: Vec<_> = include_str!("fixtures/live-typed-convars/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, stock);
+    server.send("quit typed-convars-fixture")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
 fn publishes_live_status_and_protects_connected_player_details() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
