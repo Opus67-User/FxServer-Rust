@@ -29,7 +29,7 @@ after the retry window without a positive removal ACK.
 This milestone covers local GTA V Legacy 3889 sessions. Latent events,
 stock flood-disconnect behavior, the other OneSync RPCs, server-created
 entities without a client via `CreateVehicleServerSetter`, entity lockdown
-modes, client-originated state bag updates and change-handler natives remain
+modes, and client-originated state bag updates remain
 open. The older OneSync code supports only selected clone types and the
 player scope events follow that scope. Client resources are packaged at
 server startup. Live client resource package invalidation remains open.
@@ -61,6 +61,46 @@ occupied-port scenarios. [Administration comparison](native-compatibility.md#ser
 
 The OneSync gameplay executable comparison is pending. It requires a
 registered stock server and a matching client spawn fixture.
+
+## State bag change handlers
+
+Windows FXServer 38781 and Rust returned the same **28 ordered records**
+for global state bag changes from two live Lua resources. Named and hash
+registrations match exact filters and wildcard filters. The callbacks
+run before the value changes and receive the old value when reading the
+bag. The probe covers repeated writes, nested MessagePack values with
+embedded NUL bytes, local-only writes, deletions, explicit removal,
+and callback cleanup on resource stop followed by a fresh registration.
+Both returned zero for an absent entity and a name from another bag
+type. The three new named natives also support hash invocation.
+[Fixture and stock records](../tests/fixtures/state-bag-handlers/)
+
+Run `cargo test --locked --test resource_lifecycle matches_stock_state_bag_callbacks_across_resource_stop_and_start`
+to replay these records against Rust. The stock run used LAN mode with
+OneSync off and no connected players. The existing OneSync tests cover
+recipient scope and replay for server-written values. Executable
+comparisons for client-originated writes and positive entity lookup
+remain pending.
+
+## Entity pool and type queries
+
+The Lua runtime exposes `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
+`GetNetTypeFromEntity`, and `GetVehicleType`. Pools return script handles
+in creation order and exclude removed entities. The ped pool includes
+player peds. Vehicle type results cover the automobile and bike clones
+currently decoded by the local server. The two type queries also accept
+their pinned hashes. Object clone decoding and populated object pools
+remain pending.
+
+Windows FXServer 38781 with OneSync off and Rust returned the same **two
+ordered records** for empty pools, the case-sensitive pool name, and
+zero-handle type results. The Rust replication test also passed two
+player-ped and two vehicle creation packets through the local clone
+handler. The Lua fixture checked exact pool membership, order, normalized
+and raw entity types, and positive state bag lookup. It verified that both
+of a peer's entries were gone after its removal. A populated comparison
+against the stock executable with real FiveM clients remains open.
+[Fixture and stock records](../tests/fixtures/onesync-entity-pools/)
 
 ## Reproduce with two Windows clients
 

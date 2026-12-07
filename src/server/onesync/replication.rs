@@ -1589,6 +1589,71 @@ mod tests {
     }
 
     #[test]
+    fn exposes_replicated_peds_and_vehicles_through_lua_entity_pools() -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        sync.add_peer(10);
+        sync.add_peer(20);
+        for (player, clone) in [
+            (10, create(9)),
+            (20, create(2)),
+            (10, land_entity(11, 0, 2)),
+            (20, land_entity(3, 1, 2)),
+        ] {
+            assert!(
+                sync.handle(player, ClientPacket::Clones(vec![clone]), |_| true)
+                    .is_some()
+            );
+            let events = world.events();
+            let [crate::server::WorldEvent::Creating(handle)] = events.as_slice() else {
+                panic!("expected one creation event");
+            };
+            assert!(world.resolve_creation(*handle, true));
+        }
+
+        let directory = tempfile::tempdir()?;
+        let resources = directory.path().join("resources");
+        let resource = resources.join("entity_pools");
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            resource.join("probe.lua"),
+            include_str!("../../../tests/fixtures/onesync-entity-pools/probe.lua"),
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_owned();
+        config.start_resources.push("entity_pools".to_owned());
+        let state = StartupState::new(&config);
+        let _scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&resources)?,
+            &config,
+            state.clone(),
+            None,
+            None,
+            Some(world.clone()),
+        )?;
+        assert_eq!(
+            StartupState::read(&state).text_convar("entity_pool_verified"),
+            "1"
+        );
+        sync.remove_peer(10);
+        assert_eq!(world.entity_pool(1).len(), 1);
+        assert_eq!(world.entity_pool(2).len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn script_world_filters_clone_scope_and_replays_bag_state_on_bucket_entry() {
         let world = ScriptWorld::default();
         let mut sync = Replication::default();
@@ -1620,6 +1685,12 @@ mod tests {
         assert_eq!(world.entity_for_handle(handle).unwrap().owner, 10);
         assert!(world.resolve_creation(handle, true));
         assert!(world.set_state_bag(b"entity:3", b"key", b"\xa5value", true));
+        assert_eq!(
+            world
+                .entity_from_state_bag_name(b"entity:3")
+                .map(|entity| entity.handle),
+            Some(handle)
+        );
 
         let mut sent = SentBags::default();
         sync.frame(20, 20).unwrap();
@@ -1662,6 +1733,7 @@ mod tests {
         sync.remove_peer(10);
         assert!(world.entity_for_handle(handle).is_none());
         assert!(world.state_bag_value(b"entity:3", b"key").is_none());
+        assert!(world.entity_from_state_bag_name(b"entity:3").is_none());
     }
 
     #[test]
