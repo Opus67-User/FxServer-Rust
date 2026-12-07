@@ -99,6 +99,7 @@ pub(crate) struct Entity {
     pub(crate) desired_heading: f32,
     pub(crate) health: Health,
     pub(crate) flags: EntityFlags,
+    pub(crate) appearance: VehicleAppearance,
     pub(crate) player: bool,
     state: CloneState,
     creation: u64,
@@ -135,6 +136,26 @@ pub(super) struct EntityData {
     pub(super) desired_heading: f32,
     pub(super) health: Health,
     pub(super) flags: EntityFlags,
+    pub(super) appearance: VehicleAppearance,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VehicleAppearance {
+    pub(crate) paint: [u8; 2],
+    pub(crate) extras: [u8; 2],
+    pub(crate) interior: u8,
+    pub(crate) dashboard: u8,
+    pub(crate) primary_rgb: Option<[u8; 3]>,
+    pub(crate) secondary_rgb: Option<[u8; 3]>,
+    pub(crate) dirt: u8,
+    pub(crate) livery: i8,
+    pub(crate) roof_livery: i8,
+    pub(crate) wheel: u8,
+    pub(crate) tint: u8,
+    pub(crate) smoke: [u8; 3],
+    pub(crate) plate: [u8; 8],
+    pub(crate) plate_index: i32,
+    pub(crate) horn: i32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -394,6 +415,7 @@ impl ScriptWorld {
                 desired_heading: data.desired_heading,
                 health: data.health,
                 flags: data.flags,
+                appearance: data.appearance,
                 player,
                 state: CloneState::Pending,
                 creation,
@@ -431,6 +453,7 @@ impl ScriptWorld {
             entity.desired_heading = data.desired_heading;
             entity.health = data.health;
             entity.flags = data.flags;
+            entity.appearance = data.appearance;
             let handle = entity.handle;
             world.update_seat(handle, previous, current);
         }

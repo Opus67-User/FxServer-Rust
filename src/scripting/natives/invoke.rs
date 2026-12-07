@@ -35,6 +35,21 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x1dc5_0247, "GetVehicleDoorsLockedForPlayer", "n", "int32"),
     (0x25eb_5873, "IsVehicleSirenOn", "n", "int32"),
     (0x6e35_c49c, "GetVehicleDoorStatus", "nn", "int32"),
+    (0xec82_a51d, "GetVehicleLivery", "n", "int32"),
+    (0x0872_cf42, "GetVehicleRoofLivery", "n", "int32"),
+    (0xda58_d7ae, "GetVehicleWheelType", "n", "int32"),
+    (0x13d5_3892, "GetVehicleWindowTint", "n", "int32"),
+    (0x4997_47b6, "GetVehicleNumberPlateTextIndex", "n", "int32"),
+    (0xdea4_9773, "GetVehicleHornType", "n", "int32"),
+    (0xd7ec_8760, "GetIsVehiclePrimaryColourCustom", "n", "int32"),
+    (
+        0x288a_d228,
+        "GetIsVehicleSecondaryColourCustom",
+        "n",
+        "int32",
+    ),
+    (0xfd15_c065, "GetVehicleDirtLevel", "n", "float"),
+    (0xe852_2d58, "GetVehicleNumberPlateText", "n", "string"),
     (
         super::entities::VEHICLE_LIGHTS as i64,
         "GetVehicleLightsState",
@@ -241,7 +256,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
 ];
 
 pub(in crate::scripting) fn supports_hash(hash: u64) -> bool {
-    i64::try_from(hash).is_ok_and(|hash| BINDINGS.iter().any(|binding| binding.0 == hash))
+    i64::try_from(hash).is_ok_and(|hash| {
+        BINDINGS.iter().any(|binding| binding.0 == hash)
+            || super::entities::VEHICLE_COLOURS
+                .iter()
+                .any(|binding| i64::from(binding.0) == hash)
+    })
 }
 
 struct ResultMarker;
@@ -262,7 +282,11 @@ pub(super) fn register(
             .map(|_| lua.create_userdata(ResultMarker))
             .collect::<mlua::Result<Vec<_>>>()?,
     )?;
-    for &(hash, name, argument_types, result_type) in BINDINGS {
+    let colour_bindings = super::entities::VEHICLE_COLOURS
+        .iter()
+        .map(|&(hash, name, args, _)| (i64::from(hash), name, args, "void"));
+    for (hash, name, argument_types, result_type) in BINDINGS.iter().copied().chain(colour_bindings)
+    {
         let binding = if result_type == "float_bits" {
             float_word.wrapped.clone()
         } else if let Some((_, handler)) = raw_bindings.iter().find(|(key, _)| *key == hash) {

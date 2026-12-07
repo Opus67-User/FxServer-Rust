@@ -12,11 +12,13 @@ use super::{
     state_bags::{BagId, BagUpdate, SentBags},
 };
 
+mod appearance;
 mod health;
 mod schemas;
 mod vehicle_state;
 use super::world::{
-    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, VehicleSeat,
+    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, VehicleAppearance,
+    VehicleSeat,
 };
 use schemas::{AUTOMOBILE_TREE, BIKE_TREE, PED_TREE};
 
@@ -935,6 +937,7 @@ struct SyncTree {
     nodes: [Option<NodeData>; NODE_COUNT],
     health: Health,
     flags: EntityFlags,
+    appearance: VehicleAppearance,
 }
 
 #[derive(Clone)]
@@ -947,6 +950,13 @@ impl SyncTree {
     fn entity_data(&mut self, net_type: u8) -> EntityData {
         self.update_flags(net_type);
         let is_vehicle = matches!(net_type, 0 | 1);
+        if is_vehicle
+            && let Some(decoded) = self.nodes[11]
+                .as_ref()
+                .and_then(|node| appearance::vehicle(node.reader()))
+        {
+            self.appearance = decoded;
+        }
         let health_index = match net_type {
             0 | 1 => 14,
             6 => 12,
@@ -1014,6 +1024,7 @@ impl SyncTree {
             desired_heading,
             health: self.health,
             flags: self.flags,
+            appearance: self.appearance,
         }
     }
 
@@ -1240,6 +1251,7 @@ impl SyncTree {
             nodes: [const { None }; NODE_COUNT],
             health: Health::default(),
             flags: EntityFlags::default(),
+            appearance: VehicleAppearance::default(),
         }
     }
 
@@ -2048,6 +2060,45 @@ mod tests {
         let mut vehicle_tree = SyncTree::empty(&AUTOMOBILE_TREE);
         set_position(&mut vehicle_tree, 16, 17, 510, false);
         vehicle_tree.nodes[14] = Some(vehicle_health());
+        let mut appearance = BitOutput::default();
+        for colour in [17, 18, 19, 20, 21, 22] {
+            appearance.write(8, colour);
+        }
+        appearance.write(1, 1);
+        for component in [23, 24, 25] {
+            appearance.write(8, component);
+        }
+        appearance.write(1, 0);
+        appearance.write(8, 0);
+        appearance.write(1, 1);
+        appearance.write(5, 14);
+        appearance.write(16, 0);
+        appearance.write(1, 1);
+        appearance.write(5, 4);
+        appearance.write(1, 1);
+        appearance.write(5, 5);
+        appearance.write(2, 1);
+        appearance.write(13, 0);
+        appearance.write(1, 1);
+        appearance.write(6, 14);
+        appearance.write(8, 45);
+        appearance.write(4, 6);
+        appearance.write(1, 1);
+        appearance.write(8, 33);
+        appearance.write(2, 0);
+        appearance.write(1, 1);
+        appearance.write(8, 255);
+        appearance.write(1, 0);
+        appearance.write(1, 1);
+        for character in b"RUST\0PAD" {
+            appearance.write(7, usize::from(*character));
+        }
+        appearance.write(32, 3);
+        appearance.write(32, 0xfedc_ba98);
+        vehicle_tree.nodes[11] = Some(NodeData {
+            bits: appearance.bytes,
+            len: appearance.offset,
+        });
         vehicle_tree.nodes[4] = Some(NodeData {
             bits: vec![0x80],
             len: 5,
@@ -2458,6 +2509,7 @@ mod tests {
                         desired_heading: 0.0,
                         health: Health::default(),
                         flags: EntityFlags::default(),
+                        appearance: VehicleAppearance::default(),
                     }
                 )
                 .is_err()

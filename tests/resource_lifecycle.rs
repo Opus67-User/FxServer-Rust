@@ -236,6 +236,16 @@ fn matches_stock_vehicle_door_defaults() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_vehicle_appearance_defaults() -> Result<()> {
+    check_startup_records(
+        "vehicle_appearance",
+        "APPEARANCE-PROBE|",
+        include_str!("fixtures/onesync-vehicle-appearance/probe.lua"),
+        include_str!("fixtures/onesync-vehicle-appearance/expected.log"),
+    )
+}
+
 fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
