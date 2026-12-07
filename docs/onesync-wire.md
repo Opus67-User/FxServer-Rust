@@ -56,7 +56,6 @@ The applicable terms for upstream files are stated in the
 [CitizenFX license](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/LICENSE).
 This repository contains the verification digest and its own codec implementation.
 
-
 ## Synchronized arrays
 
 GTA V array handlers 4 and 7 each accept 50 elements with up to 128
@@ -118,4 +117,3 @@ The constants and outcomes follow the
 Local checks exercise the two count buckets, byte accounting and a
 two-peer ENet session where the over-limit peer is the only one removed.
 Stock executable comparison and limiter convar overrides remain open.
-
