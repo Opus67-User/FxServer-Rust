@@ -127,7 +127,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Resolve `player:` state bag names through the connected player registry by name and hash. [Player state bag name lookup](docs/native-compatibility.md#player-state-bag-name-lookup)
 - [ ] Build resource packages from manifest `files`, shared scripts, and client scripts. Compare the package contents and download manifest with stock, including `server_only` exclusions and refresh after a resource change. [Resource packages][upstream-package] · [Client configuration][upstream-client-config]
 - [ ] Serve resource downloads and streamed assets. Run a real client through a clean download, a cached reconnect, and a reconnect after a resource update. Compare file hashes and the handling of missing assets. [Download handler][upstream-downloads] · [Streaming assets][upstream-streams]
-- [ ] Support per-resource file server selection and invalidation on configuration changes. Compare the advertised URLs after adding and removing `fileserver` mappings. [Client configuration][upstream-client-config]
+- [x] Support per-resource file server selection and invalidation on configuration changes. Six authenticated client configuration records matched after adding and removing live `fileserver` mappings. [File server comparison](docs/native-compatibility.md#per-resource-file-servers)
 
 ## Network events and OneSync
 
