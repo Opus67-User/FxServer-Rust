@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
-pub(super) use custom::CustomResources;
+pub(crate) use custom::CustomResources;
 
 pub(super) const SPAWN_RESOURCE: &str = "rust_spawn";
 const PISTOL_RESOURCE: &str = "rust_pistol";
@@ -126,14 +126,33 @@ pub(super) fn download(resource: &str, file: &str, custom: &CustomResources) -> 
 }
 
 enum ArchiveNode<'a> {
-    File(&'a [u8]),
+    File { size: usize, offset: usize },
     Directory(BTreeMap<&'a str, ArchiveNode<'a>>),
+}
+
+struct ArchiveEntry<'a> {
+    name: &'a str,
+    node: &'a ArchiveNode<'a>,
+    name_offset: usize,
+    first_child: usize,
+}
+
+impl<'a> ArchiveEntry<'a> {
+    fn new(name: &'a str, node: &'a ArchiveNode<'a>) -> Self {
+        Self {
+            name,
+            node,
+            name_offset: 0,
+            first_child: 0,
+        }
+    }
 }
 
 fn insert_file<'a>(
     directory: &mut BTreeMap<&'a str, ArchiveNode<'a>>,
     path: &'a str,
-    contents: &'a [u8],
+    size: usize,
+    offset: usize,
 ) {
     if let Some((parent, rest)) = path.split_once('/') {
         let ArchiveNode::Directory(child) = directory
@@ -142,39 +161,48 @@ fn insert_file<'a>(
         else {
             unreachable!("resource member paths refer to real files")
         };
-        insert_file(child, rest, contents);
+        insert_file(child, rest, size, offset);
     } else {
-        directory.insert(path, ArchiveNode::File(contents));
+        directory.insert(path, ArchiveNode::File { size, offset });
+    }
+}
+
+fn lay_out_entries<'a>(entries: &mut Vec<ArchiveEntry<'a>>, names: &mut Vec<u8>, index: usize) {
+    let entry = &mut entries[index];
+    entry.name_offset = names.len();
+    names.extend_from_slice(entry.name.as_bytes());
+    names.push(0);
+    if let ArchiveNode::Directory(children) = entry.node {
+        let first = entries.len();
+        entries[index].first_child = first;
+        entries.extend(
+            children
+                .iter()
+                .map(|(name, node)| ArchiveEntry::new(name, node)),
+        );
+        let end = entries.len();
+        for child in first..end {
+            lay_out_entries(entries, names, child);
+        }
     }
 }
 
 fn rpf2<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
+    let files: BTreeMap<_, _> = files.into_iter().collect();
     let mut directory = BTreeMap::new();
-    for (name, contents) in files {
-        insert_file(&mut directory, name, contents);
+    let mut offset = 0;
+    for (name, contents) in &files {
+        insert_file(&mut directory, name, contents.len(), offset);
+        offset += contents.len().next_multiple_of(SECTOR_SIZE);
     }
-    let mut entries = vec![("/", ArchiveNode::Directory(directory))];
-    let mut child_ranges = Vec::new();
-    let mut index = 0;
-    while index < entries.len() {
-        let first = entries.len();
-        let children = match &mut entries[index].1 {
-            ArchiveNode::File(_) => BTreeMap::new(),
-            ArchiveNode::Directory(children) => std::mem::take(children),
-        };
-        child_ranges.push((first, children.len()));
-        entries.extend(children);
-        index += 1;
-    }
+    let root = ArchiveNode::Directory(directory);
+    let mut entries = vec![ArchiveEntry::new("/", &root)];
+    let mut names = Vec::new();
+    lay_out_entries(&mut entries, &mut names, 0);
     let entry_count = entries.len();
     let entry_size = 4 * size_of::<u32>();
-    let mut names = Vec::new();
-    let names_len = entries
-        .iter()
-        .map(|(name, _)| name.len() + 1)
-        .sum::<usize>();
     let files_offset =
-        (SECTOR_SIZE + entry_count * entry_size + names_len).next_multiple_of(SECTOR_SIZE);
+        (SECTOR_SIZE + entry_count * entry_size + names.len()).next_multiple_of(SECTOR_SIZE);
 
     let mut archive = b"RPF2".to_vec();
     for word in [files_offset as u32, entry_count as u32, 0, 0] {
@@ -182,29 +210,26 @@ fn rpf2<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
     }
     archive.resize(SECTOR_SIZE, 0);
 
-    let mut offset = files_offset;
-    for ((name, node), (first, count)) in entries.iter().zip(child_ranges) {
-        let fields = match node {
-            ArchiveNode::Directory(_) => [count as u32, 0x8000_0000 | first as u32, count as u32],
-            ArchiveNode::File(contents) => {
-                let fields = [contents.len() as u32, offset as u32, contents.len() as u32];
-                offset += contents.len().next_multiple_of(SECTOR_SIZE);
-                fields
+    for entry in entries {
+        let fields = match entry.node {
+            ArchiveNode::Directory(children) => [
+                children.len() as u32,
+                0x8000_0000 | entry.first_child as u32,
+                children.len() as u32,
+            ],
+            ArchiveNode::File { size, offset } => {
+                [*size as u32, (files_offset + offset) as u32, *size as u32]
             }
         };
-        for word in [names.len() as u32].into_iter().chain(fields) {
+        for word in [entry.name_offset as u32].into_iter().chain(fields) {
             archive.extend_from_slice(&word.to_le_bytes());
         }
-        names.extend_from_slice(name.as_bytes());
-        names.push(0);
     }
     archive.extend_from_slice(&names);
     archive.resize(files_offset, 0);
-    for (_, node) in entries {
-        if let ArchiveNode::File(contents) = node {
-            archive.extend_from_slice(contents);
-            archive.resize(archive.len().next_multiple_of(SECTOR_SIZE), 0);
-        }
+    for contents in files.into_values() {
+        archive.extend_from_slice(contents);
+        archive.resize(archive.len().next_multiple_of(SECTOR_SIZE), 0);
     }
     archive
 }
