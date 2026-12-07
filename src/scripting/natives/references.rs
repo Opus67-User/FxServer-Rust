@@ -174,16 +174,6 @@ impl References {
         Ok(Some(RetainedReference { runtime, id }))
     }
 
-    pub(super) fn invoke_retained(
-        self: &Rc<Self>,
-        caller: &Rc<str>,
-        callback: &RetainedReference,
-        payload: &[u8],
-    ) -> mlua::Result<()> {
-        self.invoke(caller, &callback.runtime, callback.id, payload)?;
-        Ok(())
-    }
-
     fn lookup(&self, reference: &[u8]) -> Option<(Rc<Runtime>, i32)> {
         let reference = std::str::from_utf8(c_string(reference)).ok()?;
         let mut fields = reference.splitn(3, ':');
