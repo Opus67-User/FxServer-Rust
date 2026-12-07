@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     hash::rage_hash,
-    server::{OrphanMode, ScriptEntity, ScriptWorld, ServerEvent},
+    server::{OrphanMode, ScriptEntity, ScriptWorld, ServerEvent, SpawnKind},
 };
 use tokio::sync::mpsc;
 
@@ -231,12 +231,15 @@ pub(super) fn register(
                 })?;
                 let kind_bytes = kind.as_bytes();
                 let kind = c_string(&kind_bytes);
-                let entity_type = match kind {
-                    b"automobile" => 0,
-                    b"bike" => 1,
-                    b"boat" | b"heli" | b"plane" | b"submarine" | b"trailer" | b"train" => {
-                        return Ok(0);
-                    }
+                let kind = match kind {
+                    b"automobile" => SpawnKind::Automobile,
+                    b"bike" => SpawnKind::Bike,
+                    b"boat" => SpawnKind::Boat,
+                    b"heli" => SpawnKind::Helicopter,
+                    b"plane" => SpawnKind::Plane,
+                    b"submarine" => SpawnKind::Submarine,
+                    b"trailer" => SpawnKind::Trailer,
+                    b"train" => SpawnKind::Train,
                     other => {
                         let name = String::from_utf8_lossy(other);
                         return Err(Error::runtime(format!(
@@ -252,9 +255,39 @@ pub(super) fn register(
                 ];
                 Ok(write
                     .as_ref()
-                    .and_then(|world| {
-                        world.create_server_vehicle(model, entity_type, transform, resource)
-                    })
+                    .and_then(|world| world.spawn(model, kind, transform, resource))
+                    .unwrap_or(0))
+            },
+        )?,
+    )?;
+
+    let write = world.clone();
+    let slot = scalar_argument(lua, 0x5804_0420)?;
+    globals.raw_set(
+        "CreateObjectNoOffset",
+        lua.create_function(
+            move |_,
+                  (model, x, y, z, _, _, dynamic): (
+                Value,
+                Option<f32>,
+                Option<f32>,
+                Option<f32>,
+                Value,
+                Value,
+                Value,
+            )| {
+                let model = model_hash(&slot, model)?;
+                let transform = [
+                    x.unwrap_or_default(),
+                    y.unwrap_or_default(),
+                    z.unwrap_or_default(),
+                    0.0,
+                ];
+                let dynamic = slot.call::<i32>(dynamic)? != 0;
+                let kind = SpawnKind::Object { dynamic };
+                Ok(write
+                    .as_ref()
+                    .and_then(|world| world.spawn(model, kind, transform, resource))
                     .unwrap_or(0))
             },
         )?,

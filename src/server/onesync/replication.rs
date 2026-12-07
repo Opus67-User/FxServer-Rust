@@ -11,12 +11,15 @@ use super::{
     codec::{self, Ack, ClientClone, ClientPacket, ServerClone},
     control::SERVER_OBJECT_SLOT,
     state_bags::{BagId, BagUpdate, SentBags},
-    world::ServerVehicle,
+    world::{ServerSpawn, SpawnKind, is_vehicle},
 };
 
 mod schemas;
-mod server_vehicles;
-use schemas::{AUTOMOBILE_TREE, BIKE_TREE, PED_TREE};
+mod server_spawns;
+use schemas::{
+    AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
+    PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
+};
 
 const PLAYER_TYPE: u8 = 11;
 const MAX_OBJECT_ID: u16 = 8191;
@@ -72,7 +75,9 @@ struct Entity {
 impl Entity {
     fn position(&self) -> Option<[f32; 2]> {
         match self.entity_type {
-            0 | 1 => self.tree.position(16, 17, false),
+            3 => self.tree.door_position(),
+            5 => self.tree.object_position(),
+            vehicle if is_vehicle(vehicle) => self.tree.position(16, 17, false),
             6 => self.tree.position(27, 28, false),
             PLAYER_TYPE => self.tree.position(28, 29, true),
             _ => None,
@@ -159,7 +164,7 @@ impl Replication {
         self.entities.get(&id).is_some_and(|entity| {
             self.peers_share_bucket(sender, owner)
                 && entity.owner == owner
-                && matches!(entity.entity_type, 0 | 1)
+                && is_vehicle(entity.entity_type)
                 && self.players.get(&sender).is_some_and(|player| {
                     player
                         .visible
@@ -266,7 +271,7 @@ impl Replication {
     fn player_vehicle(&self, player: u16) -> Option<u16> {
         let id = self.players.get(&player)?.entity_id?;
         let vehicle = self.entities.get(&id)?.tree.player_vehicle()?;
-        matches!(self.entities.get(&vehicle)?.entity_type, 0 | 1).then_some(vehicle)
+        is_vehicle(self.entities.get(&vehicle)?.entity_type).then_some(vehicle)
     }
 
     pub(super) fn id_is_pending(&self, id: u16) -> bool {
@@ -686,8 +691,13 @@ impl Replication {
             let priority = match entity.entity_type {
                 _ if entity.awaiting_owner => 20,
                 PLAYER_TYPE => 12,
-                0 | 1 if occupied.contains(&object_id) => 10,
-                0 | 1 => 4,
+                vehicle if is_vehicle(vehicle) => {
+                    if occupied.contains(&object_id) {
+                        10
+                    } else {
+                        4
+                    }
+                }
                 _ => 0,
             } + u64::from(
                 distance_squared.is_some_and(|distance| distance <= NEAR_DISTANCE.powi(2)),
@@ -825,20 +835,20 @@ impl Replication {
         let Some(world) = self.script_world.clone() else {
             return;
         };
-        for vehicle in world.take_server_vehicles() {
-            let id = vehicle.object_id;
+        for spawn in world.take_server_spawns() {
+            let id = spawn.object_id;
             self.entities.insert(
                 id,
                 Entity {
                     owner: 0,
-                    entity_type: vehicle.entity_type,
-                    uniqifier: vehicle.uniqifier,
+                    entity_type: spawn.kind.wire_type(),
+                    uniqifier: spawn.uniqifier,
                     token: now as u32,
                     timestamp: now as u32,
                     revision: 1,
                     awaiting_owner: false,
                     server_slot: true,
-                    tree: SyncTree::server_vehicle(&vehicle, now as u32),
+                    tree: SyncTree::server_spawn(&spawn, now as u32),
                 },
             );
         }
@@ -1076,13 +1086,40 @@ impl SyncTree {
                 offset.read(51)?;
             }
         }
-        let axis = |sector: usize, offset: usize| {
-            (sector as f32 - 512.0) * 54.0 + offset as f32 * (54.0 / 4095.0)
+        Self::sector_xy(&mut sector, &mut offset, 12)
+    }
+
+    fn object_position(&self) -> Option<[f32; 2]> {
+        let mut sector = self.nodes[16].as_ref()?.reader();
+        let mut offset = self.nodes[17].as_ref()?.reader();
+        let resolution = if offset.read(1)? == 0 { 12 } else { 20 };
+        Self::sector_xy(&mut sector, &mut offset, resolution)
+    }
+
+    fn sector_xy(
+        sector: &mut Bits<'_>,
+        offset: &mut Bits<'_>,
+        resolution: usize,
+    ) -> Option<[f32; 2]> {
+        let max_offset = ((1 << resolution) - 1) as f32;
+        let mut axis = || {
+            Some(
+                (sector.read(10)? as f32 - 512.0) * 54.0
+                    + offset.read(resolution)? as f32 * (54.0 / max_offset),
+            )
         };
-        Some([
-            axis(sector.read(10)?, offset.read(12)?),
-            axis(sector.read(10)?, offset.read(12)?),
-        ])
+        Some([axis()?, axis()?])
+    }
+
+    fn door_position(&self) -> Option<[f32; 2]> {
+        let mut raw = self.nodes[0].as_ref()?.reader();
+        raw.read(32)?;
+        let mut axis = || {
+            let negative = raw.read(1)? != 0;
+            let magnitude = raw.read(18)? as f32 * (27648.0 / 262143.0);
+            Some(if negative { -magnitude } else { magnitude })
+        };
+        Some([axis()?, axis()?])
     }
 
     fn player_vehicle(&self) -> Option<u16> {
@@ -1188,10 +1225,17 @@ const BOTH: u8 = CREATE | UPDATE;
 
 fn entity_schema(entity_type: u8) -> Option<&'static Node> {
     match entity_type {
-        0 => Some(&AUTOMOBILE_TREE),
+        0 | 12 => Some(&AUTOMOBILE_TREE),
         1 => Some(&BIKE_TREE),
+        2 => Some(&BOAT_TREE),
+        3 => Some(&DOOR_TREE),
+        4 => Some(&HELICOPTER_TREE),
+        5 => Some(&OBJECT_TREE),
         6 => Some(&PED_TREE),
+        9 => Some(&PLANE_TREE),
+        10 => Some(&SUBMARINE_TREE),
         PLAYER_TYPE => Some(&PLAYER_TREE),
+        13 => Some(&TRAIN_TREE),
         _ => None,
     }
 }
@@ -1842,7 +1886,12 @@ mod tests {
         let pool = world.object_ids();
         pool.lock().unwrap().grant(40, 4, |_| false);
         let handle = world
-            .create_server_vehicle(0xeb70965f, 0, [0.0, -3.25, 30.0, 60.0], 0x1234)
+            .spawn(
+                0xeb70965f,
+                SpawnKind::Automobile,
+                [0.0, -3.25, 30.0, 60.0],
+                0x1234,
+            )
             .unwrap();
         let created = world.entity_for_handle(handle).unwrap();
         let id = created.object_id;
@@ -1938,8 +1987,130 @@ mod tests {
         );
         sync.process_world(90);
         assert!(!pool.lock().unwrap().owns(SERVER_OBJECT_SLOT, id));
-        let next = world.create_server_vehicle(1, 1, [0.0; 4], 0).unwrap();
+        let next = world.spawn(1, SpawnKind::Bike, [0.0; 4], 0).unwrap();
         assert_eq!(world.entity_for_handle(next).unwrap().object_id, id);
+    }
+
+    #[test]
+    fn server_spawn_uses_each_vehicle_tree_initial_layout() {
+        let model = 0x7b68_8600;
+        for (kind, expected_type, doors) in [
+            (SpawnKind::Automobile, 0, true),
+            (SpawnKind::Bike, 1, false),
+            (SpawnKind::Boat, 2, false),
+            (SpawnKind::Helicopter, 4, true),
+            (SpawnKind::Plane, 9, false),
+            (SpawnKind::Submarine, 10, false),
+            (SpawnKind::Trailer, 12, true),
+            (SpawnKind::Train, 13, false),
+        ] {
+            let world = ScriptWorld::default();
+            let mut sync = Replication::default();
+            sync.set_script_world(world.clone());
+            near_player(&mut sync, &world, 10, 1);
+            let handle = world
+                .spawn(model, kind, [22.25, -33.5, 52.125, 265.0], 1)
+                .unwrap();
+            let id = world.entity_for_handle(handle).unwrap().object_id;
+            sync.process_world(80);
+            let clone = &sync.entities[&id];
+            assert_eq!(clone.owner, 10);
+            assert_eq!(clone.entity_type, expected_type);
+            let [x, y] = clone.position().unwrap();
+            assert!((x - 22.25).abs() < 0.02);
+            assert!((y + 33.5).abs() < 0.02);
+
+            let create = clone.tree.encode(CREATE, false).unwrap();
+            let mut bits = Bits::new(&create);
+            assert_eq!(bits.read(32), Some(model as usize));
+            assert_eq!(bits.read(4), Some(7));
+            bits.read(74).unwrap();
+            if doors {
+                assert_eq!(bits.read(1), Some(1));
+            }
+            assert!(clone.tree.encode(UPDATE, true).is_some());
+            sync.frame(10, 81).unwrap();
+            assert!(sync.players[&10].visible.contains_key(&id));
+        }
+    }
+
+    #[test]
+    fn server_objects_and_client_doors_follow_position_and_bucket_scope() {
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        near_player(&mut sync, &world, 10, 1);
+        near_player(&mut sync, &world, 20, 2);
+
+        let model = 0xb7d06f24;
+        let object_handle = world
+            .spawn(
+                model,
+                SpawnKind::Object { dynamic: true },
+                [22.256, -31.512, 51.123, 0.0],
+                1,
+            )
+            .unwrap();
+        let object_id = world.entity_for_handle(object_handle).unwrap().object_id;
+        sync.process_world(100);
+        let object = &sync.entities[&object_id];
+        assert_eq!(object.entity_type, 5);
+        let [x, y] = object.position().unwrap();
+        assert!((x - 22.256).abs() < 0.0001);
+        assert!((y + 31.512).abs() < 0.0001);
+        let payload = object.tree.encode(CREATE, false).unwrap();
+        let mut bits = Bits::new(&payload);
+        assert_eq!(bits.read(5), Some(4));
+        assert_eq!(bits.read(32), Some(model as usize));
+        assert_eq!(bits.read(1), Some(1));
+        assert_eq!(bits.read(6), Some(0));
+
+        let mut door = BitOutput::default();
+        door.write(13, 91);
+        door.write(32, 0xe9a60bd0);
+        door.write(1, 1);
+        door.write(18, 200);
+        door.write(19, 100);
+        door.write(19, 197000);
+        door.write(1, 1);
+        door.write(1, 0);
+        door.write(1, 0);
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![ClientClone::Create {
+                object_id: 3,
+                uniqifier: 4,
+                entity_type: 3,
+                creation_token: 1,
+                payload: door.bytes,
+            }]),
+            |_| true,
+        )
+        .unwrap();
+        let door_entity = world.entity_for_object(3).unwrap();
+        assert_eq!(door_entity.kind, 3);
+        assert!(world.resolve_creation(door_entity.handle, true));
+        assert_eq!(
+            sync.entities[&3].position().map(|pos| pos.map(f32::round)),
+            Some([-21.0, 11.0])
+        );
+
+        world.set_player_bucket(20, 2);
+        sync.process_world(101);
+        sync.frame(20, 101).unwrap();
+        assert!(!sync.players[&20].visible.contains_key(&3));
+        assert!(!sync.players[&20].visible.contains_key(&object_id));
+        world.set_player_bucket(20, 0);
+        sync.process_world(102);
+        sync.frame(20, 102).unwrap();
+        assert!(sync.players[&20].visible.contains_key(&3));
+        assert!(sync.players[&20].visible.contains_key(&object_id));
+
+        world.delete_entity(door_entity.handle);
+        world.delete_entity(object_handle);
+        sync.process_world(103);
+        assert!(!sync.entities.contains_key(&3));
+        assert!(!sync.entities.contains_key(&object_id));
     }
 
     #[test]

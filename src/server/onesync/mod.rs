@@ -17,7 +17,7 @@ use anyhow::Result;
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 
 pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
-pub(crate) use world::{Entity as ScriptEntity, OrphanMode, ScriptWorld, WorldEvent};
+pub(crate) use world::{Entity as ScriptEntity, OrphanMode, ScriptWorld, SpawnKind, WorldEvent};
 
 pub(super) struct OneSync {
     dictionary: Dictionary,
