@@ -282,9 +282,17 @@ and last damaged bone. The covered scenario also checks the shooter's
 native impact against the cover's bounds. The probe records the shooter's
 native impact coordinates when available.
 
-The `-ExpectedGameBuild 3889 -VerifyClothing` probe changes one built-in
-outfit component on the first client's player. The second client reads
-the remote player's model, component, drawable and texture through GTA
-natives and compares them with the first client's values. This uses
-clothing assets already installed with GTA V. Addon asset loading and a
-55-client session still need live verification.
+## Outfit replication
+
+On 2026-12-07, two Windows GTA V Legacy 3889 FiveM clients ran the built-in
+outfit probe against Rust revision `7233859` with
+`--features live-onesync-probe`, LAN loopback, and population disabled.
+Both clients spawned and observed each other. Player 1 changed component
+4 on model `-1589423867` to drawable 1 and texture 0. Player 2 read the
+same values on the remote player.
+
+Run `tools/live_fivem_pair.ps1 -ExpectedGameBuild 3889 -VerifyClothing`
+against the fixture build. In the successful Windows run, the primary
+client joined and spawned before the second client started. The probe
+uses the clothing assets installed with GTA V. Addon asset loading and
+a 55-client session still need live verification.
