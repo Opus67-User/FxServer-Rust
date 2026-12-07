@@ -118,6 +118,7 @@ claiming an item.
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 - [x] Expose `GetAllObjects` by name and hash. Six stock observations matched, including ordered server-created handles and visibility before and after the sync worker processed deletion. [Object pool comparison](docs/onesync-lua-gameplay.md#getallobjects)
+- [x] Compare server deletion of two client-created objects with two GTA V Legacy 3889 sessions. Twelve of thirteen stock observations matched. Both object lists matched after each deletion, and both clients observed the removals. [Live object pool comparison](docs/onesync-lua-gameplay.md#client-created-object-deletion)
 
 ### State bags
 

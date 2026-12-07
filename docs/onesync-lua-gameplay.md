@@ -125,8 +125,8 @@ The immediate observation runs in the same startup Lua invocation as
 `DeleteEntity`. Rust now queues script deletion requests for the OneSync
 worker. The handle remains in all four queried pools until the worker processes
 the request. The fixture repeats the first deletion request before yielding
-and verifies that the other object remains. Client-created object classes and
-live removal remain in the [roadmap](../TODO.md#entity-creation-ownership-and-scope).
+and verifies that the other object remains. Live comparisons for doors and
+pickups remain in the [roadmap](../TODO.md#entity-creation-ownership-and-scope).
 [Pinned deletion handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/ServerGameState.h#L1485-L1527)
 
 Copy the [same Lua fixture](../tests/fixtures/onesync-object-pool/) to
@@ -143,6 +143,46 @@ runtime. Keep the two runtime captures separate and compare them with
 `python -B tools/native_parity.py --object-pool stock.log rust.log`.
 For a local regression check without the executables, run
 `cargo test --locked get_all_objects_lists_live_objects_in_creation_order -- --nocapture`.
+
+#### Client-created object deletion
+
+On 2026-12-07, two GTA V Legacy 3889 clients connected to Windows FXServer
+38781 and to Rust at revision `a1656ef`. Both runs used fixed slots 128 and
+127, confirmed mutual player visibility, and verified the origin of both
+client-created road cones. Twelve of thirteen observations matched. The
+named binding, hash binding and both `GetGamePool` selectors returned both
+objects in order, then only object 2 after the first deletion took effect,
+then an empty table after the second. Both clients observed each removal.
+
+Immediately after the second `DeleteEntity` call, the stock named query
+still returned object 2, and its next three queries returned empty tables.
+Rust returned object 2 in all four queries during that sample. The stock
+sync worker processed the deletion between the named and hash queries.
+The completed stock capture used the `GetPlayers()` helper to count sessions.
+The checked-in fixture uses `GetNumPlayerIndices()` in both runtimes, and the
+pair driver independently verified both sessions in the completed captures.
+A subsequent stock replay stopped at a client crash during the handshake.
+[Complete captures](../tests/fixtures/onesync-live-object-pool/)
+
+Run the [live object pool fixture](../tests/fixtures/onesync-live-object-pool/)
+on both servers with two GTA V Legacy 3889 clients, fixed slots and ambient
+population disabled. Copy the fixture into an isolated resource directory
+as `object_pool_live`. On stock, start a separate client resource containing
+the repository's [spawn script](../src/server/client_resources/spawn.lua)
+before `ensure object_pool_live`. Use `onesync legacy` with Infinity and
+Beyond disabled. On Rust, set `local_game = true`, `local_onesync = true`,
+`local_onesync_population = false`, and start `object_pool_live`.
+Run `tools/live_fivem_pair.ps1` with `-ExpectedGameBuild 3889` and
+`-ExpectedSlotMode Fixed` for each loopback server.
+
+Each client creates a networked road cone. The server verifies both initial
+owners, and both clients confirm that the objects replicated. The server
+calls `DeleteEntity` for each object and samples the pool immediately after
+the call and after the sync worker has processed it. Each record maps handles
+to the identities of the two test objects and shows the count and list order
+from the named binding, the hash binding, `CObject`, and `CNetObject`.
+Capture the ordered `OBJECT-LIVE` records through `complete|true` in each
+server log to reproduce the comparison.
 
 ## Entity coordinates
 
