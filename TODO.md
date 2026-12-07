@@ -435,7 +435,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetVehicleLightsState`
 - [x] `GetVehicleLivery`
 - [ ] `GetVehicleLockOnTarget`
-- [ ] `GetVehicleNeonColour`
+- [x] `GetVehicleNeonColour`
 - [ ] `GetVehicleNeonEnabled`
 - [x] `GetVehicleNumberPlateText`
 - [x] `GetVehicleNumberPlateTextIndex`
@@ -443,8 +443,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetVehiclePetrolTankHealth`
 - [x] `GetVehicleRadioStationIndex`
 - [x] `GetVehicleRoofLivery`
-- [ ] `GetVehicleSteeringAngle`
-- [ ] `GetVehicleTotalRepairs`
+- [x] `GetVehicleSteeringAngle`
+- [x] `GetVehicleTotalRepairs`
 - [x] `GetVehicleType`
 - [x] `GetVehicleTyreSmokeColor`
 - [x] `GetVehicleWheelType`
@@ -459,7 +459,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 
 - [ ] `HasEntityBeenMarkedAsNoLongerNeeded`
 - [ ] `HasVehicleBeenDamagedByBullets`
-- [ ] `HasVehicleBeenOwnedByPlayer`
+- [x] `HasVehicleBeenOwnedByPlayer`
 - [x] `IsAceAllowed`
 - [ ] `IsBoatAnchoredAndFrozen`
 - [ ] `IsBoatWrecked`

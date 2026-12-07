@@ -156,6 +156,7 @@ pub(crate) struct VehicleAppearance {
     pub(crate) plate: [u8; 8],
     pub(crate) plate_index: i32,
     pub(crate) horn: i32,
+    pub(crate) neon: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -168,6 +169,8 @@ pub(crate) struct EntityFlags {
     pub(crate) engine_running: bool,
     pub(crate) engine_starting: bool,
     pub(crate) handbrake: bool,
+    pub(crate) owned_by_player: bool,
+    pub(crate) steering_angle: f32,
     pub(crate) doors: VehicleDoors,
     pub(crate) lights: [bool; 2],
 }
@@ -193,6 +196,7 @@ pub(crate) struct Health {
     pub(crate) petrol_tank: i32,
     pub(crate) tyres_fine: bool,
     pub(crate) tyres: [u8; 16],
+    pub(crate) repairs: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

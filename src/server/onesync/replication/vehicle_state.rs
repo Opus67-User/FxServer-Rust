@@ -69,7 +69,9 @@ pub(super) fn update(mut bits: Bits<'_>, flags: &mut EntityFlags) -> Option<()> 
     bits.read(6)?;
     bits.read(32)?;
     bits.read(3)?;
-    bits.read(10)?;
+    bits.read(1)?;
+    flags.owned_by_player = bits.read(1)? != 0;
+    bits.read(8)?;
     let has_lock = bits.read(1)? != 0;
     let locked_players = if has_lock || has_group {
         bits.read(32)? as u32

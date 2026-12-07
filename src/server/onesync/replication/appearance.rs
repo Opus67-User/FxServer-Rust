@@ -60,6 +60,8 @@ pub(super) fn vehicle(mut bits: Bits<'_>) -> Option<VehicleAppearance> {
         }
     }
 
+    let plate_index = bits.read(32)? as i32;
+    let horn = bits.read(32)? as i32;
     Some(VehicleAppearance {
         paint,
         extras,
@@ -74,9 +76,23 @@ pub(super) fn vehicle(mut bits: Bits<'_>) -> Option<VehicleAppearance> {
         tint,
         smoke,
         plate,
-        plate_index: bits.read(32)? as i32,
-        horn: bits.read(32)? as i32,
+        plate_index,
+        horn,
+        neon: neon(&mut bits).flatten(),
     })
+}
+
+fn neon(bits: &mut Bits<'_>) -> Option<Option<[u8; 3]>> {
+    if bits.read(1)? != 0 {
+        let is_emblem = bits.read(1)? != 0;
+        bits.skip(if is_emblem { 32 } else { 37 })?;
+        for _ in 0..4 {
+            if bits.read(1)? != 0 {
+                bits.skip(152)?;
+            }
+        }
+    }
+    optional_rgb(bits)
 }
 
 fn pair(bits: &mut Bits<'_>) -> Option<[u8; 2]> {

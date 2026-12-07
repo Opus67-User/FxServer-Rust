@@ -41,6 +41,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x13d5_3892, "GetVehicleWindowTint", "n", "int32"),
     (0x4997_47b6, "GetVehicleNumberPlateTextIndex", "n", "int32"),
     (0xdea4_9773, "GetVehicleHornType", "n", "int32"),
+    (0x9963_d5f9, "GetVehicleTotalRepairs", "n", "int32"),
+    (0xe4e8_3a5b, "HasVehicleBeenOwnedByPlayer", "n", "int32"),
+    (0x1382_fcea, "GetVehicleSteeringAngle", "n", "float"),
     (0xd7ec_8760, "GetIsVehiclePrimaryColourCustom", "n", "int32"),
     (
         0x288a_d228,

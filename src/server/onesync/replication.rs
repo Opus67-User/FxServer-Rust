@@ -1057,6 +1057,11 @@ impl SyncTree {
         if let Some(bits) = vehicle.and_then(reader) {
             vehicle_state::update(bits, &mut self.flags);
         }
+        if matches!(net_type, 0 | 1)
+            && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
+        {
+            self.flags.steering_angle = (value as f32 / 511.0) * (180.0 / std::f32::consts::PI);
+        }
     }
 
     fn ped_rotation(&self, index: usize) -> Option<([f32; 3], f32)> {
@@ -1483,6 +1488,14 @@ struct Bits<'a> {
 }
 
 impl<'a> Bits<'a> {
+    fn skip(&mut self, width: usize) -> Option<()> {
+        if width > self.remaining() {
+            return None;
+        }
+        self.offset += width;
+        Some(())
+    }
+
     fn new(bytes: &'a [u8]) -> Self {
         Self {
             bytes,
@@ -2020,6 +2033,12 @@ mod tests {
         bits.write(19, 901);
         bits.write(1, 0);
         bits.write(19, 850);
+        bits.write(1, 1);
+        bits.write(13, 11);
+        bits.write(32, 0xbbaa_ddcc);
+        bits.write(4, 0);
+        bits.write(4, 6);
+        bits.write(1, 0);
         NodeData {
             bits: bits.bytes,
             len: bits.offset,
@@ -2095,6 +2114,19 @@ mod tests {
         }
         appearance.write(32, 3);
         appearance.write(32, 0xfedc_ba98);
+        appearance.write(1, 1);
+        appearance.write(1, 1);
+        appearance.write(32, 0xffff_1234);
+        appearance.write(1, 1);
+        for width in [32, 32, 32, 32, 24] {
+            appearance.write(width, 0);
+        }
+        appearance.write(3, 0);
+        appearance.write(1, 1);
+        for component in [151, 5, 37] {
+            appearance.write(8, component);
+        }
+        appearance.write(5, 0);
         vehicle_tree.nodes[11] = Some(NodeData {
             bits: appearance.bytes,
             len: appearance.offset,
@@ -2124,13 +2156,20 @@ mod tests {
         game_state.write(3, 0);
         game_state.write(2, 0b10);
         game_state.write(22, 0);
-        game_state.write(30, 0);
-        game_state.write(2, 0);
+        game_state.write(23, 0);
+        game_state.write(1, 1);
+        game_state.write(8, 0);
         game_state.write(1, 1);
         game_state.write(32, u32::MAX as usize);
         vehicle_tree.nodes[5] = Some(NodeData {
             bits: game_state.bytes,
             len: game_state.offset,
+        });
+        let mut steering = BitOutput::default();
+        steering.write(10, (1 << 9) | 127);
+        vehicle_tree.nodes[21] = Some(NodeData {
+            bits: steering.bytes,
+            len: steering.offset,
         });
         let mut info = BitOutput::default();
         info.write(1, 1);
