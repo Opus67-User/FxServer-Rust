@@ -1,5 +1,6 @@
 local natives, markers, data_metafield, make_dispatch, fast, make_pointer = ...
-local result_integer, result_long, result_float, result_string, return_anyway = table.unpack(markers)
+local result_integer, result_long, result_float, result_string, result_vector, result_object, return_anyway =
+    table.unpack(markers)
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
 local pack_args, unpack_args = table.pack, table.unpack
 local pack_bytes, unpack_bytes, format, sub = string.pack, string.unpack, string.format, string.sub
@@ -47,6 +48,17 @@ local function string_argument(value, hash, index)
 end
 
 local function convert_result(hash, result, declared_type, requested_type)
+    if requested_type == result_object then
+        if declared_type == nil then
+            native_error(hash, "undocumented natives cannot return an object")
+        end
+        if declared_type ~= "object" then native_error(hash, "result type is not an object") end
+        return result
+    end
+    if requested_type == result_vector then
+        if declared_type ~= "vector" then native_error(hash, "result type is not a vector") end
+        return result
+    end
     if requested_type == result_string then
         if declared_type ~= nil and declared_type ~= "string" then
             native_error(hash, "result type is not a string")
@@ -55,8 +67,10 @@ local function convert_result(hash, result, declared_type, requested_type)
     end
 
     local word = result or 0
-    if declared_type == "string" then
+    if declared_type == "string" or declared_type == "object" then
         word = result ~= nil and 0xdeadbeef7fedcafe or 0
+    elseif declared_type == "vector" then
+        word = float_bits(result.x) ~= 0 and 0xdeadbeef7fedcafe or 0
     elseif declared_type == "float" then
         word = float_bits(result)
     elseif declared_type == "int32" or declared_type == "float_bits" then
@@ -84,7 +98,8 @@ local function invoke_general(hash, ...)
     local outputs
     for index = 1, raw.n do
         local value = raw[index]
-        if value == result_integer or value == result_long or value == result_float or value == result_string then
+        if value == result_integer or value == result_long or value == result_float or
+            value == result_string or value == result_vector or value == result_object then
             requested_type = value
         elseif value == return_anyway then
             return_result = true
@@ -152,6 +167,9 @@ return {
     ResultAsLong = function() return result_long end,
     ResultAsFloat = function() return result_float end,
     ResultAsString = function() return result_string end,
+    ResultAsVector = function() return result_vector end,
+    ResultAsObject = function() end,
+    ResultAsObject2 = function() return result_object end,
     ReturnResultAnyway = function() return return_anyway end,
     PointerValueFloat = function() return zero_float_pointer end,
     PointerValueFloatInitialized = function(value)
