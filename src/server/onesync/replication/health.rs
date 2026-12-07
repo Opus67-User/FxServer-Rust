@@ -1,0 +1,105 @@
+use super::{Bits, Health};
+
+pub(super) fn ped(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
+    let fine = bits.read(1)? != 0;
+    let maximum = if bits.read(1)? != 0 {
+        bits.read(14)? as i32
+    } else if previous.maximum == 0 {
+        200
+    } else {
+        previous.maximum
+    };
+    let current = if fine {
+        maximum
+    } else {
+        let current = bits.read(14)? as i32;
+        bits.read(2)?;
+        current
+    };
+    let armour = if bits.read(1)? == 0 {
+        bits.read(13)? as i32
+    } else {
+        0
+    };
+    let use_default = bits.read(1)? != 0;
+    let has_override = bits.read(1)? != 0;
+    if has_override {
+        bits.read(13)?;
+    }
+    if !use_default {
+        bits.read(13)?;
+    }
+    let damage_source = if bits.read(1)? != 0 {
+        bits.read(13)? as u16
+    } else {
+        0
+    };
+    let cause_of_death = bits.read(32)? as i32;
+    Some(Health {
+        current,
+        maximum,
+        armour,
+        cause_of_death,
+        damage_source,
+        ..Health::default()
+    })
+}
+
+pub(super) fn vehicle(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
+    bits.read(2)?;
+    let engine_damaged = bits.read(1)? != 0;
+    let tank_damaged = bits.read(1)? != 0;
+    let engine = if engine_damaged {
+        bits.read_signed(19)?
+    } else {
+        1000
+    };
+    let petrol_tank = if tank_damaged {
+        bits.read_signed(19)?
+    } else {
+        1000
+    };
+    let tyres_fine = bits.read(1)? != 0;
+    let wheels_fine = bits.read(1)? != 0;
+    let mut tyres = previous.tyres;
+    if !tyres_fine || !wheels_fine {
+        let wheels = bits.read(4)?;
+        if !tyres_fine {
+            for tyre in tyres.iter_mut().take(wheels) {
+                if bits.read(1)? != 0 {
+                    bits.read(8)?;
+                }
+                let burst = bits.read(1)? != 0;
+                let on_rim = bits.read(1)? != 0;
+                bits.read(2)?;
+                *tyre = if on_rim { 2 } else { u8::from(burst) };
+            }
+        }
+        if !wheels_fine {
+            for _ in 0..wheels {
+                if bits.read(1)? != 0 {
+                    bits.read(10)?;
+                }
+            }
+        }
+    }
+    let current = if bits.read(1)? == 0 {
+        bits.read_signed(19)?
+    } else {
+        1000
+    };
+    let body = if bits.read(1)? == 0 {
+        bits.read_signed(19)?
+    } else {
+        1000
+    };
+    Some(Health {
+        current,
+        engine,
+        body,
+        petrol_tank,
+        tyres_fine,
+        tyres,
+        ..Health::default()
+    })
+}

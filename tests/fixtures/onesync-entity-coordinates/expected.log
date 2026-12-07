@@ -1,0 +1,6 @@
+COORDS-PROBE|named-zero|number|number|number
+COORDS-PROBE|hash-zero|number|number|number
+COORDS-PROBE|implicit-zero|false
+COORDS-PROBE|integer-zero|0
+COORDS-PROBE|done
+COORDS-PROBE|string-marker|result type is not a string
