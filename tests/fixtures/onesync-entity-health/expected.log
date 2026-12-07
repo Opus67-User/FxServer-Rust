@@ -1,0 +1,12 @@
+HEALTH-PROBE|entity|0|0
+HEALTH-PROBE|entity-maximum|0|0
+HEALTH-PROBE|ped-maximum|0|0
+HEALTH-PROBE|armour|0|0
+HEALTH-PROBE|cause|0|0
+HEALTH-PROBE|damage-source|0|0
+HEALTH-PROBE|death-source|0|0
+HEALTH-PROBE|engine|0|0
+HEALTH-PROBE|tank|0|0
+HEALTH-PROBE|body|0|0
+HEALTH-PROBE|tyre|false|0
+HEALTH-PROBE|done

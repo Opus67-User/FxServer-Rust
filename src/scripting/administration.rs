@@ -9,20 +9,27 @@ use std::{
 use mlua::{Error, Function, Lua, MultiValue, Table, Value};
 
 use crate::{
-    config::{ConsoleInput, ResourceCommand, SharedStartupState, StartupState, private_convar},
+    config::{
+        ConsoleInput, ConvarMode, PlayersToken, ResourceCommand, SharedStartupState, StartupState,
+        private_convar,
+    },
     server::{PlayerSnapshot, Sessions},
 };
 
 use self::acl::{Access, Acl, CONSOLE, EVERYONE};
-use super::natives::references::References;
+use super::natives::{convar_listeners::Listeners, references::References};
 
 const MAX_NESTING: usize = 32;
 const MAX_PENDING: usize = 1024;
 const MAX_PLAYER_OUTPUT: usize = 64 * 1024;
 const BUILTINS: &[(&str, i32)] = &[
     ("add_ace", 3),
+    ("add_convar_permission", 3),
     ("add_principal", 2),
     ("ensure", 1),
+    ("fileserver_add", 2),
+    ("fileserver_list", 0),
+    ("fileserver_remove", 1),
     ("list_aces", 0),
     ("list_principals", 0),
     ("quit", 0),
@@ -60,6 +67,7 @@ pub(super) struct Administration {
     state: SharedStartupState,
     sessions: Option<Sessions>,
     references: Rc<References>,
+    listeners: Rc<Listeners>,
     acl: RefCell<Acl>,
     registered: RefCell<BTreeMap<String, Registered>>,
     contexts: RefCell<Vec<Vec<String>>>,
@@ -72,6 +80,7 @@ impl Administration {
         state: SharedStartupState,
         sessions: Option<Sessions>,
         references: Rc<References>,
+        listeners: Rc<Listeners>,
     ) -> Self {
         let mut acl = Acl::default();
         acl.entry(CONSOLE, "command", Access::Allow, true);
@@ -79,6 +88,7 @@ impl Administration {
             state,
             sessions,
             references,
+            listeners,
             acl: RefCell::new(acl),
             registered: RefCell::default(),
             contexts: RefCell::default(),
@@ -208,7 +218,7 @@ impl Administration {
     }
 
     pub(super) fn terminal(&self, input: ConsoleInput) {
-        self.dispatch(input, vec![CONSOLE.to_owned()], 0);
+        self.dispatch(input, vec![CONSOLE.to_owned()], 0, None);
     }
 
     pub(super) fn player(&self, player: &PlayerSnapshot, line: &str) -> Option<String> {
@@ -219,7 +229,7 @@ impl Administration {
             && let Some(input) = ConsoleInput::single(line)
         {
             self.player_output.replace(Some(String::new()));
-            self.dispatch(input, vec![identifier, format!("player.{id}")], id);
+            self.dispatch(input, vec![identifier, format!("player.{id}")], id, None);
             return self
                 .player_output
                 .take()
@@ -252,7 +262,7 @@ impl Administration {
         let mut principals = self.contexts.borrow().last().cloned().unwrap_or_default();
         principals.push(format!("resource.{resource}"));
         if let Some(input) = ConsoleInput::single(raw) {
-            self.dispatch(input, principals, 0);
+            self.dispatch(input, principals, 0, Some(resource));
         }
     }
 
@@ -260,7 +270,31 @@ impl Administration {
         self.effects.borrow_mut().pop_front()
     }
 
-    fn dispatch(&self, input: ConsoleInput, principals: Vec<String>, source: u16) {
+    pub(super) fn update_convar(
+        &self,
+        caller: Option<&str>,
+        name: &str,
+        value: &str,
+        mode: ConvarMode,
+    ) {
+        let name = {
+            let mut state = StartupState::write(&self.state);
+            state
+                .update_convar(name.as_bytes(), value.as_bytes(), mode)
+                .filter(|name| state.can_read_convar(caller, name))
+        };
+        if let Some(name) = name {
+            self.listeners.notify(&self.references, caller, &name);
+        }
+    }
+
+    fn dispatch(
+        &self,
+        input: ConsoleInput,
+        principals: Vec<String>,
+        source: u16,
+        caller: Option<&str>,
+    ) {
         if self.contexts.borrow().len() >= MAX_NESTING {
             eprintln!("Console command nesting limit exceeded.");
             return;
@@ -318,6 +352,30 @@ impl Administration {
             return;
         }
         match (name.as_str(), args.as_slice()) {
+            ("fileserver_add", [pattern, url]) => {
+                if let Err(error) = StartupState::write(&self.state)
+                    .file_servers
+                    .add(pattern, url)
+                {
+                    self.diagnostic(&format!(
+                        "Invalid file server pattern {pattern:?}: {error}\n"
+                    ));
+                }
+            }
+            ("fileserver_remove", [pattern]) => {
+                StartupState::write(&self.state)
+                    .file_servers
+                    .remove(pattern);
+            }
+            ("fileserver_list", []) => {
+                let state = StartupState::read(&self.state);
+                for (pattern, url) in state.file_servers.entries() {
+                    let line = format!("{pattern} -> {url}\n");
+                    if !self.capture_print(&line) {
+                        print!("{line}");
+                    }
+                }
+            }
             ("quit", [] | [""]) => self.queue(Effect::Quit("Quit command executed.".to_owned())),
             ("quit", [reason]) => self.queue(Effect::Quit((*reason).to_owned())),
             ("add_ace" | "remove_ace", [principal, object, access]) => {
@@ -349,15 +407,29 @@ impl Administration {
             }
             ("list_aces", []) => self.acl.borrow().list_entries(),
             ("list_principals", []) => self.acl.borrow().list_principals(),
-            ("sets", [variable, value]) if !private_convar(variable) => {
-                StartupState::write(&self.state)
-                    .set_server_info(variable.as_bytes(), value.as_bytes());
+            ("add_convar_permission", [resource, operation, variable]) => {
+                if *operation == "read" && !private_convar(variable) {
+                    StartupState::write(&self.state)
+                        .grant_convar_read(resource, variable.as_bytes());
+                }
             }
-            ("set" | "setr", [variable, value]) if !private_convar(variable) => {
-                StartupState::write(&self.state).set_convar(variable.as_bytes(), value.as_bytes());
+            ("set" | "setr" | "sets", [variable, value]) => {
+                if name == "set" && variable.eq_ignore_ascii_case("sv_playersToken") {
+                    if source == 0 && caller.is_none() {
+                        StartupState::write(&self.state)
+                            .set_players_token(PlayersToken::new(value));
+                    }
+                    return;
+                }
+                let mode = match name.as_str() {
+                    "setr" => ConvarMode::Replicated,
+                    "sets" => ConvarMode::ServerInfo,
+                    _ => ConvarMode::Plain,
+                };
+                self.update_convar(caller, variable, value, mode);
             }
             (_, [value]) if convar => {
-                StartupState::write(&self.state).set_convar(name.as_bytes(), value.as_bytes());
+                self.update_convar(caller, name, value, ConvarMode::Plain);
             }
             (_, []) if convar => {
                 println!(

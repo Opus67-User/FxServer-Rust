@@ -1,11 +1,14 @@
 local natives, markers, data_metafield, make_dispatch, fast, make_pointer = ...
-local result_integer, result_long, result_float, result_string, return_anyway = table.unpack(markers)
+local result_integer, result_long, result_float, result_string, result_vector, result_object, return_anyway =
+    table.unpack(markers)
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
 local pack_args, unpack_args = table.pack, table.unpack
 local pack_bytes, unpack_bytes, format, sub = string.pack, string.unpack, string.format, string.sub
 local pointers = setmetatable({}, {__mode = "k"})
 local zero_float_pointer = make_pointer()
+local zero_int_pointer = make_pointer()
 pointers[zero_float_pointer] = 0.0
+pointers[zero_int_pointer] = 0
 local to_number, iterate = tonumber, ipairs
 
 local function native_error(hash, message)
@@ -47,6 +50,17 @@ local function string_argument(value, hash, index)
 end
 
 local function convert_result(hash, result, declared_type, requested_type)
+    if requested_type == result_object then
+        if declared_type == nil then
+            native_error(hash, "undocumented natives cannot return an object")
+        end
+        if declared_type ~= "object" then native_error(hash, "result type is not an object") end
+        return result
+    end
+    if requested_type == result_vector then
+        if declared_type ~= "vector" then native_error(hash, "result type is not a vector") end
+        return result
+    end
     if requested_type == result_string then
         if declared_type ~= nil and declared_type ~= "string" then
             native_error(hash, "result type is not a string")
@@ -55,8 +69,10 @@ local function convert_result(hash, result, declared_type, requested_type)
     end
 
     local word = result or 0
-    if declared_type == "string" then
+    if declared_type == "string" or declared_type == "object" then
         word = result ~= nil and 0xdeadbeef7fedcafe or 0
+    elseif declared_type == "vector" then
+        word = float_bits(result.x) ~= 0 and 0xdeadbeef7fedcafe or 0
     elseif declared_type == "float" then
         word = float_bits(result)
     elseif declared_type == "int32" or declared_type == "float_bits" then
@@ -84,7 +100,8 @@ local function invoke_general(hash, ...)
     local outputs
     for index = 1, raw.n do
         local value = raw[index]
-        if value == result_integer or value == result_long or value == result_float or value == result_string then
+        if value == result_integer or value == result_long or value == result_float or
+            value == result_string or value == result_vector or value == result_object then
             requested_type = value
         elseif value == return_anyway then
             return_result = true
@@ -105,7 +122,8 @@ local function invoke_general(hash, ...)
     if outputs then
         for _, output in iterate(outputs) do
             local slot = output[1]
-            if sub(argument_types, slot, slot) == "p" then args[slot] = output end
+            local expected = sub(argument_types, slot, slot)
+            if expected == "p" or expected == "P" then args[slot] = output end
         end
     end
     local pointer_count = 0
@@ -115,6 +133,11 @@ local function invoke_general(hash, ...)
             args[index] = string_argument(args[index], hash, index - 1)
         elseif expected == "p" then
             if args[index] == nil or kind(args[index]) ~= "table" then
+                native_error(hash, format("arg[%d]: expected pointer", index - 1))
+            end
+            pointer_count = pointer_count + 1
+        elseif expected == "P" and args[index] ~= nil then
+            if kind(args[index]) ~= "table" then
                 native_error(hash, format("arg[%d]: expected pointer", index - 1))
             end
             pointer_count = pointer_count + 1
@@ -130,8 +153,12 @@ local function invoke_general(hash, ...)
     else
         local values = pack_args(handler(args[1]))
         result = values[1]
-        for index = 2, #argument_types do
-            args[index][2] = values[index]
+        if pointer_count == #argument_types - 1 then
+            for index = 2, #argument_types do
+                if values[index] ~= nil or sub(argument_types, index, index) == "p" then
+                    args[index][2] = values[index]
+                end
+            end
         end
     end
     local returned = {}
@@ -152,7 +179,18 @@ return {
     ResultAsLong = function() return result_long end,
     ResultAsFloat = function() return result_float end,
     ResultAsString = function() return result_string end,
+    ResultAsVector = function() return result_vector end,
+    ResultAsObject = function() end,
+    ResultAsObject2 = function() return result_object end,
     ReturnResultAnyway = function() return return_anyway end,
+    PointerValueInt = function() return zero_int_pointer end,
+    PointerValueIntInitialized = function(value)
+        local pointer = make_pointer()
+        local word = to_integer(value) or 0
+        word = word & 0xffffffff
+        pointers[pointer] = word >= 0x80000000 and word - 0x100000000 or word
+        return pointer
+    end,
     PointerValueFloat = function() return zero_float_pointer end,
     PointerValueFloatInitialized = function(value)
         local pointer = make_pointer()
