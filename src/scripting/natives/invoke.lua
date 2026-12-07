@@ -1,4 +1,4 @@
-local natives, markers, data_metafield, make_dispatch, fast, make_pointer = ...
+local natives, markers, data_metafield, make_dispatch, fast, make_pointer, vector_components = ...
 local result_integer, result_long, result_float, result_string, result_vector, result_object, return_anyway =
     table.unpack(markers)
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
@@ -112,7 +112,22 @@ local function invoke_general(hash, ...)
                 outputs = outputs or {}
                 outputs[#outputs + 1] = {count, pointers[value]}
             else
-                args[count] = argument(value, hash)
+                local components
+                local value_type = kind(value)
+                if value_type == "vector2" or value_type == "vector3" or value_type == "vector4" or value_type == "quat" then
+                    components = pack_args(vector_components(value))
+                end
+                if components and components.n > 0 then
+                    if count + components.n - 1 > 32 then
+                        native_error(hash, "too many arguments")
+                    end
+                    for component = 1, components.n do
+                        args[count + component - 1] = components[component]
+                    end
+                    count = count + components.n - 1
+                else
+                    args[count] = argument(value, hash)
+                end
             end
         end
     end

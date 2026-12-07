@@ -1399,3 +1399,30 @@ three status routes and checks that the token stays out of them. The test
 checks the legacy datagram and source port, and triggers a second HTTP and UDP
 heartbeat through the console. Supported Cfx registration and public
 listing visibility remain open.
+
+## OneSync RPC hash dispatch
+
+`Citizen.InvokeNative` dispatches the canonical server hashes for
+`SetEntityCoords`, `SetEntityHeading`, `SetEntityRotation`,
+`SetEntityVelocity`, `FreezeEntityPosition`, `AddPedDecorationFromHashes`,
+`SetPedHairTint`, and `AddBlipForArea`. The named Lua aliases retain their
+existing wrappers. The raw decoration hash uses the numeric native argument
+path directly. Vector arguments occupy consecutive native argument slots.
+
+The `native_bridge_rpc` fixture matched 26 of 26 Lua result cases on Windows
+FXServer 38781 and Rust with fixed OneSync slots and zero connected clients.
+Each hash was exercised with scalar arguments, no arguments, and an explicit
+integer result marker. The additional cases used a coordinate vector and
+strings passed directly to the decoration hash. The area-blip cases compare
+positive integer handles because handle allocation varies between processes.
+The ENet regression also checks the coordinate-vector and velocity payloads
+emitted for replicated entities after a hash call.
+
+Copy `tests/fixtures/native_bridge_rpc` to each server's resource directory,
+start it with OneSync enabled, and compare the ordered `BRIDGE-PROBE|` lines
+from the two server logs. The last line is the completion marker.
+
+A separate stock probe returned float zero for an initialized float pointer
+in `SetEntityHeading`'s scalar heading slot. Rust still echoes the pointer's
+initializer in that case. Live client effects and the original client hashes
+associated with the aliases remain open for this RPC family.
