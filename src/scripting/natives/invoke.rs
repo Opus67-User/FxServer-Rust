@@ -15,6 +15,8 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     ),
     (0x3ac9_0869, "DoesEntityExist", "n", "int32"),
     (0x0b1b_d08d, "GetEntityType", "n", "int32"),
+    (0x23b2_a641, "GetNetTypeFromEntity", "n", "int32"),
+    (0xa273_060e, "GetVehicleType", "n", "string"),
     (0xed4b_0486, "GetEntityRoutingBucket", "n", "int32"),
     (0x6e31_e993, "GetPlayerPed", "s", "int32"),
     (0x5244_1c34, "GetPlayerRoutingBucket", "s", "int32"),
