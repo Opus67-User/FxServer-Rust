@@ -130,6 +130,43 @@ fn matches_stock_native_object_result_markers() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_coordinate_result_shapes() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    resource(
+        &root.join("resources"),
+        "coords_probe",
+        include_str!("fixtures/onesync-entity-coordinates/probe.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['coords_probe']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    let log = wait_for_log(&mut server, &path, |log| log.contains("COORDS-PROBE|done"))?;
+    assert!(log.contains("COORDS-DETAIL|zero|0|0|0|0|0|0"));
+    let mut actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("COORDS-PROBE|"))
+        .map(str::to_owned)
+        .collect();
+    let reason = "result type is not a string";
+    writeln!(input, "coords_probe_error string-marker")?;
+    wait_for_log(&mut server, &path, |log| log.contains(reason))?;
+    actual.push(format!("COORDS-PROBE|string-marker|{reason}"));
+    let stock: Vec<_> = include_str!("fixtures/onesync-entity-coordinates/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, stock);
+    writeln!(input, "coords_probe_error missing")?;
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("Tried to access invalid entity: 187654")
+    })?;
+    Ok(())
+}
+
+#[test]
 fn matches_stock_state_bag_callbacks_across_resource_stop_and_start() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

@@ -6,6 +6,7 @@ use super::{
     arguments::{c_string, scalar_argument, string_argument},
     events::Events,
     players::player_id,
+    vectors::Vector,
 };
 use crate::{
     hash::rage_hash,
@@ -58,6 +59,25 @@ pub(super) fn register(
             })?,
         )?;
     }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x1647_f1cb)?;
+    globals.raw_set(
+        "GetEntityCoords",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let position = if handle == 0 {
+                [0.0; 3]
+            } else {
+                read.as_ref()
+                    .and_then(|world| world.entity_coordinates(handle))
+                    .ok_or_else(|| {
+                        Error::runtime(format!("Tried to access invalid entity: {handle}"))
+                    })?
+            };
+            Ok(Vector::xyz(position))
+        })?,
+    )?;
 
     let read = world.clone();
     let slot = scalar_argument(lua, 0x23b2_a641)?;
