@@ -1,3 +1,5 @@
+mod connection;
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -10,7 +12,8 @@ use tokio::sync::mpsc;
 use crate::{
     config::{SharedStartupState, StartupState},
     server::{
-        ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
+        ClientEvent, ConnectionRequest, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD,
+        MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
     },
 };
 
@@ -44,6 +47,7 @@ pub(in crate::scripting) struct Events {
     routes: RefCell<HashMap<Vec<u8>, Vec<Route>>>,
     frames: RefCell<Vec<bool>>,
     last_canceled: Cell<bool>,
+    connecting: RefCell<Vec<Rc<RefCell<connection::Connection>>>>,
 }
 
 impl Events {
@@ -138,8 +142,51 @@ impl Events {
     }
 
     pub(in crate::scripting) fn trigger_network(&self, event: &ClientEvent) {
+        if matches!(
+            event.name.as_slice(),
+            b"playerConnecting" | b"playerJoining"
+        ) {
+            return;
+        }
         if let Err(error) = self.dispatch(&event.name, &event.payload, Some(event.source), None) {
             eprintln!("could not dispatch a client resource event: {error:#}");
+        }
+    }
+
+    pub(in crate::scripting) fn trigger_connecting(&self, request: ConnectionRequest) {
+        if request.notices.is_closed() {
+            return;
+        }
+        let name = request.name.clone();
+        let source = request.source;
+        let connection = connection::Connection::new(request);
+        let allowed = self
+            .dispatch_with(b"playerConnecting", true, None, |route| {
+                route.deliver_connecting(source, &name, &connection)
+            })
+            .unwrap_or(false);
+        connection.borrow_mut().dispatched(allowed);
+        if connection.borrow().active() {
+            self.connecting.borrow_mut().push(connection);
+        }
+    }
+
+    pub(in crate::scripting) fn reap_connections(&self) {
+        self.connecting
+            .borrow_mut()
+            .retain(|connection| connection.borrow().active());
+    }
+
+    pub(in crate::scripting) fn trigger_joining(&self, source: u16, previous: u32) {
+        let event = b"playerJoining";
+        let arguments = rmp_serde::to_vec(&(previous.to_string(),));
+        let result = arguments.map_err(Error::external).and_then(|payload| {
+            self.dispatch_with(event, true, None, |route| {
+                route.deliver_internal(event, &payload, source)
+            })
+        });
+        if let Err(error) = result {
+            eprintln!("could not dispatch playerJoining: {error:#}");
         }
     }
 
@@ -178,6 +225,18 @@ impl Events {
         source: Option<u16>,
         owner: Option<&str>,
     ) -> mlua::Result<bool> {
+        self.dispatch_with(event, source.is_none(), owner, |route| {
+            route.deliver(event, payload, source)
+        })
+    }
+
+    fn dispatch_with(
+        &self,
+        event: &[u8],
+        local: bool,
+        owner: Option<&str>,
+        deliver: impl Fn(&Route) -> mlua::Result<()>,
+    ) -> mlua::Result<bool> {
         {
             let mut frames = self.frames.borrow_mut();
             if frames.len() >= MAX_DISPATCH_DEPTH {
@@ -188,7 +247,7 @@ impl Events {
         if !event.starts_with(b"__cfx_nui:") {
             let deliveries = {
                 let routes = self.routes.borrow();
-                [source.is_none().then_some(b"*".as_slice()), Some(event)]
+                [local.then_some(b"*".as_slice()), Some(event)]
                     .into_iter()
                     .flatten()
                     .filter_map(|name| routes.get(name))
@@ -197,7 +256,7 @@ impl Events {
                     .collect::<Vec<_>>()
             };
             for entry in deliveries {
-                if let Err(error) = entry.deliver(event, payload, source) {
+                if let Err(error) = deliver(&entry) {
                     eprintln!(
                         "resource {:?} could not deliver an event: {error:#}",
                         entry.resource
@@ -219,7 +278,6 @@ impl Route {
         let Some(lua) = self.handler.weak_lua().try_upgrade() else {
             return Ok(());
         };
-        let globals = lua.globals();
         let name = lua.create_string(event)?;
         let (args, count) = if source.is_some() {
             if self.network_names.raw_get::<Option<bool>>(&name)? != Some(true) {
@@ -230,6 +288,61 @@ impl Route {
         } else {
             (messagepack::unpack(&lua, payload)?, None)
         };
+        self.deliver_arguments(&lua, event, name, args, count, source.map(u32::from))
+    }
+
+    fn deliver_internal(&self, event: &[u8], payload: &[u8], source: u16) -> mlua::Result<()> {
+        if !self.active.get() {
+            return Ok(());
+        }
+        let Some(lua) = self.handler.weak_lua().try_upgrade() else {
+            return Ok(());
+        };
+        let args = messagepack::unpack(&lua, payload)?;
+        self.deliver_arguments(
+            &lua,
+            event,
+            lua.create_string(event)?,
+            args,
+            None,
+            Some(u32::from(source)),
+        )
+    }
+
+    fn deliver_connecting(
+        &self,
+        source: u32,
+        name: &str,
+        connection: &Rc<RefCell<connection::Connection>>,
+    ) -> mlua::Result<()> {
+        if !self.active.get() {
+            return Ok(());
+        }
+        let Some(lua) = self.handler.weak_lua().try_upgrade() else {
+            return Ok(());
+        };
+        let event = b"playerConnecting";
+        let arguments = connection::arguments(&lua, &self.resource, name, connection)?;
+        self.deliver_arguments(
+            &lua,
+            event,
+            lua.create_string(event)?,
+            Value::Table(arguments),
+            Some(3),
+            Some(source),
+        )
+    }
+
+    fn deliver_arguments(
+        &self,
+        lua: &Lua,
+        event: &[u8],
+        name: LuaString,
+        args: Value,
+        count: Option<usize>,
+        source: Option<u32>,
+    ) -> mlua::Result<()> {
+        let globals = lua.globals();
         let previous = globals.raw_get::<Value>("source")?;
         if let Some(source) = source {
             globals.raw_set("source", source)?;

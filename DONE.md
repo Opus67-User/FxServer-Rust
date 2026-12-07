@@ -96,6 +96,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Client sessions and resource delivery
 
+- [x] Implement local `playerConnecting` cancellation, progress and handover from multiple resources, and the temporary-to-final ID transition through `playerJoining`. Compare acceptance and rejection with FXServer 38781. [Local admission comparison](docs/native-compatibility.md#local-player-connection-deferrals)
+
 - [x] Bind local UDP discovery alongside HTTP and validate the first FiveM client request in the Rust server. Check discovery fields and admission responses through the CLI.
 - [x] Establish a one-player loopback FiveM session from `initConnect` through resource download, ENet, and spawn using a real Windows client. [Live verification](docs/local-fivem-session.md)
 - [x] Verify two live GTA V Legacy 3258 clients spawn and observe each other through the Rust LAN server. [Live verification](docs/local-fivem-session.md#two-client-multiplayer-verification)

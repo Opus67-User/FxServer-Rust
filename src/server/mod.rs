@@ -25,8 +25,8 @@ pub(crate) use onesync::{
     ClientStateBagWrite, OrphanMode, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent,
 };
 pub(crate) use script_events::{
-    ClientEvent, EntityRpc, EntityRpcOperation, IncomingEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD,
-    MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
+    ClientEvent, ConnectionNotice, ConnectionRequest, EntityRpc, EntityRpcOperation, IncomingEvent,
+    MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
 };
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
@@ -80,7 +80,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let (incoming, client_events) = mpsc::channel(64);
     let (server_events, outgoing) = mpsc::channel(64);
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
-        incoming,
+        incoming: incoming.clone(),
         outgoing,
         state: state.clone(),
     });
@@ -135,7 +135,8 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
                 packages,
                 state.clone(),
             ))
-            .layer(axum::Extension(resource_http_tx));
+            .layer(axum::Extension(resource_http_tx))
+            .layer(axum::Extension(incoming));
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
             println!(

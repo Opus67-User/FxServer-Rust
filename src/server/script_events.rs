@@ -18,11 +18,28 @@ pub(crate) struct ClientEvent {
 
 pub(crate) enum IncomingEvent {
     Resource(ClientEvent),
+    Connecting(ConnectionRequest),
+    PlayerJoining {
+        source: u16,
+        previous: u32,
+    },
     Game {
         name: &'static [u8],
         arguments: Vec<u8>,
         relay: GameEventRelay,
     },
+}
+
+pub(crate) struct ConnectionRequest {
+    pub(crate) source: u32,
+    pub(crate) name: String,
+    pub(crate) notices: mpsc::Sender<ConnectionNotice>,
+    pub(crate) finish: mpsc::OwnedPermit<ConnectionNotice>,
+}
+
+pub(crate) enum ConnectionNotice {
+    Progress(String),
+    Finished(Result<serde_json::Map<String, serde_json::Value>, String>),
 }
 
 pub(crate) struct GameEventRelay {

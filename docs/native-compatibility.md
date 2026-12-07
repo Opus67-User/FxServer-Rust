@@ -1439,3 +1439,60 @@ A separate stock probe returned float zero for an initialized float pointer
 in `SetEntityHeading`'s scalar heading slot. Rust still echoes the pointer's
 initializer in that case. Live client effects and the original client hashes
 associated with the aliases remain open for this RPC family.
+
+## Local player connection deferrals
+
+Loopback `initConnect` dispatches the server-side `playerConnecting` event
+after request validation and before issuing a session token. The temporary
+numeric `source` starts at 65,536. Lua can query its player name, GUID,
+endpoint and IP identifier. An event cancellation rejects the request,
+with the reason supplied by `setKickReason` when present. Deferred
+requests stream protocol version 2 progress records, wait for the pending
+resources to finish and include handover data in the acceptance reply.
+The ENet join carries the temporary ID into `playerJoining(oldID)` with
+the final player ID as its numeric `source`.
+
+This follows the pinned [admission path][admission-reference] and
+[deferral callbacks][deferral-reference]. The temporary reservation is
+released when the HTTP response ends or the client closes the connection.
+The local server bounds simultaneous attempts by session capacity and
+expires deferrals after 120 seconds. Deferred responses send a null-message
+heartbeat when no progress arrives for a second.
+
+The fixture in `tests/fixtures/player_connecting` matched 15 ordered JSON
+records across seven HTTP cases on Windows FXServer 38781 and Rust.
+It checks immediate acceptance, default and custom cancellation,
+immediate handover, deferred acceptance, deferred rejection, and combined
+progress and handover from two resources. Each initial callback observed
+a numeric temporary source and could read its player name. The comparison
+replaces each random acceptance token with a boolean indicating its
+presence. The Rust integration test also closes a request during deferral
+and verifies that a new request can reuse the same GUID before the
+abandoned callback finishes.
+
+Install the `primary` and `secondary` fixture resources, start them in
+that order, and use loopback listeners and 12 slots on both servers.
+Use GTA V build 3889, legacy fixed-slot OneSync, and disable population.
+For stock, enable `sv_lan`. For Rust, enable `local_game` and
+`local_onesync` with the regular dictionary. Run
+`python -B tests/fixtures/player_connecting/probe.py PORT` once against
+each fresh server and compare the JSON documents. Restart the servers
+before rerunning with the same test GUIDs. Run
+`cargo test --locked streams_connection_deferrals_and_releases_abandoned_requests`
+for the Rust cleanup check.
+
+Two live GTA V Legacy 3889 clients per server also matched both
+`playerJoining` records after a deferred admission. The fixture checks that
+the final `source` is numeric, `oldID` is a string, the IDs differ, and
+`oldID` maps to the name returned during `playerConnecting`. It also
+checks that the final source resolves to the same player name. Connect
+both clients after startup and compare the two `ADMISSION-JOIN|` lines.
+Use the normal stock spawn resource or stage the repository's local
+`spawn.lua` in a separate client resource when also checking spawn.
+
+Adaptive Cards and their submission callbacks remain open. Local deferrals
+do not enable signed Cfx.re admission. Drop callbacks, server-initiated
+disconnects, and full player-registry parity remain separate work.
+
+[admission-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp
+[deferral-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ClientDeferral.cpp
