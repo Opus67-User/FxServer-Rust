@@ -145,7 +145,7 @@ claiming an item.
 - [ ] Compare boat, aircraft, trailer, train, object and door clones with stock clients. Check linked train carriages, controller changes and removal. [Implemented clone schemas](docs/onesync-server-entities.md)
 - [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
 - [ ] Compare culling overrides against stock while crossing the distance and bucket boundaries. Verify the world-grid exception. [Local Lua and clone checks](docs/onesync-wire.md#culling-overrides)
-- [ ] Compare population deltas and bucket transitions, including occupied vehicles and disabled population, with stock clients. [Population wire evidence](docs/local-onesync.md) � [Lockdown branch ready for review](https://github.com/Pandatean/FxServer-Rust/commit/8b2924f)
+- [ ] Compare population deltas and bucket transitions, including occupied vehicles and disabled population, with stock clients. [Population wire evidence](docs/local-onesync.md) · [Lockdown branch ready for review](https://github.com/Pandatean/FxServer-Rust/commit/8b2924f)
 - [ ] Compare GTA V network array updates with stock clients. Local ENet tests covered late join, binary payloads, bucket isolation and release on disconnect. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Extend the OneSync RPC bridge beyond the existing `CreateVehicle` path. Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
 
@@ -164,7 +164,7 @@ claiming an item.
 ### Protocol modes and live verification
 
 - [ ] Compare the pinned OneSync mode negotiation and the corresponding slot and object-ID widths. Verify legacy, non-big and big behavior where stock supports it, including player scoping, join/leave notifications, and capacity. Run real clients in each advertised mode. [Connection method][upstream-connect] · [OneSync state][upstream-onesync]
-- [ ] Verify the negotiated clone acknowledgment styles. Compare the current NAK path and any added ARQ path under lost create, update, removal, and multipart frames. Verify bounded recovery, network ID reuse, and duplicate handling with a repeatable two-client impairment fixture. [OneSync state][upstream-onesync] · [Rust wire notes](docs/onesync-wire.md)
+- [ ] Compare the clone acknowledgment styles with two stock GTA V clients under induced packet loss. Local NAK tests cover missing fragments, updates and removals, stale acknowledgments, scope events and ID reuse. [Recovery tests](docs/onesync-wire.md)
 - [ ] Run the local Lua gameplay fixture on stock Windows FXServer 38781 with equivalent spawn, OneSync, and resource settings. Compare ordered results for event delivery, vehicle creation, bucket reentry, state bags, cancellation, and owner disconnect. [Gameplay probe](docs/onesync-lua-gameplay.md)
 
 ## Script HTTP, public status, and diagnostics
