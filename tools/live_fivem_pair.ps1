@@ -11,7 +11,9 @@ param(
     [switch]$VerifyPistol,
     [switch]$VerifyPistolDamage,
     [switch]$VerifyClothing,
-    [switch]$VerifyLuaGameplay
+    [switch]$VerifyLuaGameplay,
+    [ValidateSet('Fixed', 'Big')]
+    [string]$ExpectedSlotMode
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,6 +59,7 @@ function Get-LegacyClient {
         Offset = $log.Length
         Stage = 'waiting for connect'
         PlayerId = 0
+        SlotId = $null
         Observed = [System.Collections.Generic.HashSet[int]]::new()
         Measurements = @{}
     }
@@ -119,7 +122,8 @@ function Update-ClientState {
                 $Client.Stage = 'HTTP handshake'
             }
             'Received connectOK: ServerID ([0-9]+), SlotID ([0-9]+), HostID ([0-9]+)' {
-                $Client.Stage = "ENet connected as player $($Matches[1]) with host $($Matches[3])"
+                $Client.SlotId = [int]$Matches[2]
+                $Client.Stage = "ENet connected as player $($Matches[1]) in slot $($Matches[2]) with host $($Matches[3])"
             }
             'HostState transitioning from HS_[A-Z_]+ to (HS_[A-Z_]+)' {
                 $Client.Stage = $Matches[1]
@@ -230,10 +234,25 @@ if ($env:FXSERVER_PLAYERS_TOKEN) {
     }
 }
 
+if ($ExpectedSlotMode) {
+    if ($null -eq $first.SlotId -or $null -eq $second.SlotId) {
+        throw 'Both clients need a recorded connectOK slot to verify the slot mode.'
+    }
+    if ($ExpectedSlotMode -eq 'Big' -and ($first.SlotId -ne 128 -or $second.SlotId -ne 128)) {
+        throw "Big mode expected virtual slot 128 on both clients. Got $($first.SlotId) and $($second.SlotId)."
+    }
+    if ($ExpectedSlotMode -eq 'Fixed' -and ($first.SlotId -eq $second.SlotId -or
+        $first.SlotId -gt 128 -or $second.SlotId -gt 128)) {
+        throw "Fixed-slot mode expected distinct slots at or below 128. Got $($first.SlotId) and $($second.SlotId)."
+    }
+}
+
 $result = [ordered]@{
     Server = $gameAddress.ToString()
     PrimaryPlayerId = $first.PlayerId
     SecondaryPlayerId = $second.PlayerId
+    PrimarySlotId = $first.SlotId
+    SecondarySlotId = $second.SlotId
     MutualVisibility = $true
 }
 

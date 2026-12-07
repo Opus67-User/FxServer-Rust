@@ -39,9 +39,10 @@ or retried creation.
 
 Run `cargo test --locked server::onesync::replication` to reproduce
 the deterministic wire tests. They exercise local NAK recovery
-without launching a GTA V client. Stock Windows FXServer 38781 under
-packet loss and positive-acknowledgment mode are separate open
-verification targets.
+without launching a GTA V client. The
+[live protocol comparison](#live-protocol-and-acknowledgment-comparison)
+covers both stock acknowledgment styles under loss. The Rust server
+uses NAK for the local OneSync mode.
 [Pinned server NAK handling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L4353) ·
 [Pinned NAK packet declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/GameStateNAck.h)
 
@@ -83,8 +84,46 @@ vehicle-component request and reply.
 [Pinned event readers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L5097)
 
 Big mode still requires per-recipient player slot and name announcements,
-scoped slot reuse, and larger capacity verification. Stock Windows FXServer
-38781 and GTA V 3889 connection tests and ARQ remain open.
+scoped slot reuse, and larger capacity verification in Rust. See the
+[live mode results](#live-protocol-and-acknowledgment-comparison) for stock
+FXServer 38781 and GTA V Legacy 3889.
+
+## Live protocol and acknowledgment comparison
+
+Two GTA V Legacy 3889 clients ran the same
+[Lua gameplay resource](../tests/fixtures/onesync_lua_events/) in stock
+FXServer 38781 big mode with `onesync_automaticResend false` (NAK) and
+`true` (ARQ). Both clients received slot 128 in `connectOK`, spawned,
+and observed each other in both runs. Both runs completed the targeted
+round trips and broadcast, vehicle creation, bucket isolation and
+reentry, all three state bags, and cancellation and removal of the
+rejected vehicle in the same server-side order.
+
+The direct Rust and stock fixed-slot runs used slots 128 and 127 and
+kept distinct player IDs. To reproduce stock fixed-slot mode on build
+38781, set `+set onesync legacy +set onesync_enableInfinity false
++set onesync_enableBeyond false` on the command line. In this build,
+`onesync legacy` alone retains the default Infinity setting. Use
+`-ExpectedSlotMode Fixed` with the live pair helper. The Rust local
+preset uses fixed slots.
+
+The loopback proxy used 18 ms delay, 4 ms jitter, 3% random loss and
+45 ms burst windows every 1,800 ms with seed 3889. At the final proxy
+samples, NAK forwarded 10,258 datagrams and dropped 578, 250 during
+bursts. ARQ forwarded 10,141 and dropped 561, 235 during bursts. These
+are whole-session proxy counters. They include connection traffic and
+the observation window after the gameplay checks.
+
+To repeat, use the same spawn resource and disable ambient population.
+Set `sv_endpoints` to the loopback proxy address on stock so ENet
+crosses the proxy. Use separate ports for the proxy and the server:
+
+```powershell
+python -B tests/fixtures/local_onesync/udp_delay.py --port 30145 --backend-port 30146 --delay 18 --jitter 4 --loss 3 --burst-every-ms 1800 --burst-duration-ms 45 --seed 3889
+pwsh -NoProfile -File tools/live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30145 -ExpectedGameBuild 3889 -ExpectedSlotMode Big -VerifyLuaGameplay
+```
+
+[Stock acknowledgment implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp)
 
 ## Client dictionary
 
