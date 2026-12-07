@@ -68,6 +68,10 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Native call bridge, console, and storage
 
+- [x] Match OneSync colshape enter and exit delivery against FXServer 38781 with two connected GTA V clients. [Live colshape behavior](docs/native-compatibility.md#live-colshape-events)
+
+- [x] Add eight canonical OneSync RPC hashes for entity transforms, freezing, ped decoration, hair tint, and area blips. Match 26 Lua result cases against FXServer 38781. [RPC hash dispatch](docs/native-compatibility.md#onesync-rpc-hash-dispatch)
+
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
 - [x] Add 23 colshape instantiation, geometry, and query natives with float pointer results for the getters. [Colshape comparison](docs/native-compatibility.md#colshape-natives)

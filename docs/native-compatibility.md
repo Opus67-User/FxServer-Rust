@@ -957,8 +957,21 @@ The [pinned FXServer entity feed](https://github.com/citizenfx/fivem/blob/8cbec3
 samples entity positions and forwards enter and exit callbacks. Rust runs
 shape comparisons from the script tick and caps one pass at 4,096 transitions.
 The current feed uses the decoded clone position for players, peds, cars,
-and bikes. Attachment-relative positions and GTA V client comparison
-remain open.
+and bikes. Attachment-relative positions remain open.
+
+On Windows, FXServer 38781 and Rust each received four matching callbacks
+from two GTA V Legacy build 3889 clients in fixed-slot OneSync sessions.
+Each client moved its player ped into and then out of an 8-meter sphere.
+The Lua fixture verified that each callback carried the matching player
+ped handle and sphere ID. The event order matched on both servers.
+
+Install `tests/fixtures/onesync_colshape_events` on both servers, enable
+OneSync with fixed slots, and disable population. On stock, place
+`src/server/client_resources/spawn.lua` in the fixture resource and load it
+before `client.lua`. Rust serves its local spawn resource when `local_game`
+is enabled. Start the fixture, connect two Legacy build 3889 clients to each
+server in turn, and compare the ordered `COLSHAPE-PROBE|` lines through
+`complete`.
 
 Run `cargo test --locked replicated_positions_drive_colshape_lua_events_and_owner_cleanup`
 to feed automobile clone updates into two Lua resources. The test checks
@@ -1399,3 +1412,30 @@ three status routes and checks that the token stays out of them. The test
 checks the legacy datagram and source port, and triggers a second HTTP and UDP
 heartbeat through the console. Supported Cfx registration and public
 listing visibility remain open.
+
+## OneSync RPC hash dispatch
+
+`Citizen.InvokeNative` dispatches the canonical server hashes for
+`SetEntityCoords`, `SetEntityHeading`, `SetEntityRotation`,
+`SetEntityVelocity`, `FreezeEntityPosition`, `AddPedDecorationFromHashes`,
+`SetPedHairTint`, and `AddBlipForArea`. The named Lua aliases retain their
+existing wrappers. The raw decoration hash uses the numeric native argument
+path directly. Vector arguments occupy consecutive native argument slots.
+
+The `native_bridge_rpc` fixture matched 26 of 26 Lua result cases on Windows
+FXServer 38781 and Rust with fixed OneSync slots and zero connected clients.
+Each hash was exercised with scalar arguments, no arguments, and an explicit
+integer result marker. The additional cases used a coordinate vector and
+strings passed directly to the decoration hash. The area-blip cases compare
+positive integer handles because handle allocation varies between processes.
+The ENet regression also checks the coordinate-vector and velocity payloads
+emitted for replicated entities after a hash call.
+
+Copy `tests/fixtures/native_bridge_rpc` to each server's resource directory,
+start it with OneSync enabled, and compare the ordered `BRIDGE-PROBE|` lines
+from the two server logs. The last line is the completion marker.
+
+A separate stock probe returned float zero for an initialized float pointer
+in `SetEntityHeading`'s scalar heading slot. Rust still echoes the pointer's
+initializer in that case. Live client effects and the original client hashes
+associated with the aliases remain open for this RPC family.

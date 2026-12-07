@@ -105,6 +105,19 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "nn",
         "void",
     ),
+    (0xdf70_b41b, "SetEntityCoords", "nnnnnnnn", "void"),
+    (0xe0ff_064d, "SetEntityHeading", "nn", "void"),
+    (0x0a34_5efe, "SetEntityRotation", "nnnnnn", "void"),
+    (0xff5a_1988, "SetEntityVelocity", "nnnn", "void"),
+    (0x65c1_6d57, "FreezeEntityPosition", "nn", "void"),
+    (
+        super::entity_rpc::PED_DECORATION_HASH,
+        "AddPedDecorationFromHashes",
+        "nnn",
+        "void",
+    ),
+    (0xa23f_e32c, "SetPedHairTint", "nnn", "void"),
+    (0x6228_f159, "AddBlipForArea", "nnnnn", "int32"),
     (0xdd75_460a, "CreateVehicle", "nnnnnnn", "int32"),
     (
         super::state_bags::ADD_HANDLER,
@@ -355,6 +368,15 @@ pub(super) fn register(
     }
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
     let make_pointer = lua.create_function(|lua, ()| lua.create_userdata(ResultMarker))?;
+    let vector_components = lua.create_function(|_, data: mlua::AnyUserData| {
+        let Ok(vector) = data.borrow::<super::vectors::Vector>() else {
+            return Ok(mlua::MultiValue::new());
+        };
+        Ok(vector
+            .components()
+            .map(|value| mlua::Value::Number(f64::from(value)))
+            .collect())
+    })?;
     let citizen: Table = lua
         .load(include_str!("invoke.lua"))
         .set_name("Startup native invoker")
@@ -365,6 +387,7 @@ pub(super) fn register(
             make_dispatch,
             fast,
             make_pointer,
+            vector_components,
         ))?;
     globals.raw_set("Citizen", citizen)
 }
