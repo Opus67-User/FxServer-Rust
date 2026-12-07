@@ -82,6 +82,26 @@ recipient scope and replay for server-written values. Executable
 comparisons for client-originated writes and positive entity lookup
 remain pending.
 
+## Entity pool and type queries
+
+The Lua runtime exposes `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
+`GetNetTypeFromEntity`, and `GetVehicleType`. Pools return script handles
+in creation order and exclude removed entities. The ped pool includes
+player peds. Vehicle type results cover the automobile and bike clones
+currently decoded by the local server. The two type queries also accept
+their pinned hashes. Object clone decoding and populated object pools
+remain pending.
+
+Windows FXServer 38781 with OneSync off and Rust returned the same **two
+ordered records** for empty pools, the case-sensitive pool name, and
+zero-handle type results. The Rust replication test also passed two
+player-ped and two vehicle creation packets through the local clone
+handler. The Lua fixture checked exact pool membership, order, normalized
+and raw entity types, and positive state bag lookup. It verified that both
+of a peer's entries were gone after its removal. A populated comparison
+against the stock executable with real FiveM clients remains open.
+[Fixture and stock records](../tests/fixtures/onesync-entity-pools/)
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in
