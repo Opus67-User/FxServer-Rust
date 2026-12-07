@@ -93,6 +93,43 @@ fn listener(log: &str) -> Result<SocketAddr> {
 }
 
 #[test]
+fn matches_stock_native_object_result_markers() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    resource(
+        &root.join("resources"),
+        "object_results",
+        include_str!("fixtures/native-object-results/probe.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['object_results']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    let log = wait_for_log(&mut server, &path, |log| log.contains("OBJECT-PROBE|done"))?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("OBJECT-PROBE|"))
+        .collect();
+    let mut actual: Vec<_> = actual.into_iter().map(str::to_owned).collect();
+    for (label, reason) in [
+        ("integer-as-object", "result type is not an object"),
+        ("integer-as-vector", "result type is not a vector"),
+        ("object-as-string", "result type is not a string"),
+    ] {
+        writeln!(input, "object_result_mismatch {label}")?;
+        wait_for_log(&mut server, &path, |log| log.contains(reason))?;
+        actual.push(format!("OBJECT-PROBE|{label}|false|{reason}"));
+    }
+    let stock: Vec<_> = include_str!("fixtures/native-object-results/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, stock);
+    Ok(())
+}
+
+#[test]
 fn matches_stock_state_bag_callbacks_across_resource_stop_and_start() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

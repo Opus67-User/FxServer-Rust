@@ -640,6 +640,23 @@ inside each test instance.
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).
 
+#### Object results through the native bridge
+
+The bridge accepts `Citizen.ResultAsObject2` for the two command enumerators,
+`GetStateBagKeys`, `GetStateBagValue`, `GetAllPeds`,
+`GetAllVehicles`, and `GetGamePool`. The named functions and the hash
+dispatch use the same Lua representations. The legacy `ResultAsObject()`
+contributes no marker, as on the reference.
+
+The startup probe matched **15 ordered Windows FXServer 38781 records**.
+It checks command owner and arity, an empty result for a missing resource,
+state bag map values including an embedded NUL, missing entries, empty
+entity lists, implicit result words, and type mismatch diagnostics for
+string, vector, and object markers. A separate local replication test
+verifies that the populated ped and vehicle tables match the named queries.
+Vector-producing natives and the pinned aliases are tracked separately.
+[Fixture and stock records](../tests/fixtures/native-object-results/)
+
 ### Colshape natives
 
 The startup runtime shares a collision shape registry across Lua resources.
