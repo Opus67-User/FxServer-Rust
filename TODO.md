@@ -156,7 +156,7 @@ claiming an item.
 
 ### Network events and voice
 
-- [ ] Extend the stock comparison for registered client/server Lua events. Cover binary and nested MessagePack values, sender context, targeted delivery and broadcasts, rejection of unregistered events, ordering across yields, and stock rate-limit outcomes with two clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
+- [ ] Extend the stock comparison for registered client/server Lua events. Cover MessagePack, sender context, targeted delivery, broadcasts, registration, ordering and rate limits with two stock clients. [Local event budget evidence](docs/onesync-wire.md#regular-resource-event-limits) [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
 - [ ] Compare bidirectional latent event delivery with stock. Local ENet covers throttling, duplicate fragments, binary data and reconnect. [Local verification](docs/latent-resource-events.md)
 - [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. Compare additional callback families, request-control policy and blocking options with stock clients. [Local cancellable event verification](docs/onesync-game-events.md)
 - [ ] Integrate the built-in Mumble server with player sessions. Compare channel creation, mute changes, and reconnect cleanup with two voice-enabled clients. [Voice server natives][upstream-voice]

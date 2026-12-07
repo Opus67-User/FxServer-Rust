@@ -28,7 +28,7 @@ use super::{
     },
     script_events::{
         ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay, GameEvents,
-        IncomingEvent, ServerEvent, split_client_event,
+        IncomingEvent, ResourceEventDecision, ServerEvent, split_client_event,
     },
     sessions::{PlayerSnapshot, Sessions},
 };
@@ -175,6 +175,7 @@ struct GamePeer {
     last_frame: Instant,
     last_pistol_impact: Option<Instant>,
     script_budget: EventBudget,
+    latent_script_budget: EventBudget,
     latent: LatentPeer,
     game_event_budget: GameEventBudget,
     sent_bags: SentBags,
@@ -311,6 +312,7 @@ impl GameHost {
                             last_frame: Instant::now(),
                             last_pistol_impact: None,
                             script_budget: EventBudget::default(),
+                            latent_script_budget: EventBudget::default(),
                             latent: LatentPeer::default(),
                             game_event_budget: GameEventBudget::default(),
                             sent_bags: SentBags::default(),
@@ -574,12 +576,27 @@ impl GameHost {
         let Some((name, payload)) = split_client_event(body) else {
             return;
         };
-        if !self
-            .peers
-            .get_mut(&peer)
-            .is_some_and(|state| state.script_budget.consume(name.len() + payload.len()))
-        {
+        let Some(state) = self.peers.get_mut(&peer) else {
             return;
+        };
+        match state
+            .script_budget
+            .consume(Instant::now(), name.len() + payload.len())
+        {
+            ResourceEventDecision::Accept => {}
+            ResourceEventDecision::Throttle => return,
+            ResourceEventDecision::Flood => {
+                self.reject(peer, "Reliable network event overflow.");
+                return;
+            }
+            ResourceEventDecision::ByteLimit => {
+                let name = String::from_utf8_lossy(name);
+                self.reject(
+                    peer,
+                    &format!("Reliable network event size overflow: {name}"),
+                );
+                return;
+            }
         }
         if name == b"rustPistol:impact" {
             self.route_pistol_impact(peer, source, body);
@@ -638,17 +655,26 @@ impl GameHost {
             LatentReceive::Overflow(reason) => self.reject(peer, reason),
             LatentReceive::Data { ack, complete } => {
                 let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &ack);
-                if let Some((name, payload)) = complete
-                    && state.script_budget.consume(0)
-                    && let Some(events) = &self.script_events
-                {
-                    let _ = events
-                        .incoming
-                        .try_send(IncomingEvent::Resource(ClientEvent {
-                            source,
-                            name,
-                            payload,
-                        }));
+                let Some((name, payload)) = complete else {
+                    return;
+                };
+                match state.latent_script_budget.consume(Instant::now(), 0) {
+                    ResourceEventDecision::Accept => {
+                        if let Some(events) = &self.script_events {
+                            let _ =
+                                events
+                                    .incoming
+                                    .try_send(IncomingEvent::Resource(ClientEvent {
+                                        source,
+                                        name,
+                                        payload,
+                                    }));
+                        }
+                    }
+                    ResourceEventDecision::Flood => {
+                        self.reject(peer, "Unreliable network event overflow.");
+                    }
+                    ResourceEventDecision::Throttle | ResourceEventDecision::ByteLimit => {}
                 }
             }
         }
@@ -1545,6 +1571,49 @@ mod tests {
             read_message(replacement.data()).unwrap().1,
             [4, 3, 0, 49, 0, 0, 0, 1, 0, 0, 0, 42]
         );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn disconnects_only_the_peer_exceeding_the_resource_event_byte_burst() {
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await.unwrap();
+        let server_address = server.local_addr().unwrap();
+        let sessions = Sessions::new(2);
+        let token = sessions.admit(local.into(), 42, "First".into()).unwrap();
+        let other_token = sessions.admit(local.into(), 43, "Second".into()).unwrap();
+        let task = tokio::spawn(
+            Transport::new(sessions.clone())
+                .with_onesync(Some(OneSync::for_test(2)))
+                .run(server, Discovery::new("OneSync", "", "", "2".into(), 0)),
+        );
+        let (mut client, peer) = connect_client(server_address, &token, 42).await;
+        next_kind(&mut client, HANDSHAKE).await;
+        let (mut other, _) = connect_client(server_address, &other_token, 43).await;
+        next_kind(&mut other, HANDSHAKE).await;
+        assert_eq!(sessions.connected_count(), 2);
+
+        let name = b"probe:size\0";
+        let payload = vec![0_u8; super::super::script_events::MAX_EVENT_PAYLOAD];
+        client
+            .peer_mut(peer)
+            .send(
+                GAME_CHANNEL,
+                &message(
+                    pistol::SERVER_EVENT,
+                    &[&(name.len() as u16).to_le_bytes(), name, &payload],
+                ),
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while sessions.connected_count() == 2 {
+                client.service().unwrap();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(sessions.connected_count(), 1);
         task.abort();
     }
 
