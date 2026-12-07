@@ -76,6 +76,7 @@ pub(super) fn register(
         ("GetEntityRotationVelocity", 0x9bf8_a73f, |entity| {
             entity.angular_velocity
         }),
+        ("GetEntityRotation", 0x8ff4_5b04, |entity| entity.rotation),
     ] {
         let read = world.clone();
         let slot = scalar_argument(lua, hash)?;
@@ -89,18 +90,32 @@ pub(super) fn register(
         )?;
     }
 
-    let read = world.clone();
-    let slot = scalar_argument(lua, 0x9e1e_4798)?;
-    globals.raw_set(
-        "GetEntitySpeed",
-        lua.create_function(move |_, handle: Value| {
-            let handle = slot.call::<i32>(handle)?;
-            let velocity =
-                entity(read.as_ref(), handle)?.map_or([0.0; 3], |entity| entity.velocity);
-            let [x, y, z] = velocity.map(f64::from);
-            Ok((x * x + y * y + z * z).sqrt() as f32)
-        })?,
-    )?;
+    for (name, hash, query) in [
+        (
+            "GetEntitySpeed",
+            0x9e1e_4798,
+            (|entity: ScriptEntity| {
+                let [x, y, z] = entity.velocity.map(f64::from);
+                (x * x + y * y + z * z).sqrt() as f32
+            }) as fn(ScriptEntity) -> f32,
+        ),
+        ("GetEntityHeading", 0x972c_c383, |entity| {
+            heading(entity.rotation[2])
+        }),
+        ("GetPedDesiredHeading", 0xc182_f76e, |entity| {
+            heading(entity.desired_heading)
+        }),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                Ok(entity(read.as_ref(), handle)?.map_or(0.0, query))
+            })?,
+        )?;
+    }
 
     let read = world.clone();
     let slot = scalar_argument(lua, 0x1647_f1cb)?;
@@ -352,4 +367,8 @@ pub(super) fn register(
 
 fn int(value: i32) -> Value {
     Value::Integer(i64::from(value))
+}
+
+fn heading(value: f32) -> f32 {
+    if value < 0.0 { value + 360.0 } else { value }
 }
