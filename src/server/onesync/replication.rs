@@ -14,7 +14,7 @@ use super::{
 
 mod health;
 mod schemas;
-use super::world::{Coordinates, EntityAdmissionError, EntityData, Health};
+use super::world::{Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health};
 use schemas::{AUTOMOBILE_TREE, BIKE_TREE, PED_TREE};
 
 const PLAYER_TYPE: u8 = 11;
@@ -931,6 +931,7 @@ struct SyncTree {
     schema: &'static Node,
     nodes: [Option<NodeData>; NODE_COUNT],
     health: Health,
+    flags: EntityFlags,
 }
 
 #[derive(Clone)]
@@ -941,6 +942,7 @@ struct NodeData {
 
 impl SyncTree {
     fn entity_data(&mut self, net_type: u8) -> EntityData {
+        self.update_flags(net_type);
         let is_vehicle = matches!(net_type, 0 | 1);
         let health_index = match net_type {
             0 | 1 => 14,
@@ -991,6 +993,44 @@ impl SyncTree {
             rotation,
             desired_heading,
             health: self.health,
+            flags: self.flags,
+        }
+    }
+
+    fn update_flags(&mut self, net_type: u8) {
+        let (physical, script, info, vehicle) = match net_type {
+            0 => (4, 6, Some(9), Some(5)),
+            1 => (3, 6, Some(9), Some(4)),
+            6 => (4, 7, Some(10), None),
+            _ => (3, 6, None, None),
+        };
+        let reader = |index: usize| self.nodes[index].as_ref().map(NodeData::reader);
+        if let Some(visible) = reader(physical).and_then(|mut bits| bits.read(1)) {
+            self.flags.visible = visible != 0;
+        }
+        if let Some(state) = reader(script).and_then(|mut bits| bits.read(2)) {
+            self.flags.uses_collision = state & 2 != 0;
+            self.flags.frozen = state & 1 != 0;
+        }
+        if let Some(info) = info {
+            let hash = reader(info).and_then(|mut bits| {
+                if bits.read(1)? != 0 {
+                    bits.read(32)
+                } else {
+                    Some(0)
+                }
+            });
+            let previous = self.flags.script_hash.unwrap_or_default();
+            self.flags.script_hash = Some(hash.map_or(previous, |value| value as u32));
+        }
+        if let Some(mut bits) = vehicle.and_then(reader)
+            && let Some(radio) = bits.read(7)
+            && let Some(state) = bits.read(5)
+        {
+            self.flags.radio_station = radio as u8;
+            self.flags.engine_running = state & 8 != 0;
+            self.flags.engine_starting = state & 4 != 0;
+            self.flags.handbrake = state & 1 != 0;
         }
     }
 
@@ -1185,6 +1225,7 @@ impl SyncTree {
             schema,
             nodes: [const { None }; NODE_COUNT],
             health: Health::default(),
+            flags: EntityFlags::default(),
         }
     }
 
@@ -1993,6 +2034,28 @@ mod tests {
         let mut vehicle_tree = SyncTree::empty(&AUTOMOBILE_TREE);
         set_position(&mut vehicle_tree, 16, 17, 510, false);
         vehicle_tree.nodes[14] = Some(vehicle_health());
+        vehicle_tree.nodes[4] = Some(NodeData {
+            bits: vec![0x80],
+            len: 5,
+        });
+        vehicle_tree.nodes[6] = Some(NodeData {
+            bits: vec![0x40],
+            len: 3,
+        });
+        let mut game_state = BitOutput::default();
+        game_state.write(7, 26);
+        game_state.write(5, 0b01001);
+        vehicle_tree.nodes[5] = Some(NodeData {
+            bits: game_state.bytes,
+            len: game_state.offset,
+        });
+        let mut info = BitOutput::default();
+        info.write(1, 1);
+        info.write(32, rage_hash("entity_pools".bytes()) as usize);
+        vehicle_tree.nodes[9] = Some(NodeData {
+            bits: info.bytes,
+            len: info.offset,
+        });
         let mut script_state = BitOutput::default();
         script_state.write(35, 0);
         script_state.write(1, 1);
@@ -2337,6 +2400,7 @@ mod tests {
                         rotation: [0.0; 3],
                         desired_heading: 0.0,
                         health: Health::default(),
+                        flags: EntityFlags::default(),
                     }
                 )
                 .is_err()

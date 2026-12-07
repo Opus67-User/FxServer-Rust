@@ -242,6 +242,21 @@ impl ScriptResources {
         self.registry.borrow().entries.get(name).cloned()
     }
 
+    fn name_for_script_hash(&self, script_hash: u32) -> Option<Rc<str>> {
+        let registry = self.registry.borrow();
+        registry.order.names().find_map(|name| {
+            let hash =
+                crate::hash::rage_hash(name.bytes().take(63).map(|byte| byte.to_ascii_lowercase()));
+            if hash != script_hash {
+                return None;
+            }
+            registry
+                .entries
+                .get_key_value(name)
+                .map(|(name, _)| Rc::clone(name))
+        })
+    }
+
     fn snapshot_count(&self) -> i32 {
         let registry = self.registry.borrow();
         let mut snapshot = self.snapshot.borrow_mut();

@@ -1,0 +1,9 @@
+FLAGS-PROBE|visible|false|0
+FLAGS-PROBE|collision-disabled|false|0
+FLAGS-PROBE|frozen|false|0
+FLAGS-PROBE|engine|false|0
+FLAGS-PROBE|starting|false|0
+FLAGS-PROBE|handbrake|false|0
+FLAGS-PROBE|radio|0|0
+FLAGS-PROBE|script|nil|nil
+FLAGS-PROBE|done
