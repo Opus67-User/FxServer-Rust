@@ -1,4 +1,5 @@
 const MAX_OBJECT_ID: u16 = (1 << 13) - 1;
+const MAX_EXTENDED_OBJECT_ID: u16 = u16::MAX - 1;
 const HIGHEST_SLOT: u8 = 128;
 const RESERVED_SLOT: u8 = 31;
 
@@ -11,16 +12,28 @@ pub(crate) struct ObjectIds {
 
 impl Default for ObjectIds {
     fn default() -> Self {
-        Self {
-            owners: vec![0; usize::from(MAX_OBJECT_ID) + 1].into_boxed_slice(),
-        }
+        Self::new(false)
+    }
+}
+
+pub(super) fn max_object_id(extended: bool) -> u16 {
+    if extended {
+        MAX_EXTENDED_OBJECT_ID
+    } else {
+        MAX_OBJECT_ID
     }
 }
 
 impl ObjectIds {
+    pub(super) fn new(extended: bool) -> Self {
+        Self {
+            owners: vec![0; usize::from(max_object_id(extended)) + 1].into_boxed_slice(),
+        }
+    }
+
     pub(super) fn remaining_share(&self, owner: u16, capacity: u16) -> usize {
         let granted = self.owners.iter().filter(|&&id| id == owner).count();
-        usize::from(MAX_OBJECT_ID / capacity).saturating_sub(granted)
+        ((self.owners.len() - 1) / usize::from(capacity)).saturating_sub(granted)
     }
 
     pub(super) fn grant(

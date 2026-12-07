@@ -316,7 +316,7 @@ fn packet_type(name: &str) -> u32 {
     rage_hash(name.bytes())
 }
 
-fn id_width(large_ids: bool) -> usize {
+pub(super) fn id_width(large_ids: bool) -> usize {
     if large_ids { 16 } else { 13 }
 }
 

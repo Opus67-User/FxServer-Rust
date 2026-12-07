@@ -11,6 +11,8 @@ use std::path::Path;
 
 use anyhow::Result;
 
+use crate::config::OneSyncSettings;
+
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 
 pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
@@ -22,35 +24,46 @@ pub(super) struct OneSync {
     replication: Replication,
     population: Option<population::Population>,
     player_capacity: u16,
+    extended_ids: bool,
 }
 
 impl OneSync {
     pub(super) fn new(
         dictionary_path: &Path,
-        population_enabled: bool,
+        settings: OneSyncSettings,
         player_capacity: u16,
     ) -> Result<Self> {
-        let mut replication = Replication::default();
+        let mut replication = Replication::new(settings.extended_ids);
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
         Ok(Self {
             dictionary: Dictionary::load(dictionary_path)?,
-            objects: ObjectIds::default(),
+            objects: ObjectIds::new(settings.extended_ids),
             replication,
-            population: population_enabled.then(population::Population::default),
+            population: settings.population.then(population::Population::default),
             player_capacity,
+            extended_ids: settings.extended_ids,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test(player_capacity: u16) -> Self {
+        Self::for_test_with_id_width(player_capacity, false)
+    }
+
+    #[cfg(test)]
+    pub(in crate::server) fn for_test_with_id_width(
+        player_capacity: u16,
+        extended_ids: bool,
+    ) -> Self {
         Self {
             dictionary: Dictionary::for_test(),
-            objects: ObjectIds::default(),
-            replication: Replication::default(),
+            objects: ObjectIds::new(extended_ids),
+            replication: Replication::new(extended_ids),
             population: None,
             player_capacity,
+            extended_ids,
         }
     }
 
@@ -91,14 +104,14 @@ impl OneSync {
     }
 
     pub(super) fn route(&mut self, player: u16, payload: &[u8]) -> Option<Vec<u8>> {
-        let packet = codec::decode_client(payload, false, &self.dictionary)?;
+        let packet = codec::decode_client(payload, self.extended_ids, &self.dictionary)?;
         let batch = self
             .replication
             .handle(player, packet, |id| self.objects.owns(player, id))?;
         for (object, owner) in batch.transfers {
             self.objects.transfer(object, player, owner);
         }
-        codec::encode_acks(batch.frame, &batch.acks, false)
+        codec::encode_acks(batch.frame, &batch.acks, self.extended_ids)
     }
 
     pub(super) fn game_event<'a>(
@@ -107,7 +120,7 @@ impl OneSync {
         target: u16,
         body: &'a [u8],
     ) -> Option<(&'a [u8], &'static str)> {
-        let event = events::GameEvent::read(body)?;
+        let event = events::GameEvent::read(body, codec::id_width(self.extended_ids))?;
         (sender != target
             && self.peers_share_bucket(sender, target)
             && event.targets(target)

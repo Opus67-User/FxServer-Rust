@@ -12,7 +12,7 @@ pub(super) struct GameEvent<'a> {
 }
 
 impl<'a> GameEvent<'a> {
-    pub(super) fn read(body: &'a [u8]) -> Option<Self> {
+    pub(super) fn read(body: &'a [u8], object_id_bits: usize) -> Option<Self> {
         let (&count, body) = body.split_first()?;
         let (targets, event) = body.split_at_checked(usize::from(count) * 2)?;
         let (header, data) = event.split_first_chunk::<7>()?;
@@ -38,7 +38,7 @@ impl<'a> GameEvent<'a> {
             if is_reply != 0 {
                 return None;
             }
-            Some(BitReader::new(data).read(13)? as u16)
+            Some(BitReader::new(data).read(object_id_bits)? as u16)
         } else {
             None
         };
@@ -68,14 +68,14 @@ mod tests {
         let mut bytes = vec![2, 20, 0, 20, 0];
         bytes.extend(rage_hash("REQUEST_CONTROL_EVENT".bytes()).to_le_bytes());
         bytes.extend([31, 0, 0, 0, 25 << 3]);
-        let request = GameEvent::read(&bytes).unwrap();
+        let request = GameEvent::read(&bytes, 13).unwrap();
         assert_eq!(request.vehicle, Some(25));
         assert!(request.targets(20));
         assert!(!request.targets(19));
         assert_eq!(request.event(), &bytes[5..]);
 
-        assert!(GameEvent::read(&bytes[..bytes.len() - 1]).is_none());
+        assert!(GameEvent::read(&bytes[..bytes.len() - 1], 13).is_none());
         bytes[11] = 2;
-        assert!(GameEvent::read(&bytes).is_none());
+        assert!(GameEvent::read(&bytes, 13).is_none());
     }
 }

@@ -34,16 +34,13 @@ use crate::{
 };
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
-    let mut onesync = if config.local_onesync {
+    let onesync_settings = config.onesync_settings();
+    let mut onesync = if let Some(settings) = onesync_settings {
         let path = config
             .onesync_dictionary
             .as_deref()
             .context("local_onesync requires an onesync_dictionary path")?;
-        Some(onesync::OneSync::new(
-            path,
-            config.local_onesync_population,
-            config.max_clients(),
-        )?)
+        Some(onesync::OneSync::new(path, settings, config.max_clients())?)
     } else {
         None
     };
@@ -91,8 +88,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         let app = status.merge(client::router(
             sessions.clone(),
             address,
-            config.local_onesync,
-            config.local_onesync_population,
+            onesync_settings,
             custom_resources,
         ));
         for listener in endpoints.tcp {

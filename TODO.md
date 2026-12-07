@@ -115,6 +115,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [ ] Run the native pistol damage probe against stationary, moving, and covered targets on direct and delayed connections. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Verify OneSync entity streaming, occupied vehicle migration on owner disconnect, and clone removal after burst loss with two live 3889 clients. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Observe multipart clone frames and recovery after fragment loss under population load. Verify that population coverage follows the player's vehicle during sustained driving. [Pending live verification](docs/local-onesync.md#pending-live-verification)
+- [x] Negotiate 13-bit or opt-in 16-bit object IDs in the fixed-slot local OneSync mode. Verify HTTP admission, object grants, client clones, and acknowledgments with ENet peers. [Mode and packet widths](docs/onesync-wire.md#mode-and-packet-widths)
 - [ ] Run the built-in outfit replication probe on two GTA V Legacy 3889 clients. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Verify OneSync spawn and mutual visibility on other supported GTA V builds.
 - [ ] Verify signed admission with a registered Cfx.re server and compare incompatible build or protocol responses and cleanup when a client cancels or loses the connection during setup. [Connection method][upstream-connect] · [Game server][upstream-game-server]

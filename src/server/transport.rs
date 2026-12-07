@@ -1322,6 +1322,186 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn uses_the_advertised_clone_width_in_admitted_onesync_sessions() -> Result<()> {
+        use crate::config::OneSyncSettings;
+        use std::{
+            io::{Read, Write},
+            net::TcpStream,
+        };
+        use tokio::net::TcpListener;
+
+        fn fields(iter: impl IntoIterator<Item = (usize, u64)>) -> Vec<u8> {
+            let mut bits = Vec::new();
+            let mut offset = 0_usize;
+            for (width, field) in iter {
+                for shift in (0..width).rev() {
+                    if offset.is_multiple_of(8) {
+                        bits.push(0);
+                    }
+                    bits[offset / 8] |= (((field >> shift) & 1) as u8) << (7 - offset % 8);
+                    offset += 1;
+                }
+            }
+            bits
+        }
+
+        fn read_bits(bytes: &[u8], offset: usize, width: usize) -> u64 {
+            (offset..offset + width).fold(0, |value, index| {
+                (value << 1) | u64::from((bytes[index / 8] >> (7 - index % 8)) & 1)
+            })
+        }
+
+        async fn admit(address: SocketAddr, guid: u64) -> Result<serde_json::Value> {
+            tokio::task::spawn_blocking(move || {
+                let mut stream = TcpStream::connect(address)?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let body = format!("method=initConnect&name=Probe{guid}&guid={guid}&protocol=12&gameName=gta5");
+                write!(stream, "POST /client HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
+                let mut response = String::new();
+                stream.read_to_string(&mut response)?;
+                let (_, body) = response.split_once("\r\n\r\n").context("missing HTTP response body")?;
+                Ok(serde_json::from_str(body)?)
+            }).await?
+        }
+
+        fn send_player(
+            client: &mut Host<StdUdpSocket>,
+            peer: PeerID,
+            object: u16,
+            width: usize,
+        ) -> Result<()> {
+            let tree = fields([(width, 5), (5, 25), (12, 0)]);
+            let packed = fields(
+                [
+                    (3, 1),
+                    (16, 14),
+                    (width, u64::from(object)),
+                    (32, 7),
+                    (4, 11),
+                    (12, tree.len() as u64),
+                ]
+                .into_iter()
+                .chain(tree.into_iter().map(|byte| (8, u64::from(byte))))
+                .chain([(3, 7)]),
+            );
+            let compressed = lz4_flex::block::compress(&packed);
+            let route = message(
+                "msgRoute",
+                &[
+                    &u16::MAX.to_le_bytes(),
+                    &((compressed.len() + 4) as u16).to_le_bytes(),
+                    &packet_type("netclones").to_le_bytes(),
+                    &compressed,
+                ],
+            );
+            client.peer_mut(peer).send(DATA_CHANNEL, &route)?;
+            client.flush();
+            Ok(())
+        }
+
+        for extended in [false, true] {
+            let local = Ipv4Addr::LOCALHOST;
+            let socket = UdpSocket::bind((local, 0)).await?;
+            let game_address = socket.local_addr()?;
+            let listener = TcpListener::bind((local, 0)).await?;
+            let http_address = listener.local_addr()?;
+            let sessions = Sessions::new(2);
+            let mut onesync = OneSync::for_test_with_id_width(2, extended);
+            if extended {
+                for _ in 0..128 {
+                    onesync.grant(99, 64);
+                }
+            }
+            let app = crate::server::client::router(
+                Some(sessions.clone()),
+                http_address,
+                Some(OneSyncSettings {
+                    extended_ids: extended,
+                    population: false,
+                }),
+                Default::default(),
+            );
+            let http = tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .await
+            });
+            let game = tokio::spawn(
+                Transport::new(sessions)
+                    .with_onesync(Some(onesync))
+                    .run(socket, Discovery::new("OneSync", "", "", "2".to_owned(), 0)),
+            );
+            let first_init = admit(http_address, 42).await?;
+            let second_init = admit(http_address, 43).await?;
+            for init in [&first_init, &second_init] {
+                assert_eq!(init["onesync"], true);
+                assert_eq!(init["onesync_big"], false);
+                assert_eq!(init["onesync_lh"], extended);
+                assert_eq!(init["maxClients"], 2);
+            }
+            let (mut first, first_peer) =
+                connect_client(game_address, first_init["token"].as_str().unwrap(), 42).await;
+            let (_, response) = next_kind(&mut first, HANDSHAKE).await;
+            assert!(
+                read_message(response.data())
+                    .unwrap()
+                    .1
+                    .starts_with(b" 1 -1 -1 128 ")
+            );
+            let (mut second, second_peer) =
+                connect_client(game_address, second_init["token"].as_str().unwrap(), 43).await;
+            let (_, response) = next_kind(&mut second, HANDSHAKE).await;
+            assert!(
+                read_message(response.data())
+                    .unwrap()
+                    .1
+                    .starts_with(b" 2 -1 -1 127 ")
+            );
+
+            let first_object = if extended { 8193_u16 } else { 1 };
+            let second_object = first_object + 64;
+            let width = if extended { 16 } else { 13 };
+            for (client, peer, object) in [
+                (&mut first, first_peer, first_object),
+                (&mut second, second_peer, second_object),
+            ] {
+                let (_, grant) = next_kind(client, packet_type("msgObjectIds")).await;
+                let [low, high] = (object - 1).to_le_bytes();
+                assert_eq!(
+                    read_message(grant.data()).unwrap().1,
+                    [1, 0, low, high, 63, 0]
+                );
+                send_player(client, peer, object, width)?;
+                let (channel, ack) = next_kind(client, packet_type("msgPackedAcks")).await;
+                assert_eq!(channel, DATA_CHANNEL);
+                let bits = lz4_flex::block::decompress(&ack.data()[12..], 64)?;
+                assert_eq!(
+                    bits,
+                    fields([(3, 1), (width, u64::from(object)), (16, 14), (3, 7)])
+                );
+            }
+
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let (_, frame) = next_kind(&mut second, packet_type("msgPackedClones")).await;
+                    let bits = lz4_flex::block::decompress(&frame.data()[12..], 16_384)?;
+                    if read_bits(&bits, 67, 3) == 1 {
+                        assert_eq!(read_bits(&bits, 70, width), u64::from(first_object));
+                        assert_eq!(read_bits(&bits, 70 + width, 16), 1);
+                        return Ok::<(), anyhow::Error>(());
+                    }
+                }
+            })
+            .await??;
+            game.abort();
+            http.abort();
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn serves_player_commands_and_resource_events_between_two_enet_clients() -> Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},
