@@ -43,7 +43,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 ## Resolve differences already measured
 
 - [x] Identify the stock system resources and document their roles, discovery, and source-backed startup conditions. [System resources](docs/native-compatibility.md#bundled-system-resources)
-- [ ] Decide which stock built-ins to ship and verify their lifecycle. Windows parity tests supply the stock system resource directory for discovery.
+- [x] Define the stock built-in distribution policy. Verify externally supplied chat startup, refresh, restart, and stop, and verify that JavaScript built-ins report an unsupported runtime and stay stopped. [System resources](docs/native-compatibility.md#bundled-system-resources)
 - [x] Match indexed enumeration and snapshot refresh timing after a live resource registry change. The stock and Rust snapshots retained their prior indexed entries until the next `GetNumResources` call. [Live registry probe](docs/native-compatibility.md#live-resource-kvp-lifecycle)
 - [x] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes. The same fixture matched Windows FXServer 38781 across all four paths. [Live probe](docs/native-compatibility.md#live-resource-kvp-lifecycle)
 - [x] Repeat the concurrent HTTP and native workloads on one host with the old optimized and current releases. [Repeat benchmark](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)

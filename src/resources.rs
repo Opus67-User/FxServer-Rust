@@ -9,7 +9,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::scripting::manifest::{self, Manifest};
+use crate::{
+    config::ServerConfig,
+    scripting::manifest::{self, Manifest},
+};
 
 pub(crate) use self::registry_order::RegistryOrder;
 
@@ -26,19 +29,43 @@ pub(crate) struct ResourceDefinition {
     pub(crate) metadata: Manifest,
     pub(crate) display_path: String,
     pub(crate) categories: Vec<String>,
+    pub(crate) system: bool,
 }
 
 impl ResourceCatalog {
     #[cfg(test)]
     pub(crate) fn discover(root: &Path) -> Result<Self> {
-        Self::discover_with_chat(root, true)
+        Self::discover_with_chat(root, None, true)
     }
 
-    pub(crate) fn discover_with_chat(root: &Path, use_system_chat: bool) -> Result<Self> {
+    pub(crate) fn from_config(config: &ServerConfig) -> Result<Self> {
+        Self::discover_with_chat(
+            &config.resources_dir,
+            config.system_resources_dir.as_deref(),
+            config.use_system_chat(),
+        )
+    }
+
+    fn discover_with_chat(
+        root: &Path,
+        system_root: Option<&Path>,
+        use_system_chat: bool,
+    ) -> Result<Self> {
         let root = std::path::absolute(root).context("could not resolve resources directory")?;
-        let system_root = root
-            .parent()
-            .map(|parent| parent.join("citizen").join("system_resources"));
+        let system_root = if let Some(path) = system_root {
+            ensure!(
+                path.is_dir(),
+                "system_resources_dir is not a directory: {}",
+                path.display()
+            );
+            Some(
+                std::path::absolute(path)
+                    .context("could not resolve system resources directory")?,
+            )
+        } else {
+            root.parent()
+                .map(|parent| parent.join("citizen").join("system_resources"))
+        };
         let mut order = RegistryOrder::new();
         let mut catalog = Self {
             resources: BTreeMap::new(),
@@ -146,7 +173,7 @@ impl ResourceCatalog {
                     order.remove(&name);
                     continue;
                 };
-                match Self::load_resource(root, &path, &manifest) {
+                match Self::load_resource(root, &path, &manifest, system_root) {
                     Ok(resource) => {
                         self.discovery_names.push(name.clone());
                         self.resources.insert(name, Rc::new(resource));
@@ -161,7 +188,12 @@ impl ResourceCatalog {
         Ok(())
     }
 
-    fn load_resource(scan_root: &Path, path: &Path, manifest: &Path) -> Result<ResourceDefinition> {
+    fn load_resource(
+        scan_root: &Path,
+        path: &Path,
+        manifest: &Path,
+        system: bool,
+    ) -> Result<ResourceDefinition> {
         let root = path
             .canonicalize()
             .with_context(|| format!("could not resolve resource directory {}", path.display()))?;
@@ -190,6 +222,7 @@ impl ResourceCatalog {
             metadata: manifest::read(&manifest)?,
             display_path,
             categories,
+            system,
         })
     }
 }
@@ -294,7 +327,7 @@ mod tests {
                 .starts_with(system.canonicalize().unwrap())
         );
 
-        let catalog = ResourceCatalog::discover_with_chat(&local, false).unwrap();
+        let catalog = ResourceCatalog::discover_with_chat(&local, None, false).unwrap();
         assert!(
             catalog
                 .resource("chat")

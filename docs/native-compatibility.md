@@ -127,13 +127,55 @@ system directory, and their registered build tasks can run when a resource
 starts.
 [Scan filters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResourceList.cpp#L83-L101) · [Resource build tasks](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceBuildTasks.cpp#L171-L199)
 
-FxServer-Rust discovers these manifests when the supplied resource directory
-has a sibling `citizen` directory containing `system_resources`. It applies the
-same chat selection and builder name filters. The Windows comparison covers ordinary
-discovery with the externally supplied stock files. Distribution of the
-bundled assets, txAdmin startup modes, chat with a connected client, and
-dependency-driven startup and JavaScript builds remain pending.
-[Rust discovery](../src/resources.rs) · [Rust startup](../src/scripting/mod.rs)
+### FxServer-Rust distribution and lifecycle
+
+Stock system resources are distributed by Cfx.re. FxServer-Rust ships its own
+example and test resources. To use the stock resources, set
+`system_resources_dir` in TOML to the extracted FXServer artifact's
+`citizen/system_resources` directory. Relative paths resolve from the TOML
+file. With the setting omitted, discovery uses the sibling
+`citizen/system_resources` location. Both startup and `refresh` scan the
+selected system directory after the local registry. Set
+`resources_useSystemChat` to `false` at startup to select local chat.
+
+Externally supplied `chat` uses normal Lua resource commands and can also be
+listed in `start_resources`. The catalog exposes the other three stock names
+for enumeration. A start request for a system resource with a declared
+JavaScript server or shared script reports the missing runtime. Its state
+returns to `stopped`, and its client package and start notifications are absent.
+The runtime rejects those requests before starting dependencies, so a failed
+`webpack` request cannot leave a placeholder `yarn` resource running.
+[Rust discovery](../src/resources.rs) · [Rust lifecycle](../src/scripting/lifecycle.rs)
+
+To reproduce the Windows check, extract the pinned artifact and configure
+`system_resources_dir`, `local_game = true`, and `bind = "127.0.0.1:0"`.
+Start a local Lua observer using this server script in a `cerulean` resource for
+`gta5`.
+
+```lua
+RegisterCommand('probe_system', function()
+    print('SYSTEM_STATE ' .. table.concat({
+        GetResourceState('chat'), GetResourceState('monitor'),
+        GetResourceState('webpack'), GetResourceState('yarn')
+    }, ','))
+end, false)
+AddEventHandler('chatMessage', function(player, author, message)
+    print(('SYSTEM_CHAT %d %s %s'):format(player, author, message))
+end)
+```
+
+| Console sequence | Observed on Rust with the four 38781 system resources |
+| --- | --- |
+| `probe_system` | All four states were `stopped` at startup. |
+| `ensure chat`, `probe_system`, `say first` | Chat reached `started` and dispatched one `chatMessage` from console with text `first`. |
+| `refresh`, `restart chat`, `say second` | The catalog refreshed and the restarted resource dispatched one `chatMessage` with text `second`. |
+| `stop chat`, `probe_system` | Chat returned to `stopped`. |
+| `ensure monitor`, `ensure yarn`, `ensure webpack`, `probe_system` | Each command named the missing JavaScript runtime and the offending script. All four resources stayed stopped. |
+
+The stock executable comparison reported earlier covers discovery. This
+lifecycle check used the original 38781 assets on Rust. Fresh stock executable
+lifecycle comparison, connected-client chat UI, txAdmin startup modes, and
+JavaScript builds are unverified here.
 
 
 ## Startup CFG command processing

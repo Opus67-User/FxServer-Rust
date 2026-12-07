@@ -615,6 +615,18 @@ impl ScriptRuntime {
             "onResourceStarting canceled"
         );
         let metadata = &resource.definition.metadata;
+        if resource.definition.system
+            && let Some(script) = metadata.scripts().find(|script| {
+                [b".js".as_slice(), b".mjs", b".cjs"]
+                    .iter()
+                    .any(|extension| script.ends_with(extension))
+            })
+        {
+            anyhow::bail!(
+                "system resource {name} requires the JavaScript server runtime ({})",
+                String::from_utf8_lossy(script)
+            );
+        }
         let state = Arc::clone(&self.state);
         let admission = Admission::new(config, &state, natives::supports_hash);
         for dependency in metadata.dependencies() {
@@ -733,8 +745,7 @@ impl ScriptRuntime {
     }
 
     fn refresh(&mut self, config: &ServerConfig) -> Result<()> {
-        let catalog =
-            ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
+        let catalog = ResourceCatalog::from_config(config)?;
         let moved: Vec<_> = catalog
             .discovery_names()
             .filter(|name| {
@@ -791,6 +802,93 @@ async fn wait_for_tick(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_system_resources_follow_the_lua_lifecycle_and_reject_javascript() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let config_path = root.join("server.toml");
+        std::fs::write(
+            &config_path,
+            "resources_dir = 'local'\nsystem_resources_dir = 'external'\nstart_resources = ['chat']",
+        )?;
+        let config = ServerConfig::load(&config_path)?;
+        assert!(ResourceCatalog::from_config(&config).is_err());
+        for (resource, manifest) in [
+            ("local/chat", "server_script 'different.lua'"),
+            ("citizen/system_resources/unused", ""),
+            (
+                "external/chat",
+                "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+            ),
+            ("external/monitor", "shared_script 'shared.js'"),
+            ("external/yarn", "server_script 'builder.js'"),
+            (
+                "external/webpack",
+                "dependency 'yarn'\nserver_script 'builder.js'",
+            ),
+        ] {
+            let resource = root.join(resource);
+            std::fs::create_dir_all(&resource)?;
+            std::fs::write(resource.join("fxmanifest.lua"), manifest)?;
+        }
+        let chat = root.join("external/chat");
+        std::fs::write(chat.join("server.lua"), "runs = (runs or 0) + 1")?;
+        let catalog = ResourceCatalog::from_config(&config)?;
+        assert!(catalog.resource("unused").is_none());
+        assert_eq!(catalog.resource("chat").unwrap().root, chat.canonicalize()?);
+
+        let mut runtime = ScriptRuntime::start_with_state(
+            &catalog,
+            &config,
+            crate::config::StartupState::new(&config),
+            None,
+            None,
+            None,
+        )?;
+        assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
+        assert_eq!(runtime.resources[0]._lua.globals().get::<u32>("runs")?, 1);
+        runtime.resources[0]._lua.globals().set("runs", 9)?;
+        for input in ConsoleInput::line("refresh; restart chat") {
+            runtime.registry.admin.terminal(input);
+        }
+        runtime.apply_commands(&config, false);
+        assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
+        assert_eq!(runtime.resources[0]._lua.globals().get::<u32>("runs")?, 1);
+
+        for name in ["monitor", "yarn", "webpack"] {
+            let error = runtime
+                .start_one(&config, name, 0)
+                .err()
+                .context("unexpected start")?;
+            assert!(
+                error
+                    .to_string()
+                    .contains("requires the JavaScript server runtime")
+            );
+            let (_, resource) = runtime.registry.find(name).unwrap();
+            assert_eq!(resource.status.state.get().as_str(), "stopped");
+        }
+        assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
+        for input in ConsoleInput::line("stop chat") {
+            runtime.registry.admin.terminal(input);
+        }
+        runtime.apply_commands(&config, false);
+        assert!(runtime.resources.is_empty());
+        assert_eq!(
+            runtime
+                .registry
+                .find("chat")
+                .unwrap()
+                .1
+                .status
+                .state
+                .get()
+                .as_str(),
+            "stopped"
+        );
+        Ok(())
+    }
 
     #[test]
     fn runs_server_vehicle_natives_and_dispatches_creation_at_resource_startup() -> Result<()> {
