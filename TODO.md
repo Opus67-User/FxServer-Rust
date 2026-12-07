@@ -586,7 +586,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `SetResourceKvpInt`
 - [x] `SetResourceKvpIntNoSync`
 - [x] `SetResourceKvpNoSync`
-- [ ] `SetRoutingBucketEntityLockdownMode`
+- [x] `SetRoutingBucketEntityLockdownMode`
 - [x] `SetRoutingBucketPopulationEnabled`
 - [x] `SetStateBagValue`
 - [ ] `SetVehicleAlarm`

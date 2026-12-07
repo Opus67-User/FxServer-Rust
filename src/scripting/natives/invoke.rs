@@ -54,6 +54,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x6504_eb38, "SetPlayerRoutingBucket", "sn", "void"),
     (0x635e_5289, "SetEntityRoutingBucket", "nn", "void"),
     (
+        0xa0f2_201f,
+        "SetRoutingBucketEntityLockdownMode",
+        "ns",
+        "void",
+    ),
+    (
         0xce51_ac2c,
         "SetRoutingBucketPopulationEnabled",
         "nn",
