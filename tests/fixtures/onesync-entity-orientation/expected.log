@@ -1,0 +1,4 @@
+ENTITY-ORIENTATION|rotation|number|number|number|number|number|number
+ENTITY-ORIENTATION|heading|0|0
+ENTITY-ORIENTATION|desired-heading|0|0
+ENTITY-ORIENTATION|done
