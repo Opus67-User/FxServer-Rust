@@ -928,6 +928,11 @@ struct NodeData {
 impl SyncTree {
     fn entity_data(&self, net_type: u8) -> EntityData {
         let (model, population) = self.model_and_population(net_type);
+        let (rotation, desired_heading) = match net_type {
+            0 | 1 => (self.vehicle_rotation().unwrap_or_default(), 0.0),
+            6 => self.ped_rotation(16).unwrap_or_default(),
+            _ => self.ped_rotation(17).unwrap_or_default(),
+        };
         let (velocity, angular_velocity) = if matches!(net_type, 0 | 1) {
             let velocity = self.nodes[19]
                 .as_ref()
@@ -953,7 +958,58 @@ impl SyncTree {
             population,
             velocity,
             angular_velocity,
+            rotation,
+            desired_heading,
         }
+    }
+
+    fn ped_rotation(&self, index: usize) -> Option<([f32; 3], f32)> {
+        let mut reader = self.nodes[index].as_ref()?.reader();
+        let degrees = |value: i32| {
+            let radians = (value as f32 / 127.0) * std::f32::consts::TAU;
+            (f64::from(radians) * 180.0 / f64::from(std::f32::consts::PI)) as f32
+        };
+        let current = degrees(reader.read_signed(8)?);
+        let desired = degrees(reader.read_signed(8)?);
+        Some(([0.0, 0.0, current], desired))
+    }
+
+    fn vehicle_rotation(&self) -> Option<[f32; 3]> {
+        let mut reader = self.nodes[18].as_ref()?.reader();
+        let largest = reader.read(2)?;
+        const COMPONENT_LIMIT: f32 = 1.0 / f32::from_bits(0x3fb5_04f7);
+        let minimum = -COMPONENT_LIMIT;
+        let range = -2.0 * minimum;
+        let mut quaternion = [0.0; 4];
+        let mut remaining = 1.0;
+        for (index, component) in quaternion.iter_mut().enumerate() {
+            if index != largest {
+                *component = reader.read(11)? as f32 * (1.0 / 2047.0) * range + minimum;
+                remaining -= *component * *component;
+            }
+        }
+        quaternion[largest] = remaining.sqrt();
+        let [x, y, z, w] = quaternion;
+        let right = [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y + z * w),
+            2.0 * (x * z - y * w),
+        ];
+        let forward = [
+            2.0 * (x * y - z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z + x * w),
+        ];
+        let up = [
+            2.0 * (x * z + y * w),
+            2.0 * (y * z - x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ];
+        let yaw = (-forward[0]).atan2(forward[1]);
+        let pitch = forward[2].atan2((right[2] * right[2] + up[2] * up[2]).sqrt());
+        let (sine, cosine) = yaw.sin_cos();
+        let roll = (cosine * up[0] + sine * up[1]).atan2(cosine * right[0] + sine * right[1]);
+        Some([pitch, roll, yaw].map(f32::to_degrees))
     }
 
     fn model_and_population(&self, net_type: u8) -> (u32, u8) {
@@ -1352,12 +1408,15 @@ impl<'a> Bits<'a> {
     fn velocity(&mut self, width: usize, scale: f32) -> Option<[f32; 3]> {
         let mut velocity = [0.0; 3];
         for component in &mut velocity {
-            let negative = self.read(1)? != 0;
-            let magnitude = self.read(width - 1)? as i32;
-            let signed = if negative { -magnitude } else { magnitude };
-            *component = signed as f32 * scale;
+            *component = self.read_signed(width)? as f32 * scale;
         }
         Some(velocity)
+    }
+
+    fn read_signed(&mut self, width: usize) -> Option<i32> {
+        let negative = self.read(1)? != 0;
+        let magnitude = self.read(width - 1)? as i32;
+        Some(if negative { -magnitude } else { magnitude })
     }
 }
 
@@ -1860,6 +1919,15 @@ mod tests {
             bits: script_state.bytes,
             len: script_state.offset,
         });
+        let mut orientation = BitOutput::default();
+        orientation.write(2, 3);
+        for component in [1126, 730, 567] {
+            orientation.write(11, component);
+        }
+        vehicle_tree.nodes[18] = Some(NodeData {
+            bits: orientation.bytes,
+            len: orientation.offset,
+        });
         let mut velocity = BitOutput::default();
         for component in [48, 0x800 | 64, 192] {
             velocity.write(12, component);
@@ -1920,6 +1988,10 @@ mod tests {
         tree.nodes[12] = Some(NodeData {
             bits: 0x1234_5678_u32.to_be_bytes().to_vec(),
             len: 32,
+        });
+        tree.nodes[17] = Some(NodeData {
+            bits: vec![32, 0x80 | 64],
+            len: 16,
         });
         let mut payload = BitOutput::default();
         payload.write(1, 0);
@@ -2044,6 +2116,8 @@ mod tests {
                         population: 0,
                         velocity: [0.0; 3],
                         angular_velocity: [0.0; 3],
+                        rotation: [0.0; 3],
+                        desired_heading: 0.0,
                     }
                 )
                 .is_none()

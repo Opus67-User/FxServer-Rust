@@ -174,6 +174,34 @@ and angular components, magnitude, and resetting the angular velocity after
 a zero-velocity update.
 [Fixture and stock records](../tests/fixtures/onesync-entity-motion/)
 
+## Entity rotation and heading
+
+`GetEntityRotation` reconstructs the automobile and bike rotation from
+the compressed quaternion and extracts Lua's ZXY Euler angles. The
+component scaling uses the pinned wire constant. Peds and player peds
+report a zero X and Y rotation and expose their current heading on Z.
+`GetEntityHeading` and `GetPedDesiredHeading` wrap negative angles by
+adding 360 degrees. The named and hash bindings use the same
+replicated state.
+[Pinned ZXY extraction](https://raw.githubusercontent.com/citizenfx/glm/c1b4c6b60135d5c286052b4affaf5b330a057c8c/glm/gtx/euler_angles.inl)
+
+The Windows FXServer 38781 startup probe matched four ordered default
+records including completion. The Rust replication test checks the
+three-axis vehicle rotation, the wrapped vehicle heading, distinct
+current and desired ped headings, and the named and hash forms.
+
+A real FiveM GTA V Legacy 3889 client set a networked automobile's rotation
+near `(15, -20, -35)`. Stock and Rust matched the ordered record with
+heading `325`. Each server checked all four values within 0.2 degrees
+of the target and equality between the named and hash calls. The
+servers also checked their own named and hash desired-heading results
+for the connected ped. A fixed desired-heading comparison remains open.
+
+To reproduce, use the same loopback setup as the live coordinate fixture
+with the orientation fixture's `live_server.lua` and `live_client.lua`.
+Compare the `ORIENTATION-LIVE|rotation` row with `live_expected.log`.
+[Fixture and stock records](../tests/fixtures/onesync-entity-orientation/)
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in

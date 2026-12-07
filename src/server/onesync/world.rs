@@ -79,6 +79,8 @@ pub(crate) struct Entity {
     pub(crate) population: u8,
     pub(crate) velocity: [f32; 3],
     pub(crate) angular_velocity: [f32; 3],
+    pub(crate) rotation: [f32; 3],
+    pub(crate) desired_heading: f32,
     player: bool,
     state: CloneState,
     creation: u64,
@@ -97,6 +99,8 @@ pub(super) struct EntityData {
     pub(super) population: u8,
     pub(super) velocity: [f32; 3],
     pub(super) angular_velocity: [f32; 3],
+    pub(super) rotation: [f32; 3],
+    pub(super) desired_heading: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,6 +274,8 @@ impl ScriptWorld {
                 population: data.population,
                 velocity: data.velocity,
                 angular_velocity: data.angular_velocity,
+                rotation: data.rotation,
+                desired_heading: data.desired_heading,
                 player,
                 state: CloneState::Pending,
                 creation,
@@ -292,6 +298,8 @@ impl ScriptWorld {
             entity.population = data.population;
             entity.velocity = data.velocity;
             entity.angular_velocity = data.angular_velocity;
+            entity.rotation = data.rotation;
+            entity.desired_heading = data.desired_heading;
         }
     }
 

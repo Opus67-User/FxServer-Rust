@@ -302,14 +302,14 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntityCollisionDisabled`
 - [x] `GetEntityCoords`
 - [x] `GetEntityFromStateBagName`
-- [ ] `GetEntityHeading`
+- [x] `GetEntityHeading`
 - [ ] `GetEntityHealth`
 - [ ] `GetEntityMaxHealth`
 - [x] `GetEntityModel`
 - [ ] `GetEntityOrphanMode`
 - [x] `GetEntityPopulationType`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
-- [ ] `GetEntityRotation`
+- [x] `GetEntityRotation`
 - [x] `GetEntityRotationVelocity`
 - [x] `GetEntityRoutingBucket`
 - [ ] `GetEntityScript`
@@ -354,7 +354,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetPasswordHash`
 - [ ] `GetPedArmour`
 - [ ] `GetPedCauseOfDeath`
-- [ ] `GetPedDesiredHeading`
+- [x] `GetPedDesiredHeading`
 - [ ] `GetPedInVehicleSeat`
 - [ ] `GetPedMaxHealth`
 - [ ] `GetPedRelationshipGroupHash`
