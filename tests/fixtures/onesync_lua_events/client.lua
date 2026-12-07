@@ -25,19 +25,21 @@ RegisterNetEvent('onesyncLua:isolation', function(netId)
 end)
 
 RegisterNetEvent('onesyncLua:observe', function(netId, owner)
+    local vehicleAvailable, entityBag, playerBag, globalBag
     for _ = 1, 200 do
-        if NetworkDoesEntityExistWithNetworkId(netId) then
-            local vehicle = NetToVeh(netId)
-            if vehicle ~= 0 and Entity(vehicle).state.onesyncProbe == 'vehicle-state'
-                and Player(owner).state.onesyncProbe == 'player-state'
-                and GlobalState.onesyncProbe == 'global-state' then
-                print(('ONESYNC-LUA|observed-bags|%d|%d'):format(GetPlayerServerId(PlayerId()), netId))
-                return
-            end
+        local vehicle = NetworkDoesEntityExistWithNetworkId(netId) and NetToVeh(netId) or 0
+        vehicleAvailable = vehicle ~= 0
+        entityBag = vehicleAvailable and Entity(vehicle).state.onesyncProbe == 'vehicle-state'
+        playerBag = Player(owner).state.onesyncProbe == 'player-state'
+        globalBag = GlobalState.onesyncProbe == 'global-state'
+        if vehicleAvailable and entityBag and playerBag and globalBag then
+            print(('ONESYNC-LUA|observed-bags|%d|%d'):format(GetPlayerServerId(PlayerId()), netId))
+            return
         end
         Wait(50)
     end
-    print('ONESYNC-LUA|unexpected|observe-timeout')
+    print(('ONESYNC-LUA|unexpected|observe-timeout vehicle=%s entity=%s player=%s global=%s')
+        :format(tostring(vehicleAvailable), tostring(entityBag), tostring(playerBag), tostring(globalBag)))
 end)
 
 CreateThread(function()

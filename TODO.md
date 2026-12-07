@@ -63,12 +63,6 @@ claiming an item.
 - [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. Compare additional callback families, request-control policy and blocking options with stock clients. [Local cancellable event verification](docs/onesync-game-events.md)
 - [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Verify UDP media, proximity, whispers, listeners, and external voice-server coexistence. [Voice server natives][upstream-voice]
 
-### Protocol modes and live verification
-
-- [ ] Verify stock big mode and fixed-slot modes with real clients. Local ENet tests cover negotiation, extended client and server IDs, and vehicle-component event widths. [Mode and packet widths](docs/onesync-wire.md#mode-and-packet-widths)
-- [ ] Compare the clone acknowledgment styles with two stock GTA V clients under induced packet loss. Local NAK tests cover missing fragments, updates and removals, stale acknowledgments, scope events and ID reuse. [Recovery tests](docs/onesync-wire.md)
-- [ ] Run the local Lua gameplay fixture on stock Windows FXServer 38781 with equivalent spawn, OneSync, and resource settings. Compare ordered results for event delivery, vehicle creation, bucket reentry, state bags, cancellation, and owner disconnect. [Gameplay probe](docs/onesync-lua-gameplay.md)
-
 ## Script HTTP, public status, and diagnostics
 
 - [ ] Complete supported Cfx registration and verify normal listing visibility with an authorized, publicly reachable test server. [Private HTTP heartbeat comparison](docs/native-compatibility.md#server-listing-heartbeat)

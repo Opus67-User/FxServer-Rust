@@ -122,6 +122,12 @@ claiming an item.
 
 - [x] Run opt-in local TLS Mumble control and tunneled channel audio for admitted players. Verify channels, mute changes, and reconnect cleanup. [Local voice evidence](docs/local-mumble-voice.md)
 
+### Protocol modes and live verification
+
+- [x] Verify stock big and fixed-slot modes with two GTA V Legacy 3889 clients. Stock big mode assigned virtual slot 128 twice. Stock fixed-slot mode and Rust assigned distinct slots 128 and 127. [Live mode comparison](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison)
+- [x] Compare NAK and ARQ under induced packet loss with two stock GTA V Legacy 3889 clients. Both runs completed the same gameplay checks, including the canceled-entity removal, while the proxy recorded random and burst losses. [Live loss comparison](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison)
+- [x] Compare the Lua gameplay fixture across Rust and Windows FXServer 38781 with two GTA V Legacy 3889 clients. Record the shared event, vehicle, isolation, and cancellation results, and the stock differences in fixed-slot bag observation and the owner-disconnect removal notification. [Live gameplay comparison](docs/onesync-lua-gameplay.md#windows-fxserver-38781-live-gameplay-comparison)
+
 ## Script HTTP, public status, and diagnostics
 
 - [x] Implement resource-scoped `SetHttpHandler`. Five stock records matched for request metadata, text and binary bodies, cancellation, response headers, and removal on resource stop. [HTTP handler comparison](docs/native-compatibility.md#resource-scoped-http-handlers)

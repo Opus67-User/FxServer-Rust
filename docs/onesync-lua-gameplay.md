@@ -447,3 +447,29 @@ The pinned source contract is in the
 [server RPC implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerRPC.cpp),
 [OneSync state](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp)
 and [state bag component](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/StateBagComponent.cpp).
+
+
+## Windows FXServer 38781 live gameplay comparison
+
+Two GTA V Legacy 3889 clients ran the same gameplay fixture on
+Rust and stock FXServer 38781 with ambient population disabled and the
+same spawn script. Both direct fixed-slot runs used slots 128 and 127.
+The clients received individually addressed replies and the broadcast.
+Exactly one client confirmed bucket isolation. Both servers logged
+vehicle creation, cancellation of the second vehicle and removal of
+the canceled vehicle in that order.
+
+The Rust fixed-slot run and both stock big-mode loss runs reported
+all three bags to both clients after reentry. The stock fixed-slot run
+timed out waiting for the bag observation. An instrumented repeat
+showed that both stock fixed-slot clients could resolve the vehicle and
+read its entity bag and the global bag. Neither client observed the
+expected player-bag value during the ten-second polling window.
+
+The Rust server logged `removed-vehicle` after the original owner
+disconnected. In the stock big-mode ARQ run and the fixed-slot repeat,
+the dynamic roster showed one remaining client after the owner
+disconnected. Both runs ended the 12-second observation window without
+a removal event. The fixture measured the notification. Subsequent
+stock vehicle ownership and persistence are outside that measurement.
+[Live mode and loss settings](onesync-wire.md#live-protocol-and-acknowledgment-comparison)
