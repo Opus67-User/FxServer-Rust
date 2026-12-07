@@ -4,10 +4,10 @@ OBJECT-LIVE|owner-1|true
 OBJECT-LIVE|owner-2|true
 OBJECT-LIVE|created|2:12|2:12|2:12|2:12
 OBJECT-LIVE|created-clients|true|true
-OBJECT-LIVE|server-delete-immediate|2:12|2:12|2:12|2:12
+OBJECT-LIVE|server-delete-in-callback|2:12|1:2|1:2|1:2|1:2
 OBJECT-LIVE|server-deleted|1:2|1:2|1:2|1:2
 OBJECT-LIVE|server-deleted-clients|true|true
-OBJECT-LIVE|second-delete-immediate|1:2|0:|0:|0:
+OBJECT-LIVE|second-delete-in-callback|1:2|0:|0:|0:|0:
 OBJECT-LIVE|both-deleted|0:|0:|0:|0:
 OBJECT-LIVE|both-deleted-clients|true|true
 OBJECT-LIVE|complete|true

@@ -47,6 +47,21 @@ local function await_pool(label, expected)
     assert(matched, label)
 end
 
+local function delete_during_callback(label, handle, before, remaining, after)
+    local initial = summary(GetAllObjects())
+    assert(initial == before, label .. ' initial pool')
+    DeleteEntity(handle)
+
+    local deadline = GetGameTimer() + 120
+    while #GetAllObjects() ~= remaining and GetGameTimer() < deadline do end
+
+    local results = pool_results()
+    record(label, initial, table.unpack(results))
+    for _, result in ipairs(results) do
+        assert(result == after, label .. ' did not finish during the Lua callback')
+    end
+end
+
 local function observe_on_both(label)
     stage = label
     observations = {}
@@ -84,13 +99,11 @@ local function run()
     await_pool('created', '2:12')
     observe_on_both('created')
 
-    DeleteEntity(handles[1])
-    record('server-delete-immediate', table.unpack(pool_results()))
+    delete_during_callback('server-delete-in-callback', handles[1], '2:12', 1, '1:2')
     await_pool('server-deleted', '1:2')
     observe_on_both('server-deleted')
 
-    DeleteEntity(handles[2])
-    record('second-delete-immediate', table.unpack(pool_results()))
+    delete_during_callback('second-delete-in-callback', handles[2], '1:2', 0, '0:')
     await_pool('both-deleted', '0:')
     observe_on_both('both-deleted')
     assert(GetNumPlayerIndices() == 2, 'two players stayed connected')

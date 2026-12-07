@@ -147,22 +147,24 @@ For a local regression check without the executables, run
 #### Client-created object deletion
 
 On 2026-12-07, two GTA V Legacy 3889 clients connected to Windows FXServer
-38781 and to Rust at revision `a1656ef`. Both runs used fixed slots 128 and
-127, confirmed mutual player visibility, and verified the origin of both
-client-created road cones. Twelve of thirteen observations matched. The
-named binding, hash binding and both `GetGamePool` selectors returned both
-objects in order, then only object 2 after the first deletion took effect,
-then an empty table after the second. Both clients observed each removal.
+38781 and to Rust. Both runs used fixed slots 128 and 127, confirmed mutual
+player visibility, and validated the original owners of both client-created
+road cones. All 13 ordered records matched. The named binding, hash binding,
+and both `GetGamePool` selectors returned both objects in order, then object
+2 after the first deletion, then an empty table. Both clients saw the removals.
+[Stock capture](../tests/fixtures/onesync-live-object-pool/stock.log) · [Rust capture](../tests/fixtures/onesync-live-object-pool/rust.log)
 
-Immediately after the second `DeleteEntity` call, the stock named query
-still returned object 2, and its next three queries returned empty tables.
-Rust returned object 2 in all four queries during that sample. The stock
-sync worker processed the deletion between the named and hash queries.
-The completed stock capture used the `GetPlayers()` helper to count sessions.
-The checked-in fixture uses `GetNumPlayerIndices()` in both runtimes, and the
-pair driver independently verified both sessions in the completed captures.
-A subsequent stock replay stopped at a client crash during the handshake.
-[Complete captures](../tests/fixtures/onesync-live-object-pool/)
+In the earlier comparison, FXServer applied the second deletion between two
+pool queries inside the same Lua callback. Rust ran Lua and transport on the
+same async task, which prevented the transport from advancing during that
+callback. The previous Rust executable also failed the revised fixture while
+both clients were connected. Game transport now runs on an independently
+scheduled Tokio task, which lets the OneSync worker process a deletion while
+Lua is running. The revised fixture checks the pool before requesting each
+deletion and polls for the new state within the same callback, without
+yielding to the Lua scheduler. It then verifies all four query paths. The
+number of individual queries that see the old list depends on when the sync
+worker processes the request. [Earlier capture and follow-up scope](https://github.com/Pandatean/FxServer-Rust/commit/c2c9ccc70befd5b0abbe315887ec204abba8b6e4)
 
 Run the [live object pool fixture](../tests/fixtures/onesync-live-object-pool/)
 on both servers with two GTA V Legacy 3889 clients, fixed slots and ambient
@@ -177,12 +179,12 @@ Run `tools/live_fivem_pair.ps1` with `-ExpectedGameBuild 3889` and
 
 Each client creates a networked road cone. The server verifies both initial
 owners, and both clients confirm that the objects replicated. The server
-calls `DeleteEntity` for each object and samples the pool immediately after
-the call and after the sync worker has processed it. Each record maps handles
-to the identities of the two test objects and shows the count and list order
-from the named binding, the hash binding, `CObject`, and `CNetObject`.
-Capture the ordered `OBJECT-LIVE` records through `complete|true` in each
-server log to reproduce the comparison.
+calls `DeleteEntity` for each object and checks that the result becomes
+visible within the same callback. Each record maps handles to the identities
+of the two test objects and shows the count and list order from the named
+binding, the hash binding, `CObject`, and `CNetObject`. Capture the ordered
+`OBJECT-LIVE` records through `complete|true`, remove the console prefixes,
+and compare the resulting 13 lines for each runtime.
 
 ## Entity coordinates
 

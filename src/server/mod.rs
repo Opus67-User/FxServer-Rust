@@ -91,7 +91,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         outgoing,
         state: state.clone(),
     });
-    let watchdog = Monitor::start(config.watchdog)?;
+    let watchdog = Arc::new(Monitor::start(config.watchdog)?);
     let mut scripts = watchdog.run(Lane::Main, || {
         ScriptRuntime::start_with_state(
             &catalog,
@@ -181,28 +181,33 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let (command_tx, commands) = read_resource_console()?;
     let (output_tx, output_rx) = mpsc::channel(32);
     let game_shutdown = shutdown.subscribe();
-    let game = async {
-        if let Some(sessions) = sessions {
-            transport::Transport::new(sessions)
-                .with_onesync(onesync)
-                .with_script_events(game_events)
-                .with_convars(state)
-                .with_commands(command_tx, output_rx)
-                .run_many(endpoints.udp, discovery, game_shutdown)
-                .await
-        } else {
-            run_discovery(endpoints.udp, discovery, game_shutdown).await
-        }
-    };
-    let mut game = std::pin::pin!(watchdog.watch(Lane::Network, game));
+    let network_watchdog = Arc::clone(&watchdog);
+    let mut game = JoinSet::new();
+    game.spawn(async move {
+        network_watchdog
+            .watch(Lane::Network, async move {
+                if let Some(sessions) = sessions {
+                    transport::Transport::new(sessions)
+                        .with_onesync(onesync)
+                        .with_script_events(game_events)
+                        .with_convars(state)
+                        .with_commands(command_tx, output_rx)
+                        .run_many(endpoints.udp, discovery, game_shutdown)
+                        .await
+                } else {
+                    run_discovery(endpoints.udp, discovery, game_shutdown).await
+                }
+            })
+            .await
+    });
 
     let reason = tokio::select! {
         result = listeners.join_next(), if !listeners.is_empty() => {
             result.context("HTTP listener set ended")?.context("HTTP listener task failed")??;
             None
         }
-        result = &mut game => {
-            result?;
+        result = game.join_next() => {
+            result.context("game transport task ended")?.context("game transport task failed")??;
             None
         }
         reason = watchdog.watch(Lane::Main, scripts.run(config, commands, output_tx, client_events, resource_http_rx, |scripts| {
@@ -218,7 +223,10 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     if let Some(reason) = reason {
         println!("-> Quitting: {reason}");
         shutdown.send_replace(Some(reason));
-        game.await?;
+        game.join_next()
+            .await
+            .context("game transport task ended during shutdown")?
+            .context("game transport task failed during shutdown")??;
         match tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(result) = listeners.join_next().await {
                 result.context("HTTP listener task failed")??;
