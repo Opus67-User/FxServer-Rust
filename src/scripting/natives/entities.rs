@@ -52,6 +52,19 @@ pub(super) fn register(
         ("GetEntityPopulationType", 0xfc30_ddff, |entity| {
             i32::from(entity.population)
         }),
+        ("GetEntityHealth", 0x8e32_22b7, |entity| {
+            entity.health.current
+        }),
+        ("GetEntityMaxHealth", 0xc7ae_6aa1, |entity| {
+            entity.health.maximum
+        }),
+        ("GetPedMaxHealth", 0xa45b_6c8d, |entity| {
+            entity.health.maximum
+        }),
+        ("GetPedArmour", 0x2ce3_11a7, |entity| entity.health.armour),
+        ("GetPedCauseOfDeath", 0x6345_8c27, |entity| {
+            entity.health.cause_of_death
+        }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
         }),
@@ -76,6 +89,7 @@ pub(super) fn register(
         ("GetEntityRotationVelocity", 0x9bf8_a73f, |entity| {
             entity.angular_velocity
         }),
+        ("GetEntityRotation", 0x8ff4_5b04, |entity| entity.rotation),
     ] {
         let read = world.clone();
         let slot = scalar_argument(lua, hash)?;
@@ -89,17 +103,87 @@ pub(super) fn register(
         )?;
     }
 
+    for (name, hash, query) in [
+        (
+            "GetEntitySpeed",
+            0x9e1e_4798,
+            (|entity: ScriptEntity| {
+                let [x, y, z] = entity.velocity.map(f64::from);
+                (x * x + y * y + z * z).sqrt() as f32
+            }) as fn(ScriptEntity) -> f32,
+        ),
+        ("GetEntityHeading", 0x972c_c383, |entity| {
+            heading(entity.rotation[2])
+        }),
+        ("GetPedDesiredHeading", 0xc182_f76e, |entity| {
+            heading(entity.desired_heading)
+        }),
+        ("GetVehicleEngineHealth", 0x8880_038a, |entity| {
+            entity.health.engine as f32
+        }),
+        ("GetVehiclePetrolTankHealth", 0xe415_95ce, |entity| {
+            entity.health.petrol_tank as f32
+        }),
+        ("GetVehicleBodyHealth", 0x2b2f_cc28, |entity| {
+            entity.health.body as f32
+        }),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                Ok(entity(read.as_ref(), handle)?.map_or(0.0, query))
+            })?,
+        )?;
+    }
+
+    for (name, hash, only_dead) in [
+        ("GetPedSourceOfDamage", 0x535d_b43f, false),
+        ("GetPedSourceOfDeath", 0x84ad_f9eb, true),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                let result = entity(read.as_ref(), handle)?
+                    .filter(|entity| !only_dead || entity.health.current <= 0)
+                    .and_then(|entity| {
+                        read.as_ref()?
+                            .entity_for_object(entity.health.damage_source)
+                    });
+                Ok(result.map_or(0, |entity| entity.handle))
+            })?,
+        )?;
+    }
+
     let read = world.clone();
-    let slot = scalar_argument(lua, 0x9e1e_4798)?;
+    let slot = scalar_argument(lua, 0x48c8_0210)?;
     globals.raw_set(
-        "GetEntitySpeed",
-        lua.create_function(move |_, handle: Value| {
-            let handle = slot.call::<i32>(handle)?;
-            let velocity =
-                entity(read.as_ref(), handle)?.map_or([0.0; 3], |entity| entity.velocity);
-            let [x, y, z] = velocity.map(f64::from);
-            Ok((x * x + y * y + z * z).sqrt() as f32)
-        })?,
+        "IsVehicleTyreBurst",
+        lua.create_function(
+            move |_, (handle, index, completely): (Value, Value, Value)| {
+                let handle = slot.call::<i32>(handle)?;
+                let index = slot.call::<i32>(index)?;
+                let completely = slot.call::<i32>(completely)? != 0;
+                let expected = if completely { 2 } else { 1 };
+                let burst = entity(read.as_ref(), handle)?.is_some_and(|entity| {
+                    !entity.health.tyres_fine
+                        && usize::try_from(index)
+                            .ok()
+                            .and_then(|index| entity.health.tyres.get(index))
+                            .is_some_and(|&status| status == expected)
+                });
+                Ok(if burst {
+                    Value::Integer(1)
+                } else {
+                    Value::Boolean(false)
+                })
+            },
+        )?,
     )?;
 
     let read = world.clone();
@@ -291,6 +375,22 @@ pub(super) fn register(
             Ok(())
         })?,
     )?;
+    let write = world.clone();
+    let bucket_slot = scalar_argument(lua, 0xa0f2_201f)?;
+    let stringify = string_argument(lua)?;
+    globals.raw_set(
+        "SetRoutingBucketEntityLockdownMode",
+        lua.create_function(move |_, (bucket, mode): (Value, Value)| {
+            let bucket = bucket_slot.call::<i32>(bucket)?;
+            let mode = stringify
+                .call::<Option<LuaString>>(mode)?
+                .ok_or_else(|| invalid_argument(0xa0f2_201f, 1))?;
+            if let Some(world) = &write {
+                world.set_lockdown(bucket, c_string(&mode.as_bytes()));
+            }
+            Ok(())
+        })?,
+    )?;
     let world = world.clone();
     let resource = rage_hash(resource.bytes().map(|byte| byte.to_ascii_lowercase()));
     let slot = scalar_argument(lua, 0xdd75_460a)?;
@@ -352,4 +452,8 @@ pub(super) fn register(
 
 fn int(value: i32) -> Value {
     Value::Integer(i64::from(value))
+}
+
+fn heading(value: f32) -> f32 {
+    if value < 0.0 { value + 360.0 } else { value }
 }

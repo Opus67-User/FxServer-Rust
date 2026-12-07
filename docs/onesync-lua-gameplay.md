@@ -136,6 +136,39 @@ game resources. Connect the 3889 client and compare the two `COORDS-LIVE`
 records with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-coordinates/)
 
+## Ped and vehicle health
+
+The health natives read accepted GTA V 3889 clone snapshots. Ped and player
+clones provide health, maximum health, armour, cause of death, and the
+network ID of the damage source. An update that omits maximum health
+retains the last accepted maximum. Damage and death source queries map
+the current network ID to a script handle. Death source requires zero
+ped health.
+
+Automobile and bike clones provide aggregate, engine, petrol tank, and
+body health. The tyre query checks the replicated burst or rim status for
+the selected slot. A matching named tyre query returns integer `1`. Its
+negative case returns `false`. The hash form with
+`Citizen.ResultAsInteger()` returns `1` or `0`.
+
+The Windows FXServer 38781 startup probe matched twelve ordered default
+records including completion. The Rust replication test exercises useful
+nonzero cases, including a signed engine result, retained ped maximum,
+armour, a vehicle damage source, and separate burst and rim statuses.
+
+A real FiveM GTA V Legacy 3889 client produced three matching ordered
+records on Windows FXServer 38781 and Rust. They cover player health 180,
+maximum health 200, armour 40, and vehicle engine, tank, and body health
+650, 700, and 850, with a burst tyre. The fixture checks the named and hash
+forms on each runtime. The live comparison uses a client-created
+automobile and a living player ped. Live death-source and rim-status
+comparisons remain open.
+
+To reproduce, use the loopback configuration from the live coordinate
+fixture with `live_server.lua` and `live_client.lua` in the health fixture.
+Compare the `HEALTH-LIVE` records to `live_expected.log`.
+[Fixture and stock records](../tests/fixtures/onesync-entity-health/)
+
 ## Entity model, population type, and first owner
 
 The Lua names and hash bindings read the model and population type from the
@@ -184,6 +217,61 @@ To reproduce, use the same loopback setup as the live coordinate fixture
 with the motion fixture's `live_server.lua` and `live_client.lua`. Compare
 the `MOTION-LIVE|velocity` row with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-motion/)
+
+## Entity rotation and heading
+
+`GetEntityRotation` reconstructs the automobile and bike rotation from
+the compressed quaternion and extracts Lua's ZXY Euler angles. The
+component scaling uses the pinned wire constant. Peds and player peds
+report a zero X and Y rotation and expose their current heading on Z.
+`GetEntityHeading` and `GetPedDesiredHeading` wrap negative angles by
+adding 360 degrees. The named and hash bindings use the same
+replicated state.
+[Pinned ZXY extraction](https://raw.githubusercontent.com/citizenfx/glm/c1b4c6b60135d5c286052b4affaf5b330a057c8c/glm/gtx/euler_angles.inl)
+
+The Windows FXServer 38781 startup probe matched four ordered default
+records including completion. The Rust replication test checks the
+three-axis vehicle rotation, the wrapped vehicle heading, distinct
+current and desired ped headings, and the named and hash forms.
+
+A real FiveM GTA V Legacy 3889 client set a networked automobile's rotation
+near `(15, -20, -35)`. Stock and Rust matched the ordered record with
+heading `325`. Each server checked all four values within 0.2 degrees
+of the target and equality between the named and hash calls. The
+servers also checked their own named and hash desired-heading results
+for the connected ped. A fixed desired-heading comparison remains open.
+
+To reproduce, use the same loopback setup as the live coordinate fixture
+with the orientation fixture's `live_server.lua` and `live_client.lua`.
+Compare the `ORIENTATION-LIVE|rotation` row with `live_expected.log`.
+[Fixture and stock records](../tests/fixtures/onesync-entity-orientation/)
+
+## Routing-bucket entity lockdown
+
+`SetRoutingBucketEntityLockdownMode` accepts `strict`, `relaxed`,
+`inactive`, and `no_dummy` by name or by hash. Strict mode blocks client
+creation of supported vehicles and non-player peds. Relaxed mode allows
+ambient population types 1 through 5. Player clones and legitimate
+server vehicle creation reservations remain admissible. A rejected
+clone is removed from the sender before its identity can be reused.
+Dummy object replication remains outside the supported clone types.
+
+The local Lua and replication test covers per-bucket scope, invalid mode
+names, ambient admission, token ownership, and acknowledgement of rejected
+clones. The Windows FXServer 38781 run matched six ordered records with a
+real FiveM GTA V Legacy 3889 client. With ambient population disabled on
+both servers, the test identifies the requested mission automobile by
+its model and population type. Both servers rejected creation in relaxed
+and strict modes and accepted it in inactive and no-dummy modes. The
+baseline probe had counted a stock ambient automobile that reused the
+requested object's network ID.
+
+To reproduce, use the same loopback setup as the live coordinate fixture
+with the lockdown fixture's `live_server.lua` and `live_client.lua`.
+Start stock with `+set onesync on +set onesync_population false` and set
+`local_onesync_population = false` on Rust. Compare the `LOCKDOWN-LIVE`
+records with `live_expected.log`.
+[Fixture and stock records](../tests/fixtures/onesync-bucket-lockdown/)
 
 ## Reproduce with two Windows clients
 

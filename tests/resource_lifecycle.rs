@@ -186,6 +186,26 @@ fn matches_stock_motion_result_shapes() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_orientation_result_shapes() -> Result<()> {
+    check_startup_records(
+        "entity_orientation",
+        "ENTITY-ORIENTATION|",
+        include_str!("fixtures/onesync-entity-orientation/probe.lua"),
+        include_str!("fixtures/onesync-entity-orientation/expected.log"),
+    )
+}
+
+#[test]
+fn matches_stock_health_result_defaults() -> Result<()> {
+    check_startup_records(
+        "entity_health",
+        "HEALTH-PROBE|",
+        include_str!("fixtures/onesync-entity-health/probe.lua"),
+        include_str!("fixtures/onesync-entity-health/expected.log"),
+    )
+}
+
 fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

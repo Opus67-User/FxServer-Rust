@@ -12,8 +12,9 @@ use super::{
     state_bags::{BagId, BagUpdate, SentBags},
 };
 
+mod health;
 mod schemas;
-use super::world::{Coordinates, EntityData};
+use super::world::{Coordinates, EntityAdmissionError, EntityData, Health};
 use schemas::{AUTOMOBILE_TREE, BIKE_TREE, PED_TREE};
 
 const PLAYER_TYPE: u8 = 11;
@@ -338,6 +339,11 @@ impl Replication {
                             Err("ungranted ID")
                         } else if !can_create {
                             Err("pending removals full")
+                        } else if player
+                            .pending_removals
+                            .contains_key(&(object_id, uniqifier))
+                        {
+                            Err("pending removal")
                         } else if (entity_type == PLAYER_TYPE && player.entity_id.is_some())
                             || self.entities.contains_key(&object_id)
                         {
@@ -349,22 +355,29 @@ impl Replication {
                         } else {
                             Err("unsupported type")
                         };
-                    let status = match result {
-                        Ok(ref tree)
-                            if self.script_world.as_ref().is_some_and(|world| {
-                                world
-                                    .add_entity(
-                                        object_id,
-                                        net_id,
-                                        entity_type,
-                                        creation_token,
-                                        tree.entity_data(entity_type),
-                                    )
-                                    .is_none()
-                            }) =>
+                    let result = result.and_then(|mut tree| {
+                        if let Some(world) = &self.script_world
+                            && let Err(error) = world.add_entity(
+                                object_id,
+                                net_id,
+                                entity_type,
+                                creation_token,
+                                tree.entity_data(entity_type),
+                            )
                         {
-                            "script event queue full"
+                            return match error {
+                                EntityAdmissionError::Lockdown => {
+                                    player.queue_removal(object_id, uniqifier, false);
+                                    Err("bucket lockdown")
+                                }
+                                EntityAdmissionError::Unavailable => {
+                                    Err("script entity unavailable")
+                                }
+                            };
                         }
+                        Ok(tree)
+                    });
+                    let status = match result {
                         Ok(tree) => {
                             self.entities.insert(
                                 object_id,
@@ -917,6 +930,7 @@ fn read_nak_ids(raw: &[u8], width: usize) -> Option<(Vec<u16>, &[u8])> {
 struct SyncTree {
     schema: &'static Node,
     nodes: [Option<NodeData>; NODE_COUNT],
+    health: Health,
 }
 
 #[derive(Clone)]
@@ -926,9 +940,30 @@ struct NodeData {
 }
 
 impl SyncTree {
-    fn entity_data(&self, net_type: u8) -> EntityData {
+    fn entity_data(&mut self, net_type: u8) -> EntityData {
+        let is_vehicle = matches!(net_type, 0 | 1);
+        let health_index = match net_type {
+            0 | 1 => 14,
+            6 => 12,
+            _ => 9,
+        };
+        let decoded = self.nodes[health_index].as_ref().and_then(|node| {
+            if is_vehicle {
+                health::vehicle(node.reader(), self.health)
+            } else {
+                health::ped(node.reader(), self.health)
+            }
+        });
+        if let Some(value) = decoded {
+            self.health = value;
+        }
         let (model, population) = self.model_and_population(net_type);
-        let (velocity, angular_velocity) = if matches!(net_type, 0 | 1) {
+        let (rotation, desired_heading) = match net_type {
+            0 | 1 => (self.vehicle_rotation().unwrap_or_default(), 0.0),
+            6 => self.ped_rotation(16).unwrap_or_default(),
+            _ => self.ped_rotation(17).unwrap_or_default(),
+        };
+        let (velocity, angular_velocity) = if is_vehicle {
             let velocity = self.nodes[19]
                 .as_ref()
                 .and_then(|node| node.reader().velocity(12, 0.0625))
@@ -953,7 +988,59 @@ impl SyncTree {
             population,
             velocity,
             angular_velocity,
+            rotation,
+            desired_heading,
+            health: self.health,
         }
+    }
+
+    fn ped_rotation(&self, index: usize) -> Option<([f32; 3], f32)> {
+        let mut reader = self.nodes[index].as_ref()?.reader();
+        let degrees = |value: i32| {
+            let radians = (value as f32 / 127.0) * std::f32::consts::TAU;
+            (f64::from(radians) * 180.0 / f64::from(std::f32::consts::PI)) as f32
+        };
+        let current = degrees(reader.read_signed(8)?);
+        let desired = degrees(reader.read_signed(8)?);
+        Some(([0.0, 0.0, current], desired))
+    }
+
+    fn vehicle_rotation(&self) -> Option<[f32; 3]> {
+        let mut reader = self.nodes[18].as_ref()?.reader();
+        let largest = reader.read(2)?;
+        const COMPONENT_LIMIT: f32 = 1.0 / f32::from_bits(0x3fb5_04f7);
+        let minimum = -COMPONENT_LIMIT;
+        let range = -2.0 * minimum;
+        let mut quaternion = [0.0; 4];
+        let mut remaining = 1.0;
+        for (index, component) in quaternion.iter_mut().enumerate() {
+            if index != largest {
+                *component = reader.read(11)? as f32 * (1.0 / 2047.0) * range + minimum;
+                remaining -= *component * *component;
+            }
+        }
+        quaternion[largest] = remaining.sqrt();
+        let [x, y, z, w] = quaternion;
+        let right = [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y + z * w),
+            2.0 * (x * z - y * w),
+        ];
+        let forward = [
+            2.0 * (x * y - z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z + x * w),
+        ];
+        let up = [
+            2.0 * (x * z + y * w),
+            2.0 * (y * z - x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ];
+        let yaw = (-forward[0]).atan2(forward[1]);
+        let pitch = forward[2].atan2((right[2] * right[2] + up[2] * up[2]).sqrt());
+        let (sine, cosine) = yaw.sin_cos();
+        let roll = (cosine * up[0] + sine * up[1]).atan2(cosine * right[0] + sine * right[1]);
+        Some([pitch, roll, yaw].map(f32::to_degrees))
     }
 
     fn model_and_population(&self, net_type: u8) -> (u32, u8) {
@@ -1087,13 +1174,18 @@ impl SyncTree {
     }
 
     fn new(schema: &'static Node, payload: &[u8]) -> Option<Self> {
-        let mut tree = Self {
-            schema,
-            nodes: [const { None }; NODE_COUNT],
-        };
+        let mut tree = Self::empty(schema);
         tree.apply(CREATE, payload)?;
         tree.nodes[0].as_ref().filter(|data| data.len != 0)?;
         Some(tree)
+    }
+
+    fn empty(schema: &'static Node) -> Self {
+        Self {
+            schema,
+            nodes: [const { None }; NODE_COUNT],
+            health: Health::default(),
+        }
     }
 
     fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<()> {
@@ -1352,12 +1444,15 @@ impl<'a> Bits<'a> {
     fn velocity(&mut self, width: usize, scale: f32) -> Option<[f32; 3]> {
         let mut velocity = [0.0; 3];
         for component in &mut velocity {
-            let negative = self.read(1)? != 0;
-            let magnitude = self.read(width - 1)? as i32;
-            let signed = if negative { -magnitude } else { magnitude };
-            *component = signed as f32 * scale;
+            *component = self.read_signed(width)? as f32 * scale;
         }
         Some(velocity)
+    }
+
+    fn read_signed(&mut self, width: usize) -> Option<i32> {
+        let negative = self.read(1)? != 0;
+        let magnitude = self.read(width - 1)? as i32;
+        Some(if negative { -magnitude } else { magnitude })
     }
 }
 
@@ -1572,6 +1667,23 @@ mod tests {
         }
     }
 
+    fn automobile(object_id: u16, model: usize, population: usize, token: u32) -> ClientClone {
+        let mut creation = BitOutput::default();
+        creation.write(13, 36);
+        creation.write(32, model);
+        creation.write(4, population);
+        creation.write(13, 1);
+        creation.write(1, 1);
+        creation.write(24, 0);
+        ClientClone::Create {
+            object_id,
+            entity_type: 0,
+            uniqifier: 14,
+            creation_token: token,
+            payload: creation.bytes,
+        }
+    }
+
     #[test]
     fn batches_vehicle_and_ped_clones_and_removes_them_with_the_owner() {
         let mut sync = Replication::default();
@@ -1782,10 +1894,7 @@ mod tests {
 
     #[test]
     fn decodes_entity_model_and_population_from_clone_leaves() {
-        let mut tree = SyncTree {
-            schema: &PED_TREE,
-            nodes: [const { None }; NODE_COUNT],
-        };
+        let mut tree = SyncTree::empty(&PED_TREE);
         let mut creation = BitOutput::default();
         creation.write(2, 0);
         creation.write(4, 4);
@@ -1803,6 +1912,53 @@ mod tests {
         assert_eq!(tree.model_and_population(PLAYER_TYPE), (0, 0));
     }
 
+    fn ped_health(maximum: Option<usize>, current: usize, armour: usize) -> NodeData {
+        let mut bits = BitOutput::default();
+        bits.write(1, 0);
+        bits.write(1, usize::from(maximum.is_some()));
+        if let Some(maximum) = maximum {
+            bits.write(14, maximum);
+        }
+        bits.write(14, current);
+        bits.write(2, 0);
+        bits.write(1, 0);
+        bits.write(13, armour);
+        bits.write(1, 1);
+        bits.write(1, 0);
+        bits.write(1, 1);
+        bits.write(13, 11);
+        bits.write(32, 0xbaad_cafe);
+        NodeData {
+            bits: bits.bytes,
+            len: bits.offset,
+        }
+    }
+
+    fn vehicle_health() -> NodeData {
+        let mut bits = BitOutput::default();
+        bits.write(4, 0b0011);
+        bits.write(19, 0x40000 | 100);
+        bits.write(19, 650);
+        bits.write(2, 0);
+        bits.write(4, 2);
+        bits.write(1, 1);
+        bits.write(8, 5);
+        bits.write(4, 0b1000);
+        bits.write(1, 0);
+        bits.write(4, 0b0100);
+        bits.write(1, 1);
+        bits.write(10, 77);
+        bits.write(1, 0);
+        bits.write(1, 0);
+        bits.write(19, 901);
+        bits.write(1, 0);
+        bits.write(19, 850);
+        NodeData {
+            bits: bits.bytes,
+            len: bits.offset,
+        }
+    }
+
     #[test]
     fn exposes_replicated_peds_and_vehicles_through_lua_entity_pools() -> anyhow::Result<()> {
         use crate::{
@@ -1817,22 +1973,10 @@ mod tests {
         sync.set_script_world(world.clone());
         sync.add_peer(10);
         sync.add_peer(20);
-        let mut automobile = land_entity(11, 0, 2);
-        let ClientClone::Create { payload, .. } = &mut automobile else {
-            unreachable!();
-        };
-        let mut creation = BitOutput::default();
-        creation.write(13, 36);
-        creation.write(32, 0xfedc_ba98);
-        creation.write(4, 5);
-        creation.write(13, 1);
-        creation.write(1, 1);
-        creation.write(24, 0);
-        *payload = creation.bytes;
         for (player, clone) in [
             (10, create(9)),
             (20, create(2)),
-            (10, automobile),
+            (10, automobile(11, 0xfedc_ba98, 5, 0)),
             (20, land_entity(3, 1, 2)),
         ] {
             assert!(
@@ -1846,11 +1990,9 @@ mod tests {
             assert!(world.resolve_creation(*handle, true));
         }
 
-        let mut vehicle_tree = SyncTree {
-            schema: &AUTOMOBILE_TREE,
-            nodes: [const { None }; NODE_COUNT],
-        };
+        let mut vehicle_tree = SyncTree::empty(&AUTOMOBILE_TREE);
         set_position(&mut vehicle_tree, 16, 17, 510, false);
+        vehicle_tree.nodes[14] = Some(vehicle_health());
         let mut script_state = BitOutput::default();
         script_state.write(35, 0);
         script_state.write(1, 1);
@@ -1859,6 +2001,15 @@ mod tests {
         vehicle_tree.nodes[8] = Some(NodeData {
             bits: script_state.bytes,
             len: script_state.offset,
+        });
+        let mut orientation = BitOutput::default();
+        orientation.write(2, 3);
+        for component in [1126, 730, 567] {
+            orientation.write(11, component);
+        }
+        vehicle_tree.nodes[18] = Some(NodeData {
+            bits: orientation.bytes,
+            len: orientation.offset,
         });
         let mut velocity = BitOutput::default();
         for component in [48, 0x800 | 64, 192] {
@@ -1902,10 +2053,7 @@ mod tests {
             Some([-108.0, 0.0, 94.0])
         );
 
-        let mut tree = SyncTree {
-            schema: &PLAYER_TREE,
-            nodes: [const { None }; NODE_COUNT],
-        };
+        let mut tree = SyncTree::empty(&PLAYER_TREE);
         set_position(&mut tree, 28, 29, 513, true);
         let mut state = BitOutput::default();
         state.write(29, 0);
@@ -1917,9 +2065,14 @@ mod tests {
             bits: state.bytes,
             len: state.offset,
         });
+        tree.nodes[9] = Some(ped_health(Some(500), 420, 123));
         tree.nodes[12] = Some(NodeData {
             bits: 0x1234_5678_u32.to_be_bytes().to_vec(),
             len: 32,
+        });
+        tree.nodes[17] = Some(NodeData {
+            bits: vec![32, 0x80 | 64],
+            len: 16,
         });
         let mut payload = BitOutput::default();
         payload.write(1, 0);
@@ -1939,6 +2092,21 @@ mod tests {
             world.entity_coordinates(rider.handle),
             Some([-108.0, 0.0, 94.0])
         );
+        let mut deceased = SyncTree::empty(&PLAYER_TREE);
+        deceased.nodes[9] = Some(ped_health(Some(200), 0, 0));
+        let mut payload = BitOutput::default();
+        payload.write(1, 0);
+        emit_client_update(deceased.schema, &mut payload, &deceased.nodes, false);
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![ClientClone::Sync {
+                object_id: 9,
+                uniqifier: 14,
+                payload: payload.bytes,
+            }]),
+            |_| true,
+        )
+        .unwrap();
 
         let directory = tempfile::tempdir()?;
         let resources = directory.path().join("resources");
@@ -1967,6 +2135,25 @@ mod tests {
         assert_eq!(
             StartupState::read(&state).text_convar("entity_pool_verified"),
             "1"
+        );
+        tree.nodes[9] = Some(ped_health(None, 400, 100));
+        let mut payload = BitOutput::default();
+        payload.write(1, 0);
+        emit_client_update(tree.schema, &mut payload, &tree.nodes, false);
+        sync.handle(
+            20,
+            ClientPacket::Clones(vec![ClientClone::Sync {
+                object_id: 2,
+                uniqifier: 14,
+                payload: payload.bytes,
+            }]),
+            |_| true,
+        )
+        .unwrap();
+        let health = world.entity_for_handle(rider.handle).unwrap().health;
+        assert_eq!(
+            (health.current, health.maximum, health.armour),
+            (400, 500, 100)
         );
         vehicle_tree.nodes[20] = Some(NodeData {
             bits: vec![0x80],
@@ -2009,6 +2196,109 @@ mod tests {
     }
 
     #[test]
+    fn lua_bucket_lockdown_validates_clone_admission_and_preserves_reservations()
+    -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+
+        let directory = tempfile::tempdir()?;
+        let resources = directory.path().join("resources");
+        let resource = resources.join("bucket_lockdown");
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            resource.join("probe.lua"),
+            include_str!("../../../tests/fixtures/onesync-bucket-lockdown/config.lua"),
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_owned();
+        config.start_resources.push("bucket_lockdown".to_owned());
+        let world = ScriptWorld::default();
+        let _scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&resources)?,
+            &config,
+            StartupState::new(&config),
+            None,
+            None,
+            Some(world.clone()),
+        )?;
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.add_peer(30);
+        assert_eq!(world.set_player_bucket(10, 5), Some(0));
+        assert_eq!(world.set_player_bucket(20, 6), Some(0));
+        assert_eq!(world.set_player_bucket(30, 8), Some(0));
+        let (token, handle, owner) = world.reserve_vehicle([0.0, 0.0]).unwrap();
+        assert_eq!(owner, 10);
+        for (peer, clones) in [
+            (
+                20,
+                vec![
+                    create(20),
+                    automobile(21, 100, 7, 0),
+                    automobile(22, 100, 5, 0),
+                    automobile(23, 100, 7, token),
+                ],
+            ),
+            (
+                10,
+                vec![
+                    create(10),
+                    automobile(11, 100, 5, 0),
+                    automobile(12, 100, 7, token),
+                ],
+            ),
+            (30, vec![create(30), automobile(31, 100, 7, 0)]),
+        ] {
+            sync.handle(peer, ClientPacket::Clones(clones), |_| true)
+                .unwrap();
+        }
+        assert_eq!(
+            sync.entities.keys().copied().collect::<Vec<_>>(),
+            [10, 12, 20, 22, 30, 31]
+        );
+        assert_eq!(world.entity_for_object(12).unwrap().handle, handle);
+        assert!(sync.players[&10].pending_removals.contains_key(&(11, 14)));
+        assert!(sync.players[&20].pending_removals.contains_key(&(21, 14)));
+
+        world.set_lockdown(5, b"inactive");
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![automobile(11, 100, 7, 0)]),
+            |_| true,
+        )
+        .unwrap();
+        assert!(world.entity_for_object(11).is_none());
+        assert!(sync.frame(10, 1).is_some());
+        sync.handle(
+            10,
+            ClientPacket::Acks(vec![Ack::Remove {
+                object_id: 11,
+                uniqifier: 14,
+            }]),
+            |_| true,
+        );
+        assert!(!sync.players[&10].pending_removals.contains_key(&(11, 14)));
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![automobile(11, 100, 7, 0)]),
+            |_| true,
+        )
+        .unwrap();
+        assert!(world.entity_for_object(11).is_some());
+        Ok(())
+    }
+
+    #[test]
     fn script_world_filters_clone_scope_and_replays_bag_state_on_bucket_entry() {
         let world = ScriptWorld::default();
         let mut sync = Replication::default();
@@ -2044,9 +2334,12 @@ mod tests {
                         population: 0,
                         velocity: [0.0; 3],
                         angular_velocity: [0.0; 3],
+                        rotation: [0.0; 3],
+                        desired_heading: 0.0,
+                        health: Health::default(),
                     }
                 )
-                .is_none()
+                .is_err()
         );
         let mut clone = land_entity(3, 0, 2);
         let ClientClone::Create { creation_token, .. } = &mut clone else {

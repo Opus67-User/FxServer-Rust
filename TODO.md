@@ -302,14 +302,14 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntityCollisionDisabled`
 - [x] `GetEntityCoords`
 - [x] `GetEntityFromStateBagName`
-- [ ] `GetEntityHeading`
-- [ ] `GetEntityHealth`
-- [ ] `GetEntityMaxHealth`
+- [x] `GetEntityHeading`
+- [x] `GetEntityHealth`
+- [x] `GetEntityMaxHealth`
 - [x] `GetEntityModel`
 - [ ] `GetEntityOrphanMode`
 - [x] `GetEntityPopulationType`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
-- [ ] `GetEntityRotation`
+- [x] `GetEntityRotation`
 - [x] `GetEntityRotationVelocity`
 - [x] `GetEntityRoutingBucket`
 - [ ] `GetEntityScript`
@@ -352,16 +352,16 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetNumResourceMetadata`
 - [x] `GetNumResources`
 - [x] `GetPasswordHash`
-- [ ] `GetPedArmour`
-- [ ] `GetPedCauseOfDeath`
-- [ ] `GetPedDesiredHeading`
+- [x] `GetPedArmour`
+- [x] `GetPedCauseOfDeath`
+- [x] `GetPedDesiredHeading`
 - [ ] `GetPedInVehicleSeat`
-- [ ] `GetPedMaxHealth`
+- [x] `GetPedMaxHealth`
 - [ ] `GetPedRelationshipGroupHash`
 - [ ] `GetPedScriptTaskCommand`
 - [ ] `GetPedScriptTaskStage`
-- [ ] `GetPedSourceOfDamage`
-- [ ] `GetPedSourceOfDeath`
+- [x] `GetPedSourceOfDamage`
+- [x] `GetPedSourceOfDeath`
 - [ ] `GetPedSpecificTaskType`
 - [ ] `GetPedStealthMovement`
 - [ ] `GetPlayerCameraRotation`
@@ -415,7 +415,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetTrainForwardCarriage`
 - [ ] `GetTrainState`
 - [ ] `GetTrainTrackIndex`
-- [ ] `GetVehicleBodyHealth`
+- [x] `GetVehicleBodyHealth`
 - [ ] `GetVehicleColours`
 - [ ] `GetVehicleCustomPrimaryColour`
 - [ ] `GetVehicleCustomSecondaryColour`
@@ -424,7 +424,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetVehicleDoorLockStatus`
 - [ ] `GetVehicleDoorStatus`
 - [ ] `GetVehicleDoorsLockedForPlayer`
-- [ ] `GetVehicleEngineHealth`
+- [x] `GetVehicleEngineHealth`
 - [ ] `GetVehicleExtraColours`
 - [ ] `GetVehicleFlightNozzlePosition`
 - [ ] `GetVehicleHandbrake`
@@ -440,7 +440,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetVehicleNumberPlateText`
 - [ ] `GetVehicleNumberPlateTextIndex`
 - [ ] `GetVehiclePedIsIn`
-- [ ] `GetVehiclePetrolTankHealth`
+- [x] `GetVehiclePetrolTankHealth`
 - [ ] `GetVehicleRadioStationIndex`
 - [ ] `GetVehicleRoofLivery`
 - [ ] `GetVehicleSteeringAngle`
@@ -496,7 +496,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsVehicleEngineStarting`
 - [ ] `IsVehicleExtraTurnedOn`
 - [ ] `IsVehicleSirenOn`
-- [ ] `IsVehicleTyreBurst`
+- [x] `IsVehicleTyreBurst`
 - [ ] `IsVehicleWindowIntact`
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
@@ -586,7 +586,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `SetResourceKvpInt`
 - [x] `SetResourceKvpIntNoSync`
 - [x] `SetResourceKvpNoSync`
-- [ ] `SetRoutingBucketEntityLockdownMode`
+- [x] `SetRoutingBucketEntityLockdownMode`
 - [x] `SetRoutingBucketPopulationEnabled`
 - [x] `SetStateBagValue`
 - [ ] `SetVehicleAlarm`

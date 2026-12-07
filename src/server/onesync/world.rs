@@ -31,6 +31,7 @@ pub(super) struct World {
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
+    lockdown: BTreeMap<i32, Lockdown>,
     events: VecDeque<WorldEvent>,
     rejected: Vec<u16>,
     bags: Bags,
@@ -46,11 +47,24 @@ impl Default for World {
             pending_vehicles: BTreeMap::new(),
             players: BTreeMap::new(),
             disabled_population: BTreeSet::new(),
+            lockdown: BTreeMap::new(),
             events: VecDeque::new(),
             rejected: Vec::new(),
             bags: Bags::default(),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Lockdown {
+    Strict,
+    Relaxed,
+    NoDummy,
+}
+
+pub(super) enum EntityAdmissionError {
+    Unavailable,
+    Lockdown,
 }
 
 #[derive(Default)]
@@ -79,6 +93,9 @@ pub(crate) struct Entity {
     pub(crate) population: u8,
     pub(crate) velocity: [f32; 3],
     pub(crate) angular_velocity: [f32; 3],
+    pub(crate) rotation: [f32; 3],
+    pub(crate) desired_heading: f32,
+    pub(crate) health: Health,
     player: bool,
     state: CloneState,
     creation: u64,
@@ -97,6 +114,23 @@ pub(super) struct EntityData {
     pub(super) population: u8,
     pub(super) velocity: [f32; 3],
     pub(super) angular_velocity: [f32; 3],
+    pub(super) rotation: [f32; 3],
+    pub(super) desired_heading: f32,
+    pub(super) health: Health,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Health {
+    pub(crate) current: i32,
+    pub(crate) maximum: i32,
+    pub(crate) armour: i32,
+    pub(crate) cause_of_death: i32,
+    pub(crate) damage_source: u16,
+    pub(crate) engine: i32,
+    pub(crate) body: i32,
+    pub(crate) petrol_tank: i32,
+    pub(crate) tyres_fine: bool,
+    pub(crate) tyres: [u8; 16],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,25 +268,43 @@ impl ScriptWorld {
         entity_type: u8,
         creation_token: u32,
         data: EntityData,
-    ) -> Option<()> {
+    ) -> Result<(), EntityAdmissionError> {
         let mut world = self.read();
         if world.events.len() >= MAX_PENDING_EVENTS {
-            return None;
+            return Err(EntityAdmissionError::Unavailable);
         }
-        let bucket = world.player_bucket(owner)?;
-        let reserved = world.pending_vehicles.get(&creation_token);
-        let handle = match reserved.filter(|vehicle| vehicle.expires > Instant::now()) {
-            Some(vehicle) if vehicle.owner == owner && matches!(entity_type, 0 | 1) => {
-                world.pending_vehicles.remove(&creation_token)?.handle
+        let bucket = world
+            .player_bucket(owner)
+            .ok_or(EntityAdmissionError::Unavailable)?;
+        let reserved = world
+            .pending_vehicles
+            .get(&creation_token)
+            .filter(|vehicle| vehicle.expires > Instant::now());
+        let player = entity_type == 11;
+        if !player && reserved.is_none() {
+            match world.lockdown.get(&bucket) {
+                Some(Lockdown::Strict) => return Err(EntityAdmissionError::Lockdown),
+                Some(Lockdown::Relaxed) if !(1..=5).contains(&data.population) => {
+                    return Err(EntityAdmissionError::Lockdown);
+                }
+                _ => {}
             }
-            Some(_) => return None,
+        }
+        let handle = match reserved {
+            Some(vehicle) if vehicle.owner == owner && matches!(entity_type, 0 | 1) => {
+                let handle = vehicle.handle;
+                world.pending_vehicles.remove(&creation_token);
+                handle
+            }
+            Some(_) => return Err(EntityAdmissionError::Unavailable),
             None => {
                 let handle = world.next_handle;
-                world.next_handle = handle.checked_add(1)?;
+                world.next_handle = handle
+                    .checked_add(1)
+                    .ok_or(EntityAdmissionError::Unavailable)?;
                 handle
             }
         };
-        let player = entity_type == 11;
         let kind = if matches!(entity_type, 6 | 11) { 1 } else { 2 };
         let creation = world.next_creation;
         world.next_creation += 1;
@@ -270,6 +322,9 @@ impl ScriptWorld {
                 population: data.population,
                 velocity: data.velocity,
                 angular_velocity: data.angular_velocity,
+                rotation: data.rotation,
+                desired_heading: data.desired_heading,
+                health: data.health,
                 player,
                 state: CloneState::Pending,
                 creation,
@@ -277,12 +332,12 @@ impl ScriptWorld {
             },
         );
         world.handles.insert(handle, object_id);
-        if player {
-            world.players.get_mut(&owner)?.ped = Some(object_id);
+        if player && let Some(state) = world.players.get_mut(&owner) {
+            state.ped = Some(object_id);
         }
         world.events.push_back(WorldEvent::Creating(handle));
         self.0.changed.notify_one();
-        Some(())
+        Ok(())
     }
 
     pub(super) fn update_entity(&self, object_id: u16, data: EntityData) {
@@ -292,6 +347,9 @@ impl ScriptWorld {
             entity.population = data.population;
             entity.velocity = data.velocity;
             entity.angular_velocity = data.angular_velocity;
+            entity.rotation = data.rotation;
+            entity.desired_heading = data.desired_heading;
+            entity.health = data.health;
         }
     }
 
@@ -493,5 +551,19 @@ impl ScriptWorld {
         } else {
             world.disabled_population.insert(bucket);
         }
+    }
+
+    pub(crate) fn set_lockdown(&self, bucket: i32, mode: &[u8]) {
+        let mode = match mode {
+            b"strict" => Lockdown::Strict,
+            b"relaxed" => Lockdown::Relaxed,
+            b"no_dummy" => Lockdown::NoDummy,
+            b"inactive" => {
+                self.read().lockdown.remove(&bucket);
+                return;
+            }
+            _ => return,
+        };
+        self.read().lockdown.insert(bucket, mode);
     }
 }
