@@ -41,3 +41,9 @@ Pinned references include the
 [server sender](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerRPC.cpp),
 [client receiver](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/gta-net-five/src/ClientRPC.cpp),
 and [default Lua slot marshalling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptNatives.cpp).
+
+On the integration branch, ordinary object-ID calls wait until a new
+owner acknowledges creation or sends the first sync for the matching
+entity. Pending creation-token calls can be sent immediately because
+the GTA client waits for the token there. The ENet handover test covers
+that distinction.

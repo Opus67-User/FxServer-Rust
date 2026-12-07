@@ -176,7 +176,17 @@ impl Replication {
     }
 
     pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
-        self.script_world.as_ref()?.rpc_target(handle)
+        let target = self.script_world.as_ref()?.rpc_target(handle)?;
+        if let RpcTarget::Peer { context, .. } = target
+            && let Ok(object_id) = u16::try_from(context)
+            && self
+                .entities
+                .get(&object_id)
+                .is_some_and(|entity| entity.awaiting_owner)
+        {
+            return Some(RpcTarget::Ownerless);
+        }
+        Some(target)
     }
 
     pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {
@@ -343,6 +353,12 @@ impl Replication {
                                 && known.sent_frame != 0
                             {
                                 known.create_frame.get_or_insert(known.sent_frame);
+                                if let Some(entity) = self.entities.get_mut(&object_id)
+                                    && entity.uniqifier == uniqifier
+                                    && entity.owner == net_id
+                                {
+                                    entity.awaiting_owner = false;
+                                }
                             }
                         }
                         Ack::Remove {

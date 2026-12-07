@@ -1847,6 +1847,19 @@ assert(SetEntityHeading(wrapper, {__data = 135.5}) == false)
 "#,
         )?;
         let _scripts = start()?;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                next_kind(&mut observer, packet_type("msgRpcNative"))
+            )
+            .await
+            .is_err()
+        );
+        send_transform_test_clones(
+            &mut observer,
+            observer_peer,
+            &[(3, 2), (16, 14), (13, 2), (12, 0)],
+        );
         expect_rpc(
             &mut observer,
             0x8e25_30aa_8ada_980e,
