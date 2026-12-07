@@ -1,0 +1,15 @@
+OBJECT-PROBE|commands|object_results|-1
+OBJECT-PROBE|owned|table:1|object_result_probe
+OBJECT-PROBE|missing-resource|table:0
+OBJECT-PROBE|bag|true|7|3
+OBJECT-PROBE|bag-keys|true
+OBJECT-PROBE|bag-missing|nil:nil
+OBJECT-PROBE|all-peds|table:0
+OBJECT-PROBE|all-vehicles|table:0
+OBJECT-PROBE|pool|table:0
+OBJECT-PROBE|implicit|number:2146290430
+OBJECT-PROBE|legacy-marker|number:2146290430
+OBJECT-PROBE|integer-as-object|false|result type is not an object
+OBJECT-PROBE|integer-as-vector|false|result type is not a vector
+OBJECT-PROBE|object-as-string|false|result type is not a string
+OBJECT-PROBE|done

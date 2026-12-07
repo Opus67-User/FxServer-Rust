@@ -25,6 +25,7 @@ struct SharedWorld {
 
 pub(super) struct World {
     next_handle: i32,
+    next_creation: u64,
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
@@ -39,6 +40,7 @@ impl Default for World {
     fn default() -> Self {
         Self {
             next_handle: FIRST_HANDLE,
+            next_creation: 0,
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
             pending_vehicles: BTreeMap::new(),
@@ -70,9 +72,11 @@ pub(crate) struct Entity {
     pub(crate) object_id: u16,
     pub(crate) owner: u16,
     pub(crate) kind: u8,
+    pub(crate) net_type: u8,
     pub(crate) bucket: i32,
     player: bool,
     state: CloneState,
+    creation: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -224,6 +228,8 @@ impl ScriptWorld {
         };
         let player = entity_type == 11;
         let kind = if matches!(entity_type, 6 | 11) { 1 } else { 2 };
+        let creation = world.next_creation;
+        world.next_creation += 1;
         world.entities.insert(
             object_id,
             Entity {
@@ -231,9 +237,11 @@ impl ScriptWorld {
                 object_id,
                 owner,
                 kind,
+                net_type: entity_type,
                 bucket,
                 player,
                 state: CloneState::Pending,
+                creation,
             },
         );
         world.handles.insert(handle, object_id);
@@ -338,6 +346,18 @@ impl ScriptWorld {
             .filter(|entity| entity.state != CloneState::Removed)
     }
 
+    pub(crate) fn entity_pool(&self, kind: u8) -> Vec<i32> {
+        let mut entries: Vec<_> = self
+            .read()
+            .entities
+            .values()
+            .filter(|entity| entity.kind == kind && entity.state != CloneState::Removed)
+            .map(|entity| (entity.creation, entity.handle))
+            .collect();
+        entries.sort_unstable();
+        entries.into_iter().map(|(_, handle)| handle).collect()
+    }
+
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
         let world = self.read();
         Some(world.entity(world.players.get(&player)?.ped?)?.handle)
@@ -381,6 +401,16 @@ impl ScriptWorld {
 
     pub(crate) fn state_bag_keys(&self, name: &[u8]) -> Vec<Vec<u8>> {
         BagId::parse(name).map_or_else(Vec::new, |id| self.read().bags.keys(id))
+    }
+
+    pub(crate) fn entity_from_state_bag_name(&self, name: &[u8]) -> Option<Entity> {
+        let id = crate::config::console_decimal(name.strip_prefix(b"entity:")?)?;
+        self.entity_for_object(u16::try_from(id).ok()?)
+    }
+
+    pub(crate) fn can_set_state_bag(&self, name: &[u8], key: &[u8], value: &[u8]) -> bool {
+        Bags::valid_write(key, value)
+            && BagId::parse(name).is_some_and(|id| self.read().has_bag(id))
     }
 
     pub(crate) fn set_state_bag(

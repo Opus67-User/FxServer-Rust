@@ -93,6 +93,150 @@ fn listener(log: &str) -> Result<SocketAddr> {
 }
 
 #[test]
+fn matches_stock_native_object_result_markers() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    resource(
+        &root.join("resources"),
+        "object_results",
+        include_str!("fixtures/native-object-results/probe.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['object_results']\n",
+    )?;
+    let (mut server, _input) = launch(root)?;
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains("OBJECT-PROBE|done")
+    })?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("OBJECT-PROBE|"))
+        .collect();
+    let stock: Vec<_> = include_str!("fixtures/native-object-results/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, stock);
+    Ok(())
+}
+
+#[test]
+fn matches_stock_state_bag_callbacks_across_resource_stop_and_start() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "bag_listener",
+        include_str!("fixtures/state-bag-handlers/bag_listener.lua"),
+    )?;
+    resource(
+        &resources,
+        "bag_writer",
+        include_str!("fixtures/state-bag-handlers/bag_writer.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['bag_listener', 'bag_writer']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("HTTP status listening")
+    })?;
+    for (command, marker) in [
+        ("bag_write_probe seed", "BAG-PROBE|after|seed|"),
+        ("bag_write_probe repeat", "BAG-PROBE|after|repeat|"),
+        ("bag_write_probe local", "BAG-PROBE|after|local|"),
+        ("bag_write_probe delete", "BAG-PROBE|after|delete|"),
+        ("bag_remove_probe", "BAG-PROBE|removed"),
+        ("bag_write_probe 11", "BAG-PROBE|after|11|"),
+        (
+            "stop bag_listener; bag_write_probe 12",
+            "BAG-PROBE|after|12|",
+        ),
+    ] {
+        writeln!(input, "{command}")?;
+        wait_for_log(&mut server, &path, |log| log.contains(marker))?;
+    }
+    writeln!(input, "start bag_listener; bag_write_probe 13")?;
+    let log = wait_for_log(&mut server, &path, |log| {
+        log.contains("BAG-PROBE|after|13|")
+    })?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("BAG-PROBE|"))
+        .collect();
+    let expected: Vec<_> = include_str!("fixtures/state-bag-handlers/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
+fn preserves_resource_kvp_across_live_stop_and_restart() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "kvp_owner",
+        include_str!("fixtures/live-kvp-lifecycle/kvp_owner.lua"),
+    )?;
+    resource(
+        &resources,
+        "kvp_observer",
+        include_str!("fixtures/live-kvp-lifecycle/kvp_observer.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['kvp_owner', 'kvp_observer']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("HTTP status listening")
+    })?;
+    writeln!(input, "set kvp_fixture_round 7")?;
+    for (command, phase, count) in [
+        ("kvp_seed", "KVP-LIVE|event|", 1),
+        ("kvp_observe", "KVP-LIVE|observer|", 1),
+        ("stop kvp_owner", "KVP-LIVE|stop|", 1),
+        (
+            "set kvp_fixture_round 8; kvp_observe",
+            "KVP-LIVE|observer|",
+            2,
+        ),
+        ("start kvp_owner", "KVP-LIVE|start|", 2),
+        ("restart kvp_owner", "KVP-LIVE|start|", 3),
+    ] {
+        writeln!(input, "{command}")?;
+        wait_for_log(&mut server, &path, |log| {
+            log.matches(phase).count() >= count
+        })?;
+    }
+    writeln!(input, "kvp_snapshot seed")?;
+    wait_for_log(&mut server, &path, |log| {
+        log.contains("KVP-LIVE|snapshot|seed|")
+    })?;
+    resource(&resources, "kvp_new_resource", "")?;
+    writeln!(input, "refresh; kvp_snapshot cached; kvp_snapshot refresh")?;
+    let log = wait_for_log(&mut server, &path, |log| {
+        log.contains("KVP-LIVE|snapshot|refresh|")
+    })?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("KVP-LIVE|"))
+        .collect();
+    let expected: Vec<_> = include_str!("fixtures/live-kvp-lifecycle/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
 fn refreshes_starts_stops_and_restarts_from_the_resource_console() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
