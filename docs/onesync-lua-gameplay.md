@@ -147,12 +147,26 @@ ped health.
 
 Automobile and bike clones provide aggregate, engine, petrol tank, and
 body health. The tyre query checks the replicated burst or rim status for
-the selected slot. The Lua names and hash forms read the same snapshots.
+the selected slot. A matching named tyre query returns integer `1`. Its
+negative case returns `false`. The hash form with
+`Citizen.ResultAsInteger()` returns `1` or `0`.
 
 The Windows FXServer 38781 startup probe matched twelve ordered default
 records including completion. The Rust replication test exercises useful
 nonzero cases, including a signed engine result, retained ped maximum,
 armour, a vehicle damage source, and separate burst and rim statuses.
+
+A real FiveM GTA V Legacy 3889 client produced three matching ordered
+records on Windows FXServer 38781 and Rust. They cover player health 180,
+maximum health 200, armour 40, and vehicle engine, tank, and body health
+650, 700, and 850, with a burst tyre. The fixture checks the named and hash
+forms on each runtime. The live comparison uses a client-created
+automobile and a living player ped. Live death-source and rim-status
+comparisons remain open.
+
+To reproduce, use the loopback configuration from the live coordinate
+fixture with `live_server.lua` and `live_client.lua` in the health fixture.
+Compare the `HEALTH-LIVE` records to `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-health/)
 
 ## Entity model, population type, and first owner
