@@ -349,6 +349,34 @@ limiter. Stock's proxy exemptions and socket cooldown behavior are outside
 the matched cases.
 [Ordered metric and HTTP records](../tests/fixtures/server-metrics/) · [Stock performance handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp)
 
+## Script profiler recording and export
+
+The console accepts `profiler record start`, `profiler record stop`, and
+`profiler record <frames>`. `profiler view` publishes the retained capture
+at `/profileData.json`, and `profiler saveJSON <filename>` writes the
+capture in Chrome Trace Event JSON. `sv_profileDataToken` restricts access
+to the HTTP trace through the `token` query parameter.
+
+Windows FXServer 38781 and Rust matched eight ordered records. The Lua
+fixture checks the named recording query and its integer hash result
+before, during, and after the capture. It nests a named and a hash scope
+around a loop whose sum is 2001000. The comparison also checks the
+unpublished 404, CORS on the published capture, equality of the endpoint
+trace and the saved trace on each runtime, and HTTP 401 responses for
+missing and wrong tokens. Perfetto Trace Processor 57.2 imported both
+captures and resolved the `fixture.outer` and `fixture.inner` slices
+inside `tick (profiler_fixture)`.
+
+To reproduce, start the resource as `profiler_fixture`. Record until
+`PROFILER|work|2001000` appears, stop, and publish the capture. Fetch
+`/profileData.json` and run `profiler saveJSON saved.json`. Import the
+JSON in Perfetto and query the three slice names. Set a fixture token
+and repeat the HTTP request with a missing, wrong, and correct token.
+The Rust trace records the main Lua scheduler, resource startup, and
+script event scopes. Stock runtime-specific resource profiling,
+screenshots, and allocator counters remain outside this capture.
+[Lua fixture and ordered records](../tests/fixtures/resource-profiler/) · [Perfetto Chrome JSON support](https://perfetto.dev/docs/getting-started/other-formats)
+
 ## Live comparison on Windows
 
 The Windows parity audit used the original FXServer build 38781 and the Rust

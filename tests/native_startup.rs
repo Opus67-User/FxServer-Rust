@@ -997,6 +997,92 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
 }
 
 #[test]
+fn captures_and_exports_lua_resource_profile() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/profiler_fixture");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        include_str!("fixtures/resource-profiler/probe.lua"),
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['profiler_fixture']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let mut records = include_str!("fixtures/resource-profiler/expected.log").lines();
+    let before = records.next().context("missing initial profiler result")?;
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[before])?;
+    assert_eq!(
+        request_http(address, "GET", "/profileData.json", "", "")?,
+        (404, b"[]".to_vec())
+    );
+    let mut input = server.0.stdin.take().context("missing console input")?;
+    writeln!(input, "profiler record start")?;
+    let capture: Vec<_> = records.by_ref().take(2).collect();
+    wait_for_startup_listener(&mut server.0, &log_path, &capture)?;
+    writeln!(input, "profiler record stop")?;
+    let after = records.next().context("missing stopped profiler result")?;
+    wait_for_startup_listener(&mut server.0, &log_path, &[after])?;
+
+    writeln!(input, "set sv_profileDataToken profile-fixture-token")?;
+    writeln!(input, "profiler view")?;
+    writeln!(input, "profiler saveJSON saved.json")?;
+    wait_for_startup_listener(
+        &mut server.0,
+        &log_path,
+        &["Building profile results", "Save complete"],
+    )?;
+    for route in ["/profileData.json", "/profileData.json?token=wrong"] {
+        assert_eq!(request_http(address, "GET", route, "", "")?.0, 401);
+    }
+    let (status, trace) = request_http(
+        address,
+        "GET",
+        "/profileData.json?token=profile-fixture-token",
+        "",
+        "",
+    )?;
+    assert_eq!(status, 200);
+    assert_eq!(fs::read(directory.path().join("saved.json"))?, trace);
+    let trace: Value = serde_json::from_slice(&trace)?;
+    let events = trace["traceEvents"]
+        .as_array()
+        .context("missing trace events")?;
+    let mut spans = Vec::new();
+    for event in events {
+        if let (Some(name), Some(phase)) = (event["name"].as_str(), event["ph"].as_str())
+            && (name.starts_with("fixture.") || name == "tick (profiler_fixture)")
+        {
+            spans.push((name, phase));
+        }
+    }
+    let nested = [
+        ("tick (profiler_fixture)", "B"),
+        ("fixture.outer", "B"),
+        ("fixture.inner", "B"),
+        ("fixture.inner", "E"),
+        ("fixture.outer", "E"),
+        ("tick (profiler_fixture)", "E"),
+    ];
+    ensure!(spans.windows(nested.len()).any(|window| window == nested));
+    Ok(())
+}
+
+#[test]
 fn exposes_live_tick_metrics_and_keeps_credentials_private() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let resource = directory.path().join("resources/perf_fixture");

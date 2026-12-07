@@ -42,6 +42,7 @@ pub(crate) enum StartupCommand {
     Assign(ConsoleInput),
     PlayersToken(PlayersToken),
     PerfCredentials(crate::metrics::CredentialUpdate),
+    ProfileToken(PlayersToken),
     Console(ConsoleInput),
     Endpoint {
         tcp: bool,
@@ -61,6 +62,7 @@ impl StartupCommand {
             Self::PerfCredentials(update) => {
                 StartupState::write(state).perf_credentials.update(update)
             }
+            Self::ProfileToken(token) => StartupState::write(state).set_profile_token(*token),
             Self::Endpoint { .. } => {}
             Self::Set { name, value, mode } => {
                 StartupState::write(state).update_convar(name.as_bytes(), value.as_bytes(), *mode);
@@ -207,6 +209,8 @@ pub(super) fn configure(
                 config.players_token = PlayersToken::new(value);
             } else if crate::metrics::Credentials::field(&name).is_some() {
                 config.convars.insert(name, (*value).to_owned());
+            } else if name == "sv_profiledatatoken" {
+                config.profile_token = PlayersToken::new(value);
             } else if !private_convar(&name) {
                 set_early(config, &name, value);
                 known.insert(name);
@@ -350,6 +354,7 @@ pub(crate) fn private_convar(name: &str) -> bool {
             "sv_licensekey",
             "sv_licensekeytoken",
             "sv_playersToken",
+            "sv_profileDataToken",
             "sv_tebexSecret",
             "steam_webApiKey",
             "rcon_password",
@@ -479,6 +484,13 @@ fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command
     {
         return Some(Command::Action(StartupCommand::PerfCredentials(
             crate::metrics::CredentialUpdate::new(field, value),
+        )));
+    }
+    if let ("set", [name, value]) = (lower.as_str(), args)
+        && name.eq_ignore_ascii_case("sv_profileDataToken")
+    {
+        return Some(Command::Action(StartupCommand::ProfileToken(
+            PlayersToken::new(value),
         )));
     }
     let (wanted, early) = match lower.as_str() {
