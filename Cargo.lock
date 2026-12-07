@@ -303,6 +303,7 @@ dependencies = [
  "cc",
  "crc32fast",
  "form_urlencoded",
+ "futures-util",
  "getrandom",
  "lz4_flex",
  "mlua",

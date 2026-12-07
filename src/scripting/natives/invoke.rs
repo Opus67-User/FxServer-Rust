@@ -241,6 +241,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x9338_d547, "SetConvarServerInfo", "ss", "int32"),
     (0xf292_858c, "SetConvarReplicated", "ss", "int32"),
     (0xf90b_7469, "SetGameType", "s", "int32"),
+    (super::http::HASH, "SetHttpHandler", "s", "void"),
     (0xb7ba_82dc, "SetMapName", "s", "int32"),
     (0x21c7_a35b, "SetResourceKvp", "ss", "int32"),
     (0x9add_2938, "SetResourceKvpFloat", "sn", "int32"),

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     body::{Body, Bytes},
-    extract::State,
+    extract::{Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -210,11 +210,11 @@ pub(super) fn router(
 
 async fn stock_status(
     State(responses): State<watch::Receiver<StatusResponses>>,
-    uri: Uri,
-    method: Method,
-    version: Version,
-    headers: HeaderMap,
+    request: Request,
 ) -> Response {
+    let (parts, request_body) = request.into_parts();
+    let uri = &parts.uri;
+    let headers = &parts.headers;
     let (status, body) = if has_prefix(uri.path(), "/info.json") {
         (StatusCode::OK, responses.borrow().info.clone())
     } else if has_prefix(uri.path(), "/dynamic.json") {
@@ -222,8 +222,11 @@ async fn stock_status(
         (StatusCode::OK, snapshot.dynamic())
     } else if has_prefix(uri.path(), "/players.json") {
         let snapshot = responses.borrow().clone();
-        (StatusCode::OK, snapshot.players(&headers, &uri))
+        (StatusCode::OK, snapshot.players(headers, uri))
     } else {
+        if let Some(response) = super::resource_http::handle(&parts, request_body).await {
+            return response;
+        }
         let target = uri
             .path_and_query()
             .map_or(uri.path(), |path| path.as_str());
@@ -237,7 +240,10 @@ async fn stock_status(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|host| host.contains("rockstargames.com"));
     let body = Body::from(body);
-    let body = if version == Version::HTTP_11 && method != Method::HEAD && !identity_transfer {
+    let body = if parts.version == Version::HTTP_11
+        && parts.method != Method::HEAD
+        && !identity_transfer
+    {
         Body::from_stream(body.into_data_stream())
     } else {
         body

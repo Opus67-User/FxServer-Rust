@@ -57,6 +57,7 @@ struct ScriptResources {
     state_bags: Rc<natives::state_bags::StateBags>,
     references: Rc<References>,
     convar_listeners: Rc<Listeners>,
+    http: Rc<natives::http::Handlers>,
     admin: Rc<administration::Administration>,
 }
 
@@ -230,6 +231,7 @@ impl ScriptResources {
             state_bags,
             references,
             convar_listeners,
+            http: Rc::new(natives::http::Handlers::default()),
             admin,
         }
     }

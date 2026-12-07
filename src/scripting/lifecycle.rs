@@ -169,10 +169,12 @@ impl ScriptRuntime {
         mut commands: mpsc::Receiver<CommandRequest>,
         command_output: mpsc::Sender<(PlayerSnapshot, String)>,
         mut client_events: mpsc::Receiver<ClientEvent>,
+        mut http_requests: mpsc::Receiver<crate::server::resource_http::Request>,
         mut publish: impl FnMut(&Self),
     ) -> String {
         let mut console_open = true;
         let mut network_open = true;
+        let mut http_open = true;
         let mut next_tick = Instant::now();
         loop {
             if let Some(reason) = self.quit_reason.take() {
@@ -187,6 +189,7 @@ impl ScriptRuntime {
                 .filter_map(|resource| scheduler::next_deadline(&resource._lua))
                 .chain((!self.notifications.is_empty()).then_some(time))
                 .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
+                .chain(self.registry.http.pending().then_some(time + TICK))
                 .min()
                 .map(|deadline| deadline.max(next_tick));
             tokio::select! {
@@ -221,6 +224,19 @@ impl ScriptRuntime {
                         network_open = false;
                     }
                 }
+                request = http_requests.recv(), if http_open => {
+                    if let Some(request) = request {
+                        let started = self.registry.exact(&request.resource).is_some_and(|resource| {
+                            resource.status.state.get() == ResourceState::Started
+                        });
+                        if let Err(error) = self.registry.http.start(request, &self.registry.references, started) {
+                            eprintln!("Resource HTTP request could not be dispatched: {error:#}");
+                        }
+                        self.apply_commands(config, true);
+                    } else {
+                        http_open = false;
+                    }
+                }
                 () = wait_for_world(self.registry.world.as_ref()) => {
                     self.dispatch_world_events();
                     self.apply_commands(config, true);
@@ -228,6 +244,7 @@ impl ScriptRuntime {
                 }
                 () = wait_for_tick(deadline) => {
                     self.tick(config);
+                    self.registry.http.poll(&self.registry.references, Instant::now());
                     self.apply_commands(config, true);
                     next_tick = Instant::now() + TICK;
                     tokio::task::yield_now().await;
@@ -463,6 +480,7 @@ impl ScriptRuntime {
                 self.registry.events.unregister(&name);
                 self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
+                self.registry.http.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
             }
@@ -578,6 +596,7 @@ impl ScriptRuntime {
                 self.registry.events.unregister(&name);
                 self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
+                self.registry.http.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
                 resource.status.set(ResourceState::Stopped)?;

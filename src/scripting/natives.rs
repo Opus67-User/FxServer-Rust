@@ -6,6 +6,7 @@ pub(super) mod convar_listeners;
 mod convars;
 mod entities;
 pub(super) mod events;
+pub(super) mod http;
 mod invoke;
 pub(super) mod kvp;
 mod passwords;
@@ -81,6 +82,14 @@ pub(super) fn register(
     let [(_, get_reference), ..] = &reference_helpers;
     let register_command_raw =
         administration::register(lua, &globals, resource, &resources, get_reference)?;
+    let http_raw = http::register(
+        lua,
+        &globals,
+        resource,
+        &resources.http,
+        &resources.references,
+        get_reference,
+    )?;
     let add_bag_handler_raw = state_bags::register(
         lua,
         &globals,
@@ -110,6 +119,7 @@ pub(super) fn register(
         (convar_listeners::ADD_HASH, add_listener_raw),
         (build_tasks::HASH, build_factory_raw),
         (administration::REGISTER, register_command_raw),
+        (http::HASH, http_raw),
         (state_bags::ADD_HANDLER, add_bag_handler_raw),
     ]);
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
