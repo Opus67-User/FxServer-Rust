@@ -305,9 +305,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntityHeading`
 - [ ] `GetEntityHealth`
 - [ ] `GetEntityMaxHealth`
-- [ ] `GetEntityModel`
+- [x] `GetEntityModel`
 - [ ] `GetEntityOrphanMode`
-- [ ] `GetEntityPopulationType`
+- [x] `GetEntityPopulationType`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
 - [ ] `GetEntityRotation`
 - [ ] `GetEntityRotationVelocity`
@@ -506,7 +506,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `MumbleSetPlayerMuted`
 - [x] `NetworkGetEntityFromNetworkId`
 - [x] `NetworkGetEntityOwner`
-- [ ] `NetworkGetFirstEntityOwner`
+- [x] `NetworkGetFirstEntityOwner`
 - [x] `NetworkGetNetworkIdFromEntity`
 - [ ] `NetworkGetVoiceProximityOverrideForPlayer`
 - [ ] `PerformHttpRequestInternal`

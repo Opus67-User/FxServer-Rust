@@ -71,9 +71,12 @@ pub(crate) struct Entity {
     pub(crate) handle: i32,
     pub(crate) object_id: u16,
     pub(crate) owner: u16,
+    pub(crate) first_owner: Option<u16>,
     pub(crate) kind: u8,
     pub(crate) net_type: u8,
     pub(crate) bucket: i32,
+    pub(crate) model: u32,
+    pub(crate) population: u8,
     player: bool,
     state: CloneState,
     creation: u64,
@@ -84,6 +87,12 @@ pub(crate) struct Entity {
 pub(super) struct Coordinates {
     pub(super) position: [f32; 3],
     pub(super) vehicle: Option<u16>,
+}
+
+pub(super) struct EntityData {
+    pub(super) coordinates: Coordinates,
+    pub(super) model: u32,
+    pub(super) population: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,6 +168,11 @@ impl ScriptWorld {
     pub(super) fn remove_player(&self, id: u16) {
         let mut world = self.read();
         world.players.remove(&id);
+        for entity in world.entities.values_mut() {
+            if entity.first_owner == Some(id) {
+                entity.first_owner = None;
+            }
+        }
         world.bags.remove(BagId::Player(id));
         world
             .pending_vehicles
@@ -215,7 +229,7 @@ impl ScriptWorld {
         owner: u16,
         entity_type: u8,
         creation_token: u32,
-        coordinates: Coordinates,
+        data: EntityData,
     ) -> Option<()> {
         let mut world = self.read();
         if world.events.len() >= MAX_PENDING_EVENTS {
@@ -244,13 +258,16 @@ impl ScriptWorld {
                 handle,
                 object_id,
                 owner,
+                first_owner: Some(owner),
                 kind,
                 net_type: entity_type,
                 bucket,
+                model: data.model,
+                population: data.population,
                 player,
                 state: CloneState::Pending,
                 creation,
-                coordinates,
+                coordinates: data.coordinates,
             },
         );
         world.handles.insert(handle, object_id);
@@ -262,9 +279,11 @@ impl ScriptWorld {
         Some(())
     }
 
-    pub(super) fn set_entity_coordinates(&self, object_id: u16, coordinates: Coordinates) {
+    pub(super) fn update_entity(&self, object_id: u16, data: EntityData) {
         if let Some(entity) = self.read().entities.get_mut(&object_id) {
-            entity.coordinates = coordinates;
+            entity.coordinates = data.coordinates;
+            entity.model = data.model;
+            entity.population = data.population;
         }
     }
 

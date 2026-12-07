@@ -45,6 +45,13 @@ pub(super) fn register(
         ("NetworkGetEntityOwner", 0x526f_ee31, |entity| {
             i32::from(entity.owner)
         }),
+        ("NetworkGetFirstEntityOwner", 0x1e54_6224, |entity| {
+            entity.first_owner.map_or(-1, i32::from)
+        }),
+        ("GetEntityModel", 0xdafc_b3ec, |entity| entity.model as i32),
+        ("GetEntityPopulationType", 0xfc30_ddff, |entity| {
+            i32::from(entity.population)
+        }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
         }),

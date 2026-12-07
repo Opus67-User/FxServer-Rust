@@ -167,6 +167,34 @@ fn matches_stock_coordinate_result_shapes() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_entity_property_defaults() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    resource(
+        &root.join("resources"),
+        "entity_properties",
+        include_str!("fixtures/onesync-entity-properties/probe.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['entity_properties']\n",
+    )?;
+    let (mut server, _input) = launch(root)?;
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains("ENTITY-PROPERTIES|done")
+    })?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("ENTITY-PROPERTIES|"))
+        .collect();
+    let stock: Vec<_> = include_str!("fixtures/onesync-entity-properties/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, stock);
+    Ok(())
+}
+
+#[test]
 fn matches_stock_state_bag_callbacks_across_resource_stop_and_start() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
