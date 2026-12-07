@@ -12,7 +12,7 @@ tracked by the release gates below. See the
 
 ## 1.5× benchmark targets
 
-Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#remaining-15-benchmark-targets-on-windows) · [Feasibility plan](docs/performance-next-steps.md)
+Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#remaining-15-benchmark-targets-on-windows) · [Feasibility plan](docs/performance-next-steps.md) · [HTTP experiments](docs/benchmarks.md#http-write-coalescing-and-live-status-caching)
 
 - [ ] Synchronous bcrypt verification at the original work factor.
 - [ ] Fresh TCP throughput with one worker and with 32 workers.

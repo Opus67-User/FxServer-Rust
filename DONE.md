@@ -37,6 +37,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Repeat the concurrent HTTP and native workloads on one host with the old optimized and current releases. [Repeat benchmark](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
 - [x] Profile concurrent HTTP with 8 and 32 keep-alive workers. Isolate the measured cost of chunked response framing in the Windows loopback benchmark. [Comparison and remaining attribution limits](docs/benchmarks.md#concurrent-http-regression-investigation)
 
+- [x] Cache the serialized dynamic status response for a stable local player count. Verify the response after joins and disconnects and measure the preparation cost separately from HTTP throughput. [Cache measurements](docs/benchmarks.md#cached-dynamic-status)
+
 ## Resource lifecycle and script hosting
 
 Implementation landed in [the resource lifecycle merge](https://github.com/Pandatean/FxServer-Rust/commit/f65e740eb31835b78ff36c53711e77c7d1cb289c).
