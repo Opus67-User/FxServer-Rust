@@ -928,10 +928,31 @@ struct NodeData {
 impl SyncTree {
     fn entity_data(&self, net_type: u8) -> EntityData {
         let (model, population) = self.model_and_population(net_type);
+        let (velocity, angular_velocity) = if matches!(net_type, 0 | 1) {
+            let velocity = self.nodes[19]
+                .as_ref()
+                .and_then(|node| node.reader().velocity(12, 0.0625))
+                .unwrap_or_default();
+            let angular_velocity = self.nodes[20]
+                .as_ref()
+                .and_then(|node| {
+                    let mut bits = node.reader();
+                    if bits.read(1)? != 0 {
+                        return Some([0.0; 3]);
+                    }
+                    bits.velocity(10, 0.03125)
+                })
+                .unwrap_or_default();
+            (velocity, angular_velocity)
+        } else {
+            ([0.0; 3], [0.0; 3])
+        };
         EntityData {
             coordinates: self.coordinates(net_type),
             model,
             population,
+            velocity,
+            angular_velocity,
         }
     }
 
@@ -1326,6 +1347,17 @@ impl<'a> Bits<'a> {
             self.offset += 1;
         }
         Some(value)
+    }
+
+    fn velocity(&mut self, width: usize, scale: f32) -> Option<[f32; 3]> {
+        let mut velocity = [0.0; 3];
+        for component in &mut velocity {
+            let negative = self.read(1)? != 0;
+            let magnitude = self.read(width - 1)? as i32;
+            let signed = if negative { -magnitude } else { magnitude };
+            *component = signed as f32 * scale;
+        }
+        Some(velocity)
     }
 }
 
@@ -1814,23 +1846,40 @@ mod tests {
             assert!(world.resolve_creation(*handle, true));
         }
 
-        let mut tree = SyncTree {
+        let mut vehicle_tree = SyncTree {
             schema: &AUTOMOBILE_TREE,
             nodes: [const { None }; NODE_COUNT],
         };
-        set_position(&mut tree, 16, 17, 510, false);
+        set_position(&mut vehicle_tree, 16, 17, 510, false);
         let mut script_state = BitOutput::default();
         script_state.write(35, 0);
         script_state.write(1, 1);
         script_state.write(16, 0);
         script_state.write(4, 7);
-        tree.nodes[8] = Some(NodeData {
+        vehicle_tree.nodes[8] = Some(NodeData {
             bits: script_state.bytes,
             len: script_state.offset,
         });
+        let mut velocity = BitOutput::default();
+        for component in [48, 0x800 | 64, 192] {
+            velocity.write(12, component);
+        }
+        vehicle_tree.nodes[19] = Some(NodeData {
+            bits: velocity.bytes,
+            len: velocity.offset,
+        });
+        let mut angular = BitOutput::default();
+        angular.write(1, 0);
+        for component in [16, 0x200 | 32, 64] {
+            angular.write(10, component);
+        }
+        vehicle_tree.nodes[20] = Some(NodeData {
+            bits: angular.bytes,
+            len: angular.offset,
+        });
         let mut payload = BitOutput::default();
         payload.write(1, 1);
-        emit_client_update(tree.schema, &mut payload, &tree.nodes, true);
+        emit_client_update(vehicle_tree.schema, &mut payload, &vehicle_tree.nodes, true);
         let update = || {
             ClientPacket::Clones(vec![ClientClone::Sync {
                 object_id: 11,
@@ -1919,6 +1968,35 @@ mod tests {
             StartupState::read(&state).text_convar("entity_pool_verified"),
             "1"
         );
+        vehicle_tree.nodes[20] = Some(NodeData {
+            bits: vec![0x80],
+            len: 2,
+        });
+        let mut payload = BitOutput::default();
+        payload.write(1, 0);
+        emit_client_update(
+            vehicle_tree.schema,
+            &mut payload,
+            &vehicle_tree.nodes,
+            false,
+        );
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![ClientClone::Sync {
+                object_id: 11,
+                uniqifier: 14,
+                payload: payload.bytes,
+            }]),
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(
+            world
+                .entity_for_handle(vehicle.handle)
+                .unwrap()
+                .angular_velocity,
+            [0.0; 3]
+        );
         sync.remove_peer(10);
         assert_eq!(world.entity_pool(1).len(), 1);
         assert_eq!(world.entity_pool(2).len(), 1);
@@ -1964,6 +2042,8 @@ mod tests {
                         },
                         model: 0,
                         population: 0,
+                        velocity: [0.0; 3],
+                        angular_velocity: [0.0; 3],
                     }
                 )
                 .is_none()
