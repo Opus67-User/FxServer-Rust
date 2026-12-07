@@ -223,6 +223,27 @@ providers, remote console, and the stock unknown-player-command fallback
 event remain outside this coverage. Rust keeps replacement of a registered
 command within its owning resource.
 
+## Client resource packages
+
+The client configuration publishes archives for started resources, including
+manifest files, client and shared scripts, and files selected by manifest globs.
+A `server_only` entry keeps the resource out of the client configuration.
+Files are snapshotted at resource start. A stopped resource disappears from
+the configuration and a restart publishes the new archive and hash together.
+
+Windows FXServer 38781 and Rust matched five ordered records for a resource with
+binary data, nested manifest files, a client script and a shared script. The
+captures compare the archive members, contents, and SHA-1 published by
+`getConfiguration` before an edit, while the initial package was still live
+after the edit, and after `refresh; restart`. Two resources with
+`server_only` declarations were excluded, and stopping the public resource
+removed it from the configuration. The stock capture reads the generated
+archive from its local cache. The Rust capture reads the package through
+its authenticated download route. Stock transmits a transformed payload,
+so this comparison covers archive bytes and advertised hashes. Transmitted
+bytes and the real client cache refresh sequence remain separate checks.
+[Ordered package records](resource-packages-38781.log) · [Stock package builder](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceFilesComponent.cpp)
+
 ## Per-resource file servers
 
 `fileserver_add`, `fileserver_remove`, and `fileserver_list` share the live

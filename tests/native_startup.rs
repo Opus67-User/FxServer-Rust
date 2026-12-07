@@ -818,6 +818,45 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         );
         thread::sleep(Duration::from_millis(20));
     }
+    let updated_apparel = b"<ShopPedApparel>updated</ShopPedApparel>";
+    fs::write(assets.join("data/clothing.meta"), updated_apparel)?;
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(input, "refresh; restart local_clothing")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (_, updated) = request_http(
+            address,
+            "POST",
+            "/client",
+            &token_header,
+            "method=getConfiguration&resources=local_clothing",
+        )?;
+        let updated: Value = serde_json::from_slice(&updated)?;
+        let advertised = &updated["resources"][0];
+        if advertised["files"]["resource.rpf"].is_string() && advertised["files"] != custom["files"]
+        {
+            ensure!(advertised["fileServer"] == "https://live.example.test/files");
+            let (status, archive) = request_http(
+                address,
+                "GET",
+                "/files/local_clothing/resource.rpf",
+                &token_header,
+                "",
+            )?;
+            ensure!(status == 200);
+            ensure!(
+                archive
+                    .windows(updated_apparel.len())
+                    .any(|bytes| bytes == updated_apparel)
+            );
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "archive did not refresh: {updated}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     Ok(())
 }
 
