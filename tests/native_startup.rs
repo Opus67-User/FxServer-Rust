@@ -634,6 +634,130 @@ fn verify_client_entry_points(address: SocketAddr, dynamic: &Value) -> Result<()
 }
 
 #[test]
+fn streams_connection_deferrals_and_releases_abandoned_requests() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    for (name, script) in [
+        (
+            "primary",
+            include_str!("fixtures/player_connecting/primary/server.lua"),
+        ),
+        (
+            "secondary",
+            include_str!("fixtures/player_connecting/secondary/server.lua"),
+        ),
+    ] {
+        let resource = directory.path().join("resources").join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'\n",
+        )?;
+        fs::write(resource.join("server.lua"), script)?;
+    }
+    let config = directory.path().join("server.toml");
+    fs::write(
+        &config,
+        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nstart_resources = ['primary', 'secondary']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let form = |name, guid| {
+        format!("method=initConnect&name={name}&guid={guid}&protocol=12&gameName=gta5")
+    };
+    let post = |name, guid| -> Result<Vec<Value>> {
+        let (status, body) = request_http(address, "POST", "/client", "", &form(name, guid))?;
+        ensure!(status == 200);
+        std::str::from_utf8(&body)?
+            .lines()
+            .map(|line| Ok(serde_json::from_str(line)?))
+            .collect()
+    };
+
+    let denied = post("Denied", 41)?;
+    assert_eq!(
+        denied,
+        [serde_json::json!({"error": "Fixture refused this connection."})]
+    );
+    let deferred = post("DeferredDenied", 42)?;
+    assert_eq!(
+        deferred.last().unwrap()["error"],
+        "Deferred fixture refusal."
+    );
+    assert_eq!(deferred[0]["deferVersion"], 2);
+    assert!(deferred.iter().all(|record| record["token"].is_null()));
+    let accepted = post("Combined", 43)?;
+    let (final_reply, progress) = accepted
+        .split_last()
+        .context("missing admission response")?;
+    assert_eq!(progress.len(), 4);
+    assert!(
+        progress
+            .iter()
+            .all(|frame| frame["defer"] == true && frame["token"].is_null())
+    );
+    assert_eq!(
+        progress[0]["message"],
+        "primary: Deferring connection...\nsecondary: Deferring connection...\n"
+    );
+    assert_eq!(
+        progress.last().unwrap()["message"],
+        "secondary: Checking secondary\n"
+    );
+    assert_eq!(final_reply["handover"]["fixture"]["mode"], "deferred");
+    assert_eq!(final_reply["handover"]["secondary"], 42);
+    assert!(
+        final_reply["token"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty())
+    );
+
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let abandoned = form("Abandoned", 44);
+    write!(
+        stream,
+        "POST /client HTTP/1.0\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n{abandoned}",
+        abandoned.len()
+    )?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        ensure!(std::io::BufRead::read_line(&mut reader, &mut line)? > 0);
+        if line.contains("Deferring connection...") {
+            break;
+        }
+    }
+    drop(reader);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let response = post("Denied", 44)?;
+        if response == denied {
+            break;
+        }
+        ensure!(response[0]["error"] == "A client with this GUID already has a session.");
+        ensure!(
+            Instant::now() < deadline,
+            "abandoned HTTP request still owns the temporary player"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(read_status_json(address, "/dynamic.json")?["clients"], 0);
+    Ok(())
+}
+
+#[test]
 fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     let digest = |bytes: &[u8]| -> String {
         Sha1::digest(bytes)

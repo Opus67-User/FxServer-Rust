@@ -941,23 +941,32 @@ impl GameHost {
             || self.host_player.is_some()
             || !self.peers.values().any(|state| state.player.is_some())
         {
-            let Some(peer) = self.waiting_order.pop_front() else {
+            let Some(&peer) = self.waiting_order.front() else {
                 return;
             };
-            self.activate(peer);
+            let join = match &self.script_events {
+                Some(events) => match events.incoming.clone().try_reserve_owned() {
+                    Ok(permit) => Some(permit),
+                    Err(mpsc::error::TrySendError::Full(_)) => return,
+                    Err(mpsc::error::TrySendError::Closed(_)) => None,
+                },
+                None => None,
+            };
+            self.waiting_order.pop_front();
+            self.activate(peer, join);
         }
     }
 
-    fn activate(&mut self, peer: PeerID) {
+    fn activate(&mut self, peer: PeerID, join: Option<mpsc::OwnedPermit<IncomingEvent>>) {
         let Some(state) = self.peers.get_mut(&peer) else {
             return;
         };
         let Some(waiting) = state.waiting.take() else {
             return;
         };
-        let Some((id, name)) = self
-            .sessions
-            .connect(state.address, &waiting.guid, &waiting.token)
+        let Some((id, name, previous)) =
+            self.sessions
+                .connect_session(state.address, &waiting.guid, &waiting.token)
         else {
             self.reject(peer, "Invalid connection token received.");
             return;
@@ -1005,6 +1014,12 @@ impl GameHost {
                 .host
                 .peer_mut(peer)
                 .send(GAME_CHANNEL, &convar_packet(&values));
+        }
+        if let (Some(join), Some(previous)) = (join, previous) {
+            join.send(IncomingEvent::PlayerJoining {
+                source: id,
+                previous,
+            });
         }
         self.announce_join(peer);
         self.send_object_ids(peer, id, control::INITIAL_OBJECT_IDS);

@@ -193,7 +193,10 @@ impl Administration {
     }
 
     fn player_principals(&self, id: u16) -> Option<Vec<String>> {
-        let identifier = self.sessions.as_ref()?.player_ip_identifier(id)?;
+        let identifier = self
+            .sessions
+            .as_ref()?
+            .player_ip_identifier(u32::from(id))?;
         Some(vec![
             format!("identifier.{identifier}"),
             format!("player.{id}"),

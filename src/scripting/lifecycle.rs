@@ -242,6 +242,13 @@ impl ScriptRuntime {
                     if let Some(event) = event {
                         self.reset_budgets();
                         match event {
+                            IncomingEvent::PlayerJoining { source, previous } => self.registry.events.trigger_joining(source, previous),
+                            IncomingEvent::CardSubmission { source, data } => {
+                                if let Err(error) = self.registry.events.submit_card(source, &data) {
+                                    eprintln!("could not dispatch card submission: {error:#}");
+                                }
+                            }
+                            IncomingEvent::Connecting(request) => self.registry.events.trigger_connecting(request),
                             IncomingEvent::Resource(event) => self.registry.events.trigger_network(&event),
                             IncomingEvent::Game { name, arguments, relay } => {
                                 if relay.source.id().is_some()
@@ -422,6 +429,7 @@ impl ScriptRuntime {
     }
 
     fn tick(&mut self, config: &ServerConfig, metrics: &crate::metrics::Metrics) {
+        self.registry.events.reap_connections();
         self.reset_budgets();
         let profiling = crate::config::StartupState::read(&self.state)
             .profiler
