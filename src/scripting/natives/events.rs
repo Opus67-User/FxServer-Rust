@@ -137,6 +137,16 @@ impl Events {
         }
     }
 
+    pub(in crate::scripting) fn trigger_game(&self, name: &[u8], arguments: &[u8]) -> bool {
+        match self.trigger(name, arguments) {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                eprintln!("could not dispatch a game event: {error:#}");
+                false
+            }
+        }
+    }
+
     fn trigger(&self, event: &[u8], payload: &[u8]) -> mlua::Result<bool> {
         self.dispatch(event, payload, None)
     }

@@ -312,7 +312,7 @@ impl Sessions {
         self.connected_player(id, |session| format!("ip:{}", session.ip))
     }
 
-    pub(super) fn command_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
+    pub(super) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
         self.connected_player(id, |session| PlayerSnapshot {
             id,
             lifetime: Arc::downgrade(&session.lifetime),

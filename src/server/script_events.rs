@@ -2,6 +2,10 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
+use crate::config::SharedStartupState;
+
+use super::PlayerSnapshot;
+
 pub(crate) const MAX_EVENT_NAME: usize = 1024;
 pub(crate) const MAX_EVENT_PAYLOAD: usize = 384 * 1024;
 
@@ -11,7 +15,24 @@ pub(crate) struct ClientEvent {
     pub(crate) payload: Vec<u8>,
 }
 
+pub(crate) enum IncomingEvent {
+    Resource(ClientEvent),
+    Game {
+        name: &'static [u8],
+        arguments: Vec<u8>,
+        relay: GameEventRelay,
+    },
+}
+
+pub(crate) struct GameEventRelay {
+    pub(crate) source: PlayerSnapshot,
+    pub(super) targets: Vec<PlayerSnapshot>,
+    pub(super) name: &'static str,
+    pub(super) event: Vec<u8>,
+}
+
 pub(crate) enum ServerEvent {
+    RelayGame(GameEventRelay),
     Resource {
         target: Option<u16>,
         name: Vec<u8>,
@@ -29,8 +50,36 @@ pub(crate) enum ServerEvent {
 }
 
 pub(super) struct GameEvents {
-    pub(super) incoming: mpsc::Sender<ClientEvent>,
+    pub(super) incoming: mpsc::Sender<IncomingEvent>,
     pub(super) outgoing: mpsc::Receiver<ServerEvent>,
+    pub(super) state: SharedStartupState,
+}
+
+pub(super) struct GameEventBudget {
+    last: Instant,
+    tokens: f64,
+}
+
+impl Default for GameEventBudget {
+    fn default() -> Self {
+        Self {
+            last: Instant::now(),
+            tokens: 300.0,
+        }
+    }
+}
+
+impl GameEventBudget {
+    pub(super) fn consume(&mut self, now: Instant) -> bool {
+        self.tokens =
+            (self.tokens + now.duration_since(self.last).as_secs_f64() * 200.0).min(300.0);
+        self.last = now;
+        if self.tokens < 1.0 {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
 }
 
 pub(super) fn split_client_event(body: &[u8]) -> Option<(&[u8], &[u8])> {

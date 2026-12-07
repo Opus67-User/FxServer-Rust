@@ -16,6 +16,11 @@ use serde::Deserialize;
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
+const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
+    ("sv_enablenetworkedsounds", true),
+    ("sv_enablenetworkedphoneexplosions", false),
+    ("sv_enablenetworkedscriptentitystates", true),
+];
 
 pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("gamename", "gta5"),
@@ -94,7 +99,12 @@ impl StartupState {
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
-            b"sv_enhancedhostsupport" | b"sv_enforcesteamauth" | b"resources_usesystemchat" => {
+            b"sv_enhancedhostsupport"
+            | b"sv_enforcesteamauth"
+            | b"resources_usesystemchat"
+            | b"sv_enablenetworkedsounds"
+            | b"sv_enablenetworkedphoneexplosions"
+            | b"sv_enablenetworkedscriptentitystates" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
@@ -301,6 +311,12 @@ impl ServerConfig {
         }
         let value = console_bool(&variables["sv_enforcesteamauth"]);
         variables.insert("sv_enforcesteamauth".into(), value.to_string());
+        for (name, default) in GAME_EVENT_CONVARS {
+            let value = variables
+                .entry(name.to_owned())
+                .or_insert_with(|| default.to_string());
+            *value = console_bool(value).to_string();
+        }
         variables.insert(
             "resources_usesystemchat".into(),
             self.use_system_chat().to_string(),

@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use crate::{
     config::{ConsoleInput, ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
     resources::ResourceCatalog,
-    server::{ClientEvent, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions, WorldEvent},
+    server::{IncomingEvent, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions, WorldEvent},
 };
 
 use super::{
@@ -152,7 +152,7 @@ impl ScriptRuntime {
         config: &ServerConfig,
         mut commands: mpsc::Receiver<CommandRequest>,
         command_output: mpsc::Sender<(PlayerSnapshot, String)>,
-        mut client_events: mpsc::Receiver<ClientEvent>,
+        mut client_events: mpsc::Receiver<IncomingEvent>,
         mut publish: impl FnMut(&Self),
     ) -> String {
         let mut console_open = true;
@@ -198,7 +198,17 @@ impl ScriptRuntime {
                 event = client_events.recv(), if network_open => {
                     if let Some(event) = event {
                         self.reset_budgets();
-                        self.registry.events.trigger_network(&event);
+                        match event {
+                            IncomingEvent::Resource(event) => self.registry.events.trigger_network(&event),
+                            IncomingEvent::Game { name, arguments, relay } => {
+                                if relay.source.id().is_some()
+                                    && self.registry.events.trigger_game(name, &arguments)
+                                    && let Some(server) = &self.registry.server_events
+                                {
+                                    let _ = server.try_send(ServerEvent::RelayGame(relay));
+                                }
+                            }
+                        }
                         self.apply_commands(config, true);
                     } else {
                         network_open = false;
