@@ -196,4 +196,6 @@ The constants and outcomes follow the
 [pinned server event handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/ServerEventPacketHandler.cpp).
 Local checks exercise the two count buckets, byte accounting and a
 two-peer ENet session where the over-limit peer is the only one removed.
-Stock executable comparison and limiter convar overrides remain open.
+The [live FXServer 38781 comparison](latent-resource-events.md#live-resource-event-comparison)
+matches the overflow reason and records a difference in delivered Lua
+callbacks during a burst. Limiter convar overrides remain open.

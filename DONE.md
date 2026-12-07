@@ -122,6 +122,9 @@ claiming an item.
 
 - [x] Run opt-in local TLS Mumble control and tunneled channel audio for admitted players. Verify channels, mute changes, and reconnect cleanup. [Local voice evidence](docs/local-mumble-voice.md)
 
+- [x] Compare registered client and server Lua events with Windows FXServer 38781 and two 3889 clients. Six cases matched for MessagePack, sender and recipient selection, registration, and ordering. The rate trial matched the disconnect reason and exposed a difference in Lua callback delivery. [Live event comparison](docs/latent-resource-events.md#live-resource-event-comparison)
+- [x] Compare bidirectional latent events with Windows FXServer 38781 and two 3889 clients. Four cases matched for the upload, targeted download, and both broadcast recipients with a 12,288-byte binary value and typed companion data. [Live event comparison](docs/latent-resource-events.md#live-resource-event-comparison)
+
 ### Protocol modes and live verification
 
 - [x] Verify stock big and fixed-slot modes with two GTA V Legacy 3889 clients. Stock big mode assigned virtual slot 128 twice. Stock fixed-slot mode and Rust assigned distinct slots 128 and 127. [Live mode comparison](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison)
