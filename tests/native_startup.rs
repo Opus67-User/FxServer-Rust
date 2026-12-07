@@ -944,6 +944,7 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
                 Err(error) => return Err(error.into()),
             }
         };
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut request = Vec::new();
         while !request.ends_with(b"\r\n\r\n") {
