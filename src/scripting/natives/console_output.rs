@@ -51,8 +51,23 @@ impl ConsoleOutput {
         {
             let mut records = self.records.borrow_mut();
             let mut bytes = self.bytes.get() + recent.len();
-            while records.len() >= RECORD_LIMIT || bytes > BYTE_LIMIT {
-                bytes -= records.pop_front().expect("bounded console records").len();
+            if records.len() == RECORD_LIMIT {
+                bytes -= records.pop_front().expect("full console buffer").len();
+            }
+            while bytes > BYTE_LIMIT {
+                let excess = bytes - BYTE_LIMIT;
+                let oldest = records
+                    .front_mut()
+                    .expect("console buffer exceeds byte limit");
+                if oldest.len() > excess {
+                    oldest.drain(..excess);
+                    bytes -= excess;
+                } else {
+                    bytes -= records
+                        .pop_front()
+                        .expect("console buffer exceeds byte limit")
+                        .len();
+                }
             }
             records.push_back(recent.to_vec());
             self.bytes.set(bytes);
@@ -80,7 +95,7 @@ impl ConsoleOutput {
                 };
                 let args = MultiValue::from_vec(vec![
                     Value::String(lua.create_string(channel)?),
-                    Value::String(lua.create_string(recent)?),
+                    Value::String(lua.create_string(message)?),
                 ]);
                 references.start_callback(&lua, None, function, args, report)
             })();
@@ -91,5 +106,34 @@ impl ConsoleOutput {
             }
         }
         self.delivering.set(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_latest_console_fragments_and_bytes() -> mlua::Result<()> {
+        let console = ConsoleOutput::default();
+        let references = Rc::new(References::default());
+        let lua = Lua::new();
+        console.record(&references, "test", b"evicted");
+        for _ in 0..RECORD_LIMIT {
+            console.record(&references, "test", b"x");
+        }
+        assert_eq!(
+            console.buffer(&lua)?.as_bytes().as_ref(),
+            vec![b'x'; RECORD_LIMIT]
+        );
+
+        console.record(&references, "test", &vec![b'y'; BYTE_LIMIT + 1]);
+        console.record(&references, "test", b"\n");
+        let buffer = console.buffer(&lua)?;
+        let bytes = buffer.as_bytes();
+        assert_eq!(bytes.len(), BYTE_LIMIT);
+        assert!(bytes[..BYTE_LIMIT - 1].iter().all(|&byte| byte == b'y'));
+        assert_eq!(bytes[BYTE_LIMIT - 1], b'\n');
+        Ok(())
     }
 }
