@@ -147,6 +147,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xc53e_0758, "IsColshapeSphere", "n", "int32"),
     (0xcf24_c52e, "IsDuplicityVersion", "", "int32"),
     (0x324d_cfa6, "IsPointInsideColshape", "nnnn", "int32"),
+    (0x2626_63c5, "MumbleCreateChannel", "n", "void"),
+    (0x1d5d_50c2, "MumbleIsPlayerMuted", "n", "int32"),
+    (0xcc6c_2eb1, "MumbleSetPlayerMuted", "nn", "void"),
     (0x76a9_ee1f, "LoadResourceFile", "ss", "string"),
     (0xd233_a168, "RegisterResourceAsEventHandler", "s", "void"),
     (

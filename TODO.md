@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 129 of 385 named bindings. The other 256 are pending.** The native
+**The Lua runtime exposes 132 of 385 named bindings. The other 253 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 129 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 132 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -159,11 +159,12 @@ claiming an item.
 - [ ] Extend the stock comparison for registered client/server Lua events. Cover MessagePack, sender context, targeted delivery, broadcasts, registration, ordering and rate limits with two stock clients. [Local event budget evidence](docs/onesync-wire.md#regular-resource-event-limits) [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
 - [ ] Compare bidirectional latent event delivery with stock. Local ENet covers throttling, duplicate fragments, binary data and reconnect. [Local verification](docs/latent-resource-events.md)
 - [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. Compare additional callback families, request-control policy and blocking options with stock clients. [Local cancellable event verification](docs/onesync-game-events.md)
-- [ ] Integrate the built-in Mumble server with player sessions. Compare channel creation, mute changes, and reconnect cleanup with two voice-enabled clients. [Voice server natives][upstream-voice]
+- [x] Run opt-in local TLS Mumble control and tunneled channel audio for admitted players. Verify channels, mute changes, and reconnect cleanup. [Local voice evidence](docs/local-mumble-voice.md)
+- [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Verify UDP media, proximity, whispers, listeners, and external voice-server coexistence. [Voice server natives][upstream-voice]
 
 ### Protocol modes and live verification
 
-- [ ] Compare the pinned OneSync mode negotiation and the corresponding slot and object-ID widths. Verify legacy, non-big and big behavior where stock supports it, including player scoping, join/leave notifications, and capacity. Run real clients in each advertised mode. [Connection method][upstream-connect] · [OneSync state][upstream-onesync]
+- [ ] Integrate the separately reviewed 16-bit OneSync ID mode after verifying the shared object allocator, server-created sync nodes, and vehicle-component event widths. Verify stock big mode and fixed-slot modes with real clients. [Fixed-slot handshake and ENet test](https://github.com/Pandatean/FxServer-Rust/commit/36238a9)
 - [ ] Compare the clone acknowledgment styles with two stock GTA V clients under induced packet loss. Local NAK tests cover missing fragments, updates and removals, stale acknowledgments, scope events and ID reuse. [Recovery tests](docs/onesync-wire.md)
 - [ ] Run the local Lua gameplay fixture on stock Windows FXServer 38781 with equivalent spawn, OneSync, and resource settings. Compare ordered results for event delivery, vehicle creation, bucket reentry, state bags, cancellation, and owner disconnect. [Gameplay probe](docs/onesync-lua-gameplay.md)
 
@@ -531,9 +532,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
 - [x] `LoadResourceFile`
-- [ ] `MumbleCreateChannel`
-- [ ] `MumbleIsPlayerMuted`
-- [ ] `MumbleSetPlayerMuted`
+- [x] `MumbleCreateChannel`
+- [x] `MumbleIsPlayerMuted`
+- [x] `MumbleSetPlayerMuted`
 - [x] `NetworkGetEntityFromNetworkId`
 - [x] `NetworkGetEntityOwner`
 - [ ] `NetworkGetFirstEntityOwner`

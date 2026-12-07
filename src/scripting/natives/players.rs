@@ -157,6 +157,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
         })?;
     }
     register_identifiers(lua, globals, players)?;
+    register_voice(lua, globals, players.sessions.as_ref())?;
 
     let roster = Rc::clone(players);
     let lookup = lua.create_function(move |_, bag: LuaString| {
@@ -174,6 +175,52 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     })?;
     let name = "GetPlayerFromStateBagName";
     globals.raw_set(name, wrap_query(lua, lookup, name, PLAYER_FROM_BAG_HASH)?)
+}
+
+fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> mlua::Result<()> {
+    let voice = sessions.and_then(Sessions::voice).cloned();
+    let channels = voice.clone();
+    let channel_arg = scalar_argument(lua, 0x2626_63c5)?;
+    globals.raw_set(
+        "MumbleCreateChannel",
+        lua.create_function(move |_, channel: Value| {
+            let id = channel_arg.call::<i32>(channel)?;
+            if let Some(voice) = &channels {
+                voice.create_channel(id);
+            }
+            Ok(Value::Integer(0x7fed_cafe))
+        })?,
+    )?;
+    let muted = voice.clone();
+    let player_arg = scalar_argument(lua, 0x1d5d_50c2)?;
+    globals.raw_set(
+        "MumbleIsPlayerMuted",
+        lua.create_function(move |_, player: Value| {
+            let player = player_arg.call::<i32>(player)?;
+            Ok(
+                if muted
+                    .as_ref()
+                    .is_some_and(|voice| voice.player_muted(player))
+                {
+                    Value::Integer(1)
+                } else {
+                    Value::Boolean(false)
+                },
+            )
+        })?,
+    )?;
+    let scalar_arg = scalar_argument(lua, 0xcc6c_2eb1)?;
+    globals.raw_set(
+        "MumbleSetPlayerMuted",
+        lua.create_function(move |_, (player, mute): (Value, Value)| {
+            let player = scalar_arg.call::<i32>(player)?;
+            let mute = scalar_arg.call::<i32>(mute)? != 0;
+            if let Some(voice) = &voice {
+                voice.set_player_muted(player, mute);
+            }
+            Ok(Value::Integer(0x7fed_cafe))
+        })?,
+    )
 }
 
 fn register_query<R: IntoLua>(

@@ -6,6 +6,8 @@ use std::{
 
 use crate::{hash::rage_hash, resources::RegistryOrder};
 
+use super::voice::Voice;
+
 const JOIN_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -13,6 +15,7 @@ const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) struct Sessions {
     capacity: u16,
     entries: Arc<Mutex<Registry>>,
+    voice: Option<Voice>,
 }
 
 struct Registry {
@@ -69,7 +72,26 @@ impl Sessions {
                     .collect(),
                 order: RegistryOrder::new(),
             })),
+            voice: None,
         }
+    }
+
+    pub(super) fn with_voice(mut self, voice: Option<Voice>) -> Self {
+        self.voice = voice;
+        self
+    }
+
+    pub(crate) fn voice(&self) -> Option<&Voice> {
+        self.voice.as_ref()
+    }
+
+    pub(super) fn voice_snapshot(&self, id: u16, ip: IpAddr, name: &str) -> Option<PlayerSnapshot> {
+        self.connected_player(id, |session| {
+            (session.ip == ip.to_canonical() && session.name == name).then(|| PlayerSnapshot {
+                id,
+                lifetime: Arc::downgrade(&session.lifetime),
+            })
+        })?
     }
 
     pub(super) fn capacity(&self) -> u16 {
