@@ -188,6 +188,7 @@ impl ScriptRuntime {
         let mut next_tick = Instant::now();
         let mut idle_tick = next_tick + Duration::from_millis(50);
         loop {
+            crate::watchdog::check_in();
             if let Some(reason) = self.quit_reason.take() {
                 return reason;
             }
@@ -436,6 +437,7 @@ impl ScriptRuntime {
         let now = Instant::now();
         self.dispatch_colshape_events(now);
         for resource in &self.resources {
+            let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
             let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
             let started = Instant::now();
             if scheduler::tick(&resource._lua, &resource.name, now) {

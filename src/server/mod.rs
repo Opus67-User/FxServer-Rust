@@ -41,6 +41,7 @@ use crate::{
     config::{ServerConfig, StartupState},
     resources::ResourceCatalog,
     scripting::{CommandRequest, ScriptRuntime},
+    watchdog::{Lane, Monitor},
 };
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
@@ -81,14 +82,17 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         outgoing,
         state: state.clone(),
     });
-    let mut scripts = ScriptRuntime::start_with_state(
-        &catalog,
-        config,
-        state.clone(),
-        sessions.clone(),
-        sessions.as_ref().map(|_| server_events),
-        world,
-    )?;
+    let watchdog = Monitor::start(config.watchdog)?;
+    let mut scripts = watchdog.run(Lane::Main, || {
+        ScriptRuntime::start_with_state(
+            &catalog,
+            config,
+            state.clone(),
+            sessions.clone(),
+            sessions.as_ref().map(|_| server_events),
+            world,
+        )
+    })?;
     let started_resources: Vec<_> = scripts.names().collect();
     let (package_sender, packages) = watch::channel(scripts.client_packages().clone());
     let (status, discovery, mut resource_status) =
@@ -162,7 +166,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             run_discovery(endpoints.udp, discovery, game_shutdown).await
         }
     };
-    let mut game = std::pin::pin!(game);
+    let mut game = std::pin::pin!(watchdog.watch(Lane::Network, game));
 
     let reason = tokio::select! {
         result = listeners.join_next(), if !listeners.is_empty() => {
@@ -173,16 +177,16 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             result?;
             None
         }
-        reason = scripts.run(config, commands, output_tx, client_events, resource_http_rx, |scripts| {
+        reason = watchdog.watch(Lane::Main, scripts.run(config, commands, output_tx, client_events, resource_http_rx, |scripts| {
             resource_status.publish(&scripts.names().collect::<Vec<_>>());
             package_sender.send_replace(scripts.client_packages().clone());
-        }) => Some(reason),
+        })) => Some(reason),
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;
             Some("Ctrl+C".to_owned())
         }
     };
-    scripts.stop_all();
+    watchdog.run(Lane::Main, || scripts.stop_all());
     if let Some(reason) = reason {
         println!("-> Quitting: {reason}");
         shutdown.send_replace(Some(reason));

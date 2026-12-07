@@ -311,6 +311,7 @@ fn start_resource(
 ) -> Result<Lua> {
     let lua = new_vm()?;
     lua.set_app_data(state.clone());
+    let _watch = crate::watchdog::resource(name, || "start".into());
     let _span = crate::profiler::resource(&state, name, "start");
     natives::register(
         &lua,

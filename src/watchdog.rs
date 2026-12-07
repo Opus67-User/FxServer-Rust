@@ -1,0 +1,228 @@
+use std::{
+    cell::RefCell,
+    future::{Future, poll_fn},
+    io::{self, Write},
+    pin::pin,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+
+use crate::config::WatchdogSettings;
+
+const EXIT_STALLED: i32 = 70;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Lane {
+    Main,
+    Network,
+}
+
+#[derive(Clone)]
+struct Active {
+    lanes: Arc<Mutex<Lanes>>,
+    lane: Lane,
+}
+
+type Lanes = [Option<Activity>; 2];
+
+struct Activity {
+    started: Instant,
+    warned: bool,
+    label: Option<Label>,
+}
+
+#[derive(Clone)]
+enum Label {
+    Sync,
+    Resource { resource: String, callback: String },
+}
+
+thread_local! {
+    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct Monitor {
+    lanes: Arc<Mutex<Lanes>>,
+    stop: mpsc::Sender<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Monitor {
+    pub(crate) fn start(settings: WatchdogSettings) -> Result<Self> {
+        let lanes = Arc::new(Mutex::new([None, None]));
+        let (stop, receiver) = mpsc::channel();
+        let watched = Arc::clone(&lanes);
+        let warn_after = Duration::from_millis(settings.warn_after_ms.into());
+        let shutdown_after = (settings.shutdown_after_ms > 0)
+            .then(|| Duration::from_millis(settings.shutdown_after_ms.into()));
+        let interval = (warn_after / 4).clamp(Duration::from_millis(1), Duration::from_secs(1));
+        let thread = thread::Builder::new()
+            .name("server-watchdog".into())
+            .spawn(move || {
+                while let Err(RecvTimeoutError::Timeout) = receiver.recv_timeout(interval) {
+                    for (index, default_loop) in ["svMain", "svNetwork"].into_iter().enumerate() {
+                        let stall = {
+                            let mut lanes = lock(&watched);
+                            lanes[index].as_mut().and_then(|activity| {
+                                let elapsed = activity.started.elapsed();
+                                let fatal = shutdown_after.is_some_and(|limit| elapsed >= limit);
+                                let warn = !activity.warned && elapsed >= warn_after;
+                                if warn || fatal {
+                                    activity.warned = true;
+                                    Some((elapsed, activity.label.clone(), warn, fatal))
+                                } else {
+                                    None
+                                }
+                            })
+                        };
+                        if let Some((elapsed, label, warn, fatal)) = stall {
+                            if warn {
+                                report(default_loop, elapsed, label.as_ref(), false);
+                            }
+                            if fatal {
+                                report(default_loop, elapsed, label.as_ref(), true);
+                            }
+                        }
+                    }
+                }
+            })
+            .context("cannot start server watchdog thread")?;
+        Ok(Self {
+            lanes,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    pub(crate) fn run<T>(&self, lane: Lane, work: impl FnOnce() -> T) -> T {
+        let active = Active {
+            lanes: Arc::clone(&self.lanes),
+            lane,
+        };
+        lock(&self.lanes)[lane as usize] = Some(Activity {
+            started: Instant::now(),
+            warned: false,
+            label: None,
+        });
+        let previous = ACTIVE.replace(Some(active));
+        let _poll = ActivePoll {
+            monitor: self,
+            lane,
+            previous,
+        };
+        work()
+    }
+
+    pub(crate) async fn watch<F: Future>(&self, lane: Lane, future: F) -> F::Output {
+        let mut future = pin!(future);
+        poll_fn(|context| self.run(lane, || future.as_mut().poll(context))).await
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct ActivePoll<'a> {
+    monitor: &'a Monitor,
+    lane: Lane,
+    previous: Option<Active>,
+}
+
+impl Drop for ActivePoll<'_> {
+    fn drop(&mut self) {
+        ACTIVE.replace(self.previous.take());
+        lock(&self.monitor.lanes)[self.lane as usize] = None;
+    }
+}
+
+pub(crate) struct Scope {
+    active: Active,
+    previous: Option<Label>,
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if let Some(activity) = lock(&self.active.lanes)[self.active.lane as usize].as_mut() {
+            activity.label = self.previous.take();
+        }
+    }
+}
+
+pub(crate) fn resource(resource: &str, callback: impl FnOnce() -> String) -> Option<Scope> {
+    label(|| Label::Resource {
+        resource: resource.to_owned(),
+        callback: callback(),
+    })
+}
+
+pub(crate) fn check_in() {
+    ACTIVE.with_borrow(|slot| {
+        if let Some(active) = slot
+            && let Some(activity) = lock(&active.lanes)[active.lane as usize].as_mut()
+        {
+            activity.started = Instant::now();
+            activity.warned = false;
+        }
+    });
+}
+
+pub(crate) fn sync() -> Option<Scope> {
+    label(|| Label::Sync)
+}
+
+fn label(build: impl FnOnce() -> Label) -> Option<Scope> {
+    ACTIVE.with_borrow(|slot| {
+        let active = slot.as_ref()?;
+        let label = build();
+        let mut lanes = lock(&active.lanes);
+        let previous = lanes[active.lane as usize].as_mut()?.label.replace(label);
+        Some(Scope {
+            active: active.clone(),
+            previous,
+        })
+    })
+}
+
+fn lock(lanes: &Mutex<Lanes>) -> MutexGuard<'_, Lanes> {
+    lanes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: bool) {
+    let (loop_name, context) = match label {
+        Some(Label::Sync) => ("svSync", "OneSync replication".to_owned()),
+        Some(Label::Resource { resource, callback }) => (
+            default_loop,
+            format!("resource {resource:?}, callback {callback:?}"),
+        ),
+        None => (default_loop, "server loop work".to_owned()),
+    };
+    let action = if fatal {
+        "terminating process"
+    } else {
+        "warning"
+    };
+    let mut error = io::stderr().lock();
+    let _ = writeln!(
+        error,
+        "Watchdog {action}: {loop_name} stalled for {} ms ({context})",
+        elapsed.as_millis()
+    );
+    let _ = error.flush();
+    if fatal {
+        std::process::exit(EXIT_STALLED);
+    }
+}

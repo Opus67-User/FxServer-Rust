@@ -73,6 +73,12 @@ The stock files come from the FXServer installation. Use `ensure chat` to start
 its Lua chat resource. `monitor`, `yarn`, and `webpack` require the JavaScript
 server runtime. See the [system resource policy and checks](docs/native-compatibility.md#bundled-system-resources).
 
+The watchdog warns on stalled script and game transport work after 45 seconds
+and exits the server with code `70` after 300 seconds. Set `warn_after_ms` and
+`shutdown_after_ms` in the `[watchdog]` TOML table to tune the thresholds. A
+shutdown timeout of `0` keeps warnings and disables watchdog termination.
+[Watchdog behavior and verification](docs/native-compatibility.md#server-loop-watchdog)
+
 With `server.cfg` and `resources` in the repository root, let Cargo start
 the server with the FXServer-style configuration.
 

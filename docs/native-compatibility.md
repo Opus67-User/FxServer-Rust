@@ -391,6 +391,52 @@ limiter. Stock's proxy exemptions and socket cooldown behavior are outside
 the matched cases.
 [Ordered metric and HTTP records](../tests/fixtures/server-metrics/) · [Stock performance handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp)
 
+## Server loop watchdog
+
+The Rust watchdog samples monitored work on a separate OS thread. The main lane
+covers script startup, the runtime's active poll and resource shutdown.
+The network lane covers the ENet game transport poll, with an `svSync` label
+during OneSync replication. A task waiting for input, a timer, or a suspended
+Lua coroutine leaves the watchdog lane idle between polls. Progress through
+each long-lived loop resets its timing. When Lua is active, diagnostics report
+the innermost known resource and the event name or callback kind.
+
+The defaults are 45 seconds to warn and 300 seconds to terminate. The watchdog
+writes a line to stderr for the warning and a second line before terminating
+with exit code `70`. Forced exit works while the main future is blocked in
+synchronous code. It skips resource shutdown callbacks and queued persistence
+work. Set `shutdown_after_ms = 0` for warning-only operation.
+
+```toml
+[watchdog]
+warn_after_ms = 45000
+shutdown_after_ms = 300000
+```
+
+The Windows integration test starts a separate Rust server on an ephemeral
+port. It configures a 150 ms warning and a 700 ms shutdown, waits for a 900 ms
+Lua coroutine timer, then runs a local event handler that repeatedly calls
+the synchronous password hash native. It verifies the absence of warnings
+while waiting, one `svMain` warning naming the resource and event, one
+termination message with the same context, and exit code `70`. A separate
+warning-only run set a 100 ms warning and ran two successive console callbacks
+that each spent at least 400 ms in password hashing. Both completed, each
+printed a single resource-attributed warning, and `quit` exited normally.
+
+```powershell
+cargo test --locked --test resource_lifecycle watchdog_ignores_waiting
+cargo test --release --locked --test resource_lifecycle watchdog_ignores_waiting
+```
+
+The pinned stock source uses periodic loop check-ins, warnings after 45 and
+90 seconds, and a fatal platform exception after 300 seconds outside Windows
+desktop. The Rust implementation monitors its active script and transport
+work and applies the configured exit threshold across platforms. Stock crash
+dumps, upload, the stock default loop, and independent Tokio HTTP and UDP
+discovery tasks are outside the Rust watchdog scope. The stall test ran on
+Rust. This comparison of stock watchdog behavior comes from the source.
+[FXServer 38781 watchdog](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerWatchdog.cpp#L318-L415)
+
 ## Script profiler recording and export
 
 The console accepts `profiler record start`, `profiler record stop`, and

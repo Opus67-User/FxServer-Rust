@@ -5,6 +5,7 @@ mod profiler;
 mod resources;
 mod scripting;
 mod server;
+mod watchdog;
 
 use std::{env, sync::LazyLock, time::Instant};
 

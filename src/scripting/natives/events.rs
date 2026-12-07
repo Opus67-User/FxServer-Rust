@@ -247,6 +247,9 @@ impl Route {
             let event = String::from_utf8_lossy(event);
             crate::profiler::resource(state, &self.resource, &format!("event:{event}"))
         });
+        let _watch = crate::watchdog::resource(&self.resource, || {
+            format!("event:{}", String::from_utf8_lossy(event))
+        });
         let result = self.handler.call::<()>((name, args, count));
         let restore = globals.raw_set("source", previous);
         result.and(restore)

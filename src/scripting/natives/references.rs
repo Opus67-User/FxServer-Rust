@@ -284,6 +284,13 @@ impl References {
             return Err(Error::runtime("Lua instruction budget exceeded"));
         }
         let thread = scheduler::new_thread(lua, callback)?;
+        let owner = lua
+            .app_data_ref::<TransferContext>()
+            .and_then(|context| context.current.upgrade())
+            .map(|runtime| Rc::clone(&runtime.name));
+        let _watch = owner
+            .as_deref()
+            .and_then(|name| crate::watchdog::resource(name, || "Lua callback".into()));
         match self.scope(caller.as_ref(), || thread.resume::<MultiValue>(args)) {
             Ok(values) if thread.status() == ThreadStatus::Resumable => {
                 let registry = Rc::clone(self);
@@ -291,7 +298,12 @@ impl References {
                     lua,
                     thread,
                     values,
-                    move |thread| registry.scope(caller.as_ref(), || thread.resume(())),
+                    move |thread| {
+                        let _watch = owner.as_deref().and_then(|name| {
+                            crate::watchdog::resource(name, || "resumed Lua callback".into())
+                        });
+                        registry.scope(caller.as_ref(), || thread.resume(()))
+                    },
                     on_done,
                 )?;
                 Ok(None)

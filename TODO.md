@@ -180,7 +180,7 @@ claiming an item.
 - [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
 - [ ] Compare stack traces across scheduler boundaries and runtime transitions when those hosts are available.
 - [x] Add tick and resource metrics plus the `/perf` endpoint. Eight Windows FXServer 38781 records matched for tick histogram structure, live authentication, and loopback requests. [Metrics comparison and rate-limit difference](docs/native-compatibility.md#live-server-metrics)
-- [ ] Report stalled server loops, the active resource or callback, and watchdog shutdown behavior. Verify diagnostics with a controlled stall in an isolated test run. [Server watchdog][upstream-watchdog]
+- [x] Report stalled script and game transport loops, including the active Lua resource or callback. Verify warning and watchdog termination with a controlled Lua callback stall in an isolated server process. [Watchdog verification](docs/native-compatibility.md#server-loop-watchdog) · [Stock watchdog][upstream-watchdog]
 
 ## Release gates
 

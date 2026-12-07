@@ -93,6 +93,79 @@ fn listener(log: &str) -> Result<SocketAddr> {
 }
 
 #[test]
+fn watchdog_ignores_waiting_coroutines_and_terminates_a_stalled_callback() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    resource(
+        &root.join("resources"),
+        "watchdog_probe",
+        r#"
+CreateThread(function()
+    Wait(900)
+    print("WATCHDOG_PROBE ready")
+end)
+
+AddEventHandler("watchdog:stall", function()
+    print("WATCHDOG_PROBE inside callback")
+    for index = 1, 1000 do
+        GetPasswordHash("watchdog test input")
+    end
+    error("watchdog did not interrupt the callback")
+end)
+
+RegisterCommand("stallprobe", function()
+    TriggerEvent("watchdog:stall")
+end, false)
+"#,
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['watchdog_probe']\n\
+         [watchdog]\nwarn_after_ms = 150\nshutdown_after_ms = 700\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let path = root.join("server.log");
+    let ready = wait_for_log(&mut server, &path, |log| {
+        log.contains("WATCHDOG_PROBE ready")
+    })?;
+    assert!(!ready.contains("Watchdog "), "{ready}");
+    writeln!(input, "stallprobe")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = server.0.try_wait()? {
+            break status;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "watchdog did not terminate the child"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    let log = fs::read_to_string(path)?;
+    assert_eq!(status.code(), Some(70), "{log}");
+    let reports: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("Watchdog "))
+        .collect();
+    assert_eq!(reports.len(), 2, "{log}");
+    assert!(
+        reports[0].starts_with("Watchdog warning: svMain stalled"),
+        "{log}"
+    );
+    assert!(
+        reports[1].starts_with("Watchdog terminating process: svMain stalled"),
+        "{log}"
+    );
+    for report in reports {
+        assert!(
+            report.ends_with("(resource \"watchdog_probe\", callback \"event:watchdog:stall\")"),
+            "{log}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn matches_stock_native_object_result_markers() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
