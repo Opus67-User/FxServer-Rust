@@ -306,6 +306,15 @@ For an empty handle, the lights native returns a false result and keeps
 the initial values of caller-provided pointers. The Rust replication
 fixture exercises nonzero door positions, a lock for all players, an
 active siren, one enabled light, and the named and hash result forms.
+
+A real FiveM GTA V Legacy 3889 client produced two matching live records.
+Stock and Rust agreed on lock state 2, the all-players lock, driver door
+position 7, and an active siren. The fixture checks the named and hash
+forms on each runtime. Live positive lights comparison is still open.
+
+To reproduce, use the loopback configuration from the live coordinate
+fixture with `live_server.lua` and `live_client.lua` in the vehicle door
+fixture. Compare the `DOORS-LIVE` records to `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-vehicle-doors/)
 
 ## Vehicle appearance
@@ -329,6 +338,28 @@ Use the loopback configuration from the live coordinate fixture with
 the `APPEARANCE-LIVE` records to `live_expected.log`.
 
 [Startup and live appearance fixtures](../tests/fixtures/onesync-vehicle-appearance/)
+
+## Vehicle seats and player peds
+
+The server tracks a replicated ped's current vehicle and most recent vehicle,
+plus the current and last occupant of each seat. Lua exposes those values
+through `GetVehiclePedIsIn`, `GetPedInVehicleSeat`, and
+`GetLastPedInVehicleSeat`. `IsPedAPlayer` identifies the replicated player ped.
+All four queries support `Citizen.InvokeNative` with the stock hashes.
+
+Windows FXServer 38781 and Rust matched five ordered startup records. A real
+FiveM GTA V Legacy 3889 client produced three matching live records. The driver
+seat held the player ped before exit. After exit, the current vehicle and
+occupant cleared while the previous vehicle and last occupant stayed visible.
+The fixture also checks the player predicate and hash results. Driver-seat
+transitions were verified live. Passenger seats and seat changes between two
+clients still need a live comparison.
+
+To reproduce, use the loopback configuration from the live coordinate fixture
+with `live_server.lua` and `live_client.lua` in the vehicle seat fixture.
+Compare `SEATS-LIVE` records with `live_expected.log`.
+
+[Startup and live vehicle seat fixtures](../tests/fixtures/onesync-vehicle-seats/)
 
 ## Reproduce with two Windows clients
 
