@@ -3,16 +3,14 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
 use axum::body::Bytes;
 use serde_json::{Value, json};
 
-use crate::{
-    resources::{ResourceCatalog, ResourceDefinition},
-    scripting::manifest,
-};
+use crate::{resources::ResourceDefinition, scripting::manifest};
 
 use super::{ARCHIVE_NAME, PISTOL_RESOURCE, SPAWN_RESOURCE, package, sha1_hex};
 
@@ -21,45 +19,38 @@ const MAX_RESOURCE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_FILES: usize = 4096;
 const MAX_DEPTH: usize = 32;
 
-#[derive(Default)]
-pub(in crate::server) struct CustomResources(BTreeMap<String, Resource>);
+#[derive(Clone, Default)]
+pub(crate) struct CustomResources(Vec<(String, Arc<Resource>)>);
 
 struct Resource {
     archive: Bytes,
     streams: BTreeMap<String, Bytes>,
     configuration: Value,
+    file_bytes: usize,
 }
 
 impl CustomResources {
-    pub(in crate::server) fn load(catalog: &ResourceCatalog, started: &[&str]) -> Result<Self> {
-        let mut resources = BTreeMap::new();
-        let mut remaining = MAX_RESOURCE_BYTES;
-        for &name in started {
-            let Some(definition) = catalog.resource(name) else {
-                continue;
-            };
-            if matches!(
-                name,
-                SPAWN_RESOURCE | PISTOL_RESOURCE | "rust_onesync_probe"
-            ) || definition
-                .metadata
-                .entries(b"server_only")
-                .iter()
-                .any(|value| {
-                    [b"yes".as_slice(), b"true", b"1"]
-                        .iter()
-                        .any(|enabled| value.eq_ignore_ascii_case(enabled))
-                })
-            {
-                continue;
-            }
-            let resource = build(name, definition, &mut remaining)
-                .with_context(|| format!("could not package client resource {name:?}"))?;
-            if let Some(resource) = resource {
-                resources.insert(name.to_owned(), resource);
-            }
+    pub(crate) fn start(&mut self, name: &str, definition: &ResourceDefinition) -> Result<()> {
+        if matches!(
+            name,
+            SPAWN_RESOURCE | PISTOL_RESOURCE | "rust_onesync_probe"
+        ) || !definition.metadata.entries(b"server_only").is_empty()
+        {
+            return Ok(());
         }
-        Ok(Self(resources))
+        let used = self
+            .0
+            .iter()
+            .map(|(_, resource)| resource.file_bytes)
+            .sum::<usize>();
+        let resource = build(name, definition, MAX_RESOURCE_BYTES - used)
+            .with_context(|| format!("could not package client resource {name:?}"))?;
+        self.0.push((name.to_owned(), Arc::new(resource)));
+        Ok(())
+    }
+
+    pub(crate) fn stop(&mut self, name: &str) {
+        self.0.retain(|(active, _)| active != name);
     }
 
     pub(super) fn configuration<'a>(
@@ -73,7 +64,7 @@ impl CustomResources {
     }
 
     pub(super) fn download(&self, name: &str, file: &str) -> Option<Bytes> {
-        let resource = self.0.get(name)?;
+        let (_, resource) = self.0.iter().find(|(active, _)| active == name)?;
         if file == ARCHIVE_NAME {
             return Some(resource.archive.clone());
         }
@@ -81,22 +72,17 @@ impl CustomResources {
     }
 }
 
-fn build(
-    name: &str,
-    definition: &ResourceDefinition,
-    remaining: &mut usize,
-) -> Result<Option<Resource>> {
+fn build(name: &str, definition: &ResourceDefinition, budget: usize) -> Result<Resource> {
     let root = &definition.root;
+    let mut remaining = budget;
     let mut candidates = Vec::new();
     find_streams(root, &root.join("stream"), 0, &mut candidates)?;
-    let client_files = [b"file".as_slice(), b"client_script", b"shared_script"];
-    if candidates.is_empty()
-        && client_files
-            .iter()
-            .all(|key| definition.metadata.entries(key).is_empty())
-    {
-        return Ok(None);
-    }
+    let client_files = [
+        b"file".as_slice(),
+        b"client_script",
+        b"shared_script",
+        b"map",
+    ];
     candidates.sort();
     let mut streams = BTreeMap::new();
     let mut stream_configuration = BTreeMap::new();
@@ -110,7 +96,7 @@ fn build(
             stream_names.insert(file.to_ascii_lowercase()),
             "duplicate stream file {file:?}"
         );
-        let bytes = checked_read(root, &path, remaining)?;
+        let bytes = checked_read(root, &path, &mut remaining)?;
         stream_configuration.insert(file.to_owned(), stream_entry(&bytes)?);
         streams.insert(file.to_owned(), Bytes::from(bytes));
     }
@@ -143,14 +129,17 @@ fn build(
             .to_str()
             .context("invalid archive path")?
             .replace('\\', "/");
-        files.insert(filename, checked_read(root, &root.join(path), remaining)?);
+        files.insert(
+            filename,
+            checked_read(root, &root.join(path), &mut remaining)?,
+        );
     }
     let (archive, hash) = package(
         files
             .iter()
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
     );
-    Ok(Some(Resource {
+    Ok(Resource {
         archive,
         streams,
         configuration: json!({
@@ -158,7 +147,8 @@ fn build(
             "files": { (ARCHIVE_NAME): hash },
             "streamFiles": stream_configuration,
         }),
-    }))
+        file_bytes: budget - remaining,
+    })
 }
 
 fn find_streams(
@@ -247,6 +237,7 @@ fn stream_entry(bytes: &[u8]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resources::ResourceCatalog;
 
     #[test]
     fn packages_client_scripts_without_streamed_assets() -> Result<()> {
@@ -259,7 +250,11 @@ mod tests {
         )?;
         fs::write(root.join("main.lua"), "return 'client-script-probe'")?;
         let catalog = ResourceCatalog::discover(directory.path())?;
-        let custom = CustomResources::load(&catalog, &["client_scripts"])?;
+        let mut custom = CustomResources::default();
+        custom.start(
+            "client_scripts",
+            catalog.resource("client_scripts").unwrap(),
+        )?;
         let config = custom.configuration(&[]).next().unwrap();
         assert_eq!(config["name"], "client_scripts");
         assert_eq!(config["streamFiles"], json!({}));
@@ -296,7 +291,8 @@ data_file 'VEHICLE_METADATA_FILE' 'data/vehicles.meta'
         fs::write(pack.join("stream/demo.yft"), &asset)?;
 
         let catalog = ResourceCatalog::discover(directory.path())?;
-        let custom = CustomResources::load(&catalog, &["vehicles"])?;
+        let mut custom = CustomResources::default();
+        custom.start("vehicles", catalog.resource("vehicles").unwrap())?;
         let resource = custom.configuration(&["vehicles"]).next().unwrap();
         let stream = &resource["streamFiles"]["demo.yft"];
         assert_eq!(stream["hash"], sha1_hex(&asset));

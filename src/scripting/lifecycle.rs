@@ -11,7 +11,10 @@ use tokio::sync::mpsc;
 use crate::{
     config::{ConsoleInput, ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
     resources::ResourceCatalog,
-    server::{ClientEvent, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions, WorldEvent},
+    server::{
+        ClientEvent, CustomResources, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions,
+        WorldEvent,
+    },
 };
 
 use super::{
@@ -35,6 +38,7 @@ pub(crate) struct ScriptRuntime {
     pending_builds: BTreeSet<String>,
     notifications: VecDeque<(&'static [u8], String)>,
     resource_revision: u64,
+    client_packages: CustomResources,
     quit_reason: Option<String>,
 }
 
@@ -93,6 +97,7 @@ impl ScriptRuntime {
             pending_builds: BTreeSet::new(),
             notifications: VecDeque::new(),
             resource_revision: 0,
+            client_packages: CustomResources::default(),
             quit_reason: None,
         };
 
@@ -152,6 +157,10 @@ impl ScriptRuntime {
                 break;
             }
         }
+    }
+
+    pub(crate) fn client_packages(&self) -> &CustomResources {
+        &self.client_packages
     }
 
     pub(crate) async fn run(
@@ -450,6 +459,7 @@ impl ScriptRuntime {
             resource.status.own_lua_state.borrow_mut().take();
             self.dependencies.remove_dependant(&name);
             if result.is_err() {
+                self.client_packages.stop(&name);
                 self.registry.events.unregister(&name);
                 self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
@@ -506,6 +516,9 @@ impl ScriptRuntime {
             return Ok(StartOutcome::Deferred);
         }
 
+        if config.local_game {
+            self.client_packages.start(name, &resource.definition)?;
+        }
         let lua = start_resource(
             name,
             &resource.definition,
@@ -570,6 +583,7 @@ impl ScriptRuntime {
                 resource.status.set(ResourceState::Stopped)?;
                 resource.status.own_lua_state.borrow_mut().take();
                 self.resources.remove(index);
+                self.client_packages.stop(&name);
                 self.resource_revision = self.resource_revision.wrapping_add(1);
             } else {
                 resource.status.set(ResourceState::Stopped)?;
