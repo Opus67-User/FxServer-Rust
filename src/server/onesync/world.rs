@@ -33,7 +33,7 @@ pub(super) struct World {
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
-    server_vehicles: BTreeMap<u16, ServerVehicle>,
+    server_spawns: BTreeMap<u16, ServerSpawn>,
     next_uniqifier: u16,
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
@@ -51,7 +51,7 @@ impl Default for World {
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
             pending_vehicles: BTreeMap::new(),
-            server_vehicles: BTreeMap::new(),
+            server_spawns: BTreeMap::new(),
             next_uniqifier: 1,
             players: BTreeMap::new(),
             disabled_population: BTreeSet::new(),
@@ -79,10 +79,43 @@ struct PendingVehicle {
     expires: Instant,
 }
 
-pub(super) struct ServerVehicle {
+#[derive(Clone, Copy)]
+pub(crate) enum SpawnKind {
+    Automobile,
+    Bike,
+    Boat,
+    Helicopter,
+    Plane,
+    Submarine,
+    Trailer,
+    Train,
+    Object { dynamic: bool },
+}
+
+impl SpawnKind {
+    pub(super) fn wire_type(self) -> u8 {
+        match self {
+            Self::Automobile => 0,
+            Self::Bike => 1,
+            Self::Boat => 2,
+            Self::Helicopter => 4,
+            Self::Object { .. } => 5,
+            Self::Plane => 9,
+            Self::Submarine => 10,
+            Self::Trailer => 12,
+            Self::Train => 13,
+        }
+    }
+}
+
+pub(super) fn is_vehicle(entity_type: u8) -> bool {
+    matches!(entity_type, 0..=2 | 4 | 9 | 10 | 12 | 13)
+}
+
+pub(super) struct ServerSpawn {
     pub(super) object_id: u16,
     pub(super) model: u32,
-    pub(super) entity_type: u8,
+    pub(super) kind: SpawnKind,
     pub(super) transform: [f32; 4],
     pub(super) resource: u32,
     pub(super) uniqifier: u16,
@@ -115,7 +148,7 @@ pub(crate) struct Entity {
     pub(crate) kind: u8,
     pub(crate) bucket: i32,
     pub(crate) orphan_mode: OrphanMode,
-    pub(super) server_vehicle: bool,
+    pub(super) server_created: bool,
     first_owner: Option<u16>,
     first_owner_dropped: bool,
     player: bool,
@@ -169,7 +202,7 @@ impl World {
         self.entities.get(&object_id).is_some_and(|entity| {
             entity.state != CloneState::Removed
                 && !entity.player
-                && (entity.server_vehicle || entity.orphan_mode == OrphanMode::Keep)
+                && (entity.server_created || entity.orphan_mode == OrphanMode::Keep)
         })
     }
 
@@ -336,16 +369,15 @@ impl ScriptWorld {
         self.read().pending_vehicles.remove(&token);
     }
 
-    pub(crate) fn create_server_vehicle(
+    pub(crate) fn spawn(
         &self,
         model: u32,
-        entity_type: u8,
+        kind: SpawnKind,
         transform: [f32; 4],
         resource: u32,
     ) -> Option<i32> {
         let [x, y, z, heading] = transform;
-        if !matches!(entity_type, 0 | 1)
-            || !(-27648.0..27648.0).contains(&x)
+        if !(-27648.0..27648.0).contains(&x)
             || !(-27648.0..27648.0).contains(&y)
             || !(-1700.0..2716.0).contains(&z)
             || !heading.is_finite()
@@ -374,26 +406,30 @@ impl ScriptWorld {
                 handle,
                 object_id,
                 owner: 0,
-                kind: 2,
+                kind: if matches!(kind, SpawnKind::Object { .. }) {
+                    3
+                } else {
+                    2
+                },
                 bucket: 0,
                 player: false,
                 first_owner: None,
                 first_owner_dropped: false,
-                server_vehicle: true,
-                net_type: entity_type,
-                position: Some([transform[0], transform[1], transform[2]]),
+                server_created: true,
+                net_type: kind.wire_type(),
+                position: Some([x, y, z]),
                 culling_radius_squared: 0.0,
                 orphan_mode: OrphanMode::Default,
                 state: CloneState::Visible,
             },
         );
         world.handles.insert(handle, object_id);
-        world.server_vehicles.insert(
+        world.server_spawns.insert(
             object_id,
-            ServerVehicle {
+            ServerSpawn {
                 object_id,
                 model,
-                entity_type,
+                kind,
                 transform,
                 resource,
                 uniqifier,
@@ -405,8 +441,8 @@ impl ScriptWorld {
         Some(handle)
     }
 
-    pub(super) fn take_server_vehicles(&self) -> Vec<ServerVehicle> {
-        std::mem::take(&mut self.read().server_vehicles)
+    pub(super) fn take_server_spawns(&self) -> Vec<ServerSpawn> {
+        std::mem::take(&mut self.read().server_spawns)
             .into_values()
             .collect()
     }
@@ -445,7 +481,7 @@ impl ScriptWorld {
         let bucket = world.player_bucket(owner)?;
         let reserved = world.pending_vehicles.get(&creation_token);
         let handle = match reserved.filter(|vehicle| vehicle.expires > Instant::now()) {
-            Some(vehicle) if vehicle.owner == owner && matches!(entity_type, 0 | 1) => {
+            Some(vehicle) if vehicle.owner == owner && is_vehicle(entity_type) => {
                 world.pending_vehicles.remove(&creation_token)?.handle
             }
             Some(_) => return None,
@@ -456,7 +492,11 @@ impl ScriptWorld {
             }
         };
         let player = entity_type == 11;
-        let kind = if matches!(entity_type, 6 | 11) { 1 } else { 2 };
+        let kind = match entity_type {
+            6 | 11 => 1,
+            3 | 5 => 3,
+            _ => 2,
+        };
         world.entities.insert(
             object_id,
             Entity {
@@ -469,7 +509,7 @@ impl ScriptWorld {
                 culling_radius_squared: 0.0,
                 first_owner: Some(owner),
                 first_owner_dropped: false,
-                server_vehicle: false,
+                server_created: false,
                 orphan_mode: OrphanMode::Default,
                 net_type: entity_type,
                 position: None,
@@ -508,7 +548,7 @@ impl ScriptWorld {
 
     pub(super) fn remove_entity(&self, object_id: u16) {
         let mut world = self.read();
-        world.server_vehicles.remove(&object_id);
+        world.server_spawns.remove(&object_id);
         if let Some(entity) = world.entities.remove(&object_id) {
             world.handles.remove(&entity.handle);
             world.bags.remove(BagId::Entity(object_id));

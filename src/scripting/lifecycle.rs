@@ -703,7 +703,8 @@ mod tests {
 local observed = 0
 
 AddEventHandler('serverEntityCreated', function(entity)
-    assert(GetEntityType(entity) == 2)
+    local kind = GetEntityType(entity)
+    assert(kind == 2 or kind == 3)
     assert(NetworkGetEntityOwner(entity) == -1)
     assert(GetEntityOrphanMode(entity) == 2)
     observed = observed + 1
@@ -716,7 +717,15 @@ end)
 local car = CreateVehicleServerSetter('blista', 'automobile', 25.25, -50.5, 64.0, 60.0)
 local bike = CreateVehicleServerSetter(0x5C23C867, 'bike', 25.25, -50.5, 64.0, 60.0)
 assert(car ~= 0 and bike ~= 0 and car ~= bike)
-for _, entity in ipairs({car, bike}) do
+local object = CreateObjectNoOffset('prop_roadcone02a', 20.25, 30.875, 15.01, false, false, true)
+assert(GetEntityType(object) == 3)
+local entities = {car, bike, object}
+for _, kind in ipairs({'boat', 'heli', 'plane', 'submarine', 'trailer', 'train'}) do
+    local handle = CreateVehicleServerSetter(1, kind, 25.25, -50.5, 64.0, 60.0)
+    assert(GetEntityType(handle) == 2)
+    entities[#entities + 1] = handle
+end
+for _, entity in ipairs(entities) do
     assert(DoesEntityExist(entity))
     local id = NetworkGetNetworkIdFromEntity(entity)
     assert(id > 0 and NetworkGetEntityFromNetworkId(id) == entity)
@@ -729,7 +738,7 @@ assert(CreateVehicleServerSetter('blista', 'automobile', 1e99, 0, 0, 0) == 0)
 assert(observed == 0)
 
 function finish_spawn_test()
-    assert(observed == 2)
+    assert(observed == 9)
     local id = NetworkGetNetworkIdFromEntity(bike)
     assert(DeleteEntity(bike) == nil)
     assert(not DoesEntityExist(bike))
