@@ -1906,9 +1906,9 @@ mod tests {
 local player = 1
 local vehicle = NetworkGetEntityFromNetworkId(2)
 assert(vehicle ~= 0)
-assert(SetEntityCoords(player, vector3(100.25, -5.5, 2.75), true, false, 1, nil) == false)
+assert(Citizen.InvokeNative(0xdf70b41b, player, vector3(100.25, -5.5, 2.75), true, false, 1, nil) == false)
 assert(SetEntityRotation(vehicle, 1.0, -2.0, 3.0, 2, true) == false)
-assert(SetEntityVelocity(vehicle, 4.0, -5.5, 6.25) == false)
+assert(Citizen.InvokeNative(0xff5a1988, vehicle, 4.0, -5.5, 6.25) == false)
 assert(FreezeEntityPosition(vehicle, true) == false)
 assert(SetEntityHeading(vehicle, 32) == false)
 assert(SetEntityHeading(-1, 180.0) == false)

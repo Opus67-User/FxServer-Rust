@@ -19,8 +19,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Native call bridge, console, and storage
 
-- [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer and vector results. Seven object-returning hashes and the tested coordinate result forms have stock comparisons. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge) · [Entity coordinates](docs/onesync-lua-gameplay.md#entity-coordinates)
-- [ ] Compare live OneSync colshape enter and exit delivery against FXServer 38781 with two connected GTA V clients. Local tests cover clone movement, altitude, type filters, disconnect, and resource stop. [Live colshape behavior](docs/native-compatibility.md#live-colshape-events)
+- [ ] Extend hash dispatch to remaining native families and verify additional pointer and vector results. Evaluate the original client hashes associated with the pinned Lua aliases independently from the canonical server hashes. Seven object-returning hashes and the tested coordinate result forms have stock comparisons. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge) · [Entity coordinates](docs/onesync-lua-gameplay.md#entity-coordinates)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 
 ## Client sessions and resource delivery

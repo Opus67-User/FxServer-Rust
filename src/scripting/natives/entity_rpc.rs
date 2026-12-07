@@ -4,6 +4,8 @@ use tokio::sync::mpsc;
 use super::{arguments::scalar_argument, vectors::Vector};
 use crate::server::{EntityRpc, EntityRpcOperation, ScriptWorld, ServerEvent};
 
+pub(super) const PED_DECORATION_HASH: i64 = 0x7055_9ac7;
+
 const FIRST_ENTITY_HANDLE: i32 = 0x2_0000;
 
 #[derive(Clone, Copy)]
@@ -48,6 +50,7 @@ pub(super) fn register(
     world: &Option<ScriptWorld>,
     resource: u32,
     send: Option<&mpsc::Sender<ServerEvent>>,
+    raw: &mut Vec<(i64, Function)>,
 ) -> mlua::Result<()> {
     for (name, hash, binding, limit) in [
         ("SetEntityCoords", 0xdf70_b41b, Binding::Coordinates, 8),
@@ -57,7 +60,7 @@ pub(super) fn register(
         ("FreezeEntityPosition", 0x65c1_6d57, Binding::Freeze, 2),
         (
             "AddPedDecorationFromHashes",
-            0x7055_9ac7,
+            PED_DECORATION_HASH as u32,
             Binding::PedDecoration,
             3,
         ),
@@ -82,6 +85,7 @@ pub(super) fn register(
         })?;
         match binding {
             Binding::PedDecoration => {
+                raw.push((PED_DECORATION_HASH, function.clone()));
                 function = lua
                     .load(
                         r#"

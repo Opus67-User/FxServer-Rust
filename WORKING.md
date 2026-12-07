@@ -6,5 +6,5 @@ source of truth for active work. Read it before picking a task from
 
 | Task | Requested by | Working owner | Branch | Status | Updated | Scope or result |
 | --- | --- | --- | --- | --- | --- | --- |
-| Implement the GetAllObjects Lua native | ddoma4 | Codex | [codex/get-all-objects](https://github.com/Pandatean/FxServer-Rust/tree/codex/get-all-objects) | In progress | 2026-12-07 | Test deletion of client-created objects with two GTA V Legacy 3889 sessions on Windows FXServer 38781 and Rust. Compare named and hash object pool results. |
-| Verify the native call bridge category | Pandatean | Codex | codex/verify-native-bridge | In progress | 2026-12-07 | OneSync RPC hash dispatch and stock argument/result probes, plus live colshape delivery. GetAllObjects is handled on its separate review branch. |
+| Implement the GetAllObjects Lua native | ddoma4 | Codex | [codex/get-all-objects](https://github.com/Pandatean/FxServer-Rust/tree/codex/get-all-objects) | In progress | 2026-12-07 | Verify and close the live deletion timing difference. Scope covers independent Lua and network processing and the two-client object pool fixture. |
+| Verify the remaining 1.5x benchmark targets | Pandatean | Codex | [codex/verify-benchmark-targets](https://github.com/Pandatean/FxServer-Rust/tree/codex/verify-benchmark-targets) | In progress | 2026-12-07 | Isolate and measure Windows HTTP connection and status response costs and synchronous cost-11 verification. Compare any candidate with the current Rust release and FXServer 38781 under the original workloads. |
