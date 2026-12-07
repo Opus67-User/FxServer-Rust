@@ -167,8 +167,10 @@ pub(super) fn register(
             Ok(())
         })?,
     )?;
-    let world = world.clone();
     let resource = rage_hash(resource.bytes().map(|byte| byte.to_ascii_lowercase()));
+    super::entity_rpc::register(lua, globals, world, resource, send.as_ref())?;
+
+    let world = world.clone();
     let slot = scalar_argument(lua, 0xdd75_460a)?;
     globals.raw_set(
         "CreateVehicle",

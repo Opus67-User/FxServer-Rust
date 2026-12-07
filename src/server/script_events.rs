@@ -17,6 +17,7 @@ pub(crate) enum ServerEvent {
         name: Vec<u8>,
         payload: Vec<u8>,
     },
+    EntityRpc(EntityRpc),
     CreateVehicle {
         target: u16,
         resource: u32,
@@ -26,6 +27,54 @@ pub(crate) enum ServerEvent {
         networked: bool,
         mission: bool,
     },
+}
+
+pub(crate) struct EntityRpc {
+    pub(crate) handle: i32,
+    pub(crate) resource: u32,
+    pub(crate) operation: EntityRpcOperation,
+}
+
+pub(crate) enum EntityRpcOperation {
+    Coordinates([f32; 3], [bool; 4]),
+    Heading(f32),
+    Rotation([f32; 3], i32, bool),
+    Velocity([f32; 3]),
+    Freeze(bool),
+}
+
+impl EntityRpcOperation {
+    pub(super) fn encode(self, resource: u32, context: u32) -> Vec<u8> {
+        let hash: u64 = match self {
+            Self::Coordinates(..) => 0x0684_3da7_060a_026b,
+            Self::Heading(_) => 0x8e25_30aa_8ada_980e,
+            Self::Rotation(..) => 0x8524_a8b0_171d_5e07,
+            Self::Velocity(_) => 0x1c99_bb7b_6e96_d16f,
+            Self::Freeze(_) => 0x428c_a6db_d109_4446,
+        };
+        let mut data = Vec::with_capacity(33);
+        data.extend(hash.to_le_bytes());
+        data.extend(resource.to_le_bytes());
+        data.extend(context.to_le_bytes());
+
+        match self {
+            Self::Coordinates(position, flags) => {
+                data.extend(position.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(flags.map(u8::from));
+            }
+            Self::Heading(heading) => data.extend(heading.to_le_bytes()),
+            Self::Rotation(euler, order, check) => {
+                data.extend(euler.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(order.to_le_bytes());
+                data.push(u8::from(check));
+            }
+            Self::Velocity(velocity) => {
+                data.extend(velocity.into_iter().flat_map(f32::to_le_bytes))
+            }
+            Self::Freeze(frozen) => data.push(u8::from(frozen)),
+        }
+        data
+    }
 }
 
 pub(super) struct GameEvents {

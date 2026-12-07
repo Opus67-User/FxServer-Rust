@@ -17,7 +17,9 @@ use std::{
 };
 
 pub(crate) use onesync::{ScriptEntity, ScriptWorld, WorldEvent};
-pub(crate) use script_events::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent};
+pub(crate) use script_events::{
+    ClientEvent, EntityRpc, EntityRpcOperation, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent,
+};
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
 use anyhow::{Context, Result};

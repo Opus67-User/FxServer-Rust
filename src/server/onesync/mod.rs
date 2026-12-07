@@ -13,7 +13,10 @@ use anyhow::Result;
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 
+#[cfg(test)]
+pub(super) use codec::encode_test_clone_bits;
 pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
+pub(super) use world::RpcTarget;
 pub(crate) use world::{Entity as ScriptEntity, ScriptWorld, WorldEvent};
 
 pub(super) struct OneSync {
@@ -56,6 +59,10 @@ impl OneSync {
 
     pub(super) fn set_script_world(&mut self, world: ScriptWorld) {
         self.replication.set_script_world(world);
+    }
+
+    pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
+        self.replication.rpc_target(handle)
     }
 
     pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {

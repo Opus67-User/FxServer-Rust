@@ -7,7 +7,7 @@ use crate::config::MAX_LOCAL_ONESYNC_CLIENTS;
 use crate::hash::rage_hash;
 
 use super::{
-    ScriptWorld,
+    RpcTarget, ScriptWorld,
     codec::{self, Ack, ClientClone, ClientPacket, ServerClone},
     state_bags::{BagId, BagUpdate, SentBags},
 };
@@ -141,6 +141,10 @@ pub(super) struct CloneAckBatch {
 impl Replication {
     pub(super) fn set_script_world(&mut self, world: ScriptWorld) {
         self.script_world = Some(world);
+    }
+
+    pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
+        self.script_world.as_ref()?.rpc_target(handle)
     }
 
     pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {

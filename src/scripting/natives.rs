@@ -5,6 +5,7 @@ pub(super) mod colshapes;
 pub(super) mod convar_listeners;
 mod convars;
 mod entities;
+mod entity_rpc;
 pub(super) mod events;
 mod invoke;
 pub(super) mod kvp;

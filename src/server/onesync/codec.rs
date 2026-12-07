@@ -402,6 +402,18 @@ impl BitWriter {
 }
 
 #[cfg(test)]
+pub(in crate::server) fn encode_test_clone_bits(fields: &[(usize, u64)]) -> Vec<u8> {
+    let mut bits = BitWriter::default();
+    for &(width, value) in fields {
+        bits.write(width, value).unwrap();
+    }
+    bits.write(3, 7).unwrap();
+    let mut packet = packet_type("netclones").to_le_bytes().to_vec();
+    packet.extend(compress(&bits.bytes));
+    packet
+}
+
+#[cfg(test)]
 mod tests {
     use lz4_flex::block::{compress_with_dict, decompress};
 
