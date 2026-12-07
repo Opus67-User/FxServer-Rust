@@ -11,7 +11,10 @@ use tokio::sync::mpsc;
 use crate::{
     config::{ConsoleInput, ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
     resources::ResourceCatalog,
-    server::{ClientEvent, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions, WorldEvent},
+    server::{
+        ClientEvent, CustomResources, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions,
+        WorldEvent,
+    },
 };
 
 use super::{
@@ -35,6 +38,7 @@ pub(crate) struct ScriptRuntime {
     pending_builds: BTreeSet<String>,
     notifications: VecDeque<(&'static [u8], String)>,
     resource_revision: u64,
+    client_packages: CustomResources,
     quit_reason: Option<String>,
 }
 
@@ -93,6 +97,7 @@ impl ScriptRuntime {
             pending_builds: BTreeSet::new(),
             notifications: VecDeque::new(),
             resource_revision: 0,
+            client_packages: CustomResources::default(),
             quit_reason: None,
         };
 
@@ -105,6 +110,13 @@ impl ScriptRuntime {
         }
         for command in &config.startup_commands {
             let input = match command {
+                StartupCommand::Set { name, value, mode } => {
+                    runtime
+                        .registry
+                        .admin
+                        .update_convar(None, name, value, *mode);
+                    None
+                }
                 StartupCommand::Assign(input) if runtime.registry.admin.handles(&input.name) => {
                     Some(input)
                 }
@@ -147,22 +159,33 @@ impl ScriptRuntime {
         }
     }
 
+    pub(crate) fn client_packages(&self) -> &CustomResources {
+        &self.client_packages
+    }
+
     pub(crate) async fn run(
         &mut self,
         config: &ServerConfig,
         mut commands: mpsc::Receiver<CommandRequest>,
         command_output: mpsc::Sender<(PlayerSnapshot, String)>,
         mut client_events: mpsc::Receiver<ClientEvent>,
+        mut http_requests: mpsc::Receiver<crate::server::resource_http::Request>,
         mut publish: impl FnMut(&Self),
     ) -> String {
         let mut console_open = true;
         let mut network_open = true;
+        let mut http_open = true;
+        let metrics = crate::config::StartupState::read(&self.state)
+            .metrics
+            .clone();
         let mut next_tick = Instant::now();
+        let mut idle_tick = next_tick + Duration::from_millis(50);
         loop {
             if let Some(reason) = self.quit_reason.take() {
                 return reason;
             }
             let revision = self.resource_revision;
+            let status_revision = crate::config::StartupState::read(&self.state).status_revision();
             let time = Instant::now();
             let deadline = self
                 .resources
@@ -170,6 +193,8 @@ impl ScriptRuntime {
                 .filter_map(|resource| scheduler::next_deadline(&resource._lua))
                 .chain((!self.notifications.is_empty()).then_some(time))
                 .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
+                .chain(self.registry.http.pending().then_some(time + TICK))
+                .chain(std::iter::once(idle_tick))
                 .min()
                 .map(|deadline| deadline.max(next_tick));
             tokio::select! {
@@ -204,19 +229,40 @@ impl ScriptRuntime {
                         network_open = false;
                     }
                 }
+                request = http_requests.recv(), if http_open => {
+                    if let Some(request) = request {
+                        let started = self.registry.exact(&request.resource).is_some_and(|resource| {
+                            resource.status.state.get() == ResourceState::Started
+                        });
+                        if let Err(error) = self.registry.http.start(request, &self.registry.references, started) {
+                            eprintln!("Resource HTTP request could not be dispatched: {error:#}");
+                        }
+                        self.apply_commands(config, true);
+                    } else {
+                        http_open = false;
+                    }
+                }
                 () = wait_for_world(self.registry.world.as_ref()) => {
                     self.dispatch_world_events();
                     self.apply_commands(config, true);
                     tokio::task::yield_now().await;
                 }
                 () = wait_for_tick(deadline) => {
-                    self.tick(config);
+                    let started = Instant::now();
+                    self.tick(config, &metrics);
+                    self.registry.http.poll(&self.registry.references, Instant::now());
                     self.apply_commands(config, true);
-                    next_tick = Instant::now() + TICK;
+                    metrics.observe_loop(crate::metrics::Loop::Main, started.elapsed());
+                    let finished = Instant::now();
+                    next_tick = finished + TICK;
+                    idle_tick = finished + Duration::from_millis(50);
                     tokio::task::yield_now().await;
                 }
             }
-            if self.resource_revision != revision {
+            if self.resource_revision != revision
+                || crate::config::StartupState::read(&self.state).status_revision()
+                    != status_revision
+            {
                 publish(self);
             }
         }
@@ -292,14 +338,17 @@ impl ScriptRuntime {
         eprintln!("Console command execution limit exceeded.");
     }
 
-    fn tick(&mut self, config: &ServerConfig) {
+    fn tick(&mut self, config: &ServerConfig, metrics: &crate::metrics::Metrics) {
         self.reset_budgets();
         for (event, name) in std::mem::take(&mut self.notifications) {
             self.notify(event, &name);
         }
         let now = Instant::now();
         for resource in &self.resources {
-            scheduler::tick(&resource._lua, &resource.name, now);
+            let started = Instant::now();
+            if scheduler::tick(&resource._lua, &resource.name, now) {
+                metrics.observe_resource(&resource.name, started.elapsed());
+            }
         }
         let pending: Vec<_> = self.pending_builds.iter().cloned().collect();
         for name in pending {
@@ -439,8 +488,11 @@ impl ScriptRuntime {
             resource.status.own_lua_state.borrow_mut().take();
             self.dependencies.remove_dependant(&name);
             if result.is_err() {
+                self.client_packages.stop(&name);
                 self.registry.events.unregister(&name);
+                self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
+                self.registry.http.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
             }
@@ -494,6 +546,9 @@ impl ScriptRuntime {
             return Ok(StartOutcome::Deferred);
         }
 
+        if config.local_game {
+            self.client_packages.start(name, &resource.definition)?;
+        }
         let lua = start_resource(
             name,
             &resource.definition,
@@ -551,12 +606,18 @@ impl ScriptRuntime {
             {
                 scheduler::cancel_all(&self.resources[index]._lua);
                 self.registry.events.unregister(&name);
+                self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
+                self.registry.http.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
                 resource.status.set(ResourceState::Stopped)?;
                 resource.status.own_lua_state.borrow_mut().take();
                 self.resources.remove(index);
+                crate::config::StartupState::read(&self.state)
+                    .metrics
+                    .remove_resource(&name);
+                self.client_packages.stop(&name);
                 self.resource_revision = self.resource_revision.wrapping_add(1);
             } else {
                 resource.status.set(ResourceState::Stopped)?;

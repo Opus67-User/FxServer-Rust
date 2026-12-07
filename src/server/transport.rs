@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     io::{self, ErrorKind},
     net::SocketAddr,
     sync::Arc,
@@ -23,7 +23,12 @@ use super::{
     script_events::{ClientEvent, EventBudget, GameEvents, ServerEvent, split_client_event},
     sessions::{PlayerSnapshot, Sessions},
 };
-use crate::{SERVER_START, hash::rage_hash, scripting::CommandRequest};
+use crate::{
+    SERVER_START,
+    config::{SharedStartupState, StartupState},
+    hash::rage_hash,
+    scripting::CommandRequest,
+};
 
 const TRANSPORT_TRACE: &str = "FXSERVER_RUST_LOG_TRANSPORT";
 const GAME_CHANNEL: u8 = 0;
@@ -46,6 +51,7 @@ pub(super) struct Transport {
     script_events: Option<GameEvents>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     command_output: Option<mpsc::Receiver<(PlayerSnapshot, String)>>,
+    convars: Option<ReplicatedConvars>,
 }
 
 impl Transport {
@@ -56,6 +62,7 @@ impl Transport {
             script_events: None,
             commands: None,
             command_output: None,
+            convars: None,
         }
     }
 
@@ -79,6 +86,15 @@ impl Transport {
         self
     }
 
+    pub(super) fn with_convars(mut self, state: SharedStartupState) -> Self {
+        self.convars = Some(ReplicatedConvars {
+            state,
+            revision: 0,
+            sent_values: BTreeMap::new(),
+        });
+        self
+    }
+
     #[cfg(test)]
     pub(super) async fn run(self, socket: UdpSocket, discovery: Discovery) -> Result<()> {
         let (_shutdown, receiver) = watch::channel(None);
@@ -92,6 +108,10 @@ impl Transport {
         mut shutdown: watch::Receiver<Option<String>>,
     ) -> Result<()> {
         let sockets: Arc<[UdpSocket]> = sockets.into();
+        let metrics = self
+            .convars
+            .as_ref()
+            .map(|convars| StartupState::read(&convars.state).metrics.clone());
         let mut game = GameHost::new(
             Arc::clone(&sockets),
             discovery,
@@ -99,12 +119,13 @@ impl Transport {
             self.onesync,
             self.script_events,
             self.commands,
+            self.convars,
         )?;
         let mut tick = interval(SERVICE_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                _ = tick.tick() => game.update_peers(),
+                _ = tick.tick() => game.update_peers(metrics.as_ref()),
                 event = game.next_server_event() => {
                     if let Some(event) = event {
                         game.send_server_event(event);
@@ -150,7 +171,34 @@ struct GameHost {
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
     commands: Option<mpsc::Sender<CommandRequest>>,
+    convars: Option<ReplicatedConvars>,
     trace_enabled: bool,
+}
+
+struct ReplicatedConvars {
+    state: SharedStartupState,
+    revision: u64,
+    sent_values: BTreeMap<String, String>,
+}
+
+impl ReplicatedConvars {
+    fn changes(&mut self) -> Option<Packet> {
+        let state = StartupState::read(&self.state);
+        let revision = state.replication_revision();
+        if self.revision == revision {
+            return None;
+        }
+        let values = state.replicated_convars();
+        drop(state);
+        self.revision = revision;
+        let changes: BTreeMap<_, _> = values
+            .iter()
+            .filter(|&(name, value)| self.sent_values.get(name) != Some(value))
+            .collect();
+        let packet = (!changes.is_empty()).then(|| convar_packet(&changes));
+        self.sent_values = values;
+        packet
+    }
 }
 
 struct GamePeer {
@@ -241,6 +289,7 @@ impl GameHost {
         onesync: Option<OneSync>,
         script_events: Option<GameEvents>,
         commands: Option<mpsc::Sender<CommandRequest>>,
+        convars: Option<ReplicatedConvars>,
     ) -> Result<Self> {
         let host = Host::new(
             GameSocket {
@@ -267,6 +316,7 @@ impl GameHost {
             host_player: None,
             waiting_order: VecDeque::new(),
             commands,
+            convars,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
         })
     }
@@ -683,6 +733,13 @@ impl GameHost {
             eprintln!("FiveM peer admitted: player={id} host={host:?} onesync_slot={slot:?}");
         }
         self.send_frame(peer);
+        if let Some(convars) = &self.convars {
+            let values = StartupState::read(&convars.state).replicated_convars();
+            let _ = self
+                .host
+                .peer_mut(peer)
+                .send(GAME_CHANNEL, &convar_packet(&values));
+        }
         self.announce_join(peer);
         self.send_object_ids(peer, id, control::INITIAL_OBJECT_IDS);
     }
@@ -772,7 +829,15 @@ impl GameHost {
         }
     }
 
-    fn update_peers(&mut self) {
+    fn update_peers(&mut self, metrics: Option<&crate::metrics::Metrics>) {
+        let started = Instant::now();
+        if let Some(packet) = self.convars.as_mut().and_then(ReplicatedConvars::changes) {
+            for (&peer, state) in &self.peers {
+                if state.player.is_some() {
+                    let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+                }
+            }
+        }
         let mut expired = Vec::new();
         let mut frames = Vec::new();
         for (&peer, state) in &self.peers {
@@ -802,7 +867,11 @@ impl GameHost {
         for peer in frames {
             self.send_frame(peer);
         }
+        if let Some(metrics) = metrics {
+            metrics.observe_loop(crate::metrics::Loop::Network, started.elapsed());
+        }
         if let Some(onesync) = &mut self.onesync {
+            let started = Instant::now();
             let now = control::clock_millis();
             for (id, grid) in onesync.population_updates(now) {
                 if let Some((&peer, _)) = self
@@ -832,6 +901,9 @@ impl GameHost {
                 }
             }
             onesync.reap_state_bags(self.peers.values().map(|state| &state.sent_bags));
+            if let Some(metrics) = metrics {
+                metrics.observe_loop(crate::metrics::Loop::Sync, started.elapsed());
+            }
         }
     }
 
@@ -1065,6 +1137,11 @@ fn message(name: &str, body: &[&[u8]]) -> Packet {
         data.extend_from_slice(field);
     }
     Packet::reliable(data)
+}
+
+fn convar_packet<V: serde::Serialize>(values: &V) -> Packet {
+    let payload = rmp_serde::to_vec(values).expect("console variables serialize to MessagePack");
+    message("msgConVars", &[&payload])
 }
 
 fn connect_ok(id: u16, host: Option<&HostPlayer>) -> Packet {
@@ -1446,7 +1523,7 @@ end)
 
         tokio::select! {
             result = exercise => result?,
-            _ = scripts.run(&config, commands, output_tx, client_events, |_| {}) => unreachable!(),
+            _ = scripts.run(&config, commands, output_tx, client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
         }
         transport.abort();
         Ok(())

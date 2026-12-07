@@ -25,11 +25,14 @@ struct SharedWorld {
 
 pub(super) struct World {
     next_handle: i32,
+    next_creation: u64,
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
+    vehicle_seats: BTreeMap<VehicleSeat, SeatOccupants>,
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
+    lockdown: BTreeMap<i32, Lockdown>,
     events: VecDeque<WorldEvent>,
     rejected: Vec<u16>,
     bags: Bags,
@@ -39,16 +42,31 @@ impl Default for World {
     fn default() -> Self {
         Self {
             next_handle: FIRST_HANDLE,
+            next_creation: 0,
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
             pending_vehicles: BTreeMap::new(),
+            vehicle_seats: BTreeMap::new(),
             players: BTreeMap::new(),
             disabled_population: BTreeSet::new(),
+            lockdown: BTreeMap::new(),
             events: VecDeque::new(),
             rejected: Vec::new(),
             bags: Bags::default(),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Lockdown {
+    Strict,
+    Relaxed,
+    NoDummy,
+}
+
+pub(super) enum EntityAdmissionError {
+    Unavailable,
+    Lockdown,
 }
 
 #[derive(Default)]
@@ -69,10 +87,116 @@ pub(crate) struct Entity {
     pub(crate) handle: i32,
     pub(crate) object_id: u16,
     pub(crate) owner: u16,
+    pub(crate) first_owner: Option<u16>,
     pub(crate) kind: u8,
+    pub(crate) net_type: u8,
     pub(crate) bucket: i32,
-    player: bool,
+    pub(crate) model: u32,
+    pub(crate) population: u8,
+    pub(crate) velocity: [f32; 3],
+    pub(crate) angular_velocity: [f32; 3],
+    pub(crate) rotation: [f32; 3],
+    pub(crate) desired_heading: f32,
+    pub(crate) health: Health,
+    pub(crate) flags: EntityFlags,
+    pub(crate) appearance: VehicleAppearance,
+    pub(crate) player: bool,
     state: CloneState,
+    creation: u64,
+    coordinates: Coordinates,
+    last_vehicle: Option<u16>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Coordinates {
+    pub(super) position: [f32; 3],
+    pub(super) seat: Option<VehicleSeat>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct VehicleSeat {
+    pub(super) vehicle: u16,
+    pub(super) index: u8,
+}
+
+#[derive(Default)]
+struct SeatOccupants {
+    current: Option<i32>,
+    last: Option<i32>,
+}
+
+pub(super) struct EntityData {
+    pub(super) coordinates: Coordinates,
+    pub(super) exiting_vehicle: Option<u16>,
+    pub(super) model: u32,
+    pub(super) population: u8,
+    pub(super) velocity: [f32; 3],
+    pub(super) angular_velocity: [f32; 3],
+    pub(super) rotation: [f32; 3],
+    pub(super) desired_heading: f32,
+    pub(super) health: Health,
+    pub(super) flags: EntityFlags,
+    pub(super) appearance: VehicleAppearance,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VehicleAppearance {
+    pub(crate) paint: [u8; 2],
+    pub(crate) extras: [u8; 2],
+    pub(crate) interior: u8,
+    pub(crate) dashboard: u8,
+    pub(crate) primary_rgb: Option<[u8; 3]>,
+    pub(crate) secondary_rgb: Option<[u8; 3]>,
+    pub(crate) dirt: u8,
+    pub(crate) livery: i8,
+    pub(crate) roof_livery: i8,
+    pub(crate) wheel: u8,
+    pub(crate) tint: u8,
+    pub(crate) smoke: [u8; 3],
+    pub(crate) plate: [u8; 8],
+    pub(crate) plate_index: i32,
+    pub(crate) horn: i32,
+    pub(crate) neon: Option<[u8; 3]>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct EntityFlags {
+    pub(crate) script_hash: Option<u32>,
+    pub(crate) visible: bool,
+    pub(crate) uses_collision: bool,
+    pub(crate) frozen: bool,
+    pub(crate) radio_station: u8,
+    pub(crate) engine_running: bool,
+    pub(crate) engine_starting: bool,
+    pub(crate) handbrake: bool,
+    pub(crate) owned_by_player: bool,
+    pub(crate) steering_angle: f32,
+    pub(crate) doors: VehicleDoors,
+    pub(crate) lights: [bool; 2],
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VehicleDoors {
+    pub(crate) siren: bool,
+    pub(crate) lock: u8,
+    pub(crate) open: u8,
+    pub(crate) positions: [u8; 7],
+    pub(crate) locked_for_all: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Health {
+    pub(crate) current: i32,
+    pub(crate) maximum: i32,
+    pub(crate) armour: i32,
+    pub(crate) cause_of_death: i32,
+    pub(crate) damage_source: u16,
+    pub(crate) engine: i32,
+    pub(crate) body: i32,
+    pub(crate) petrol_tank: i32,
+    pub(crate) tyres_fine: bool,
+    pub(crate) tyres: [u8; 16],
+    pub(crate) repairs: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,6 +218,33 @@ pub(crate) enum WorldEvent {
 }
 
 impl World {
+    fn update_seat(
+        &mut self,
+        ped: i32,
+        previous: Option<VehicleSeat>,
+        current: Option<VehicleSeat>,
+    ) {
+        if previous != current
+            && let Some(previous) = previous
+            && let Some(known) = self.vehicle_seats.get_mut(&previous)
+            && known.current == Some(ped)
+        {
+            known.current = None;
+        }
+        if let Some(current) = current
+            && self
+                .entities
+                .get(&current.vehicle)
+                .is_some_and(|entity| entity.kind == 2)
+        {
+            let slot = self.vehicle_seats.entry(current).or_default();
+            if slot.current.is_none() {
+                slot.current = Some(ped);
+                slot.last = Some(ped);
+            }
+        }
+    }
+
     pub(super) fn player_bucket(&self, player: u16) -> Option<i32> {
         self.players.get(&player).map(|state| state.bucket)
     }
@@ -148,6 +299,11 @@ impl ScriptWorld {
     pub(super) fn remove_player(&self, id: u16) {
         let mut world = self.read();
         world.players.remove(&id);
+        for entity in world.entities.values_mut() {
+            if entity.first_owner == Some(id) {
+                entity.first_owner = None;
+            }
+        }
         world.bags.remove(BagId::Player(id));
         world
             .pending_vehicles
@@ -204,45 +360,124 @@ impl ScriptWorld {
         owner: u16,
         entity_type: u8,
         creation_token: u32,
-    ) -> Option<()> {
+        data: EntityData,
+    ) -> Result<(), EntityAdmissionError> {
         let mut world = self.read();
         if world.events.len() >= MAX_PENDING_EVENTS {
-            return None;
+            return Err(EntityAdmissionError::Unavailable);
         }
-        let bucket = world.player_bucket(owner)?;
-        let reserved = world.pending_vehicles.get(&creation_token);
-        let handle = match reserved.filter(|vehicle| vehicle.expires > Instant::now()) {
-            Some(vehicle) if vehicle.owner == owner && matches!(entity_type, 0 | 1) => {
-                world.pending_vehicles.remove(&creation_token)?.handle
+        let bucket = world
+            .player_bucket(owner)
+            .ok_or(EntityAdmissionError::Unavailable)?;
+        let reserved = world
+            .pending_vehicles
+            .get(&creation_token)
+            .filter(|vehicle| vehicle.expires > Instant::now());
+        let player = entity_type == 11;
+        if !player && reserved.is_none() {
+            match world.lockdown.get(&bucket) {
+                Some(Lockdown::Strict) => return Err(EntityAdmissionError::Lockdown),
+                Some(Lockdown::Relaxed) if !(1..=5).contains(&data.population) => {
+                    return Err(EntityAdmissionError::Lockdown);
+                }
+                _ => {}
             }
-            Some(_) => return None,
+        }
+        let handle = match reserved {
+            Some(vehicle) if vehicle.owner == owner && matches!(entity_type, 0 | 1) => {
+                let handle = vehicle.handle;
+                world.pending_vehicles.remove(&creation_token);
+                handle
+            }
+            Some(_) => return Err(EntityAdmissionError::Unavailable),
             None => {
                 let handle = world.next_handle;
-                world.next_handle = handle.checked_add(1)?;
+                world.next_handle = handle
+                    .checked_add(1)
+                    .ok_or(EntityAdmissionError::Unavailable)?;
                 handle
             }
         };
-        let player = entity_type == 11;
         let kind = if matches!(entity_type, 6 | 11) { 1 } else { 2 };
+        let creation = world.next_creation;
+        world.next_creation += 1;
         world.entities.insert(
             object_id,
             Entity {
                 handle,
                 object_id,
                 owner,
+                first_owner: Some(owner),
                 kind,
+                net_type: entity_type,
                 bucket,
+                model: data.model,
+                population: data.population,
+                velocity: data.velocity,
+                angular_velocity: data.angular_velocity,
+                rotation: data.rotation,
+                desired_heading: data.desired_heading,
+                health: data.health,
+                flags: data.flags,
+                appearance: data.appearance,
                 player,
                 state: CloneState::Pending,
+                creation,
+                coordinates: data.coordinates,
+                last_vehicle: data.exiting_vehicle,
             },
         );
+        world.update_seat(handle, None, data.coordinates.seat);
         world.handles.insert(handle, object_id);
-        if player {
-            world.players.get_mut(&owner)?.ped = Some(object_id);
+        if player && let Some(state) = world.players.get_mut(&owner) {
+            state.ped = Some(object_id);
         }
         world.events.push_back(WorldEvent::Creating(handle));
         self.0.changed.notify_one();
-        Some(())
+        Ok(())
+    }
+
+    pub(super) fn update_entity(&self, object_id: u16, data: EntityData) {
+        let mut world = self.read();
+        if let Some(entity) = world.entities.get_mut(&object_id) {
+            let previous = entity.coordinates.seat;
+            let current = data.coordinates.seat;
+            if current.is_none() {
+                entity.last_vehicle = data
+                    .exiting_vehicle
+                    .or(previous.map(|seat| seat.vehicle))
+                    .or(entity.last_vehicle);
+            }
+            entity.coordinates = data.coordinates;
+            entity.model = data.model;
+            entity.population = data.population;
+            entity.velocity = data.velocity;
+            entity.angular_velocity = data.angular_velocity;
+            entity.rotation = data.rotation;
+            entity.desired_heading = data.desired_heading;
+            entity.health = data.health;
+            entity.flags = data.flags;
+            entity.appearance = data.appearance;
+            let handle = entity.handle;
+            world.update_seat(handle, previous, current);
+        }
+    }
+
+    pub(crate) fn entity_coordinates(&self, handle: i32) -> Option<[f32; 3]> {
+        let world = self.read();
+        let entity = world.entities.get(world.handles.get(&handle)?)?;
+        if entity.state == CloneState::Removed {
+            return None;
+        }
+        let position = entity
+            .coordinates
+            .seat
+            .and_then(|seat| world.entities.get(&seat.vehicle))
+            .filter(|vehicle| vehicle.kind == 2 && vehicle.state != CloneState::Removed)
+            .map_or(entity.coordinates.position, |vehicle| {
+                vehicle.coordinates.position
+            });
+        Some(position)
     }
 
     pub(super) fn transfer_entity(&self, object_id: u16, owner: u16) {
@@ -254,6 +489,28 @@ impl ScriptWorld {
     pub(super) fn remove_entity(&self, object_id: u16) {
         let mut world = self.read();
         if let Some(entity) = world.entities.remove(&object_id) {
+            world.update_seat(entity.handle, entity.coordinates.seat, None);
+            if entity.kind == 2 {
+                world
+                    .vehicle_seats
+                    .retain(|seat, _| seat.vehicle != object_id);
+                for ped in world
+                    .entities
+                    .values_mut()
+                    .filter(|entity| entity.kind == 1)
+                {
+                    if ped
+                        .coordinates
+                        .seat
+                        .is_some_and(|seat| seat.vehicle == object_id)
+                    {
+                        ped.coordinates.seat = None;
+                    }
+                    if ped.last_vehicle == Some(object_id) {
+                        ped.last_vehicle = None;
+                    }
+                }
+            }
             world.handles.remove(&entity.handle);
             world.bags.remove(BagId::Entity(object_id));
             if let Some(player) = world.players.get_mut(&entity.owner)
@@ -332,10 +589,47 @@ impl ScriptWorld {
         (entity.state != CloneState::Removed).then_some(entity)
     }
 
+    pub(crate) fn ped_vehicle(&self, ped: Entity, last: bool) -> Option<i32> {
+        let id = if last {
+            ped.last_vehicle?
+        } else {
+            ped.coordinates.seat?.vehicle
+        };
+        let vehicle = self.entity_for_object(id)?;
+        (vehicle.kind == 2).then_some(vehicle.handle)
+    }
+
+    pub(crate) fn seat_ped(&self, vehicle: Entity, seat: u8, last: bool) -> Option<i32> {
+        let world = self.read();
+        let occupants = world.vehicle_seats.get(&VehicleSeat {
+            vehicle: vehicle.object_id,
+            index: seat,
+        })?;
+        let ped_handle = if last {
+            occupants.last
+        } else {
+            occupants.current
+        }?;
+        let ped = world.entities.get(world.handles.get(&ped_handle)?)?;
+        (ped.kind == 1 && ped.state != CloneState::Removed).then_some(ped.handle)
+    }
+
     pub(crate) fn entity_for_object(&self, object_id: u16) -> Option<Entity> {
         self.read()
             .entity(object_id)
             .filter(|entity| entity.state != CloneState::Removed)
+    }
+
+    pub(crate) fn entity_pool(&self, kind: u8) -> Vec<i32> {
+        let mut entries: Vec<_> = self
+            .read()
+            .entities
+            .values()
+            .filter(|entity| entity.kind == kind && entity.state != CloneState::Removed)
+            .map(|entity| (entity.creation, entity.handle))
+            .collect();
+        entries.sort_unstable();
+        entries.into_iter().map(|(_, handle)| handle).collect()
     }
 
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
@@ -383,6 +677,16 @@ impl ScriptWorld {
         BagId::parse(name).map_or_else(Vec::new, |id| self.read().bags.keys(id))
     }
 
+    pub(crate) fn entity_from_state_bag_name(&self, name: &[u8]) -> Option<Entity> {
+        let id = crate::config::console_decimal(name.strip_prefix(b"entity:")?)?;
+        self.entity_for_object(u16::try_from(id).ok()?)
+    }
+
+    pub(crate) fn can_set_state_bag(&self, name: &[u8], key: &[u8], value: &[u8]) -> bool {
+        Bags::valid_write(key, value)
+            && BagId::parse(name).is_some_and(|id| self.read().has_bag(id))
+    }
+
     pub(crate) fn set_state_bag(
         &self,
         name: &[u8],
@@ -404,5 +708,19 @@ impl ScriptWorld {
         } else {
             world.disabled_population.insert(bucket);
         }
+    }
+
+    pub(crate) fn set_lockdown(&self, bucket: i32, mode: &[u8]) {
+        let mode = match mode {
+            b"strict" => Lockdown::Strict,
+            b"relaxed" => Lockdown::Relaxed,
+            b"no_dummy" => Lockdown::NoDummy,
+            b"inactive" => {
+                self.read().lockdown.remove(&bucket);
+                return;
+            }
+            _ => return,
+        };
+        self.read().lockdown.insert(bucket, mode);
     }
 }

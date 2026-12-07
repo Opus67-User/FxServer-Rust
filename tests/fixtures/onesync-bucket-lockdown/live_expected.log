@@ -1,0 +1,6 @@
+LOCKDOWN-LIVE|strict|false
+LOCKDOWN-LIVE|relaxed|false
+LOCKDOWN-LIVE|inactive|true
+LOCKDOWN-LIVE|no_dummy|true
+LOCKDOWN-LIVE|strict-hash|false
+LOCKDOWN-LIVE|done

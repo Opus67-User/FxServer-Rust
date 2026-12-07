@@ -1,0 +1,8 @@
+PERF|public|200|text/plain
+PERF|family|tickTime|histogram
+PERF|loop|svMain|15-buckets|cumulative|positive-count
+PERF|loop|svNetwork|15-buckets|cumulative|positive-count
+PERF|loop|svSync|15-buckets|cumulative|positive-count
+PERF|auth|401|401|200
+PERF|rotation|401|200
+PERF|loopback-burst|all-200

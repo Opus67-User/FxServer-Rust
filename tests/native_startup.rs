@@ -638,12 +638,18 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         &config,
         "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nstart_resources = ['local_clothing']\n",
     )?;
+    fs::write(
+        directory.path().join("fileserver.cfg"),
+        "fileserver_add clothing https://substring.example.test/files\nfileserver_add local_.+ https://startup.example.test/files\n",
+    )?;
     let log_path = directory.path().join("stdout.log");
     let log = File::create(&log_path)?;
     let mut server = ServerProcess(
         Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
             .arg(config)
+            .args(["+exec", "fileserver.cfg"])
             .current_dir(directory.path())
+            .stdin(Stdio::piped())
             .stdout(log.try_clone()?)
             .stderr(log)
             .spawn()?,
@@ -743,6 +749,8 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         .find(|resource| resource["name"] == "local_clothing")
         .context("missing clothing resource")?;
     ensure!(custom["files"]["resource.rpf"].is_string());
+    ensure!(custom["fileServer"] == "https://startup.example.test/files");
+    ensure!(configuration["resources"][0].get("fileServer").is_none());
     let (status, clothing_archive) = request_http(
         address,
         "GET",
@@ -784,6 +792,207 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         "",
     )?;
     ensure!(missing == 404);
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(
+        input,
+        "fileserver_add local_clothing https://live.example.test/files; fileserver_remove local_.+"
+    )?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (_, updated) = request_http(
+            address,
+            "POST",
+            "/client",
+            &token_header,
+            "method=getConfiguration&resources=local_clothing",
+        )?;
+        let updated: Value = serde_json::from_slice(&updated)?;
+        let advertised = &updated["resources"][0];
+        if advertised["fileServer"] == "https://live.example.test/files" {
+            ensure!(advertised["files"] == custom["files"]);
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "file server update missing: {updated}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let updated_apparel = b"<ShopPedApparel>updated</ShopPedApparel>";
+    fs::write(assets.join("data/clothing.meta"), updated_apparel)?;
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(input, "refresh; restart local_clothing")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (_, updated) = request_http(
+            address,
+            "POST",
+            "/client",
+            &token_header,
+            "method=getConfiguration&resources=local_clothing",
+        )?;
+        let updated: Value = serde_json::from_slice(&updated)?;
+        let advertised = &updated["resources"][0];
+        if advertised["files"]["resource.rpf"].is_string() && advertised["files"] != custom["files"]
+        {
+            ensure!(advertised["fileServer"] == "https://live.example.test/files");
+            let (status, archive) = request_http(
+                address,
+                "GET",
+                "/files/local_clothing/resource.rpf",
+                &token_header,
+                "",
+            )?;
+            ensure!(status == 200);
+            ensure!(
+                archive
+                    .windows(updated_apparel.len())
+                    .any(|bytes| bytes == updated_apparel)
+            );
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "archive did not refresh: {updated}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
+fn serves_resource_http_through_the_script_vm() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/http_fixture");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        include_str!("fixtures/resource-http/probe.lua"),
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['http_fixture']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let (status, body) = request_http(
+        address,
+        "GET",
+        "/http_fixture/nested%20path?tag=1",
+        "x-fixture: value\r\n",
+        "",
+    )?;
+    ensure!(status == 201 && body == b"GET|/nested%20path?tag=1|value|true");
+    let (status, body) = request_http(address, "POST", "/http_fixture/binary", "", "a\0b")?;
+    ensure!(status == 202 && body == b"string|610062");
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(input, "stop http_fixture")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(address, "GET", "/http_fixture/after-stop", "", "")?;
+        if status == 404 {
+            ensure!(body == b"Route /http_fixture/after-stop not found.");
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "resource HTTP endpoint survived stop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
+fn exposes_live_tick_metrics_and_keeps_credentials_private() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/perf_fixture");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        r#"
+assert(GetConvar('sv_prometheusBasicAuthUser', 'hidden') == 'hidden')
+assert(GetConvar('sv_prometheusBasicAuthPassword', 'hidden') == 'hidden')
+print('PERF_CREDENTIALS_HIDDEN')
+CreateThread(function()
+    while true do Wait(0) end
+end)
+"#,
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['perf_fixture']\n\
+         [convars]\nsv_prometheusBasicAuthUser = 'fixture'\n\
+         sv_prometheusBasicAuthPassword = 'first'\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) =
+        wait_for_startup_listener(&mut server.0, &log_path, &["PERF_CREDENTIALS_HIDDEN"])?;
+    let initial = "Authorization: Basic Zml4dHVyZTpmaXJzdA==\r\n";
+    let rotated = "Authorization: Basic Zml4dHVyZTpzZWNvbmQ=\r\n";
+    assert_eq!(
+        request_http(address, "GET", "/perf", "", "")?,
+        (401, b"Unauthorized.".to_vec()),
+    );
+    assert_eq!(request_http(address, "GET", "/perf", rotated, "")?.0, 401);
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(address, "GET", "/perf", initial, "")?;
+        assert_eq!(status, 200);
+        let body = String::from_utf8(body)?;
+        if body.contains("resourceTickTime_count{resource=\"perf_fixture\"}") {
+            assert!(body.contains("# TYPE tickTime histogram"));
+            assert!(body.contains("tickTime_bucket{name=\"svMain\",le=\"+Inf\"}"));
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Lua tick histogram did not appear"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(input, "set sv_prometheusBasicAuthPassword second")?;
+    writeln!(input, "stop perf_fixture")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(address, "GET", "/perf", rotated, "")?;
+        if status == 200 && !String::from_utf8(body)?.contains("resourceTickTime_count") {
+            assert_eq!(request_http(address, "GET", "/perf", initial, "")?.0, 401);
+            break;
+        }
+        ensure!(Instant::now() < deadline, "metrics state did not update");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let info = read_status_json(address, "/info.json")?;
+    assert!(info["vars"].get("sv_prometheusBasicAuthUser").is_none());
+    assert!(info["vars"].get("sv_prometheusBasicAuthPassword").is_none());
     Ok(())
 }
 

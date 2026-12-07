@@ -1,0 +1,9 @@
+DOORS-PROBE|lock|0|0
+DOORS-PROBE|all-players|0|0
+DOORS-PROBE|siren|false|0
+DOORS-PROBE|position|0|0|0
+DOORS-PROBE|lights-named|boolean:false|number:0|number:0
+DOORS-PROBE|lights-pointers|boolean:false|number:0|number:0
+DOORS-PROBE|lights-initialized|number:0|number:12|number:34
+DOORS-PROBE|lights-bare|boolean:false
+DOORS-PROBE|done
