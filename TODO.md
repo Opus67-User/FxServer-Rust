@@ -148,7 +148,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [ ] Implement outbound script HTTP requests and callback delivery. Use a local HTTP fixture for redirects, binary responses, connection errors, and callbacks during resource stop. [HTTP script natives][upstream-outbound-http]
 - [x] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Version propagation, roster privacy, and `sv_playersToken` rotation matched the Windows FXServer 38781 probe. [Live status comparison](docs/native-compatibility.md#live-status-and-player-privacy)
 - [ ] Match server listing heartbeat, privacy settings, and fallback status data through supported Cfx registration. Compare the payload with a controlled receiver before checking normal listing visibility with an authorized test server. [Listing heartbeat][upstream-game-server]
-- [ ] Implement profiler recording and export, including script scopes and `/profileData.json`. Verify that a capture attributes a known Lua workload to its resource and opens as a trace. [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
+- [x] Implement profiler recording and export, including script scopes and `/profileData.json`. Eight Windows FXServer 38781 records matched, and Perfetto opened both traces with the nested Lua scopes attributed to their resource. [Trace comparison](docs/native-compatibility.md#script-profiler-recording-and-export) [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
 - [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
 - [ ] Compare stack traces across scheduler boundaries and runtime transitions when those hosts are available.
 - [ ] Add tick and resource metrics plus the `/perf` endpoint. Compare metric output and optional authentication against stock. [Performance endpoint][upstream-perf]
@@ -512,9 +512,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `PerformHttpRequestInternal`
 - [ ] `PerformHttpRequestInternalEx`
 - [ ] `PrintStructuredTrace`
-- [ ] `ProfilerEnterScope`
-- [ ] `ProfilerExitScope`
-- [ ] `ProfilerIsRecording`
+- [x] `ProfilerEnterScope`
+- [x] `ProfilerExitScope`
+- [x] `ProfilerIsRecording`
 - [x] `RegisterCommand`
 - [ ] `RegisterConsoleListener`
 - [x] `RegisterResourceAsEventHandler`

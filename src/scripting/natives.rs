@@ -11,6 +11,7 @@ mod invoke;
 pub(super) mod kvp;
 mod passwords;
 pub(super) mod players;
+mod profiler;
 pub(super) mod references;
 mod resource_files;
 mod resources;
@@ -40,6 +41,7 @@ pub(super) fn register(
 ) -> mlua::Result<()> {
     let globals = lua.globals();
     let hash_text = runtime::register(lua, &globals)?;
+    profiler::register(lua, &globals, resource, &state)?;
     let writes = convars::Writes::new(
         state,
         resource,

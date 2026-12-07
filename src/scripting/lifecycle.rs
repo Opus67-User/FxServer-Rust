@@ -190,6 +190,12 @@ impl ScriptRuntime {
                 .chain((!self.notifications.is_empty()).then_some(time))
                 .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
                 .chain(self.registry.http.pending().then_some(time + TICK))
+                .chain(
+                    crate::config::StartupState::read(&self.state)
+                        .profiler
+                        .recording()
+                        .then_some(next_tick),
+                )
                 .min()
                 .map(|deadline| deadline.max(next_tick));
             tokio::select! {
@@ -331,12 +337,28 @@ impl ScriptRuntime {
 
     fn tick(&mut self, config: &ServerConfig) {
         self.reset_budgets();
+        let profiling = crate::config::StartupState::read(&self.state)
+            .profiler
+            .recording();
+        if profiling {
+            crate::config::StartupState::write(&self.state)
+                .profiler
+                .begin_frame();
+        }
         for (event, name) in std::mem::take(&mut self.notifications) {
             self.notify(event, &name);
         }
         let now = Instant::now();
         for resource in &self.resources {
+            let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
             scheduler::tick(&resource._lua, &resource.name, now);
+        }
+        if profiling
+            && crate::config::StartupState::write(&self.state)
+                .profiler
+                .end_frame()
+        {
+            println!("Stopped the recording");
         }
         let pending: Vec<_> = self.pending_builds.iter().cloned().collect();
         for name in pending {

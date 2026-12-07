@@ -76,6 +76,9 @@ pub(crate) struct StartupState {
     replication_revision: u64,
     convar_readers: HashMap<Vec<u8>, HashSet<String>>,
     players_token: PlayersToken,
+    profile_token: PlayersToken,
+    pub(crate) profiler: crate::profiler::Profiler,
+    pub(crate) server_root: PathBuf,
     pub(crate) file_servers: FileServers,
 }
 
@@ -111,6 +114,9 @@ impl StartupState {
             replication_revision: 0,
             convar_readers: HashMap::new(),
             players_token: config.players_token,
+            profile_token: config.profile_token,
+            profiler: crate::profiler::Profiler::default(),
+            server_root: config.server_root.clone(),
             file_servers: FileServers::default(),
         }))
     }
@@ -195,6 +201,15 @@ impl StartupState {
 
     pub(crate) fn authorizes_players_view(&self, token: &str) -> bool {
         self.players_token.matches(token)
+    }
+
+    pub(crate) fn set_profile_token(&mut self, token: PlayersToken) {
+        self.profile_token = token;
+    }
+
+    pub(crate) fn authorizes_profile_view(&self, token: Option<&str>) -> bool {
+        self.profile_token.0.is_none()
+            || token.is_some_and(|token| self.profile_token.matches(token))
     }
 
     pub(crate) fn update_convar(
@@ -290,6 +305,8 @@ pub(crate) struct ServerConfig {
     pub(crate) udp_endpoints: Vec<SocketAddr>,
     #[serde(skip)]
     players_token: PlayersToken,
+    #[serde(skip)]
+    profile_token: PlayersToken,
     pub(crate) local_game: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
@@ -315,6 +332,7 @@ impl Default for ServerConfig {
             tcp_endpoints: Vec::new(),
             udp_endpoints: Vec::new(),
             players_token: PlayersToken(None),
+            profile_token: PlayersToken::default(),
             local_game: false,
             local_onesync: false,
             local_onesync_population: false,
@@ -368,6 +386,9 @@ impl ServerConfig {
         config.convars.retain(|name, value| {
             if name.eq_ignore_ascii_case("sv_playersToken") {
                 config.players_token = PlayersToken::new(value);
+                false
+            } else if name.eq_ignore_ascii_case("sv_profileDataToken") {
+                config.profile_token = PlayersToken::new(value);
                 false
             } else {
                 true

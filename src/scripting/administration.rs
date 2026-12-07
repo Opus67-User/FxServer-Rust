@@ -32,6 +32,8 @@ const BUILTINS: &[(&str, i32)] = &[
     ("fileserver_remove", 1),
     ("list_aces", 0),
     ("list_principals", 0),
+    ("profiler", 1),
+    ("profiler", 2),
     ("quit", 0),
     ("quit", 1),
     ("refresh", 0),
@@ -352,6 +354,16 @@ impl Administration {
             return;
         }
         match (name.as_str(), args.as_slice()) {
+            ("profiler", arguments) => {
+                let report = {
+                    let mut state = StartupState::write(&self.state);
+                    let root = state.server_root.clone();
+                    state.profiler.command(arguments, &root)
+                };
+                if !self.capture_print(&report) {
+                    print!("{report}");
+                }
+            }
             ("fileserver_add", [pattern, url]) => {
                 if let Err(error) = StartupState::write(&self.state)
                     .file_servers
@@ -418,6 +430,13 @@ impl Administration {
                     if source == 0 && caller.is_none() {
                         StartupState::write(&self.state)
                             .set_players_token(PlayersToken::new(value));
+                    }
+                    return;
+                }
+                if name == "set" && variable.eq_ignore_ascii_case("sv_profileDataToken") {
+                    if source == 0 && caller.is_none() {
+                        StartupState::write(&self.state)
+                            .set_profile_token(PlayersToken::new(value));
                     }
                     return;
                 }

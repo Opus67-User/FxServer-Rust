@@ -41,6 +41,7 @@ pub(crate) enum StartupCommand {
     },
     Assign(ConsoleInput),
     PlayersToken(PlayersToken),
+    ProfileToken(PlayersToken),
     Console(ConsoleInput),
     Endpoint {
         tcp: bool,
@@ -57,6 +58,7 @@ impl StartupCommand {
         match self {
             Self::Console(command) => return Some(command),
             Self::PlayersToken(token) => StartupState::write(state).set_players_token(*token),
+            Self::ProfileToken(token) => StartupState::write(state).set_profile_token(*token),
             Self::Endpoint { .. } => {}
             Self::Set { name, value, mode } => {
                 StartupState::write(state).update_convar(name.as_bytes(), value.as_bytes(), *mode);
@@ -201,6 +203,8 @@ pub(super) fn configure(
             let name = name.to_ascii_lowercase();
             if name == "sv_playerstoken" {
                 config.players_token = PlayersToken::new(value);
+            } else if name == "sv_profiledatatoken" {
+                config.profile_token = PlayersToken::new(value);
             } else if !private_convar(&name) {
                 set_early(config, &name, value);
                 known.insert(name);
@@ -343,6 +347,7 @@ pub(crate) fn private_convar(name: &str) -> bool {
         "sv_licensekey",
         "sv_licensekeytoken",
         "sv_playersToken",
+        "sv_profileDataToken",
         "sv_tebexSecret",
         "steam_webApiKey",
         "rcon_password",
@@ -464,6 +469,13 @@ fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command
         && name.eq_ignore_ascii_case("sv_playersToken")
     {
         return Some(Command::Action(StartupCommand::PlayersToken(
+            PlayersToken::new(value),
+        )));
+    }
+    if let ("set", [name, value]) = (lower.as_str(), args)
+        && name.eq_ignore_ascii_case("sv_profileDataToken")
+    {
+        return Some(Command::Action(StartupCommand::ProfileToken(
             PlayersToken::new(value),
         )));
     }
