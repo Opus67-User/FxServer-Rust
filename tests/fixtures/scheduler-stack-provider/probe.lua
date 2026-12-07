@@ -1,0 +1,6 @@
+exports('capture', function(callback)
+    local trace = FormatStackTrace()
+    local escaped = type(trace) == 'string' and trace:gsub('\n', '\\n') or tostring(trace)
+    print(('SCHEDULER-STACK|export|%s|%s'):format(type(trace), escaped))
+    callback('export-callback')
+end)

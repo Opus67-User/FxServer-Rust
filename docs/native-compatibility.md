@@ -1339,3 +1339,63 @@ with Windows. On systems using GNU tar by default, select libarchive with
 | --- | --- |
 | `server.7z` | `f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624` |
 | `server-native-inventory.csv` (UTF-8 with LF) | `3f928edee1368f6fad253c00fbf91a08c03c4f27ab1561ba91353d18303bf9f6` |
+
+
+## Scheduler stack traces
+
+The same probe ran against Windows FXServer 38781 and Rust through the
+live Lua scheduler. It calls `FormatStackTrace` in a thread, after a
+yield, in a local event before and after a yield, in a timer, inside an
+export in a second resource VM, and in the callback through that export.
+Three of seven results matched. The initial local event, timer, and
+export callback returned nil in both runs. The first thread produced a
+trace on both servers, but stock named the scheduler frame `fn` and
+Rust used `[global chunk]`. Stock produced traces after the thread and
+event resumed, while Rust returned nil. Rust produced a trace in the
+export provider VM, while stock returned nil. The run order differed.
+The stock console strips colors from trace output. The Rust host does
+not provide JavaScript or C# runtime transitions.
+[Stock trace](../tests/fixtures/scheduler-stack/stock.log) and
+[Rust trace](../tests/fixtures/scheduler-stack/rust.log)
+
+Run the Rust probe with `cargo run --locked -- tests/scheduler-stack.toml`.
+Copy the `scheduler-stack` and `scheduler-stack-provider` resource
+directories to an isolated stock server. Start the provider first and
+capture the `SCHEDULER-STACK|` records from each console.
+
+## Server listing heartbeat
+
+A private Windows FXServer 38781 instance and Rust each sent an HTTP
+heartbeat to a loopback receiver. The comparison matched the request
+path and content type, the primary listener port in each process, the
+privacy flag, the IP override, the host override, the indirect-listing
+flag, and the fallback object structure and empty roster. The two
+runtimes publish their own server identity and status version. Rust
+omits the stock license token convar from the fallback info object and
+uses the public player roster so private player identifiers stay out
+of the listing snapshot. The controlled comparison used empty servers.
+Both executables sent the same legacy UDP datagram from their primary
+UDP listeners.
+The datagram contained four `0xff` bytes, `heartbeat DarkPlaces` and a
+newline.
+
+For an opt-in Rust heartbeat, set an HTTP or HTTPS `sv_master1`,
+`sv_master2` or `sv_master3` in the startup configuration and supply
+the listing token issued by a registration service through
+`CFX_LISTING_TOKEN`. This is a listing token, separate from the
+FXServer license key. The server takes master destinations from startup
+configuration before resources run. The default Cfx endpoint is used
+only when named explicitly. Each heartbeat uses the latest status
+snapshot and listing overrides, sends immediately after startup and
+repeats every three minutes. The `heartbeat` console command requests an
+immediate send. A master configured as a hostname or IP address uses
+legacy UDP, with default destination port 30110 when no port is
+configured. UDP masters can be used without a listing token. HTTP
+requests do not follow redirects.
+
+The local process test `posts_private_listing_heartbeat_with_the_public_status_snapshot`
+uses a fixture token, confirms that the fallback data agrees with all
+three status routes and checks that the token stays out of them. The test
+checks the legacy datagram and source port, and triggers a second HTTP and UDP
+heartbeat through the console. Supported Cfx registration and public
+listing visibility remain open.

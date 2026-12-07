@@ -3,6 +3,7 @@ mod client_resources;
 mod discovery;
 mod endpoints;
 mod latent_events;
+mod listing;
 mod onesync;
 pub(crate) mod resource_http;
 mod script_events;
@@ -46,6 +47,7 @@ use crate::{
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let state = StartupState::new(config);
+    let listing = listing::Listing::configured(&state);
     let onesync_settings = config.onesync_settings();
     let mut onesync = if let Some(settings) = onesync_settings {
         let path = config
@@ -65,7 +67,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         .as_mut()
         .map(|onesync| onesync.create_script_world());
     let catalog = ResourceCatalog::from_config(config)?;
-    let endpoints = endpoints::Bound::bind(config).await?;
+    let mut endpoints = endpoints::Bound::bind(config).await?;
     let voice = config.local_voice.then(voice::Voice::default);
     let voice_tls = config
         .local_voice
@@ -100,12 +102,31 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let (shutdown, _) = watch::channel::<Option<String>>(None);
     let (resource_http_tx, resource_http_rx) = mpsc::channel(64);
     let mut listeners = JoinSet::new();
-    if let Some(address) = endpoints
+    let primary_tcp = endpoints
         .tcp
         .first()
         .map(TcpListener::local_addr)
-        .transpose()?
-    {
+        .transpose()?;
+    if let Some(listing) = listing {
+        let listing_status = resource_status.listing_snapshot();
+        let listing_state = state.clone();
+        let listing_shutdown = shutdown.subscribe();
+        let udp = if listing.has_udp() && !endpoints.udp.is_empty() {
+            let socket = endpoints.udp.remove(0).into_std()?;
+            let listing_socket = UdpSocket::from_std(socket.try_clone()?)?;
+            endpoints.udp.insert(0, UdpSocket::from_std(socket)?);
+            Some(listing_socket)
+        } else {
+            None
+        };
+        tokio::spawn(async move {
+            tokio::select! {
+                () = listing.run(primary_tcp.map(|address| address.port()), udp, listing_status, listing_state) => {}
+                () = wait_for_shutdown(listing_shutdown) => {}
+            }
+        });
+    }
+    if let Some(address) = primary_tcp {
         let app = status
             .merge(client::router(
                 sessions.clone(),

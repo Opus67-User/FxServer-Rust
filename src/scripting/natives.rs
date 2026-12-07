@@ -162,19 +162,40 @@ mod tests {
                     .context("invalid native inventory row")
             })
             .collect::<Result<BTreeSet<_>>>()?;
-        let mut checklist = include_str!("../../TODO.md").lines();
+        let bindings = |document: &str, marker: &str| -> Result<BTreeSet<String>> {
+            let mut checklist = document.lines();
+            ensure!(
+                checklist.any(|line| line == "## Native-by-native checklist"),
+                "native checklist section is missing"
+            );
+            let mut names = BTreeSet::new();
+            for name in checklist
+                .take_while(|line| *line != "### Lua aliases")
+                .filter_map(|line| {
+                    line.strip_prefix(marker)?
+                        .strip_prefix('`')?
+                        .strip_suffix('`')
+                })
+            {
+                ensure!(names.insert(name.to_owned()), "duplicate native: {name}");
+            }
+            Ok(names)
+        };
+        let checked = bindings(include_str!("../../DONE.md"), "- [x] ")?;
+        let pending = bindings(include_str!("../../TODO.md"), "- [ ] ")?;
         ensure!(
-            checklist.any(|line| line == "## Native-by-native checklist"),
-            "native checklist section is missing"
+            checked.is_disjoint(&pending),
+            "native listed in TODO and DONE"
         );
-        let checked = checklist
-            .take_while(|line| *line != "### Lua aliases")
-            .filter_map(|line| line.strip_prefix("- [x] `")?.strip_suffix('`'))
+        let listed = checked
+            .union(&pending)
+            .map(String::as_str)
             .collect::<BTreeSet<_>>();
         ensure!(
-            checked.is_subset(&inventory),
-            "checked names absent from the canonical inventory: {:?}",
-            checked.difference(&inventory).collect::<Vec<_>>()
+            listed == inventory,
+            "missing inventory names: {:?}; unknown names: {:?}",
+            inventory.difference(&listed).collect::<Vec<_>>(),
+            listed.difference(&inventory).collect::<Vec<_>>()
         );
 
         let directory = tempfile::tempdir()?;
@@ -199,7 +220,7 @@ mod tests {
         let mut registered = BTreeSet::new();
         for name in inventory {
             if matches!(globals.get::<Value>(name)?, Value::Function(_)) {
-                registered.insert(name);
+                registered.insert(name.to_owned());
             }
         }
         ensure!(

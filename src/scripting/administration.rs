@@ -30,6 +30,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("fileserver_add", 2),
     ("fileserver_list", 0),
     ("fileserver_remove", 1),
+    ("heartbeat", 0),
     ("list_aces", 0),
     ("list_principals", 0),
     ("profiler", 1),
@@ -387,6 +388,11 @@ impl Administration {
                         print!("{line}");
                     }
                 }
+            }
+            ("heartbeat", []) => {
+                StartupState::read(&self.state)
+                    .listing_refresh
+                    .send_replace(());
             }
             ("quit", [] | [""]) => self.queue(Effect::Quit("Quit command executed.".to_owned())),
             ("quit", [reason]) => self.queue(Effect::Quit((*reason).to_owned())),
