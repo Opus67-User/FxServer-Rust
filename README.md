@@ -119,8 +119,12 @@ comparisons](docs/native-compatibility.md).
 | `/healthz` | HTTP service status |
 | `/info.json` | Build, advertised variables, and started resources |
 | `/dynamic.json` | Server name, game mode, map, and advertised capacity |
-| `/players.json` | Empty player list in the startup prototype |
+| `/players.json` | Anonymized connected-player records by default. A matching `X-Players-Token` header or `token` query parameter reveals player IDs, names, identifiers, and ping. |
 | `POST /client` | Initial request validation and admission status |
+
+Set `sv_playersToken` with `set` in a private CFG file or under `[convars]`
+in TOML to enable the detailed roster. The two-client PowerShell probe uses
+`FXSERVER_PLAYERS_TOKEN` to check the exact player IDs when a token is configured.
 
 ## Performance benchmark
 

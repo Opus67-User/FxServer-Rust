@@ -15,6 +15,16 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     ),
     (0x3ac9_0869, "DoesEntityExist", "n", "int32"),
     (0x0b1b_d08d, "GetEntityType", "n", "int32"),
+    (0x1647_f1cb, "GetEntityCoords", "n", "vector"),
+    (0x23b2_a641, "GetNetTypeFromEntity", "n", "int32"),
+    (0xa273_060e, "GetVehicleType", "n", "string"),
+    (0xb858_4fef, "GetAllPeds", "", "object"),
+    (0x3321_69f5, "GetAllVehicles", "", "object"),
+    (0x2b9d_4f50, "GetGamePool", "s", "object"),
+    (0xd4be_f069, "GetRegisteredCommands", "", "object"),
+    (0x9762_8584, "GetResourceCommands", "s", "object"),
+    (0x78d8_64c7, "GetStateBagKeys", "s", "object"),
+    (0x637f_4c75, "GetStateBagValue", "ss", "object"),
     (0xed4b_0486, "GetEntityRoutingBucket", "n", "int32"),
     (0x6e31_e993, "GetPlayerPed", "s", "int32"),
     (0x5244_1c34, "GetPlayerRoutingBucket", "s", "int32"),
@@ -30,6 +40,14 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "void",
     ),
     (0xdd75_460a, "CreateVehicle", "nnnnnnn", "int32"),
+    (
+        super::state_bags::ADD_HANDLER,
+        "AddStateBagChangeHandler",
+        "sss",
+        "int32",
+    ),
+    (0xd36b_e661, "RemoveStateBagChangeHandler", "n", "void"),
+    (0x4bdf_1867, "GetEntityFromStateBagName", "s", "int32"),
     (0x8d50_e33a, "SetStateBagValue", "sssnn", "void"),
     (0x0012_a330, "StateBagHasKey", "ss", "int32"),
     (0x3bb7_8f05, "EnsureEntityStateBag", "n", "void"),
@@ -158,6 +176,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xb3a4_d128, "SetColshapeEntityType", "nnn", "void"),
     (0x341b_16d2, "SetConvar", "ss", "int32"),
     (0x9338_d547, "SetConvarServerInfo", "ss", "int32"),
+    (0xf292_858c, "SetConvarReplicated", "ss", "int32"),
     (0xf90b_7469, "SetGameType", "s", "int32"),
     (0xb7ba_82dc, "SetMapName", "s", "int32"),
     (0x21c7_a35b, "SetResourceKvp", "ss", "int32"),
@@ -191,7 +210,7 @@ pub(super) fn register(
     let natives = lua.create_table()?;
     let fast = lua.create_table()?;
     let markers = lua.create_sequence_from(
-        (0..5)
+        (0..7)
             .map(|_| lua.create_userdata(ResultMarker))
             .collect::<mlua::Result<Vec<_>>>()?,
     )?;

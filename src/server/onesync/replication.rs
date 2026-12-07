@@ -13,6 +13,7 @@ use super::{
 };
 
 mod schemas;
+use super::world::Coordinates;
 use schemas::{AUTOMOBILE_TREE, BIKE_TREE, PED_TREE};
 
 const PLAYER_TYPE: u8 = 11;
@@ -349,10 +350,16 @@ impl Replication {
                             Err("unsupported type")
                         };
                     let status = match result {
-                        Ok(_)
+                        Ok(ref tree)
                             if self.script_world.as_ref().is_some_and(|world| {
                                 world
-                                    .add_entity(object_id, net_id, entity_type, creation_token)
+                                    .add_entity(
+                                        object_id,
+                                        net_id,
+                                        entity_type,
+                                        creation_token,
+                                        tree.coordinates(entity_type),
+                                    )
                                     .is_none()
                             }) =>
                         {
@@ -411,6 +418,12 @@ impl Replication {
                             entity.awaiting_owner = false;
                             entity.timestamp = player.timestamp;
                             entity.revision += 1;
+                            if let Some(world) = &self.script_world {
+                                world.set_entity_coordinates(
+                                    object_id,
+                                    entity.tree.coordinates(entity.entity_type),
+                                );
+                            }
                             "accepted sync"
                         } else {
                             "invalid sync tree"
@@ -913,15 +926,42 @@ struct NodeData {
 }
 
 impl SyncTree {
+    fn coordinates(&self, net_type: u8) -> Coordinates {
+        let (sector_node, offset_node, player) = match net_type {
+            0 | 1 => (16, 17, false),
+            6 => (27, 28, false),
+            _ => (28, 29, true),
+        };
+        let mut sector = self.nodes[sector_node].as_ref().map(NodeData::reader);
+        let mut offset = self.sector_offset(offset_node, player);
+        let mut sector = |width, default| {
+            sector
+                .as_mut()
+                .and_then(|bits| bits.read(width))
+                .map_or(default, |value| value as f32)
+        };
+        let mut offset = |divisor: f32| {
+            offset
+                .as_mut()
+                .and_then(|bits| bits.read(12))
+                .map_or(0.0, |value| (value as f32 / 4095.0) * divisor)
+        };
+        let position = [
+            (sector(10, 512.0) - 512.0) * 54.0 + offset(54.0),
+            (sector(10, 512.0) - 512.0) * 54.0 + offset(54.0),
+            sector(6, 0.0) * 69.0 + offset(69.0) - 1700.0,
+        ];
+        let vehicle = match net_type {
+            PLAYER_TYPE => self.ped_vehicle(4),
+            6 => self.ped_vehicle(5),
+            _ => None,
+        };
+        Coordinates { position, vehicle }
+    }
+
     fn position(&self, sector_node: usize, offset_node: usize, player: bool) -> Option<[f32; 2]> {
         let mut sector = self.nodes[sector_node].as_ref()?.reader();
-        let mut offset = self.nodes[offset_node].as_ref()?.reader();
-        if player && offset.read(1)? != 0 {
-            offset.read(2)?;
-            if offset.read(1)? != 0 {
-                offset.read(51)?;
-            }
-        }
+        let mut offset = self.sector_offset(offset_node, player)?;
         let axis = |sector: usize, offset: usize| {
             (sector as f32 - 512.0) * 54.0 + offset as f32 * (54.0 / 4095.0)
         };
@@ -931,8 +971,23 @@ impl SyncTree {
         ])
     }
 
+    fn sector_offset(&self, node: usize, player: bool) -> Option<Bits<'_>> {
+        let mut offset = self.nodes[node].as_ref()?.reader();
+        if player && offset.read(1)? != 0 {
+            offset.read(2)?;
+            if offset.read(1)? != 0 {
+                offset.read(51)?;
+            }
+        }
+        Some(offset)
+    }
+
     fn player_vehicle(&self) -> Option<u16> {
-        let mut state = self.nodes[4].as_ref()?.reader();
+        self.ped_vehicle(4)
+    }
+
+    fn ped_vehicle(&self, node: usize) -> Option<u16> {
+        let mut state = self.nodes[node].as_ref()?.reader();
         state.read(15)?;
         if state.read(1)? != 0 {
             state.read(35)?;
@@ -1576,16 +1631,176 @@ mod tests {
         let mut sector_data = BitOutput::default();
         sector_data.write(10, x);
         sector_data.write(10, 512);
+        sector_data.write(6, 25);
         tree.nodes[sector] = Some(NodeData {
             bits: sector_data.bytes,
             len: sector_data.offset,
         });
         let mut offset_data = BitOutput::default();
         offset_data.write(24 + usize::from(player), 0);
+        offset_data.write(12, 4095);
         tree.nodes[offset] = Some(NodeData {
             bits: offset_data.bytes,
             len: offset_data.offset,
         });
+    }
+
+    fn emit_client_update(node: &Node, bits: &mut BitOutput, nodes: &[Option<NodeData>]) {
+        if node.modes & UPDATE == 0 || node.additional {
+            return;
+        }
+        match node.kind {
+            NodeKind::Group(children) => {
+                if node.gate & UPDATE != 0 {
+                    bits.write(1, 1);
+                }
+                for child in children {
+                    emit_client_update(child, bits, nodes);
+                }
+            }
+            NodeKind::Data(index) => {
+                let data = nodes[index].as_ref();
+                if node.gate & UPDATE != 0 {
+                    bits.write(1, usize::from(data.is_some()));
+                }
+                if let Some(data) = data {
+                    let mut reader = data.reader();
+                    bits.write(13, data.len);
+                    for _ in 0..data.len {
+                        bits.write(1, reader.read(1).unwrap());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exposes_replicated_peds_and_vehicles_through_lua_entity_pools() -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        sync.add_peer(10);
+        sync.add_peer(20);
+        for (player, clone) in [
+            (10, create(9)),
+            (20, create(2)),
+            (10, land_entity(11, 0, 2)),
+            (20, land_entity(3, 1, 2)),
+        ] {
+            assert!(
+                sync.handle(player, ClientPacket::Clones(vec![clone]), |_| true)
+                    .is_some()
+            );
+            let events = world.events();
+            let [crate::server::WorldEvent::Creating(handle)] = events.as_slice() else {
+                panic!("expected one creation event");
+            };
+            assert!(world.resolve_creation(*handle, true));
+        }
+
+        let mut tree = SyncTree {
+            schema: &AUTOMOBILE_TREE,
+            nodes: [const { None }; NODE_COUNT],
+        };
+        set_position(&mut tree, 16, 17, 510, false);
+        let mut payload = BitOutput::default();
+        payload.write(1, 0);
+        emit_client_update(tree.schema, &mut payload, &tree.nodes);
+        let update = || {
+            ClientPacket::Clones(vec![ClientClone::Sync {
+                object_id: 11,
+                uniqifier: 14,
+                payload: payload.bytes.clone(),
+            }])
+        };
+        let vehicle = world.entity_for_object(11).unwrap();
+        let original = world.entity_coordinates(vehicle.handle).unwrap();
+        sync.handle(20, update(), |_| true).unwrap();
+        assert_eq!(world.entity_coordinates(vehicle.handle), Some(original));
+        sync.handle(10, update(), |_| true).unwrap();
+        assert_eq!(
+            world.entity_coordinates(vehicle.handle),
+            Some([-108.0, 0.0, 94.0])
+        );
+
+        let mut tree = SyncTree {
+            schema: &PLAYER_TREE,
+            nodes: [const { None }; NODE_COUNT],
+        };
+        set_position(&mut tree, 28, 29, 513, true);
+        let mut state = BitOutput::default();
+        state.write(29, 0);
+        state.write(1, 1);
+        state.write(13, 11);
+        state.write(1, 1);
+        state.write(5, 0);
+        tree.nodes[4] = Some(NodeData {
+            bits: state.bytes,
+            len: state.offset,
+        });
+        let mut payload = BitOutput::default();
+        payload.write(1, 0);
+        emit_client_update(tree.schema, &mut payload, &tree.nodes);
+        sync.handle(
+            20,
+            ClientPacket::Clones(vec![ClientClone::Sync {
+                object_id: 2,
+                uniqifier: 14,
+                payload: payload.bytes,
+            }]),
+            |_| true,
+        )
+        .unwrap();
+        let rider = world.entity_for_object(2).unwrap();
+        assert_eq!(
+            world.entity_coordinates(rider.handle),
+            Some([-108.0, 0.0, 94.0])
+        );
+
+        let directory = tempfile::tempdir()?;
+        let resources = directory.path().join("resources");
+        let resource = resources.join("entity_pools");
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            resource.join("probe.lua"),
+            include_str!("../../../tests/fixtures/onesync-entity-pools/probe.lua"),
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_owned();
+        config.start_resources.push("entity_pools".to_owned());
+        let state = StartupState::new(&config);
+        let _scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&resources)?,
+            &config,
+            state.clone(),
+            None,
+            None,
+            Some(world.clone()),
+        )?;
+        assert_eq!(
+            StartupState::read(&state).text_convar("entity_pool_verified"),
+            "1"
+        );
+        sync.remove_peer(10);
+        assert_eq!(world.entity_pool(1).len(), 1);
+        assert_eq!(world.entity_pool(2).len(), 1);
+        assert_eq!(world.entity_coordinates(vehicle.handle), None);
+        assert_eq!(
+            world.entity_coordinates(rider.handle),
+            Some([54.0, 0.0, 94.0])
+        );
+        Ok(())
     }
 
     #[test]
@@ -1608,7 +1823,20 @@ mod tests {
         assert_eq!(world.set_player_bucket(20, 7), Some(0));
         let (token, handle, owner) = world.reserve_vehicle([0.0, 0.0]).unwrap();
         assert_eq!(owner, 10);
-        assert!(world.add_entity(3, 20, 0, token).is_none());
+        assert!(
+            world
+                .add_entity(
+                    3,
+                    20,
+                    0,
+                    token,
+                    Coordinates {
+                        position: [0.0; 3],
+                        vehicle: None,
+                    }
+                )
+                .is_none()
+        );
         let mut clone = land_entity(3, 0, 2);
         let ClientClone::Create { creation_token, .. } = &mut clone else {
             unreachable!()
@@ -1620,6 +1848,12 @@ mod tests {
         assert_eq!(world.entity_for_handle(handle).unwrap().owner, 10);
         assert!(world.resolve_creation(handle, true));
         assert!(world.set_state_bag(b"entity:3", b"key", b"\xa5value", true));
+        assert_eq!(
+            world
+                .entity_from_state_bag_name(b"entity:3")
+                .map(|entity| entity.handle),
+            Some(handle)
+        );
 
         let mut sent = SentBags::default();
         sync.frame(20, 20).unwrap();
@@ -1662,6 +1896,7 @@ mod tests {
         sync.remove_peer(10);
         assert!(world.entity_for_handle(handle).is_none());
         assert!(world.state_bag_value(b"entity:3", b"key").is_none());
+        assert!(world.entity_from_state_bag_name(b"entity:3").is_none());
     }
 
     #[test]

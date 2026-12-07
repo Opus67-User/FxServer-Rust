@@ -1,9 +1,6 @@
 use std::{
     net::IpAddr,
-    sync::{
-        Arc,
-        atomic::{AtomicI32, Ordering},
-    },
+    sync::{Arc, RwLock},
 };
 
 use anyhow::{Context, Result};
@@ -15,12 +12,17 @@ const PREFIX: &[u8] = b"\xff\xff\xff\xffgetinfo";
 
 #[derive(Clone)]
 pub(super) struct Discovery {
+    status: Arc<RwLock<DiscoveryStatus>>,
+    sessions: Option<Sessions>,
+}
+
+#[derive(Clone)]
+struct DiscoveryStatus {
     hostname: String,
     gametype: String,
     mapname: String,
     max_clients: String,
-    version: Arc<AtomicI32>,
-    sessions: Option<Sessions>,
+    version: i32,
 }
 
 impl Discovery {
@@ -32,11 +34,13 @@ impl Discovery {
         version: i32,
     ) -> Self {
         Self {
-            hostname: info_field(hostname),
-            gametype: info_field(gametype),
-            mapname: info_field(mapname),
-            max_clients,
-            version: Arc::new(AtomicI32::new(version)),
+            status: Arc::new(RwLock::new(DiscoveryStatus {
+                hostname: info_field(hostname),
+                gametype: info_field(gametype),
+                mapname: info_field(mapname),
+                max_clients,
+                version,
+            })),
             sessions: None,
         }
     }
@@ -46,12 +50,16 @@ impl Discovery {
         self
     }
 
-    pub(super) fn version_handle(&self) -> Arc<AtomicI32> {
-        Arc::clone(&self.version)
-    }
-
-    pub(super) fn version(&self) -> i32 {
-        self.version.load(Ordering::Relaxed)
+    pub(super) fn replace_status(&self, updated: &Self) {
+        let updated = updated
+            .status
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        *self
+            .status
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = updated;
     }
 
     pub(super) async fn serve(self, sockets: Arc<[UdpSocket]>, endpoint: usize) -> Result<()> {
@@ -95,14 +103,18 @@ impl Discovery {
             }
             _ => return None,
         };
+        let status = self
+            .status
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let body = format!(
             "infoResponse\n\\sv_maxclients\\{}\\clients\\{}\\challenge\\{challenge}\\gamename\\CitizenFX\\protocol\\4\\hostname\\{}\\gametype\\{}\\mapname\\{}\\iv\\{}",
-            self.max_clients,
+            status.max_clients,
             self.sessions.as_ref().map_or(0, Sessions::connected_count),
-            self.hostname,
-            self.gametype,
-            self.mapname,
-            self.version(),
+            status.hostname,
+            status.gametype,
+            status.mapname,
+            status.version,
         );
         let mut packet = vec![0xff; 4];
         packet.extend_from_slice(body.as_bytes());
