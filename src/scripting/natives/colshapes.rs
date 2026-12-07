@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
 use serde::{Deserialize, de::IgnoredAny};
@@ -7,6 +7,7 @@ use super::arguments::scalar_argument;
 
 const MAX_SHAPES: usize = 1 << 16;
 const MAX_POINTS: usize = 1 << 20;
+const MAX_EVENTS_PER_SAMPLE: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -45,9 +46,30 @@ struct Shape {
     data: [f32; 6],
     points: Vec<[f32; 2]>,
     disabled_types: u64,
+    owner: Rc<str>,
+    generation: u64,
+    x_bounds: [f32; 2],
+    inside: BTreeSet<i32>,
 }
 
 impl Shape {
+    fn x_bounds(kind: Kind, data: [f32; 6], points: &[[f32; 2]]) -> [f32; 2] {
+        let extent = match kind {
+            Kind::Circle => data[2],
+            Kind::Cuboid => data[3] * 0.5,
+            Kind::Cylinder | Kind::Sphere => data[3],
+            Kind::Polygon => {
+                return points
+                    .iter()
+                    .fold([f32::INFINITY, f32::NEG_INFINITY], |[min, max], point| {
+                        [min.min(point[0]), max.max(point[0])]
+                    });
+            }
+            Kind::Rectangle => (data[3] + data[4]) * 0.5,
+        };
+        [data[0] - extent, data[0] + extent]
+    }
+
     fn contains(&self, [x, y, z]: [f32; 3]) -> bool {
         let [center_x, center_y, center_z, width, depth, height] = self.data;
         let (dx, dy, dz) = (x - center_x, y - center_y, z - center_z);
@@ -106,10 +128,11 @@ pub(in crate::scripting) struct Shapes {
     slots: Vec<Option<Shape>>,
     free: Vec<usize>,
     point_count: usize,
+    next_generation: u64,
 }
 
 impl Shapes {
-    fn add(&mut self, kind: Kind, data: [f32; 6], points: Vec<[f32; 2]>) -> i32 {
+    fn add(&mut self, owner: Rc<str>, kind: Kind, data: [f32; 6], points: Vec<[f32; 2]>) -> i32 {
         if !data.iter().all(|value| value.is_finite())
             || kind.extent_fields().iter().any(|&field| data[field] < 0.0)
             || (kind == Kind::Polygon && points.len() < 3)
@@ -127,11 +150,17 @@ impl Shapes {
             return -1;
         };
         self.point_count += points.len();
+        self.next_generation += 1;
+        let x_bounds = Shape::x_bounds(kind, data, &points);
         self.slots[id] = Some(Shape {
             kind,
             data,
             points,
             disabled_types: 0,
+            owner,
+            generation: self.next_generation,
+            x_bounds,
+            inside: BTreeSet::new(),
         });
         id as i32
     }
@@ -147,6 +176,74 @@ impl Shapes {
             return true;
         }
         false
+    }
+
+    pub(in crate::scripting) fn has_shapes(&self) -> bool {
+        self.slots.len() > self.free.len()
+    }
+
+    pub(in crate::scripting) fn remove_resource(&mut self, resource: &str) {
+        for id in 0..self.slots.len() {
+            if self.slots[id]
+                .as_ref()
+                .is_some_and(|shape| &*shape.owner == resource)
+            {
+                self.delete(id as i32);
+            }
+        }
+    }
+
+    pub(in crate::scripting) fn sample(
+        &mut self,
+        mut samples: Vec<(i32, u8, [f32; 3])>,
+    ) -> Vec<(i32, i32, u64, bool)> {
+        samples.sort_unstable_by(|a, b| a.2[0].total_cmp(&b.2[0]));
+        let mut events = Vec::new();
+        for (id, slot) in self.slots.iter_mut().enumerate() {
+            let Some(shape) = slot else { continue };
+            let first = samples.partition_point(|sample| sample.2[0] < shape.x_bounds[0]);
+            let end = samples.partition_point(|sample| sample.2[0] <= shape.x_bounds[1]);
+            let inside: BTreeSet<_> = samples[first..end]
+                .iter()
+                .filter(|&&(_, kind, position)| {
+                    (shape.disabled_types & (1_u64 << kind)) == 0 && shape.contains(position)
+                })
+                .map(|&(entity, _, _)| entity)
+                .collect();
+            let start = events.len();
+            events.extend(
+                shape
+                    .inside
+                    .symmetric_difference(&inside)
+                    .take(MAX_EVENTS_PER_SAMPLE - start)
+                    .map(|&entity| {
+                        (
+                            entity,
+                            id as i32,
+                            shape.generation,
+                            inside.contains(&entity),
+                        )
+                    }),
+            );
+            if events.len() == MAX_EVENTS_PER_SAMPLE {
+                for &(entity, _, _, entered) in &events[start..] {
+                    if entered {
+                        shape.inside.insert(entity);
+                    } else {
+                        shape.inside.remove(&entity);
+                    }
+                }
+                break;
+            }
+            shape.inside = inside;
+        }
+        events.sort_unstable_by_key(|&(entity, id, _, _)| (entity, id));
+        events
+    }
+
+    pub(in crate::scripting) fn is_live(&self, id: i32, generation: u64) -> bool {
+        self.get(id)
+            .is_some_and(|shape| shape.generation == generation)
     }
 
     fn set_type(&mut self, id: i32, entity_type: i32, enabled: bool) {
@@ -255,7 +352,9 @@ pub(super) fn register(
     lua: &Lua,
     globals: &Table,
     shapes: &Rc<RefCell<Shapes>>,
+    resource: &str,
 ) -> mlua::Result<Function> {
+    let owner: Rc<str> = Rc::from(resource);
     for (name, kind, create, get, matches) in [
         (
             "Circle",
@@ -302,6 +401,7 @@ pub(super) fn register(
     ] {
         let store = Rc::clone(shapes);
         let convert = scalar_argument(lua, create)?;
+        let owner = Rc::clone(&owner);
         globals.raw_set(
             format!("CreateColshape{name}"),
             lua.create_function(move |_, arguments: MultiValue| {
@@ -313,7 +413,9 @@ pub(super) fn register(
                 } else {
                     Vec::new()
                 };
-                Ok(store.borrow_mut().add(kind, data, points))
+                Ok(store
+                    .borrow_mut()
+                    .add(Rc::clone(&owner), kind, data, points))
             })?,
         )?;
 
@@ -441,7 +543,9 @@ pub(super) fn register(
                         .map(|data| points_from_bytes(data, remaining))
                 })
                 .unwrap_or_default();
-            Ok(store.borrow_mut().add(Kind::Polygon, data, points))
+            Ok(store
+                .borrow_mut()
+                .add(Rc::clone(&owner), Kind::Polygon, data, points))
         },
     )
 }

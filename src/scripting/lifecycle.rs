@@ -23,6 +23,7 @@ use super::{
 };
 
 const TICK: Duration = Duration::from_millis(15);
+const COLSHAPE_TICK: Duration = Duration::from_millis(50);
 const MAX_DEPENDENCY_DEPTH: usize = 128;
 
 pub(crate) struct ScriptRuntime {
@@ -36,6 +37,7 @@ pub(crate) struct ScriptRuntime {
     notifications: VecDeque<(&'static [u8], String)>,
     resource_revision: u64,
     quit_reason: Option<String>,
+    next_colshape_tick: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,6 +96,7 @@ impl ScriptRuntime {
             notifications: VecDeque::new(),
             resource_revision: 0,
             quit_reason: None,
+            next_colshape_tick: Instant::now(),
         };
 
         for name in &config.start_resources {
@@ -168,6 +171,10 @@ impl ScriptRuntime {
                 .resources
                 .iter()
                 .filter_map(|resource| scheduler::next_deadline(&resource._lua))
+                .chain(
+                    (self.registry.world.is_some() && self.registry.shapes.borrow().has_shapes())
+                        .then_some(self.next_colshape_tick),
+                )
                 .chain((!self.notifications.is_empty()).then_some(time))
                 .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
                 .min()
@@ -305,12 +312,47 @@ impl ScriptRuntime {
         eprintln!("Console command execution limit exceeded.");
     }
 
+    fn dispatch_colshape_events(&mut self, now: Instant) {
+        let Some(world) = &self.registry.world else {
+            return;
+        };
+        if now < self.next_colshape_tick || !self.registry.shapes.borrow().has_shapes() {
+            return;
+        }
+        self.next_colshape_tick = now + COLSHAPE_TICK;
+        let events = self
+            .registry
+            .shapes
+            .borrow_mut()
+            .sample(world.colshape_samples());
+        for (entity, shape, generation, enters) in events {
+            if !self.registry.shapes.borrow().is_live(shape, generation) {
+                continue;
+            }
+            let name = if enters {
+                b"onColshapeEnter".as_slice()
+            } else {
+                b"onColshapeExit"
+            };
+            if let Err(error) = self.registry.events.trigger_args(
+                name,
+                [
+                    mlua::Value::Integer(i64::from(entity)),
+                    mlua::Value::Integer(i64::from(shape)),
+                ],
+            ) {
+                eprintln!("could not dispatch colshape event: {error:#}");
+            }
+        }
+    }
+
     fn tick(&mut self, config: &ServerConfig) {
         self.reset_budgets();
         for (event, name) in std::mem::take(&mut self.notifications) {
             self.notify(event, &name);
         }
         let now = Instant::now();
+        self.dispatch_colshape_events(now);
         for resource in &self.resources {
             scheduler::tick(&resource._lua, &resource.name, now);
         }
@@ -455,6 +497,7 @@ impl ScriptRuntime {
                 self.registry.events.unregister(&name);
                 self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
+                self.registry.shapes.borrow_mut().remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
             }
@@ -567,6 +610,7 @@ impl ScriptRuntime {
                 self.registry.events.unregister(&name);
                 self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
+                self.registry.shapes.borrow_mut().remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
                 resource.status.set(ResourceState::Stopped)?;

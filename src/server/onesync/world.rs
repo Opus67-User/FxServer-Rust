@@ -120,6 +120,8 @@ pub(crate) struct Entity {
     first_owner_dropped: bool,
     player: bool,
     culling_radius_squared: f32,
+    net_type: u8,
+    position: Option<[f32; 3]>,
     state: CloneState,
 }
 
@@ -378,6 +380,8 @@ impl ScriptWorld {
                 first_owner: None,
                 first_owner_dropped: false,
                 server_vehicle: true,
+                net_type: entity_type,
+                position: Some([transform[0], transform[1], transform[2]]),
                 culling_radius_squared: 0.0,
                 orphan_mode: OrphanMode::Default,
                 state: CloneState::Visible,
@@ -467,6 +471,8 @@ impl ScriptWorld {
                 first_owner_dropped: false,
                 server_vehicle: false,
                 orphan_mode: OrphanMode::Default,
+                net_type: entity_type,
+                position: None,
                 state: CloneState::Pending,
             },
         );
@@ -477,6 +483,21 @@ impl ScriptWorld {
         world.events.push_back(WorldEvent::Creating(handle));
         self.0.changed.notify_one();
         Some(())
+    }
+
+    pub(super) fn set_entity_position(&self, object_id: u16, position: [f32; 3]) {
+        if let Some(entity) = self.read().entities.get_mut(&object_id) {
+            entity.position = Some(position);
+        }
+    }
+
+    pub(crate) fn colshape_samples(&self) -> Vec<(i32, u8, [f32; 3])> {
+        self.read()
+            .entities
+            .values()
+            .filter(|entity| entity.state == CloneState::Visible)
+            .filter_map(|entity| Some((entity.handle, entity.net_type, entity.position?)))
+            .collect()
     }
 
     pub(super) fn transfer_entity(&self, object_id: u16, owner: u16) {

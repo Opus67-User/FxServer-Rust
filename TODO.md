@@ -84,7 +84,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
 - [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer, vector, and object results.
 - [x] Add 23 colshape instantiation, geometry, and query natives with float pointer results for the getters. [Colshape comparison](docs/native-compatibility.md#colshape-natives)
-- [ ] Feed live OneSync entities into colshapes, deliver enter and exit events, and release owned shapes when a resource stops. Compare with two connected clients.
+- [ ] Compare live OneSync colshape enter and exit delivery against FXServer 38781 with two connected GTA V clients. Local tests cover clone movement, altitude, type filters, disconnect, and resource stop. [Live colshape behavior](docs/native-compatibility.md#live-colshape-events)
 - [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
