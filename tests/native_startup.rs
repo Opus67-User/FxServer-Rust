@@ -221,6 +221,20 @@ fn check_reference_records(
 }
 
 #[test]
+fn starts_the_live_network_event_probe_and_compiles_its_client_script() -> Result<()> {
+    mlua::Lua::new()
+        .load(include_str!("fixtures/onesync_network_events/client.lua"))
+        .set_name("network event probe client")
+        .into_function()?;
+    check_reference_records(
+        "network-event-probe.toml",
+        "NETWORK-PROBE|",
+        "NETWORK-PROBE|ready|true",
+        &[],
+    )
+}
+
+#[test]
 fn runs_the_multi_native_lua_resource_through_the_server_cli() -> Result<()> {
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-parity.toml");
     let logs = tempfile::tempdir()?;

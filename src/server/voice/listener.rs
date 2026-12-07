@@ -2,7 +2,7 @@ use std::{
     io,
     net::SocketAddr,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
@@ -32,13 +32,23 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(in crate::server) fn tls() -> Result<(TlsAcceptor, CertificateDer<'static>)> {
-    let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(vec![
-        "localhost".into(),
-        "127.0.0.1".into(),
-        "::1".into(),
-    ])
-    .context("could not create the local Mumble certificate")?;
-    let cert = cert.der().clone();
+    let mut params =
+        rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into(), "::1".into()])
+            .context("could not configure the local Mumble certificate")?;
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock predates the Unix epoch")?;
+    let now = rcgen::date_time_ymd(1970, 1, 1) + elapsed;
+    let day = Duration::from_secs(86_400);
+    params.not_before = now - day;
+    params.not_after = now + 3650 * day;
+    let signing_key =
+        rcgen::KeyPair::generate().context("could not generate the Mumble TLS key")?;
+    let cert = params
+        .self_signed(&signing_key)
+        .context("could not create the local Mumble certificate")?
+        .der()
+        .clone();
     let config = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
