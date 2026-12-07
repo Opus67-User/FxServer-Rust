@@ -174,6 +174,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x98ef_f6f1, "GetHashKey", "s", "int32"),
     (0x9f1c_4383, "GetInstanceId", "", "int32"),
     (0x4d52_fe5b, "GetInvokingResource", "", "string"),
+    (
+        super::structured_trace::HASH,
+        "PrintStructuredTrace",
+        "s",
+        "void",
+    ),
     (0xc795_a4a9, "ProfilerEnterScope", "s", "void"),
     (0xb39c_a35c, "ProfilerExitScope", "", "void"),
     (0xf8b7_d7bb, "ProfilerIsRecording", "", "int32"),
