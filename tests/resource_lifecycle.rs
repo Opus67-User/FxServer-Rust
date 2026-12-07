@@ -216,6 +216,16 @@ fn matches_stock_entity_flag_defaults() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_vehicle_seat_defaults() -> Result<()> {
+    check_startup_records(
+        "vehicle_seats",
+        "SEAT-PROBE|",
+        include_str!("fixtures/onesync-vehicle-seats/probe.lua"),
+        include_str!("fixtures/onesync-vehicle-seats/expected.log"),
+    )
+}
+
 fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

@@ -14,7 +14,9 @@ use super::{
 
 mod health;
 mod schemas;
-use super::world::{Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health};
+use super::world::{
+    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, VehicleSeat,
+};
 use schemas::{AUTOMOBILE_TREE, BIKE_TREE, PED_TREE};
 
 const PLAYER_TYPE: u8 = 11;
@@ -984,8 +986,25 @@ impl SyncTree {
         } else {
             ([0.0; 3], [0.0; 3])
         };
+        let ped_vehicle = match net_type {
+            PLAYER_TYPE => self.ped_vehicle(4),
+            6 => self.ped_vehicle(5),
+            _ => None,
+        };
+        let seat = ped_vehicle.and_then(|(vehicle, index)| {
+            Some(VehicleSeat {
+                vehicle,
+                index: index?,
+            })
+        });
+        let exiting_vehicle =
+            ped_vehicle.and_then(|(vehicle, index)| index.is_none().then_some(vehicle));
         EntityData {
-            coordinates: self.coordinates(net_type),
+            coordinates: Coordinates {
+                position: self.coordinates(net_type),
+                seat,
+            },
+            exiting_vehicle,
             model,
             population,
             velocity,
@@ -1127,7 +1146,7 @@ impl SyncTree {
         }
     }
 
-    fn coordinates(&self, net_type: u8) -> Coordinates {
+    fn coordinates(&self, net_type: u8) -> [f32; 3] {
         let (sector_node, offset_node, player) = match net_type {
             0 | 1 => (16, 17, false),
             6 => (27, 28, false),
@@ -1147,17 +1166,11 @@ impl SyncTree {
                 .and_then(|bits| bits.read(12))
                 .map_or(0.0, |value| (value as f32 / 4095.0) * divisor)
         };
-        let position = [
+        [
             (sector(10, 512.0) - 512.0) * 54.0 + offset(54.0),
             (sector(10, 512.0) - 512.0) * 54.0 + offset(54.0),
             sector(6, 0.0) * 69.0 + offset(69.0) - 1700.0,
-        ];
-        let vehicle = match net_type {
-            PLAYER_TYPE => self.ped_vehicle(4),
-            6 => self.ped_vehicle(5),
-            _ => None,
-        };
-        Coordinates { position, vehicle }
+        ]
     }
 
     fn position(&self, sector_node: usize, offset_node: usize, player: bool) -> Option<[f32; 2]> {
@@ -1184,10 +1197,11 @@ impl SyncTree {
     }
 
     fn player_vehicle(&self) -> Option<u16> {
-        self.ped_vehicle(4)
+        let (vehicle, seat) = self.ped_vehicle(4)?;
+        seat.map(|_| vehicle)
     }
 
-    fn ped_vehicle(&self, node: usize) -> Option<u16> {
+    fn ped_vehicle(&self, node: usize) -> Option<(u16, Option<u8>)> {
         let mut state = self.nodes[node].as_ref()?.reader();
         state.read(15)?;
         if state.read(1)? != 0 {
@@ -1210,7 +1224,12 @@ impl SyncTree {
             return None;
         }
         let vehicle = state.read(13)? as u16;
-        (vehicle != 0 && state.read(1)? != 0 && state.read(5).is_some()).then_some(vehicle)
+        let seat = if state.read(1)? != 0 {
+            Some(state.read(5)? as u8)
+        } else {
+            None
+        };
+        (vehicle != 0).then_some((vehicle, seat))
     }
 
     fn new(schema: &'static Node, payload: &[u8]) -> Option<Self> {
@@ -2123,7 +2142,7 @@ mod tests {
         state.write(1, 1);
         state.write(13, 11);
         state.write(1, 1);
-        state.write(5, 0);
+        state.write(5, 1);
         tree.nodes[4] = Some(NodeData {
             bits: state.bytes,
             len: state.offset,
@@ -2218,6 +2237,30 @@ mod tests {
             (health.current, health.maximum, health.armour),
             (400, 500, 100)
         );
+        let mut exit_vehicle = BitOutput::default();
+        exit_vehicle.write(30, 0);
+        tree.nodes[4] = Some(NodeData {
+            bits: exit_vehicle.bytes,
+            len: exit_vehicle.offset,
+        });
+        let mut payload = BitOutput::default();
+        payload.write(1, 0);
+        emit_client_update(tree.schema, &mut payload, &tree.nodes, false);
+        sync.handle(
+            20,
+            ClientPacket::Clones(vec![ClientClone::Sync {
+                object_id: 2,
+                uniqifier: 14,
+                payload: payload.bytes,
+            }]),
+            |_| true,
+        )
+        .unwrap();
+        let rider = world.entity_for_object(2).unwrap();
+        assert_eq!(world.ped_vehicle(rider, false), None);
+        assert_eq!(world.ped_vehicle(rider, true), Some(vehicle.handle));
+        assert_eq!(world.seat_ped(vehicle, 1, false), None);
+        assert_eq!(world.seat_ped(vehicle, 1, true), Some(rider.handle));
         vehicle_tree.nodes[20] = Some(NodeData {
             bits: vec![0x80],
             len: 2,
@@ -2391,8 +2434,9 @@ mod tests {
                     EntityData {
                         coordinates: Coordinates {
                             position: [0.0; 3],
-                            vehicle: None,
+                            seat: None,
                         },
+                        exiting_vehicle: None,
                         model: 0,
                         population: 0,
                         velocity: [0.0; 3],

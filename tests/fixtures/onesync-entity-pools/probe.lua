@@ -92,6 +92,13 @@ if #peds > 0 then
     assert(GetVehicleRadioStationIndex(car) == 26 and raw(0x57037960, car, integer) == 26)
     assert(GetEntityScript(peds[2]) == nil)
     assert(GetEntityScript(car) == 'entity_pools' and raw(0xB7F70784, car, Citizen.ResultAsString()) == 'entity_pools')
+    assert(IsPedAPlayer(peds[2]) == 1 and raw(0x404794CA, peds[2], integer) == 1)
+    assert(IsPedAPlayer(car) == false)
+    assert(GetVehiclePedIsIn(peds[2], false) == car and raw(0xAFE92319, peds[2], false, integer) == car)
+    assert(GetVehiclePedIsIn(peds[2], true) == 0)
+    assert(GetPedInVehicleSeat(car, -1) == peds[2] and raw(0x388FDE9A, car, -1, integer) == peds[2])
+    assert(GetLastPedInVehicleSeat(car, -1) == peds[2] and raw(0xF7C6792D, car, -1, integer) == peds[2])
+    assert(GetPedInVehicleSeat(car, -3) == 0 and GetPedInVehicleSeat(car, 30) == 0)
     assert(GetEntityFromStateBagName('entity:' .. NetworkGetNetworkIdFromEntity(vehicles[1])) == vehicles[1])
     SetConvar('entity_pool_verified', '1')
 end

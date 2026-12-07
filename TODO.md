@@ -343,7 +343,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetIsVehiclePrimaryColourCustom`
 - [ ] `GetIsVehicleSecondaryColourCustom`
 - [ ] `GetLandingGearState`
-- [ ] `GetLastPedInVehicleSeat`
+- [x] `GetLastPedInVehicleSeat`
 - [ ] `GetMount`
 - [x] `GetNetTypeFromEntity`
 - [x] `GetNumPlayerIdentifiers`
@@ -355,7 +355,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetPedArmour`
 - [x] `GetPedCauseOfDeath`
 - [x] `GetPedDesiredHeading`
-- [ ] `GetPedInVehicleSeat`
+- [x] `GetPedInVehicleSeat`
 - [x] `GetPedMaxHealth`
 - [ ] `GetPedRelationshipGroupHash`
 - [ ] `GetPedScriptTaskCommand`
@@ -439,7 +439,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetVehicleNeonEnabled`
 - [ ] `GetVehicleNumberPlateText`
 - [ ] `GetVehicleNumberPlateTextIndex`
-- [ ] `GetVehiclePedIsIn`
+- [x] `GetVehiclePedIsIn`
 - [x] `GetVehiclePetrolTankHealth`
 - [x] `GetVehicleRadioStationIndex`
 - [ ] `GetVehicleRoofLivery`
@@ -476,7 +476,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsFlashLightOn`
 - [ ] `IsHeliTailBoomBreakable`
 - [ ] `IsHeliTailBoomBroken`
-- [ ] `IsPedAPlayer`
+- [x] `IsPedAPlayer`
 - [ ] `IsPedHandcuffed`
 - [ ] `IsPedInAnyVehicle`
 - [ ] `IsPedInVehicle`

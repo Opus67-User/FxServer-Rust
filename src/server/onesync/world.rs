@@ -29,6 +29,7 @@ pub(super) struct World {
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
+    vehicle_seats: BTreeMap<VehicleSeat, SeatOccupants>,
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
     lockdown: BTreeMap<i32, Lockdown>,
@@ -45,6 +46,7 @@ impl Default for World {
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
             pending_vehicles: BTreeMap::new(),
+            vehicle_seats: BTreeMap::new(),
             players: BTreeMap::new(),
             disabled_population: BTreeSet::new(),
             lockdown: BTreeMap::new(),
@@ -97,20 +99,34 @@ pub(crate) struct Entity {
     pub(crate) desired_heading: f32,
     pub(crate) health: Health,
     pub(crate) flags: EntityFlags,
-    player: bool,
+    pub(crate) player: bool,
     state: CloneState,
     creation: u64,
     coordinates: Coordinates,
+    last_vehicle: Option<u16>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Coordinates {
     pub(super) position: [f32; 3],
-    pub(super) vehicle: Option<u16>,
+    pub(super) seat: Option<VehicleSeat>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct VehicleSeat {
+    pub(super) vehicle: u16,
+    pub(super) index: u8,
+}
+
+#[derive(Default)]
+struct SeatOccupants {
+    current: Option<i32>,
+    last: Option<i32>,
 }
 
 pub(super) struct EntityData {
     pub(super) coordinates: Coordinates,
+    pub(super) exiting_vehicle: Option<u16>,
     pub(super) model: u32,
     pub(super) population: u8,
     pub(super) velocity: [f32; 3],
@@ -166,6 +182,33 @@ pub(crate) enum WorldEvent {
 }
 
 impl World {
+    fn update_seat(
+        &mut self,
+        ped: i32,
+        previous: Option<VehicleSeat>,
+        current: Option<VehicleSeat>,
+    ) {
+        if previous != current
+            && let Some(previous) = previous
+            && let Some(known) = self.vehicle_seats.get_mut(&previous)
+            && known.current == Some(ped)
+        {
+            known.current = None;
+        }
+        if let Some(current) = current
+            && self
+                .entities
+                .get(&current.vehicle)
+                .is_some_and(|entity| entity.kind == 2)
+        {
+            let slot = self.vehicle_seats.entry(current).or_default();
+            if slot.current.is_none() {
+                slot.current = Some(ped);
+                slot.last = Some(ped);
+            }
+        }
+    }
+
     pub(super) fn player_bucket(&self, player: u16) -> Option<i32> {
         self.players.get(&player).map(|state| state.bucket)
     }
@@ -344,8 +387,10 @@ impl ScriptWorld {
                 state: CloneState::Pending,
                 creation,
                 coordinates: data.coordinates,
+                last_vehicle: data.exiting_vehicle,
             },
         );
+        world.update_seat(handle, None, data.coordinates.seat);
         world.handles.insert(handle, object_id);
         if player && let Some(state) = world.players.get_mut(&owner) {
             state.ped = Some(object_id);
@@ -356,7 +401,16 @@ impl ScriptWorld {
     }
 
     pub(super) fn update_entity(&self, object_id: u16, data: EntityData) {
-        if let Some(entity) = self.read().entities.get_mut(&object_id) {
+        let mut world = self.read();
+        if let Some(entity) = world.entities.get_mut(&object_id) {
+            let previous = entity.coordinates.seat;
+            let current = data.coordinates.seat;
+            if current.is_none() {
+                entity.last_vehicle = data
+                    .exiting_vehicle
+                    .or(previous.map(|seat| seat.vehicle))
+                    .or(entity.last_vehicle);
+            }
             entity.coordinates = data.coordinates;
             entity.model = data.model;
             entity.population = data.population;
@@ -366,6 +420,8 @@ impl ScriptWorld {
             entity.desired_heading = data.desired_heading;
             entity.health = data.health;
             entity.flags = data.flags;
+            let handle = entity.handle;
+            world.update_seat(handle, previous, current);
         }
     }
 
@@ -377,8 +433,8 @@ impl ScriptWorld {
         }
         let position = entity
             .coordinates
-            .vehicle
-            .and_then(|vehicle| world.entities.get(&vehicle))
+            .seat
+            .and_then(|seat| world.entities.get(&seat.vehicle))
             .filter(|vehicle| vehicle.kind == 2 && vehicle.state != CloneState::Removed)
             .map_or(entity.coordinates.position, |vehicle| {
                 vehicle.coordinates.position
@@ -395,6 +451,28 @@ impl ScriptWorld {
     pub(super) fn remove_entity(&self, object_id: u16) {
         let mut world = self.read();
         if let Some(entity) = world.entities.remove(&object_id) {
+            world.update_seat(entity.handle, entity.coordinates.seat, None);
+            if entity.kind == 2 {
+                world
+                    .vehicle_seats
+                    .retain(|seat, _| seat.vehicle != object_id);
+                for ped in world
+                    .entities
+                    .values_mut()
+                    .filter(|entity| entity.kind == 1)
+                {
+                    if ped
+                        .coordinates
+                        .seat
+                        .is_some_and(|seat| seat.vehicle == object_id)
+                    {
+                        ped.coordinates.seat = None;
+                    }
+                    if ped.last_vehicle == Some(object_id) {
+                        ped.last_vehicle = None;
+                    }
+                }
+            }
             world.handles.remove(&entity.handle);
             world.bags.remove(BagId::Entity(object_id));
             if let Some(player) = world.players.get_mut(&entity.owner)
@@ -471,6 +549,31 @@ impl ScriptWorld {
         let world = self.read();
         let entity = world.entity(*world.handles.get(&handle)?)?;
         (entity.state != CloneState::Removed).then_some(entity)
+    }
+
+    pub(crate) fn ped_vehicle(&self, ped: Entity, last: bool) -> Option<i32> {
+        let id = if last {
+            ped.last_vehicle?
+        } else {
+            ped.coordinates.seat?.vehicle
+        };
+        let vehicle = self.entity_for_object(id)?;
+        (vehicle.kind == 2).then_some(vehicle.handle)
+    }
+
+    pub(crate) fn seat_ped(&self, vehicle: Entity, seat: u8, last: bool) -> Option<i32> {
+        let world = self.read();
+        let occupants = world.vehicle_seats.get(&VehicleSeat {
+            vehicle: vehicle.object_id,
+            index: seat,
+        })?;
+        let ped_handle = if last {
+            occupants.last
+        } else {
+            occupants.current
+        }?;
+        let ped = world.entities.get(world.handles.get(&ped_handle)?)?;
+        (ped.kind == 1 && ped.state != CloneState::Removed).then_some(ped.handle)
     }
 
     pub(crate) fn entity_for_object(&self, object_id: u16) -> Option<Entity> {
