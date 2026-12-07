@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
     io::{Read, Write},
-    net::{SocketAddr, TcpStream, UdpSocket},
+    net::{SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -921,6 +921,77 @@ fn serves_resource_http_through_the_script_vm() -> Result<()> {
         );
         thread::sleep(Duration::from_millis(20));
     }
+    Ok(())
+}
+
+#[test]
+fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
+    let remote = TcpListener::bind("127.0.0.1:0")?;
+    let remote_address = remote.local_addr()?;
+    remote.set_nonblocking(true)?;
+    let fixture = thread::spawn(move || -> Result<()> {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        let mut stream = loop {
+            match remote.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    ensure!(
+                        Instant::now() < deadline,
+                        "outbound fixture was not contacted"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            ensure!(
+                request.len() < 4096,
+                "outbound headers exceed the fixture limit"
+            );
+            let mut byte = [0];
+            stream.read_exact(&mut byte)?;
+            request.push(byte[0]);
+        }
+        ensure!(request.starts_with(b"GET /probe HTTP/1.1\r\n"));
+        stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-Probe: one\r\nX-Probe: two\r\nConnection: close\r\n\r\na\0\xff",
+        )?;
+        Ok(())
+    });
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/outbound");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        format!(
+            "CreateThread(function()\n    local status, body, headers, err = PerformHttpRequestAwait('http://{remote_address}/probe')\n    assert(status == 200 and body == string.char(97, 0, 255) and err == nil)\n    assert(table.concat(headers['X-Probe'], ',') == 'one,two')\n    print('OUTBOUND-PROBE|done')\nend)\n"
+        ),
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['outbound']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let result = wait_for_startup_listener(&mut server.0, &log_path, &["OUTBOUND-PROBE|done"]);
+    fixture
+        .join()
+        .map_err(|_| anyhow::anyhow!("outbound fixture panicked"))??;
+    result?;
     Ok(())
 }
 

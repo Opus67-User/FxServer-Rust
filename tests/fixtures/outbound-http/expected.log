@@ -1,0 +1,9 @@
+OUTBOUND|follow-redirect|200|0001ff41|one,two|nil|nil
+OUTBOUND|keep-redirect|302||nil|/binary|nil
+OUTBOUND|post-binary|201|41|echo|nil|nil
+OUTBOUND|http-error|418|nil|nil|nil|48545450203431383a20666978747572652d6572726f72
+OUTBOUND|connection-error|0|nil|nil|nil|present
+OUTBOUND|json-hash|200|0001ff41|one,two|nil|nil
+OUTBOUND|object-native|200|0001ff41|one,two|nil|nil
+OUTBOUND|done
+OUTBOUND|stopped|no-callback

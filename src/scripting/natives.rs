@@ -10,6 +10,7 @@ pub(super) mod events;
 pub(super) mod http;
 mod invoke;
 pub(super) mod kvp;
+pub(super) mod outbound_http;
 mod passwords;
 pub(super) mod players;
 pub(super) mod references;
@@ -61,6 +62,13 @@ pub(super) fn register(
     let polygon_raw = colshapes::register(lua, &globals, &resources.shapes, resource)?;
     players::register(lua, &globals, &resources.players)?;
     let mut raw_bindings = entities::register(lua, &globals, &resources, resource)?;
+    raw_bindings.extend(outbound_http::register(
+        lua,
+        &globals,
+        resource,
+        &resources.outbound_http,
+        &resources.outbound_reply,
+    )?);
     resource_files::register(
         lua,
         &globals,

@@ -40,6 +40,7 @@ pub(crate) struct ScriptRuntime {
     notifications: VecDeque<(&'static [u8], String)>,
     resource_revision: u64,
     client_packages: CustomResources,
+    outbound_replies: mpsc::UnboundedReceiver<natives::outbound_http::Completed>,
     quit_reason: Option<String>,
     next_colshape_tick: Instant,
 }
@@ -71,12 +72,14 @@ impl ScriptRuntime {
         server_events: Option<mpsc::Sender<ServerEvent>>,
         world: Option<ScriptWorld>,
     ) -> Result<Self> {
+        let (outbound_reply, outbound_replies) = mpsc::unbounded_channel();
         let registry = Rc::new(ScriptResources::new(
             catalog,
             sessions,
             Arc::clone(&state),
             server_events,
             world,
+            outbound_reply,
         ));
         let mut seen = HashSet::new();
         for name in &config.start_resources {
@@ -100,6 +103,7 @@ impl ScriptRuntime {
             notifications: VecDeque::new(),
             resource_revision: 0,
             client_packages: CustomResources::default(),
+            outbound_replies,
             quit_reason: None,
             next_colshape_tick: Instant::now(),
         };
@@ -257,6 +261,14 @@ impl ScriptRuntime {
                         self.apply_commands(config, true);
                     } else {
                         http_open = false;
+                    }
+                }
+                reply = self.outbound_replies.recv() => {
+                    if let Some(reply) = reply {
+                        if let Err(error) = self.registry.outbound_http.complete(reply, &self.registry.events) {
+                            eprintln!("Outbound script HTTP response could not be delivered: {error:#}");
+                        }
+                        self.apply_commands(config, true);
                     }
                 }
                 () = wait_for_world(self.registry.world.as_ref()) => {
@@ -559,6 +571,7 @@ impl ScriptRuntime {
                 self.registry.convar_listeners.remove_resource(&name);
                 self.registry.http.remove_resource(&name);
                 self.registry.shapes.borrow_mut().remove_resource(&name);
+                self.registry.outbound_http.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
             }
@@ -676,6 +689,7 @@ impl ScriptRuntime {
                 self.registry.convar_listeners.remove_resource(&name);
                 self.registry.http.remove_resource(&name);
                 self.registry.shapes.borrow_mut().remove_resource(&name);
+                self.registry.outbound_http.remove_resource(&name);
                 self.registry.admin.unregister(&name);
                 self.registry.references.remove_resource(&name);
                 resource.status.set(ResourceState::Stopped)?;
