@@ -138,6 +138,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [ ] Compare entity creation, network IDs, scope, and ownership migration with two clients. Cover which operations are available under the stock OneSync modes and what changes when the owner disconnects. [OneSync state][upstream-onesync]
 - [ ] Implement state bag replication and change-handler lifecycle for global, player, and entity state. Compare recipients, callback arguments, and cleanup when handlers are removed or resources restart. [State bag implementation][upstream-state-bags]
 - [ ] Implement routing buckets and their population and entity lockdown settings. Compare scope when moving players and entities between buckets with two real clients. [OneSync natives][upstream-onesync-natives]
+- [ ] Compare GTA V synchronized array updates with stock FXServer 38781 and GTA V Legacy 3889. Local ENet tests cover routing buckets, late join, and release when the owner leaves. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Make the 78 inventoried OneSync RPC entries callable through the appropriate client or entity context. Verify their return values, failure paths, synchronization, and side effects using real connected clients.
 - [ ] Integrate the built-in Mumble server with player sessions. Compare channel creation, mute changes, and reconnect cleanup with two voice-enabled clients. [Voice server natives][upstream-voice]
 

@@ -28,3 +28,28 @@ The expected SHA-256 is
 The applicable terms for upstream files are stated in the
 [CitizenFX license](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/LICENSE).
 This repository contains the verification digest and its own codec implementation.
+
+## Synchronized arrays
+
+GTA V array handlers 4 and 7 each accept 50 elements with up to 128
+payload bytes per element. A client update carries an 8-bit handler,
+16-bit element index, 16-bit byte length, and the element bytes. The
+reliable channel 0 server reply carries the same handler, the 16-bit
+owner network ID, a 32-bit element index, a 32-bit byte length, and
+the element bytes. Multibyte fields are little-endian. The server
+meters input per peer at 75 updates per second with a burst of 125.
+
+Each routing bucket holds independent elements. The first update with a
+nonempty payload assigns ownership to the submitting client. A zero-byte
+update by the owner or an owner disconnect releases the element. Pinned
+FXServer sends only elements with a live owner, so release does not
+emit a standalone packet. The server replays live elements to late peers
+in the bucket and discards data for empty buckets.
+
+The packet layouts and owner checks follow the pinned
+[declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/ArrayUpdate.h)
+and [server handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L4166-L4348).
+The local ENet test covers a binary element, bucket isolation, late replay,
+and replacement after the owner leaves. A focused test covers release,
+rejected foreign writes, the burst, and retry after a failed enqueue.
+Stock runtime and the GTA V array consumer still need comparison.

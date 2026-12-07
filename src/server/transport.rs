@@ -19,7 +19,9 @@ use tokio::{
 
 use super::{
     discovery::Discovery,
-    onesync::{GAME_EVENT_MESSAGE, OneSync, control, pistol, state_bags::SentBags},
+    onesync::{
+        ARRAY_UPDATE_MESSAGE, GAME_EVENT_MESSAGE, OneSync, control, pistol, state_bags::SentBags,
+    },
     script_events::{ClientEvent, EventBudget, GameEvents, ServerEvent, split_client_event},
     sessions::{PlayerSnapshot, Sessions},
 };
@@ -422,6 +424,8 @@ impl GameHost {
                 }
             } else if kind == packet_type("gameStateNAck") {
                 onesync.nack(source, packet);
+            } else if kind == packet_type(ARRAY_UPDATE_MESSAGE) {
+                onesync.receive_array_update(source, body);
             }
         }
     }
@@ -804,6 +808,7 @@ impl GameHost {
         }
         if let Some(onesync) = &mut self.onesync {
             let now = control::clock_millis();
+            onesync.prune_arrays();
             for (id, grid) in onesync.population_updates(now) {
                 if let Some((&peer, _)) = self
                     .peers
@@ -824,6 +829,10 @@ impl GameHost {
                         let _ = connection.send(DATA_CHANNEL, &Packet::always_unreliable(data));
                     }
                 }
+                onesync.send_array_updates(player.id, |payload| {
+                    let packet = message(ARRAY_UPDATE_MESSAGE, &[payload]);
+                    connection.send(GAME_CHANNEL, &packet).is_ok()
+                });
                 for update in onesync.state_bag_updates(player.id, &mut state.sent_bags) {
                     let packet = message("msgStateBag", &[&update.payload]);
                     if connection.send(GAME_CHANNEL, &packet).is_ok() {
@@ -1221,6 +1230,87 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn routes_onesync_arrays_to_late_peers_in_their_bucket() {
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await.unwrap();
+        let server_address = server.local_addr().unwrap();
+        let sessions = Sessions::new(3);
+        let tokens: Vec<_> = (1..=3)
+            .map(|guid| {
+                sessions
+                    .admit(local.into(), guid, format!("Peer {guid}"))
+                    .unwrap()
+            })
+            .collect();
+        let world = crate::server::onesync::ScriptWorld::default();
+        let mut onesync = OneSync::for_test(3);
+        onesync.set_script_world(world.clone());
+        let task = tokio::spawn(
+            Transport::new(sessions)
+                .with_onesync(Some(onesync))
+                .run(server, Discovery::new("OneSync", "", "", "3".into(), 0)),
+        );
+
+        let (mut owner, owner_peer) = connect_client(server_address, &tokens[0], 1).await;
+        next_kind(&mut owner, HANDSHAKE).await;
+        let (mut other, _) = connect_client(server_address, &tokens[1], 2).await;
+        next_kind(&mut other, HANDSHAKE).await;
+        assert_eq!(world.set_player_bucket(2, 7), Some(0));
+
+        let kind = packet_type(ARRAY_UPDATE_MESSAGE);
+        owner
+            .peer_mut(owner_peer)
+            .send(
+                GAME_CHANNEL,
+                &message(ARRAY_UPDATE_MESSAGE, &[&[4, 49, 0, 3, 0], b"a\0b"]),
+            )
+            .unwrap();
+        owner.flush();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), next_kind(&mut other, kind))
+                .await
+                .is_err()
+        );
+        let (mut late, late_peer) = connect_client(server_address, &tokens[2], 3).await;
+        next_kind(&mut late, HANDSHAKE).await;
+        let (channel, update) = next_kind(&mut late, kind).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        assert_eq!(
+            read_message(update.data()).unwrap().1,
+            [4, 1, 0, 49, 0, 0, 0, 3, 0, 0, 0, b'a', 0, b'b']
+        );
+
+        assert_eq!(world.set_player_bucket(2, 0), Some(7));
+        let (_, update) = next_kind(&mut other, kind).await;
+        assert_eq!(read_message(update.data()).unwrap().1[11..], *b"a\0b");
+        owner
+            .peer_mut(owner_peer)
+            .send(GAME_CHANNEL, &message("msgIQuit", &[b"Leaving\0"]))
+            .unwrap();
+        owner.flush();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while world.player_bucket(1).is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        late.peer_mut(late_peer)
+            .send(
+                GAME_CHANNEL,
+                &message(ARRAY_UPDATE_MESSAGE, &[&[4, 49, 0, 1, 0, 42]]),
+            )
+            .unwrap();
+        late.flush();
+        let (_, replacement) = next_kind(&mut other, kind).await;
+        assert_eq!(
+            read_message(replacement.data()).unwrap().1,
+            [4, 3, 0, 49, 0, 0, 0, 1, 0, 0, 0, 42]
+        );
+        task.abort();
     }
 
     #[tokio::test]
