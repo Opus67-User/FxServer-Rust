@@ -12,6 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
@@ -35,10 +37,43 @@ pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
 
 pub(crate) type SharedStartupState = Arc<RwLock<StartupState>>;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ConvarMode {
+    Plain,
+    ServerInfo,
+    Replicated,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PlayersToken(Option<[u8; 32]>);
+
+impl std::fmt::Debug for PlayersToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PlayersToken")
+    }
+}
+
+impl PlayersToken {
+    pub(crate) fn new(token: &str) -> Self {
+        Self((!token.is_empty()).then(|| Sha256::digest(token.as_bytes()).into()))
+    }
+
+    fn matches(self, token: &str) -> bool {
+        self.0.is_some_and(|expected| {
+            !token.is_empty() && bool::from(expected.ct_eq(Sha256::digest(token).as_slice()))
+        })
+    }
+}
+
 pub(crate) struct StartupState {
     convars: HashMap<Vec<u8>, Vec<u8>>,
     convar_names: HashMap<Vec<u8>, Vec<u8>>,
     server_info: HashMap<Vec<u8>, Vec<u8>>,
+    status_revision: u64,
+    replicated: HashSet<Vec<u8>>,
+    replication_revision: u64,
+    convar_readers: HashMap<Vec<u8>, HashSet<String>>,
+    players_token: PlayersToken,
 }
 
 impl StartupState {
@@ -46,6 +81,7 @@ impl StartupState {
         let convars: HashMap<_, _> = config
             .startup_convars()
             .into_iter()
+            .filter(|(name, _)| !private_convar(name))
             .map(|(name, value)| (name.into_bytes(), value.into_bytes()))
             .collect();
         let server_info: HashMap<_, _> = SERVER_INFO_CONVARS
@@ -67,6 +103,11 @@ impl StartupState {
             convars,
             convar_names,
             server_info,
+            status_revision: 0,
+            replicated: HashSet::new(),
+            replication_revision: 0,
+            convar_readers: HashMap::new(),
+            players_token: config.players_token,
         }))
     }
 
@@ -111,6 +152,17 @@ impl StartupState {
             return None;
         }
         self.convars.insert(normalized.clone(), value);
+        if self.server_info.contains_key(&normalized)
+            || matches!(
+                normalized.as_slice(),
+                b"sv_hostname" | b"gametype" | b"mapname"
+            )
+        {
+            self.status_revision += 1;
+        }
+        if self.replicated.contains(&normalized) {
+            self.replication_revision += 1;
+        }
         let name = self
             .convar_names
             .entry(normalized)
@@ -121,10 +173,87 @@ impl StartupState {
     pub(crate) fn set_server_info(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let changed = self.set_convar(name, value);
-        self.server_info
-            .entry(normalized)
-            .or_insert_with(|| name.to_vec());
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.server_info.entry(normalized)
+        {
+            entry.insert(name.to_vec());
+            self.status_revision += 1;
+        }
         changed
+    }
+
+    pub(crate) fn status_revision(&self) -> u64 {
+        self.status_revision
+    }
+
+    pub(crate) fn set_players_token(&mut self, token: PlayersToken) {
+        self.players_token = token;
+    }
+
+    pub(crate) fn authorizes_players_view(&self, token: &str) -> bool {
+        self.players_token.matches(token)
+    }
+
+    pub(crate) fn update_convar(
+        &mut self,
+        name: &[u8],
+        value: &[u8],
+        mode: ConvarMode,
+    ) -> Option<Vec<u8>> {
+        if std::str::from_utf8(name).is_ok_and(private_convar) {
+            return None;
+        }
+        match mode {
+            ConvarMode::Plain => self.set_convar(name, value),
+            ConvarMode::ServerInfo => self.set_server_info(name, value),
+            ConvarMode::Replicated => {
+                let changed = self.set_convar(name, value);
+                let normalized = name.to_ascii_lowercase();
+                if self.convars.contains_key(&normalized) && self.replicated.insert(normalized) {
+                    self.replication_revision += 1;
+                }
+                changed
+            }
+        }
+    }
+
+    pub(crate) fn replication_revision(&self) -> u64 {
+        self.replication_revision
+    }
+
+    pub(crate) fn replicated_convars(&self) -> BTreeMap<String, String> {
+        self.replicated
+            .iter()
+            .filter_map(|key| {
+                let name = std::str::from_utf8(self.convar_names.get(key)?).ok()?;
+                let value = std::str::from_utf8(self.convars.get(key)?).ok()?;
+                Some((name.to_owned(), value.to_owned()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn grant_convar_read(&mut self, resource: &str, name: &[u8]) {
+        self.convar_readers
+            .entry(name.to_ascii_lowercase())
+            .or_default()
+            .insert(resource.to_owned());
+    }
+
+    pub(crate) fn can_read_convar(&self, resource: Option<&str>, name: &[u8]) -> bool {
+        if self.convar_readers.is_empty() {
+            return true;
+        }
+        let readers = if name.iter().any(u8::is_ascii_uppercase) {
+            self.convar_readers.get(&name.to_ascii_lowercase())
+        } else {
+            self.convar_readers.get(name)
+        };
+        readers.is_none_or(|readers| resource.is_some_and(|resource| readers.contains(resource)))
+    }
+
+    pub(crate) fn script_convar(&self, resource: &str, name: &[u8]) -> Option<&[u8]> {
+        self.can_read_convar(Some(resource), name)
+            .then(|| self.convar(name))
+            .flatten()
     }
 
     pub(crate) fn server_info(&self) -> BTreeMap<String, String> {
@@ -155,6 +284,8 @@ pub(crate) struct ServerConfig {
     pub(crate) bind: SocketAddr,
     pub(crate) tcp_endpoints: Vec<SocketAddr>,
     pub(crate) udp_endpoints: Vec<SocketAddr>,
+    #[serde(skip)]
+    players_token: PlayersToken,
     pub(crate) local_game: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
@@ -179,6 +310,7 @@ impl Default for ServerConfig {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
             tcp_endpoints: Vec::new(),
             udp_endpoints: Vec::new(),
+            players_token: PlayersToken(None),
             local_game: false,
             local_onesync: false,
             local_onesync_population: false,
@@ -229,6 +361,14 @@ impl ServerConfig {
             .with_context(|| format!("cannot read configuration {}", path.display()))?;
         let mut config: Self = toml::from_str(&contents)
             .with_context(|| format!("cannot parse configuration {}", path.display()))?;
+        config.convars.retain(|name, value| {
+            if name.eq_ignore_ascii_case("sv_playersToken") {
+                config.players_token = PlayersToken::new(value);
+                false
+            } else {
+                true
+            }
+        });
         config
             .validate()
             .with_context(|| format!("invalid configuration {}", path.display()))?;
