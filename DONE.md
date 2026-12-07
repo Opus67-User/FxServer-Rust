@@ -118,6 +118,13 @@ claiming an item.
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 
+### State bags
+
+[Two-client comparison fixture and rate trials](docs/onesync-lua-gameplay.md#live-state-bag-comparison-fixture)
+
+- [x] Compare client-originated V2 state bag writes, ownership changes, and rate-limit outcomes against FXServer 38781 with two GTA V Legacy 3889 clients. The legacy ingress check uses local ENet coverage. The project owner closed the live legacy comparison because the test clients negotiate V2. [Live state bag comparison](docs/onesync-lua-gameplay.md#live-state-bag-comparison-fixture)
+- [x] Compare live entity and player bags, filters, callback order, scope replay and deletion with stock. Both runtimes produced the same 19 ordered records with two GTA V Legacy 3889 clients. [Live state bag comparison](docs/onesync-lua-gameplay.md#live-state-bag-comparison-fixture)
+
 ### Network events and voice
 
 - [x] Run opt-in local TLS Mumble control and tunneled channel audio for admitted players. Verify channels, mute changes, and reconnect cleanup. [Local voice evidence](docs/local-mumble-voice.md)

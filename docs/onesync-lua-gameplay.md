@@ -413,8 +413,78 @@ over-budget peer with the state bag overflow message.
 V2 write and deletion, reliable outbound legacy packets, binary data with
 an embedded NUL, the Lua callback's slot and previous value, global and
 other-player isolation, stale ownership, session and entity ID reuse,
-live strict mode, and limiter refill. A new Windows FXServer 38781
-comparison with GTA V Legacy 3889 clients remains open.
+live strict mode, and limiter refill. The
+[live comparison](#live-state-bag-comparison-fixture) verifies V2 with
+Windows FXServer 38781. Legacy ingress is covered by the local ENet test.
+
+## Live state bag comparison fixture
+
+Use the [state bag probe resource](../tests/fixtures/onesync-state-bags/)
+with an isolated Rust OneSync server and a registered Windows FXServer
+38781 instance. Match the loopback configuration, game build 3889, a
+two-slot OneSync server, disabled ambient population and normal initial
+player spawning. Set `sv_stateBagStrictMode` to false. Use the same
+two GTA V Legacy 3889 clients for each run. Start stock with
+`+set onesync on +set onesync_population false`, and set
+`local_onesync_population = false` on Rust. In the temporary stock resource,
+copy `src/server/client_resources/spawn.lua` and declare it before `client.lua`
+in the manifest. Rust includes the same spawn script with its local game
+resources. Supply the stock registration key through `CFX_BENCH_LICENSE_KEY`
+and the temporary configuration outside the checkout. The Rust startup test uses
+`tests/state-bag-probe.toml` and validates that the server registrations
+complete and the client script compiles.
+
+After both clients spawn, the probe moves one player out of scope before
+creating an automobile. The other player gets initial entity ownership.
+The probe compares state delivery to the owner, replay on bucket entry,
+attempted non-owner writes, accepted owner writes, ownership migration,
+another scope reentry, and state and entity removal. The server logs
+each matching callback's registration label, bag type, key, new and
+previous values, reserved argument type and replication flag. A decoy
+key and the player bag exercise both filters. The entity filter is
+removed before deletion. The probe checks the server readback and asks the
+clients to confirm the visible values. It records whether the attempted non-owner calls returned normally
+and separately checks the server readback.
+
+Require `STATE-BAG-PROBE|complete|state` in both server logs and check
+for `STATE-BAG-PROBE|failed|` or Lua errors. Compare the ordered
+`STATE-BAG-PROBE|change|`, `|write|` and `|visibility|` server
+records, which omit run-specific IDs. Compare client records by named
+step because the clients can log at different times.
+
+For each rate trial, use a fresh server and client session and wait for
+the state probe to complete before entering `statebag_probe_rate 100`
+in the server console. Lower `rateLimiter_stateBag_burst` and its
+refill rate to expose soft drops while allowing the trial to stay below
+the flood threshold. For a separate flood trial, use
+`statebag_probe_rate 250` with the stock default rates. Compare the
+accepted callback count, the connection outcome and the disconnect reason.
+Keep client writes and the server tick settings equivalent and retain
+the raw packet traces if the accepted counts differ. The client sends
+distinct keys so that key reuse cannot hide writes from the count.
+
+Windows FXServer 38781 and Rust produced the same 19 ordered server
+records with two GTA V Legacy 3889 clients. This includes the startup
+and completion markers, ten callbacks and seven case results. Both clients
+confirmed deletion, and the observer received scope replay and wrote as
+the new entity owner. A second Rust run produced the same trace.
+[Matched trace](../tests/fixtures/onesync-state-bags/live_expected.log)
+
+In the default-limiter trial, both servers accepted 125 of the 250
+attempted V2 writes and disconnected the sender. Both clients displayed
+`Reliable state bag packet overflow.` as the disconnect reason. Stock
+also reported the reason through the server Lua `playerDropped` event.
+The Rust comparison used the client log for the disconnect reason.
+The separately configured soft-limit run was outside this comparison.
+
+The GTA V Legacy 3889 clients negotiated V2 for client-originated writes.
+The project owner closed the live legacy comparison because the available
+clients send V2. The checked Rust ENet test sends both packet layouts,
+checks that only the valid V2 write reaches Lua, verifies callback order
+for bag and key filters and checks the outbound legacy write and deletion.
+The limiter
+test separately verifies independent packet-format budgets and strict
+mode. Use `cargo test --locked state_bag` to run the local checks.
 
 ## Reproduce with two Windows clients
 

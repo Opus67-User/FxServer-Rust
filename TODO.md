@@ -51,11 +51,6 @@ claiming an item.
 - [ ] Compare GTA V network array updates with stock clients. Local ENet tests covered late join, binary payloads, bucket isolation and release on disconnect. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Expand the OneSync RPC bridge beyond entity transforms and `CreateVehicle`. [Transform payload and owner tests](docs/onesync-transform-rpc.md) Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
 
-### State bags
-
-- [ ] Compare legacy and V2 client-originated state bag writes, ownership changes and stock rate-limit outcomes with real clients. [Local ENet and Lua verification](docs/onesync-lua-gameplay.md#client-state-bag-writes)
-- [ ] Compare live entity and player bags, filters, callback order, scope replay and deletion with stock. [Stock global callback baseline](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
-
 ### Network events and voice
 
 - [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. Compare additional callback families, request-control policy and blocking options with stock clients. [Local cancellable event verification](docs/onesync-game-events.md)
