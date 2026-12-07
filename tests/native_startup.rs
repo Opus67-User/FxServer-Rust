@@ -249,6 +249,19 @@ fn starts_the_live_state_bag_probe_and_compiles_its_client_script() -> Result<()
 }
 
 #[test]
+fn matches_stock_resource_start_and_stop_from_lua() -> Result<()> {
+    check_reference_records(
+        "resource-control.toml",
+        "RESOURCE-CONTROL|",
+        include_str!("fixtures/resource-control-stock.txt"),
+        &[
+            "native 0000000029b440dc: Argument at index 0 was null.",
+            "native 0000000021783161: Argument at index 0 was null.",
+        ],
+    )
+}
+
+#[test]
 fn matches_stock_structured_trace_lua_results_without_a_listener() -> Result<()> {
     check_reference_records(
         "structured-trace.toml",

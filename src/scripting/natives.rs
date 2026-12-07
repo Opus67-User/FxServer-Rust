@@ -128,6 +128,9 @@ pub(super) fn register(
         &resources.convar_listeners,
         &resources.references,
     )?;
+    raw_bindings.extend(resources::register_lifecycle(
+        lua, &globals, resource, &resources,
+    )?);
     raw_bindings.extend([
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
@@ -217,8 +220,11 @@ mod tests {
         let catalog = ResourceCatalog::discover(&resources)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
         let globals = runtime
+            .lifecycle
             .resources
+            .borrow()
             .first()
+            .cloned()
             .context("native checklist probe resource did not start")?
             ._lua
             .globals();

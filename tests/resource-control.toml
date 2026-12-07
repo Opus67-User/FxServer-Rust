@@ -1,0 +1,3 @@
+bind = "127.0.0.1:0"
+resources_dir = "fixtures/resource_control"
+start_resources = ["resource_control"]

@@ -4,7 +4,43 @@ use mlua::{Function, Lua, LuaString, Table};
 
 use crate::scripting::ScriptResources;
 
-use super::arguments::{c_string, scalar_argument};
+use super::arguments::{c_string, scalar_argument, string_argument};
+
+pub(super) const START_RESOURCE: i64 = 0x29b4_40dc;
+pub(super) const STOP_RESOURCE: i64 = 0x2178_3161;
+
+pub(super) fn register_lifecycle(
+    lua: &Lua,
+    globals: &Table,
+    resource: &str,
+    resources: &ScriptResources,
+) -> mlua::Result<[(i64, Function); 2]> {
+    let dispatch = |hash, name, running| -> mlua::Result<(i64, Function)> {
+        let owner = resource.to_owned();
+        let lifecycle = resources.lifecycle.borrow().clone();
+        let raw = lua.create_function(move |_, input: Option<LuaString>| {
+            let input = input.ok_or_else(|| {
+                mlua::Error::runtime(format!("native {hash:016x}: Argument at index 0 was null."))
+            })?;
+            let bytes = input.as_bytes();
+            let success = std::str::from_utf8(c_string(&bytes))
+                .ok()
+                .zip(lifecycle.upgrade())
+                .is_some_and(|(target, lifecycle)| lifecycle.set_running(&owner, target, running));
+            Ok(i32::from(success))
+        })?;
+        let named = lua
+            .load("local raw, convert = ...; return function(name) local result = raw(convert(name)); if result == 0 then return false end; return result end")
+            .set_name("Resource lifecycle native")
+            .call::<Function>((&raw, string_argument(lua)?))?;
+        globals.raw_set(name, named)?;
+        Ok((hash, raw))
+    };
+    Ok([
+        dispatch(START_RESOURCE, "StartResource", true)?,
+        dispatch(STOP_RESOURCE, "StopResource", false)?,
+    ])
+}
 
 pub(super) fn register(
     lua: &Lua,
