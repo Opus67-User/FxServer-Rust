@@ -136,6 +136,25 @@ game resources. Connect the 3889 client and compare the two `COORDS-LIVE`
 records with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-coordinates/)
 
+## Ped and vehicle health
+
+The health natives read accepted GTA V 3889 clone snapshots. Ped and player
+clones provide health, maximum health, armour, cause of death, and the
+network ID of the damage source. An update that omits maximum health
+retains the last accepted maximum. Damage and death source queries map
+the current network ID to a script handle. Death source requires zero
+ped health.
+
+Automobile and bike clones provide aggregate, engine, petrol tank, and
+body health. The tyre query checks the replicated burst or rim status for
+the selected slot. The Lua names and hash forms read the same snapshots.
+
+The Windows FXServer 38781 startup probe matched twelve ordered default
+records including completion. The Rust replication test exercises useful
+nonzero cases, including a signed engine result, retained ped maximum,
+armour, a vehicle damage source, and separate burst and rim statuses.
+[Fixture and stock records](../tests/fixtures/onesync-entity-health/)
+
 ## Entity model, population type, and first owner
 
 The Lua names and hash bindings read the model and population type from the

@@ -74,6 +74,7 @@ local function convert_result(hash, result, declared_type, requested_type)
     elseif declared_type == "float" then
         word = float_bits(result)
     elseif declared_type == "int32" or declared_type == "float_bits" then
+        if word == true then word = 1 end
         word = word & 0xffffffff
     elseif declared_type == "void" and word ~= 0 then
         word = 0xdeadbeef7fedcafe
