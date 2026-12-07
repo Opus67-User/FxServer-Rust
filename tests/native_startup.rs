@@ -249,6 +249,16 @@ fn starts_the_live_state_bag_probe_and_compiles_its_client_script() -> Result<()
 }
 
 #[test]
+fn matches_stock_host_id_results_before_host_election() -> Result<()> {
+    check_reference_records(
+        "legacy-host-id.toml",
+        "HOST-ID-PROBE|",
+        include_str!("fixtures/legacy-host-id-stock.txt"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_structured_trace_lua_results_without_a_listener() -> Result<()> {
     check_reference_records(
         "structured-trace.toml",

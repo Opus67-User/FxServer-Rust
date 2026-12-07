@@ -1096,6 +1096,31 @@ cross-runtime frames remain pending. For externally supplied frames,
 Rust defaults an omitted line to zero and bounds the formatted trace
 by the Lua VM memory limit.
 
+### Legacy host ID
+
+`GetHostId` and canonical hash `0x5F70F5A3` read the current legacy host
+from the player registry. The ID is a decimal string. Binding the host
+entry to its session lifetime clears the lookup when that session ends
+and prevents reused player IDs from reviving an old host.
+[Pinned player native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp)
+
+With no connected host, Windows FXServer 38781 and Rust matched all
+three Lua calls and the completion marker from
+`tests/fixtures/legacy_host_id/`. The named call and the hash with
+`ResultAsString` each return one nil. The default hash call returns
+one false. Run the same resource on stock with OneSync disabled and
+use `cargo run --locked -- tests/legacy-host-id.toml` for Rust.
+
+Four more records matched during legacy host migration with two admitted
+loopback ENet peers on each runtime. The Lua name and string-result hash
+agreed when the first peer was elected, when it disconnected and the host
+cleared, and when the second peer took over with a different net ID. Run
+with `host_probe_live=1`, OneSync disabled, and room for two clients. Set
+`FX_ADMIN_TCP` and `FX_ADMIN_UDP` to the loopback listeners and run
+`cargo test --locked --test server_administration drives_host_id_comparison_peers -- --ignored`.
+Compare the `HOST-ID-LIVE|` lines. The Rust transport regression also
+checks host cleanup after shutdown.
+
 ### Player roster
 
 `GetNumPlayerIndices` refreshes a server-wide snapshot of connected players.

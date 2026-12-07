@@ -1,0 +1,4 @@
+HOST-ID-PROBE|named|1|nil
+HOST-ID-PROBE|hash-default|1|false
+HOST-ID-PROBE|hash-string|1|nil
+HOST-ID-PROBE|done

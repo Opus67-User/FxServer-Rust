@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 210 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 211 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -249,6 +249,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetGamePool`
 - [x] `GetGameTimer`
 - [x] `GetHashKey`
+- [x] `GetHostId`
 - [x] `GetInstanceId`
 - [x] `GetInvokingResource`
 - [x] `GetIsVehicleEngineRunning`

@@ -172,6 +172,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xe8ea_a18b, "GetGameName", "", "string"),
     (0xa4ea_0691, "GetGameTimer", "", "int64"),
     (0x98ef_f6f1, "GetHashKey", "s", "int32"),
+    (super::players::HOST_ID_HASH, "GetHostId", "", "string"),
     (0x9f1c_4383, "GetInstanceId", "", "int32"),
     (0x4d52_fe5b, "GetInvokingResource", "", "string"),
     (

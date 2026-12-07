@@ -21,6 +21,7 @@ pub(crate) struct Sessions {
 
 struct Registry {
     slots: Vec<Option<Session>>,
+    legacy_host: Option<PlayerSnapshot>,
     order: RegistryOrder,
     connecting: HashMap<u32, ConnectingPlayer>,
     next_temporary_id: u32,
@@ -97,6 +98,7 @@ impl Sessions {
                 slots: std::iter::repeat_with(|| None)
                     .take(usize::from(capacity))
                     .collect(),
+                legacy_host: None,
                 order: RegistryOrder::new(),
                 connecting: HashMap::new(),
                 next_temporary_id: 0x1_0000,
@@ -108,6 +110,26 @@ impl Sessions {
     pub(super) fn with_voice(mut self, voice: Option<Voice>) -> Self {
         self.voice = voice;
         self
+    }
+
+    pub(super) fn set_legacy_host(&self, id: u16) {
+        let mut entries = self.live_entries();
+        entries.legacy_host = id
+            .checked_sub(1)
+            .and_then(|index| entries.slots.get(usize::from(index)))
+            .and_then(Option::as_ref)
+            .filter(|session| session.peer.is_some())
+            .map(|session| PlayerSnapshot {
+                id,
+                lifetime: Arc::downgrade(&session.lifetime),
+            });
+    }
+
+    pub(crate) fn legacy_host_id(&self) -> Option<u16> {
+        self.live_entries()
+            .legacy_host
+            .as_ref()
+            .and_then(PlayerSnapshot::id)
     }
 
     pub(crate) fn voice(&self) -> Option<&Voice> {

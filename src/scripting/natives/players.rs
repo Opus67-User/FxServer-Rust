@@ -5,6 +5,7 @@ use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::server::{PlayerSnapshot, Sessions};
 
+pub(super) const HOST_ID_HASH: i64 = 0x5f70_f5a3;
 pub(super) const GUID_HASH: i64 = 0xe52d_9680;
 pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
 pub(super) const PING_HASH: i64 = 0xff12_90d4;
@@ -53,6 +54,18 @@ fn script_player_id(bytes: &[u8]) -> Option<u32> {
 }
 
 pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua::Result<()> {
+    let roster = Rc::clone(players);
+    globals.raw_set(
+        "GetHostId",
+        lua.create_function(move |_, ()| {
+            Ok(roster
+                .sessions
+                .as_ref()
+                .and_then(Sessions::legacy_host_id)
+                .map(|id| id.to_string()))
+        })?,
+    )?;
+
     let roster = Rc::clone(players);
     globals.raw_set(
         "GetNumPlayerIndices",

@@ -1096,6 +1096,7 @@ impl GameHost {
             net_id: player.id,
             net_base,
         });
+        self.sessions.set_legacy_host(player.id);
         if self.trace_enabled {
             eprintln!("FiveM legacy host elected: player={}", player.id);
         }
@@ -3217,9 +3218,11 @@ end)
             .unwrap();
         assert_waiting(&mut second).await;
         assert_eq!(sessions.connected_players(), [(1, "First".into())]);
+        assert_eq!(sessions.legacy_host_id(), None);
 
         claim_host(&mut first, first_peer, 123);
         assert_host_change(&mut first, 1, 123).await;
+        assert_eq!(sessions.legacy_host_id(), Some(1));
         let (channel, second_handshake) = next_kind(&mut second, HANDSHAKE).await;
         assert_eq!(channel, GAME_CHANNEL);
         assert_eq!(second_handshake.data(), b"\x01\0\0\0 2 1 123 -1 -1");
@@ -3278,6 +3281,7 @@ end)
             .unwrap();
         first.flush();
         assert_host_change(&mut second, u16::MAX, u32::from(u16::MAX)).await;
+        assert_eq!(sessions.legacy_host_id(), None);
         let (channel, event) = next_kind(&mut second, packet_type("msgNetEvent")).await;
         assert_eq!(channel, GAME_CHANNEL);
         assert_player_event(&event, b"onPlayerDropped\0", 1, "First");
@@ -3286,9 +3290,11 @@ end)
 
         claim_host(&mut second, second_peer, 456);
         assert_host_change(&mut second, 2, 456).await;
+        assert_eq!(sessions.legacy_host_id(), Some(2));
 
         server_task.abort();
         assert!(server_task.await.unwrap_err().is_cancelled());
+        assert_eq!(sessions.legacy_host_id(), None);
     }
 
     #[tokio::test]
