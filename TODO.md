@@ -421,9 +421,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetVehicleCustomSecondaryColour`
 - [ ] `GetVehicleDashboardColour`
 - [ ] `GetVehicleDirtLevel`
-- [ ] `GetVehicleDoorLockStatus`
-- [ ] `GetVehicleDoorStatus`
-- [ ] `GetVehicleDoorsLockedForPlayer`
+- [x] `GetVehicleDoorLockStatus`
+- [x] `GetVehicleDoorStatus`
+- [x] `GetVehicleDoorsLockedForPlayer`
 - [x] `GetVehicleEngineHealth`
 - [ ] `GetVehicleExtraColours`
 - [ ] `GetVehicleFlightNozzlePosition`
@@ -432,7 +432,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetVehicleHomingLockonState`
 - [ ] `GetVehicleHornType`
 - [ ] `GetVehicleInteriorColour`
-- [ ] `GetVehicleLightsState`
+- [x] `GetVehicleLightsState`
 - [ ] `GetVehicleLivery`
 - [ ] `GetVehicleLockOnTarget`
 - [ ] `GetVehicleNeonColour`
@@ -495,7 +495,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `IsTrainCaboose`
 - [x] `IsVehicleEngineStarting`
 - [ ] `IsVehicleExtraTurnedOn`
-- [ ] `IsVehicleSirenOn`
+- [x] `IsVehicleSirenOn`
 - [x] `IsVehicleTyreBurst`
 - [ ] `IsVehicleWindowIntact`
 - [ ] `LoadPlayerCommerceData`

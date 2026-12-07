@@ -6,7 +6,9 @@ local pack_args, unpack_args = table.pack, table.unpack
 local pack_bytes, unpack_bytes, format, sub = string.pack, string.unpack, string.format, string.sub
 local pointers = setmetatable({}, {__mode = "k"})
 local zero_float_pointer = make_pointer()
+local zero_int_pointer = make_pointer()
 pointers[zero_float_pointer] = 0.0
+pointers[zero_int_pointer] = 0
 local to_number, iterate = tonumber, ipairs
 
 local function native_error(hash, message)
@@ -120,7 +122,8 @@ local function invoke_general(hash, ...)
     if outputs then
         for _, output in iterate(outputs) do
             local slot = output[1]
-            if sub(argument_types, slot, slot) == "p" then args[slot] = output end
+            local expected = sub(argument_types, slot, slot)
+            if expected == "p" or expected == "P" then args[slot] = output end
         end
     end
     local pointer_count = 0
@@ -130,6 +133,11 @@ local function invoke_general(hash, ...)
             args[index] = string_argument(args[index], hash, index - 1)
         elseif expected == "p" then
             if args[index] == nil or kind(args[index]) ~= "table" then
+                native_error(hash, format("arg[%d]: expected pointer", index - 1))
+            end
+            pointer_count = pointer_count + 1
+        elseif expected == "P" and args[index] ~= nil then
+            if kind(args[index]) ~= "table" then
                 native_error(hash, format("arg[%d]: expected pointer", index - 1))
             end
             pointer_count = pointer_count + 1
@@ -145,8 +153,12 @@ local function invoke_general(hash, ...)
     else
         local values = pack_args(handler(args[1]))
         result = values[1]
-        for index = 2, #argument_types do
-            args[index][2] = values[index]
+        if pointer_count == #argument_types - 1 then
+            for index = 2, #argument_types do
+                if values[index] ~= nil or sub(argument_types, index, index) == "p" then
+                    args[index][2] = values[index]
+                end
+            end
         end
     end
     local returned = {}
@@ -171,6 +183,14 @@ return {
     ResultAsObject = function() end,
     ResultAsObject2 = function() return result_object end,
     ReturnResultAnyway = function() return return_anyway end,
+    PointerValueInt = function() return zero_int_pointer end,
+    PointerValueIntInitialized = function(value)
+        local pointer = make_pointer()
+        local word = to_integer(value) or 0
+        word = word & 0xffffffff
+        pointers[pointer] = word >= 0x80000000 and word - 0x100000000 or word
+        return pointer
+    end,
     PointerValueFloat = function() return zero_float_pointer end,
     PointerValueFloatInitialized = function(value)
         local pointer = make_pointer()

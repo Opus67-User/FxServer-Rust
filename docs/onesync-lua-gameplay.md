@@ -293,6 +293,21 @@ Start stock with `+set onesync on +set onesync_population false` and set
 records with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-bucket-lockdown/)
 
+## Vehicle doors, siren, and lights
+
+The Lua door and siren queries read accepted automobile and bike state,
+including the selected door position, the lock status, and a lock for
+all players. The per-player lock native follows the stock all-players
+condition. The lights native returns the main result and two integer
+states, with hash dispatch supporting the corresponding integer pointers.
+
+The Windows FXServer 38781 startup probe matched nine ordered records.
+For an empty handle, the lights native returns a false result and keeps
+the initial values of caller-provided pointers. The Rust replication
+fixture exercises nonzero door positions, a lock for all players, an
+active siren, one enabled light, and the named and hash result forms.
+[Fixture and stock records](../tests/fixtures/onesync-vehicle-doors/)
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in

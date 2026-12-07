@@ -99,6 +99,18 @@ if #peds > 0 then
     assert(GetPedInVehicleSeat(car, -1) == peds[2] and raw(0x388FDE9A, car, -1, integer) == peds[2])
     assert(GetLastPedInVehicleSeat(car, -1) == peds[2] and raw(0xF7C6792D, car, -1, integer) == peds[2])
     assert(GetPedInVehicleSeat(car, -3) == 0 and GetPedInVehicleSeat(car, 30) == 0)
+    assert(GetVehicleDoorLockStatus(car) == 2 and raw(0x0D72CEF2, car, integer) == 2)
+    assert(GetVehicleDoorsLockedForPlayer(car) == 1 and raw(0x1DC50247, car, integer) == 1)
+    assert(IsVehicleSirenOn(car) == 1 and raw(0x25EB5873, car, integer) == 1)
+    assert(GetVehicleDoorStatus(car, 0) == 7 and raw(0x6E35C49C, car, 0, integer) == 7)
+    assert(GetVehicleDoorStatus(car, 5) == 3 and GetVehicleDoorStatus(car, 1) == 0)
+    assert(GetVehicleDoorStatus(car, -1) == 0 and GetVehicleDoorStatus(car, 7) == 0)
+    local returned, on, high = GetVehicleLightsState(car)
+    assert(returned == 1 and on == 1 and high == 0)
+    local pointer = Citizen.PointerValueIntInitialized
+    returned, on, high = raw(0x7C278621, car, pointer(12), pointer(34), integer)
+    assert(returned == 1 and on == 1 and high == 0)
+    assert(raw(0x7C278621, car, pointer(12)) == 12)
     assert(GetEntityFromStateBagName('entity:' .. NetworkGetNetworkIdFromEntity(vehicles[1])) == vehicles[1])
     SetConvar('entity_pool_verified', '1')
 end

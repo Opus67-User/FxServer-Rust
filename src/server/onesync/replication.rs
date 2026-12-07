@@ -14,6 +14,7 @@ use super::{
 
 mod health;
 mod schemas;
+mod vehicle_state;
 use super::world::{
     Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, VehicleSeat,
 };
@@ -1042,14 +1043,8 @@ impl SyncTree {
             let previous = self.flags.script_hash.unwrap_or_default();
             self.flags.script_hash = Some(hash.map_or(previous, |value| value as u32));
         }
-        if let Some(mut bits) = vehicle.and_then(reader)
-            && let Some(radio) = bits.read(7)
-            && let Some(state) = bits.read(5)
-        {
-            self.flags.radio_station = radio as u8;
-            self.flags.engine_running = state & 8 != 0;
-            self.flags.engine_starting = state & 4 != 0;
-            self.flags.handbrake = state & 1 != 0;
+        if let Some(bits) = vehicle.and_then(reader) {
+            vehicle_state::update(bits, &mut self.flags);
         }
     }
 
@@ -2064,6 +2059,24 @@ mod tests {
         let mut game_state = BitOutput::default();
         game_state.write(7, 26);
         game_state.write(5, 0b01001);
+        game_state.write(3, 0);
+        game_state.write(1, 1);
+        game_state.write(1, 1);
+        game_state.write(4, 1);
+        game_state.write(5, 2);
+        game_state.write(14, 0);
+        game_state.write(7, 0b010_0001);
+        game_state.write(4, 7);
+        game_state.write(4, 3);
+        game_state.write(8, 0);
+        game_state.write(8, 0);
+        game_state.write(3, 0);
+        game_state.write(2, 0b10);
+        game_state.write(22, 0);
+        game_state.write(30, 0);
+        game_state.write(2, 0);
+        game_state.write(1, 1);
+        game_state.write(32, u32::MAX as usize);
         vehicle_tree.nodes[5] = Some(NodeData {
             bits: game_state.bytes,
             len: game_state.offset,
