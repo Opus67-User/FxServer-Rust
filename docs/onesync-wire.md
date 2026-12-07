@@ -28,3 +28,20 @@ The expected SHA-256 is
 The applicable terms for upstream files are stated in the
 [CitizenFX license](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/LICENSE).
 This repository contains the verification digest and its own codec implementation.
+
+## Regular resource event limits
+
+An admitted peer gets 50 client-to-server Lua events per second with a
+burst of 200. While that first bucket is empty, excess events use the
+75-per-second flood allowance with a burst of 300. Exhausting both
+buckets disconnects the peer. Accepted events also consume the byte
+allowance of 128 KiB per second with a burst of 384 KiB, counting the
+name without its terminator plus the payload. Overrunning the byte
+allowance disconnects the peer immediately. Rust retains its existing
+application event name cap.
+
+The constants and outcomes follow the
+[pinned server event handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/ServerEventPacketHandler.cpp).
+Local checks exercise the two count buckets, byte accounting and a
+two-peer ENet session where the over-limit peer is the only one removed.
+Stock executable comparison and limiter convar overrides remain open.
