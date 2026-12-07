@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use mlua::{Error, Lua, LuaString, Table, Value};
+use mlua::{Error, Function, Lua, LuaString, Table, Value};
 
 use super::{
     arguments::{c_string, scalar_argument, string_argument},
@@ -12,6 +12,8 @@ use crate::{
     scripting::{ScriptResources, administration::invalid_argument},
     server::{ScriptEntity, ScriptWorld, ServerEvent},
 };
+
+pub(super) const VEHICLE_LIGHTS: u32 = 0x7c27_8621;
 
 fn entity(world: Option<&ScriptWorld>, handle: i32) -> mlua::Result<Option<ScriptEntity>> {
     match (world, handle) {
@@ -28,10 +30,35 @@ pub(super) fn register(
     globals: &Table,
     resources: &Rc<ScriptResources>,
     resource: &str,
-) -> mlua::Result<()> {
+) -> mlua::Result<Function> {
     let world = &resources.world;
     let events = &resources.events;
     let send = resources.server_events.clone();
+    let read = world.clone();
+    let slot = scalar_argument(lua, VEHICLE_LIGHTS)?;
+    let vehicle_lights = lua.create_function(move |_, handle: Value| {
+        let handle = slot.call::<i32>(handle)?;
+        Ok(match entity(read.as_ref(), handle)? {
+            Some(entity) => {
+                let [lights, high_beams] = entity.flags.lights.map(i32::from);
+                (1, Some(lights), Some(high_beams))
+            }
+            None => (0, None, None),
+        })
+    })?;
+    let lights = vehicle_lights.clone();
+    globals.raw_set(
+        "GetVehicleLightsState",
+        lua.create_function(move |_, handle: Value| {
+            let (result, on, high): (i32, Option<i32>, Option<i32>) = lights.call(handle)?;
+            let result = if result == 0 {
+                Value::Boolean(false)
+            } else {
+                int(result)
+            };
+            Ok((result, on.unwrap_or_default(), high.unwrap_or_default()))
+        })?,
+    )?;
     for (name, hash, query) in [
         (
             "GetEntityType",
@@ -66,6 +93,12 @@ pub(super) fn register(
         }),
         ("GetVehicleRadioStationIndex", 0x5703_7960, |entity| {
             i32::from(entity.flags.radio_station)
+        }),
+        ("GetVehicleDoorLockStatus", 0x0d72_cef2, |entity| {
+            i32::from(entity.flags.doors.lock)
+        }),
+        ("GetVehicleDoorsLockedForPlayer", 0x1dc5_0247, |entity| {
+            i32::from(entity.flags.doors.locked_for_all)
         }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
@@ -103,6 +136,9 @@ pub(super) fn register(
         ("GetVehicleHandbrake", 0x483b_013c, |entity| {
             entity.flags.handbrake
         }),
+        ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
+            entity.flags.doors.siren
+        }),
     ] {
         let read = world.clone();
         let slot = scalar_argument(lua, hash)?;
@@ -119,6 +155,25 @@ pub(super) fn register(
             })?,
         )?;
     }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x6e35_c49c)?;
+    globals.raw_set(
+        "GetVehicleDoorStatus",
+        lua.create_function(move |_, (handle, index): (Value, Value)| {
+            let handle = slot.call::<i32>(handle)?;
+            let index = if index.is_nil() {
+                -1
+            } else {
+                slot.call::<i32>(index)?
+            };
+            let position = entity(read.as_ref(), handle)?
+                .filter(|entity| entity.flags.doors.open != 0)
+                .and_then(|entity| entity.flags.doors.positions.get(index as usize).copied())
+                .unwrap_or_default();
+            Ok(i32::from(position))
+        })?,
+    )?;
 
     let registry = Rc::clone(resources);
     let slot = scalar_argument(lua, 0xb7f7_0784)?;
@@ -502,7 +557,7 @@ pub(super) fn register(
             },
         )?,
     )?;
-    Ok(())
+    Ok(vehicle_lights)
 }
 
 fn int(value: i32) -> Value {

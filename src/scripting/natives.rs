@@ -57,7 +57,7 @@ pub(super) fn register(
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     let polygon_raw = colshapes::register(lua, &globals, &resources.shapes)?;
     players::register(lua, &globals, &resources.players)?;
-    entities::register(lua, &globals, &resources, resource)?;
+    let vehicle_lights_raw = entities::register(lua, &globals, &resources, resource)?;
     resource_files::register(
         lua,
         &globals,
@@ -111,6 +111,7 @@ pub(super) fn register(
         (build_tasks::HASH, build_factory_raw),
         (administration::REGISTER, register_command_raw),
         (state_bags::ADD_HANDLER, add_bag_handler_raw),
+        (i64::from(entities::VEHICLE_LIGHTS), vehicle_lights_raw),
     ];
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
     let citizen: Table = globals.raw_get("Citizen")?;

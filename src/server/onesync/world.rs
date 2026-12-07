@@ -131,6 +131,17 @@ pub(crate) struct EntityFlags {
     pub(crate) engine_running: bool,
     pub(crate) engine_starting: bool,
     pub(crate) handbrake: bool,
+    pub(crate) doors: VehicleDoors,
+    pub(crate) lights: [bool; 2],
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VehicleDoors {
+    pub(crate) siren: bool,
+    pub(crate) lock: u8,
+    pub(crate) open: u8,
+    pub(crate) positions: [u8; 7],
+    pub(crate) locked_for_all: bool,
 }
 
 #[derive(Clone, Copy, Default)]
