@@ -638,12 +638,18 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         &config,
         "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nstart_resources = ['local_clothing']\n",
     )?;
+    fs::write(
+        directory.path().join("fileserver.cfg"),
+        "fileserver_add clothing https://substring.example.test/files\nfileserver_add local_.+ https://startup.example.test/files\n",
+    )?;
     let log_path = directory.path().join("stdout.log");
     let log = File::create(&log_path)?;
     let mut server = ServerProcess(
         Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
             .arg(config)
+            .args(["+exec", "fileserver.cfg"])
             .current_dir(directory.path())
+            .stdin(Stdio::piped())
             .stdout(log.try_clone()?)
             .stderr(log)
             .spawn()?,
@@ -743,6 +749,8 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         .find(|resource| resource["name"] == "local_clothing")
         .context("missing clothing resource")?;
     ensure!(custom["files"]["resource.rpf"].is_string());
+    ensure!(custom["fileServer"] == "https://startup.example.test/files");
+    ensure!(configuration["resources"][0].get("fileServer").is_none());
     let (status, clothing_archive) = request_http(
         address,
         "GET",
@@ -784,6 +792,32 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         "",
     )?;
     ensure!(missing == 404);
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(
+        input,
+        "fileserver_add local_clothing https://live.example.test/files; fileserver_remove local_.+"
+    )?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (_, updated) = request_http(
+            address,
+            "POST",
+            "/client",
+            &token_header,
+            "method=getConfiguration&resources=local_clothing",
+        )?;
+        let updated: Value = serde_json::from_slice(&updated)?;
+        let advertised = &updated["resources"][0];
+        if advertised["fileServer"] == "https://live.example.test/files" {
+            ensure!(advertised["files"] == custom["files"]);
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "file server update missing: {updated}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     Ok(())
 }
 

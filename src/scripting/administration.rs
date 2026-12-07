@@ -27,6 +27,9 @@ const BUILTINS: &[(&str, i32)] = &[
     ("add_convar_permission", 3),
     ("add_principal", 2),
     ("ensure", 1),
+    ("fileserver_add", 2),
+    ("fileserver_list", 0),
+    ("fileserver_remove", 1),
     ("list_aces", 0),
     ("list_principals", 0),
     ("quit", 0),
@@ -349,6 +352,30 @@ impl Administration {
             return;
         }
         match (name.as_str(), args.as_slice()) {
+            ("fileserver_add", [pattern, url]) => {
+                if let Err(error) = StartupState::write(&self.state)
+                    .file_servers
+                    .add(pattern, url)
+                {
+                    self.diagnostic(&format!(
+                        "Invalid file server pattern {pattern:?}: {error}\n"
+                    ));
+                }
+            }
+            ("fileserver_remove", [pattern]) => {
+                StartupState::write(&self.state)
+                    .file_servers
+                    .remove(pattern);
+            }
+            ("fileserver_list", []) => {
+                let state = StartupState::read(&self.state);
+                for (pattern, url) in state.file_servers.entries() {
+                    let line = format!("{pattern} -> {url}\n");
+                    if !self.capture_print(&line) {
+                        print!("{line}");
+                    }
+                }
+            }
             ("quit", [] | [""]) => self.queue(Effect::Quit("Quit command executed.".to_owned())),
             ("quit", [reason]) => self.queue(Effect::Quit((*reason).to_owned())),
             ("add_ace" | "remove_ace", [principal, object, access]) => {

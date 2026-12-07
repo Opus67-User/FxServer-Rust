@@ -71,6 +71,7 @@ pub(super) fn configuration(
     filter: Option<&str>,
     onesync: bool,
     custom: &CustomResources,
+    mappings: &crate::config::FileServers,
 ) -> Value {
     let requested = filter
         .unwrap_or_default()
@@ -95,6 +96,15 @@ pub(super) fn configuration(
             })
         })
         .chain(custom.configuration(&requested))
+        .map(|mut resource| {
+            if let Some(url) = resource["name"]
+                .as_str()
+                .and_then(|name| mappings.url(name))
+            {
+                resource["fileServer"] = Value::String(url.to_owned());
+            }
+            resource
+        })
         .collect::<Vec<_>>();
     json!({ "fileServer": file_server, "resources": resources })
 }
@@ -206,7 +216,9 @@ mod tests {
     #[test]
     fn configuration_hash_matches_the_archive_and_filters_use_stock_empty_segments() {
         let file_server = "http://127.0.0.1:30120/files";
-        let response = configuration(file_server, None, false, &CustomResources::default());
+        let custom = CustomResources::default();
+        let mappings = crate::config::FileServers::default();
+        let response = configuration(file_server, None, false, &custom, &mappings);
         let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME, &CustomResources::default()).unwrap();
         assert_eq!(response["fileServer"], file_server);
         assert_eq!(response["resources"][0]["name"], SPAWN_RESOURCE);
@@ -223,16 +235,11 @@ mod tests {
         assert_eq!(hash.len(), 40);
         assert_eq!(digest, Sha1::digest(&archive).as_slice());
         assert_eq!(
-            configuration(file_server, Some(""), false, &CustomResources::default()),
+            configuration(file_server, Some(""), false, &custom, &mappings),
             response
         );
         assert_eq!(
-            configuration(
-                file_server,
-                Some(";other"),
-                false,
-                &CustomResources::default()
-            ),
+            configuration(file_server, Some(";other"), false, &custom, &mappings),
             response
         );
         assert_eq!(
@@ -240,7 +247,8 @@ mod tests {
                 file_server,
                 Some("other;rust_spawn"),
                 false,
-                &CustomResources::default()
+                &custom,
+                &mappings,
             )["resources"],
             json!([response["resources"][0]])
         );
@@ -249,7 +257,8 @@ mod tests {
                 file_server,
                 Some("other;;rust_spawn"),
                 false,
-                &CustomResources::default()
+                &custom,
+                &mappings,
             )["resources"],
             json!([])
         );
@@ -258,17 +267,14 @@ mod tests {
                 file_server,
                 Some(PISTOL_RESOURCE),
                 false,
-                &CustomResources::default()
+                &custom,
+                &mappings
             )["resources"],
             json!([])
         );
         assert_eq!(
-            configuration(
-                file_server,
-                Some(PISTOL_RESOURCE),
-                true,
-                &CustomResources::default()
-            )["resources"][0]["name"],
+            configuration(file_server, Some(PISTOL_RESOURCE), true, &custom, &mappings)["resources"]
+                [0]["name"],
             PISTOL_RESOURCE
         );
         assert!(download("example", ARCHIVE_NAME, &CustomResources::default()).is_none());
