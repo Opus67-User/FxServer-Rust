@@ -132,16 +132,36 @@ impl Events {
     }
 
     pub(in crate::scripting) fn trigger_network(&self, event: &ClientEvent) {
-        if let Err(error) = self.dispatch(&event.name, &event.payload, Some(event.source)) {
+        if let Err(error) = self.dispatch(&event.name, &event.payload, Some(event.source), None) {
             eprintln!("could not dispatch a client resource event: {error:#}");
         }
     }
 
     fn trigger(&self, event: &[u8], payload: &[u8]) -> mlua::Result<bool> {
-        self.dispatch(event, payload, None)
+        self.dispatch(event, payload, None, None)
     }
 
-    fn dispatch(&self, event: &[u8], payload: &[u8], source: Option<u16>) -> mlua::Result<bool> {
+    pub(in crate::scripting) fn trigger_owned(
+        &self,
+        event: &[u8],
+        resource: &str,
+        values: impl IntoIterator<Item = Value>,
+    ) -> mlua::Result<bool> {
+        self.dispatch(
+            event,
+            &messagepack::pack(values.into_iter().collect())?,
+            None,
+            Some(resource),
+        )
+    }
+
+    fn dispatch(
+        &self,
+        event: &[u8],
+        payload: &[u8],
+        source: Option<u16>,
+        owner: Option<&str>,
+    ) -> mlua::Result<bool> {
         {
             let mut frames = self.frames.borrow_mut();
             if frames.len() >= MAX_DISPATCH_DEPTH {
@@ -157,6 +177,7 @@ impl Events {
                     .flatten()
                     .filter_map(|name| routes.get(name))
                     .flat_map(|entries| entries.iter().rev().cloned())
+                    .filter(|entry| owner.is_none_or(|owner| owner == entry.resource.as_ref()))
                     .collect::<Vec<_>>()
             };
             for entry in deliveries {
