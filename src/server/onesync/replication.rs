@@ -9,7 +9,7 @@ use crate::hash::rage_hash;
 use super::{
     RpcTarget, ScriptWorld,
     codec::{self, Ack, ClientClone, ClientPacket, ServerClone},
-    control::SERVER_OBJECT_SLOT,
+    control::{self, SERVER_OBJECT_SLOT},
     state_bags::{BagId, BagUpdate, SentBags, ingress::StateBagPacket},
     world::{ServerSpawn, SpawnKind, is_vehicle},
 };
@@ -22,7 +22,6 @@ use schemas::{
 };
 
 const PLAYER_TYPE: u8 = 11;
-const MAX_OBJECT_ID: u16 = 8191;
 const CREATE: u8 = 1;
 const UPDATE: u8 = 2;
 const NODE_COUNT: usize = 32;
@@ -33,7 +32,7 @@ const REMOVAL_SEND_ATTEMPTS: usize = 3;
 const REMOVAL_LIFETIME_FRAMES: u64 = 1800;
 const MAX_REMOVALS_PER_FRAME: usize = 32;
 const MAX_OWNED_ENTITIES: usize = 256;
-const MAX_PENDING_REMOVALS: usize = MAX_OBJECT_ID as usize;
+const MAX_PENDING_REMOVALS: usize = 8191;
 const MAX_FRAME_PAYLOAD: usize = 12_000;
 const STREAM_IN_DISTANCE: f32 = 424.0;
 const STREAM_OUT_DISTANCE: f32 = 480.0;
@@ -46,6 +45,7 @@ pub(super) struct Replication {
     trace_enabled: bool,
     script_world: Option<ScriptWorld>,
     retired_server_ids: BTreeSet<u16>,
+    extended_ids: bool,
 }
 
 #[derive(Default)]
@@ -149,6 +149,13 @@ pub(super) struct CloneAckBatch {
 }
 
 impl Replication {
+    pub(super) fn new(extended_ids: bool) -> Self {
+        Self {
+            extended_ids,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn set_script_world(&mut self, world: ScriptWorld) {
         self.script_world = Some(world);
     }
@@ -423,22 +430,24 @@ impl Replication {
                     payload,
                 } => {
                     let player = self.players.get_mut(&net_id)?;
-                    let result =
-                        if !((1..=MAX_OBJECT_ID).contains(&object_id) && owns_id(object_id)) {
-                            Err("ungranted ID")
-                        } else if !can_create {
-                            Err("pending removals full")
-                        } else if (entity_type == PLAYER_TYPE && player.entity_id.is_some())
-                            || self.entities.contains_key(&object_id)
-                        {
-                            Err("duplicate")
-                        } else if player.owned.len() == MAX_OWNED_ENTITIES {
-                            Err("entity limit")
-                        } else if let Some(schema) = entity_schema(entity_type) {
-                            SyncTree::new(schema, &payload).ok_or("invalid tree")
-                        } else {
-                            Err("unsupported type")
-                        };
+                    let result = if !((1..=control::max_object_id(self.extended_ids))
+                        .contains(&object_id)
+                        && owns_id(object_id))
+                    {
+                        Err("ungranted ID")
+                    } else if !can_create {
+                        Err("pending removals full")
+                    } else if (entity_type == PLAYER_TYPE && player.entity_id.is_some())
+                        || self.entities.contains_key(&object_id)
+                    {
+                        Err("duplicate")
+                    } else if player.owned.len() == MAX_OWNED_ENTITIES {
+                        Err("entity limit")
+                    } else if let Some(schema) = entity_schema(entity_type) {
+                        SyncTree::new(schema, &payload, self.extended_ids).ok_or("invalid tree")
+                    } else {
+                        Err("unsupported type")
+                    };
                     let status = match result {
                         Ok(_)
                             if self.script_world.as_ref().is_some_and(|world| {
@@ -872,7 +881,7 @@ impl Replication {
             }
         }
 
-        let fragments = codec::encode_clones(frame, &records, false)?;
+        let fragments = codec::encode_clones(frame, &records, self.extended_ids)?;
         player.server_frame = frame;
         for (_, key, _) in removals {
             if let Some(pending) = player.pending_removals.get_mut(&key) {
@@ -933,7 +942,7 @@ impl Replication {
                     revision: 1,
                     awaiting_owner: false,
                     server_slot: true,
-                    tree: SyncTree::server_spawn(&spawn, now as u32),
+                    tree: SyncTree::server_spawn(&spawn, now as u32, self.extended_ids),
                 },
             );
         }
@@ -1153,6 +1162,7 @@ fn read_nak_ids(raw: &[u8], width: usize) -> Option<(Vec<u16>, &[u8])> {
 struct SyncTree {
     schema: &'static Node,
     nodes: [Option<NodeData>; NODE_COUNT],
+    extended_ids: bool,
 }
 
 #[derive(Clone)]
@@ -1203,7 +1213,7 @@ impl SyncTree {
         if player && offset.read(1)? != 0 {
             offset.read(2)?;
             if offset.read(1)? != 0 {
-                offset.read(51)?;
+                offset.read(codec::id_width(self.extended_ids) + 38)?;
             }
         }
         Some((sector, offset))
@@ -1269,14 +1279,15 @@ impl SyncTree {
         if state.read(1)? == 0 {
             return None;
         }
-        let vehicle = state.read(13)? as u16;
+        let vehicle = state.read(codec::id_width(self.extended_ids))? as u16;
         (vehicle != 0 && state.read(1)? != 0 && state.read(5).is_some()).then_some(vehicle)
     }
 
-    fn new(schema: &'static Node, payload: &[u8]) -> Option<Self> {
+    fn new(schema: &'static Node, payload: &[u8], extended_ids: bool) -> Option<Self> {
         let mut tree = Self {
             schema,
             nodes: [const { None }; NODE_COUNT],
+            extended_ids,
         };
         tree.apply(CREATE, payload)?;
         tree.nodes[0].as_ref().filter(|data| data.len != 0)?;
@@ -1290,8 +1301,13 @@ impl SyncTree {
         let mut reader = Bits::new(payload);
         let additional = mode == UPDATE && reader.read(1)? != 0;
         let mut next = self.nodes.clone();
-        self.schema
-            .parse(&mut reader, mode, additional, &mut next)?;
+        self.schema.parse(
+            &mut reader,
+            mode,
+            additional,
+            codec::id_width(self.extended_ids),
+            &mut next,
+        )?;
         if next.iter().flatten().map(|node| node.len).sum::<usize>() > MAX_TREE_BITS {
             return None;
         }
@@ -1443,6 +1459,7 @@ impl Node {
         reader: &mut Bits<'_>,
         mode: u8,
         additional: bool,
+        node_length_bits: usize,
         nodes: &mut [Option<NodeData>],
     ) -> Option<()> {
         if self.modes & mode == 0 || (self.additional && !additional) {
@@ -1454,11 +1471,11 @@ impl Node {
         match self.kind {
             NodeKind::Group(children) => {
                 for child in children {
-                    child.parse(reader, mode, additional, nodes)?;
+                    child.parse(reader, mode, additional, node_length_bits, nodes)?;
                 }
             }
             NodeKind::Data(index) => {
-                let len = reader.read(13)?;
+                let len = reader.read(node_length_bits)?;
                 let mut output = BitOutput::default();
                 for _ in 0..len {
                     output.write(1, reader.read(1)?);
@@ -1629,7 +1646,7 @@ mod tests {
 
     #[test]
     fn player_tree_strips_leaf_lengths_and_keeps_sparse_updates() {
-        let mut tree = SyncTree::new(&PLAYER_TREE, &client_create()).unwrap();
+        let mut tree = SyncTree::new(&PLAYER_TREE, &client_create(), false).unwrap();
         let create = tree.encode(CREATE, false).unwrap();
         let mut read_create = BitReader::new(&create);
         assert_eq!(read_create.read(5), Some(0b11001));
@@ -1968,6 +1985,39 @@ mod tests {
         assert_eq!(updates.len(), 25);
         assert!(updates.iter().all(|(player, _)| *player == 20));
         assert_eq!(&updates[0].1[8..], &[52, 52, 20, 0]);
+    }
+
+    #[test]
+    fn reads_extended_sync_tree_lengths_and_embedded_object_ids() {
+        let mut creation = BitOutput::default();
+        creation.write(16, 5);
+        creation.write(5, 0b11001);
+        creation.write(12, 0);
+        let mut tree = SyncTree::new(&PLAYER_TREE, &creation.bytes, true).unwrap();
+        set_position(&mut tree, 28, 29, 512, true);
+
+        let mut state = BitOutput::default();
+        state.write(30, 1);
+        state.write(16, 8193);
+        state.write(1, 1);
+        state.write(5, 1);
+        tree.nodes[4] = Some(NodeData {
+            bits: state.bytes,
+            len: state.offset,
+        });
+        assert_eq!(tree.player_vehicle(), Some(8193));
+
+        let mut offset = BitOutput::default();
+        offset.write(4, 0b1001);
+        offset.write(16, 8194);
+        offset.write(38, 0);
+        offset.write(12, 4095);
+        offset.write(12, 0);
+        tree.nodes[29] = Some(NodeData {
+            bits: offset.bytes,
+            len: offset.offset,
+        });
+        assert_eq!(tree.position(28, 29, true), Some([54.0, 0.0]));
     }
 
     #[test]

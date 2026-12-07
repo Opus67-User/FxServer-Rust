@@ -43,25 +43,24 @@ use crate::{
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let state = StartupState::new(config);
-    let mut onesync = if config.local_onesync {
+    let onesync_settings = config.onesync_settings();
+    let mut onesync = if let Some(settings) = onesync_settings {
         let path = config
             .onesync_dictionary
             .as_deref()
             .context("local_onesync requires an onesync_dictionary path")?;
         Some(onesync::OneSync::new(
             path,
-            config.local_onesync_population,
+            settings,
             config.max_clients(),
             state.clone(),
         )?)
     } else {
         None
     };
-    let world = onesync.as_mut().map(|onesync| {
-        let world = ScriptWorld::default();
-        onesync.set_script_world(world.clone());
-        world
-    });
+    let world = onesync
+        .as_mut()
+        .map(|onesync| onesync.create_script_world());
     let catalog =
         ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
     let endpoints = endpoints::Bound::bind(config).await?;
@@ -108,8 +107,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         let app = status.merge(client::router(
             sessions.clone(),
             address,
-            config.local_onesync,
-            config.local_onesync_population,
+            onesync_settings,
             custom_resources,
         ));
         for listener in endpoints.tcp {

@@ -17,7 +17,7 @@ pub(in crate::server) struct GameEvent<'a> {
 }
 
 impl<'a> GameEvent<'a> {
-    pub(in crate::server) fn read(body: &'a [u8]) -> Option<Self> {
+    pub(super) fn read(body: &'a [u8], object_id_bits: usize) -> Option<Self> {
         let (&count, body) = body.split_first()?;
         let (targets, event) = body.split_at_checked(usize::from(count) * 2)?;
         let (header, data) = event.split_first_chunk::<7>()?;
@@ -46,12 +46,12 @@ impl<'a> GameEvent<'a> {
             if is_reply != 0 {
                 return None;
             }
-            Some(BitReader::new(data).read(13)? as u16)
+            Some(BitReader::new(data).read(object_id_bits)? as u16)
         } else {
             None
         };
         let vehicle_control = if name == VEHICLE_COMPONENT_CONTROL {
-            Some(VehicleControl::read(is_reply != 0, data)?)
+            Some(VehicleControl::read(is_reply != 0, data, object_id_bits)?)
         } else {
             None
         };
@@ -131,13 +131,13 @@ struct VehicleReply {
 }
 
 impl VehicleControl {
-    fn read(reply: bool, data: &[u8]) -> Option<Self> {
+    fn read(reply: bool, data: &[u8], object_id_bits: usize) -> Option<Self> {
         let mut bits = BitReader::new(data);
         if reply {
             let is_granted = !data.is_empty() && bits.read(1)? != 0;
             let component_is_seat = is_granted && bits.read(1)? != 0;
             let ped_global_id = if component_is_seat {
-                bits.read(13)? as u16
+                bits.read(object_id_bits)? as u16
             } else {
                 0
             };
@@ -152,15 +152,15 @@ impl VehicleControl {
                 (0, 0, 0, false, false)
             } else {
                 (
-                    bits.read(13)? as u16,
-                    bits.read(13)? as u16,
+                    bits.read(object_id_bits)? as u16,
+                    bits.read(object_id_bits)? as u16,
                     bits.read(5)? as u8,
                     bits.read(1)? != 0,
                     bits.read(1)? != 0,
                 )
             };
         let ped_in_seat = if request && component_is_seat {
-            bits.read(13)? as u16
+            bits.read(object_id_bits)? as u16
         } else {
             0
         };
@@ -184,15 +184,59 @@ mod tests {
         let mut bytes = vec![2, 20, 0, 20, 0];
         bytes.extend(rage_hash("REQUEST_CONTROL_EVENT".bytes()).to_le_bytes());
         bytes.extend([31, 0, 0, 0, 25 << 3]);
-        let request = GameEvent::read(&bytes).unwrap();
+        let request = GameEvent::read(&bytes, 13).unwrap();
         assert_eq!(request.vehicle, Some(25));
         assert!(request.targets(20));
         assert!(!request.targets(19));
         assert_eq!(request.event(), &bytes[5..]);
 
-        assert!(GameEvent::read(&bytes[..bytes.len() - 1]).is_none());
+        assert!(GameEvent::read(&bytes[..bytes.len() - 1], 13).is_none());
         bytes[11] = 2;
-        assert!(GameEvent::read(&bytes).is_none());
+        assert!(GameEvent::read(&bytes, 13).is_none());
+    }
+
+    #[test]
+    fn gives_lua_the_extended_vehicle_component_reference_values() {
+        let onesync = super::super::OneSync::for_test_with_id_width(2, true);
+        let mut wire = vec![1, 2, 0];
+        wire.extend(rage_hash(VEHICLE_COMPONENT_CONTROL.bytes()).to_le_bytes());
+        wire.extend([31, 0, 0]);
+        wire.extend([0x20, 0x01, 0x80, 0x02, 0x3f, 0xff, 0xfc]);
+        let request = onesync.read_game_event(&wire).unwrap();
+        let (callback, args) = request.lua_callback(1).unwrap();
+        assert_eq!(callback, b"vehicleComponentControlEvent");
+        assert_eq!(
+            rmp_serde::from_slice::<(String, serde_json::Value)>(&args).unwrap(),
+            (
+                "1".into(),
+                serde_json::json!({
+                    "vehicleGlobalId": 8193,
+                    "pedGlobalId": 32770,
+                    "componentIndex": 7,
+                    "request": true,
+                    "componentIsSeat": true,
+                    "pedInSeat": 65534,
+                })
+            ),
+        );
+
+        wire.truncate(10);
+        wire[9] = 1;
+        wire.extend([0xe0, 0x00, 0x80]);
+        let reply = onesync.read_game_event(&wire).unwrap();
+        let (callback, args) = reply.lua_callback(1).unwrap();
+        assert_eq!(callback, b"vehicleComponentControlReply");
+        assert_eq!(
+            rmp_serde::from_slice::<(String, serde_json::Value)>(&args).unwrap(),
+            (
+                "1".into(),
+                serde_json::json!({
+                    "isGranted": true,
+                    "componentIsSeat": true,
+                    "pedGlobalId": 32770,
+                })
+            ),
+        );
     }
 
     #[test]
@@ -220,7 +264,7 @@ mod tests {
             let mut wire = vec![0];
             wire.extend(rage_hash(name.bytes()).to_le_bytes());
             wire.extend([0, 0, 0]);
-            let event = GameEvent::read(&wire).unwrap();
+            let event = GameEvent::read(&wire, 13).unwrap();
             assert_eq!(event.enabled(None), default);
             assert_eq!(event.enabled(Some(&StartupState::read(&config))), default);
 

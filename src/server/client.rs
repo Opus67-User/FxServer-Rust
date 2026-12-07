@@ -10,6 +10,8 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+use crate::config::OneSyncSettings;
+
 use super::{client_resources, sessions::Sessions};
 
 const MAX_REQUEST_BYTES: usize = 100 * 1024;
@@ -23,16 +25,14 @@ type Fields<'a> = BTreeMap<Cow<'a, str>, Cow<'a, str>>;
 struct ClientState {
     sessions: Option<Sessions>,
     file_server: String,
-    onesync: bool,
-    population: bool,
+    onesync: Option<OneSyncSettings>,
     custom_resources: Arc<client_resources::CustomResources>,
 }
 
 pub(super) fn router(
     sessions: Option<Sessions>,
     address: SocketAddr,
-    onesync: bool,
-    population: bool,
+    onesync: Option<OneSyncSettings>,
     custom_resources: client_resources::CustomResources,
 ) -> Router {
     Router::new()
@@ -42,7 +42,6 @@ pub(super) fn router(
             sessions,
             file_server: format!("http://{address}/files"),
             onesync,
-            population,
             custom_resources: Arc::new(custom_resources),
         })
 }
@@ -74,10 +73,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
     }
 
     let (value, line_ending) = match field(&fields, "method") {
-        Some("initConnect") => (
-            init_connect(&fields, local_session, state.onesync, state.population),
-            "\r\n",
-        ),
+        Some("initConnect") => (init_connect(&fields, local_session, state.onesync), "\r\n"),
         Some("getEndpoints") => {
             let value = match field(&fields, "token") {
                 Some(token) => match local_session {
@@ -103,7 +99,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                     client_resources::configuration(
                         &state.file_server,
                         field(&fields, "resources"),
-                        state.onesync,
+                        state.onesync.is_some(),
                         &state.custom_resources,
                     )
                 }
@@ -120,8 +116,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
 fn init_connect(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
-    onesync: bool,
-    population: bool,
+    onesync: Option<OneSyncSettings>,
 ) -> Value {
     let (Some(name), Some(guid), Some(version)) = (
         field(fields, "name"),
@@ -162,10 +157,10 @@ fn init_connect(
             "pure": 0,
             "sH": false,
             "enhancedHostSupport": false,
-            "onesync": onesync,
+            "onesync": onesync.is_some(),
             "onesync_big": false,
-            "onesync_lh": false,
-            "onesync_population": population,
+            "onesync_lh": onesync.is_some_and(|settings| settings.extended_ids),
+            "onesync_population": onesync.is_some_and(|settings| settings.population),
             "token": token,
             "gamename": game,
             "netlibVersion": 2,
