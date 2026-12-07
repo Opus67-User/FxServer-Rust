@@ -54,6 +54,11 @@ impl OneSync {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn enable_population_for_test(&mut self) {
+        self.population = Some(population::Population::default());
+    }
+
     pub(super) fn set_script_world(&mut self, world: ScriptWorld) {
         self.replication.set_script_world(world);
     }
@@ -82,6 +87,12 @@ impl OneSync {
             .map_or_else(Vec::new, |population| {
                 population.update(now, self.replication.population_positions())
             })
+    }
+
+    pub(super) fn resend_population_snapshot(&mut self, player: u16) {
+        if let Some(population) = &mut self.population {
+            population.resend_snapshot(player);
+        }
     }
 
     pub(super) fn grant(&mut self, player: u16, count: usize) -> Vec<u8> {

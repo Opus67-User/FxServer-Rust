@@ -1589,6 +1589,62 @@ mod tests {
     }
 
     #[test]
+    fn population_toggles_clear_and_repopulate_only_the_affected_bucket() {
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        let mut population = super::super::population::Population::default();
+
+        for (player, object, bucket) in [(10, 1, 0), (20, 2, 7)] {
+            sync.add_peer(player);
+            world.set_player_bucket(player, bucket);
+            sync.handle(player, ClientPacket::Clones(vec![create(object)]), |_| true)
+                .unwrap();
+            let events = world.events();
+            let [crate::server::WorldEvent::Creating(handle)] = events.as_slice() else {
+                panic!("missing player creation");
+            };
+            assert!(world.resolve_creation(*handle, true));
+            set_position(
+                &mut sync.entities.get_mut(&object).unwrap().tree,
+                28,
+                29,
+                512,
+                true,
+            );
+        }
+
+        assert_eq!(population.update(0, sync.population_positions()).len(), 2);
+        assert_eq!(
+            population.update(100, sync.population_positions()).len(),
+            50
+        );
+        world.set_population(7, false);
+        let updates = population.update(101, sync.population_positions());
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].0, 20);
+        assert_eq!(updates[0].1[8..], [0, 0, 255, 255].repeat(32));
+        assert!(
+            population
+                .update(150, sync.population_positions())
+                .is_empty()
+        );
+        world.set_population(7, true);
+        let updates = population.update(151, sync.population_positions());
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].0, 20);
+        assert!(
+            population
+                .update(250, sync.population_positions())
+                .is_empty()
+        );
+        let updates = population.update(251, sync.population_positions());
+        assert_eq!(updates.len(), 25);
+        assert!(updates.iter().all(|(player, _)| *player == 20));
+        assert_eq!(&updates[0].1[8..], &[52, 52, 20, 0]);
+    }
+
+    #[test]
     fn script_world_filters_clone_scope_and_replays_bag_state_on_bucket_entry() {
         let world = ScriptWorld::default();
         let mut sync = Replication::default();
