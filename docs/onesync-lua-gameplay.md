@@ -102,6 +102,27 @@ of a peer's entries were gone after its removal. A populated comparison
 against the stock executable with real FiveM clients remains open.
 [Fixture and stock records](../tests/fixtures/onesync-entity-pools/)
 
+## Entity coordinates
+
+`GetEntityCoords` returns the last accepted OneSync position for automobiles,
+bikes, peds, and player peds. A seated ped uses the current position of its
+replicated vehicle if that vehicle is available. The binding is also available
+at hash `0x1647F1CB` with `Citizen.ResultAsVector()`.
+
+The Windows FXServer 38781 startup probe matched six ordered records, covering
+the three numeric components of the named and hash return values, the
+unmarked and integer result for handle zero, and string-marker rejection.
+The stock components for handle zero varied across process launches. Rust
+returns a zero vector for that handle. The Rust CLI test also checks the
+diagnostic for an unknown nonzero handle.
+
+The local replication test sends an owner update and a nonowner update
+through the clone parser, checks that only the owner can move the vehicle,
+and observes the moved vehicle and its rider through Lua. After the vehicle
+is removed, the rider's own position becomes visible again. Populated
+coordinate comparisons against stock with real FiveM clients remain open.
+[Fixture and stock records](../tests/fixtures/onesync-entity-coordinates/)
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in

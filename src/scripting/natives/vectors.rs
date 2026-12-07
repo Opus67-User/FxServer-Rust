@@ -7,6 +7,13 @@ pub(in crate::scripting) struct Vector {
 }
 
 impl Vector {
+    pub(super) fn xyz([x, y, z]: [f32; 3]) -> Self {
+        Self {
+            tag: 21,
+            components: [x, y, z, 0.0],
+        }
+    }
+
     fn dimensions(self) -> usize {
         match self.tag {
             20 => 2,

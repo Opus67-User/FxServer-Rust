@@ -77,6 +77,13 @@ pub(crate) struct Entity {
     player: bool,
     state: CloneState,
     creation: u64,
+    coordinates: Coordinates,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Coordinates {
+    pub(super) position: [f32; 3],
+    pub(super) vehicle: Option<u16>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,6 +215,7 @@ impl ScriptWorld {
         owner: u16,
         entity_type: u8,
         creation_token: u32,
+        coordinates: Coordinates,
     ) -> Option<()> {
         let mut world = self.read();
         if world.events.len() >= MAX_PENDING_EVENTS {
@@ -242,6 +250,7 @@ impl ScriptWorld {
                 player,
                 state: CloneState::Pending,
                 creation,
+                coordinates,
             },
         );
         world.handles.insert(handle, object_id);
@@ -251,6 +260,29 @@ impl ScriptWorld {
         world.events.push_back(WorldEvent::Creating(handle));
         self.0.changed.notify_one();
         Some(())
+    }
+
+    pub(super) fn set_entity_coordinates(&self, object_id: u16, coordinates: Coordinates) {
+        if let Some(entity) = self.read().entities.get_mut(&object_id) {
+            entity.coordinates = coordinates;
+        }
+    }
+
+    pub(crate) fn entity_coordinates(&self, handle: i32) -> Option<[f32; 3]> {
+        let world = self.read();
+        let entity = world.entities.get(world.handles.get(&handle)?)?;
+        if entity.state == CloneState::Removed {
+            return None;
+        }
+        let position = entity
+            .coordinates
+            .vehicle
+            .and_then(|vehicle| world.entities.get(&vehicle))
+            .filter(|vehicle| vehicle.kind == 2 && vehicle.state != CloneState::Removed)
+            .map_or(entity.coordinates.position, |vehicle| {
+                vehicle.coordinates.position
+            });
+        Some(position)
     }
 
     pub(super) fn transfer_entity(&self, object_id: u16, owner: u16) {

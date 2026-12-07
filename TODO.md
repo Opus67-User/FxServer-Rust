@@ -82,7 +82,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
-- [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer and vector results. Seven object-returning hashes now match the tested stock results. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge)
+- [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer and vector results. Seven object-returning hashes and the tested coordinate result forms have stock comparisons. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge) · [Entity coordinates](docs/onesync-lua-gameplay.md#entity-coordinates)
 - [x] Add 23 colshape instantiation, geometry, and query natives with float pointer results for the getters. [Colshape comparison](docs/native-compatibility.md#colshape-natives)
 - [ ] Feed live OneSync entities into colshapes, deliver enter and exit events, and release owned shapes when a resource stops. Compare with two connected clients.
 - [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
@@ -300,7 +300,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntitiesInRadius`
 - [ ] `GetEntityAttachedTo`
 - [ ] `GetEntityCollisionDisabled`
-- [ ] `GetEntityCoords`
+- [x] `GetEntityCoords`
 - [x] `GetEntityFromStateBagName`
 - [ ] `GetEntityHeading`
 - [ ] `GetEntityHealth`
