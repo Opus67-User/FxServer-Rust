@@ -25,6 +25,7 @@ struct SharedWorld {
 
 pub(super) struct World {
     next_handle: i32,
+    next_creation: u64,
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
@@ -39,6 +40,7 @@ impl Default for World {
     fn default() -> Self {
         Self {
             next_handle: FIRST_HANDLE,
+            next_creation: 0,
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
             pending_vehicles: BTreeMap::new(),
@@ -69,10 +71,36 @@ pub(crate) struct Entity {
     pub(crate) handle: i32,
     pub(crate) object_id: u16,
     pub(crate) owner: u16,
+    pub(crate) first_owner: Option<u16>,
     pub(crate) kind: u8,
+    pub(crate) net_type: u8,
     pub(crate) bucket: i32,
+    pub(crate) model: u32,
+    pub(crate) population: u8,
+    pub(crate) velocity: [f32; 3],
+    pub(crate) angular_velocity: [f32; 3],
+    pub(crate) rotation: [f32; 3],
+    pub(crate) desired_heading: f32,
     player: bool,
     state: CloneState,
+    creation: u64,
+    coordinates: Coordinates,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Coordinates {
+    pub(super) position: [f32; 3],
+    pub(super) vehicle: Option<u16>,
+}
+
+pub(super) struct EntityData {
+    pub(super) coordinates: Coordinates,
+    pub(super) model: u32,
+    pub(super) population: u8,
+    pub(super) velocity: [f32; 3],
+    pub(super) angular_velocity: [f32; 3],
+    pub(super) rotation: [f32; 3],
+    pub(super) desired_heading: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,6 +176,11 @@ impl ScriptWorld {
     pub(super) fn remove_player(&self, id: u16) {
         let mut world = self.read();
         world.players.remove(&id);
+        for entity in world.entities.values_mut() {
+            if entity.first_owner == Some(id) {
+                entity.first_owner = None;
+            }
+        }
         world.bags.remove(BagId::Player(id));
         world
             .pending_vehicles
@@ -204,6 +237,7 @@ impl ScriptWorld {
         owner: u16,
         entity_type: u8,
         creation_token: u32,
+        data: EntityData,
     ) -> Option<()> {
         let mut world = self.read();
         if world.events.len() >= MAX_PENDING_EVENTS {
@@ -224,16 +258,28 @@ impl ScriptWorld {
         };
         let player = entity_type == 11;
         let kind = if matches!(entity_type, 6 | 11) { 1 } else { 2 };
+        let creation = world.next_creation;
+        world.next_creation += 1;
         world.entities.insert(
             object_id,
             Entity {
                 handle,
                 object_id,
                 owner,
+                first_owner: Some(owner),
                 kind,
+                net_type: entity_type,
                 bucket,
+                model: data.model,
+                population: data.population,
+                velocity: data.velocity,
+                angular_velocity: data.angular_velocity,
+                rotation: data.rotation,
+                desired_heading: data.desired_heading,
                 player,
                 state: CloneState::Pending,
+                creation,
+                coordinates: data.coordinates,
             },
         );
         world.handles.insert(handle, object_id);
@@ -243,6 +289,35 @@ impl ScriptWorld {
         world.events.push_back(WorldEvent::Creating(handle));
         self.0.changed.notify_one();
         Some(())
+    }
+
+    pub(super) fn update_entity(&self, object_id: u16, data: EntityData) {
+        if let Some(entity) = self.read().entities.get_mut(&object_id) {
+            entity.coordinates = data.coordinates;
+            entity.model = data.model;
+            entity.population = data.population;
+            entity.velocity = data.velocity;
+            entity.angular_velocity = data.angular_velocity;
+            entity.rotation = data.rotation;
+            entity.desired_heading = data.desired_heading;
+        }
+    }
+
+    pub(crate) fn entity_coordinates(&self, handle: i32) -> Option<[f32; 3]> {
+        let world = self.read();
+        let entity = world.entities.get(world.handles.get(&handle)?)?;
+        if entity.state == CloneState::Removed {
+            return None;
+        }
+        let position = entity
+            .coordinates
+            .vehicle
+            .and_then(|vehicle| world.entities.get(&vehicle))
+            .filter(|vehicle| vehicle.kind == 2 && vehicle.state != CloneState::Removed)
+            .map_or(entity.coordinates.position, |vehicle| {
+                vehicle.coordinates.position
+            });
+        Some(position)
     }
 
     pub(super) fn transfer_entity(&self, object_id: u16, owner: u16) {
@@ -338,6 +413,18 @@ impl ScriptWorld {
             .filter(|entity| entity.state != CloneState::Removed)
     }
 
+    pub(crate) fn entity_pool(&self, kind: u8) -> Vec<i32> {
+        let mut entries: Vec<_> = self
+            .read()
+            .entities
+            .values()
+            .filter(|entity| entity.kind == kind && entity.state != CloneState::Removed)
+            .map(|entity| (entity.creation, entity.handle))
+            .collect();
+        entries.sort_unstable();
+        entries.into_iter().map(|(_, handle)| handle).collect()
+    }
+
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
         let world = self.read();
         Some(world.entity(world.players.get(&player)?.ped?)?.handle)
@@ -381,6 +468,16 @@ impl ScriptWorld {
 
     pub(crate) fn state_bag_keys(&self, name: &[u8]) -> Vec<Vec<u8>> {
         BagId::parse(name).map_or_else(Vec::new, |id| self.read().bags.keys(id))
+    }
+
+    pub(crate) fn entity_from_state_bag_name(&self, name: &[u8]) -> Option<Entity> {
+        let id = crate::config::console_decimal(name.strip_prefix(b"entity:")?)?;
+        self.entity_for_object(u16::try_from(id).ok()?)
+    }
+
+    pub(crate) fn can_set_state_bag(&self, name: &[u8], key: &[u8], value: &[u8]) -> bool {
+        Bags::valid_write(key, value)
+            && BagId::parse(name).is_some_and(|id| self.read().has_bag(id))
     }
 
     pub(crate) fn set_state_bag(

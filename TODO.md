@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 113 of 385 named bindings. The other 272 are pending.** The native
+**The Lua runtime exposes 122 of 385 named bindings. The other 263 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 113 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 122 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -44,8 +44,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 - [x] Identify the stock system resources and document their roles, discovery, and source-backed startup conditions. [System resources](docs/native-compatibility.md#bundled-system-resources)
 - [ ] Decide which stock built-ins to ship and verify their lifecycle. Windows parity tests supply the stock system resource directory for discovery.
-- [ ] Match indexed enumeration and snapshot refresh timing after live resource registry changes.
-- [ ] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes as each becomes usable.
+- [x] Match indexed enumeration and snapshot refresh timing after a live resource registry change. The stock and Rust snapshots retained their prior indexed entries until the next `GetNumResources` call. [Live registry probe](docs/native-compatibility.md#live-resource-kvp-lifecycle)
+- [x] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes. The same fixture matched Windows FXServer 38781 across all four paths. [Live probe](docs/native-compatibility.md#live-resource-kvp-lifecycle)
 - [x] Repeat the concurrent HTTP and native workloads on one host with the old optimized and current releases. [Repeat benchmark](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
 - [x] Profile concurrent HTTP with 8 and 32 keep-alive workers. Isolate the measured cost of chunked response framing in the Windows loopback benchmark. [Comparison and remaining attribution limits](docs/benchmarks.md#concurrent-http-regression-investigation)
 
@@ -82,25 +82,25 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
-- [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer, vector, and object results.
+- [ ] Extend hash dispatch to new native families, the pinned aliases, and pointer and vector results. Seven object-returning hashes and the tested coordinate result forms have stock comparisons. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge) · [Entity coordinates](docs/onesync-lua-gameplay.md#entity-coordinates)
 - [x] Add 23 colshape instantiation, geometry, and query natives with float pointer results for the getters. [Colshape comparison](docs/native-compatibility.md#colshape-natives)
 - [ ] Feed live OneSync entities into colshapes, deliver enter and exit events, and release owned shapes when a resource stops. Compare with two connected clients.
 - [x] Beat the stock medians for mixed explicit-result hash dispatch and repeated typed KVP reads in both launch orders. Verify checksums, raw string coercion, and KVP visibility across resource VMs. [Benchmark results](docs/benchmarks.md#direct-hash-dispatch-and-cached-kvp-reads)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 - [x] Add `GetConvarFloat()` for startup convars and compare decimal and hexadecimal conversions against stock.
 - [x] Match the tested hexadecimal `GetConvarFloat()` rounding boundaries against stock, including halfway values, subnormals, overflow, signed zero, and long significands.
-- [ ] Verify remaining floating-point conversion cases and complete typed reads for live console values.
+- [x] Verify typed reads for live console values and the observed floating-point edge cases. The Windows FXServer 38781 probe matched all 41 records, including hexadecimal rounding from subnormal to normal. [Typed live convar comparison](docs/native-compatibility.md#typed-reads-after-live-console-writes)
 - [x] Share startup changes from `SetGameType`, `SetMapName`, `EnableEnhancedHostSupport`, `SetConvar`, and `SetConvarServerInfo` across Lua resources and publish the resulting HTTP status.
 - [x] Compare decimal startup convar boundaries, including long significands, exponent limits, signed zero, and rounding ties.
 - [x] Match named `GetConvarFloat()` results for NaN payload tokens and infinity in startup convars. [Special float values](docs/native-compatibility.md#special-convar-float-values)
 - [x] Preserve the signaling NaN bit in the integer result of hash-based `GetConvarFloat()` calls. [Special float values](docs/native-compatibility.md#special-convar-float-values)
-- [ ] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Compare readback, permission checks, replication to joining clients, and visibility in `/info.json`. [Console variables][upstream-convars] · [Replication][upstream-convar-replication]
+- [x] Make `set`, `setr`, `sets`, and the corresponding Lua setters update the same live convar store. Readback, permission checks, ENet replication and `/info.json` matched the Windows FXServer 38781 probe. [Live convar comparison](docs/native-compatibility.md#live-console-variables-and-replication)
 - [x] Register and remove Lua convar listeners during startup. Compare name matching, callback arguments and ordering, and no-op assignments. [Convar listener comparison](docs/native-compatibility.md#convar-change-listeners)
-- [ ] Apply convar permissions to live notifications and release listeners when a resource stops or restarts. [Console native handlers][upstream-console-natives]
+- [x] Apply convar permissions to live notifications and release listeners when a resource stops or restarts. [Live convar comparison](docs/native-compatibility.md#live-console-variables-and-replication)
 - [x] Implement typed resource KVP reads and writes, prefix iteration, and deletion. Compare resource isolation, missing keys, numeric return types, and iteration handle behavior. [Server KVP handlers][upstream-kvp]
 - [x] Reopen typed resource KVP in a new server process after synchronized writes and an explicit `FlushResourceKvp`. Verify `*NoSync` readback and deletion of persisted keys. [Server KVP handlers][upstream-kvp]
 - [x] Compare acknowledged no-sync inserts, overwrites and deletes after abrupt process termination before a flush. [Three-launch recovery probe](tests/kvp_recovery/probe.lua)
-- [ ] Verify KVP behavior during live resource stop and restart. [Server KVP handlers][upstream-kvp]
+- [x] Verify KVP behavior during live resource stop and restart. Nine ordered Windows FXServer 38781 records cover retained values, writes and flushes during resource stop, deletion, prefix scans, and isolation. [Live KVP lifecycle](docs/native-compatibility.md#live-resource-kvp-lifecycle)
 - [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
 
 ## Client sessions and resource delivery
@@ -132,6 +132,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 ## Network events and OneSync
 
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
+- [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 
 - [ ] Deliver registered client/server events and preserve MessagePack types, sender context, target lists, and broadcast behavior. Verify ordering, registration requirements, and rate limits with two real clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
 - [ ] Deliver latent events with throttling and reassembly. Compare delivery of a large payload, the disabled-reassembly result, and cleanup when a recipient disconnects. [Event reassembly][upstream-reassembly] · [Server event routing][upstream-resources]
@@ -145,7 +146,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 - [ ] Implement resource-scoped `SetHttpHandler`. Use a local client to compare request metadata, text and binary bodies, cancellation, response headers, and cleanup when a resource stops. [Resource HTTP handler][upstream-resource-http]
 - [ ] Implement outbound script HTTP requests and callback delivery. Use a local HTTP fixture for redirects, binary responses, connection errors, and callbacks during resource stop. [HTTP script natives][upstream-outbound-http]
-- [ ] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Compare the version fields and the public versus authenticated player views, including `sv_playersToken` behavior. [Public status routes][upstream-status]
+- [x] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Version propagation, roster privacy, and `sv_playersToken` rotation matched the Windows FXServer 38781 probe. [Live status comparison](docs/native-compatibility.md#live-status-and-player-privacy)
 - [ ] Match server listing heartbeat, privacy settings, and fallback status data through supported Cfx registration. Compare the payload with a controlled receiver before checking normal listing visibility with an authorized test server. [Listing heartbeat][upstream-game-server]
 - [ ] Implement profiler recording and export, including script scopes and `/profileData.json`. Verify that a capture attributes a known Lua workload to its resource and opens as a trace. [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
 - [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
@@ -227,7 +228,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `AddBlipForRadius`
 - [x] `AddConvarChangeListener`
 - [ ] `AddPedDecorationFromHashes`
-- [ ] `AddStateBagChangeHandler`
+- [x] `AddStateBagChangeHandler`
 - [ ] `ApplyForceToEntity`
 - [ ] `CanPlayerStartCommerceSession`
 - [x] `CancelEvent`
@@ -280,8 +281,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 
 - [ ] `GetAirDragMultiplierForPlayersVehicle`
 - [ ] `GetAllObjects`
-- [ ] `GetAllPeds`
-- [ ] `GetAllVehicles`
+- [x] `GetAllPeds`
+- [x] `GetAllVehicles`
 - [ ] `GetBlipSprite`
 - [x] `GetColshapeCircleData`
 - [x] `GetColshapeCuboidData`
@@ -299,25 +300,25 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntitiesInRadius`
 - [ ] `GetEntityAttachedTo`
 - [ ] `GetEntityCollisionDisabled`
-- [ ] `GetEntityCoords`
-- [ ] `GetEntityFromStateBagName`
-- [ ] `GetEntityHeading`
+- [x] `GetEntityCoords`
+- [x] `GetEntityFromStateBagName`
+- [x] `GetEntityHeading`
 - [ ] `GetEntityHealth`
 - [ ] `GetEntityMaxHealth`
-- [ ] `GetEntityModel`
+- [x] `GetEntityModel`
 - [ ] `GetEntityOrphanMode`
-- [ ] `GetEntityPopulationType`
+- [x] `GetEntityPopulationType`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
-- [ ] `GetEntityRotation`
-- [ ] `GetEntityRotationVelocity`
+- [x] `GetEntityRotation`
+- [x] `GetEntityRotationVelocity`
 - [x] `GetEntityRoutingBucket`
 - [ ] `GetEntityScript`
-- [ ] `GetEntitySpeed`
+- [x] `GetEntitySpeed`
 - [x] `GetEntityType`
-- [ ] `GetEntityVelocity`
+- [x] `GetEntityVelocity`
 - [x] `GetGameBuildNumber`
 - [x] `GetGameName`
-- [ ] `GetGamePool`
+- [x] `GetGamePool`
 - [x] `GetGameTimer`
 - [x] `GetHashKey`
 - [ ] `GetHeliBodyHealth`
@@ -344,7 +345,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetLandingGearState`
 - [ ] `GetLastPedInVehicleSeat`
 - [ ] `GetMount`
-- [ ] `GetNetTypeFromEntity`
+- [x] `GetNetTypeFromEntity`
 - [x] `GetNumPlayerIdentifiers`
 - [x] `GetNumPlayerIndices`
 - [ ] `GetNumPlayerTokens`
@@ -353,7 +354,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetPasswordHash`
 - [ ] `GetPedArmour`
 - [ ] `GetPedCauseOfDeath`
-- [ ] `GetPedDesiredHeading`
+- [x] `GetPedDesiredHeading`
 - [ ] `GetPedInVehicleSeat`
 - [ ] `GetPedMaxHealth`
 - [ ] `GetPedRelationshipGroupHash`
@@ -444,7 +445,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetVehicleRoofLivery`
 - [ ] `GetVehicleSteeringAngle`
 - [ ] `GetVehicleTotalRepairs`
-- [ ] `GetVehicleType`
+- [x] `GetVehicleType`
 - [ ] `GetVehicleTyreSmokeColor`
 - [ ] `GetVehicleWheelType`
 - [ ] `GetVehicleWindowTint`
@@ -505,7 +506,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `MumbleSetPlayerMuted`
 - [x] `NetworkGetEntityFromNetworkId`
 - [x] `NetworkGetEntityOwner`
-- [ ] `NetworkGetFirstEntityOwner`
+- [x] `NetworkGetFirstEntityOwner`
 - [x] `NetworkGetNetworkIdFromEntity`
 - [ ] `NetworkGetVoiceProximityOverrideForPlayer`
 - [ ] `PerformHttpRequestInternal`
@@ -522,7 +523,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `RemoveAllPedWeapons`
 - [ ] `RemoveBlip`
 - [x] `RemoveConvarChangeListener`
-- [ ] `RemoveStateBagChangeHandler`
+- [x] `RemoveStateBagChangeHandler`
 - [ ] `RemoveWeaponComponentFromPed`
 - [ ] `RemoveWeaponFromPed`
 - [ ] `RequestPlayerCommerceSession`
@@ -538,7 +539,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetBlipSprite`
 - [x] `SetColshapeEntityType`
 - [x] `SetConvar`
-- [ ] `SetConvarReplicated`
+- [x] `SetConvarReplicated`
 - [x] `SetConvarServerInfo`
 - [ ] `SetCurrentPedWeapon`
 - [ ] `SetEntityCoords`
