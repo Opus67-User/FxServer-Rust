@@ -2710,9 +2710,16 @@ end)
         fs::write(
             probe.join("probe.lua"),
             r#"
-AddStateBagChangeHandler("key", nil, function(bag, key, value, slot, replicated)
-    TriggerClientEvent("probe:state", 1, bag, key, value, slot, replicated, GetStateBagValue(bag, key))
-end)
+local function report(label)
+    return function(bag, key, value, slot, replicated)
+        TriggerClientEvent("probe:" .. label, 1, bag, key, value, slot, replicated, GetStateBagValue(bag, key))
+    end
+end
+
+AddStateBagChangeHandler("key", nil, report("key"))
+AddStateBagChangeHandler("key", "player:2", report("wrong-bag"))
+AddStateBagChangeHandler("wrong-key", "player:1", report("wrong-key"))
+AddStateBagChangeHandler(nil, "player:1", report("bag"))
 "#,
         )?;
         let mut config = ServerConfig::default();
@@ -2766,7 +2773,10 @@ end)
             }
             client.flush();
             let (event, payload) = next_probe_event(&mut client).await;
-            assert_eq!(event, b"probe:state");
+            assert_eq!(event, b"probe:key");
+            let (event, bag_payload) = next_probe_event(&mut client).await;
+            assert_eq!(event, b"probe:bag");
+            assert_eq!(bag_payload, payload);
             let fields: (String, String, String, u8, bool, Option<String>) =
                 rmp_serde::from_slice(&payload)?;
             assert_eq!(
@@ -2796,7 +2806,10 @@ end)
             )?;
             client.flush();
             let (event, payload) = next_probe_event(&mut client).await;
-            assert_eq!(event, b"probe:state");
+            assert_eq!(event, b"probe:key");
+            let (event, bag_payload) = next_probe_event(&mut client).await;
+            assert_eq!(event, b"probe:bag");
+            assert_eq!(bag_payload, payload);
             let fields: (String, String, Option<String>, u8, bool, String) =
                 rmp_serde::from_slice(&payload)?;
             assert_eq!(

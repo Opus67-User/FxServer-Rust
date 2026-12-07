@@ -221,6 +221,20 @@ fn check_reference_records(
 }
 
 #[test]
+fn starts_the_live_state_bag_probe_and_compiles_its_client_script() -> Result<()> {
+    mlua::Lua::new()
+        .load(include_str!("fixtures/onesync-state-bags/client.lua"))
+        .set_name("state bag probe client")
+        .into_function()?;
+    check_reference_records(
+        "state-bag-probe.toml",
+        "STATE-BAG-PROBE|",
+        "STATE-BAG-PROBE|ready",
+        &[],
+    )
+}
+
+#[test]
 fn runs_the_multi_native_lua_resource_through_the_server_cli() -> Result<()> {
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-parity.toml");
     let logs = tempfile::tempdir()?;
