@@ -1,3 +1,4 @@
+mod arrays;
 mod codec;
 pub(super) mod control;
 mod events;
@@ -16,7 +17,10 @@ use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
 pub(crate) use world::{Entity as ScriptEntity, ScriptWorld, WorldEvent};
 
+pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
+
 pub(super) struct OneSync {
+    arrays: arrays::Arrays,
     dictionary: Dictionary,
     objects: ObjectIds,
     replication: Replication,
@@ -35,6 +39,7 @@ impl OneSync {
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
         Ok(Self {
+            arrays: arrays::Arrays::default(),
             dictionary: Dictionary::load(dictionary_path)?,
             objects: ObjectIds::default(),
             replication,
@@ -46,6 +51,7 @@ impl OneSync {
     #[cfg(test)]
     pub(crate) fn for_test(player_capacity: u16) -> Self {
         Self {
+            arrays: arrays::Arrays::default(),
             dictionary: Dictionary::for_test(),
             objects: ObjectIds::default(),
             replication: Replication::default(),
@@ -71,8 +77,31 @@ impl OneSync {
             self.objects.transfer(vehicle, player, owner);
         }
         self.objects.remove_player(player);
+        self.arrays.remove_player(player);
         if let Some(population) = &mut self.population {
             population.remove(player);
+        }
+    }
+
+    pub(super) fn receive_array_update(&mut self, player: u16, body: &[u8]) {
+        if let Some(bucket) = self.replication.player_bucket(player) {
+            self.arrays
+                .receive(player, bucket, control::clock_millis(), body);
+        }
+    }
+
+    pub(super) fn prune_arrays(&mut self) {
+        if self.arrays.has_elements() {
+            let active_buckets = self.replication.active_buckets();
+            self.arrays.prune(|bucket| active_buckets.contains(&bucket));
+        }
+    }
+
+    pub(super) fn send_array_updates(&mut self, player: u16, send: impl FnMut(&[u8]) -> bool) {
+        if self.arrays.has_elements()
+            && let Some(bucket) = self.replication.player_bucket(player)
+        {
+            self.arrays.send(player, bucket, send);
         }
     }
 

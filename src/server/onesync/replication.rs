@@ -143,6 +143,28 @@ impl Replication {
         self.script_world = Some(world);
     }
 
+    pub(super) fn player_bucket(&self, player: u16) -> Option<i32> {
+        self.players.contains_key(&player).then(|| {
+            self.script_world
+                .as_ref()
+                .and_then(|world| world.player_bucket(player))
+                .unwrap_or_default()
+        })
+    }
+
+    pub(super) fn active_buckets(&self) -> BTreeSet<i32> {
+        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        self.players
+            .keys()
+            .map(|&player| {
+                world
+                    .as_ref()
+                    .and_then(|world| world.player_bucket(player))
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
     pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {
         self.script_world.as_ref().is_none_or(|world| {
             let world = world.read();
