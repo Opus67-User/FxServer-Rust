@@ -77,6 +77,8 @@ pub(crate) struct Entity {
     pub(crate) bucket: i32,
     pub(crate) model: u32,
     pub(crate) population: u8,
+    pub(crate) velocity: [f32; 3],
+    pub(crate) angular_velocity: [f32; 3],
     player: bool,
     state: CloneState,
     creation: u64,
@@ -93,6 +95,8 @@ pub(super) struct EntityData {
     pub(super) coordinates: Coordinates,
     pub(super) model: u32,
     pub(super) population: u8,
+    pub(super) velocity: [f32; 3],
+    pub(super) angular_velocity: [f32; 3],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -264,6 +268,8 @@ impl ScriptWorld {
                 bucket,
                 model: data.model,
                 population: data.population,
+                velocity: data.velocity,
+                angular_velocity: data.angular_velocity,
                 player,
                 state: CloneState::Pending,
                 creation,
@@ -284,6 +290,8 @@ impl ScriptWorld {
             entity.coordinates = data.coordinates;
             entity.model = data.model;
             entity.population = data.population;
+            entity.velocity = data.velocity;
+            entity.angular_velocity = data.angular_velocity;
         }
     }
 

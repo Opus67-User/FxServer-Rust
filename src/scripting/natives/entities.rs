@@ -67,6 +67,41 @@ pub(super) fn register(
         )?;
     }
 
+    for (name, hash, query) in [
+        (
+            "GetEntityVelocity",
+            0xc14c_9b6b,
+            (|entity: ScriptEntity| entity.velocity) as fn(ScriptEntity) -> [f32; 3],
+        ),
+        ("GetEntityRotationVelocity", 0x9bf8_a73f, |entity| {
+            entity.angular_velocity
+        }),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                let components = entity(read.as_ref(), handle)?.map_or([0.0; 3], query);
+                Ok(Vector::xyz(components))
+            })?,
+        )?;
+    }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x9e1e_4798)?;
+    globals.raw_set(
+        "GetEntitySpeed",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let velocity =
+                entity(read.as_ref(), handle)?.map_or([0.0; 3], |entity| entity.velocity);
+            let [x, y, z] = velocity.map(f64::from);
+            Ok((x * x + y * y + z * z).sqrt() as f32)
+        })?,
+    )?;
+
     let read = world.clone();
     let slot = scalar_argument(lua, 0x1647_f1cb)?;
     globals.raw_set(

@@ -159,6 +159,32 @@ for vehicles, population overrides, and first-owner state after transfer
 remain open.
 [Fixture and stock records](../tests/fixtures/onesync-entity-properties/)
 
+## Entity velocity and speed
+
+`GetEntityVelocity` and `GetEntityRotationVelocity` expose the linear and
+angular velocity of supported automobiles and bikes. `GetEntitySpeed`
+returns the magnitude of the same linear velocity. All three are also
+available by hash. Supported ped and player clones have no velocity node
+for these natives and return zero components and speed.
+
+The Windows FXServer 38781 startup probe matched four ordered default
+records including completion. It checks the three-component vector shape
+and zero scalar speed. The Rust replication test checks the signed linear
+and angular components, magnitude, and resetting the angular velocity after
+a zero-velocity update.
+
+A real FiveM GTA V Legacy 3889 client created a networked automobile and
+held its linear velocity close to `(3, -4, 0)`. Windows FXServer 38781 and
+Rust matched the resulting motion record, including speed `5`. Each server
+also returned equal values for the named and hash velocity, angular
+velocity, and speed queries. A live angular speed comparison with a known
+nonzero target remains open.
+
+To reproduce, use the same loopback setup as the live coordinate fixture
+with the motion fixture's `live_server.lua` and `live_client.lua`. Compare
+the `MOTION-LIVE|velocity` row with `live_expected.log`.
+[Fixture and stock records](../tests/fixtures/onesync-entity-motion/)
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in
