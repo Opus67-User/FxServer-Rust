@@ -94,6 +94,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             config.local_onesync,
             config.local_onesync_population,
             custom_resources,
+            state.clone(),
         ));
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;

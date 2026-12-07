@@ -10,6 +10,8 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+use crate::config::{SharedStartupState, StartupState};
+
 use super::{client_resources, sessions::Sessions};
 
 const MAX_REQUEST_BYTES: usize = 100 * 1024;
@@ -26,6 +28,7 @@ struct ClientState {
     onesync: bool,
     population: bool,
     custom_resources: Arc<client_resources::CustomResources>,
+    startup: SharedStartupState,
 }
 
 pub(super) fn router(
@@ -34,6 +37,7 @@ pub(super) fn router(
     onesync: bool,
     population: bool,
     custom_resources: client_resources::CustomResources,
+    startup: SharedStartupState,
 ) -> Router {
     Router::new()
         .route("/client", any(handle))
@@ -44,6 +48,7 @@ pub(super) fn router(
             onesync,
             population,
             custom_resources: Arc::new(custom_resources),
+            startup,
         })
 }
 
@@ -105,6 +110,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                         field(&fields, "resources"),
                         state.onesync,
                         &state.custom_resources,
+                        &StartupState::read(&state.startup).file_servers,
                     )
                 }
                 _ => error("Invalid client."),
