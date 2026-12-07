@@ -306,6 +306,15 @@ For an empty handle, the lights native returns a false result and keeps
 the initial values of caller-provided pointers. The Rust replication
 fixture exercises nonzero door positions, a lock for all players, an
 active siren, one enabled light, and the named and hash result forms.
+
+A real FiveM GTA V Legacy 3889 client produced two matching live records.
+Stock and Rust agreed on lock state 2, the all-players lock, driver door
+position 7, and an active siren. The fixture checks the named and hash
+forms on each runtime. Live positive lights comparison is still open.
+
+To reproduce, use the loopback configuration from the live coordinate
+fixture with `live_server.lua` and `live_client.lua` in the vehicle door
+fixture. Compare the `DOORS-LIVE` records to `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-vehicle-doors/)
 
 ## Reproduce with two Windows clients
