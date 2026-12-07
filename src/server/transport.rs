@@ -108,6 +108,10 @@ impl Transport {
         mut shutdown: watch::Receiver<Option<String>>,
     ) -> Result<()> {
         let sockets: Arc<[UdpSocket]> = sockets.into();
+        let metrics = self
+            .convars
+            .as_ref()
+            .map(|convars| StartupState::read(&convars.state).metrics.clone());
         let mut game = GameHost::new(
             Arc::clone(&sockets),
             discovery,
@@ -121,7 +125,7 @@ impl Transport {
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                _ = tick.tick() => game.update_peers(),
+                _ = tick.tick() => game.update_peers(metrics.as_ref()),
                 event = game.next_server_event() => {
                     if let Some(event) = event {
                         game.send_server_event(event);
@@ -825,7 +829,8 @@ impl GameHost {
         }
     }
 
-    fn update_peers(&mut self) {
+    fn update_peers(&mut self, metrics: Option<&crate::metrics::Metrics>) {
+        let started = Instant::now();
         if let Some(packet) = self.convars.as_mut().and_then(ReplicatedConvars::changes) {
             for (&peer, state) in &self.peers {
                 if state.player.is_some() {
@@ -862,7 +867,11 @@ impl GameHost {
         for peer in frames {
             self.send_frame(peer);
         }
+        if let Some(metrics) = metrics {
+            metrics.observe_loop(crate::metrics::Loop::Network, started.elapsed());
+        }
         if let Some(onesync) = &mut self.onesync {
+            let started = Instant::now();
             let now = control::clock_millis();
             for (id, grid) in onesync.population_updates(now) {
                 if let Some((&peer, _)) = self
@@ -892,6 +901,9 @@ impl GameHost {
                 }
             }
             onesync.reap_state_bags(self.peers.values().map(|state| &state.sent_bags));
+            if let Some(metrics) = metrics {
+                metrics.observe_loop(crate::metrics::Loop::Sync, started.elapsed());
+            }
         }
     }
 

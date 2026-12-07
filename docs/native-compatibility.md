@@ -286,6 +286,49 @@ sent spelling, so the comparison uses a lowercase request header. The
 stock per-peer request-rate limit and monitor routing are still open.
 [Lua fixture and ordered records](../tests/fixtures/resource-http/)
 
+## Live server metrics
+
+`GET /perf` returns Prometheus text with the `tickTime` histogram. The
+`svMain` series measures the Lua scheduler tick and its deferred work.
+`svNetwork` samples peer maintenance when local game transport is enabled.
+`svSync` samples OneSync replication updates when local OneSync is enabled.
+Rust also exposes `resourceTickTime` for scheduled Lua work, keyed by
+resource name. Stopping a resource removes its series.
+
+Set `sv_prometheusBasicAuthUser` and `sv_prometheusBasicAuthPassword` using
+startup convars or console `set` commands to enable HTTP Basic
+authentication. Requests use the current credentials immediately. Clearing
+both values reopens the endpoint. Rust keeps both values out of the Lua
+convar view, replication, and public status.
+
+Windows FXServer 38781 and Rust matched eight ordered records. Both returned
+`200` with `text/plain` and exposed `tickTime` with 14 finite bucket bounds
+plus `+Inf`, cumulative counts, and positive sample counts for each of the
+three loops. Both returned 401 for missing or incorrect credentials and 200
+after supplying the configured credentials. After a password change, both
+rejected the previous password and accepted the replacement. Seven
+sequential unauthenticated requests each from `127.0.0.1` and
+`127.0.0.2` returned 200. The test compares histogram structure and
+invariants. Counts and durations depend on scheduler and transport
+cadence. The test also verified that a looping Lua resource produced a
+nonzero Rust duration and that its histogram disappeared after stop.
+
+To reproduce, start a Lua resource with a `CreateThread` callback that
+performs work and calls `Wait(0)` in a loop. Enable OneSync and fetch
+`/perf` after the server starts. Check the histogram bucket labels and the
+`+Inf` and count values. Set and rotate the Prometheus credentials in the
+server console and repeat the requests with missing, incorrect, and
+current credentials. The local executable test also exercises TOML
+credentials and verifies the Lua and HTTP visibility rules.
+
+In a separate same-host test through a private IPv4 interface, stock
+accepted six public requests in a burst while the Rust status server
+returned 429 on the sixth and accepted the next request after refill.
+Rust currently exempts loopback and authenticated requests from the public
+limiter. Stock's proxy exemptions and socket cooldown behavior are outside
+the matched cases.
+[Ordered metric and HTTP records](../tests/fixtures/server-metrics/) · [Stock performance handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp)
+
 ## Live comparison on Windows
 
 The Windows parity audit used the original FXServer build 38781 and the Rust

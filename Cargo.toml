@@ -10,6 +10,7 @@ live-onesync-probe = []
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+base64 = "0.23.1"
 bcrypt = "0.19.3"
 crc32fast = "1"
 form_urlencoded = "1"

@@ -916,6 +916,86 @@ fn serves_resource_http_through_the_script_vm() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn exposes_live_tick_metrics_and_keeps_credentials_private() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/perf_fixture");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        r#"
+assert(GetConvar('sv_prometheusBasicAuthUser', 'hidden') == 'hidden')
+assert(GetConvar('sv_prometheusBasicAuthPassword', 'hidden') == 'hidden')
+print('PERF_CREDENTIALS_HIDDEN')
+CreateThread(function()
+    while true do Wait(0) end
+end)
+"#,
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['perf_fixture']\n\
+         [convars]\nsv_prometheusBasicAuthUser = 'fixture'\n\
+         sv_prometheusBasicAuthPassword = 'first'\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) =
+        wait_for_startup_listener(&mut server.0, &log_path, &["PERF_CREDENTIALS_HIDDEN"])?;
+    let initial = "Authorization: Basic Zml4dHVyZTpmaXJzdA==\r\n";
+    let rotated = "Authorization: Basic Zml4dHVyZTpzZWNvbmQ=\r\n";
+    assert_eq!(
+        request_http(address, "GET", "/perf", "", "")?,
+        (401, b"Unauthorized.".to_vec()),
+    );
+    assert_eq!(request_http(address, "GET", "/perf", rotated, "")?.0, 401);
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(address, "GET", "/perf", initial, "")?;
+        assert_eq!(status, 200);
+        let body = String::from_utf8(body)?;
+        if body.contains("resourceTickTime_count{resource=\"perf_fixture\"}") {
+            assert!(body.contains("# TYPE tickTime histogram"));
+            assert!(body.contains("tickTime_bucket{name=\"svMain\",le=\"+Inf\"}"));
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Lua tick histogram did not appear"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(input, "set sv_prometheusBasicAuthPassword second")?;
+    writeln!(input, "stop perf_fixture")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(address, "GET", "/perf", rotated, "")?;
+        if status == 200 && !String::from_utf8(body)?.contains("resourceTickTime_count") {
+            assert_eq!(request_http(address, "GET", "/perf", initial, "")?.0, 401);
+            break;
+        }
+        ensure!(Instant::now() < deadline, "metrics state did not update");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let info = read_status_json(address, "/info.json")?;
+    assert!(info["vars"].get("sv_prometheusBasicAuthUser").is_none());
+    assert!(info["vars"].get("sv_prometheusBasicAuthPassword").is_none());
+    Ok(())
+}
+
 fn request_http(
     address: SocketAddr,
     method: &str,

@@ -414,6 +414,15 @@ impl Administration {
                 }
             }
             ("set" | "setr" | "sets", [variable, value]) => {
+                if let Some(field) = crate::metrics::Credentials::field(variable) {
+                    if name == "set" && source == 0 && caller.is_none() {
+                        let update = crate::metrics::CredentialUpdate::new(field, value);
+                        StartupState::write(&self.state)
+                            .perf_credentials
+                            .update(&update);
+                    }
+                    return;
+                }
                 if name == "set" && variable.eq_ignore_ascii_case("sv_playersToken") {
                     if source == 0 && caller.is_none() {
                         StartupState::write(&self.state)

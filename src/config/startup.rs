@@ -41,6 +41,7 @@ pub(crate) enum StartupCommand {
     },
     Assign(ConsoleInput),
     PlayersToken(PlayersToken),
+    PerfCredentials(crate::metrics::CredentialUpdate),
     Console(ConsoleInput),
     Endpoint {
         tcp: bool,
@@ -57,6 +58,9 @@ impl StartupCommand {
         match self {
             Self::Console(command) => return Some(command),
             Self::PlayersToken(token) => StartupState::write(state).set_players_token(*token),
+            Self::PerfCredentials(update) => {
+                StartupState::write(state).perf_credentials.update(update)
+            }
             Self::Endpoint { .. } => {}
             Self::Set { name, value, mode } => {
                 StartupState::write(state).update_convar(name.as_bytes(), value.as_bytes(), *mode);
@@ -201,6 +205,8 @@ pub(super) fn configure(
             let name = name.to_ascii_lowercase();
             if name == "sv_playerstoken" {
                 config.players_token = PlayersToken::new(value);
+            } else if crate::metrics::Credentials::field(&name).is_some() {
+                config.convars.insert(name, (*value).to_owned());
             } else if !private_convar(&name) {
                 set_early(config, &name, value);
                 known.insert(name);
@@ -339,16 +345,17 @@ fn early_convar(name: &str) -> bool {
 }
 
 pub(crate) fn private_convar(name: &str) -> bool {
-    [
-        "sv_licensekey",
-        "sv_licensekeytoken",
-        "sv_playersToken",
-        "sv_tebexSecret",
-        "steam_webApiKey",
-        "rcon_password",
-    ]
-    .iter()
-    .any(|entry| entry.eq_ignore_ascii_case(name))
+    crate::metrics::Credentials::field(name).is_some()
+        || [
+            "sv_licensekey",
+            "sv_licensekeytoken",
+            "sv_playersToken",
+            "sv_tebexSecret",
+            "steam_webApiKey",
+            "rcon_password",
+        ]
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(name))
 }
 
 fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
@@ -465,6 +472,13 @@ fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command
     {
         return Some(Command::Action(StartupCommand::PlayersToken(
             PlayersToken::new(value),
+        )));
+    }
+    if let ("set", [name, value]) = (lower.as_str(), args)
+        && let Some(field) = crate::metrics::Credentials::field(name)
+    {
+        return Some(Command::Action(StartupCommand::PerfCredentials(
+            crate::metrics::CredentialUpdate::new(field, value),
         )));
     }
     let (wanted, early) = match lower.as_str() {

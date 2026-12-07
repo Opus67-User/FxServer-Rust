@@ -1,0 +1,293 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::{self, Write},
+    net::IpAddr,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::config::{SharedStartupState, StartupState};
+
+const BUCKETS: [(f64, &str); 14] = [
+    (0.001, "0.001"),
+    (0.002, "0.002"),
+    (0.004, "0.004"),
+    (0.006, "0.006"),
+    (0.008, "0.008"),
+    (0.010, "0.01"),
+    (0.015, "0.015"),
+    (0.020, "0.02"),
+    (0.030, "0.03"),
+    (0.050, "0.05"),
+    (0.070, "0.07000000000000001"),
+    (0.100, "0.1"),
+    (0.150, "0.15"),
+    (0.250, "0.25"),
+];
+
+#[derive(Clone, Copy)]
+pub(crate) enum CredentialField {
+    User,
+    Password,
+}
+
+#[derive(Clone)]
+pub(crate) struct CredentialUpdate {
+    field: CredentialField,
+    value: String,
+}
+
+impl CredentialUpdate {
+    pub(crate) fn new(field: CredentialField, value: &str) -> Self {
+        Self {
+            field,
+            value: value.to_owned(),
+        }
+    }
+}
+
+impl fmt::Debug for CredentialUpdate {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CredentialUpdate { .. }")
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Credentials {
+    user: String,
+    password: String,
+    expected: Option<[u8; 32]>,
+}
+
+impl Credentials {
+    pub(crate) fn field(name: &str) -> Option<CredentialField> {
+        if name.eq_ignore_ascii_case("sv_prometheusBasicAuthUser") {
+            Some(CredentialField::User)
+        } else if name.eq_ignore_ascii_case("sv_prometheusBasicAuthPassword") {
+            Some(CredentialField::Password)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn from_convars(convars: &BTreeMap<String, String>) -> Self {
+        let mut credentials = Self::default();
+        for (name, value) in convars {
+            if let Some(field) = Self::field(name) {
+                credentials.update(&CredentialUpdate::new(field, value));
+            }
+        }
+        credentials
+    }
+
+    pub(crate) fn update(&mut self, update: &CredentialUpdate) {
+        let destination = match update.field {
+            CredentialField::User => &mut self.user,
+            CredentialField::Password => &mut self.password,
+        };
+        destination.clone_from(&update.value);
+        self.expected = if self.user.is_empty() && self.password.is_empty() {
+            None
+        } else {
+            let pair = format!("{}:{}", self.user, self.password);
+            let value = format!("Basic {}", STANDARD.encode(pair));
+            Some(Sha256::digest(value).into())
+        };
+    }
+
+    fn authenticate(&self, headers: &HeaderMap) -> Result<bool, ()> {
+        let Some(expected) = &self.expected else {
+            return Ok(false);
+        };
+        headers
+            .get(header::AUTHORIZATION)
+            .filter(|value| bool::from(expected.ct_eq(Sha256::digest(value.as_bytes()).as_slice())))
+            .map(|_| true)
+            .ok_or(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Loop {
+    Network,
+    Sync,
+    Main,
+}
+
+const LOOPS: [&str; 3] = ["svNetwork", "svSync", "svMain"];
+
+#[derive(Clone, Default)]
+pub(crate) struct Metrics(Arc<Mutex<Samples>>);
+
+#[derive(Default)]
+struct Samples {
+    ticks: [Histogram; LOOPS.len()],
+    resources: BTreeMap<String, Histogram>,
+    peers: HashMap<IpAddr, Rate>,
+}
+
+#[derive(Default)]
+struct Histogram {
+    bins: [u64; BUCKETS.len()],
+    count: u64,
+    sum: f64,
+}
+
+impl Histogram {
+    fn observe(&mut self, time: Duration) {
+        let seconds = time.as_secs_f64();
+        self.count += 1;
+        self.sum += seconds;
+        if let Some(index) = BUCKETS.iter().position(|(bound, _)| seconds <= *bound) {
+            self.bins[index] += 1;
+        }
+    }
+
+    fn format(&self, out: &mut String, family: &str, label: &str, value: &str) {
+        let value = value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n");
+        let labels = format!(r#"{label}="{value}""#);
+        let _ = writeln!(out, "{family}_count{{{labels}}} {}", self.count);
+        let _ = writeln!(out, "{family}_sum{{{labels}}} {}", self.sum);
+        let mut cumulative = 0;
+        for ((_, bound), count) in BUCKETS.iter().zip(self.bins) {
+            cumulative += count;
+            let _ = writeln!(
+                out,
+                r#"{family}_bucket{{{labels},le="{bound}"}} {cumulative}"#
+            );
+        }
+        let _ = writeln!(
+            out,
+            r#"{family}_bucket{{{labels},le="+Inf"}} {}"#,
+            self.count
+        );
+    }
+}
+
+struct Rate {
+    updated: Instant,
+    available: f64,
+}
+
+impl Samples {
+    fn allows_peer(&mut self, peer: IpAddr, now: Instant) -> bool {
+        const MAX_PEERS: usize = 4000;
+        let peer = peer.to_canonical();
+        if self.peers.len() == MAX_PEERS
+            && !self.peers.contains_key(&peer)
+            && let Some(oldest) = self
+                .peers
+                .iter()
+                .min_by_key(|(_, entry)| entry.updated)
+                .map(|(ip, _)| *ip)
+        {
+            self.peers.remove(&oldest);
+        }
+        let entry = self.peers.entry(peer).or_insert(Rate {
+            updated: now,
+            available: 5.0,
+        });
+        entry.available =
+            (entry.available + now.duration_since(entry.updated).as_secs_f64() * 2.0).min(5.0);
+        entry.updated = now;
+        if entry.available >= 1.0 {
+            entry.available -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn format(&self) -> String {
+        let mut text =
+            String::from("# HELP tickTime Time spent on server ticks\n# TYPE tickTime histogram\n");
+        for (name, histogram) in LOOPS.iter().zip(&self.ticks) {
+            if histogram.count != 0 {
+                histogram.format(&mut text, "tickTime", "name", name);
+            }
+        }
+        if !self.resources.is_empty() {
+            text.push_str("# HELP resourceTickTime Time spent on scheduled Lua resource work\n# TYPE resourceTickTime histogram\n");
+            for (resource, histogram) in &self.resources {
+                histogram.format(&mut text, "resourceTickTime", "resource", resource);
+            }
+        }
+        text
+    }
+}
+
+impl Metrics {
+    fn lock(&self) -> MutexGuard<'_, Samples> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn observe_loop(&self, loop_name: Loop, duration: Duration) {
+        self.lock().ticks[loop_name as usize].observe(duration);
+    }
+
+    pub(crate) fn observe_resource(&self, resource: &str, duration: Duration) {
+        let mut samples = self.lock();
+        if let Some(histogram) = samples.resources.get_mut(resource) {
+            histogram.observe(duration);
+        } else {
+            let mut histogram = Histogram::default();
+            histogram.observe(duration);
+            samples.resources.insert(resource.to_owned(), histogram);
+        }
+    }
+
+    pub(crate) fn remove_resource(&self, name: &str) {
+        self.lock().resources.remove(name);
+    }
+}
+
+pub(crate) fn serve(state: &SharedStartupState, peer: IpAddr, headers: &HeaderMap) -> Response {
+    let (authenticated, metrics) = {
+        let state = StartupState::read(state);
+        let Ok(authenticated) = state.perf_credentials.authenticate(headers) else {
+            return (StatusCode::UNAUTHORIZED, "Unauthorized.").into_response();
+        };
+        (authenticated, state.metrics.clone())
+    };
+    let mut samples = metrics.lock();
+    if !authenticated
+        && !peer.to_canonical().is_loopback()
+        && !samples.allows_peer(peer, Instant::now())
+    {
+        return (StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded.").into_response();
+    }
+    ([(header::CONTENT_TYPE, "text/plain")], samples.format()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_rate_is_per_peer_and_refills() {
+        let mut samples = Samples::default();
+        let now = Instant::now();
+        let first = IpAddr::from([192, 0, 2, 1]);
+        let second = IpAddr::from([192, 0, 2, 2]);
+        for _ in 0..5 {
+            assert!(samples.allows_peer(first, now));
+        }
+        assert!(!samples.allows_peer(first, now));
+        assert!(samples.allows_peer(second, now));
+        assert!(!samples.allows_peer(first, now + Duration::from_millis(499)));
+        assert!(samples.allows_peer(first, now + Duration::from_millis(501)));
+    }
+}

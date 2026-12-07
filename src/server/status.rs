@@ -1,12 +1,12 @@
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
     Router,
     body::{Body, Bytes},
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{any, get},
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -181,6 +181,7 @@ pub(super) fn router(
     let (responses, discovery) =
         StatusResponses::new(state.clone(), started_resources, sessions.clone());
     let (responses, receiver) = watch::channel(responses);
+    let state_for_perf = state.clone();
     let app = Router::new()
         .route(
             "/healthz",
@@ -190,6 +191,15 @@ pub(super) fn router(
                     "{\"status\":\"ok\"}",
                 )
             }),
+        )
+        .route(
+            "/perf",
+            any(
+                move |ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap| {
+                    let state = state_for_perf.clone();
+                    async move { crate::metrics::serve(&state, peer.ip(), &headers) }
+                },
+            ),
         )
         .fallback(stock_status)
         .with_state(receiver);

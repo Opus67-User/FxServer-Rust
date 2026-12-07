@@ -76,6 +76,8 @@ pub(crate) struct StartupState {
     replication_revision: u64,
     convar_readers: HashMap<Vec<u8>, HashSet<String>>,
     players_token: PlayersToken,
+    pub(crate) perf_credentials: crate::metrics::Credentials,
+    pub(crate) metrics: crate::metrics::Metrics,
     pub(crate) file_servers: FileServers,
 }
 
@@ -111,6 +113,8 @@ impl StartupState {
             replication_revision: 0,
             convar_readers: HashMap::new(),
             players_token: config.players_token,
+            perf_credentials: crate::metrics::Credentials::from_convars(&config.convars),
+            metrics: crate::metrics::Metrics::default(),
             file_servers: FileServers::default(),
         }))
     }

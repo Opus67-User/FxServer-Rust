@@ -264,12 +264,12 @@ pub(super) fn reset_budget(lua: &Lua) {
     }
 }
 
-pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) {
+pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
     let Some(pending) = lua.app_data_ref::<RefCell<Pending>>() else {
-        return;
+        return false;
     };
     let Some(budget) = lua.app_data_ref::<InstructionBudget>() else {
-        return;
+        return false;
     };
     let due: Vec<_> = pending
         .borrow()
@@ -282,6 +282,7 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) {
                 .map(|_| sequence)
         })
         .collect();
+    let resumed = !due.is_empty() && budget.0.get() != 0;
     for sequence in due {
         if budget.0.get() == 0 {
             break;
@@ -293,6 +294,7 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) {
             eprintln!("resource {resource:?} Lua thread failed: {error:#}");
         }
     }
+    resumed
 }
 
 fn resume(lua: &Lua, mut entry: Scheduled, now: Instant) -> mlua::Result<()> {

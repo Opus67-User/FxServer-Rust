@@ -175,7 +175,11 @@ impl ScriptRuntime {
         let mut console_open = true;
         let mut network_open = true;
         let mut http_open = true;
+        let metrics = crate::config::StartupState::read(&self.state)
+            .metrics
+            .clone();
         let mut next_tick = Instant::now();
+        let mut idle_tick = next_tick + Duration::from_millis(50);
         loop {
             if let Some(reason) = self.quit_reason.take() {
                 return reason;
@@ -190,6 +194,7 @@ impl ScriptRuntime {
                 .chain((!self.notifications.is_empty()).then_some(time))
                 .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
                 .chain(self.registry.http.pending().then_some(time + TICK))
+                .chain(std::iter::once(idle_tick))
                 .min()
                 .map(|deadline| deadline.max(next_tick));
             tokio::select! {
@@ -243,10 +248,14 @@ impl ScriptRuntime {
                     tokio::task::yield_now().await;
                 }
                 () = wait_for_tick(deadline) => {
-                    self.tick(config);
+                    let started = Instant::now();
+                    self.tick(config, &metrics);
                     self.registry.http.poll(&self.registry.references, Instant::now());
                     self.apply_commands(config, true);
-                    next_tick = Instant::now() + TICK;
+                    metrics.observe_loop(crate::metrics::Loop::Main, started.elapsed());
+                    let finished = Instant::now();
+                    next_tick = finished + TICK;
+                    idle_tick = finished + Duration::from_millis(50);
                     tokio::task::yield_now().await;
                 }
             }
@@ -329,14 +338,17 @@ impl ScriptRuntime {
         eprintln!("Console command execution limit exceeded.");
     }
 
-    fn tick(&mut self, config: &ServerConfig) {
+    fn tick(&mut self, config: &ServerConfig, metrics: &crate::metrics::Metrics) {
         self.reset_budgets();
         for (event, name) in std::mem::take(&mut self.notifications) {
             self.notify(event, &name);
         }
         let now = Instant::now();
         for resource in &self.resources {
-            scheduler::tick(&resource._lua, &resource.name, now);
+            let started = Instant::now();
+            if scheduler::tick(&resource._lua, &resource.name, now) {
+                metrics.observe_resource(&resource.name, started.elapsed());
+            }
         }
         let pending: Vec<_> = self.pending_builds.iter().cloned().collect();
         for name in pending {
@@ -602,6 +614,9 @@ impl ScriptRuntime {
                 resource.status.set(ResourceState::Stopped)?;
                 resource.status.own_lua_state.borrow_mut().take();
                 self.resources.remove(index);
+                crate::config::StartupState::read(&self.state)
+                    .metrics
+                    .remove_resource(&name);
                 self.client_packages.stop(&name);
                 self.resource_revision = self.resource_revision.wrapping_add(1);
             } else {

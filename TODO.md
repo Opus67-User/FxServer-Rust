@@ -151,7 +151,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [ ] Implement profiler recording and export, including script scopes and `/profileData.json`. Verify that a capture attributes a known Lua workload to its resource and opens as a trace. [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
 - [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
 - [ ] Compare stack traces across scheduler boundaries and runtime transitions when those hosts are available.
-- [ ] Add tick and resource metrics plus the `/perf` endpoint. Compare metric output and optional authentication against stock. [Performance endpoint][upstream-perf]
+- [x] Add tick and resource metrics plus the `/perf` endpoint. Eight Windows FXServer 38781 records matched for tick histogram structure, live authentication, and loopback requests. [Metrics comparison and rate-limit difference](docs/native-compatibility.md#live-server-metrics)
 - [ ] Report stalled server loops, the active resource or callback, and watchdog shutdown behavior. Verify diagnostics with a controlled stall in an isolated test run. [Server watchdog][upstream-watchdog]
 
 ## Release gates
