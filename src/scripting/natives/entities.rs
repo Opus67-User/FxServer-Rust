@@ -136,6 +136,7 @@ pub(super) fn register(
         ("GetVehicleHandbrake", 0x483b_013c, |entity| {
             entity.flags.handbrake
         }),
+        ("IsPedAPlayer", 0x4047_94ca, |entity| entity.player),
         ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
             entity.flags.doors.siren
         }),
@@ -152,6 +153,38 @@ pub(super) fn register(
                 } else {
                     Value::Boolean(false)
                 })
+            })?,
+        )?;
+    }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0xafe9_2319)?;
+    globals.raw_set(
+        "GetVehiclePedIsIn",
+        lua.create_function(move |_, (handle, last): (Value, Value)| {
+            let handle = slot.call::<i32>(handle)?;
+            let last = slot.call::<i32>(last)? != 0;
+            Ok(entity(read.as_ref(), handle)?
+                .and_then(|ped| read.as_ref()?.ped_vehicle(ped, last))
+                .unwrap_or_default())
+        })?,
+    )?;
+
+    for (name, hash, last) in [
+        ("GetPedInVehicleSeat", 0x388f_de9a, false),
+        ("GetLastPedInVehicleSeat", 0xf7c6_792d, true),
+    ] {
+        let read = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, (handle, seat): (Value, Value)| {
+                let handle = slot.call::<i32>(handle)?;
+                let seat = slot.call::<i32>(seat)?;
+                let seat = seat.checked_add(2).and_then(|seat| u8::try_from(seat).ok());
+                let occupant = entity(read.as_ref(), handle)?
+                    .and_then(|vehicle| read.as_ref()?.seat_ped(vehicle, seat?, last));
+                Ok(occupant.unwrap_or_default())
             })?,
         )?;
     }
