@@ -217,7 +217,8 @@ impl Handlers {
                         || request.response.borrow().is_closed()
                         || now >= request.expires
                     {
-                        if let Some(callback) = request.callbacks.borrow_mut().cancel.take() {
+                        let callback = request.callbacks.borrow_mut().cancel.take();
+                        if let Some(callback) = callback {
                             schedule(
                                 &lua,
                                 references,
@@ -232,9 +233,11 @@ impl Handlers {
                             .close(StatusCode::GATEWAY_TIMEOUT);
                         return None;
                     }
-                    if request.data.is_some()
-                        && let Some(callback) = request.callbacks.borrow_mut().data.take()
-                    {
+                    let callback = request
+                        .data
+                        .as_ref()
+                        .and_then(|_| request.callbacks.borrow_mut().data.take());
+                    if let Some(callback) = callback {
                         let body = request.data.take().expect("checked request body");
                         match lua.create_string(body) {
                             Ok(body) => schedule(

@@ -8,6 +8,13 @@ local function hex(value)
 end
 
 SetHttpHandler(function(request, response)
+    if request.path == '/callback-registration' then
+        request.setDataHandler(function(body)
+            request.setCancelHandler(function() end)
+            response.send(body)
+        end)
+        return
+    end
     if request.path:find('cancel', 1, true) then
         request.setCancelHandler(function() print('HTTP-FIXTURE|canceled') end)
         request.setDataHandler(function() print('HTTP-FIXTURE|unexpected-body') end)
