@@ -92,6 +92,7 @@ pub(super) const BIKE_TREE: Node = group(
                                 field(BOTH, BOTH, false, 3),
                                 field(BOTH, BOTH, false, 4),
                                 field(BOTH, BOTH, false, 5),
+                                field(BOTH, BOTH, false, 24),
                             ],
                         ),
                         script_group(

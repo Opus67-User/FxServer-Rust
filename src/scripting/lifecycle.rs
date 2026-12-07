@@ -247,6 +247,14 @@ impl ScriptRuntime {
                         eprintln!("could not dispatch entityCreated: {error:#}");
                     }
                 }
+                WorldEvent::ServerCreated(handle) => {
+                    if let Err(error) = self.registry.events.trigger_args(
+                        b"serverEntityCreated",
+                        [mlua::Value::Integer(i64::from(handle))],
+                    ) {
+                        eprintln!("could not dispatch serverEntityCreated: {error:#}");
+                    }
+                }
                 WorldEvent::Scope {
                     observer,
                     player,
@@ -628,5 +636,102 @@ async fn wait_for_tick(deadline: Option<Instant>) {
         tokio::time::sleep_until(deadline.into()).await;
     } else {
         std::future::pending().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_server_vehicle_natives_and_dispatches_creation_at_resource_startup() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let resource = root.join("spawn_test");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+        )?;
+        std::fs::write(
+            resource.join("server.lua"),
+            r#"
+local observed = 0
+
+AddEventHandler('serverEntityCreated', function(entity)
+    assert(GetEntityType(entity) == 2)
+    assert(NetworkGetEntityOwner(entity) == -1)
+    assert(GetEntityOrphanMode(entity) == 2)
+    observed = observed + 1
+end)
+
+AddEventHandler('entityCreating', function()
+    error('a server-owned entity must bypass the creation filter')
+end)
+
+local car = CreateVehicleServerSetter('blista', 'automobile', 25.25, -50.5, 64.0, 60.0)
+local bike = CreateVehicleServerSetter(0x5C23C867, 'bike', 25.25, -50.5, 64.0, 60.0)
+assert(car ~= 0 and bike ~= 0 and car ~= bike)
+for _, entity in ipairs({car, bike}) do
+    assert(DoesEntityExist(entity))
+    local id = NetworkGetNetworkIdFromEntity(entity)
+    assert(id > 0 and NetworkGetEntityFromNetworkId(id) == entity)
+    assert(GetEntityOrphanMode(entity) == 0)
+    SetEntityOrphanMode(entity, 2)
+end
+assert(SetEntityRoutingBucket(car, 9) == nil)
+assert(GetEntityRoutingBucket(car) == 9)
+assert(CreateVehicleServerSetter('blista', 'automobile', 1e99, 0, 0, 0) == 0)
+assert(observed == 0)
+
+function finish_spawn_test()
+    assert(observed == 2)
+    local id = NetworkGetNetworkIdFromEntity(bike)
+    assert(DeleteEntity(bike) == nil)
+    assert(not DoesEntityExist(bike))
+    assert(NetworkGetEntityFromNetworkId(id) == 0)
+    assert(DoesEntityExist(car))
+end
+"#,
+        )?;
+        let catalog = ResourceCatalog::discover(root)?;
+        let mut config = ServerConfig::default();
+        config.server_root = root.to_path_buf();
+        config.start_resources.push("spawn_test".to_owned());
+        let runtime = ScriptRuntime::start_with_state(
+            &catalog,
+            &config,
+            crate::config::StartupState::new(&config),
+            None,
+            None,
+            Some(ScriptWorld::default()),
+        )?;
+        runtime.dispatch_world_events();
+        let globals = runtime.resources[0]._lua.globals();
+        let invalid_type = globals
+            .get::<mlua::Function>("CreateVehicleServerSetter")?
+            .call::<i32>((1, "spaceship", 0, 0, 0, 0))
+            .unwrap_err();
+        assert!(
+            invalid_type
+                .to_string()
+                .contains("Invalid entity type spaceship")
+        );
+        let valid = globals
+            .get::<mlua::Function>("CreateVehicleServerSetter")?
+            .call::<i32>((1, "automobile", 0, 0, 0, 0))?;
+        let invalid_mode = globals
+            .get::<mlua::Function>("SetEntityOrphanMode")?
+            .call::<()>((valid, 3))
+            .unwrap_err();
+        assert!(
+            invalid_mode
+                .to_string()
+                .contains("to an invalid orphan mode: 3")
+        );
+        globals
+            .get::<mlua::Function>("finish_spawn_test")?
+            .call::<()>(())?;
+        Ok(())
     }
 }

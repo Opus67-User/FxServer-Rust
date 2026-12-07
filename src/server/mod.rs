@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) use onesync::{ClientStateBagWrite, ScriptEntity, ScriptWorld, WorldEvent};
+pub(crate) use onesync::{ClientStateBagWrite, OrphanMode, ScriptEntity, ScriptWorld, WorldEvent};
 pub(crate) use script_events::{
     ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
 };

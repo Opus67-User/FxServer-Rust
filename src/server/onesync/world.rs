@@ -6,7 +6,10 @@ use std::{
 
 use tokio::sync::Notify;
 
-use super::state_bags::{BagId, BagUpdate, Bags, SentBags, ingress::StateBagPacket};
+use super::{
+    control::ObjectIds,
+    state_bags::{BagId, BagUpdate, Bags, SentBags, ingress::StateBagPacket},
+};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
@@ -22,6 +25,7 @@ pub(crate) struct ScriptWorld(Arc<SharedWorld>);
 struct SharedWorld {
     data: Mutex<World>,
     changed: Notify,
+    objects: Arc<Mutex<ObjectIds>>,
 }
 
 pub(super) struct World {
@@ -29,6 +33,8 @@ pub(super) struct World {
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
+    server_vehicles: BTreeMap<u16, ServerVehicle>,
+    next_uniqifier: u16,
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
     events: VecDeque<WorldEvent>,
@@ -45,6 +51,8 @@ impl Default for World {
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
             pending_vehicles: BTreeMap::new(),
+            server_vehicles: BTreeMap::new(),
+            next_uniqifier: 1,
             players: BTreeMap::new(),
             disabled_population: BTreeSet::new(),
             events: VecDeque::new(),
@@ -71,6 +79,34 @@ struct PendingVehicle {
     expires: Instant,
 }
 
+pub(super) struct ServerVehicle {
+    pub(super) object_id: u16,
+    pub(super) model: u32,
+    pub(super) entity_type: u8,
+    pub(super) transform: [f32; 4],
+    pub(super) resource: u32,
+    pub(super) uniqifier: u16,
+    pub(super) random_seed: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OrphanMode {
+    Default = 0,
+    DeleteOnFirstOwnerDrop = 1,
+    Keep = 2,
+}
+
+impl OrphanMode {
+    pub(crate) fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Default),
+            1 => Some(Self::DeleteOnFirstOwnerDrop),
+            2 => Some(Self::Keep),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Entity {
     pub(crate) handle: i32,
@@ -78,6 +114,10 @@ pub(crate) struct Entity {
     pub(crate) owner: u16,
     pub(crate) kind: u8,
     pub(crate) bucket: i32,
+    pub(crate) orphan_mode: OrphanMode,
+    pub(super) server_vehicle: bool,
+    first_owner: Option<u16>,
+    first_owner_dropped: bool,
     player: bool,
     culling_radius_squared: f32,
     state: CloneState,
@@ -92,6 +132,7 @@ enum CloneState {
 
 pub(crate) enum WorldEvent {
     Creating(i32),
+    ServerCreated(i32),
     Removed(i32),
     Scope {
         observer: u16,
@@ -112,6 +153,24 @@ pub(crate) struct ClientStateBagWrite {
 }
 
 impl World {
+    fn mark_removed(&mut self, object_id: u16) {
+        let Some(entity) = self.entities.get_mut(&object_id) else {
+            return;
+        };
+        if !entity.player && entity.state != CloneState::Removed {
+            entity.state = CloneState::Removed;
+            self.rejected.push(object_id);
+        }
+    }
+
+    pub(super) fn kept_entity(&self, object_id: u16) -> bool {
+        self.entities.get(&object_id).is_some_and(|entity| {
+            entity.state != CloneState::Removed
+                && !entity.player
+                && (entity.server_vehicle || entity.orphan_mode == OrphanMode::Keep)
+        })
+    }
+
     pub(super) fn player_bucket(&self, player: u16) -> Option<i32> {
         self.players.get(&player).map(|state| state.bucket)
     }
@@ -181,6 +240,18 @@ impl ScriptWorld {
         self.0.changed.notified().await;
     }
 
+    pub(super) fn object_ids(&self) -> Arc<Mutex<ObjectIds>> {
+        Arc::clone(&self.0.objects)
+    }
+
+    pub(super) fn release_server_slot(&self, id: u16) {
+        self.0
+            .objects
+            .lock()
+            .expect("OneSync object ID lock")
+            .release_server(id);
+    }
+
     pub(super) fn add_player(&self, id: u16) {
         let mut world = self.read();
         let generation = world.next_player_generation;
@@ -200,6 +271,23 @@ impl ScriptWorld {
         world
             .pending_vehicles
             .retain(|_, vehicle| vehicle.owner != id);
+    }
+
+    pub(super) fn note_first_owner_drop(&self, owner: u16) {
+        let mut world = self.read();
+        let mut deleted = Vec::new();
+        for entity in world.entities.values_mut() {
+            if entity.first_owner == Some(owner) {
+                entity.first_owner = None;
+                entity.first_owner_dropped = true;
+                if entity.orphan_mode == OrphanMode::DeleteOnFirstOwnerDrop {
+                    deleted.push(entity.object_id);
+                }
+            }
+        }
+        for id in deleted {
+            world.mark_removed(id);
+        }
     }
 
     pub(super) fn update_player_focus(&self, id: u16, focus: Option<[f32; 2]>) {
@@ -246,6 +334,99 @@ impl ScriptWorld {
         self.read().pending_vehicles.remove(&token);
     }
 
+    pub(crate) fn create_server_vehicle(
+        &self,
+        model: u32,
+        entity_type: u8,
+        transform: [f32; 4],
+        resource: u32,
+    ) -> Option<i32> {
+        let [x, y, z, heading] = transform;
+        if !matches!(entity_type, 0 | 1)
+            || !(-27648.0..27648.0).contains(&x)
+            || !(-27648.0..27648.0).contains(&y)
+            || !(-1700.0..2716.0).contains(&z)
+            || !heading.is_finite()
+        {
+            return None;
+        }
+        let mut world = self.read();
+        if world.events.len() >= MAX_PENDING_EVENTS {
+            return None;
+        }
+        let handle = world.next_handle;
+        let next_handle = handle.checked_add(1)?;
+        let random_seed = getrandom::u32().ok()? as u16;
+        let object_id = self
+            .0
+            .objects
+            .lock()
+            .expect("OneSync object ID lock")
+            .reserve_server(|id| world.entities.contains_key(&id))?;
+        let uniqifier = world.next_uniqifier;
+        world.next_uniqifier = uniqifier.wrapping_add(1);
+        world.next_handle = next_handle;
+        world.entities.insert(
+            object_id,
+            Entity {
+                handle,
+                object_id,
+                owner: 0,
+                kind: 2,
+                bucket: 0,
+                player: false,
+                first_owner: None,
+                first_owner_dropped: false,
+                server_vehicle: true,
+                culling_radius_squared: 0.0,
+                orphan_mode: OrphanMode::Default,
+                state: CloneState::Visible,
+            },
+        );
+        world.handles.insert(handle, object_id);
+        world.server_vehicles.insert(
+            object_id,
+            ServerVehicle {
+                object_id,
+                model,
+                entity_type,
+                transform,
+                resource,
+                uniqifier,
+                random_seed,
+            },
+        );
+        world.events.push_back(WorldEvent::ServerCreated(handle));
+        self.0.changed.notify_one();
+        Some(handle)
+    }
+
+    pub(super) fn take_server_vehicles(&self) -> Vec<ServerVehicle> {
+        std::mem::take(&mut self.read().server_vehicles)
+            .into_values()
+            .collect()
+    }
+
+    pub(crate) fn delete_entity(&self, handle: i32) {
+        let mut world = self.read();
+        if let Some(id) = world.handles.get(&handle).copied() {
+            world.mark_removed(id);
+        }
+    }
+
+    pub(crate) fn set_entity_orphan_mode(&self, handle: i32, mode: OrphanMode) {
+        let mut world = self.read();
+        let Some(id) = world.handles.get(&handle).copied() else {
+            return;
+        };
+        if let Some(entity) = world.entities.get_mut(&id) {
+            entity.orphan_mode = mode;
+            if mode == OrphanMode::DeleteOnFirstOwnerDrop && entity.first_owner_dropped {
+                world.mark_removed(id);
+            }
+        }
+    }
+
     pub(super) fn add_entity(
         &self,
         object_id: u16,
@@ -282,6 +463,10 @@ impl ScriptWorld {
                 bucket,
                 player,
                 culling_radius_squared: 0.0,
+                first_owner: Some(owner),
+                first_owner_dropped: false,
+                server_vehicle: false,
+                orphan_mode: OrphanMode::Default,
                 state: CloneState::Pending,
             },
         );
@@ -302,6 +487,7 @@ impl ScriptWorld {
 
     pub(super) fn remove_entity(&self, object_id: u16) {
         let mut world = self.read();
+        world.server_vehicles.remove(&object_id);
         if let Some(entity) = world.entities.remove(&object_id) {
             world.handles.remove(&entity.handle);
             world.bags.remove(BagId::Entity(object_id));
