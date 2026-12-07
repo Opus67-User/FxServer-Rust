@@ -1,0 +1,6 @@
+FILE-SERVER|startup|https://startup.example.test/assets|default|default
+FILE-SERVER|first-match|https://startup.example.test/assets|https://primary.example.test/files/|default
+FILE-SERVER|resource-filter|https://primary.example.test/files/
+FILE-SERVER|removed-startup|https://primary.example.test/files/|https://primary.example.test/files/|default
+FILE-SERVER|next-match|default|https://secondary.example.test/fivem|default
+FILE-SERVER|removed-duplicates|default|default|default

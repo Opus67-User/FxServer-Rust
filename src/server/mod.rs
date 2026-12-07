@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+pub(crate) use client_resources::CustomResources;
 pub(crate) use onesync::{ScriptEntity, ScriptWorld, WorldEvent};
 pub(crate) use script_events::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent};
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
@@ -73,13 +74,9 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         world,
     )?;
     let started_resources: Vec<_> = scripts.names().collect();
-    let custom_resources = if config.local_game {
-        client_resources::CustomResources::load(&catalog, &started_resources)?
-    } else {
-        client_resources::CustomResources::default()
-    };
+    let (package_sender, packages) = watch::channel(scripts.client_packages().clone());
     let (status, discovery, mut resource_status) =
-        status::router(state, &started_resources, sessions.clone());
+        status::router(state.clone(), &started_resources, sessions.clone());
     let (shutdown, _) = watch::channel::<Option<String>>(None);
     let mut listeners = JoinSet::new();
     if let Some(address) = endpoints
@@ -93,7 +90,8 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             address,
             config.local_onesync,
             config.local_onesync_population,
-            custom_resources,
+            packages,
+            state.clone(),
         ));
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
@@ -129,6 +127,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             transport::Transport::new(sessions)
                 .with_onesync(onesync)
                 .with_script_events(game_events)
+                .with_convars(state)
                 .with_commands(command_tx, output_rx)
                 .run_many(endpoints.udp, discovery, game_shutdown)
                 .await
@@ -149,6 +148,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         }
         reason = scripts.run(config, commands, output_tx, client_events, |scripts| {
             resource_status.publish(&scripts.names().collect::<Vec<_>>());
+            package_sender.send_replace(scripts.client_packages().clone());
         }) => Some(reason),
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;

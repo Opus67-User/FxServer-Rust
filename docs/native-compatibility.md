@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **113 of 385** canonical natives in
-the Lua runtime. The other 272 are pending.
+The Rust server has named Lua bindings for **122 of 385** canonical natives in
+the Lua runtime. The other 263 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -50,6 +50,8 @@ entry is marked.
 | `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables, live console updates, and Lua mutations. |
 | `AddConvarChangeListener`, `RemoveConvarChangeListener` | Ordered synchronous notifications for Lua convar mutations, with pattern matching and explicit removal. |
 | `RegisterCommand`, `ExecuteCommand`, `GetRegisteredCommands`, `GetResourceCommands`, `IsAceAllowed`, `IsPrincipalAceAllowed`, `IsPlayerAceAllowed` | Live command registration, execution, enumeration, and ACE checks for the console, resources, and admitted players. |
+| `AddStateBagChangeHandler`, `RemoveStateBagChangeHandler`, `GetEntityFromStateBagName` | Filtered callbacks for server-written state, callback cleanup, and lookup of an entity's script handle by bag name. [Stock callback comparison](onesync-lua-gameplay.md#state-bag-change-handlers) |
+| `GetAllPeds`, `GetAllVehicles`, `GetGamePool`, `GetNetTypeFromEntity`, `GetVehicleType` | Pool and type queries over the local OneSync registry. [Entity pool and type queries](onesync-lua-gameplay.md#entity-pool-and-type-queries) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 
@@ -221,6 +223,51 @@ providers, remote console, and the stock unknown-player-command fallback
 event remain outside this coverage. Rust keeps replacement of a registered
 command within its owning resource.
 
+## Client resource packages
+
+The client configuration publishes archives for started resources, including
+manifest files, client and shared scripts, and files selected by manifest globs.
+A `server_only` entry keeps the resource out of the client configuration.
+Files are snapshotted at resource start. A stopped resource disappears from
+the configuration and a restart publishes the new archive and hash together.
+
+Windows FXServer 38781 and Rust matched five ordered records for a resource with
+binary data, nested manifest files, a client script and a shared script. The
+captures compare the archive members, contents, and SHA-1 published by
+`getConfiguration` before an edit, while the initial package was still live
+after the edit, and after `refresh; restart`. Two resources with
+`server_only` declarations were excluded, and stopping the public resource
+removed it from the configuration. The stock capture reads the generated
+archive from its local cache. The Rust capture reads the package through
+its authenticated download route. Stock transmits a transformed payload,
+so this comparison covers archive bytes and advertised hashes. Transmitted
+bytes and the real client cache refresh sequence remain separate checks.
+[Ordered package records](resource-packages-38781.log) · [Stock package builder](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceFilesComponent.cpp)
+
+## Per-resource file servers
+
+`fileserver_add`, `fileserver_remove`, and `fileserver_list` share the live
+console's command permissions. A resource's advertised URL comes from the
+first inserted expression that matches its complete name. Removing an
+expression removes every entry with that exact spelling. Requests see the
+current mappings and keep the original file hashes.
+
+Windows FXServer 38781 and Rust returned six matching ordered URL records
+from authenticated loopback `POST /client` requests. The comparison covers a
+startup mapping, overlapping and duplicate patterns, the optional resource
+filter, and fallback to the next mapping or global URL after removal.
+The advertised addresses were fixture values.
+
+To reproduce, start three client resources named `fileserver_alpha`,
+`fileserver_beta`, and `fileserver_xalpha` with a minimal client script.
+Configure the alpha mapping as captured in the startup record, use a LAN
+`initConnect` request, and send the returned token as `X-CitizenFX-Token`
+with each `getConfiguration` request. Add `fileserver_(alpha|beta)` and
+two `fileserver_beta` mappings, then remove the startup, group, and beta
+patterns in order. The Rust executable test also checks that the advertised
+archive hash survives a live update.
+[Ordered URL records](file-servers-38781.log) · [Stock client configuration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GetConfigurationMethod.cpp)
+
 ## Live comparison on Windows
 
 The Windows parity audit used the original FXServer build 38781 and the Rust
@@ -309,6 +356,31 @@ string-form hashes. In a separate Windows Rust A/B check of the unchanged
 mixed hash workload, 24 alternating launch pairs gave pooled medians of
 0.903 and 0.889 ms across 216 samples per build. All batches produced the
 same checksum of 735157513.
+
+#### Typed reads after live console writes
+
+The Windows FXServer 38781 console fixture and Rust matched **41 ordered
+records** for live string, boolean, integer and floating-point reads.
+The same record captures the named read and the raw hash result where
+float or integer representations matter. Inputs include missing and
+empty values, non-ASCII text, signed and overflowing integers, partial
+exponents, NaN and infinity, and decimal and hexadecimal values at
+single-precision boundaries.
+
+The reference's hexadecimal conversion can round a subnormal mantissa up
+to the normal boundary. Its exponent in that case depends on the number
+of bits in the retained hexadecimal mantissa. The fixture records
+`0x0.ffffffp-126` as zero, `0x1.fffffep-127` as `0x00800000`, and
+`0x0.ffffff000001p-126` as `0x02000000`. Rust preserves the same word for
+hash invocation and the matching float for the named getter.
+[Inputs, Lua probe, and stock records](../tests/fixtures/live-typed-convars/)
+
+Run `cargo test --locked --test server_administration matches_stock_typed_reads_after_live_console_assignments`.
+To reproduce on stock, start the fixture as a Lua resource. Send
+`typed_convar_read missing never_set_fixture` on standard input, then
+send `set typed_fixture "<value>"` and
+`typed_convar_read <label> typed_fixture` for each case in order. Collect
+the lines starting at `TYPED-LIVE|`.
 
 ### Explicit resource script references
 
@@ -421,6 +493,56 @@ FXServer 38781 after setting `audit_existing` to `initial`. Collect the
 `WATCH-PARITY|` records and compare them with
 `cargo test --locked --test native_startup matches_stock_convar_listeners_across_lua_resources`.
 
+#### Live console variables and replication
+
+Windows FXServer 38781 and Rust matched **31 ordered records** in the
+live convar fixture. Two resources exercised console `set`, `setr` and
+`sets`, named `SetConvar`, `SetConvarServerInfo`, and named and hash
+`SetConvarReplicated`. Both servers published the tested `sets` and
+`SetConvarServerInfo` values through `/info.json`.
+
+A read grant restricted the variable to the designated resource.
+A console write to the restricted variable updated it without notifying
+listeners. A write by the permitted resource notified matching listeners.
+An unprivileged listener saw its getter's fallback. Stopping that resource
+removed its listener and starting it registered a fresh listener. Both
+servers also accepted the tested read grant entered after startup.
+
+An admitted LAN ENet peer received the configured replicated value on join
+and then three updates from the console, named native, and hash invocation.
+A second peer received the latest values on join. The restricted fixture
+variable was absent from those packets. The comparison used OneSync off.
+[Fixture and ordered records](../tests/fixtures/live-convars/)
+
+#### Live status and player privacy
+
+Windows FXServer 38781 and Rust matched **12 ordered observations** with
+an admitted LAN ENet peer. `/players.json` showed an anonymous record for
+unauthenticated requests and returned the peer's ID, name, IP identifier,
+loopback endpoint, and an integer ping with a valid token. Header and
+percent-encoded query credentials both worked. Rotating the token
+invalidated the old one.
+
+After a live `sets` write and a resource stop, `/info.json` changed its
+version and resource list. `/dynamic.json` and UDP discovery both reported
+the new version and hostname. The matching version observations compare
+the relationship between endpoints on each implementation. Advertised
+server metadata can produce different hash values between implementations.
+After the peer disconnected the roster emptied and the client count was zero.
+[Ordered observations](../tests/fixtures/live-public-status/expected.log)
+
+Run `cargo test --locked --test server_administration publishes_live_status_and_protects_connected_player_details`
+for the Rust process test. For a live comparison, start the
+`admin_owner` fixture on two isolated loopback servers in LAN mode with
+OneSync off and configure `set sv_playersToken` privately. The ignored
+`drives_public_status_comparison_peer` test reads `FX_ADMIN_TCP`,
+`FX_ADMIN_UDP`, and `FX_ADMIN_STEPS`. It publishes the network ID to
+`joined` and disconnects when the driver creates `drop`.
+
+Rust keeps the token out of Lua, public status, and replicated convars.
+The stock probe waits for the reference's periodic roster update. Rust
+builds the roster from current local sessions.
+
 ### Resource key-value storage
 
 All 15 inventoried resource KVP bindings are available at Lua startup.
@@ -469,6 +591,42 @@ termination and restart, yielding a checksum of 2,001,000. The updated
 Rust release passed the same restart sequence with its first phase run
 by the previous SQLite-based release. Power loss and live resource restart
 remain untested. Existing stock RocksDB files require a separate migration.
+
+#### Live resource KVP lifecycle
+
+Windows FXServer 38781 and Rust returned the same nine ordered records
+when the console seeded one resource's KVP, stopped and started that
+resource, and then restarted it. The fixture checks typed reads, a string
+containing a NUL byte, unsynchronized writes and deletes, and the sorted
+keys returned by a prefix scan. The stop handler adds an integer and
+flushes it. Both subsequent starts read the expected value. A second
+resource observes an empty namespace before and after the first stop.
+It receives the KVP integer through a local event whose payload comes
+from the hash-based binding. Its event and command handlers read back
+the values written from the console while the resources are running.
+
+Three additional records verify registry snapshot timing. The observer
+calls `GetNumResources` and records the indexed names. A new manifest is
+then added and `refresh` discovers it. The old indexes retain their names,
+and the first index past the snapshot still returns nil. The next
+`GetNumResources` adds one entry and makes the new name visible in the
+indexed results.
+[Fixture and stock records](../tests/fixtures/live-kvp-lifecycle/)
+
+Run `cargo test --locked --test resource_lifecycle preserves_resource_kvp_across_live_stop_and_restart`
+to replay the recorded stock result through the Rust console. For a live
+stock rerun, install each Lua script as the server script of a resource
+named after the file stem. Start both resources, then send
+`set kvp_fixture_round 7`, `kvp_seed`, `kvp_observe`, `stop kvp_owner`,
+`set kvp_fixture_round 8`, `kvp_observe`, `start kvp_owner`, and
+`restart kvp_owner` on standard input. Run `kvp_snapshot seed`, add a valid
+manifest under `resources/kvp_new_resource`, then send `refresh`,
+`kvp_snapshot cached`, and `kvp_snapshot refresh`. Capture the lines
+beginning at `KVP-LIVE|` before terminating either server.
+
+Process termination is a separate lifecycle case. When given `quit` after
+the probe, Rust ran the resource's stop handler once more. Stock exited
+without that final handler record.
 
 ### Startup native hash dispatch
 
@@ -526,6 +684,23 @@ inside each test instance.
 
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).
+
+#### Object results through the native bridge
+
+The bridge accepts `Citizen.ResultAsObject2` for the two command enumerators,
+`GetStateBagKeys`, `GetStateBagValue`, `GetAllPeds`,
+`GetAllVehicles`, and `GetGamePool`. The named functions and the hash
+dispatch use the same Lua representations. The legacy `ResultAsObject()`
+contributes no marker, as on the reference.
+
+The startup probe matched **15 ordered Windows FXServer 38781 records**.
+It checks command owner and arity, an empty result for a missing resource,
+state bag map values including an embedded NUL, missing entries, empty
+entity lists, implicit result words, and type mismatch diagnostics for
+string, vector, and object markers. A separate local replication test
+verifies that the populated ped and vehicle tables match the named queries.
+Vector-producing natives and the pinned aliases are tracked separately.
+[Fixture and stock records](../tests/fixtures/native-object-results/)
 
 ### Colshape natives
 
