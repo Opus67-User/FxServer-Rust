@@ -182,6 +182,7 @@ struct GameHost {
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
     deferred_entity_rpcs: VecDeque<EntityRpc>,
+    area_blips: Vec<Packet>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     convars: Option<ReplicatedConvars>,
     trace_enabled: bool,
@@ -333,6 +334,7 @@ impl GameHost {
             host_player: None,
             waiting_order: VecDeque::new(),
             deferred_entity_rpcs: VecDeque::new(),
+            area_blips: Vec::new(),
             commands,
             convars,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
@@ -499,11 +501,21 @@ impl GameHost {
                 let Some((u16::MAX, payload)) = read_route(body) else {
                     return;
                 };
+                let previous_ped =
+                    (!self.area_blips.is_empty()).then(|| onesync.player_ped(source));
                 if let Some(data) = onesync.route(source, payload) {
                     let _ = self
                         .host
                         .peer_mut(peer)
                         .send(DATA_CHANNEL, &Packet::unreliable(data));
+                }
+                if let Some(previous_ped) = previous_ped
+                    && let Some(ped) = onesync.player_ped(source)
+                    && previous_ped != Some(ped)
+                {
+                    for packet in &self.area_blips {
+                        let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, packet);
+                    }
                 }
             } else if kind == packet_type("gameStateNAck") {
                 onesync.nack(source, packet);
@@ -560,6 +572,20 @@ impl GameHost {
             } => {
                 self.queue_latent_event(target, &name, &payload, bps);
                 return;
+            }
+            ServerEvent::CreateAreaBlip {
+                resource,
+                token,
+                dimensions,
+            } => {
+                let mut fields = Vec::with_capacity(36);
+                fields.extend(0xce5d_0e5e_315d_b238_u64.to_le_bytes());
+                fields.extend(resource.to_le_bytes());
+                fields.extend(token.to_le_bytes());
+                fields.extend(dimensions.into_iter().flat_map(i32::to_le_bytes));
+                let packet = message("msgRpcNative", &[&fields]);
+                self.area_blips.push(packet.clone());
+                (None, packet)
             }
             ServerEvent::CreateVehicle {
                 target,
@@ -1780,7 +1806,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn routes_lua_transform_rpcs_to_current_owner_over_enet() -> Result<()> {
+    async fn routes_lua_transform_and_alias_rpcs_over_enet() -> Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},
             resources::ResourceCatalog,
@@ -1792,7 +1818,7 @@ mod tests {
         let local = Ipv4Addr::LOCALHOST;
         let server = UdpSocket::bind((local, 0)).await?;
         let address = server.local_addr()?;
-        let sessions = Sessions::new(2);
+        let sessions = Sessions::new(3);
         let token_one = sessions
             .admit(local.into(), 42, "First".into())
             .map_err(anyhow::Error::msg)?;
@@ -1802,7 +1828,7 @@ mod tests {
         let (incoming, _client_events) = mpsc::channel(16);
         let (server_events, outgoing) = mpsc::channel(16);
         let world = ScriptWorld::default();
-        let mut onesync = OneSync::for_test(2);
+        let mut onesync = OneSync::for_test(3);
         onesync.set_script_world(world.clone());
         let task = tokio::spawn(
             Transport::new(sessions.clone())
@@ -2020,6 +2046,104 @@ assert(SetEntityHeading(wrapper, {__data = 135.5}) == false)
             tokio::time::timeout(
                 Duration::from_millis(100),
                 next_kind(&mut owner, packet_type("msgRpcNative"))
+            )
+            .await
+            .is_err()
+        );
+        fs::write(
+            &script,
+            r#"
+assert(rawequal(ApplyPedOverlay, AddPedDecorationFromHashes))
+assert(rawequal(SetPedDecoration, AddPedDecorationFromHashes))
+assert(rawequal(SetPedHairColor, SetPedHairTint))
+assert(rawequal(N_0xce5d0e5e315db238, AddBlipForArea))
+assert(select('#', ApplyPedOverlay(1, 'collection', 55)) == 1)
+assert(SetPedDecoration(1, 0x87654321, -1) == false)
+assert(SetPedHairColor(1, 5, 6) == false)
+local area = AddBlipForArea(10.0, -20.0, 30.0, 40.0, 50.0)
+local alias = N_0xce5d0e5e315db238(vector3(11.0, -21.0, 31.0), 41.0, 51.0)
+assert(math.type(area) == 'integer' and math.type(alias) == 'integer')
+assert(area == 0x1000001 and alias == 0x1000002)
+assert(SetPedHairColor(1, 7, 8) == false)
+"#,
+        )?;
+        let _scripts = start()?;
+        expect_rpc(
+            &mut owner,
+            0x5f5d_1665_e352_a839,
+            resource,
+            1,
+            &[
+                &rage_hash(b"collection".iter().copied()).to_le_bytes(),
+                &55_i32.to_le_bytes(),
+            ],
+        )
+        .await;
+        expect_rpc(
+            &mut owner,
+            0x5f5d_1665_e352_a839,
+            resource,
+            1,
+            &[&0x8765_4321_u32.to_le_bytes(), &(-1_i32).to_le_bytes()],
+        )
+        .await;
+        expect_rpc(
+            &mut owner,
+            0x4cff_c654_54c9_3a49,
+            resource,
+            1,
+            &[&5_i32.to_le_bytes(), &6_i32.to_le_bytes()],
+        )
+        .await;
+
+        async fn expect_blips(client: &mut Host<StdUdpSocket>, resource: u32) {
+            for (token, dimensions) in [
+                (1, [10.0_f32, -20.0, 30.0, 40.0, 50.0]),
+                (2, [11.0, -21.0, 31.0, 41.0, 51.0]),
+            ] {
+                let wire = dimensions.map(f32::to_le_bytes);
+                let fields = wire.each_ref().map(|value| &value[..]);
+                expect_rpc(client, 0xce5d_0e5e_315d_b238, resource, token, &fields).await;
+            }
+        }
+        expect_blips(&mut owner, resource).await;
+        expect_blips(&mut observer, resource).await;
+
+        let late_token = sessions
+            .admit(local.into(), 44, "Late".into())
+            .map_err(anyhow::Error::msg)?;
+        let (mut late, late_peer) = connect_client(address, &late_token, 44).await;
+        next_kind(&mut late, HANDSHAKE).await;
+        next_kind(&mut late, packet_type("msgObjectIds")).await;
+        send_transform_test_clones(
+            &mut late,
+            late_peer,
+            &[
+                (3, 1),
+                (16, 14),
+                (13, 129),
+                (32, 0),
+                (4, 11),
+                (12, 4),
+                (13, 5),
+                (5, 0b11001),
+                (14, 0),
+            ],
+        );
+
+        expect_blips(&mut late, resource).await;
+        expect_rpc(
+            &mut owner,
+            0x4cff_c654_54c9_3a49,
+            resource,
+            1,
+            &[&7_i32.to_le_bytes(), &8_i32.to_le_bytes()],
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                next_kind(&mut late, packet_type("msgRpcNative"))
             )
             .await
             .is_err()

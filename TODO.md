@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 204 of 385 named bindings. The other 181 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 207 of 385 named bindings. The other 178 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
@@ -93,11 +93,9 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <details>
 <summary>A–F</summary>
 
-- [ ] `AddBlipForArea`
 - [ ] `AddBlipForCoord`
 - [ ] `AddBlipForEntity`
 - [ ] `AddBlipForRadius`
-- [ ] `AddPedDecorationFromHashes`
 - [ ] `ApplyForceToEntity`
 - [ ] `CanPlayerStartCommerceSession`
 - [ ] `ClearPedProp`
@@ -247,7 +245,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `SetPedDefaultComponentVariation`
 - [ ] `SetPedEyeColor`
 - [ ] `SetPedFaceFeature`
-- [ ] `SetPedHairTint`
 - [ ] `SetPedHeadBlendData`
 - [ ] `SetPedHeadOverlay`
 - [ ] `SetPedHeadOverlayColor`
@@ -294,13 +291,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `TempBanPlayer`
 
 </details>
-
-### Lua aliases
-
-- [ ] `ApplyPedOverlay` → `AddPedDecorationFromHashes`
-- [ ] `N_0xce5d0e5e315db238` → `AddBlipForArea`
-- [ ] `SetPedDecoration` → `AddPedDecorationFromHashes`
-- [ ] `SetPedHairColor` → `SetPedHairTint`
 
 [upstream]: https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08
 [upstream-resources]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp
