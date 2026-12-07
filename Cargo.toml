@@ -12,6 +12,8 @@ anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 bcrypt = "0.19.3"
 crc32fast = "1"
+curl = "0.4"
+curl-sys = "0.4"
 form_urlencoded = "1"
 getrandom = "0.4"
 lz4_flex = { version = "0.14", default-features = false, features = ["alloc", "safe-decode", "safe-encode"] }

@@ -268,6 +268,26 @@ patterns in order. The Rust executable test also checks that the advertised
 archive hash survives a live update.
 [Ordered URL records](file-servers-38781.log) · [Stock client configuration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GetConfigurationMethod.cpp)
 
+## Outbound script HTTP requests
+
+`PerformHttpRequest` and `PerformHttpRequestAwait` use the named object
+binding. Resources can also submit a JSON request or pass MessagePack
+request data through the pinned hashes. Each completion reaches the
+resource that submitted it. Stopping that resource cancels its pending
+transfers and discards late results.
+
+Windows FXServer 38781 and Rust matched nine ordered records from a
+controlled loopback HTTP server. The fixture follows one redirect, keeps
+another, checks repeated response headers and a four-byte binary body,
+posts an input with an embedded NUL, receives an HTTP 418 error and a
+connection refusal, and exercises the JSON hash and named object
+binding. Both servers sent only the bytes preceding the POST's embedded NUL.
+The stopped resource received no callback from a request held open by the
+fixture. The HTTP error text matched and the connection check records
+the presence of an error. TLS scenarios and Cfx.re relay URL rewriting
+still need stock comparisons.
+[Lua fixture and ordered records](../tests/fixtures/outbound-http/)
+
 ## Live comparison on Windows
 
 The Windows parity audit used the original FXServer build 38781 and the Rust

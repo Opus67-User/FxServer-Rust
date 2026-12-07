@@ -57,6 +57,8 @@ struct ScriptResources {
     state_bags: Rc<natives::state_bags::StateBags>,
     references: Rc<References>,
     convar_listeners: Rc<Listeners>,
+    outbound_http: Rc<natives::outbound_http::Requests>,
+    outbound_reply: tokio::sync::mpsc::UnboundedSender<natives::outbound_http::Completed>,
     admin: Rc<administration::Administration>,
 }
 
@@ -206,6 +208,7 @@ impl ScriptResources {
         state: SharedStartupState,
         server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
         world: Option<crate::server::ScriptWorld>,
+        outbound_reply: tokio::sync::mpsc::UnboundedSender<natives::outbound_http::Completed>,
     ) -> Self {
         let references = Rc::new(References::default());
         let convar_listeners = Rc::new(Listeners::default());
@@ -230,6 +233,8 @@ impl ScriptResources {
             state_bags,
             references,
             convar_listeners,
+            outbound_http: Rc::default(),
+            outbound_reply,
             admin,
         }
     }

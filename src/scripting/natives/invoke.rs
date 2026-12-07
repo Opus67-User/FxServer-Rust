@@ -152,6 +152,18 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x9f1c_4383, "GetInstanceId", "", "int32"),
     (0x4d52_fe5b, "GetInvokingResource", "", "string"),
     (
+        super::outbound_http::JSON_HASH,
+        "PerformHttpRequestInternal",
+        "sn",
+        "int32",
+    ),
+    (
+        super::outbound_http::OBJECT_HASH,
+        "PerformHttpRequestInternalEx",
+        "sn",
+        "int32",
+    ),
+    (
         super::players::NUM_IDENTIFIERS_HASH,
         "GetNumPlayerIdentifiers",
         "s",
