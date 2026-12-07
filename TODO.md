@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 124 of 385 named bindings. The other 261 are pending.** The native
+**The Lua runtime exposes 129 of 385 named bindings. The other 256 are pending.** The native
 checklist tracks whether a binding is available. Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
@@ -29,7 +29,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 124 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 129 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -147,7 +147,7 @@ claiming an item.
 - [ ] Compare culling overrides against stock while crossing the distance and bucket boundaries. Verify the world-grid exception. [Local Lua and clone checks](docs/onesync-wire.md#culling-overrides)
 - [ ] Compare population deltas and bucket transitions, including occupied vehicles and disabled population, with stock clients. [Population wire evidence](docs/local-onesync.md) · [Lockdown branch ready for review](https://github.com/Pandatean/FxServer-Rust/commit/8b2924f)
 - [ ] Compare GTA V network array updates with stock clients. Local ENet tests covered late join, binary payloads, bucket isolation and release on disconnect. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
-- [ ] Extend the OneSync RPC bridge beyond the existing `CreateVehicle` path. Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
+- [ ] Expand the OneSync RPC bridge beyond entity transforms and `CreateVehicle`. [Transform payload and owner tests](docs/onesync-transform-rpc.md) Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
 
 ### State bags
 
@@ -302,7 +302,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `FlagServerAsPrivate`
 - [x] `FlushResourceKvp`
 - [x] `FormatStackTrace`
-- [ ] `FreezeEntityPosition`
+- [x] `FreezeEntityPosition`
 
 </details>
 
@@ -572,15 +572,15 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetConvarReplicated`
 - [x] `SetConvarServerInfo`
 - [ ] `SetCurrentPedWeapon`
-- [ ] `SetEntityCoords`
+- [x] `SetEntityCoords`
 - [x] `SetEntityDistanceCullingRadius`
-- [ ] `SetEntityHeading`
+- [x] `SetEntityHeading`
 - [ ] `SetEntityIgnoreRequestControlFilter`
 - [x] `SetEntityOrphanMode`
 - [ ] `SetEntityRemoteSyncedScenesAllowed`
-- [ ] `SetEntityRotation`
+- [x] `SetEntityRotation`
 - [x] `SetEntityRoutingBucket`
-- [ ] `SetEntityVelocity`
+- [x] `SetEntityVelocity`
 - [x] `SetGameType`
 - [ ] `SetHttpHandler`
 - [x] `SetMapName`

@@ -165,6 +165,12 @@ enum CloneState {
     Removed,
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::server) enum RpcTarget {
+    Peer { owner: u16, context: u32 },
+    Ownerless,
+}
+
 pub(crate) enum WorldEvent {
     Creating(i32),
     ServerCreated(i32),
@@ -636,6 +642,32 @@ impl ScriptWorld {
         self.read()
             .entity(object_id)
             .filter(|entity| entity.state != CloneState::Removed)
+    }
+
+    pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
+        let world = self.read();
+        if let Some(id) = world.handles.get(&handle)
+            && let Some(entity) = world.entity(*id)
+            && entity.state != CloneState::Removed
+        {
+            return Some(if entity.owner == 0 {
+                RpcTarget::Ownerless
+            } else {
+                RpcTarget::Peer {
+                    owner: entity.owner,
+                    context: u32::from(entity.object_id),
+                }
+            });
+        }
+
+        let (&token, pending) = world
+            .pending_vehicles
+            .iter()
+            .find(|(_, pending)| pending.handle == handle && pending.expires > Instant::now())?;
+        Some(RpcTarget::Peer {
+            owner: pending.owner,
+            context: token | 0x8000_0000,
+        })
     }
 
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {

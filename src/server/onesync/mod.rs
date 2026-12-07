@@ -28,6 +28,10 @@ pub(crate) use world::{
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
 
+#[cfg(test)]
+pub(super) use codec::encode_test_clone_bits;
+pub(super) use world::RpcTarget;
+
 pub(super) struct OneSync {
     arrays: arrays::Arrays,
     dictionary: Dictionary,
@@ -87,6 +91,10 @@ impl OneSync {
 
     pub(super) fn process_world(&mut self, now: u64) {
         self.replication.process_world(now);
+    }
+
+    pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
+        self.replication.rpc_target(handle)
     }
 
     pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {

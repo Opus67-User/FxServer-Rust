@@ -7,7 +7,7 @@ use crate::config::MAX_LOCAL_ONESYNC_CLIENTS;
 use crate::hash::rage_hash;
 
 use super::{
-    ScriptWorld,
+    RpcTarget, ScriptWorld,
     codec::{self, Ack, ClientClone, ClientPacket, ServerClone},
     control::SERVER_OBJECT_SLOT,
     state_bags::{BagId, BagUpdate, SentBags, ingress::StateBagPacket},
@@ -173,6 +173,10 @@ impl Replication {
                     .unwrap_or_default()
             })
             .collect()
+    }
+
+    pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
+        self.script_world.as_ref()?.rpc_target(handle)
     }
 
     pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {

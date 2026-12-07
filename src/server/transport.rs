@@ -23,12 +23,12 @@ use super::{
         LatentPeer, Receive as LatentReceive, Version as LatentVersion, outgoing_payload,
     },
     onesync::{
-        ARRAY_UPDATE_MESSAGE, GAME_EVENT_MESSAGE, GameEvent, OneSync, control, pistol,
+        ARRAY_UPDATE_MESSAGE, GAME_EVENT_MESSAGE, GameEvent, OneSync, RpcTarget, control, pistol,
         state_bags::{SentBags, ingress as state_bag_ingress},
     },
     script_events::{
-        ClientEvent, EventBudget, GameEventBudget, GameEventRelay, GameEvents, IncomingEvent,
-        ServerEvent, split_client_event,
+        ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay, GameEvents,
+        IncomingEvent, ServerEvent, split_client_event,
     },
     sessions::{PlayerSnapshot, Sessions},
 };
@@ -44,6 +44,7 @@ const HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(90);
 const FRAME_INTERVAL: Duration = Duration::from_secs(1);
 const SERVICE_INTERVAL: Duration = Duration::from_millis(20);
 const SERVICE_BUDGET: usize = 64;
+const MAX_DEFERRED_ENTITY_RPCS: usize = 256;
 const ENET_HEADER_PEER_MASK: u16 = 0x0fff;
 const ENET_INITIAL_HEADER: u16 = 0x8fff;
 const ENET_CONNECT_COMMAND: u8 = 0x82;
@@ -158,6 +159,7 @@ struct GameHost {
     script_events: Option<GameEvents>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
+    deferred_entity_rpcs: VecDeque<EntityRpc>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     trace_enabled: bool,
     next_latent_event: u64,
@@ -279,6 +281,7 @@ impl GameHost {
             script_events,
             host_player: None,
             waiting_order: VecDeque::new(),
+            deferred_entity_rpcs: VecDeque::new(),
             commands,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
             next_latent_event: 0,
@@ -483,6 +486,11 @@ impl GameHost {
                 self.relay_game_event(event);
                 return;
             }
+            ServerEvent::EntityRpc(rpc) => {
+                self.send_entity_rpc(rpc);
+                return;
+            }
+
             ServerEvent::Resource {
                 target,
                 mut name,
@@ -531,6 +539,35 @@ impl GameHost {
             }
         }
         self.host.flush();
+    }
+
+    fn send_entity_rpc(&mut self, rpc: EntityRpc) {
+        let Some(target) = self
+            .onesync
+            .as_ref()
+            .and_then(|sync| sync.rpc_target(rpc.handle))
+        else {
+            return;
+        };
+        let RpcTarget::Peer { owner, context } = target else {
+            if self.deferred_entity_rpcs.len() < MAX_DEFERRED_ENTITY_RPCS {
+                self.deferred_entity_rpcs.push_back(rpc);
+            }
+            return;
+        };
+        for (&peer, state) in &self.peers {
+            if state
+                .player
+                .as_ref()
+                .is_some_and(|player| player.id == owner)
+            {
+                let body = rpc.operation.encode(rpc.resource, context);
+                let packet = message("msgRpcNative", &[&body]);
+                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+                self.host.flush();
+                return;
+            }
+        }
     }
 
     fn receive_server_event(&mut self, peer: PeerID, source: u16, body: &[u8]) {
@@ -1034,6 +1071,11 @@ impl GameHost {
                 }
             }
             onesync.reap_state_bags(self.peers.values().map(|state| &state.sent_bags));
+        }
+        for _ in 0..self.deferred_entity_rpcs.len() {
+            if let Some(rpc) = self.deferred_entity_rpcs.pop_front() {
+                self.send_entity_rpc(rpc);
+            }
         }
     }
 
@@ -1552,6 +1594,277 @@ mod tests {
         assert_eq!(reply[..8], request);
         assert_eq!(sessions.connected_count(), 2);
         task.abort();
+    }
+
+    fn send_transform_test_clones(
+        client: &mut Host<StdUdpSocket>,
+        peer: PeerID,
+        fields: &[(usize, u64)],
+    ) {
+        let wire = super::super::onesync::encode_test_clone_bits(fields);
+        let packet = message("msgRoute", &[&u16::MAX.to_le_bytes(), &[0, 0], &wire]);
+        client.peer_mut(peer).send(DATA_CHANNEL, &packet).unwrap();
+        client.flush();
+    }
+
+    async fn expect_rpc(
+        client: &mut Host<StdUdpSocket>,
+        hash: u64,
+        resource: u32,
+        context: u32,
+        fields: &[&[u8]],
+    ) {
+        let (channel, packet) = next_kind(client, packet_type("msgRpcNative")).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        let (_, body) = read_message(packet.data()).unwrap();
+        let data = [
+            &hash.to_le_bytes()[..],
+            &resource.to_le_bytes(),
+            &context.to_le_bytes(),
+        ];
+        let expected = data
+            .into_iter()
+            .chain(fields.iter().copied())
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(body, expected);
+    }
+
+    #[tokio::test]
+    async fn routes_lua_transform_rpcs_to_current_owner_over_enet() -> Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+            server::ScriptWorld,
+        };
+        use std::fs;
+
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await?;
+        let address = server.local_addr()?;
+        let sessions = Sessions::new(2);
+        let token_one = sessions
+            .admit(local.into(), 42, "First".into())
+            .map_err(anyhow::Error::msg)?;
+        let token_two = sessions
+            .admit(local.into(), 43, "Second".into())
+            .map_err(anyhow::Error::msg)?;
+        let (incoming, _client_events) = mpsc::channel(16);
+        let (server_events, outgoing) = mpsc::channel(16);
+        let world = ScriptWorld::default();
+        let mut onesync = OneSync::for_test(2);
+        onesync.set_script_world(world.clone());
+        let task = tokio::spawn(
+            Transport::new(sessions.clone())
+                .with_onesync(Some(onesync))
+                .with_script_events(Some(GameEvents {
+                    incoming,
+                    outgoing,
+                    state: StartupState::new(&ServerConfig::default()),
+                }))
+                .run(server, Discovery::new("OneSync", "", "", "2".into(), 0)),
+        );
+
+        let (mut owner, owner_peer) = connect_client(address, &token_one, 42).await;
+        let (mut observer, observer_peer) = connect_client(address, &token_two, 43).await;
+        for peer in [&mut owner, &mut observer] {
+            next_kind(peer, HANDSHAKE).await;
+            next_kind(peer, packet_type("msgObjectIds")).await;
+        }
+
+        for (client, peer, object) in [
+            (&mut owner, owner_peer, 1),
+            (&mut observer, observer_peer, 65),
+        ] {
+            send_transform_test_clones(
+                client,
+                peer,
+                &[
+                    (3, 1),
+                    (16, 14),
+                    (13, object),
+                    (32, 0),
+                    (4, 11),
+                    (12, 4),
+                    (13, 5),
+                    (5, 0b11001),
+                    (14, 0),
+                ],
+            );
+            next_kind(client, packet_type("msgPackedAcks")).await;
+            let entity = world.entity_for_object(object as u16).unwrap();
+            assert!(world.resolve_creation(entity.handle, true));
+        }
+        send_transform_test_clones(
+            &mut owner,
+            owner_peer,
+            &[
+                (3, 1),
+                (16, 14),
+                (13, 2),
+                (32, 0),
+                (4, 0),
+                (12, 8),
+                (13, 5),
+                (5, 0b11001),
+                (13, 5),
+                (5, 0b11001),
+                (28, 0),
+            ],
+        );
+        next_kind(&mut owner, packet_type("msgPackedAcks")).await;
+        let vehicle = world.entity_for_object(2).unwrap();
+        assert!(world.resolve_creation(vehicle.handle, true));
+
+        let directory = tempfile::tempdir()?;
+        let probe = directory.path().join("transform_rpc");
+        fs::create_dir(&probe)?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
+        let script = probe.join("probe.lua");
+        fs::write(
+            &script,
+            r#"
+local player = 1
+local vehicle = NetworkGetEntityFromNetworkId(2)
+assert(vehicle ~= 0)
+assert(SetEntityCoords(player, vector3(100.25, -5.5, 2.75), true, false, 1, nil) == false)
+assert(SetEntityRotation(vehicle, 1.0, -2.0, 3.0, 2, true) == false)
+assert(SetEntityVelocity(vehicle, 4.0, -5.5, 6.25) == false)
+assert(FreezeEntityPosition(vehicle, true) == false)
+assert(SetEntityHeading(vehicle, 32) == false)
+assert(SetEntityHeading(-1, 180.0) == false)
+assert(SetEntityHeading(0x2ffff, 180.0) == false)
+local pending = CreateVehicle('blista', 0.0, 0.0, 0.0, 0.0, true, true)
+assert(pending ~= 0)
+assert(SetEntityHeading(pending, 125.5) == false)
+"#,
+        )?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_path_buf();
+        config.start_resources.push("transform_rpc".to_owned());
+        let start = || {
+            ScriptRuntime::start_with_state(
+                &catalog,
+                &config,
+                StartupState::new(&config),
+                Some(sessions.clone()),
+                Some(server_events.clone()),
+                Some(world.clone()),
+            )
+        };
+        let _scripts = start()?;
+
+        let resource = rage_hash(b"transform_rpc".iter().copied());
+        expect_rpc(
+            &mut owner,
+            0x0684_3da7_060a_026b,
+            resource,
+            1,
+            &[
+                &100.25_f32.to_le_bytes(),
+                &(-5.5_f32).to_le_bytes(),
+                &2.75_f32.to_le_bytes(),
+                &[1, 0, 1, 0],
+            ],
+        )
+        .await;
+        expect_rpc(
+            &mut owner,
+            0x8524_a8b0_171d_5e07,
+            resource,
+            2,
+            &[
+                &1.0_f32.to_le_bytes(),
+                &(-2.0_f32).to_le_bytes(),
+                &3.0_f32.to_le_bytes(),
+                &2_i32.to_le_bytes(),
+                &[1],
+            ],
+        )
+        .await;
+        expect_rpc(
+            &mut owner,
+            0x1c99_bb7b_6e96_d16f,
+            resource,
+            2,
+            &[
+                &4.0_f32.to_le_bytes(),
+                &(-5.5_f32).to_le_bytes(),
+                &6.25_f32.to_le_bytes(),
+            ],
+        )
+        .await;
+        expect_rpc(&mut owner, 0x428c_a6db_d109_4446, resource, 2, &[&[1]]).await;
+        expect_rpc(
+            &mut owner,
+            0x8e25_30aa_8ada_980e,
+            resource,
+            2,
+            &[&32_u32.to_le_bytes()],
+        )
+        .await;
+        let (channel, create) = next_kind(&mut owner, packet_type("msgRpcNative")).await;
+        assert_eq!(channel, GAME_CHANNEL);
+        let (_, body) = read_message(create.data()).unwrap();
+        assert_eq!(&body[..8], &0xaf35_d0d2_5830_51b0_u64.to_le_bytes());
+        let token = u32::from_le_bytes(body[12..16].try_into().unwrap());
+        expect_rpc(
+            &mut owner,
+            0x8e25_30aa_8ada_980e,
+            resource,
+            token | 0x8000_0000,
+            &[&125.5_f32.to_le_bytes()],
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                next_kind(&mut observer, packet_type("msgRpcNative"))
+            )
+            .await
+            .is_err()
+        );
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while world.entity_for_object(2).unwrap().owner != 2 {
+                send_transform_test_clones(&mut owner, owner_peer, &[(3, 4), (16, 2), (13, 2)]);
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await?;
+        fs::write(
+            &script,
+            r#"
+local vehicle = NetworkGetEntityFromNetworkId(2)
+local wrapper = setmetatable({}, {__data = function() return vehicle end})
+assert(SetEntityHeading(wrapper, {__data = 135.5}) == false)
+"#,
+        )?;
+        let _scripts = start()?;
+        expect_rpc(
+            &mut observer,
+            0x8e25_30aa_8ada_980e,
+            resource,
+            2,
+            &[&135.5_f32.to_le_bytes()],
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                next_kind(&mut owner, packet_type("msgRpcNative"))
+            )
+            .await
+            .is_err()
+        );
+        task.abort();
+        Ok(())
     }
 
     #[tokio::test]

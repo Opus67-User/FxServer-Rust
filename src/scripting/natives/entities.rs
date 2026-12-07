@@ -326,6 +326,7 @@ pub(super) fn register(
             },
         )?,
     )?;
+    super::entity_rpc::register(lua, globals, world, resource, send.as_ref())?;
 
     let world = world.clone();
     let slot = scalar_argument(lua, 0xdd75_460a)?;
