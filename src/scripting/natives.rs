@@ -2,6 +2,7 @@ mod administration;
 mod arguments;
 pub(super) mod build_tasks;
 pub(super) mod colshapes;
+pub(super) mod console_output;
 pub(super) mod convar_listeners;
 mod convars;
 mod entities;
@@ -92,7 +93,7 @@ pub(super) fn register(
         &resources.references,
     )?;
     let [(_, get_reference), ..] = &reference_helpers;
-    let register_command_raw =
+    let (register_command_raw, register_console_raw) =
         administration::register(lua, &globals, resource, &resources, get_reference)?;
     let http_raw = http::register(
         lua,
@@ -131,6 +132,7 @@ pub(super) fn register(
         (convar_listeners::ADD_HASH, add_listener_raw),
         (build_tasks::HASH, build_factory_raw),
         (administration::REGISTER, register_command_raw),
+        (administration::CONSOLE_LISTENER, register_console_raw),
         (http::HASH, http_raw),
         (state_bags::ADD_HANDLER, add_bag_handler_raw),
     ]);

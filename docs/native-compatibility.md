@@ -265,6 +265,39 @@ providers, remote console, and the stock unknown-player-command fallback
 event remain outside this coverage. Rust keeps replacement of a registered
 command within its owning resource.
 
+### Lua console output
+
+The named Lua entry points and the canonical hashes for `GetConsoleBuffer`
+(`0xE57429FA`) and `RegisterConsoleListener` (`0x281B5448`) are available.
+The stock implementation retains the most recent 1,500 fragments.
+[Pinned console buffer and listener handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerBufferReplay.cpp)
+
+Seven records matched live Windows FXServer 38781: probe startup, a false
+registration result for each binding, delivery through each listener with
+channel `script:console_probe` and fragment `before`, and buffer results before
+and after stopping the listener resource. The initial listener output
+interleaves with the original print in the retained buffer. After stop,
+the full tab-delimited line is contiguous and neither listener fires.
+
+Stage the two resources from `tests/fixtures/console_output/` in each
+server's resource directory. Start `console_probe` followed by
+`console_watch`, then run these server console commands in order.
+
+```text
+console_fixture_emit before
+stop console_watch
+console_fixture_emit after
+```
+
+Compare the `CONSOLE-PROBE|` records after stripping stock console prefixes.
+The Rust startup integration test checks the same records via piped server
+commands. No game client is needed.
+
+Stock collects the process-wide console stream. Rust records Lua `print`
+fragments and administration diagnostics routed through the shared console.
+Rust also limits retained data to 1 MiB and records nested output without
+delivering it recursively to listeners.
+
 ## Client resource packages
 
 The client configuration publishes archives for started resources, including
