@@ -8,14 +8,17 @@ mod replication;
 pub(super) mod state_bags;
 mod world;
 
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 use anyhow::Result;
 
+use crate::config::SharedStartupState;
+
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
+use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
-pub(crate) use world::{Entity as ScriptEntity, ScriptWorld, WorldEvent};
+pub(crate) use world::{ClientStateBagWrite, Entity as ScriptEntity, ScriptWorld, WorldEvent};
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
 
@@ -26,6 +29,7 @@ pub(super) struct OneSync {
     replication: Replication,
     population: Option<population::Population>,
     player_capacity: u16,
+    state_bag_ingress: StateBagIngress,
 }
 
 impl OneSync {
@@ -33,6 +37,7 @@ impl OneSync {
         dictionary_path: &Path,
         population_enabled: bool,
         player_capacity: u16,
+        state: SharedStartupState,
     ) -> Result<Self> {
         let mut replication = Replication::default();
         replication.set_trace(
@@ -45,6 +50,7 @@ impl OneSync {
             replication,
             population: population_enabled.then(population::Population::default),
             player_capacity,
+            state_bag_ingress: StateBagIngress::new(state),
         })
     }
 
@@ -57,6 +63,9 @@ impl OneSync {
             replication: Replication::default(),
             population: None,
             player_capacity,
+            state_bag_ingress: StateBagIngress::new(crate::config::StartupState::new(
+                &crate::config::ServerConfig::default(),
+            )),
         }
     }
 
@@ -167,6 +176,26 @@ impl OneSync {
         recipients: impl Iterator<Item = &'a state_bags::SentBags>,
     ) {
         self.replication.reap_state_bags(recipients);
+    }
+
+    pub(super) fn receive_state_bag(
+        &self,
+        player: u16,
+        budget: &mut PeerBudget,
+        legacy: bool,
+        body: &[u8],
+    ) -> PacketDecision {
+        let decision = self
+            .state_bag_ingress
+            .check(budget, legacy, body.len(), Instant::now());
+        if decision == PacketDecision::Accept
+            && !legacy
+            && let Some(packet) = StateBagPacket::parse_v2(body)
+            && let Some(slot) = control::slot_id(player)
+        {
+            self.replication.queue_state_bag_write(player, slot, packet);
+        }
+        decision
     }
 
     pub(super) fn state_bag_updates(

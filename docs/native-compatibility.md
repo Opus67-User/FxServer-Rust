@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **113 of 385** canonical natives in
-the Lua runtime. The other 272 are pending.
+The Rust server has named Lua bindings for **116 of 385** canonical natives in
+the Lua runtime. The other 269 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -50,6 +50,7 @@ entry is marked.
 | `GetConvar`, `GetConvarInt`, `GetConvarBool`, `GetConvarFloat` | Reads from configured startup variables, live console updates, and Lua mutations. |
 | `AddConvarChangeListener`, `RemoveConvarChangeListener` | Ordered synchronous notifications for Lua convar mutations, with pattern matching and explicit removal. |
 | `RegisterCommand`, `ExecuteCommand`, `GetRegisteredCommands`, `GetResourceCommands`, `IsAceAllowed`, `IsPrincipalAceAllowed`, `IsPlayerAceAllowed` | Live command registration, execution, enumeration, and ACE checks for the console, resources, and admitted players. |
+| `AddStateBagChangeHandler`, `RemoveStateBagChangeHandler`, `GetEntityFromStateBagName` | Filtered callbacks for server-written state, callback cleanup, and lookup of an entity's script handle by bag name. [Stock callback comparison](onesync-lua-gameplay.md#state-bag-change-handlers) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 

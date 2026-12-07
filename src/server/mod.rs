@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) use onesync::{ScriptEntity, ScriptWorld, WorldEvent};
+pub(crate) use onesync::{ClientStateBagWrite, ScriptEntity, ScriptWorld, WorldEvent};
 pub(crate) use script_events::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent};
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
@@ -34,6 +34,7 @@ use crate::{
 };
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
+    let state = StartupState::new(config);
     let mut onesync = if config.local_onesync {
         let path = config
             .onesync_dictionary
@@ -43,6 +44,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             path,
             config.local_onesync_population,
             config.max_clients(),
+            state.clone(),
         )?)
     } else {
         None
@@ -55,7 +57,6 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let catalog =
         ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
     let endpoints = endpoints::Bound::bind(config).await?;
-    let state = StartupState::new(config);
     let sessions = config
         .local_game
         .then(|| Sessions::new(config.max_clients()));

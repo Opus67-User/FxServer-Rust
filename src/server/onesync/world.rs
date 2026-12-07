@@ -6,10 +6,11 @@ use std::{
 
 use tokio::sync::Notify;
 
-use super::state_bags::{BagId, BagUpdate, Bags, SentBags};
+use super::state_bags::{BagId, BagUpdate, Bags, SentBags, ingress::StateBagPacket};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
+const MAX_PENDING_CLIENT_BAG_WRITES: usize = 256;
 const EVENTS_PER_TICK: usize = 64;
 const MAX_PENDING_VEHICLES: usize = 128;
 const VEHICLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -31,6 +32,8 @@ pub(super) struct World {
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
     events: VecDeque<WorldEvent>,
+    pending_client_bag_writes: usize,
+    next_player_generation: u64,
     rejected: Vec<u16>,
     bags: Bags,
 }
@@ -45,6 +48,8 @@ impl Default for World {
             players: BTreeMap::new(),
             disabled_population: BTreeSet::new(),
             events: VecDeque::new(),
+            pending_client_bag_writes: 0,
+            next_player_generation: 0,
             rejected: Vec::new(),
             bags: Bags::default(),
         }
@@ -53,6 +58,7 @@ impl Default for World {
 
 #[derive(Default)]
 struct Player {
+    generation: u64,
     bucket: i32,
     ped: Option<u16>,
     focus: Option<[f32; 2]>,
@@ -84,7 +90,6 @@ enum CloneState {
     Removed,
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum WorldEvent {
     Creating(i32),
     Removed(i32),
@@ -93,6 +98,17 @@ pub(crate) enum WorldEvent {
         player: u16,
         entered: bool,
     },
+    StateBagWrite(ClientStateBagWrite),
+}
+
+pub(crate) struct ClientStateBagWrite {
+    player: u16,
+    bag: BagId,
+    stamp: (u64, Option<i32>),
+    pub(crate) slot: u8,
+    pub(crate) name: String,
+    pub(crate) key: Vec<u8>,
+    pub(crate) value: Vec<u8>,
 }
 
 impl World {
@@ -138,6 +154,19 @@ impl World {
         }
     }
 
+    fn client_bag_stamp(&self, player: u16, bag: BagId) -> Option<(u64, Option<i32>)> {
+        let generation = self.players.get(&player)?.generation;
+        match bag {
+            BagId::Player(id) if id == player => Some((generation, None)),
+            BagId::Entity(id) => {
+                let entity = self.entity(id)?;
+                (entity.owner == player && entity.state != CloneState::Removed)
+                    .then_some((generation, Some(entity.handle)))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn population_enabled(&self, bucket: i32) -> bool {
         !self.disabled_population.contains(&bucket)
     }
@@ -153,7 +182,15 @@ impl ScriptWorld {
     }
 
     pub(super) fn add_player(&self, id: u16) {
-        self.read().players.entry(id).or_default();
+        let mut world = self.read();
+        let generation = world.next_player_generation;
+        if let std::collections::btree_map::Entry::Vacant(entry) = world.players.entry(id) {
+            entry.insert(Player {
+                generation,
+                ..Player::default()
+            });
+            world.next_player_generation += 1;
+        }
     }
 
     pub(super) fn remove_player(&self, id: u16) {
@@ -283,7 +320,11 @@ impl ScriptWorld {
     pub(crate) fn events(&self) -> Vec<WorldEvent> {
         let mut world = self.read();
         let count = world.events.len().min(EVENTS_PER_TICK);
-        let events = world.events.drain(..count).collect();
+        let events: Vec<_> = world.events.drain(..count).collect();
+        world.pending_client_bag_writes -= events
+            .iter()
+            .filter(|event| matches!(event, WorldEvent::StateBagWrite(_)))
+            .count();
         if !world.events.is_empty() {
             self.0.changed.notify_one();
         }
@@ -413,6 +454,16 @@ impl ScriptWorld {
         BagId::parse(name).map_or_else(Vec::new, |id| self.read().bags.keys(id))
     }
 
+    pub(crate) fn entity_from_state_bag_name(&self, name: &[u8]) -> Option<Entity> {
+        let id = crate::config::console_decimal(name.strip_prefix(b"entity:")?)?;
+        self.entity_for_object(u16::try_from(id).ok()?)
+    }
+
+    pub(crate) fn can_set_state_bag(&self, name: &[u8], key: &[u8], value: &[u8]) -> bool {
+        Bags::valid_write(key, value)
+            && BagId::parse(name).is_some_and(|id| self.read().has_bag(id))
+    }
+
     pub(crate) fn set_state_bag(
         &self,
         name: &[u8],
@@ -427,6 +478,56 @@ impl ScriptWorld {
         world.has_bag(id) && world.bags.set(id, key, value, replicated)
     }
 
+    pub(super) fn queue_client_state_bag_write(
+        &self,
+        player: u16,
+        slot: u8,
+        packet: StateBagPacket<'_>,
+    ) {
+        if !Bags::valid_write(packet.key, packet.value) {
+            return;
+        }
+        let Some(bag) = BagId::parse(packet.name) else {
+            return;
+        };
+        let mut world = self.read();
+        let Some(stamp) = world.client_bag_stamp(player, bag) else {
+            return;
+        };
+        if world.events.len() >= MAX_PENDING_EVENTS
+            || world.pending_client_bag_writes >= MAX_PENDING_CLIENT_BAG_WRITES
+        {
+            return;
+        }
+        let name = bag.name();
+        if name.as_bytes() != packet.name {
+            return;
+        }
+        world.pending_client_bag_writes += 1;
+        world
+            .events
+            .push_back(WorldEvent::StateBagWrite(ClientStateBagWrite {
+                player,
+                bag,
+                stamp,
+                slot,
+                name,
+                key: packet.key.to_vec(),
+                value: packet.value.to_vec(),
+            }));
+        self.0.changed.notify_one();
+    }
+
+    pub(crate) fn can_apply_client_state_bag_write(&self, update: &ClientStateBagWrite) -> bool {
+        self.read().client_bag_stamp(update.player, update.bag) == Some(update.stamp)
+    }
+
+    pub(crate) fn apply_client_state_bag_write(&self, update: &ClientStateBagWrite) -> bool {
+        let mut world = self.read();
+        world.client_bag_stamp(update.player, update.bag) == Some(update.stamp)
+            && world.bags.set(update.bag, &update.key, &update.value, true)
+    }
+
     pub(crate) fn set_population(&self, bucket: i32, enabled: bool) {
         let mut world = self.read();
         if enabled {
@@ -434,5 +535,73 @@ impl ScriptWorld {
         } else {
             world.disabled_population.insert(bucket);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_state_bag_writes_follow_current_ownership_and_entity_lifetime() {
+        let world = ScriptWorld::default();
+        world.add_player(1);
+        world.add_player(2);
+        world.add_entity(3, 1, 0, 0).unwrap();
+        let entity = world.entity_for_object(3).unwrap();
+        assert!(world.resolve_creation(entity.handle, true));
+        world.events();
+
+        let queue = |player, name| {
+            world.queue_client_state_bag_write(
+                player,
+                129 - player as u8,
+                StateBagPacket {
+                    name,
+                    key: b"test",
+                    value: b"\xc3",
+                },
+            );
+        };
+        queue(2, b"entity:3");
+        queue(1, b"global");
+        queue(1, b"player:2");
+        queue(1, b"entity:03");
+        assert!(world.events().is_empty());
+
+        queue(1, b"entity:3");
+        world.transfer_entity(3, 2);
+        queue(1, b"entity:3");
+        queue(2, b"entity:3");
+        let events = world.events();
+        let [
+            WorldEvent::StateBagWrite(stale),
+            WorldEvent::StateBagWrite(current),
+        ] = events.as_slice()
+        else {
+            panic!("expected the previous and current owner writes");
+        };
+        assert!(!world.can_apply_client_state_bag_write(stale));
+        assert!(!world.apply_client_state_bag_write(stale));
+        assert!(world.apply_client_state_bag_write(current));
+        assert_eq!(
+            world.state_bag_value(b"entity:3", b"test"),
+            Some(vec![0xc3])
+        );
+        world.remove_entity(3);
+        world.add_entity(3, 2, 0, 0).unwrap();
+        assert!(!world.apply_client_state_bag_write(current));
+        assert_eq!(world.state_bag_value(b"entity:3", b"test"), None);
+        world.events();
+
+        queue(2, b"player:2");
+        let events = world.events();
+        let [WorldEvent::StateBagWrite(previous_session)] = events.as_slice() else {
+            panic!("expected one player bag write");
+        };
+        world.remove_player(2);
+        world.add_player(2);
+        assert!(!world.apply_client_state_bag_write(previous_session));
+        assert_eq!(world.state_bag_value(b"player:2", b"test"), None);
     }
 }

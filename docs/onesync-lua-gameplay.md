@@ -28,9 +28,8 @@ after the retry window without a positive removal ACK.
 
 This milestone covers local GTA V Legacy 3889 sessions. Latent events,
 stock flood-disconnect behavior, the other OneSync RPCs, server-created
-entities without a client via `CreateVehicleServerSetter`, entity lockdown
-modes, client-originated state bag updates and change-handler natives remain
-open. The older OneSync code supports only selected clone types and the
+entities without a client via `CreateVehicleServerSetter` and entity lockdown
+modes remain open. The older OneSync code supports only selected clone types and the
 player scope events follow that scope. Client resources are packaged at
 server startup. Live client resource package invalidation remains open.
 
@@ -61,6 +60,63 @@ occupied-port scenarios. [Administration comparison](native-compatibility.md#ser
 
 The OneSync gameplay executable comparison is pending. It requires a
 registered stock server and a matching client spawn fixture.
+
+## State bag change handlers
+
+Windows FXServer 38781 and Rust returned the same **28 ordered records**
+for global state bag changes from two live Lua resources. Named and hash
+registrations match exact filters and wildcard filters. The callbacks
+run before the value changes and receive the old value when reading the
+bag. The probe covers repeated writes, nested MessagePack values with
+embedded NUL bytes, local-only writes, deletions, explicit removal,
+and callback cleanup on resource stop followed by a fresh registration.
+Both returned zero for an absent entity and a name from another bag
+type. The three new named natives also support hash invocation.
+[Fixture and stock records](../tests/fixtures/state-bag-handlers/)
+
+Run `cargo test --locked --test resource_lifecycle matches_stock_state_bag_callbacks_across_resource_stop_and_start`
+to replay these records against Rust. The stock run used LAN mode with
+OneSync off and no connected players. The existing OneSync tests cover
+recipient scope and replay for server-written values. Executable
+comparisons for client-originated writes and positive entity lookup
+remain pending.
+
+## Client state bag writes
+
+The admitted OneSync peer can update its own player bag and the bags of
+entities it currently owns. Global bags remain server-owned. Queued
+writes are rechecked against the player session and entity lifetime
+before Lua dispatch and commit. Lua change handlers receive the sender's
+OneSync slot and `replicated = true` before the new value is committed.
+The existing scope rules control outgoing updates.
+
+The pinned server advertises the V2 protocol and reads two little-endian
+length-prefixed byte fields followed by MessagePack data. Its legacy
+receive handler charges the packet budget and calls a decoder whose
+body is excluded from the FXServer build. The Rust server likewise
+meters legacy ingress without applying it and uses the legacy layout
+for reliable outgoing updates on channel 1.
+[Pinned packet definitions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/StateBag.h) ·
+[Pinned rate policy](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/StateBagPacketHandler.cpp)
+
+`sv_stateBagStrictMode` takes effect on receipt and permits server Lua
+writes while suppressing both client packet types. The per-peer and
+per-format defaults are 75 updates per second with a burst of 125,
+150 updates per second with a flood burst of 175, and 128 KiB per second
+with a data burst of 256 KiB. Server operators can set
+`rateLimiter_stateBag_{rate,burst}`,
+`rateLimiter_stateBagFlood_{rate,burst}`, and
+`rateLimiter_stateBagSize_{rate,burst}`. Rust keeps the existing 16 KiB
+state value limit and caps queued client writes at 256. Oversized values
+within the wire budget are ignored. The transport disconnects an
+over-budget peer with the state bag overflow message.
+
+`cargo test --locked state_bag` exercises real loopback ENet admission,
+V2 write and deletion, reliable outbound legacy packets, binary data with
+an embedded NUL, the Lua callback's slot and previous value, global and
+other-player isolation, stale ownership, session and entity ID reuse,
+live strict mode, and limiter refill. A new Windows FXServer 38781
+comparison with GTA V Legacy 3889 clients remains open.
 
 ## Reproduce with two Windows clients
 

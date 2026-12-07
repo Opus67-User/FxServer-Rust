@@ -9,7 +9,7 @@ use crate::hash::rage_hash;
 use super::{
     ScriptWorld,
     codec::{self, Ack, ClientClone, ClientPacket, ServerClone},
-    state_bags::{BagId, BagUpdate, SentBags},
+    state_bags::{BagId, BagUpdate, SentBags, ingress::StateBagPacket},
 };
 
 mod schemas;
@@ -562,6 +562,12 @@ impl Replication {
     pub(super) fn reap_state_bags<'a>(&self, recipients: impl Iterator<Item = &'a SentBags>) {
         if let Some(world) = &self.script_world {
             world.reap_state_bags(recipients);
+        }
+    }
+
+    pub(super) fn queue_state_bag_write(&self, player: u16, slot: u8, packet: StateBagPacket<'_>) {
+        if let Some(world) = &self.script_world {
+            world.queue_client_state_bag_write(player, slot, packet);
         }
     }
 
@@ -1705,6 +1711,12 @@ mod tests {
         assert_eq!(world.entity_for_handle(handle).unwrap().owner, 10);
         assert!(world.resolve_creation(handle, true));
         assert!(world.set_state_bag(b"entity:3", b"key", b"\xa5value", true));
+        assert_eq!(
+            world
+                .entity_from_state_bag_name(b"entity:3")
+                .map(|entity| entity.handle),
+            Some(handle)
+        );
 
         let mut sent = SentBags::default();
         sync.frame(20, 20).unwrap();
@@ -1747,6 +1759,7 @@ mod tests {
         sync.remove_peer(10);
         assert!(world.entity_for_handle(handle).is_none());
         assert!(world.state_bag_value(b"entity:3", b"key").is_none());
+        assert!(world.entity_from_state_bag_name(b"entity:3").is_none());
     }
 
     #[test]

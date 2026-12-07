@@ -94,7 +94,10 @@ impl StartupState {
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
-            b"sv_enhancedhostsupport" | b"sv_enforcesteamauth" | b"resources_usesystemchat" => {
+            b"sv_enhancedhostsupport"
+            | b"sv_enforcesteamauth"
+            | b"sv_statebagstrictmode"
+            | b"resources_usesystemchat" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
@@ -301,6 +304,10 @@ impl ServerConfig {
         }
         let value = console_bool(&variables["sv_enforcesteamauth"]);
         variables.insert("sv_enforcesteamauth".into(), value.to_string());
+        let strict = variables
+            .get("sv_statebagstrictmode")
+            .is_some_and(|value| console_bool(value));
+        variables.insert("sv_statebagstrictmode".into(), strict.to_string());
         variables.insert(
             "resources_usesystemchat".into(),
             self.use_system_chat().to_string(),
