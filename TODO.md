@@ -71,8 +71,7 @@ claiming an item.
 
 ## Script HTTP, public status, and diagnostics
 
-- [ ] Match server listing heartbeat, privacy settings, and fallback status data through supported Cfx registration. Compare the payload with a controlled receiver before checking normal listing visibility with an authorized test server. [Listing heartbeat][upstream-game-server]
-- [ ] Compare stack traces across scheduler boundaries and runtime transitions when those hosts are available.
+- [ ] Complete supported Cfx registration and verify normal listing visibility with an authorized, publicly reachable test server. [Private HTTP heartbeat comparison](docs/native-compatibility.md#server-listing-heartbeat)
 
 ## Release gates
 

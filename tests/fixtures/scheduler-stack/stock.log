@@ -1,0 +1,7 @@
+SCHEDULER-STACK|thread|string|[93m> FormatStackTrace[0m ([36mFormatStackTrace.lua[0m:4)\n[93m> capture[0m ([36m@scheduler-stack/probe.lua[0m:2)\n[93m> fn[0m ([36m@scheduler-stack/probe.lua[0m:14)\n
+SCHEDULER-STACK|timeout|nil|nil
+SCHEDULER-STACK|export|nil|nil
+SCHEDULER-STACK|export-callback|nil|nil
+SCHEDULER-STACK|thread-resumed|string|[93m> FormatStackTrace[0m ([36mFormatStackTrace.lua[0m:4)\n[93m> capture[0m ([36m@scheduler-stack/probe.lua[0m:2)\n[93m> fn[0m ([36m@scheduler-stack/probe.lua[0m:16)\n
+SCHEDULER-STACK|event|nil|nil
+SCHEDULER-STACK|event-resumed|string|[93m> FormatStackTrace[0m ([36mFormatStackTrace.lua[0m:4)\n[93m> capture[0m ([36m@scheduler-stack/probe.lua[0m:2)\n[93m> handler[0m ([36m@scheduler-stack/probe.lua[0m:10)\n

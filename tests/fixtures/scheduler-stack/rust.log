@@ -1,0 +1,7 @@
+SCHEDULER-STACK|thread|string|^3> FormatStackTrace^7 (^5FormatStackTrace.lua^7:4)\n^3> capture^7 (^5@scheduler-stack/probe.lua^7:2)\n^3> [global chunk]^7 (^5@scheduler-stack/probe.lua^7:14)\n
+SCHEDULER-STACK|thread-resumed|nil|nil
+SCHEDULER-STACK|event|nil|nil
+SCHEDULER-STACK|timeout|nil|nil
+SCHEDULER-STACK|export|string|^3> FormatStackTrace^7 (^5FormatStackTrace.lua^7:4)\n^3> [global chunk]^7 (^5@scheduler-stack-provider/probe.lua^7:2)\n
+SCHEDULER-STACK|export-callback|nil|nil
+SCHEDULER-STACK|event-resumed|nil|nil

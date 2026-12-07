@@ -131,6 +131,8 @@ claiming an item.
 - [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
 - [x] Add tick and resource metrics plus the `/perf` endpoint. Eight Windows FXServer 38781 records matched for tick histogram structure, live authentication, and loopback requests. [Metrics comparison and rate-limit difference](docs/native-compatibility.md#live-server-metrics)
 - [x] Report stalled script and game transport loops, including the active Lua resource or callback. Verify warning and watchdog termination with a controlled Lua callback stall in an isolated server process. [Watchdog verification](docs/native-compatibility.md#server-loop-watchdog) · [Stock watchdog][upstream-watchdog]
+- [x] Compare scheduler and cross-resource stack traces through the available Lua host. Windows FXServer 38781 and Rust returned three matching results across seven cases. [Scheduler stack comparison](docs/native-compatibility.md#scheduler-stack-traces)
+- [x] Compare private HTTP and legacy UDP listing heartbeats using controlled receivers in both runtimes. Verify the advertised port, privacy, host and IP overrides, and fallback status structure. Exercise manual heartbeats through the Rust console. [Listing heartbeat comparison](docs/native-compatibility.md#server-listing-heartbeat)
 
 ## Release gates
 

@@ -18,7 +18,7 @@ use crate::{
 };
 
 #[derive(Clone)]
-struct StatusResponses {
+pub(super) struct StatusResponses {
     info: Bytes,
     dynamic: Bytes,
     live: Option<Arc<LiveStatus>>,
@@ -40,6 +40,10 @@ pub(super) struct ResourceStatusPublisher {
 }
 
 impl ResourceStatusPublisher {
+    pub(super) fn listing_snapshot(&self) -> watch::Receiver<StatusResponses> {
+        self.responses.subscribe()
+    }
+
     pub(super) fn publish(&mut self, names: &[&str]) {
         let revision = StartupState::read(&self.state).status_revision();
         if revision == self.status_revision
@@ -132,6 +136,15 @@ impl StatusResponses {
                 Bytes::from(value.to_string())
             },
         )
+    }
+
+    pub(super) fn fallback_data(&self) -> Value {
+        let json_value = |body: Bytes| serde_json::from_slice::<Value>(&body).expect("status JSON");
+        json!({
+            "info": json_value(self.info.clone()),
+            "dynamic": json_value(self.dynamic()),
+            "players": json_value(self.players(&HeaderMap::new(), &Uri::from_static("/players.json"))),
+        })
     }
 
     fn players(&self, headers: &HeaderMap, uri: &Uri) -> Bytes {
