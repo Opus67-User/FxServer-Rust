@@ -816,7 +816,14 @@ impl GameHost {
                     .find(|(_, state)| state.player.as_ref().is_some_and(|player| player.id == id))
                 {
                     let packet = message("msgWorldGrid3", &[&grid]);
-                    let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &packet);
+                    if self
+                        .host
+                        .peer_mut(peer)
+                        .send(DATA_CHANNEL, &packet)
+                        .is_err()
+                    {
+                        onesync.resend_population_snapshot(id);
+                    }
                 }
             }
             for (&peer, state) in &mut self.peers {
@@ -1409,6 +1416,77 @@ mod tests {
                 .is_err()
         );
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn sends_population_grid_deltas_and_clears_a_disabled_bucket_on_the_wire() -> Result<()> {
+        const PLAYER_AT_ORIGIN: &[u8] = b"\x20\x01\xc0\x01\x00\x00\x00\x07\xb0\x0d\x00\x2e\x40\x40\x29\x00\x40\x10\x0c\x80\x00\x00\x00\xe0";
+
+        let local = Ipv4Addr::LOCALHOST;
+        let socket = UdpSocket::bind((local, 0)).await?;
+        let address = socket.local_addr()?;
+        let sessions = Sessions::new(1);
+        let token = sessions
+            .admit(local.into(), 42, "First".into())
+            .map_err(anyhow::Error::msg)?;
+        let world = crate::server::ScriptWorld::default();
+        let mut onesync = OneSync::for_test(1);
+        onesync.set_script_world(world.clone());
+        onesync.enable_population_for_test();
+        let task = tokio::spawn(
+            Transport::new(sessions)
+                .with_onesync(Some(onesync))
+                .run(socket, Discovery::new("OneSync", "", "", "1".to_owned(), 0)),
+        );
+        let (mut client, peer) = connect_client(address, &token, 42).await;
+        next_kind(&mut client, HANDSHAKE).await;
+        next_kind(&mut client, packet_type("msgObjectIds")).await;
+
+        let bytes = lz4_flex::block::compress(PLAYER_AT_ORIGIN);
+        let route = message(
+            "msgRoute",
+            &[
+                &u16::MAX.to_le_bytes(),
+                &((bytes.len() + 4) as u16).to_le_bytes(),
+                &packet_type("netclones").to_le_bytes(),
+                &bytes,
+            ],
+        );
+        client.peer_mut(peer).send(DATA_CHANNEL, &route)?;
+        client.flush();
+        let (channel, snapshot) = next_kind(&mut client, packet_type("msgWorldGrid3")).await;
+        assert_eq!(channel, DATA_CHANNEL);
+        let (_, initial) = read_message(snapshot.data()).unwrap();
+        assert_eq!(&initial[..8], &[0, 0, 0, 0, 128, 0, 0, 0]);
+        assert_eq!(initial[8..], [0, 0, 255, 255].repeat(32));
+
+        for index in 0..25_u8 {
+            let (channel, update) = next_kind(&mut client, packet_type("msgWorldGrid3")).await;
+            assert_eq!(channel, DATA_CHANNEL);
+            assert_eq!(
+                read_message(update.data()).unwrap().1,
+                &[
+                    index * 4,
+                    0,
+                    0,
+                    0,
+                    4,
+                    0,
+                    0,
+                    0,
+                    52 + index / 5,
+                    52 + index % 5,
+                    1,
+                    0
+                ],
+            );
+        }
+        world.set_population(0, false);
+        let (channel, cleared) = next_kind(&mut client, packet_type("msgWorldGrid3")).await;
+        assert_eq!(channel, DATA_CHANNEL);
+        assert_eq!(cleared.data(), snapshot.data());
+        task.abort();
+        Ok(())
     }
 
     #[tokio::test]
