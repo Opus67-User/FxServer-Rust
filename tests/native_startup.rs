@@ -898,6 +898,14 @@ fn serves_resource_http_through_the_script_vm() -> Result<()> {
     ensure!(status == 201 && body == b"GET|/nested%20path?tag=1|value|true");
     let (status, body) = request_http(address, "POST", "/http_fixture/binary", "", "a\0b")?;
     ensure!(status == 202 && body == b"string|610062");
+    let (status, body) = request_http(
+        address,
+        "POST",
+        "/http_fixture/callback-registration",
+        "",
+        "registered",
+    )?;
+    ensure!(status == 200 && body == b"registered");
     let input = server.0.stdin.as_mut().context("missing console input")?;
     writeln!(input, "stop http_fixture")?;
     let deadline = Instant::now() + STARTUP_TIMEOUT;
