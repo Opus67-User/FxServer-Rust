@@ -29,7 +29,7 @@ after the retry window without a positive removal ACK.
 This milestone covers local GTA V Legacy 3889 sessions. Latent events,
 stock flood-disconnect behavior, the other OneSync RPCs, server-created
 entities without a client via `CreateVehicleServerSetter`, entity lockdown
-modes, client-originated state bag updates and change-handler natives remain
+modes, and client-originated state bag updates remain
 open. The older OneSync code supports only selected clone types and the
 player scope events follow that scope. Client resources are packaged at
 server startup. Live client resource package invalidation remains open.
@@ -61,6 +61,103 @@ occupied-port scenarios. [Administration comparison](native-compatibility.md#ser
 
 The OneSync gameplay executable comparison is pending. It requires a
 registered stock server and a matching client spawn fixture.
+
+## State bag change handlers
+
+Windows FXServer 38781 and Rust returned the same **28 ordered records**
+for global state bag changes from two live Lua resources. Named and hash
+registrations match exact filters and wildcard filters. The callbacks
+run before the value changes and receive the old value when reading the
+bag. The probe covers repeated writes, nested MessagePack values with
+embedded NUL bytes, local-only writes, deletions, explicit removal,
+and callback cleanup on resource stop followed by a fresh registration.
+Both returned zero for an absent entity and a name from another bag
+type. The three new named natives also support hash invocation.
+[Fixture and stock records](../tests/fixtures/state-bag-handlers/)
+
+Run `cargo test --locked --test resource_lifecycle matches_stock_state_bag_callbacks_across_resource_stop_and_start`
+to replay these records against Rust. The stock run used LAN mode with
+OneSync off and no connected players. The existing OneSync tests cover
+recipient scope and replay for server-written values. Executable
+comparisons for client-originated writes and positive entity lookup
+remain pending.
+
+## Entity pool and type queries
+
+The Lua runtime exposes `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
+`GetNetTypeFromEntity`, and `GetVehicleType`. Pools return script handles
+in creation order and exclude removed entities. The ped pool includes
+player peds. Vehicle type results cover the automobile and bike clones
+currently decoded by the local server. The two type queries also accept
+their pinned hashes. Object clone decoding and populated object pools
+remain pending.
+
+Windows FXServer 38781 with OneSync off and Rust returned the same **two
+ordered records** for empty pools, the case-sensitive pool name, and
+zero-handle type results. The Rust replication test also passed two
+player-ped and two vehicle creation packets through the local clone
+handler. The Lua fixture checked exact pool membership, order, normalized
+and raw entity types, and positive state bag lookup. It verified that both
+of a peer's entries were gone after its removal. A populated comparison
+against the stock executable with real FiveM clients remains open.
+[Fixture and stock records](../tests/fixtures/onesync-entity-pools/)
+
+## Entity coordinates
+
+`GetEntityCoords` returns the last accepted OneSync position for automobiles,
+bikes, peds, and player peds. A seated ped uses the current position of its
+replicated vehicle if that vehicle is available. The binding is also available
+at hash `0x1647F1CB` with `Citizen.ResultAsVector()`.
+
+The Windows FXServer 38781 startup probe matched six ordered records, covering
+the three numeric components of the named and hash return values, the
+unmarked and integer result for handle zero, and string-marker rejection.
+The stock components for handle zero varied across process launches. Rust
+returns a zero vector for that handle. The Rust CLI test also checks the
+diagnostic for an unknown nonzero handle.
+
+The local replication test sends an owner update and a nonowner update
+through the clone parser, checks that only the owner can move the vehicle,
+and observes the moved vehicle and its rider through Lua. After the vehicle
+is removed, the rider's own position becomes visible again.
+
+A real FiveM GTA V Legacy 3889 client reported positions at two fixed
+points. Windows FXServer 38781 and Rust matched both ordered records.
+On each server the named and hash vector components agreed exactly,
+and each component was within 0.1 units of the client observation.
+Stock comparisons for seated peds and other populated clone types
+remain open.
+
+To reproduce, start an isolated loopback OneSync server with the fixture
+`live_server.lua` as a server script and `live_client.lua` as a client script.
+On stock, declare the repository's `src/server/client_resources/spawn.lua`
+as the first client script. Rust starts that spawn script with its local
+game resources. Connect the 3889 client and compare the two `COORDS-LIVE`
+records with `live_expected.log`.
+[Fixture and stock records](../tests/fixtures/onesync-entity-coordinates/)
+
+## Entity model, population type, and first owner
+
+The Lua names and hash bindings read the model and population type from the
+accepted automobile, bike, ped, and player clone data. The ped and vehicle
+script state can override the population type supplied on creation.
+`NetworkGetFirstEntityOwner` retains the creating peer's ID across a vehicle
+handoff and returns `-1` after that peer disconnects. Reusing the peer ID
+does not restore the former owner on existing entities.
+
+The Windows FXServer 38781 startup probe matched four ordered default
+records including completion. Separate local replication tests cover
+signed model hashes, population overrides, rejected updates from a
+nonowner, and first-owner state across transfer and disconnect.
+
+The real GTA V Legacy 3889 player produced one matching stock and Rust
+record for model `0xa1435105`, population type zero, and first owner equal
+to the connected player. Each server also agreed between the named and
+hash forms. Use the same setup as the live coordinate fixture and swap
+in the property fixture's `live_server.lua`. Populated stock comparisons
+for vehicles, population overrides, and first-owner state after transfer
+remain open.
+[Fixture and stock records](../tests/fixtures/onesync-entity-properties/)
 
 ## Reproduce with two Windows clients
 

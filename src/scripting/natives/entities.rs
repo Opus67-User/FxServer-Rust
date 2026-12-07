@@ -3,12 +3,14 @@ use std::rc::Rc;
 use mlua::{Error, Lua, LuaString, Table, Value};
 
 use super::{
-    arguments::{scalar_argument, string_argument},
+    arguments::{c_string, scalar_argument, string_argument},
     events::Events,
     players::player_id,
+    vectors::Vector,
 };
 use crate::{
     hash::rage_hash,
+    scripting::administration::invalid_argument,
     server::{ScriptEntity, ScriptWorld, ServerEvent},
 };
 use tokio::sync::mpsc;
@@ -43,6 +45,13 @@ pub(super) fn register(
         ("NetworkGetEntityOwner", 0x526f_ee31, |entity| {
             i32::from(entity.owner)
         }),
+        ("NetworkGetFirstEntityOwner", 0x1e54_6224, |entity| {
+            entity.first_owner.map_or(-1, i32::from)
+        }),
+        ("GetEntityModel", 0xdafc_b3ec, |entity| entity.model as i32),
+        ("GetEntityPopulationType", 0xfc30_ddff, |entity| {
+            i32::from(entity.population)
+        }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
         }),
@@ -57,6 +66,86 @@ pub(super) fn register(
             })?,
         )?;
     }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x1647_f1cb)?;
+    globals.raw_set(
+        "GetEntityCoords",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let position = if handle == 0 {
+                [0.0; 3]
+            } else {
+                read.as_ref()
+                    .and_then(|world| world.entity_coordinates(handle))
+                    .ok_or_else(|| {
+                        Error::runtime(format!("Tried to access invalid entity: {handle}"))
+                    })?
+            };
+            Ok(Vector::xyz(position))
+        })?,
+    )?;
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x23b2_a641)?;
+    globals.raw_set(
+        "GetNetTypeFromEntity",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call(handle)?;
+            Ok(entity(read.as_ref(), handle)?.map_or(-1, |entity| i32::from(entity.net_type)))
+        })?,
+    )?;
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0xa273_060e)?;
+    globals.raw_set(
+        "GetVehicleType",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call(handle)?;
+            Ok(
+                match entity(read.as_ref(), handle)?.map(|entity| entity.net_type) {
+                    Some(0) => Some("automobile"),
+                    Some(1) => Some("bike"),
+                    _ => None,
+                },
+            )
+        })?,
+    )?;
+
+    for (name, kind) in [("GetAllPeds", 1), ("GetAllVehicles", 2)] {
+        let world = world.clone();
+        globals.raw_set(
+            name,
+            lua.create_function(move |lua, ()| {
+                lua.create_sequence_from(
+                    world
+                        .as_ref()
+                        .map_or_else(Vec::new, |world| world.entity_pool(kind)),
+                )
+            })?,
+        )?;
+    }
+
+    let read = world.clone();
+    let string = string_argument(lua)?;
+    globals.raw_set(
+        "GetGamePool",
+        lua.create_function(move |lua, name: Value| {
+            let name = string
+                .call::<Option<LuaString>>(name)?
+                .ok_or_else(|| invalid_argument(0x2b9d_4f50, 0))?;
+            let kind = match c_string(&name.as_bytes()) {
+                b"CPed" => 1,
+                b"CVehicle" => 2,
+                b"CObject" | b"CNetObject" => 3,
+                _ => 0,
+            };
+            lua.create_sequence_from(
+                read.as_ref()
+                    .map_or_else(Vec::new, |world| world.entity_pool(kind)),
+            )
+        })?,
+    )?;
 
     let read = world.clone();
     let handle_slot = scalar_argument(lua, 0x3ac9_0869)?;

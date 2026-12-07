@@ -4,7 +4,7 @@ use mlua::{Function, Lua, LuaString, Table, Value};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use super::{convar_listeners::Listeners, references::References};
-use crate::config::{SharedStartupState, StartupState, console_decimal};
+use crate::config::{ConvarMode, SharedStartupState, StartupState, console_decimal};
 
 const WINDOWS_DECIMAL_SIGNIFICAND_DIGITS: usize = 768;
 const WINDOWS_DECIMAL_EXPONENT_LIMIT: i32 = 5200;
@@ -37,20 +37,18 @@ impl Writes {
         }
     }
 
-    fn set(&self, lua: &Lua, name: &[u8], value: &[u8], server_info: bool) -> mlua::Result<bool> {
+    fn set(&self, name: &[u8], value: &[u8], mode: ConvarMode) -> bool {
         let changed = {
             let mut state = StartupState::write(&self.state);
-            if server_info {
-                state.set_server_info(name, value)
-            } else {
-                state.set_convar(name, value)
-            }
+            state
+                .update_convar(name, value, mode)
+                .filter(|name| state.can_read_convar(Some(&self.owner), name))
         };
         if let Some(name) = changed {
             self.listeners
-                .notify(lua, &self.references, &self.owner, &name);
+                .notify(&self.references, Some(&self.owner), &name);
         }
-        Ok(false)
+        false
     }
 }
 
@@ -60,43 +58,51 @@ pub(super) fn register(
     writes: Writes,
 ) -> mlua::Result<(Table, FloatWordBindings)> {
     let state = &writes.state;
+    let owner = Rc::clone(&writes.owner);
     let string_state = Arc::clone(state);
     let get_string = lua.create_function(
         move |lua, (name, default): (LuaString, Option<LuaString>)| {
             let name = name.as_bytes();
             let default = default.as_ref().map(LuaString::as_bytes);
             let state = StartupState::read(&string_state);
-            let value = state.convar(c_string(&name)).or(default.as_deref());
+            let value = state
+                .script_convar(&owner, c_string(&name))
+                .or(default.as_deref());
             value
                 .map(|value| lua.create_string(c_string(value)))
                 .transpose()
         },
     )?;
     let int_state = Arc::clone(state);
+    let owner = Rc::clone(&writes.owner);
     let get_int = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         let state = StartupState::read(&int_state);
         Ok(state
-            .convar(c_string(&name.as_bytes()))
+            .script_convar(&owner, c_string(&name.as_bytes()))
             .and_then(parse_integer)
             .unwrap_or(default))
     })?;
     let float_state = Arc::clone(state);
+    let owner = Rc::clone(&writes.owner);
     let get_float = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         Ok(f32::from_bits(read_float_bits(
             &float_state,
+            &owner,
             &name,
             default,
         )))
     })?;
     let float_state = Arc::clone(state);
+    let owner = Rc::clone(&writes.owner);
     let get_float_word = lua.create_function(move |_, (name, default): (LuaString, i32)| {
-        Ok(read_float_bits(&float_state, &name, default) as i32)
+        Ok(read_float_bits(&float_state, &owner, &name, default) as i32)
     })?;
     let bool_state = Arc::clone(state);
+    let owner = Rc::clone(&writes.owner);
     let get_bool = lua.create_function(move |_, (name, default): (LuaString, i32)| {
         let state = StartupState::read(&bool_state);
         let value = state
-            .convar(c_string(&name.as_bytes()))
+            .script_convar(&owner, c_string(&name.as_bytes()))
             .and_then(parse_integer)
             .map_or(default as u8, |value| u8::from(value != 0));
         Ok(if value == 0 {
@@ -163,58 +169,52 @@ return wrap(get_string, "000000006ccd2564", native_string),
     ))
 }
 
-fn read_float_bits(state: &SharedStartupState, name: &LuaString, default: i32) -> u32 {
+fn read_float_bits(state: &SharedStartupState, owner: &str, name: &LuaString, default: i32) -> u32 {
     StartupState::read(state)
-        .convar(c_string(&name.as_bytes()))
+        .script_convar(owner, c_string(&name.as_bytes()))
         .and_then(parse_float)
         .map_or(default as u32, f32::to_bits)
 }
 
 fn register_setters(lua: &Lua, globals: &Table, writes: Writes) -> mlua::Result<()> {
     let game_type = writes.clone();
-    let set_game_type = lua.create_function(move |lua, value: LuaString| {
-        game_type.set(lua, b"gametype", c_string(&value.as_bytes()), false)
+    let set_game_type = lua.create_function(move |_, value: LuaString| {
+        Ok(game_type.set(b"gametype", c_string(&value.as_bytes()), ConvarMode::Plain))
     })?;
     let map_name = writes.clone();
-    let set_map_name = lua.create_function(move |lua, value: LuaString| {
-        map_name.set(lua, b"mapname", c_string(&value.as_bytes()), false)
+    let set_map_name = lua.create_function(move |_, value: LuaString| {
+        Ok(map_name.set(b"mapname", c_string(&value.as_bytes()), ConvarMode::Plain))
     })?;
     let enhanced = writes.clone();
-    let set_enhanced = lua.create_function(move |lua, enabled: i32| {
-        enhanced.set(
-            lua,
+    let set_enhanced = lua.create_function(move |_, enabled: i32| {
+        Ok(enhanced.set(
             b"sv_enhancedHostSupport",
             if enabled as u8 != 0 {
                 b"true"
             } else {
                 b"false"
             },
-            false,
-        )
+            ConvarMode::Plain,
+        ))
     })?;
-    let convars = writes.clone();
-    let set_convar = lua.create_function(move |lua, (name, value): (LuaString, LuaString)| {
-        convars.set(
-            lua,
-            c_string(&name.as_bytes()),
-            c_string(&value.as_bytes()),
-            false,
-        )
-    })?;
-    let set_server_info =
-        lua.create_function(move |lua, (name, value): (LuaString, LuaString)| {
-            writes.set(
-                lua,
+    let make_setter = |mode| {
+        let writes = writes.clone();
+        lua.create_function(move |_, (name, value): (LuaString, LuaString)| {
+            Ok(writes.set(
                 c_string(&name.as_bytes()),
                 c_string(&value.as_bytes()),
-                true,
-            )
-        })?;
+                mode,
+            ))
+        })
+    };
+    let set_convar = make_setter(ConvarMode::Plain)?;
+    let set_server_info = make_setter(ConvarMode::ServerInfo)?;
+    let set_replicated = make_setter(ConvarMode::Replicated)?;
 
-    let (set_game_type, set_map_name, set_enhanced, set_convar, set_server_info) = lua
+    let (set_game_type, set_map_name, set_enhanced, set_convar, set_server_info, set_replicated) = lua
         .load(
             r#"
-local set_game_type, set_map_name, set_enhanced, set_convar, set_server_info, native_string, native_scalar = ...
+local set_game_type, set_map_name, set_enhanced, set_convar, set_server_info, set_replicated, native_string, native_scalar = ...
 local fail = error
 
 local function string_argument(native, hash, count)
@@ -235,17 +235,19 @@ return string_argument(set_game_type, "00000000f90b7469", 1),
     string_argument(set_map_name, "00000000b7ba82dc", 1),
     function(value) return set_enhanced(native_scalar(value)) end,
     string_argument(set_convar, "00000000341b16d2", 2),
-    string_argument(set_server_info, "000000009338d547", 2)
+    string_argument(set_server_info, "000000009338d547", 2),
+    string_argument(set_replicated, "00000000f292858c", 2)
 "#,
         )
         .set_name("Startup console variable setters")
-        .call::<(Function, Function, Function, Function, Function)>(
+        .call::<(Function, Function, Function, Function, Function, Function)>(
             (
                 set_game_type,
                 set_map_name,
                 set_enhanced,
                 set_convar,
                 set_server_info,
+                set_replicated,
                 string_argument(lua)?,
                 scalar_argument(lua, 0xf97b_1c93)?,
             ),
@@ -255,6 +257,7 @@ return string_argument(set_game_type, "00000000f90b7469", 1),
     globals.raw_set("SetMapName", set_map_name)?;
     globals.raw_set("EnableEnhancedHostSupport", set_enhanced)?;
     globals.raw_set("SetConvar", set_convar)?;
+    globals.raw_set("SetConvarReplicated", set_replicated)?;
     globals.raw_set("SetConvarServerInfo", set_server_info)
 }
 
@@ -411,7 +414,7 @@ fn parse_hex_float(value: &str) -> Option<f32> {
         if has_point {
             fractional_nibbles += 1;
         }
-        if leading <= u32::MAX >> 4 {
+        if leading <= 0x00ff_ffff {
             leading = (leading << 4) | digit;
         } else {
             discarded_nibbles += 1;
@@ -421,6 +424,12 @@ fn parse_hex_float(value: &str) -> Option<f32> {
 
     if leading == 0 {
         return Some(0.0);
+    }
+
+    if !discarded_nonzero {
+        let trailing_nibbles = leading.trailing_zeros() / 4;
+        leading >>= trailing_nibbles * 4;
+        discarded_nibbles += i64::from(trailing_nibbles);
     }
 
     let bit_count = u32::BITS - leading.leading_zeros();
@@ -445,6 +454,9 @@ fn parse_hex_float(value: &str) -> Option<f32> {
         kept + u32::from(round_up)
     };
 
+    if exponent == -127 && rounded == 0x0080_0000 {
+        return Some(f32::from_bits((bit_count - 24) << 23));
+    }
     let exponent_bits = (exponent + 126).max(0) as u32;
     let bits = (exponent_bits << 23) + rounded;
     (bits != 0 && bits < f32::INFINITY.to_bits()).then(|| f32::from_bits(bits))
@@ -530,6 +542,10 @@ mod tests {
             ("0x1.000002ffffffffffffffp0", Some(0x3f80_0001)),
             ("0x1.000003p0", Some(0x3f80_0002)),
             ("0x1p-150", None),
+            ("0x0.ffffffp-126", Some(0x0000_0000)),
+            ("-0x0.ffffffp-126", Some(0x8000_0000)),
+            ("0x0.ffffff000001p-126", Some(0x0200_0000)),
+            ("0x1.fffffep-127", Some(0x0080_0000)),
             ("0x1.000000000000000001p-150", Some(0x0000_0001)),
             ("0x1.fffffep127", Some(0x7f7f_ffff)),
             ("0x1.ffffffp127", None),
