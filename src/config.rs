@@ -336,6 +336,7 @@ pub(crate) struct ServerConfig {
     pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
     pub(crate) system_resources_dir: Option<PathBuf>,
+    pub(crate) watchdog: WatchdogSettings,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
     pub(crate) start_resources: Vec<String>,
@@ -347,6 +348,36 @@ pub(crate) struct ServerConfig {
     mapname: Option<String>,
     max_clients: Option<u16>,
     convars: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct WatchdogSettings {
+    pub(crate) warn_after_ms: u32,
+    pub(crate) shutdown_after_ms: u32,
+}
+
+impl Default for WatchdogSettings {
+    fn default() -> Self {
+        Self {
+            warn_after_ms: 45_000,
+            shutdown_after_ms: 300_000,
+        }
+    }
+}
+
+impl WatchdogSettings {
+    fn validate(self) -> Result<()> {
+        ensure!(
+            self.warn_after_ms > 0,
+            "watchdog.warn_after_ms must be positive"
+        );
+        ensure!(
+            self.shutdown_after_ms == 0 || self.shutdown_after_ms > self.warn_after_ms,
+            "watchdog.shutdown_after_ms must exceed warn_after_ms or be zero"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -375,6 +406,7 @@ impl Default for ServerConfig {
             max_clients: None,
             resources_dir: PathBuf::from("resources"),
             system_resources_dir: None,
+            watchdog: Default::default(),
             server_root: PathBuf::from("."),
             start_resources: Vec::new(),
             startup_commands: Vec::new(),
@@ -546,6 +578,7 @@ impl ServerConfig {
     }
 
     fn validate(&self) -> Result<()> {
+        self.watchdog.validate()?;
         ensure!(
             !self.local_onesync_population || self.local_onesync,
             "local_onesync_population requires local_onesync"

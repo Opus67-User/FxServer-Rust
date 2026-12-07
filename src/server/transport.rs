@@ -134,6 +134,7 @@ impl Transport {
         let mut tick = interval(SERVICE_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
+            crate::watchdog::check_in();
             tokio::select! {
                 _ = tick.tick() => game.update_peers(metrics.as_ref()),
                 event = game.next_server_event() => {
@@ -1123,6 +1124,7 @@ impl GameHost {
             metrics.observe_loop(crate::metrics::Loop::Network, started.elapsed());
         }
         if let Some(onesync) = &mut self.onesync {
+            let _watch = crate::watchdog::sync();
             let started = Instant::now();
             let now = control::clock_millis();
             onesync.prune_arrays();
