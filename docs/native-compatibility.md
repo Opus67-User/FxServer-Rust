@@ -223,6 +223,51 @@ providers, remote console, and the stock unknown-player-command fallback
 event remain outside this coverage. Rust keeps replacement of a registered
 command within its owning resource.
 
+## Client resource packages
+
+The client configuration publishes archives for started resources, including
+manifest files, client and shared scripts, and files selected by manifest globs.
+A `server_only` entry keeps the resource out of the client configuration.
+Files are snapshotted at resource start. A stopped resource disappears from
+the configuration and a restart publishes the new archive and hash together.
+
+Windows FXServer 38781 and Rust matched five ordered records for a resource with
+binary data, nested manifest files, a client script and a shared script. The
+captures compare the archive members, contents, and SHA-1 published by
+`getConfiguration` before an edit, while the initial package was still live
+after the edit, and after `refresh; restart`. Two resources with
+`server_only` declarations were excluded, and stopping the public resource
+removed it from the configuration. The stock capture reads the generated
+archive from its local cache. The Rust capture reads the package through
+its authenticated download route. Stock transmits a transformed payload,
+so this comparison covers archive bytes and advertised hashes. Transmitted
+bytes and the real client cache refresh sequence remain separate checks.
+[Ordered package records](resource-packages-38781.log) · [Stock package builder](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceFilesComponent.cpp)
+
+## Per-resource file servers
+
+`fileserver_add`, `fileserver_remove`, and `fileserver_list` share the live
+console's command permissions. A resource's advertised URL comes from the
+first inserted expression that matches its complete name. Removing an
+expression removes every entry with that exact spelling. Requests see the
+current mappings and keep the original file hashes.
+
+Windows FXServer 38781 and Rust returned six matching ordered URL records
+from authenticated loopback `POST /client` requests. The comparison covers a
+startup mapping, overlapping and duplicate patterns, the optional resource
+filter, and fallback to the next mapping or global URL after removal.
+The advertised addresses were fixture values.
+
+To reproduce, start three client resources named `fileserver_alpha`,
+`fileserver_beta`, and `fileserver_xalpha` with a minimal client script.
+Configure the alpha mapping as captured in the startup record, use a LAN
+`initConnect` request, and send the returned token as `X-CitizenFX-Token`
+with each `getConfiguration` request. Add `fileserver_(alpha|beta)` and
+two `fileserver_beta` mappings, then remove the startup, group, and beta
+patterns in order. The Rust executable test also checks that the advertised
+archive hash survives a live update.
+[Ordered URL records](file-servers-38781.log) · [Stock client configuration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GetConfigurationMethod.cpp)
+
 ## Live comparison on Windows
 
 The Windows parity audit used the original FXServer build 38781 and the Rust

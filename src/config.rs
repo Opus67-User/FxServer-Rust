@@ -1,4 +1,6 @@
+mod file_servers;
 mod startup;
+pub(crate) use file_servers::FileServers;
 pub(crate) use startup::{ConsoleInput, ResourceCommand, StartupCommand, private_convar};
 
 use std::{
@@ -74,6 +76,7 @@ pub(crate) struct StartupState {
     replication_revision: u64,
     convar_readers: HashMap<Vec<u8>, HashSet<String>>,
     players_token: PlayersToken,
+    pub(crate) file_servers: FileServers,
 }
 
 impl StartupState {
@@ -108,6 +111,7 @@ impl StartupState {
             replication_revision: 0,
             convar_readers: HashMap::new(),
             players_token: config.players_token,
+            file_servers: FileServers::default(),
         }))
     }
 
