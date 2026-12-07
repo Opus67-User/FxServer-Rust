@@ -335,6 +335,7 @@ dependencies = [
  "curl",
  "curl-sys",
  "form_urlencoded",
+ "futures-util",
  "getrandom",
  "lz4_flex",
  "mlua",

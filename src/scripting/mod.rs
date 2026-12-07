@@ -59,6 +59,7 @@ struct ScriptResources {
     convar_listeners: Rc<Listeners>,
     outbound_http: Rc<natives::outbound_http::Requests>,
     outbound_reply: tokio::sync::mpsc::UnboundedSender<natives::outbound_http::Completed>,
+    http: Rc<natives::http::Handlers>,
     admin: Rc<administration::Administration>,
 }
 
@@ -235,6 +236,7 @@ impl ScriptResources {
             convar_listeners,
             outbound_http: Rc::default(),
             outbound_reply,
+            http: Rc::new(natives::http::Handlers::default()),
             admin,
         }
     }

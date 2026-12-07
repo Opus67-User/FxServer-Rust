@@ -361,6 +361,27 @@ Compare `SEATS-LIVE` records with `live_expected.log`.
 
 [Startup and live vehicle seat fixtures](../tests/fixtures/onesync-vehicle-seats/)
 
+## Vehicle ownership, repairs, steering, and neon
+
+`HasVehicleBeenOwnedByPlayer`, `GetVehicleTotalRepairs`,
+`GetVehicleSteeringAngle`, and `GetVehicleNeonColour` read the replicated
+automobile and bike state. The bindings support the pinned hashes, including
+integer pointers for the neon colour. An accepted appearance with no neon
+lights returns three `-1` values.
+
+Windows FXServer 38781 and Rust matched five ordered startup records. A real
+FiveM GTA V Legacy 3889 client produced two matching live records. Both servers
+observed player ownership, one repair, a steering angle of 14.9126 degrees,
+and neon RGB values 151, 5, and 37. The server polls the accepted clone state
+after the client identifies its vehicle, since steering updates and network
+events can arrive on different ticks. The stock run returned false for all
+four `GetVehicleNeonEnabled` selectors after the client enabled selector 0.
+The selector native remains open.
+
+Run the live client and server resources in the same loopback configuration as
+the vehicle appearance probe, then compare `DETAIL-LIVE` records.
+[Startup and live vehicle detail fixtures](../tests/fixtures/onesync-vehicle-detail/)
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in

@@ -93,6 +93,7 @@ pub(super) fn vehicle(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
     } else {
         1000
     };
+    let repairs = vehicle_repairs(&mut bits).unwrap_or(previous.repairs);
     Some(Health {
         current,
         engine,
@@ -100,6 +101,15 @@ pub(super) fn vehicle(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
         petrol_tank,
         tyres_fine,
         tyres,
+        repairs,
         ..Health::default()
     })
+}
+
+fn vehicle_repairs(bits: &mut Bits<'_>) -> Option<u8> {
+    if bits.read(1)? != 0 {
+        bits.skip(13 + 32)?;
+    }
+    bits.skip(4)?;
+    Some(bits.read(4)? as u8)
 }

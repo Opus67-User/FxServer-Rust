@@ -15,37 +15,55 @@ use crate::{
 
 pub(super) const VEHICLE_LIGHTS: u32 = 0x7c27_8621;
 
-type ColourQuery = fn(ScriptEntity) -> [u8; 3];
+type ColourQuery = fn(ScriptEntity) -> [i32; 3];
 
 pub(super) const VEHICLE_COLOURS: &[(u32, &str, &str, ColourQuery)] = &[
     (0x40d8_2d88, "GetVehicleColours", "nPP", |entity| {
-        let [primary, secondary] = entity.appearance.paint;
+        let [primary, secondary] = entity.appearance.paint.map(i32::from);
         [primary, secondary, 0]
     }),
     (0x80e4_659b, "GetVehicleExtraColours", "nPP", |entity| {
-        let [pearl, wheel] = entity.appearance.extras;
+        let [pearl, wheel] = entity.appearance.extras.map(i32::from);
         [pearl, wheel, 0]
     }),
     (
         0x1c2b_9fef,
         "GetVehicleCustomPrimaryColour",
         "nPPP",
-        |entity| entity.appearance.primary_rgb.unwrap_or_default(),
+        |entity| {
+            entity
+                .appearance
+                .primary_rgb
+                .unwrap_or_default()
+                .map(i32::from)
+        },
     ),
     (
         0x3ff2_47a2,
         "GetVehicleCustomSecondaryColour",
         "nPPP",
-        |entity| entity.appearance.secondary_rgb.unwrap_or_default(),
+        |entity| {
+            entity
+                .appearance
+                .secondary_rgb
+                .unwrap_or_default()
+                .map(i32::from)
+        },
     ),
     (0xccff_3b6e, "GetVehicleInteriorColour", "nP", |entity| {
-        [entity.appearance.interior, 0, 0]
+        [i32::from(entity.appearance.interior), 0, 0]
     }),
     (0xa0db_d08d, "GetVehicleDashboardColour", "nP", |entity| {
-        [entity.appearance.dashboard, 0, 0]
+        [i32::from(entity.appearance.dashboard), 0, 0]
     }),
     (0x7528_0015, "GetVehicleTyreSmokeColor", "nPPP", |entity| {
-        entity.appearance.smoke
+        entity.appearance.smoke.map(i32::from)
+    }),
+    (0xd931_9dcb, "GetVehicleNeonColour", "nPPP", |entity| {
+        entity
+            .appearance
+            .neon
+            .map_or([-1; 3], |rgb| rgb.map(i32::from))
     }),
 ];
 
@@ -104,7 +122,7 @@ pub(super) fn register(
             let mut values = MultiValue::new();
             values.push_back(int(i32::from(colour.is_some())));
             for index in 0..count {
-                values.push_back(colour.map_or(Value::Nil, |values| int(i32::from(values[index]))));
+                values.push_back(colour.map_or(Value::Nil, |values| int(values[index])));
             }
             Ok(values)
         })?;
@@ -186,6 +204,9 @@ pub(super) fn register(
         ("GetVehicleHornType", 0xdea4_9773, |entity| {
             entity.appearance.horn
         }),
+        ("GetVehicleTotalRepairs", 0x9963_d5f9, |entity| {
+            i32::from(entity.health.repairs)
+        }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
         }),
@@ -221,6 +242,9 @@ pub(super) fn register(
         }),
         ("GetVehicleHandbrake", 0x483b_013c, |entity| {
             entity.flags.handbrake
+        }),
+        ("HasVehicleBeenOwnedByPlayer", 0xe4e8_3a5b, |entity| {
+            entity.flags.owned_by_player
         }),
         ("IsPedAPlayer", 0x4047_94ca, |entity| entity.player),
         ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
@@ -364,6 +388,9 @@ pub(super) fn register(
         }),
         ("GetVehicleDirtLevel", 0xfd15_c065, |entity| {
             f32::from(entity.appearance.dirt)
+        }),
+        ("GetVehicleSteeringAngle", 0x1382_fcea, |entity| {
+            entity.flags.steering_angle
         }),
     ] {
         let read = world.clone();

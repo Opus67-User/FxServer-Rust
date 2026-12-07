@@ -144,7 +144,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Script HTTP, public status, and diagnostics
 
-- [ ] Implement resource-scoped `SetHttpHandler`. Use a local client to compare request metadata, text and binary bodies, cancellation, response headers, and cleanup when a resource stops. [Resource HTTP handler][upstream-resource-http]
+- [x] Implement resource-scoped `SetHttpHandler`. Five stock records matched for request metadata, text and binary bodies, cancellation, response headers, and removal on resource stop. [HTTP handler comparison](docs/native-compatibility.md#resource-scoped-http-handlers)
 - [x] Implement outbound script HTTP requests and callback delivery. Nine stock records matched for redirects, response bytes and headers, errors, native entry points, and suppression of callbacks after resource stop. [Outbound HTTP comparison](docs/native-compatibility.md#outbound-script-http-requests)
 - [x] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Version propagation, roster privacy, and `sv_playersToken` rotation matched the Windows FXServer 38781 probe. [Live status comparison](docs/native-compatibility.md#live-status-and-player-privacy)
 - [ ] Match server listing heartbeat, privacy settings, and fallback status data through supported Cfx registration. Compare the payload with a controlled receiver before checking normal listing visibility with an authorized test server. [Listing heartbeat][upstream-game-server]
@@ -435,7 +435,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetVehicleLightsState`
 - [x] `GetVehicleLivery`
 - [ ] `GetVehicleLockOnTarget`
-- [ ] `GetVehicleNeonColour`
+- [x] `GetVehicleNeonColour`
 - [ ] `GetVehicleNeonEnabled`
 - [x] `GetVehicleNumberPlateText`
 - [x] `GetVehicleNumberPlateTextIndex`
@@ -443,8 +443,8 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `GetVehiclePetrolTankHealth`
 - [x] `GetVehicleRadioStationIndex`
 - [x] `GetVehicleRoofLivery`
-- [ ] `GetVehicleSteeringAngle`
-- [ ] `GetVehicleTotalRepairs`
+- [x] `GetVehicleSteeringAngle`
+- [x] `GetVehicleTotalRepairs`
 - [x] `GetVehicleType`
 - [x] `GetVehicleTyreSmokeColor`
 - [x] `GetVehicleWheelType`
@@ -459,7 +459,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 
 - [ ] `HasEntityBeenMarkedAsNoLongerNeeded`
 - [ ] `HasVehicleBeenDamagedByBullets`
-- [ ] `HasVehicleBeenOwnedByPlayer`
+- [x] `HasVehicleBeenOwnedByPlayer`
 - [x] `IsAceAllowed`
 - [ ] `IsBoatAnchoredAndFrozen`
 - [ ] `IsBoatWrecked`
@@ -552,7 +552,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [x] `SetEntityRoutingBucket`
 - [ ] `SetEntityVelocity`
 - [x] `SetGameType`
-- [ ] `SetHttpHandler`
+- [x] `SetHttpHandler`
 - [x] `SetMapName`
 - [ ] `SetPedAmmo`
 - [ ] `SetPedArmour`

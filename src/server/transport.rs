@@ -1511,7 +1511,7 @@ end)
 
         tokio::select! {
             result = exercise => result?,
-            _ = scripts.run(&config, commands, output_tx, client_events, |_| {}) => unreachable!(),
+            _ = scripts.run(&config, commands, output_tx, client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
         }
         transport.abort();
         Ok(())

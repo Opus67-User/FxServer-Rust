@@ -3,6 +3,7 @@ mod client_resources;
 mod discovery;
 mod endpoints;
 mod onesync;
+pub(crate) mod resource_http;
 mod script_events;
 mod sessions;
 mod status;
@@ -78,6 +79,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let (status, discovery, mut resource_status) =
         status::router(state.clone(), &started_resources, sessions.clone());
     let (shutdown, _) = watch::channel::<Option<String>>(None);
+    let (resource_http_tx, resource_http_rx) = mpsc::channel(64);
     let mut listeners = JoinSet::new();
     if let Some(address) = endpoints
         .tcp
@@ -85,14 +87,16 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         .map(TcpListener::local_addr)
         .transpose()?
     {
-        let app = status.merge(client::router(
-            sessions.clone(),
-            address,
-            config.local_onesync,
-            config.local_onesync_population,
-            packages,
-            state.clone(),
-        ));
+        let app = status
+            .merge(client::router(
+                sessions.clone(),
+                address,
+                config.local_onesync,
+                config.local_onesync_population,
+                packages,
+                state.clone(),
+            ))
+            .layer(axum::Extension(resource_http_tx));
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
             println!(
@@ -146,7 +150,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             result?;
             None
         }
-        reason = scripts.run(config, commands, output_tx, client_events, |scripts| {
+        reason = scripts.run(config, commands, output_tx, client_events, resource_http_rx, |scripts| {
             resource_status.publish(&scripts.names().collect::<Vec<_>>());
             package_sender.send_replace(scripts.client_packages().clone());
         }) => Some(reason),
