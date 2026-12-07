@@ -7,18 +7,21 @@ mod replication;
 pub(super) mod state_bags;
 mod world;
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::Result;
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 
 pub(super) use events::MESSAGE as GAME_EVENT_MESSAGE;
-pub(crate) use world::{Entity as ScriptEntity, ScriptWorld, WorldEvent};
+pub(crate) use world::{Entity as ScriptEntity, OrphanMode, ScriptWorld, WorldEvent};
 
 pub(super) struct OneSync {
     dictionary: Dictionary,
-    objects: ObjectIds,
+    objects: Arc<Mutex<ObjectIds>>,
     replication: Replication,
     population: Option<population::Population>,
     player_capacity: u16,
@@ -36,7 +39,7 @@ impl OneSync {
         );
         Ok(Self {
             dictionary: Dictionary::load(dictionary_path)?,
-            objects: ObjectIds::default(),
+            objects: Arc::default(),
             replication,
             population: population_enabled.then(population::Population::default),
             player_capacity,
@@ -47,7 +50,7 @@ impl OneSync {
     pub(crate) fn for_test(player_capacity: u16) -> Self {
         Self {
             dictionary: Dictionary::for_test(),
-            objects: ObjectIds::default(),
+            objects: Arc::default(),
             replication: Replication::default(),
             population: None,
             player_capacity,
@@ -55,7 +58,12 @@ impl OneSync {
     }
 
     pub(super) fn set_script_world(&mut self, world: ScriptWorld) {
+        self.objects = world.object_ids();
         self.replication.set_script_world(world);
+    }
+
+    pub(super) fn process_world(&mut self, now: u64) {
+        self.replication.process_world(now);
     }
 
     pub(super) fn peers_share_bucket(&self, sender: u16, target: u16) -> bool {
@@ -67,10 +75,13 @@ impl OneSync {
     }
 
     pub(super) fn remove_peer(&mut self, player: u16) {
-        for (vehicle, owner) in self.replication.remove_peer(player) {
-            self.objects.transfer(vehicle, player, owner);
+        let transfers = self.replication.remove_peer(player);
+        let mut objects = self.objects.lock().expect("OneSync object ID lock");
+        for (vehicle, owner) in transfers {
+            objects.transfer(vehicle, player, owner);
         }
-        self.objects.remove_player(player);
+        objects.remove_player(player);
+        drop(objects);
         if let Some(population) = &mut self.population {
             population.remove(player);
         }
@@ -85,18 +96,22 @@ impl OneSync {
     }
 
     pub(super) fn grant(&mut self, player: u16, count: usize) -> Vec<u8> {
-        let count = count.min(self.objects.remaining_share(player, self.player_capacity));
-        self.objects
-            .grant(player, count, |id| self.replication.id_is_pending(id))
+        let mut objects = self.objects.lock().expect("OneSync object ID lock");
+        let count = count.min(objects.remaining_share(player, self.player_capacity));
+        objects.grant(player, count, |id| self.replication.id_is_pending(id))
     }
 
     pub(super) fn route(&mut self, player: u16, payload: &[u8]) -> Option<Vec<u8>> {
         let packet = codec::decode_client(payload, false, &self.dictionary)?;
-        let batch = self
-            .replication
-            .handle(player, packet, |id| self.objects.owns(player, id))?;
+        let batch = self.replication.handle(player, packet, |id| {
+            self.objects
+                .lock()
+                .expect("OneSync object ID lock")
+                .owns(player, id)
+        })?;
+        let mut objects = self.objects.lock().expect("OneSync object ID lock");
         for (object, owner) in batch.transfers {
-            self.objects.transfer(object, player, owner);
+            objects.transfer(object, player, owner);
         }
         codec::encode_acks(batch.frame, &batch.acks, false)
     }

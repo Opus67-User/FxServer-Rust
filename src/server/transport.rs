@@ -804,6 +804,7 @@ impl GameHost {
         }
         if let Some(onesync) = &mut self.onesync {
             let now = control::clock_millis();
+            onesync.process_world(now);
             for (id, grid) in onesync.population_updates(now) {
                 if let Some((&peer, _)) = self
                     .peers

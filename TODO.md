@@ -131,6 +131,9 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Network events and OneSync
 
+- [x] Create server-owned automobile and bike clones before any peer connects. Queue `serverEntityCreated`, assign an in-scope owner, retain the clone across disconnects, and support Lua deletion and orphan policies. [Implementation and verification](docs/onesync-server-entities.md)
+- [ ] Extend the server setter to boats, helicopters, planes, submarines, trailers, and trains. Compare the creation, ownerless state, two-client replication, and removal behavior against FXServer 38781. [OneSync state][upstream-onesync]
+
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
 
 - [ ] Deliver registered client/server events and preserve MessagePack types, sender context, target lists, and broadcast behavior. Verify ordering, registration requirements, and rate limits with two real clients. [Server event routing][upstream-resources] · [Lua scheduler][upstream-scheduler]
@@ -247,9 +250,9 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `CreatePed`
 - [ ] `CreatePedInsideVehicle`
 - [x] `CreateVehicle`
-- [ ] `CreateVehicleServerSetter`
+- [x] `CreateVehicleServerSetter`
 - [x] `DeleteColshape`
-- [ ] `DeleteEntity`
+- [x] `DeleteEntity`
 - [x] `DeleteFunctionReference`
 - [x] `DeleteResourceKvp`
 - [x] `DeleteResourceKvpNoSync`
@@ -305,7 +308,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `GetEntityHealth`
 - [ ] `GetEntityMaxHealth`
 - [ ] `GetEntityModel`
-- [ ] `GetEntityOrphanMode`
+- [x] `GetEntityOrphanMode`
 - [ ] `GetEntityPopulationType`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
 - [ ] `GetEntityRotation`
@@ -545,7 +548,7 @@ are in the [canonical inventory](docs/server-native-inventory.csv).
 - [ ] `SetEntityDistanceCullingRadius`
 - [ ] `SetEntityHeading`
 - [ ] `SetEntityIgnoreRequestControlFilter`
-- [ ] `SetEntityOrphanMode`
+- [x] `SetEntityOrphanMode`
 - [ ] `SetEntityRemoteSyncedScenesAllowed`
 - [ ] `SetEntityRotation`
 - [x] `SetEntityRoutingBucket`

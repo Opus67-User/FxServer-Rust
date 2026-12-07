@@ -3,13 +3,13 @@ use std::rc::Rc;
 use mlua::{Error, Lua, LuaString, Table, Value};
 
 use super::{
-    arguments::{scalar_argument, string_argument},
+    arguments::{c_string, scalar_argument, string_argument},
     events::Events,
     players::player_id,
 };
 use crate::{
     hash::rage_hash,
-    server::{ScriptEntity, ScriptWorld, ServerEvent},
+    server::{OrphanMode, ScriptEntity, ScriptWorld, ServerEvent},
 };
 use tokio::sync::mpsc;
 
@@ -37,11 +37,18 @@ pub(super) fn register(
             0x0b1b_d08d,
             (|entity: ScriptEntity| i32::from(entity.kind)) as fn(ScriptEntity) -> i32,
         ),
+        ("GetEntityOrphanMode", 0xd16e_a02f, |entity| {
+            entity.orphan_mode as i32
+        }),
         ("GetEntityRoutingBucket", 0xed4b_0486, |entity| {
             entity.bucket
         }),
         ("NetworkGetEntityOwner", 0x526f_ee31, |entity| {
-            i32::from(entity.owner)
+            if entity.owner == 0 {
+                -1
+            } else {
+                i32::from(entity.owner)
+            }
         }),
         ("NetworkGetNetworkIdFromEntity", 0x9e35_dab6, |entity| {
             i32::from(entity.object_id)
@@ -167,8 +174,93 @@ pub(super) fn register(
             Ok(())
         })?,
     )?;
-    let world = world.clone();
+    let write = world.clone();
+    let handle_slot = scalar_argument(lua, 0xfaa3_d236)?;
+    globals.raw_set(
+        "DeleteEntity",
+        lua.create_function(move |_, handle: Value| {
+            let handle = handle_slot.call::<i32>(handle)?;
+            if entity(write.as_ref(), handle)?.is_some()
+                && let Some(world) = &write
+            {
+                world.delete_entity(handle);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let write = world.clone();
+    let slot = scalar_argument(lua, 0x489e_9162)?;
+    globals.raw_set(
+        "SetEntityOrphanMode",
+        lua.create_function(move |_, (handle, mode): (Value, Value)| {
+            let handle = slot.call::<i32>(handle)?;
+            let mode = slot.call::<i32>(mode)?;
+            if handle != 0 && let Some(world) = &write {
+                entity(Some(world), handle)?;
+                let policy = OrphanMode::from_raw(mode).ok_or_else(|| {
+                    Error::runtime(format!(
+                        "Tried to set entities ({handle}) orphan mode to an invalid orphan mode: {mode}"
+                    ))
+                })?;
+                world.set_entity_orphan_mode(handle, policy);
+            }
+            Ok(())
+        })?,
+    )?;
+
     let resource = rage_hash(resource.bytes().map(|byte| byte.to_ascii_lowercase()));
+    let write = world.clone();
+    let model_slot = scalar_argument(lua, 0x6ae5_1d4b)?;
+    let stringify = string_argument(lua)?;
+    globals.raw_set(
+        "CreateVehicleServerSetter",
+        lua.create_function(
+            move |_,
+                  (model, kind, x, y, z, heading): (
+                Value,
+                Value,
+                Option<f32>,
+                Option<f32>,
+                Option<f32>,
+                Option<f32>,
+            )| {
+                let model = model_hash(&model_slot, model)?;
+                let kind = stringify.call::<Option<LuaString>>(kind)?.ok_or_else(|| {
+                    Error::runtime("native 000000006ae51d4b: Argument at index 1 was null.")
+                })?;
+                let kind_bytes = kind.as_bytes();
+                let kind = c_string(&kind_bytes);
+                let entity_type = match kind {
+                    b"automobile" => 0,
+                    b"bike" => 1,
+                    b"boat" | b"heli" | b"plane" | b"submarine" | b"trailer" | b"train" => {
+                        return Ok(0);
+                    }
+                    other => {
+                        let name = String::from_utf8_lossy(other);
+                        return Err(Error::runtime(format!(
+                            "CREATE_VEHICLE_SERVER_SETTER: Invalid entity type {name}"
+                        )));
+                    }
+                };
+                let transform = [
+                    x.unwrap_or_default(),
+                    y.unwrap_or_default(),
+                    z.unwrap_or_default(),
+                    heading.unwrap_or_default(),
+                ];
+                Ok(write
+                    .as_ref()
+                    .and_then(|world| {
+                        world.create_server_vehicle(model, entity_type, transform, resource)
+                    })
+                    .unwrap_or(0))
+            },
+        )?,
+    )?;
+
+    let world = world.clone();
     let slot = scalar_argument(lua, 0xdd75_460a)?;
     globals.raw_set(
         "CreateVehicle",
@@ -190,15 +282,7 @@ pub(super) fn register(
                 if !transform.iter().all(|coordinate| coordinate.is_finite()) {
                     return Ok(0);
                 }
-                let model = match model {
-                    Value::String(name) => rage_hash(
-                        name.as_bytes()
-                            .iter()
-                            .copied()
-                            .map(|byte| byte.to_ascii_lowercase()),
-                    ),
-                    other => slot.call::<i32>(other)? as u32,
-                };
+                let model = model_hash(&slot, model)?;
                 let networked = slot.call::<i32>(networked)? != 0;
                 let mission = slot.call::<i32>(mission)? != 0;
                 let Some((token, handle, target)) = world.reserve_vehicle([x, y]) else {
@@ -224,6 +308,18 @@ pub(super) fn register(
         )?,
     )?;
     Ok(())
+}
+
+fn model_hash(slot: &mlua::Function, model: Value) -> mlua::Result<u32> {
+    Ok(match model {
+        Value::String(name) => rage_hash(
+            name.as_bytes()
+                .iter()
+                .copied()
+                .map(|byte| byte.to_ascii_lowercase()),
+        ),
+        other => slot.call::<i32>(other)? as u32,
+    })
 }
 
 fn int(value: i32) -> Value {
