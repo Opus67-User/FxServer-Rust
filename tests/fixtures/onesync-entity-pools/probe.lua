@@ -31,6 +31,11 @@ if #peds > 0 then
     assert(same(vehicles, Citizen.InvokeNative(0x2B9D4F50, 'CVehicle', as_object)))
     assert(Citizen.InvokeNative(0x23B2A641, vehicles[2], Citizen.ResultAsInteger()) == 1)
     assert(Citizen.InvokeNative(0xA273060E, vehicles[1], Citizen.ResultAsString()) == 'automobile')
+    local vehicle_position = GetEntityCoords(vehicles[1])
+    assert(vehicle_position.x == -108 and vehicle_position.y == 0 and vehicle_position.z == 94)
+    assert(GetEntityCoords(peds[2]) == vehicle_position)
+    assert(Citizen.InvokeNative(0x1647F1CB, peds[2], Citizen.ResultAsVector()) == vehicle_position)
+    assert(Citizen.InvokeNative(0x1647F1CB, vehicles[1]) == 0x7fedcafe)
     assert(GetEntityFromStateBagName('entity:' .. NetworkGetNetworkIdFromEntity(vehicles[1])) == vehicles[1])
     SetConvar('entity_pool_verified', '1')
 end

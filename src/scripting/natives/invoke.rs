@@ -15,6 +15,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     ),
     (0x3ac9_0869, "DoesEntityExist", "n", "int32"),
     (0x0b1b_d08d, "GetEntityType", "n", "int32"),
+    (0x1647_f1cb, "GetEntityCoords", "n", "vector"),
     (0x23b2_a641, "GetNetTypeFromEntity", "n", "int32"),
     (0xa273_060e, "GetVehicleType", "n", "string"),
     (0xb858_4fef, "GetAllPeds", "", "object"),

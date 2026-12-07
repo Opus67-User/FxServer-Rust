@@ -67,8 +67,10 @@ local function convert_result(hash, result, declared_type, requested_type)
     end
 
     local word = result or 0
-    if declared_type == "string" or declared_type == "object" or declared_type == "vector" then
+    if declared_type == "string" or declared_type == "object" then
         word = result ~= nil and 0xdeadbeef7fedcafe or 0
+    elseif declared_type == "vector" then
+        word = float_bits(result.x) ~= 0 and 0xdeadbeef7fedcafe or 0
     elseif declared_type == "float" then
         word = float_bits(result)
     elseif declared_type == "int32" or declared_type == "float_bits" then
