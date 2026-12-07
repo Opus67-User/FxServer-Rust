@@ -3,7 +3,7 @@
 The local OneSync configuration targets the GTA V 3889 executable and
 accepts up to 55 loopback sessions. Earlier live verification used two
 clients. The server replicates client-owned players, automobiles, bikes,
-and peds using the FiveM clone protocol, with 13-bit object IDs and fixed
+and peds using the FiveM clone protocol, with 13-bit object IDs by default and fixed
 client slots. This is a local Rust capacity setting. Public FiveM
 servers are subject to the [Cfx.re OneSync slot requirements](https://docs.fivem.net/docs/scripting-reference/onesync/).
 
@@ -40,6 +40,13 @@ The preset sets `local_onesync_population = true`. The server assigns nearby
 population sectors using each player's replicated position. FiveM generates
 the ambient peds and road traffic in the sectors assigned to it. Set the
 option to `false` for a session without game-generated population.
+
+Set `local_onesync_extended_ids = true` to test 16-bit object IDs in a
+local OneSync session. The option keeps the same player capacity and
+slot mapping. The default configuration uses the earlier live-tested
+13-bit mode. The 16-bit check uses a loopback protocol fixture and
+still requires comparison with stock FXServer and retail GTA V.
+[Mode and packet widths](onesync-wire.md#mode-and-packet-widths)
 
 ## Custom clothes and vehicles
 

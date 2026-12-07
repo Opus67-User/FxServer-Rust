@@ -115,6 +115,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [ ] Run the native pistol damage probe against stationary, moving, and covered targets on direct and delayed connections. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Verify OneSync entity streaming, occupied vehicle migration on owner disconnect, and clone removal after burst loss with two live 3889 clients. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Observe multipart clone frames and recovery after fragment loss under population load. Verify that population coverage follows the player's vehicle during sustained driving. [Pending live verification](docs/local-onesync.md#pending-live-verification)
+- [x] Negotiate 13-bit or opt-in 16-bit object IDs in the fixed-slot local OneSync mode. Verify HTTP admission, object grants, client clones, and acknowledgments with ENet peers. [Mode and packet widths](docs/onesync-wire.md#mode-and-packet-widths)
 - [x] Run the built-in outfit replication probe on two GTA V Legacy 3889 clients. Both clients observed the same model, component, drawable, and texture. [Outfit replication](docs/local-onesync.md#outfit-replication)
 - [ ] Verify OneSync spawn and mutual visibility on other supported GTA V builds.
 - [ ] Verify signed admission with a registered Cfx.re server and compare incompatible build or protocol responses and cleanup when a client cancels or loses the connection during setup. [Connection method][upstream-connect] · [Game server][upstream-game-server]
@@ -165,7 +166,7 @@ claiming an item.
 
 ### Protocol modes and live verification
 
-- [ ] Integrate the separately reviewed 16-bit OneSync ID mode after verifying the shared object allocator, server-created sync nodes, and vehicle-component event widths. Verify stock big mode and fixed-slot modes with real clients. [Fixed-slot handshake and ENet test](https://github.com/Pandatean/FxServer-Rust/commit/36238a9)
+- [ ] Verify stock big mode and fixed-slot modes with real clients. Local ENet tests cover negotiation, extended client and server IDs, and vehicle-component event widths. [Mode and packet widths](docs/onesync-wire.md#mode-and-packet-widths)
 - [ ] Compare the clone acknowledgment styles with two stock GTA V clients under induced packet loss. Local NAK tests cover missing fragments, updates and removals, stale acknowledgments, scope events and ID reuse. [Recovery tests](docs/onesync-wire.md)
 - [ ] Run the local Lua gameplay fixture on stock Windows FXServer 38781 with equivalent spawn, OneSync, and resource settings. Compare ordered results for event delivery, vehicle creation, bucket reentry, state bags, cancellation, and owner disconnect. [Gameplay probe](docs/onesync-lua-gameplay.md)
 

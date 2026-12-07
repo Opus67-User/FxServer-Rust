@@ -509,6 +509,12 @@ pub(super) fn register(
                 match entity(read.as_ref(), handle)?.map(|entity| entity.net_type) {
                     Some(0) => Some("automobile"),
                     Some(1) => Some("bike"),
+                    Some(2) => Some("boat"),
+                    Some(4) => Some("heli"),
+                    Some(9) => Some("plane"),
+                    Some(10) => Some("submarine"),
+                    Some(12) => Some("trailer"),
+                    Some(13) => Some("train"),
                     _ => None,
                 },
             )

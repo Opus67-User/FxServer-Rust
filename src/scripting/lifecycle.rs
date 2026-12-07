@@ -786,12 +786,15 @@ end)
 local car = CreateVehicleServerSetter('blista', 'automobile', 25.25, -50.5, 64.0, 60.0)
 local bike = CreateVehicleServerSetter(0x5C23C867, 'bike', 25.25, -50.5, 64.0, 60.0)
 assert(car ~= 0 and bike ~= 0 and car ~= bike)
+assert(GetVehicleType(car) == 'automobile')
+assert(GetVehicleType(bike) == 'bike')
 local object = CreateObjectNoOffset('prop_roadcone02a', 20.25, 30.875, 15.01, false, false, true)
 assert(GetEntityType(object) == 3)
 local entities = {car, bike, object}
 for _, kind in ipairs({'boat', 'heli', 'plane', 'submarine', 'trailer', 'train'}) do
     local handle = CreateVehicleServerSetter(1, kind, 25.25, -50.5, 64.0, 60.0)
     assert(GetEntityType(handle) == 2)
+    assert(GetVehicleType(handle) == kind)
     entities[#entities + 1] = handle
 end
 for _, entity in ipairs(entities) do

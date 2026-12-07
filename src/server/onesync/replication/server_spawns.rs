@@ -3,7 +3,7 @@ use super::{BitOutput, NODE_COUNT, NodeData, ServerSpawn, SpawnKind, SyncTree, e
 const MISSION_POPULATION_TYPE: usize = 7;
 
 impl SyncTree {
-    pub(super) fn server_spawn(spawn: &ServerSpawn, timestamp: u32) -> Self {
+    pub(super) fn server_spawn(spawn: &ServerSpawn, timestamp: u32, extended_ids: bool) -> Self {
         let mut nodes = [const { None }; NODE_COUNT];
         let [x, y, z, heading] = spawn.transform;
         let (sector_x, offset_x) = sector_axis(x, 512.0, 54.0);
@@ -71,6 +71,7 @@ impl SyncTree {
 
         Self {
             nodes,
+            extended_ids,
             ..Self::empty(entity_schema(spawn.kind.wire_type()).expect("server spawn schema"))
         }
     }

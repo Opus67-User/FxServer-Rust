@@ -424,6 +424,13 @@ impl World {
 }
 
 impl ScriptWorld {
+    pub(super) fn with_object_ids(objects: Arc<Mutex<ObjectIds>>) -> Self {
+        Self(Arc::new(SharedWorld {
+            objects,
+            ..SharedWorld::default()
+        }))
+    }
+
     pub(super) fn read(&self) -> MutexGuard<'_, World> {
         self.0.data.lock().expect("OneSync world lock")
     }
@@ -432,6 +439,7 @@ impl ScriptWorld {
         self.0.changed.notified().await;
     }
 
+    #[cfg(test)]
     pub(super) fn object_ids(&self) -> Arc<Mutex<ObjectIds>> {
         Arc::clone(&self.0.objects)
     }

@@ -84,7 +84,7 @@ remain pending.
 The Lua runtime exposes `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
 `GetNetTypeFromEntity`, and `GetVehicleType`. Pools return script handles
 in creation order and exclude removed entities. The ped pool includes
-player peds. Vehicle type results cover the automobile and bike clones
+player peds. Vehicle type results cover the eight supported vehicle classes
 currently decoded by the local server. The two type queries also accept
 their pinned hashes. Object clone decoding and populated object pools
 remain pending.

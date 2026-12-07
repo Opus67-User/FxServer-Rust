@@ -315,6 +315,7 @@ pub(crate) struct ServerConfig {
     pub(crate) local_voice: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
+    local_onesync_extended_ids: bool,
     pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
     #[serde(skip)]
@@ -330,6 +331,12 @@ pub(crate) struct ServerConfig {
     convars: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OneSyncSettings {
+    pub(crate) population: bool,
+    pub(crate) extended_ids: bool,
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -341,6 +348,7 @@ impl Default for ServerConfig {
             local_voice: false,
             local_onesync: false,
             local_onesync_population: false,
+            local_onesync_extended_ids: false,
             onesync_dictionary: None,
             hostname: String::from("default FXServer"),
             gametype: None,
@@ -494,6 +502,13 @@ impl ServerConfig {
             .unwrap_or(if self.local_game { 1 } else { 30 })
     }
 
+    pub(crate) fn onesync_settings(&self) -> Option<OneSyncSettings> {
+        self.local_onesync.then_some(OneSyncSettings {
+            population: self.local_onesync_population,
+            extended_ids: self.local_onesync_extended_ids,
+        })
+    }
+
     pub(crate) fn use_system_chat(&self) -> bool {
         self.convars
             .iter()
@@ -505,6 +520,10 @@ impl ServerConfig {
         ensure!(
             !self.local_onesync_population || self.local_onesync,
             "local_onesync_population requires local_onesync"
+        );
+        ensure!(
+            !self.local_onesync_extended_ids || self.local_onesync,
+            "local_onesync_extended_ids requires local_onesync"
         );
         ensure!(
             !self.local_onesync || self.local_game,
@@ -629,6 +648,7 @@ mod tests {
         let config = ServerConfig::load(&path)?;
         assert!(config.local_onesync);
         assert!(config.local_onesync_population);
+        assert!(!config.onesync_settings().unwrap().extended_ids);
         assert!(config.bind.ip().is_loopback());
         assert_eq!(config.max_clients(), MAX_LOCAL_ONESYNC_CLIENTS);
         assert_eq!(
@@ -646,6 +666,19 @@ mod tests {
         assert_eq!(convars["sv_defaultgamebuild"], "3889");
         assert_eq!(convars["sv_enforcegamebuild"], "3889");
         assert_eq!(convars["sv_replaceexetoswitchbuilds"], "false");
+        Ok(())
+    }
+
+    #[test]
+    fn opts_into_extended_ids_without_changing_the_local_session_limit() -> Result<()> {
+        let config: ServerConfig = toml::from_str(
+            "local_game = true\nlocal_onesync = true\nlocal_onesync_extended_ids = true\nonesync_dictionary = 'dictionary.bin'\nmax_clients = 55",
+        )?;
+        config.validate()?;
+        let settings = config.onesync_settings().unwrap();
+        assert!(settings.extended_ids);
+        assert!(!settings.population);
+        assert_eq!(config.max_clients(), MAX_LOCAL_ONESYNC_CLIENTS);
         Ok(())
     }
 
@@ -671,6 +704,10 @@ mod tests {
             (
                 "local_onesync_population = true",
                 "local_onesync_population requires local_onesync",
+            ),
+            (
+                "local_onesync_extended_ids = true",
+                "local_onesync_extended_ids requires local_onesync",
             ),
             ("max_clients = 0", "max_clients"),
             ("max_clients = 2050", "max_clients"),

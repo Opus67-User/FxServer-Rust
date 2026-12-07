@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::Result;
 
-use crate::config::SharedStartupState;
+use crate::config::{OneSyncSettings, SharedStartupState};
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
@@ -40,42 +40,53 @@ pub(super) struct OneSync {
     population: Option<population::Population>,
     player_capacity: u16,
     state_bag_ingress: StateBagIngress,
+    extended_ids: bool,
 }
 
 impl OneSync {
     pub(super) fn new(
         dictionary_path: &Path,
-        population_enabled: bool,
+        settings: OneSyncSettings,
         player_capacity: u16,
         state: SharedStartupState,
     ) -> Result<Self> {
-        let mut replication = Replication::default();
+        let mut replication = Replication::new(settings.extended_ids);
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
         Ok(Self {
             arrays: arrays::Arrays::default(),
             dictionary: Dictionary::load(dictionary_path)?,
-            objects: Arc::default(),
+            objects: Arc::new(Mutex::new(ObjectIds::new(settings.extended_ids))),
             replication,
-            population: population_enabled.then(population::Population::default),
+            population: settings.population.then(population::Population::default),
             player_capacity,
             state_bag_ingress: StateBagIngress::new(state),
+            extended_ids: settings.extended_ids,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test(player_capacity: u16) -> Self {
+        Self::for_test_with_id_width(player_capacity, false)
+    }
+
+    #[cfg(test)]
+    pub(in crate::server) fn for_test_with_id_width(
+        player_capacity: u16,
+        extended_ids: bool,
+    ) -> Self {
         Self {
             arrays: arrays::Arrays::default(),
             dictionary: Dictionary::for_test(),
-            objects: Arc::default(),
-            replication: Replication::default(),
+            objects: Arc::new(Mutex::new(ObjectIds::new(extended_ids))),
+            replication: Replication::new(extended_ids),
             population: None,
             player_capacity,
             state_bag_ingress: StateBagIngress::new(crate::config::StartupState::new(
                 &crate::config::ServerConfig::default(),
             )),
+            extended_ids,
         }
     }
 
@@ -84,6 +95,13 @@ impl OneSync {
         self.population = Some(population::Population::default());
     }
 
+    pub(super) fn create_script_world(&mut self) -> ScriptWorld {
+        let world = ScriptWorld::with_object_ids(self.objects.clone());
+        self.replication.set_script_world(world.clone());
+        world
+    }
+
+    #[cfg(test)]
     pub(super) fn set_script_world(&mut self, world: ScriptWorld) {
         self.objects = world.object_ids();
         self.replication.set_script_world(world);
@@ -162,7 +180,7 @@ impl OneSync {
     }
 
     pub(super) fn route(&mut self, player: u16, payload: &[u8]) -> Option<Vec<u8>> {
-        let packet = codec::decode_client(payload, false, &self.dictionary)?;
+        let packet = codec::decode_client(payload, self.extended_ids, &self.dictionary)?;
         let batch = self.replication.handle(player, packet, |id| {
             self.objects
                 .lock()
@@ -173,7 +191,11 @@ impl OneSync {
         for (object, owner) in batch.transfers {
             objects.transfer(object, player, owner);
         }
-        codec::encode_acks(batch.frame, &batch.acks, false)
+        codec::encode_acks(batch.frame, &batch.acks, self.extended_ids)
+    }
+
+    pub(super) fn read_game_event<'a>(&self, body: &'a [u8]) -> Option<GameEvent<'a>> {
+        GameEvent::read(body, codec::id_width(self.extended_ids))
     }
 
     pub(super) fn can_route_game_event(
