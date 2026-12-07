@@ -527,6 +527,29 @@ inside each test instance.
 Output pointers, vector and object results, and dispatch for the other native
 families are tracked in the [roadmap](../TODO.md).
 
+
+### Live colshape events
+
+The server samples supported OneSync clones with decoded coordinates every
+50 milliseconds while shapes exist. Lua receives `onColshapeEnter(entity,
+shape)` and `onColshapeExit(entity, shape)` with the script entity handle and
+numeric shape ID. Movement, entity type filters, and disappearance change
+membership. A resource stop frees the resource's shapes. Deleting a shape
+during callback dispatch also invalidates pending events for that shape
+generation.
+
+The [pinned FXServer entity feed](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ColshapeEntityFeed.cpp)
+samples entity positions and forwards enter and exit callbacks. Rust runs
+shape comparisons from the script tick and caps one pass at 4,096 transitions.
+The current feed uses the decoded clone position for players, peds, cars,
+and bikes. Attachment-relative positions and GTA V client comparison
+remain open.
+
+Run `cargo test --locked replicated_positions_drive_colshape_lua_events_and_owner_cleanup`
+to feed automobile clone updates into two Lua resources. The test checks
+vertical movement across a sphere, the raw type filter, exit after
+disconnect, and cleanup when the creating resource stops.
+
 ### Colshape natives
 
 The startup runtime shares a collision shape registry across Lua resources.

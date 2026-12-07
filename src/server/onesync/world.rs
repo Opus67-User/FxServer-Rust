@@ -72,6 +72,8 @@ pub(crate) struct Entity {
     pub(crate) kind: u8,
     pub(crate) bucket: i32,
     player: bool,
+    net_type: u8,
+    position: Option<[f32; 3]>,
     state: CloneState,
 }
 
@@ -233,6 +235,8 @@ impl ScriptWorld {
                 kind,
                 bucket,
                 player,
+                net_type: entity_type,
+                position: None,
                 state: CloneState::Pending,
             },
         );
@@ -243,6 +247,21 @@ impl ScriptWorld {
         world.events.push_back(WorldEvent::Creating(handle));
         self.0.changed.notify_one();
         Some(())
+    }
+
+    pub(super) fn set_entity_position(&self, object_id: u16, position: [f32; 3]) {
+        if let Some(entity) = self.read().entities.get_mut(&object_id) {
+            entity.position = Some(position);
+        }
+    }
+
+    pub(crate) fn colshape_samples(&self) -> Vec<(i32, u8, [f32; 3])> {
+        self.read()
+            .entities
+            .values()
+            .filter(|entity| entity.state == CloneState::Visible)
+            .filter_map(|entity| Some((entity.handle, entity.net_type, entity.position?)))
+            .collect()
     }
 
     pub(super) fn transfer_entity(&self, object_id: u16, owner: u16) {

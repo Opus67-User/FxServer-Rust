@@ -55,7 +55,7 @@ pub(super) fn register(
         resources.server_events.clone(),
     )?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
-    let polygon_raw = colshapes::register(lua, &globals, &resources.shapes)?;
+    let polygon_raw = colshapes::register(lua, &globals, &resources.shapes, resource)?;
     players::register(lua, &globals, &resources.players)?;
     entities::register(
         lua,
