@@ -70,7 +70,7 @@ also includes the startup and completion markers.
   matched at all applications. Exact transfer timing was outside the comparison.
 - A separate 540-event burst disconnected the sender on both servers
   with `Reliable network event overflow.` Stock delivered 200 callbacks
-  to Lua while Rust delivered 128 in the first run. Rust uses a bounded
+  to Lua while Rust delivered 128 in each of two runs. Rust uses a bounded
   network-to-Lua queue in addition to the packet-rate budget. The
   recorded Lua callback count measures delivery after queuing.
 

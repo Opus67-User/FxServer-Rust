@@ -47,8 +47,24 @@ delivery, server mute transitions, ping, session replacement, and temporary
 channel cleanup. The same listener processes a plain HTTP request and
 preserves the client address used by the game admission API.
 
-Zero scenarios have been compared against an executable FXServer 38781 or
-retail GTA V client in this milestone.
+The [embedded connection probe](../tests/fixtures/onesync_voice_connection/)
+uses the retail GTA V Legacy 3889 client. An earlier Rust run reached the
+Mumble TLS endpoint, but the client rejected the certificate's year-4096
+expiration. The certificate now starts one day before the server clock
+and expires 3,650 days after startup. The live Rust TLS endpoint served
+that validity interval. Two clients reported successful Mumble connection
+and membership in channel 450 on both Rust and Windows FXServer 38781,
+for four matching records. The stock client log also showed the switch
+to UDP. Local HTTP multiplexing and tunneled audio pass the TLS regression
+test. Voice media, proximity, whispers, listeners, and external voice
+coexistence remain open.
+
+For the connection check, start the resource with `local_game = true`
+and `local_voice = true` on Rust. For Windows FXServer 38781, use the
+same fixed-slot setup as the network event comparison and put the
+repository spawn script before the probe client script in the temporary
+manifest. Connect both 3889 clients and compare `VOICE-PROBE|connected`
+and `VOICE-PROBE|channel` in their console logs.
 
 Pinned references [server transport](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/server.cpp),
 [legacy message declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/Mumble.proto),

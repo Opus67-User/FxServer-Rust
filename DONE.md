@@ -124,6 +124,7 @@ claiming an item.
 
 - [x] Compare registered client and server Lua events with Windows FXServer 38781 and two 3889 clients. Six cases matched for MessagePack, sender and recipient selection, registration, and ordering. The rate trial matched the disconnect reason and exposed a difference in Lua callback delivery. [Live event comparison](docs/latent-resource-events.md#live-resource-event-comparison)
 - [x] Compare bidirectional latent events with Windows FXServer 38781 and two 3889 clients. Four cases matched for the upload, targeted download, and both broadcast recipients with a 12,288-byte binary value and typed companion data. [Live event comparison](docs/latent-resource-events.md#live-resource-event-comparison)
+- [x] Fix the local Mumble TLS validity window for embedded FiveM clients. Both GTA V Legacy 3889 clients connected and joined channel 450 on Rust and Windows FXServer 38781. [Live Mumble connection](docs/local-mumble-voice.md#verification)
 
 ### Protocol modes and live verification
 
