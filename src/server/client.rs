@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::BTreeMap, net::SocketAddr, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, net::SocketAddr};
 
 use axum::{
     Router,
@@ -9,6 +9,9 @@ use axum::{
     routing::{any, get},
 };
 use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use crate::config::{SharedStartupState, StartupState};
 
 use super::{client_resources, sessions::Sessions};
 
@@ -25,7 +28,8 @@ struct ClientState {
     file_server: String,
     onesync: bool,
     population: bool,
-    custom_resources: Arc<client_resources::CustomResources>,
+    custom_resources: watch::Receiver<client_resources::CustomResources>,
+    startup: SharedStartupState,
 }
 
 pub(super) fn router(
@@ -33,7 +37,8 @@ pub(super) fn router(
     address: SocketAddr,
     onesync: bool,
     population: bool,
-    custom_resources: client_resources::CustomResources,
+    custom_resources: watch::Receiver<client_resources::CustomResources>,
+    startup: SharedStartupState,
 ) -> Router {
     Router::new()
         .route("/client", any(handle))
@@ -43,7 +48,8 @@ pub(super) fn router(
             file_server: format!("http://{address}/files"),
             onesync,
             population,
-            custom_resources: Arc::new(custom_resources),
+            custom_resources,
+            startup,
         })
 }
 
@@ -104,7 +110,8 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                         &state.file_server,
                         field(&fields, "resources"),
                         state.onesync,
-                        &state.custom_resources,
+                        &state.custom_resources.borrow(),
+                        &StartupState::read(&state.startup).file_servers,
                     )
                 }
                 _ => error("Invalid client."),
@@ -192,7 +199,7 @@ async fn download(
     if !authorized {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match client_resources::download(&resource, &file, &state.custom_resources) {
+    match client_resources::download(&resource, &file, &state.custom_resources.borrow()) {
         Some(content) => (
             [(header::CONTENT_TYPE, "application/octet-stream")],
             content,

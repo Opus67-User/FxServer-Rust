@@ -54,8 +54,10 @@ struct ScriptResources {
     events: Rc<Events>,
     server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
     world: Option<crate::server::ScriptWorld>,
+    state_bags: Rc<natives::state_bags::StateBags>,
     references: Rc<References>,
     convar_listeners: Rc<Listeners>,
+    http: Rc<natives::http::Handlers>,
     admin: Rc<administration::Administration>,
 }
 
@@ -207,10 +209,16 @@ impl ScriptResources {
         world: Option<crate::server::ScriptWorld>,
     ) -> Self {
         let references = Rc::new(References::default());
+        let convar_listeners = Rc::new(Listeners::default());
+        let state_bags = Rc::new(natives::state_bags::StateBags::new(
+            world.clone().unwrap_or_default(),
+            Rc::clone(&references),
+        ));
         let admin = Rc::new(administration::Administration::new(
             state,
             sessions.clone(),
             Rc::clone(&references),
+            Rc::clone(&convar_listeners),
         ));
         Self {
             registry: RefCell::new(ResourceRegistry::new(catalog)),
@@ -220,8 +228,10 @@ impl ScriptResources {
             events: Rc::default(),
             server_events,
             world,
+            state_bags,
             references,
-            convar_listeners: Rc::default(),
+            convar_listeners,
+            http: Rc::new(natives::http::Handlers::default()),
             admin,
         }
     }
@@ -232,6 +242,21 @@ impl ScriptResources {
 
     fn exact(&self, name: &str) -> Option<Rc<ScriptResource>> {
         self.registry.borrow().entries.get(name).cloned()
+    }
+
+    fn name_for_script_hash(&self, script_hash: u32) -> Option<Rc<str>> {
+        let registry = self.registry.borrow();
+        registry.order.names().find_map(|name| {
+            let hash =
+                crate::hash::rage_hash(name.bytes().take(63).map(|byte| byte.to_ascii_lowercase()));
+            if hash != script_hash {
+                return None;
+            }
+            registry
+                .entries
+                .get_key_value(name)
+                .map(|(name, _)| Rc::clone(name))
+        })
     }
 
     fn snapshot_count(&self) -> i32 {

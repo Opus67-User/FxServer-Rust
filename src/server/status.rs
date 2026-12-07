@@ -1,12 +1,9 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicI32, Ordering},
-};
+use std::sync::Arc;
 
 use axum::{
     Router,
     body::{Body, Bytes},
-    extract::State,
+    extract::{Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -30,31 +27,35 @@ struct StatusResponses {
 struct LiveStatus {
     dynamic: Value,
     sessions: Sessions,
+    state: SharedStartupState,
 }
 
 pub(super) struct ResourceStatusPublisher {
     responses: watch::Sender<StatusResponses>,
-    discovery_version: Arc<AtomicI32>,
+    discovery: Discovery,
     state: SharedStartupState,
     sessions: Option<Sessions>,
     names: Vec<String>,
+    status_revision: u64,
 }
 
 impl ResourceStatusPublisher {
     pub(super) fn publish(&mut self, names: &[&str]) {
-        if self
-            .names
-            .iter()
-            .map(String::as_str)
-            .eq(names.iter().copied())
+        let revision = StartupState::read(&self.state).status_revision();
+        if revision == self.status_revision
+            && self
+                .names
+                .iter()
+                .map(String::as_str)
+                .eq(names.iter().copied())
         {
             return;
         }
+        self.status_revision = revision;
         self.names = names.iter().map(|name| (*name).to_owned()).collect();
         let (responses, discovery) =
             StatusResponses::new(self.state.clone(), names, self.sessions.clone());
-        self.discovery_version
-            .store(discovery.version(), Ordering::Relaxed);
+        self.discovery.replace_status(&discovery);
         self.responses.send_replace(responses);
     }
 }
@@ -65,6 +66,7 @@ impl StatusResponses {
         started_resources: &[&str],
         sessions: Option<Sessions>,
     ) -> (Self, Discovery) {
+        let shared_state = state.clone();
         let resources = std::iter::once("hardcap")
             .chain(sessions.as_ref().map(|_| SPAWN_RESOURCE))
             .chain(started_resources.iter().copied().filter(|&name| {
@@ -77,7 +79,10 @@ impl StatusResponses {
             "enhancedHostSupport": true,
             "enforceSteamAuth": state.text_convar("sv_enforcesteamauth") == "true",
             "resources": resources,
-            "vars": state.server_info(),
+            "vars": state.server_info().into_iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("sv_hostname")
+                    && !name.eq_ignore_ascii_case("sv_infoVersion"))
+                .collect::<std::collections::BTreeMap<_, _>>(),
             "version": 0,
         });
         let version = rage_hash(info.to_string().bytes()) & 0x7fff_ffff;
@@ -85,10 +90,7 @@ impl StatusResponses {
         let hostname = state.text_convar("sv_hostname");
         let gametype = state.text_convar("gametype");
         let mapname = state.text_convar("mapname");
-        let max_clients = sessions.as_ref().map_or_else(
-            || state.text_convar("sv_maxclients"),
-            |sessions| sessions.capacity().to_string(),
-        );
+        let max_clients = state.text_convar("sv_maxclients");
         let discovery = Discovery::new(
             &hostname,
             &gametype,
@@ -109,7 +111,13 @@ impl StatusResponses {
             Self {
                 info: Bytes::from(info.to_string()),
                 dynamic: Bytes::from(dynamic.to_string()),
-                live: sessions.map(|sessions| Arc::new(LiveStatus { dynamic, sessions })),
+                live: sessions.map(|sessions| {
+                    Arc::new(LiveStatus {
+                        dynamic,
+                        sessions,
+                        state: shared_state,
+                    })
+                }),
             },
             discovery,
         )
@@ -126,16 +134,39 @@ impl StatusResponses {
         )
     }
 
-    fn players(&self) -> Bytes {
+    fn players(&self, headers: &HeaderMap, uri: &Uri) -> Bytes {
         self.live.as_ref().map_or_else(
             || Bytes::from_static(b"[]"),
             |live| {
-                let players: Vec<_> = live
-                    .sessions
-                    .connected_players()
-                    .into_iter()
-                    .map(|(id, name)| json!({ "id": id, "name": name }))
-                    .collect();
+                let state = StartupState::read(&live.state);
+                let authenticated = headers
+                    .get("x-players-token")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|token| state.authorizes_players_view(token))
+                    || uri
+                        .query()
+                        .and_then(|query| {
+                            form_urlencoded::parse(query.as_bytes())
+                                .find(|(name, _)| name == "token")
+                        })
+                        .is_some_and(|(_, token)| state.authorizes_players_view(&token));
+                drop(state);
+                let players = if authenticated {
+                    live.sessions
+                        .player_status()
+                        .into_iter()
+                        .map(|(id, name, identifier, ping)| {
+                            json!({ "id": id, "name": name, "identifiers": [identifier],
+                                "endpoint": "127.0.0.1", "ping": ping })
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![
+                        json!({ "id": 0, "name": "Player", "identifiers": [],
+                        "endpoint": "127.0.0.1", "ping": 0 });
+                        live.sessions.connected_count()
+                    ]
+                };
                 Bytes::from(json!(players).to_string())
             },
         )
@@ -162,9 +193,11 @@ pub(super) fn router(
         )
         .fallback(stock_status)
         .with_state(receiver);
+    let status_revision = StartupState::read(&state).status_revision();
     let publisher = ResourceStatusPublisher {
         responses,
-        discovery_version: discovery.version_handle(),
+        discovery: discovery.clone(),
+        status_revision,
         state,
         sessions,
         names: started_resources
@@ -177,11 +210,11 @@ pub(super) fn router(
 
 async fn stock_status(
     State(responses): State<watch::Receiver<StatusResponses>>,
-    uri: Uri,
-    method: Method,
-    version: Version,
-    headers: HeaderMap,
+    request: Request,
 ) -> Response {
+    let (parts, request_body) = request.into_parts();
+    let uri = &parts.uri;
+    let headers = &parts.headers;
     let (status, body) = if has_prefix(uri.path(), "/info.json") {
         (StatusCode::OK, responses.borrow().info.clone())
     } else if has_prefix(uri.path(), "/dynamic.json") {
@@ -189,8 +222,11 @@ async fn stock_status(
         (StatusCode::OK, snapshot.dynamic())
     } else if has_prefix(uri.path(), "/players.json") {
         let snapshot = responses.borrow().clone();
-        (StatusCode::OK, snapshot.players())
+        (StatusCode::OK, snapshot.players(headers, uri))
     } else {
+        if let Some(response) = super::resource_http::handle(&parts, request_body).await {
+            return response;
+        }
         let target = uri
             .path_and_query()
             .map_or(uri.path(), |path| path.as_str());
@@ -204,7 +240,10 @@ async fn stock_status(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|host| host.contains("rockstargames.com"));
     let body = Body::from(body);
-    let body = if version == Version::HTTP_11 && method != Method::HEAD && !identity_transfer {
+    let body = if parts.version == Version::HTTP_11
+        && parts.method != Method::HEAD
+        && !identity_transfer
+    {
         Body::from_stream(body.into_data_stream())
     } else {
         body
@@ -285,11 +324,14 @@ mod tests {
             StatusResponses::new(StartupState::new(&config), &[], Some(sessions.clone()));
         let peer: std::net::SocketAddr = "127.0.0.1:30121".parse()?;
         let token = sessions.admit(peer.ip(), 42, "First".into()).unwrap();
-        assert_eq!(responses.players(), "[]");
+        let uri = "/players.json".parse()?;
+        let headers = HeaderMap::new();
+        assert_eq!(responses.players(&headers, &uri), "[]");
         let (id, _) = sessions.connect(peer, "42", &token).unwrap();
         assert_eq!(
-            serde_json::from_slice::<Value>(&responses.players())?,
-            json!([{ "id": id, "name": "First" }])
+            serde_json::from_slice::<Value>(&responses.players(&headers, &uri))?,
+            json!([{ "id": 0, "name": "Player", "identifiers": [],
+                "endpoint": "127.0.0.1", "ping": 0 }])
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&responses.dynamic())?["clients"],
@@ -303,7 +345,7 @@ mod tests {
                 .any(|field| field == b"\\clients\\1\\challenge")
         );
         sessions.disconnect(peer, id);
-        assert_eq!(responses.players(), "[]");
+        assert_eq!(responses.players(&headers, &uri), "[]");
         Ok(())
     }
 

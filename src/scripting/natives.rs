@@ -6,6 +6,7 @@ pub(super) mod convar_listeners;
 mod convars;
 mod entities;
 pub(super) mod events;
+pub(super) mod http;
 mod invoke;
 pub(super) mod kvp;
 mod passwords;
@@ -17,7 +18,7 @@ mod runtime;
 #[cfg(test)]
 mod script_host_tests;
 pub(super) mod stack_trace;
-mod state_bags;
+pub(super) mod state_bags;
 pub(super) mod vectors;
 
 use std::{collections::BTreeMap, rc::Rc};
@@ -57,15 +58,7 @@ pub(super) fn register(
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     let polygon_raw = colshapes::register(lua, &globals, &resources.shapes)?;
     players::register(lua, &globals, &resources.players)?;
-    entities::register(
-        lua,
-        &globals,
-        &resources.world,
-        &resources.events,
-        resource,
-        resources.server_events.clone(),
-    )?;
-    state_bags::register(lua, &globals, &resources.world)?;
+    let mut raw_bindings = entities::register(lua, &globals, &resources, resource)?;
     resource_files::register(
         lua,
         &globals,
@@ -89,6 +82,21 @@ pub(super) fn register(
     let [(_, get_reference), ..] = &reference_helpers;
     let register_command_raw =
         administration::register(lua, &globals, resource, &resources, get_reference)?;
+    let http_raw = http::register(
+        lua,
+        &globals,
+        resource,
+        &resources.http,
+        &resources.references,
+        get_reference,
+    )?;
+    let add_bag_handler_raw = state_bags::register(
+        lua,
+        &globals,
+        resource,
+        &resources.state_bags,
+        get_reference,
+    )?;
     let build_factory_raw = build_tasks::register(
         lua,
         &globals,
@@ -105,13 +113,15 @@ pub(super) fn register(
         &resources.convar_listeners,
         &resources.references,
     )?;
-    let raw_bindings = [
+    raw_bindings.extend([
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
         (convar_listeners::ADD_HASH, add_listener_raw),
         (build_tasks::HASH, build_factory_raw),
         (administration::REGISTER, register_command_raw),
-    ];
+        (http::HASH, http_raw),
+        (state_bags::ADD_HANDLER, add_bag_handler_raw),
+    ]);
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
     let citizen: Table = globals.raw_get("Citizen")?;
     for (name, helper) in reference_helpers {

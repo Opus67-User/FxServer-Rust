@@ -1,0 +1,5 @@
+HTTP|metadata|201|GET|/nested%20path?tag=1|value|true|headers|a=1,b=2
+HTTP|text|202|string|6100620a
+HTTP|binary|202|string|0001ff63
+HTTP|cancel|delivered
+HTTP|stopped|404|Route /http_fixture/after-stop not found.
