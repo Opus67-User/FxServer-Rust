@@ -1186,3 +1186,84 @@ To repeat this comparison, build the two commits in separate worktrees with
 separate Cargo target directories. Use the unchanged runner and the
 [Windows reproduction commands](#reproduce-on-windows), substituting each executable in
 turn and keeping the results from both launch orders.
+
+## Remaining 1.5× benchmark targets on Windows
+
+On December 7, 2026, the unchanged `tools/server_benchmark.py` compared
+Windows FXServer 38781 with Rust `480c878` built with rustc 1.100.1 and
+`cargo build --release --locked`. The client used Python 3.12.10 on Windows
+11 Pro build 26300 and an Intel Core i7-13700H (14 cores, 20 logical
+processors). The stock executable SHA-256 was
+`6fef8c145dfc190dbd5e7ec1d6c87921d45763afec8830276b69f98ea2ab0172`.
+There were nine measured Lua batches and seven measured HTTP trials per
+server and condition in each launch order.
+
+| Launch order | Workload | FXServer median | Rust median | Rust speed ratio |
+| --- | --- | ---: | ---: | ---: |
+| Stock first | Three cost-11 bcrypt verifications | 425.529 ms | 404.331 ms | 1.05× |
+| Rust first | Three cost-11 bcrypt verifications | 373.968 ms | 397.218 ms | 0.94× |
+| Stock first | Fresh TCP, 1 worker | 205.8 req/s | 179.6 req/s | 0.87× |
+| Rust first | Fresh TCP, 1 worker | 220.4 req/s | 212.8 req/s | 0.97× |
+| Stock first | Fresh TCP, 32 workers | 2,564.0 req/s | 2,452.1 req/s | 0.96× |
+| Rust first | Fresh TCP, 32 workers | 2,204.7 req/s | 2,212.2 req/s | 1.00× |
+
+Lua speed ratios divide stock time by Rust time. HTTP speed ratios divide
+Rust throughput by stock throughput. The bcrypt timing includes three
+synchronous verifications per batch with checksum 3 in every measured batch.
+All 13 Lua workload checksums matched across servers and orders. For
+example, named native batches took 3.780/1.944 ms (FXServer/Rust) stock first
+and 2.933/1.788 ms Rust first, with checksum 735157013. The resource
+registry batch was slower on Rust in both orders (94.118 vs. 75.437 ms
+and 91.233 vs. 64.013 ms).
+
+| Launch order | Fresh TCP workers | FXServer p50 / p95 | Rust p50 / p95 |
+| --- | ---: | ---: | ---: |
+| Stock first | 1 | 1.255 / 18.473 ms | 1.038 / 16.060 ms |
+| Rust first | 1 | 1.310 / 20.322 ms | 1.053 / 16.951 ms |
+| Stock first | 32 | 11.367 / 19.276 ms | 11.639 / 19.925 ms |
+| Rust first | 32 | 13.052 / 22.445 ms | 12.695 / 21.661 ms |
+
+Across both launch orders the runner completed 57,344 measured HTTP
+requests over all worker counts and both connection policies. Each server
+closed 192 connections per one-worker fresh-TCP trial and 512 per
+32-worker trial. The checked status fields matched. The response used 126
+bytes on Rust and 126–127 bytes on stock.
+
+The 1.5× target on these runs would require at most 283.686/249.312 ms
+per bcrypt batch, at least 308.7/330.7 req/s for one fresh TCP worker,
+and at least 3,846.0/3,307.1 req/s for 32 fresh TCP workers
+(stock-first/Rust-first). The measured release missed all three thresholds.
+Use the [README benchmark commands](../README.md#performance-benchmark)
+to reproduce both launch orders.
+
+### Paired TCP connect timing
+
+A separate run timed successful calls to Python's
+`socket.create_connection` with `perf_counter_ns` around the original
+function. It reused the benchmark's Python HTTP client, request, timeout
+and connection-close policy. It ran only the 1- and 32-worker fresh TCP
+conditions after the registry state workload had finished. It used the
+usual warmup and seven measured trials for each server in each launch order,
+alternating which server was measured first. The instrumented timing is
+separate from the acceptance results.
+
+| Launch order | Workers | FXServer connect p95 | Rust connect p95 | FXServer connects >10 ms | Rust connects >10 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock first | 1 | 15.388 ms | 15.232 ms | 380 / 1,344 | 342 / 1,344 |
+| Rust first | 1 | 20.944 ms | 15.003 ms | 446 / 1,344 | 444 / 1,344 |
+| Stock first | 32 | 10.849 ms | 11.043 ms | 304 / 3,584 | 252 / 3,584 |
+| Rust first | 32 | 11.703 ms | 11.523 ms | 432 / 3,584 | 368 / 3,584 |
+
+At one worker the median per-trial share of elapsed time inside
+`socket.create_connection` was 86.9%/86.8% for stock and 88.1%/88.2% for
+Rust (stock-first/Rust-first). That leaves a conditional speedup of about
+1.14× over the measured Rust trial if connect durations stay fixed and the
+rest of the work takes zero time. At 32 workers the connect calls overlap.
+Their summed durations cannot establish the fraction of wall time spent
+in connection setup.
+
+Windows Performance Recorder denied the Network profile with
+`0xc5585011`. The user-space timing includes socket creation, address
+resolution and the connect call. It does not attribute time to client
+scheduling, Winsock, server accept or task wakeup. Paired kernel traces
+remain necessary before proposing a listener change on this evidence.
