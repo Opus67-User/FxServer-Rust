@@ -143,9 +143,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `GetPedScriptTaskStage`
 - [ ] `GetPedSpecificTaskType`
 - [ ] `GetPedStealthMovement`
-- [ ] `GetPlayerCameraRotation`
 - [ ] `GetPlayerFakeWantedLevel`
-- [ ] `GetPlayerFocusPos`
 - [ ] `GetPlayerInvincible`
 - [ ] `GetPlayerMaxArmour`
 - [ ] `GetPlayerMaxHealth`
@@ -208,7 +206,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `IsVehicleWindowIntact`
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
-- [ ] `NetworkGetVoiceProximityOverrideForPlayer`
 - [ ] `RegisterResourceAsset`
 - [ ] `RemoveAllPedWeapons`
 - [ ] `RemoveBlip`

@@ -187,6 +187,7 @@ pub(crate) struct Entity {
     state: CloneState,
     creation: u64,
     coordinates: Coordinates,
+    player_sync: PlayerSync,
     last_vehicle: Option<u16>,
 }
 
@@ -222,6 +223,29 @@ pub(super) struct EntityData {
     pub(super) health: Health,
     pub(super) flags: EntityFlags,
     pub(super) appearance: VehicleAppearance,
+    pub(super) player_sync: PlayerSync,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct PlayerSync {
+    pub(super) camera: PlayerCamera,
+    pub(super) voice: [f32; 3],
+    pub(super) position: [f32; 3],
+    pub(super) vehicle: Option<u16>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct PlayerCamera {
+    pub(super) rotation: [f32; 3],
+    pub(super) focus: CameraFocus,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum CameraFocus {
+    #[default]
+    Player,
+    Absolute([f32; 3]),
+    Offset([f32; 3]),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -612,6 +636,7 @@ impl ScriptWorld {
                     position: [x, y, z],
                     seat: None,
                 },
+                player_sync: PlayerSync::default(),
                 last_vehicle: None,
                 creation,
                 culling_radius_squared: 0.0,
@@ -741,6 +766,7 @@ impl ScriptWorld {
                 state: CloneState::Pending,
                 creation,
                 coordinates: data.coordinates,
+                player_sync: data.player_sync,
                 last_vehicle: data.exiting_vehicle,
             },
         );
@@ -775,6 +801,7 @@ impl ScriptWorld {
             entity.health = data.health;
             entity.flags = data.flags;
             entity.appearance = data.appearance;
+            entity.player_sync = data.player_sync;
             let handle = entity.handle;
             world.update_seat(handle, previous, current);
         }
@@ -1002,6 +1029,38 @@ impl ScriptWorld {
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
         let world = self.read();
         Some(world.entity(world.players.get(&player)?.ped?)?.handle)
+    }
+
+    pub(crate) fn player_camera_rotation(&self, player: u16) -> Option<[f32; 3]> {
+        let world = self.read();
+        let entity = world.entity(world.players.get(&player)?.ped?)?;
+        Some(entity.player_sync.camera.rotation)
+    }
+
+    pub(crate) fn player_voice_proximity_override(&self, player: u16) -> Option<[f32; 3]> {
+        let world = self.read();
+        let entity = world.entity(world.players.get(&player)?.ped?)?;
+        Some(entity.player_sync.voice)
+    }
+
+    pub(crate) fn player_focus_position(&self, player: u16) -> Option<[f32; 3]> {
+        let world = self.read();
+        let entity = world.entity(world.players.get(&player)?.ped?)?;
+        let sync = entity.player_sync;
+        let position = || {
+            sync.vehicle
+                .and_then(|vehicle| world.entity(vehicle))
+                .filter(|entity| entity.kind != 1 && entity.state != CloneState::Removed)
+                .map_or(sync.position, |vehicle| vehicle.coordinates.position)
+        };
+        Some(match sync.camera.focus {
+            CameraFocus::Player => position(),
+            CameraFocus::Absolute(point) => point,
+            CameraFocus::Offset(offset) => {
+                let [x, y, z] = position();
+                [x + offset[0], y + offset[1], z + offset[2]]
+            }
+        })
     }
 
     pub(crate) fn player_bucket(&self, player: u16) -> Option<i32> {

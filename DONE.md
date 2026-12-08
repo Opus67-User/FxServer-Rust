@@ -268,7 +268,9 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetPedMaxHealth`
 - [x] `GetPedSourceOfDamage`
 - [x] `GetPedSourceOfDeath`
+- [x] `GetPlayerCameraRotation` ([verification](docs/native-compatibility.md#player-camera-focus-and-voice-positions))
 - [x] `GetPlayerEndpoint`
+- [x] `GetPlayerFocusPos` ([verification](docs/native-compatibility.md#player-camera-focus-and-voice-positions))
 - [x] `GetPlayerFromIndex`
 - [x] `GetPlayerFromStateBagName`
 - [x] `GetPlayerGuid`
@@ -353,6 +355,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `NetworkGetEntityOwner`
 - [x] `NetworkGetFirstEntityOwner`
 - [x] `NetworkGetNetworkIdFromEntity`
+- [x] `NetworkGetVoiceProximityOverrideForPlayer` ([verification](docs/native-compatibility.md#player-camera-focus-and-voice-positions))
 - [x] `PerformHttpRequestInternal`
 - [x] `PerformHttpRequestInternalEx`
 - [x] `PrintStructuredTrace`
