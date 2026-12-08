@@ -106,6 +106,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Establish a one-player loopback FiveM session from `initConnect` through resource download, ENet, and spawn using a real Windows client. [Live verification](docs/local-fivem-session.md)
 - [x] Verify two live GTA V Legacy 3258 clients spawn and observe each other through the Rust LAN server. [Live verification](docs/local-fivem-session.md#two-client-multiplayer-verification)
 - [x] Verify that two live GTA V Legacy 3889 clients spawn and observe each other through the Rust loopback server in OneSync mode. [Live verification](docs/local-onesync.md#windows-live-verification)
+- [x] Verify OneSync spawn and mutual visibility on the other GTA V Legacy build used by the local presets. Two real 3258 executables spawned and saw each other with fixed OneSync slots. [Build 3258 verification](docs/local-onesync.md#gta-v-legacy-3258)
 - [x] Verify automobile creation and position updates, player ladder ascent, and game-generated ped replication between two live GTA V Legacy 3889 clients. [Entity probe](docs/local-onesync.md#entity-probe-results)
 - [x] Verify a client-owned car handoff and a mounted vehicle weapon's remote damage with two live GTA V Legacy 3889 clients under injected delay and loss. [Driving probe](docs/local-onesync.md#driving-probe-results)
 - [x] Verify that the effect from a real player pistol shot appears at the shooter-reported impact coordinates on a second live 3889 client. [Pistol probe](docs/local-onesync.md#player-pistol-impacts)

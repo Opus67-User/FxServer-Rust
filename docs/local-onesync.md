@@ -48,6 +48,32 @@ slot mapping. The default configuration uses the earlier live-tested
 still requires comparison with stock FXServer and retail GTA V.
 [Mode and packet widths](onesync-wire.md#mode-and-packet-widths)
 
+### GTA V Legacy 3258
+
+On December 9, 2026, two clients running the GTA V Legacy 3258 executable
+spawned and observed each other's player ped on Rust `1a84c94`. The clients
+connected on loopback with 13-bit object IDs, fixed slots 128 and 127, eight
+configured client slots, and population disabled.
+
+Copy the OneSync preset and set the following values in the copy. Keep the
+OneSync dictionary and other paths valid for the copied configuration.
+
+```toml
+local_onesync_population = false
+max_clients = 8
+
+[convars]
+sv_enforceGameBuild = "3258"
+sv_defaultGameBuild = ""
+sv_replaceExeToSwitchBuilds = "true"
+```
+
+Connect both clients to the configured endpoint to let FiveM switch their
+executables. Start the regular and secondary clients on that build, then
+run the same [two-client verifier](../tools/live_fivem_pair.ps1) using
+`-ExpectedGameBuild 3258 -ExpectedSlotMode Fixed`. Executable selection
+follows the [FiveM server commands](https://docs.fivem.net/docs/server-manual/server-commands/#sv_replaceexetoswitchbuilds-newvalue).
+
 ## Custom clothes and vehicles
 
 The Rust loopback server distributes ordinary clothing resources with no
