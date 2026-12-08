@@ -11,6 +11,7 @@ pub(super) const PED_DECORATION_HASH: i64 = 0x7055_9ac7;
 pub(super) const VEHICLE_PLATE_HASH: i64 = 0x400f_9556;
 
 const FIRST_ENTITY_HANDLE: i32 = 0x2_0000;
+const MAX_RPC_WORDS: usize = 11;
 
 #[derive(Clone, Copy)]
 enum Binding {
@@ -21,6 +22,17 @@ enum Binding {
     Freeze,
     PedDecoration,
     PedHairTint,
+    ClearPedProp,
+    PedComponentVariation,
+    PedDefaultComponentVariation,
+    PedEyeColor,
+    PedFaceFeature,
+    PedHeadBlendData,
+    PedHeadOverlay,
+    PedHeadOverlayColor,
+    PedPropIndex,
+    PedRandomComponentVariation,
+    PedRandomProps,
     VehicleAlarm,
     VehicleBodyHealth,
     VehicleColourCombination,
@@ -33,10 +45,11 @@ enum Binding {
 }
 
 impl Binding {
-    fn operation(self, words: [i32; 8]) -> Option<EntityRpcOperation> {
-        let [_, x, y, z, a, b, c, d] = words;
+    fn operation(self, words: [i32; MAX_RPC_WORDS]) -> Option<EntityRpcOperation> {
+        let [_, x, y, z, a, b, c, d, e, f, g] = words;
+        let float = |word| f32::from_bits(word as u32);
         let floats = |values: [i32; 3]| {
-            let floats = values.map(|word| f32::from_bits(word as u32));
+            let floats = values.map(float);
             floats
                 .iter()
                 .all(|value| value.is_finite())
@@ -53,6 +66,22 @@ impl Binding {
             Self::Freeze => EntityRpcOperation::Freeze(boolean(x)),
             Self::PedDecoration => EntityRpcOperation::PedDecoration([x, y]),
             Self::PedHairTint => EntityRpcOperation::PedHairTint([x, y]),
+            Self::ClearPedProp => EntityRpcOperation::ClearPedProp(x),
+            Self::PedComponentVariation => EntityRpcOperation::PedComponentVariation([x, y, z, a]),
+            Self::PedDefaultComponentVariation => EntityRpcOperation::PedDefaultComponentVariation,
+            Self::PedEyeColor => EntityRpcOperation::PedEyeColor(x),
+            Self::PedFaceFeature => EntityRpcOperation::PedFaceFeature(x, float(y)),
+            Self::PedHeadBlendData => EntityRpcOperation::PedHeadBlendData {
+                shapes: [x, y, z],
+                skins: [a, b, c],
+                mixes: [d, e, f].map(float),
+                is_parent: boolean(g),
+            },
+            Self::PedHeadOverlay => EntityRpcOperation::PedHeadOverlay([x, y], float(z)),
+            Self::PedHeadOverlayColor => EntityRpcOperation::PedHeadOverlayColor([x, y, z, a]),
+            Self::PedPropIndex => EntityRpcOperation::PedPropIndex([x, y, z], boolean(a)),
+            Self::PedRandomComponentVariation => EntityRpcOperation::PedRandomComponentVariation(x),
+            Self::PedRandomProps => EntityRpcOperation::PedRandomProps,
             Self::VehicleAlarm => EntityRpcOperation::VehicleAlarm(boolean(x)),
             Self::VehicleBodyHealth => {
                 EntityRpcOperation::VehicleBodyHealth(f32::from_bits(x as u32))
@@ -95,6 +124,42 @@ pub(super) fn register(
             3,
         ),
         ("SetPedHairTint", 0xa23f_e32c, Binding::PedHairTint, 3),
+        ("ClearPedProp", 0x2d23_d743, Binding::ClearPedProp, 2),
+        (
+            "SetPedComponentVariation",
+            0xd4f7_b05c,
+            Binding::PedComponentVariation,
+            5,
+        ),
+        (
+            "SetPedDefaultComponentVariation",
+            0xc866_a984,
+            Binding::PedDefaultComponentVariation,
+            1,
+        ),
+        ("SetPedEyeColor", 0xec09_db1b, Binding::PedEyeColor, 2),
+        ("SetPedFaceFeature", 0x6c8d_4458, Binding::PedFaceFeature, 3),
+        (
+            "SetPedHeadBlendData",
+            0x6074_6b88,
+            Binding::PedHeadBlendData,
+            11,
+        ),
+        ("SetPedHeadOverlay", 0xd28d_ba90, Binding::PedHeadOverlay, 4),
+        (
+            "SetPedHeadOverlayColor",
+            0x7893_5a27,
+            Binding::PedHeadOverlayColor,
+            5,
+        ),
+        ("SetPedPropIndex", 0x0829_f2e2, Binding::PedPropIndex, 5),
+        (
+            "SetPedRandomComponentVariation",
+            0x4111_ba46,
+            Binding::PedRandomComponentVariation,
+            2,
+        ),
+        ("SetPedRandomProps", 0xe331_8e0e, Binding::PedRandomProps, 1),
         ("SetVehicleAlarm", 0x2487_7d84, Binding::VehicleAlarm, 2),
         (
             "SetVehicleBodyHealth",
@@ -299,8 +364,8 @@ fn entity_handle(world: &ScriptWorld, handle: i32) -> Option<i32> {
     }
 }
 
-fn words(args: MultiValue, scalar: &Function, limit: usize) -> mlua::Result<[i32; 8]> {
-    let mut output = [0; 8];
+fn words(args: MultiValue, scalar: &Function, limit: usize) -> mlua::Result<[i32; MAX_RPC_WORDS]> {
+    let mut output = [0; MAX_RPC_WORDS];
     let mut slots = output[..limit].iter_mut();
     for argument in args.into_iter().take(limit) {
         if slots.len() == 0 {
