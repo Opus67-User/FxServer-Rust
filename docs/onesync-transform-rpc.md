@@ -166,3 +166,37 @@ records after stripping the script and console prefixes.
 $env:FX_PED_RPC_ADDRESS = '127.0.0.1:41625'
 cargo test --locked drives_ped_appearance_comparison_peers -- --ignored
 ```
+
+## Ped inventory RPCs
+
+Seven entity-context RPCs change a GTA V ped's inventory. The Lua entry points
+are `GiveWeaponComponentToPed`, `GiveWeaponToPed`, `RemoveAllPedWeapons`,
+`RemoveWeaponComponentFromPed`, `RemoveWeaponFromPed`, `SetCurrentPedWeapon`,
+and `SetPedAmmo`. These calls route through the same owner-targeted reliable
+channel as the appearance setters. The default Lua result is one boolean
+`false`, including when the ped is missing.
+
+The named wrappers hash strings in weapon and component hash arguments using
+`GetHashKey`. `Citizen.InvokeNative` accepts the prepared native arguments.
+Hashes and ammunition counts occupy 32-bit words. Each flag occupies a byte
+and carries the low eight bits of its native argument slot. For example,
+integer flags `256` and `2` produce bytes `0` and `2`.
+
+Windows FXServer 38781 and Rust returned the same 32 ordered Lua results for
+missing and owned ped contexts. With two admitted ENet peers on each server,
+the player clone owner received the same 16 RPC payloads. The observer received
+none. The comparison covered named string hashing, raw integer hashes,
+negative ammunition, a table context, flag truncation, and omitted ammunition
+with an integer result marker. The normal Rust suite covers the same packets
+with 13-bit clone IDs. GTA V client inventory effects remain unverified.
+
+Install the [`native_ped_weapon` fixture](../tests/fixtures/onesync-ped-weapon/native_ped_weapon/)
+on both servers and use the same OneSync, GTA V build, and LAN settings as the
+appearance comparison. The driver admits an owner and an observer, creates
+an owned player clone, then triggers the Lua calls from the observer. Compare
+`PED-WEAPON|` records in both server logs after stripping the console prefixes.
+
+```powershell
+$env:FX_PED_INVENTORY_ADDRESS = '127.0.0.1:41629'
+cargo test --locked drives_ped_inventory_comparison_peers -- --ignored
+```

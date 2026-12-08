@@ -33,6 +33,13 @@ enum Binding {
     PedPropIndex,
     PedRandomComponentVariation,
     PedRandomProps,
+    GiveWeaponComponent,
+    GiveWeapon,
+    RemoveAllWeapons,
+    RemoveWeaponComponent,
+    RemoveWeapon,
+    SetCurrentWeapon,
+    SetAmmo,
     VehicleAlarm,
     VehicleBodyHealth,
     VehicleColourCombination,
@@ -82,6 +89,13 @@ impl Binding {
             Self::PedPropIndex => EntityRpcOperation::PedPropIndex([x, y, z], boolean(a)),
             Self::PedRandomComponentVariation => EntityRpcOperation::PedRandomComponentVariation(x),
             Self::PedRandomProps => EntityRpcOperation::PedRandomProps,
+            Self::GiveWeaponComponent => EntityRpcOperation::GiveWeaponComponent([x, y]),
+            Self::GiveWeapon => EntityRpcOperation::GiveWeapon([x, y], [z as u8, a as u8]),
+            Self::RemoveAllWeapons => EntityRpcOperation::RemoveAllWeapons(x as u8),
+            Self::RemoveWeaponComponent => EntityRpcOperation::RemoveWeaponComponent([x, y]),
+            Self::RemoveWeapon => EntityRpcOperation::RemoveWeapon(x),
+            Self::SetCurrentWeapon => EntityRpcOperation::SetCurrentWeapon(x, y as u8),
+            Self::SetAmmo => EntityRpcOperation::SetAmmo([x, y]),
             Self::VehicleAlarm => EntityRpcOperation::VehicleAlarm(boolean(x)),
             Self::VehicleBodyHealth => {
                 EntityRpcOperation::VehicleBodyHealth(f32::from_bits(x as u32))
@@ -160,6 +174,33 @@ pub(super) fn register(
             2,
         ),
         ("SetPedRandomProps", 0xe331_8e0e, Binding::PedRandomProps, 1),
+        (
+            "GiveWeaponComponentToPed",
+            0x3e1e_286d,
+            Binding::GiveWeaponComponent,
+            3,
+        ),
+        ("GiveWeaponToPed", 0xc4d8_8a85, Binding::GiveWeapon, 5),
+        (
+            "RemoveAllPedWeapons",
+            0xa44c_e817,
+            Binding::RemoveAllWeapons,
+            2,
+        ),
+        (
+            "RemoveWeaponComponentFromPed",
+            0x412a_a00d,
+            Binding::RemoveWeaponComponent,
+            3,
+        ),
+        ("RemoveWeaponFromPed", 0x9c37_f220, Binding::RemoveWeapon, 2),
+        (
+            "SetCurrentPedWeapon",
+            0xb827_8882,
+            Binding::SetCurrentWeapon,
+            3,
+        ),
+        ("SetPedAmmo", 0xbf90_df1a, Binding::SetAmmo, 3),
         ("SetVehicleAlarm", 0x2487_7d84, Binding::VehicleAlarm, 2),
         (
             "SetVehicleBodyHealth",
@@ -281,6 +322,54 @@ end
     globals.raw_set("AddBlipForArea", add_blip.clone())?;
     globals.raw_set("N_0xce5d0e5e315db238", add_blip)?;
     Ok(())
+}
+
+pub(super) fn register_inventory_wrappers(
+    lua: &Lua,
+    globals: &Table,
+    citizen: &Table,
+) -> mlua::Result<()> {
+    lua.load(
+        r#"
+local globals, invoke = ...
+
+local function item_hash(value)
+    if globals.type(value) == 'string' then
+        return globals.GetHashKey(value)
+    end
+    return value
+end
+
+local function bind_component(native)
+    return function(ped, weapon, component)
+        return invoke(native, ped, item_hash(weapon), item_hash(component))
+    end
+end
+
+globals.GiveWeaponComponentToPed = bind_component(0x3e1e286d)
+globals.RemoveWeaponComponentFromPed = bind_component(0x412aa00d)
+globals.GiveWeaponToPed = function(ped, weapon, ammo, hidden, equip)
+    return invoke(0xc4d88a85, ped, item_hash(weapon), ammo, hidden, equip)
+end
+globals.RemoveAllPedWeapons = function(ped, flag)
+    return invoke(0xa44ce817, ped, flag)
+end
+globals.RemoveWeaponFromPed = function(ped, weapon)
+    return invoke(0x9c37f220, ped, item_hash(weapon))
+end
+globals.SetCurrentPedWeapon = function(ped, weapon, equip)
+    return invoke(0xb8278882, ped, item_hash(weapon), equip)
+end
+globals.SetPedAmmo = function(ped, weapon, ammo)
+    return invoke(0xbf90df1a, ped, item_hash(weapon), ammo)
+end
+"#,
+    )
+    .set_name("Named ped inventory RPCs")
+    .call((
+        globals.clone(),
+        citizen.raw_get::<Function>("InvokeNative")?,
+    ))
 }
 
 pub(super) fn register_plate_wrapper(

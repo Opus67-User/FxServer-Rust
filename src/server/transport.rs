@@ -2062,10 +2062,48 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    #[ignore = "requires an isolated loopback stock or Rust ped appearance fixture"]
-    async fn drives_ped_appearance_comparison_peers() -> Result<()> {
-        let server = std::env::var("FX_PED_RPC_ADDRESS")?.parse()?;
+    async fn expect_ped_inventory(client: &mut Host<StdUdpSocket>, resource: u32, context: u32) {
+        let pistol = 0x1b06_d571_u32.to_le_bytes();
+        let clip = 0xfed0_fd71_u32.to_le_bytes();
+        let ammo = 42_i32.to_le_bytes();
+        let negative_ammo = (-7_i32).to_le_bytes();
+        let cases: [(u64, &[&[u8]]); 7] = [
+            (0xd966_d51a_a5b2_8bb9, &[&pistol, &clip]),
+            (0xbf0f_d6e5_6c96_4fcb, &[&pistol, &ammo, &[1, 0]]),
+            (0xf25d_f915_fa38_c5f3, &[&[1]]),
+            (0x1e8b_e90c_74fb_4c09, &[&pistol, &clip]),
+            (0x4899_cb08_8edf_59b8, &[&pistol]),
+            (0xadf6_92b2_5497_7c0c, &[&pistol, &[1]]),
+            (0x14e5_6bc5_b5db_6a19, &[&pistol, &negative_ammo]),
+        ];
+        for (hash, fields) in cases {
+            for _ in 0..2 {
+                expect_rpc(client, hash, resource, context, fields).await;
+            }
+        }
+        let no_ammo = 0_i32.to_le_bytes();
+        expect_rpc(
+            client,
+            0xbf0f_d6e5_6c96_4fcb,
+            resource,
+            context,
+            &[&pistol, &no_ammo, &[0, 2]],
+        )
+        .await;
+        expect_rpc(
+            client,
+            0x14e5_6bc5_b5db_6a19,
+            resource,
+            context,
+            &[&pistol, &no_ammo],
+        )
+        .await;
+    }
+
+    async fn drive_ped_probe(
+        server: SocketAddr,
+        name: &[u8],
+    ) -> Result<(Host<StdUdpSocket>, Host<StdUdpSocket>, u32)> {
         let guid = u64::from(getrandom::u32()?) * 2;
         let (mut owner, owner_peer, extended_ids) =
             connect_rpc_comparison_peer(server, guid).await?;
@@ -2097,7 +2135,6 @@ mod tests {
         );
         next_kind(&mut owner, packet_type("msgPackedAcks")).await;
 
-        let name = b"ped_appearance:probe\0";
         let payload = rmp_serde::to_vec(&(object_id,))?;
         observer.peer_mut(observer_peer).send(
             GAME_CHANNEL,
@@ -2107,8 +2144,33 @@ mod tests {
             ),
         )?;
         observer.flush();
+        Ok((owner, observer, u32::from(object_id)))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust ped appearance fixture"]
+    async fn drives_ped_appearance_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PED_RPC_ADDRESS")?.parse()?;
+        let (mut owner, observer, context) =
+            drive_ped_probe(server, b"ped_appearance:probe\0").await?;
         let resource = rage_hash(b"native_ped_appearance".iter().copied());
-        expect_ped_setters(&mut owner, resource, u32::from(object_id)).await;
+        expect_ped_setters(&mut owner, resource, context).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust ped inventory fixture"]
+    async fn drives_ped_inventory_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PED_INVENTORY_ADDRESS")?.parse()?;
+        let (mut owner, observer, context) = drive_ped_probe(server, b"ped_weapon:probe\0").await?;
+        let resource = rage_hash(b"native_ped_weapon".iter().copied());
+        expect_ped_inventory(&mut owner, resource, context).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    async fn expect_no_observer_rpc(mut observer: Host<StdUdpSocket>) {
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(100),
@@ -2117,7 +2179,6 @@ mod tests {
             .await
             .is_err()
         );
-        Ok(())
     }
 
     #[tokio::test]
@@ -2141,7 +2202,7 @@ mod tests {
             .admit(local.into(), 43, "Second".into())
             .map_err(anyhow::Error::msg)?;
         let (incoming, _client_events) = mpsc::channel(16);
-        let (server_events, outgoing) = mpsc::channel(64);
+        let (server_events, outgoing) = mpsc::channel(128);
         let world = ScriptWorld::default();
         let mut onesync = OneSync::for_test(3);
         onesync.set_script_world(world.clone());
@@ -2220,6 +2281,7 @@ mod tests {
             [
                 include_str!("../../tests/fixtures/onesync-vehicle-rpc/native_vehicle_rpc/server.lua"),
                 include_str!("../../tests/fixtures/onesync-ped-appearance/native_ped_appearance/server.lua"),
+                include_str!("../../tests/fixtures/onesync-ped-weapon/native_ped_weapon/server.lua"),
                 r#"
 local player = 1
 local vehicle = NetworkGetEntityFromNetworkId(2)
@@ -2233,6 +2295,7 @@ assert(SetEntityHeading(-1, 180.0) == false)
 assert(SetEntityHeading(0x2ffff, 180.0) == false)
 run_cases("live", vehicle)
 run_ped_cases("live", NetworkGetEntityFromNetworkId(1))
+run_ped_inventory("live", NetworkGetEntityFromNetworkId(1))
 local pending = CreateVehicle('blista', 0.0, 0.0, 0.0, 0.0, true, true)
 assert(pending ~= 0)
 assert(SetEntityHeading(pending, 125.5) == false)
@@ -2307,6 +2370,7 @@ assert(SetEntityHeading(pending, 125.5) == false)
         .await;
         expect_vehicle_setters(&mut owner, resource, 2).await;
         expect_ped_setters(&mut owner, resource, 1).await;
+        expect_ped_inventory(&mut owner, resource, 1).await;
         let (channel, create) = next_kind(&mut owner, packet_type("msgRpcNative")).await;
         assert_eq!(channel, GAME_CHANNEL);
         let (_, body) = read_message(create.data()).unwrap();
