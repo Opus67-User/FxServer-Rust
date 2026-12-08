@@ -9,7 +9,9 @@ impl SyncTree {
         let (sector_x, offset_x) = sector_axis(x, 512.0, 54.0);
         let (sector_y, offset_y) = sector_axis(y, 512.0, 54.0);
         let (sector_z, offset_z) = sector_axis(z + 1700.0, 0.0, 69.0);
-        nodes[16] = Some(node(&[(10, sector_x), (10, sector_y), (6, sector_z)]));
+        let ped = matches!(spawn.kind, SpawnKind::Ped);
+        let sector_node = if ped { 27 } else { 16 };
+        nodes[sector_node] = Some(node(&[(10, sector_x), (10, sector_y), (6, sector_z)]));
 
         let orientation = heading_components(heading);
         if let SpawnKind::Object { dynamic } = spawn.kind {
@@ -32,6 +34,33 @@ impl SyncTree {
                 orientation[1],
                 orientation[2],
                 orientation[3],
+            ]));
+        } else if ped {
+            nodes[0] = Some(node(&[
+                (2, 0),
+                (4, MISSION_POPULATION_TYPE),
+                (32, spawn.model as usize),
+                (16, usize::from(spawn.random_seed)),
+                (1, 0),
+                (32, 0x87bf_f09a),
+                (3, 0b010),
+                (13, 200),
+                (1, 0),
+            ]));
+            let heading = (heading / 360.0 * 127.0).clamp(-127.0, 127.0) as i32;
+            let sign = usize::from(heading < 0);
+            let magnitude = heading.unsigned_abs() as usize;
+            nodes[16] = Some(node(&[
+                (1, sign),
+                (7, magnitude),
+                (1, sign),
+                (7, magnitude),
+            ]));
+            nodes[28] = Some(node(&[
+                (12, offset(offset_x, 12)),
+                (12, offset(offset_y, 12)),
+                (12, offset(offset_z, 12)),
+                (1, 0),
             ]));
         } else {
             nodes[0] = Some(node(&[
@@ -59,7 +88,8 @@ impl SyncTree {
         }
 
         if spawn.resource != 0 {
-            nodes[9] = Some(node(&[
+            let script_info_node = if ped { 10 } else { 9 };
+            nodes[script_info_node] = Some(node(&[
                 (1, 1),
                 (32, spawn.resource as usize),
                 (32, timestamp as usize),

@@ -398,6 +398,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x72ff_2e73, "GetBlipSprite", "n", "int32"),
     (0x8dbb_b0b9, "SetBlipSprite", "nn", "void"),
     (0xd8c3_c1cd, "RemoveBlip", "P", "void"),
+    (0x2f7a_a05c, "CreateObject", "nnnnnnn", "int32"),
+    (0x0389_ef71, "CreatePed", "nnnnnnnn", "int32"),
+    (0x3000_f092, "CreatePedInsideVehicle", "nnnnnn", "int32"),
     (0xdd75_460a, "CreateVehicle", "nnnnnnn", "int32"),
     (
         super::state_bags::ADD_HANDLER,

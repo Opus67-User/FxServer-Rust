@@ -73,15 +73,7 @@ pub(crate) enum ServerEvent {
         operation: PlayerRpcOperation,
     },
     Blip(BlipRpc),
-    CreateVehicle {
-        target: u16,
-        resource: u32,
-        token: u32,
-        model: u32,
-        transform: [f32; 4],
-        networked: bool,
-        mission: bool,
-    },
+    CreateEntity(EntityCreationRpc),
 }
 
 pub(crate) enum PlayerRpcOperation {
@@ -117,6 +109,70 @@ impl PlayerRpcOperation {
                 data.push(delayed);
             }
             Self::ClearWantedLevel => {}
+        }
+        data
+    }
+}
+
+pub(crate) struct EntityCreationRpc {
+    pub(crate) target: Option<u16>,
+    pub(crate) resource: u32,
+    pub(crate) token: u32,
+    pub(crate) model: u32,
+    pub(crate) operation: EntityCreation,
+}
+
+pub(crate) enum EntityCreation {
+    Vehicle {
+        transform: [f32; 4],
+        flags: [bool; 2],
+    },
+    Object {
+        position: [i32; 3],
+        flags: [bool; 3],
+    },
+    PedInsideVehicle {
+        vehicle: u32,
+        ped_type: i32,
+        seat: i32,
+        flags: [bool; 2],
+    },
+}
+
+impl EntityCreationRpc {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        let hash: u64 = match self.operation {
+            EntityCreation::Vehicle { .. } => 0xaf35_d0d2_5830_51b0,
+            EntityCreation::Object { .. } => 0x509d_5878_eb39_e842,
+            EntityCreation::PedInsideVehicle { .. } => 0x7dd9_5987_4c1f_d534,
+        };
+        let mut data = Vec::with_capacity(38);
+        data.extend(hash.to_le_bytes());
+        data.extend(self.resource.to_le_bytes());
+        data.extend(self.token.to_le_bytes());
+        match self.operation {
+            EntityCreation::Vehicle { transform, flags } => {
+                data.extend(self.model.to_le_bytes());
+                data.extend(transform.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(flags.map(u8::from));
+            }
+            EntityCreation::Object { position, flags } => {
+                data.extend(self.model.to_le_bytes());
+                data.extend(position.into_iter().flat_map(i32::to_le_bytes));
+                data.extend(flags.map(u8::from));
+            }
+            EntityCreation::PedInsideVehicle {
+                vehicle,
+                ped_type,
+                seat,
+                flags,
+            } => {
+                data.extend(vehicle.to_le_bytes());
+                data.extend(ped_type.to_le_bytes());
+                data.extend(self.model.to_le_bytes());
+                data.extend(seat.to_le_bytes());
+                data.extend(flags.map(u8::from));
+            }
         }
         data
     }

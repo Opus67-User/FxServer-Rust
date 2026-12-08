@@ -62,6 +62,56 @@ Pinned references are [vehicle setters](https://github.com/citizenfx/fivem/blob/
 [entity setters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp),
 and [server clone management](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp).
 
+## Object and ped creation
+
+Windows FXServer 38781 creates `CreatePed` peds on the server even when
+no clients are connected. The ped is immediately available by handle
+with the supplied model, position, heading, and resource, mission
+population type, and no owner. The Windows handler ignores ped type and
+network flags. Rust uses the ped clone schema for creation, sector
+position, orientation, and script information.
+
+`CreateObject` dispatches a reliable creation RPC to the client whose
+focus is closest in three dimensions. `CreatePedInsideVehicle` uses an
+admitted client with a player ped and translates the supplied vehicle
+handle to its network ID or to its pending creation token. Rust selects
+the lowest player source when equivalent candidates exist. Both
+client-assisted calls return a temporary script handle before the
+corresponding clone arrives. The clone's token resolves that handle
+when the clone type and selected peer match. Rust shares the 15-second
+pending reservation limit with `CreateVehicle`. When there is no
+eligible client for `CreateObject` or the vehicle argument to
+`CreatePedInsideVehicle` is invalid, the named function returns integer
+zero and the untyped hash call returns `false`.
+
+The [loopback fixture](../tests/fixtures/onesync-entity-creation/) matched
+six normalized Lua records and the startup marker on stock FXServer
+38781 and Rust. It compares immediate ped state through the named and
+hash paths, failure results, pending handle existence, and final network
+IDs, types, and owners. The existing `DoesEntityExist` result is
+normalized from stock integer `1` and Rust boolean `true`. Before clone
+creation the two servers both rejected a network-ID lookup of a pending
+handle. Both creation RPC payloads matched after ignoring opaque
+creation token values. The client with the player ped received both RPCs,
+and the second admitted peer without a ped received neither.
+Stock used 16-bit clone IDs. Rust passed at both 13 and 16 bits.
+Separate Rust tests cover focus altitude, wrong-owner and wrong-type
+clones, and server-generated ped creation and update data. GTA V
+rendering, object model Z adjustment, and seating behavior remain open.
+
+Install the fixture as the `entity_create_probe` resource, ensure it at
+startup, and allow two loopback connections in GTA V build 3889 mode.
+For Rust, enable local game and OneSync with its compression dictionary
+and run once with each `local_onesync_extended_ids` setting.
+
+```powershell
+$env:FX_ENTITY_CREATION_ADDRESS = '127.0.0.1:46588'
+cargo test --locked drives_entity_creation_comparison_peer -- --ignored --nocapture
+```
+
+Compare the captured `ENTITY-CREATE` lines with the fixture's
+`expected.log` and confirm the test's `ENTITY-CREATION-WIRE` summary.
+
 ## Train state queries
 
 The ten train queries read the GTA V build 3889 train state node from

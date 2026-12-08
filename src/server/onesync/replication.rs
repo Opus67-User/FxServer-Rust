@@ -3613,6 +3613,50 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
     }
 
     #[test]
+    fn server_created_ped_uses_ped_clone_nodes_at_both_object_id_widths() {
+        let model = 0x7b68_8600;
+        let resource = 0x1234_5678;
+        let position = [12.5, -14.75, 35.25];
+        let heading = -45.0;
+        for extended_ids in [false, true] {
+            let world = ScriptWorld::default();
+            let mut sync = Replication::new(extended_ids);
+            sync.set_script_world(world.clone());
+            let handle = world
+                .spawn(
+                    model,
+                    SpawnKind::Ped,
+                    [position[0], position[1], position[2], heading],
+                    resource,
+                )
+                .unwrap();
+            let entity = world.entity_for_handle(handle).unwrap();
+            assert_eq!(entity.kind, 1);
+            assert_eq!(entity.owner, 0);
+            assert_eq!(entity.rotation[2], heading);
+            assert_eq!(entity.desired_heading, heading);
+            sync.process_world(100);
+            let clone = sync.entities.get_mut(&entity.object_id).unwrap();
+            assert_eq!(clone.entity_type, 6);
+            let payload = clone.tree.encode(CREATE, false).unwrap();
+            let mut bits = Bits::new(&payload);
+            assert_eq!(bits.read(2), Some(0));
+            assert_eq!(bits.read(4), Some(7));
+            assert_eq!(bits.read(32), Some(model as usize));
+            assert!(clone.tree.encode(UPDATE, true).is_some());
+            assert!(clone.tree.encode(UPDATE, false).is_some());
+            let data = clone.tree.entity_data(6);
+            assert_eq!((data.model, data.population), (model, 7));
+            assert_eq!(data.flags.script_hash, Some(resource));
+            assert!(data.coordinates.has_position);
+            for (actual, expected) in data.coordinates.position.into_iter().zip(position) {
+                assert!((actual - expected).abs() < 0.02);
+            }
+            assert!((data.desired_heading - heading).abs() < 3.0);
+        }
+    }
+
+    #[test]
     fn server_spawn_uses_each_vehicle_tree_initial_layout() {
         let model = 0x7b68_8600;
         for (kind, expected_type, doors) in [

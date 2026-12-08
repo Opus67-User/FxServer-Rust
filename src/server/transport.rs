@@ -634,25 +634,8 @@ impl GameHost {
                 }
                 (None, packet)
             }
-            ServerEvent::CreateVehicle {
-                target,
-                resource,
-                token,
-                model,
-                transform,
-                networked,
-                mission,
-            } => {
-                let mut fields = Vec::with_capacity(38);
-                fields.extend_from_slice(&0xaf35_d0d2_5830_51b0_u64.to_le_bytes());
-                fields.extend_from_slice(&resource.to_le_bytes());
-                fields.extend_from_slice(&token.to_le_bytes());
-                fields.extend_from_slice(&model.to_le_bytes());
-                for value in transform {
-                    fields.extend_from_slice(&value.to_le_bytes());
-                }
-                fields.extend_from_slice(&[u8::from(networked), u8::from(mission)]);
-                (Some(target), message("msgRpcNative", &[&fields]))
+            ServerEvent::CreateEntity(rpc) => {
+                (rpc.target, message("msgRpcNative", &[&rpc.encode()]))
             }
         };
         for (&peer, state) in &self.peers {
@@ -1600,6 +1583,7 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 mod tests {
     mod blips;
     mod entity_attachment;
+    mod entity_creation;
     mod entity_physics;
     mod ped_animation;
     mod ped_equipment;

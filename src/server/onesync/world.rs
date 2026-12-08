@@ -17,8 +17,8 @@ const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
 const MAX_PENDING_CLIENT_BAG_WRITES: usize = 256;
 const EVENTS_PER_TICK: usize = 64;
-const MAX_PENDING_VEHICLES: usize = 128;
-const VEHICLE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_PENDING_CREATIONS: usize = 128;
+const CREATION_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const TRAIN_TYPE: u8 = 13;
 
 pub(super) const BOAT_TYPE: u8 = 2;
@@ -40,7 +40,7 @@ pub(super) struct World {
     blip_sprites: BTreeMap<u32, i32>,
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
-    pending_vehicles: BTreeMap<u32, PendingVehicle>,
+    pending_creations: BTreeMap<u32, PendingCreation>,
     vehicle_seats: BTreeMap<VehicleSeat, SeatOccupants>,
     server_spawns: BTreeMap<u16, ServerSpawn>,
     next_uniqifier: u16,
@@ -63,7 +63,7 @@ impl Default for World {
             blip_sprites: BTreeMap::new(),
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
-            pending_vehicles: BTreeMap::new(),
+            pending_creations: BTreeMap::new(),
             vehicle_seats: BTreeMap::new(),
             server_spawns: BTreeMap::new(),
             next_uniqifier: 1,
@@ -101,10 +101,28 @@ struct Player {
     culling_radius_squared: f32,
 }
 
-struct PendingVehicle {
+struct PendingCreation {
+    kind: CreationKind,
     handle: i32,
-    owner: u16,
+    owner: Option<u16>,
     expires: Instant,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CreationKind {
+    Vehicle,
+    Object,
+    Ped,
+}
+
+impl CreationKind {
+    fn accepts(self, entity_type: u8) -> bool {
+        match self {
+            Self::Vehicle => is_vehicle(entity_type),
+            Self::Object => entity_type == 5,
+            Self::Ped => entity_type == 6,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +136,7 @@ pub(crate) enum SpawnKind {
     Trailer,
     Train,
     Object { dynamic: bool },
+    Ped,
 }
 
 impl SpawnKind {
@@ -128,6 +147,7 @@ impl SpawnKind {
             Self::Boat => BOAT_TYPE,
             Self::Helicopter => 4,
             Self::Object { .. } => 5,
+            Self::Ped => 6,
             Self::Plane => 9,
             Self::Submarine => 10,
             Self::Trailer => 12,
@@ -524,6 +544,25 @@ pub(crate) struct ClientStateBagWrite {
 }
 
 impl World {
+    fn player_focus_position(&self, player: u16) -> Option<[f32; 3]> {
+        let entity = self.entity(self.players.get(&player)?.ped?)?;
+        let sync = entity.player_sync;
+        let position = || {
+            sync.vehicle
+                .and_then(|vehicle| self.entity(vehicle))
+                .filter(|entity| entity.kind != 1 && entity.state != CloneState::Removed)
+                .map_or(sync.position, |vehicle| vehicle.coordinates.position)
+        };
+        Some(match sync.camera.focus {
+            CameraFocus::Player => position(),
+            CameraFocus::Absolute(point) => point,
+            CameraFocus::Offset(offset) => {
+                let [x, y, z] = position();
+                [x + offset[0], y + offset[1], z + offset[2]]
+            }
+        })
+    }
+
     fn update_seat(
         &mut self,
         ped: i32,
@@ -589,8 +628,8 @@ impl World {
             .filter(|entity| entity.state != CloneState::Removed)
     }
 
-    fn rpc_pending_vehicle(&self, handle: i32) -> Option<(u32, &PendingVehicle)> {
-        self.pending_vehicles.iter().find_map(|(&token, pending)| {
+    fn rpc_pending_creation(&self, handle: i32) -> Option<(u32, &PendingCreation)> {
+        self.pending_creations.iter().find_map(|(&token, pending)| {
             (pending.handle == handle && pending.expires > Instant::now())
                 .then_some((token, pending))
         })
@@ -703,8 +742,8 @@ impl ScriptWorld {
         }
         world.bags.remove(BagId::Player(id));
         world
-            .pending_vehicles
-            .retain(|_, vehicle| vehicle.owner != id);
+            .pending_creations
+            .retain(|_, pending| pending.owner != Some(id));
     }
 
     pub(super) fn note_first_owner_drop(&self, owner: u16) {
@@ -731,41 +770,85 @@ impl ScriptWorld {
     }
 
     pub(crate) fn reserve_vehicle(&self, [x, y]: [f32; 2]) -> Option<(u32, i32, u16)> {
+        let (token, handle, target) = self.reserve_creation(CreationKind::Vehicle, |world| {
+            world
+                .players
+                .iter()
+                .min_by(|(_, first), (_, second)| {
+                    let distance = |player: &Player| {
+                        player
+                            .focus
+                            .map_or(f32::INFINITY, |[a, b]| (x - a).powi(2) + (y - b).powi(2))
+                    };
+                    distance(first).total_cmp(&distance(second))
+                })
+                .map(|(&id, _)| id)
+        })?;
+        Some((token, handle, target?))
+    }
+
+    pub(crate) fn reserve_object(&self, [x, y, z]: [f32; 3]) -> Option<(u32, i32, Option<u16>)> {
+        self.reserve_creation(CreationKind::Object, |world| {
+            world.players.keys().copied().min_by(|first, second| {
+                let distance = |id| {
+                    world
+                        .player_focus_position(id)
+                        .map_or(f32::INFINITY, |[a, b, c]| {
+                            (x - a).powi(2) + (y - b).powi(2) + (z - c).powi(2)
+                        })
+                };
+                distance(*first).total_cmp(&distance(*second))
+            })
+        })
+    }
+
+    pub(crate) fn reserve_ped_rpc(&self) -> Option<(u32, i32, Option<u16>)> {
+        self.reserve_creation(CreationKind::Ped, |world| {
+            world
+                .players
+                .iter()
+                .find(|(_, player)| player.ped.is_some())
+                .map(|(&id, _)| id)
+        })
+    }
+
+    fn reserve_creation(
+        &self,
+        kind: CreationKind,
+        select: impl FnOnce(&World) -> Option<u16>,
+    ) -> Option<(u32, i32, Option<u16>)> {
         let mut world = self.read();
         let now = Instant::now();
         world
-            .pending_vehicles
-            .retain(|_, vehicle| vehicle.expires > now);
-        if world.pending_vehicles.len() >= MAX_PENDING_VEHICLES {
+            .pending_creations
+            .retain(|_, pending| pending.expires > now);
+        if world.pending_creations.len() >= MAX_PENDING_CREATIONS {
             return None;
         }
-        let (&owner, _) = world.players.iter().min_by(|(_, first), (_, second)| {
-            let distance = |player: &Player| {
-                player
-                    .focus
-                    .map_or(f32::INFINITY, |[a, b]| (x - a).powi(2) + (y - b).powi(2))
-            };
-            distance(first).total_cmp(&distance(second))
-        })?;
+        let target = select(&world);
+        if target.is_none() && !matches!(kind, CreationKind::Ped) {
+            return None;
+        }
         let token = getrandom::u32().ok()? & 0x7fff_ffff;
-        if token == 0 || world.pending_vehicles.contains_key(&token) {
+        if token == 0 || world.pending_creations.contains_key(&token) {
             return None;
         }
         let handle = world.next_handle;
         world.next_handle = handle.checked_add(1)?;
-        world.pending_vehicles.insert(
+        world.pending_creations.insert(
             token,
-            PendingVehicle {
+            PendingCreation {
+                kind,
                 handle,
-                owner,
-                expires: now + VEHICLE_TIMEOUT,
+                owner: target,
+                expires: now + CREATION_TIMEOUT,
             },
         );
-        Some((token, handle, owner))
+        Some((token, handle, target))
     }
 
-    pub(crate) fn release_vehicle(&self, token: u32) {
-        self.read().pending_vehicles.remove(&token);
+    pub(crate) fn release_creation(&self, token: u32) {
+        self.read().pending_creations.remove(&token);
     }
 
     pub(crate) fn spawn(
@@ -807,10 +890,10 @@ impl ScriptWorld {
                 handle,
                 object_id,
                 owner: 0,
-                kind: if matches!(kind, SpawnKind::Object { .. }) {
-                    3
-                } else {
-                    2
+                kind: match kind {
+                    SpawnKind::Object { .. } => 3,
+                    SpawnKind::Ped => 1,
+                    _ => 2,
                 },
                 bucket: 0,
                 player: false,
@@ -827,7 +910,11 @@ impl ScriptWorld {
                 velocity: [0.0; 3],
                 angular_velocity: [0.0; 3],
                 rotation: [0.0, 0.0, heading],
-                desired_heading: 0.0,
+                desired_heading: if matches!(kind, SpawnKind::Ped) {
+                    heading
+                } else {
+                    0.0
+                },
                 health: Health::default(),
                 flags: EntityFlags {
                     script_hash: Some(resource),
@@ -971,9 +1058,9 @@ impl ScriptWorld {
             .player_bucket(owner)
             .ok_or(EntityAdmissionError::Unavailable)?;
         let reserved = world
-            .pending_vehicles
+            .pending_creations
             .get(&creation_token)
-            .filter(|vehicle| vehicle.expires > Instant::now());
+            .filter(|pending| pending.expires > Instant::now());
         let player = entity_type == 11;
         if !player && reserved.is_none() {
             match world.lockdown.get(&bucket) {
@@ -985,9 +1072,12 @@ impl ScriptWorld {
             }
         }
         let handle = match reserved {
-            Some(vehicle) if vehicle.owner == owner && is_vehicle(entity_type) => {
-                let handle = vehicle.handle;
-                world.pending_vehicles.remove(&creation_token);
+            Some(pending)
+                if pending.owner.is_none_or(|target| target == owner)
+                    && pending.kind.accepts(entity_type) =>
+            {
+                let handle = pending.handle;
+                world.pending_creations.remove(&creation_token);
                 handle
             }
             Some(_) => return Err(EntityAdmissionError::Unavailable),
@@ -1306,7 +1396,7 @@ impl ScriptWorld {
         if let Some(entity) = world.rpc_entity(handle) {
             return Some(u32::from(entity.object_id));
         }
-        let (token, _) = world.rpc_pending_vehicle(handle)?;
+        let (token, _) = world.rpc_pending_creation(handle)?;
         Some(token | 0x8000_0000)
     }
 
@@ -1323,9 +1413,9 @@ impl ScriptWorld {
             });
         }
 
-        let (token, pending) = world.rpc_pending_vehicle(handle)?;
+        let (token, pending) = world.rpc_pending_creation(handle)?;
         Some(RpcTarget::Peer {
-            owner: pending.owner,
+            owner: pending.owner?,
             context: token | 0x8000_0000,
         })
     }
@@ -1337,7 +1427,7 @@ impl ScriptWorld {
         {
             return Some(u32::from(entity.object_id));
         }
-        let (token, _) = world.rpc_pending_vehicle(handle)?;
+        let (token, _) = world.rpc_pending_creation(handle)?;
         Some(token | 0x8000_0000)
     }
 
@@ -1403,23 +1493,7 @@ impl ScriptWorld {
     }
 
     pub(crate) fn player_focus_position(&self, player: u16) -> Option<[f32; 3]> {
-        let world = self.read();
-        let entity = world.entity(world.players.get(&player)?.ped?)?;
-        let sync = entity.player_sync;
-        let position = || {
-            sync.vehicle
-                .and_then(|vehicle| world.entity(vehicle))
-                .filter(|entity| entity.kind != 1 && entity.state != CloneState::Removed)
-                .map_or(sync.position, |vehicle| vehicle.coordinates.position)
-        };
-        Some(match sync.camera.focus {
-            CameraFocus::Player => position(),
-            CameraFocus::Absolute(point) => point,
-            CameraFocus::Offset(offset) => {
-                let [x, y, z] = position();
-                [x + offset[0], y + offset[1], z + offset[2]]
-            }
-        })
+        self.read().player_focus_position(player)
     }
 
     pub(crate) fn player_bucket(&self, player: u16) -> Option<i32> {
@@ -1587,6 +1661,57 @@ impl ScriptWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_creation_tokens_keep_owner_and_type_after_rejected_creates() {
+        let world = ScriptWorld::default();
+        for (player, altitude) in [(1, 200.0), (2, 20.0)] {
+            world.add_player(player);
+            world
+                .add_entity(
+                    player,
+                    player,
+                    11,
+                    0,
+                    EntityData {
+                        player_sync: PlayerSync {
+                            position: [10.0, 10.0, altitude],
+                            ..PlayerSync::default()
+                        },
+                        ..EntityData::default()
+                    },
+                )
+                .unwrap();
+        }
+        let (token, handle, target) = world.reserve_object([10.0, 10.0, 25.0]).unwrap();
+        assert_eq!(target, Some(2));
+        assert!(world.entity_for_handle(handle).is_none());
+        world.set_lockdown(0, b"strict");
+        assert!(
+            world
+                .add_entity(3, 1, 5, token, EntityData::default())
+                .is_err()
+        );
+        assert!(
+            world
+                .add_entity(3, 2, 6, token, EntityData::default())
+                .is_err()
+        );
+        world
+            .add_entity(3, 2, 5, token, EntityData::default())
+            .unwrap();
+        assert_eq!(world.entity_for_handle(handle).unwrap().object_id, 3);
+
+        let (token, handle, target) = world.reserve_ped_rpc().unwrap();
+        assert_eq!(target, Some(1));
+        world.remove_player(1);
+        assert!(world.rpc_entity_argument(handle).is_none());
+        assert!(
+            world
+                .add_entity(4, 2, 6, token, EntityData::default())
+                .is_err()
+        );
+    }
 
     #[test]
     fn remote_scene_permissions_follow_owner_and_reset_on_entity_replacement() {

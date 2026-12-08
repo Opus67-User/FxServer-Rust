@@ -7,6 +7,7 @@ pub(super) mod console_output;
 pub(super) mod convar_listeners;
 mod convars;
 mod entities;
+mod entity_creation;
 mod entity_rpc;
 pub(super) mod events;
 pub(super) mod http;
