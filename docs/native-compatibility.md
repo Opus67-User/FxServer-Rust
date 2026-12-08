@@ -430,12 +430,12 @@ server console and repeat the requests with missing, incorrect, and
 current credentials. The local executable test also exercises TOML
 credentials and verifies the Lua and HTTP visibility rules.
 
-In a separate same-host test through a private IPv4 interface, stock
-accepted six public requests in a burst while the Rust status server
-returned 429 on the sixth and accepted the next request after refill.
-Rust currently exempts loopback and authenticated requests from the public
-limiter. Stock's proxy exemptions and socket cooldown behavior are outside
-the matched cases.
+A ninth record matched when the same host accessed the endpoint through
+its private IPv4 interface. Both servers accepted all six public requests
+in the burst and the follow-up request. Rust exempts loopback, the
+listener's own bound IP, and authenticated requests. Other peers still
+use the per-IP limiter. Stock's broader proxy exemptions and socket
+cooldown behavior remain unverified.
 [Ordered metric and HTTP records](../tests/fixtures/server-metrics/) · [Stock performance handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp)
 
 ## Structured script trace output
@@ -576,6 +576,16 @@ Both downloads returned HTTP 200 and 10,240 bytes. During the first
 connection, the same Rust process recorded the resource's Lua activity,
 delivered a binary outbound HTTP response, and published the trace at
 `/profileData.json`.
+
+A repeat on the integrated Rust build and the saved Windows FXServer 38781
+run matched all four ordered records. The GTA V Legacy 3889 client
+downloaded one archive on the first connection, reused its cache after
+relaunch without fetching that archive, and downloaded one replacement
+after refresh and restart. The two Rust archive responses had SHA-1
+values `ddfd1025496c7b53870b956e9752e7362176dd90` and
+`688f207ea7d573678317a7acc54cbd4c5522538d`. The missing-asset request
+returned 404 on both servers.
+[Ordered cache records](../tests/fixtures/resource-downloads/cache-expected.log)
 
 Reproduce the cache sequence with a new client resource name, a unique
 payload, and a client script that checks it with `LoadResourceFile`.

@@ -150,7 +150,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
                 "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
                 catalog.names().count()
             );
-            let app = app.clone();
+            let app = app.clone().layer(axum::Extension(address));
             let graceful = shutdown.subscribe();
             let voice = voice.clone().zip(voice_tls.clone()).zip(sessions.clone());
             listeners.spawn(async move {
