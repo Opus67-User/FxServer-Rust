@@ -1,7 +1,11 @@
+use std::{io::ErrorKind, net::SocketAddr};
+
 use anyhow::{Context, Result};
 use tokio::net::{TcpListener, UdpSocket};
 
 use crate::config::ServerConfig;
+
+const EPHEMERAL_BIND_ATTEMPTS: usize = 32;
 
 pub(super) struct Bound {
     pub(super) tcp: Vec<TcpListener>,
@@ -11,6 +15,9 @@ pub(super) struct Bound {
 impl Bound {
     pub(super) async fn bind(config: &ServerConfig) -> Result<Self> {
         if !config.has_explicit_endpoints() {
+            if config.bind.port() == 0 {
+                return Self::bind_ephemeral(config.bind).await;
+            }
             let tcp = TcpListener::bind(config.bind)
                 .await
                 .with_context(|| format!("could not bind HTTP listener to {}", config.bind))?;
@@ -55,5 +62,39 @@ impl Bound {
             return Err(error);
         }
         Ok(Self { tcp, udp })
+    }
+
+    async fn bind_ephemeral(bind: SocketAddr) -> Result<Self> {
+        let mut attempts_left = EPHEMERAL_BIND_ATTEMPTS;
+        loop {
+            let udp = UdpSocket::bind(bind)
+                .await
+                .with_context(|| format!("could not bind UDP discovery to {bind}"))?;
+            let address = udp
+                .local_addr()
+                .context("could not read UDP discovery address")?;
+            attempts_left -= 1;
+            match TcpListener::bind(address).await {
+                Ok(tcp) => {
+                    return Ok(Self {
+                        tcp: vec![tcp],
+                        udp: vec![udp],
+                    });
+                }
+                Err(error)
+                    if attempts_left > 0
+                        && matches!(
+                            error.kind(),
+                            ErrorKind::AddrInUse | ErrorKind::PermissionDenied
+                        ) =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("could not bind HTTP listener to {address}"));
+                }
+            }
+        }
     }
 }
