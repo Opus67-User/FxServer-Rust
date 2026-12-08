@@ -94,3 +94,44 @@ driver uses the clone ID width advertised during admission. Compare the
 $env:FX_TRAIN_STATE_ADDRESS = '127.0.0.1:41633'
 cargo test --locked drives_train_state_comparison_peer -- --ignored
 ```
+
+## Boat condition queries
+
+`DoesBoatSinkWhenWrecked`, `IsBoatAnchoredAndFrozen`, and `IsBoatWrecked`
+are available by Lua name and through `Citizen.InvokeNative` by hash.
+For an invalid handle each returns `false`. A valid automobile returns
+numeric `1` for `DoesBoatSinkWhenWrecked` and `false` for the other two.
+For a boat, sinking corresponds to wreck action 2 and anchoring corresponds
+to the replicated locked-to-XY flag.
+
+The pinned source checks whether the sink timer is zero for
+`IsBoatWrecked`. Windows FXServer 38781 also returns `false` when the
+movement-resistance flag is enabled, whether the node carries a resistance
+value or omits it. With that flag clear, both raw timer encodings
+`0x0000` and `0x2000` yield numeric `1`. The no-update boat starts
+with the same numeric `1`. Rust follows the executable results.
+
+All 96 ordered Lua query records and 16 completion markers matched stock
+with an admitted ENet peer and both Rust clone ID widths. The probes covered
+a zero handle, a server-spawned automobile, a live boat before any condition
+update, and 13 owner updates with different timers, wreck actions, anchoring,
+and resistance encodings. See the [normalized stock capture](../tests/fixtures/onesync-boat-condition/stock.log).
+GTA client rendering and sinking physics remain unverified.
+
+To reproduce, copy the [fixture resource](../tests/fixtures/onesync-boat-condition/native_boat_condition)
+into both resource directories, include the stock system resources, and
+start both fixtures on isolated loopback ports. Set `onesync on`,
+`onesync_distanceCulling false`, and `sv_enforceGameBuild 3889` on stock.
+The culling setting keeps the boat relevant because the local driver does
+not create a player clone. Enable `local_game` and `local_onesync` in the
+Rust configuration, configure the [OneSync dictionary](local-onesync.md#start-the-server),
+and run once for each value of `local_onesync_extended_ids`.
+
+```powershell
+$env:FX_BOAT_CONDITION_ADDRESS='127.0.0.1:46536'
+cargo test --locked drives_boat_condition_comparison_peer -- --ignored --nocapture
+```
+
+Use the active listener port for each run. Compare the ordered suffixes
+starting at `BOAT-CONDITION|` in the separate server logs with the stock
+capture. The final marker is `BOAT-CONDITION|timer-and-resistance.complete`.

@@ -19,6 +19,8 @@ const MAX_PENDING_VEHICLES: usize = 128;
 const VEHICLE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const TRAIN_TYPE: u8 = 13;
 
+pub(super) const BOAT_TYPE: u8 = 2;
+
 #[derive(Clone, Default)]
 pub(crate) struct ScriptWorld(Arc<SharedWorld>);
 
@@ -119,7 +121,7 @@ impl SpawnKind {
         match self {
             Self::Automobile => 0,
             Self::Bike => 1,
-            Self::Boat => 2,
+            Self::Boat => BOAT_TYPE,
             Self::Helicopter => 4,
             Self::Object { .. } => 5,
             Self::Plane => 9,
@@ -196,6 +198,10 @@ pub(crate) struct Entity {
 impl Entity {
     pub(crate) fn vehicle_seat(self) -> Option<i32> {
         self.coordinates.seat.map(|seat| i32::from(seat.index) - 2)
+    }
+
+    pub(crate) fn boat_condition(&self) -> Option<BoatCondition> {
+        (self.net_type == BOAT_TYPE).then_some(self.flags.boat)
     }
 }
 
@@ -315,6 +321,14 @@ pub(crate) struct EntityFlags {
     pub(crate) steering_angle: f32,
     pub(crate) doors: VehicleDoors,
     pub(crate) lights: [bool; 2],
+    pub(super) boat: BoatCondition,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BoatCondition {
+    pub(crate) anchored: bool,
+    pub(crate) wrecked_action: u8,
+    pub(crate) sink_timer_or_resistance_active: bool,
 }
 
 #[derive(Clone, Copy, Default)]
