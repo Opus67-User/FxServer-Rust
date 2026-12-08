@@ -86,6 +86,9 @@ python -B tools/native_inventory.py
 `GetMount` and `IsPedOnMount` require RedM admission and replicated
 mount state. [Stock mode comparison](docs/native-compatibility.md#ped-mount-queries)
 
+`GetNumPlayerTokens` and `GetPlayerToken` require authenticated Cfx.re
+entitlement tokens. [Stock LAN observation](docs/native-compatibility.md#authenticated-player-tokens)
+
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
 
