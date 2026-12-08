@@ -474,7 +474,7 @@ tank values. Rotor damage is signed and scaled to `[-100, 100]`.
 `GetHeliTailRotorHealth` returns the rear rotor health and issues one
 deprecation warning per server process. The tail rotor damage scale has a
 separate replicated value.
-[Pinned handlers](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp) · [Pinned sync nodes](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h)
+[Pinned handlers](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp) and [Pinned sync nodes](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h)
 
 Rust matched 65 Lua query records, six markers, and one warning against
 Windows FXServer 38781. The [fixture and capture](../tests/fixtures/onesync-heli-health/)

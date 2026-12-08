@@ -123,6 +123,10 @@ pub(crate) enum EntityRpcOperation {
     ClearPedTasks,
     ClearPedTasksImmediately,
     ClearPedSecondaryTask,
+    PedArmour(i32),
+    PedCanRagdoll(u8),
+    PedConfigFlag(i32, u8),
+    PedResetFlag(i32, u8),
     VehicleAlarm(bool),
     VehicleBodyHealth(f32),
     VehicleColourCombination(i32),
@@ -166,6 +170,10 @@ impl EntityRpcOperation {
             Self::ClearPedTasks => 0xe1ef_3c12_16af_f2cd,
             Self::ClearPedTasksImmediately => 0xaaa3_4f8a_7cb3_2098,
             Self::ClearPedSecondaryTask => 0x176c_ecf6_f920_d707,
+            Self::PedArmour(_) => 0xcea0_4d83_1352_64cc,
+            Self::PedCanRagdoll(_) => 0xb128_3770_56a5_4e2a,
+            Self::PedConfigFlag(..) => 0x1913_fe4c_bf41_c463,
+            Self::PedResetFlag(..) => 0xc1e8_a365_bf3b_29f2,
             Self::VehicleAlarm(_) => 0xcde5_e70c_1ddb_954c,
             Self::VehicleBodyHealth(_) => 0xb77d_05ac_8c78_aadb,
             Self::VehicleColourCombination(_) => 0x33e8_cd33_22e2_fe31,
@@ -199,13 +207,14 @@ impl EntityRpcOperation {
                 data.extend(velocity.into_iter().flat_map(f32::to_le_bytes))
             }
             Self::Freeze(value) | Self::VehicleAlarm(value) => data.push(u8::from(value)),
-            Self::RemoveAllWeapons(value) => data.push(value),
+            Self::RemoveAllWeapons(value) | Self::PedCanRagdoll(value) => data.push(value),
             Self::PedDefaultComponentVariation
             | Self::PedRandomProps
             | Self::ClearPedTasks
             | Self::ClearPedTasksImmediately
             | Self::ClearPedSecondaryTask => {}
             Self::ClearPedProp(value)
+            | Self::PedArmour(value)
             | Self::PedEyeColor(value)
             | Self::PedRandomComponentVariation(value)
             | Self::RemoveWeapon(value) => {
@@ -255,8 +264,10 @@ impl EntityRpcOperation {
             | Self::VehicleCustomSecondaryColour(values) => {
                 data.extend(values.into_iter().flat_map(i32::to_le_bytes));
             }
-            Self::SetCurrentWeapon(weapon, active) => {
-                data.extend(weapon.to_le_bytes());
+            Self::PedConfigFlag(index, active)
+            | Self::PedResetFlag(index, active)
+            | Self::SetCurrentWeapon(index, active) => {
+                data.extend(index.to_le_bytes());
                 data.push(active);
             }
             Self::VehicleDoorBroken(door, detach) => {

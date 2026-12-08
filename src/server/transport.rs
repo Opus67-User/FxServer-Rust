@@ -2502,6 +2502,24 @@ mod tests {
         }
     }
 
+    async fn expect_ped_protection(client: &mut Host<StdUdpSocket>, resource: u32, context: u32) {
+        let cases: [(u64, &[&[u8]]); 10] = [
+            (0xcea0_4d83_1352_64cc, &[&175_i32.to_le_bytes()]),
+            (0xcea0_4d83_1352_64cc, &[&(-7_i32).to_le_bytes()]),
+            (0xb128_3770_56a5_4e2a, &[&[1]]),
+            (0xb128_3770_56a5_4e2a, &[&[2]]),
+            (0x1913_fe4c_bf41_c463, &[&42_i32.to_le_bytes(), &[1]]),
+            (0x1913_fe4c_bf41_c463, &[&43_i32.to_le_bytes(), &[0]]),
+            (0xc1e8_a365_bf3b_29f2, &[&55_i32.to_le_bytes(), &[0]]),
+            (0xc1e8_a365_bf3b_29f2, &[&56_i32.to_le_bytes(), &[255]]),
+            (0x1913_fe4c_bf41_c463, &[&(-33_i32).to_le_bytes(), &[1]]),
+            (0xcea0_4d83_1352_64cc, &[&0_i32.to_le_bytes()]),
+        ];
+        for (hash, fields) in cases {
+            expect_rpc(client, hash, resource, context, fields).await;
+        }
+    }
+
     async fn drive_ped_probe(
         server: SocketAddr,
         name: &[u8],
@@ -2580,6 +2598,18 @@ mod tests {
             drive_ped_probe(server, b"ped_task_reset:probe\0").await?;
         let resource = rage_hash(b"native_ped_task_reset".iter().copied());
         expect_ped_task_resets(&mut owner, resource, context).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust ped protection fixture"]
+    async fn drives_ped_protection_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PED_PROTECTION_ADDRESS")?.parse()?;
+        let (mut owner, observer, context) =
+            drive_ped_probe(server, b"ped_protection:probe\0").await?;
+        let resource = rage_hash(b"native_ped_protection".iter().copied());
+        expect_ped_protection(&mut owner, resource, context).await;
         expect_no_observer_rpc(observer).await;
         Ok(())
     }
@@ -2697,6 +2727,7 @@ mod tests {
                 include_str!("../../tests/fixtures/onesync-ped-appearance/native_ped_appearance/server.lua"),
                 include_str!("../../tests/fixtures/onesync-ped-weapon/native_ped_weapon/server.lua"),
                 include_str!("../../tests/fixtures/onesync-ped-task-reset/native_ped_task_reset/server.lua"),
+                include_str!("../../tests/fixtures/onesync-ped-protection/native_ped_protection/server.lua"),
                 r#"
 local player = 1
 local vehicle = NetworkGetEntityFromNetworkId(2)
@@ -2712,6 +2743,7 @@ run_cases("live", vehicle)
 run_ped_cases("live", NetworkGetEntityFromNetworkId(1))
 run_ped_inventory("live", NetworkGetEntityFromNetworkId(1))
 run_ped_task_resets("live", NetworkGetEntityFromNetworkId(1))
+run_ped_protection("live", NetworkGetEntityFromNetworkId(1))
 local pending = CreateVehicle('blista', 0.0, 0.0, 0.0, 0.0, true, true)
 assert(pending ~= 0)
 assert(SetEntityHeading(pending, 125.5) == false)
@@ -2788,6 +2820,7 @@ assert(SetEntityHeading(pending, 125.5) == false)
         expect_ped_setters(&mut owner, resource, 1).await;
         expect_ped_inventory(&mut owner, resource, 1).await;
         expect_ped_task_resets(&mut owner, resource, 1).await;
+        expect_ped_protection(&mut owner, resource, 1).await;
         let (channel, create) = next_kind(&mut owner, packet_type("msgRpcNative")).await;
         assert_eq!(channel, GAME_CHANNEL);
         let (_, body) = read_message(create.data()).unwrap();
