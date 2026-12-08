@@ -525,13 +525,6 @@ impl ServerConfig {
             }
         }
         if self.local_onesync {
-            for (name, value) in [
-                ("sv_defaultgamebuild", "3889"),
-                ("sv_enforcegamebuild", "3889"),
-                ("sv_replaceexetoswitchbuilds", "false"),
-            ] {
-                variables.insert(name.into(), value.into());
-            }
             variables.insert(
                 "onesync_population".into(),
                 self.local_onesync_population.to_string(),
@@ -737,6 +730,19 @@ mod tests {
         assert_eq!(convars["sv_defaultgamebuild"], "3889");
         assert_eq!(convars["sv_enforcegamebuild"], "3889");
         assert_eq!(convars["sv_replaceexetoswitchbuilds"], "false");
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_explicit_local_onesync_build_settings() -> Result<()> {
+        let config: ServerConfig = toml::from_str(
+            "local_game = true\nlocal_onesync = true\nonesync_dictionary = 'dictionary.bin'\n[convars]\nsv_defaultGameBuild = ''\nsv_enforceGameBuild = '3258'\nsv_replaceExeToSwitchBuilds = 'true'",
+        )?;
+        let convars = config.startup_convars();
+        assert_eq!(convars["onesync_enabled"], "true");
+        assert_eq!(convars["sv_defaultgamebuild"], "");
+        assert_eq!(convars["sv_enforcegamebuild"], "3258");
+        assert_eq!(convars["sv_replaceexetoswitchbuilds"], "true");
         Ok(())
     }
 
