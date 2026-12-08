@@ -249,6 +249,19 @@ fn starts_the_live_state_bag_probe_and_compiles_its_client_script() -> Result<()
 }
 
 #[test]
+fn scans_resources_through_both_lua_bindings_and_contains_paths() -> Result<()> {
+    check_reference_records(
+        "resource-scan.toml",
+        "RESOURCE-SCAN|",
+        include_str!("fixtures/resource-scan-expected.txt"),
+        &[
+            "native 00000000636f097f: Argument at index 0 was null.",
+            "native 00000000636f097f: Argument at index 1 was null.",
+        ],
+    )
+}
+
+#[test]
 fn matches_stock_structured_trace_lua_results_without_a_listener() -> Result<()> {
     check_reference_records(
         "structured-trace.toml",

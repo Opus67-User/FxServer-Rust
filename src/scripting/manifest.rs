@@ -29,6 +29,12 @@ impl Manifest {
         self.entries.get(key).map_or(&[], Vec::as_slice)
     }
 
+    pub(crate) fn all_entries(&self) -> impl Iterator<Item = (&[u8], &[Vec<u8>])> {
+        self.entries
+            .iter()
+            .map(|(key, values)| (key.as_slice(), values.as_slice()))
+    }
+
     pub(super) fn scripts(&self) -> impl Iterator<Item = &[u8]> {
         self.entries(b"shared_script")
             .iter()

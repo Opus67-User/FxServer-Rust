@@ -60,6 +60,7 @@ struct ScriptResources {
     convar_listeners: Rc<Listeners>,
     http: Rc<natives::http::Handlers>,
     outbound_http: Rc<natives::outbound_http::Requests>,
+    resource_scans: Rc<natives::resource_scan::ResourceScans>,
     outbound_reply: tokio::sync::mpsc::UnboundedSender<natives::outbound_http::Completed>,
     admin: Rc<administration::Administration>,
 }
@@ -206,6 +207,7 @@ impl ResourceRegistry {
 impl ScriptResources {
     fn new(
         catalog: &ResourceCatalog,
+        config: &crate::config::ServerConfig,
         sessions: Option<Sessions>,
         state: SharedStartupState,
         server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
@@ -238,6 +240,10 @@ impl ScriptResources {
             convar_listeners,
             http: Rc::new(natives::http::Handlers::default()),
             outbound_http: Rc::default(),
+            resource_scans: Rc::new(natives::resource_scan::ResourceScans::new(
+                config.server_root.clone(),
+                config.resources_dir.clone(),
+            )),
             outbound_reply,
             admin,
         }
