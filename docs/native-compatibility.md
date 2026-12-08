@@ -1703,6 +1703,41 @@ also limits nested native lifecycle calls to 32 and suppresses new starts
 during shutdown. Those guards were outside the stock comparison. The
 resource scheduler and scanning natives have separate checklist entries.
 
+### Ped mount queries
+
+Windows FXServer 38781 exposes `GetMount` (`0xDD31EC4E`) and `IsPedOnMount`
+(`0x43103006`) in both GTA V and RDR3 modes. The named and hash calls
+returned one number `0` and one boolean `false`, respectively, for the zero
+handle in both modes and for a live server-created GTA V ped. The fixture
+recorded eight GTA V call results and four RDR3 call results. No RDR3
+mounted-client scenario was exercised.
+[GTA V stock capture](../tests/fixtures/ped-mount-availability/stock-gta5.log) ·
+[RDR3 stock capture](../tests/fixtures/ped-mount-availability/stock-rdr3.log)
+
+The stock handlers read `GetPedVehicleData()`. The GTA V sync tree always
+returns a null pointer for that accessor. In RDR3 the handlers read the
+replicated `onHorse` and `curHorse` fields. `IsPedOnMount` reports the
+flag, while `GetMount` also requires the referenced horse to resolve to
+a valid entity before it returns the script handle.
+[Pinned handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L2657-L2687) ·
+[GTA V sync tree](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h#L4219-L4222)
+
+Rust has no named mount bindings. The two hash calls used the generic
+unmapped-hash fallback, returning zero and false with the respective
+result markers. A loopback `initConnect` request for `rdr3` returned
+`Client/Server game mismatch: rdr3/gta5`. The two bindings remain
+pending until Rust can admit RDR3 clients and read replicated mount state.
+[Rust capture](../tests/fixtures/ped-mount-availability/rust-gta5.log)
+
+Install the [probe resource](../tests/fixtures/ped-mount-availability/ped_mount_probe/)
+on each server. On stock, bind TCP and UDP to loopback, set `sv_lan 1`
+and `onesync on`, then use `set gamename gta5` or `set gamename rdr3` before
+`ensure ped_mount_probe`, and capture the ordered `MOUNT-AVAILABILITY|`
+records. The GTA V run used game build 3889. On Rust, start the resource
+with `local_game = true` and send a form-encoded POST to `/client` with
+`method=initConnect`, `name=Mount Probe`, `guid=625335`, `protocol=12`,
+and `gameName=rdr3` to reproduce the rejection.
+
 ## Reproduce the native parity probe
 
 The [native parity probe](../tests/fixtures/native_parity/) exercises server
