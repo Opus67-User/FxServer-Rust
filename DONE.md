@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 207 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 210 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -36,6 +36,8 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expand the live probe to cover event dispatch, hash-based invocation, resource stop and restart, and console writes. The same fixture matched Windows FXServer 38781 across all four paths. [Live probe](docs/native-compatibility.md#live-resource-kvp-lifecycle)
 - [x] Repeat the concurrent HTTP and native workloads on one host with the old optimized and current releases. [Repeat benchmark](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
 - [x] Profile concurrent HTTP with 8 and 32 keep-alive workers. Isolate the measured cost of chunked response framing in the Windows loopback benchmark. [Comparison and remaining attribution limits](docs/benchmarks.md#concurrent-http-regression-investigation)
+
+- [x] Cache the serialized dynamic status response for a stable local player count. Verify the response after joins and disconnects and measure the preparation cost separately from HTTP throughput. [Cache measurements](docs/benchmarks.md#cached-dynamic-status)
 
 ## Resource lifecycle and script hosting
 
@@ -68,6 +70,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Native call bridge, console, and storage
 
+- [x] Add named and hash bindings for the Lua console buffer and output listeners. Seven stock records matched, including callback removal on resource stop. [Lua console output](docs/native-compatibility.md#lua-console-output)
+
 - [x] Match OneSync colshape enter and exit delivery against FXServer 38781 with two connected GTA V clients. [Live colshape behavior](docs/native-compatibility.md#live-colshape-events)
 
 - [x] Add eight canonical OneSync RPC hashes for entity transforms, freezing, ped decoration, hair tint, and area blips. Match 26 Lua result cases against FXServer 38781. [RPC hash dispatch](docs/native-compatibility.md#onesync-rpc-hash-dispatch)
@@ -93,6 +97,10 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
 
 ## Client sessions and resource delivery
+
+- [x] Deliver Adaptive Cards through `deferrals.presentCard` and dispatch submission callbacks. Compare table and JSON cards, acceptance, rejection, and invalid submissions with FXServer 38781. Verify Continue and Decline in the FiveM UI with GTA V Legacy 3889. [Adaptive Card comparison](docs/native-compatibility.md#adaptive-card-deferrals)
+
+- [x] Implement local `playerConnecting` cancellation, progress and handover from multiple resources, and the temporary-to-final ID transition through `playerJoining`. Compare acceptance and rejection with FXServer 38781. [Local admission comparison](docs/native-compatibility.md#local-player-connection-deferrals)
 
 - [x] Bind local UDP discovery alongside HTTP and validate the first FiveM client request in the Rust server. Check discovery fields and admission responses through the CLI.
 - [x] Establish a one-player loopback FiveM session from `initConnect` through resource download, ENet, and spawn using a real Windows client. [Live verification](docs/local-fivem-session.md)
@@ -151,6 +159,7 @@ claiming an item.
 - [x] Implement outbound script HTTP requests and callback delivery. Nine stock records matched for redirects, response bytes and headers, errors, native entry points, and suppression of callbacks after resource stop. [Outbound HTTP comparison](docs/native-compatibility.md#outbound-script-http-requests)
 - [x] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Version propagation, roster privacy, and `sv_playersToken` rotation matched the Windows FXServer 38781 probe. [Live status comparison](docs/native-compatibility.md#live-status-and-player-privacy)
 - [x] Implement profiler recording and export, including script scopes and `/profileData.json`. Eight Windows FXServer 38781 records matched, and Perfetto opened both traces with the nested Lua scopes attributed to their resource. [Trace comparison](docs/native-compatibility.md#script-profiler-recording-and-export) [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
+- [x] Emit JSON events on inherited descriptor 3 through the named and hash bindings for `PrintStructuredTrace`. Eighteen normalized records matched Windows FXServer 38781. [Structured trace comparison](docs/native-compatibility.md#structured-script-trace-output)
 - [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)
 - [x] Add tick and resource metrics plus the `/perf` endpoint. Eight Windows FXServer 38781 records matched for tick histogram structure, live authentication, and loopback requests. [Metrics comparison and rate-limit difference](docs/native-compatibility.md#live-server-metrics)
 - [x] Report stalled script and game transport loops, including the active Lua resource or callback. Verify warning and watchdog termination with a controlled Lua callback stall in an isolated server process. [Watchdog verification](docs/native-compatibility.md#server-loop-watchdog) · [Stock watchdog][upstream-watchdog]
@@ -216,6 +225,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetColshapePolygonData`
 - [x] `GetColshapeRectangleData`
 - [x] `GetColshapeSphereData`
+- [x] `GetConsoleBuffer`
 - [x] `GetConvar`
 - [x] `GetConvarBool`
 - [x] `GetConvarFloat`
@@ -348,10 +358,12 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `NetworkGetNetworkIdFromEntity`
 - [x] `PerformHttpRequestInternal`
 - [x] `PerformHttpRequestInternalEx`
+- [x] `PrintStructuredTrace`
 - [x] `ProfilerEnterScope`
 - [x] `ProfilerExitScope`
 - [x] `ProfilerIsRecording`
 - [x] `RegisterCommand`
+- [x] `RegisterConsoleListener`
 - [x] `RegisterResourceAsEventHandler`
 - [x] `RegisterResourceBuildTaskFactory`
 - [x] `RemoveConvarChangeListener`

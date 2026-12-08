@@ -5,14 +5,14 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 208 of 385 named bindings. The other 177 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 211 of 385 named bindings. The other 174 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
 
 ## 1.5× benchmark targets
 
-Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#mixed-numeric-lua-prototype-and-transport-measurements) · [Feasibility plan](docs/performance-next-steps.md)
+Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#remaining-15-benchmark-targets-on-windows) · [Feasibility plan](docs/performance-next-steps.md) · [HTTP experiments](docs/benchmarks.md#http-write-coalescing-and-live-status-caching)
 
 - [ ] Synchronous bcrypt verification at the original work factor.
 - [ ] Fresh TCP throughput with one worker and with 32 workers.
@@ -29,7 +29,6 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Observe multipart clone frames and recovery after fragment loss under population load. Verify that population coverage follows the player's vehicle during sustained driving. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Verify OneSync spawn and mutual visibility on other supported GTA V builds.
 - [ ] Verify signed admission with a registered Cfx.re server and compare incompatible build or protocol responses and cleanup when a client cancels or loses the connection during setup. [Connection method][upstream-connect] · [Game server][upstream-game-server]
-- [ ] Implement `playerConnecting` deferrals and cancellation. Compare accept and reject outcomes, multi-resource progress, handover data, and the transition from a temporary `source` to the joined player ID. [Connection method][upstream-connect] · [Deferrals][upstream-deferrals]
 - [ ] Maintain the player registry and its natives across join, normal exit, server drop, and reconnect. With two real clients, verify `playerJoining` and `playerDropped` ordering, player enumeration, identifiers, and cleanup. [Game server][upstream-game-server] · [Player natives][upstream-player-natives]
 
 ## Network events and OneSync
@@ -116,7 +115,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 
 - [ ] `GetAirDragMultiplierForPlayersVehicle`
 - [ ] `GetBlipSprite`
-- [ ] `GetConsoleBuffer`
 - [ ] `GetCurrentPedWeapon`
 - [ ] `GetEntitiesInRadius`
 - [ ] `GetEntityAttachedTo`
@@ -211,8 +209,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
 - [ ] `NetworkGetVoiceProximityOverrideForPlayer`
-- [ ] `PrintStructuredTrace`
-- [ ] `RegisterConsoleListener`
 - [ ] `RegisterResourceAsset`
 - [ ] `RemoveAllPedWeapons`
 - [ ] `RemoveBlip`

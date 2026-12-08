@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{io::Write, rc::Rc};
 
 use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
 
@@ -7,6 +7,8 @@ use super::{
     players::player_id,
 };
 use crate::scripting::{ScriptResources, administration::invalid_argument};
+
+pub(super) const CONSOLE_LISTENER: i64 = 0x281b_5448;
 
 pub(super) const REGISTER: i64 = 0x5fa7_9b0f;
 
@@ -30,27 +32,65 @@ pub(super) fn register(
     resource: &str,
     resources: &Rc<ScriptResources>,
     get_reference: &Function,
-) -> mlua::Result<Function> {
+) -> mlua::Result<(Function, Function)> {
     let admin = Rc::clone(&resources.admin);
-    let print: Function = globals.raw_get("print")?;
     let tostring: Function = globals.raw_get("tostring")?;
+    let channel = format!("script:{resource}");
+    let references = Rc::clone(&resources.references);
     globals.raw_set(
         "print",
         lua.create_function(move |_, values: MultiValue| {
-            if !admin.capturing_print() {
-                return print.call(values);
-            }
+            let mut parts = Vec::new();
             for (index, value) in values.into_iter().enumerate() {
                 let text: LuaString = tostring.call(value)?;
                 if index != 0 {
-                    admin.capture_print("\t");
+                    parts.push(b"\t".to_vec());
                 }
-                admin.capture_print(&text.to_string_lossy());
+                parts.push(text.as_bytes().to_vec());
             }
-            admin.capture_print("\n");
+            parts.push(b"\n".to_vec());
+            if admin.capturing_print() {
+                for part in parts {
+                    admin.capture_print(&String::from_utf8_lossy(&part));
+                }
+            } else {
+                {
+                    let mut stdout = std::io::stdout().lock();
+                    for part in &parts {
+                        stdout.write_all(part).map_err(mlua::Error::external)?;
+                    }
+                    stdout.flush().map_err(mlua::Error::external)?;
+                }
+                for part in parts {
+                    admin.console.record(&references, &channel, c_string(&part));
+                }
+            }
             Ok(())
         })?,
     )?;
+
+    let admin = Rc::clone(&resources.admin);
+    globals.raw_set(
+        "GetConsoleBuffer",
+        lua.create_function(move |lua, ()| admin.console.buffer(lua))?,
+    )?;
+
+    let admin = Rc::clone(&resources.admin);
+    let owner = resource.to_owned();
+    let references = Rc::clone(&resources.references);
+    let convert = string_argument(lua)?;
+    let register_listener = lua.create_function(move |_, identity: Value| {
+        let identity = string(&convert, identity, CONSOLE_LISTENER as u32, 0)?;
+        if let Some(reference) = references.retain(c_string(&identity.as_bytes()))? {
+            admin.console.register(&owner, reference);
+        }
+        Ok(false)
+    })?;
+    let named_listener = lua
+        .load("local register, ref = ...; return function(callback) return register(ref(callback)) end")
+        .set_name("Resource console listener registration")
+        .call::<Function>((&register_listener, get_reference))?;
+    globals.raw_set("RegisterConsoleListener", named_listener)?;
 
     let owner = resource.to_owned();
     let admin = Rc::clone(&resources.admin);
@@ -150,5 +190,5 @@ pub(super) fn register(
             )))
         })?,
     )?;
-    Ok(register)
+    Ok((register, register_listener))
 }

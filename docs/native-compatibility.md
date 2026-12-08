@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **208 of 385** canonical natives in
-the Lua runtime. The other 177 are pending.
+The Rust server has named Lua bindings for **211 of 385** canonical natives in
+the Lua runtime. The other 174 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -265,6 +265,39 @@ providers, remote console, and the stock unknown-player-command fallback
 event remain outside this coverage. Rust keeps replacement of a registered
 command within its owning resource.
 
+### Lua console output
+
+The named Lua entry points and the canonical hashes for `GetConsoleBuffer`
+(`0xE57429FA`) and `RegisterConsoleListener` (`0x281B5448`) are available.
+The stock implementation retains the most recent 1,500 fragments.
+[Pinned console buffer and listener handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerBufferReplay.cpp)
+
+Seven records matched live Windows FXServer 38781: probe startup, a false
+registration result for each binding, delivery through each listener with
+channel `script:console_probe` and fragment `before`, and buffer results before
+and after stopping the listener resource. The initial listener output
+interleaves with the original print in the retained buffer. After stop,
+the full tab-delimited line is contiguous and neither listener fires.
+
+Stage the two resources from `tests/fixtures/console_output/` in each
+server's resource directory. Start `console_probe` followed by
+`console_watch`, then run these server console commands in order.
+
+```text
+console_fixture_emit before
+stop console_watch
+console_fixture_emit after
+```
+
+Compare the `CONSOLE-PROBE|` records after stripping stock console prefixes.
+The Rust startup integration test checks the same records via piped server
+commands. No game client is needed.
+
+Stock collects the process-wide console stream. Rust records Lua `print`
+fragments and administration diagnostics routed through the shared console.
+Rust also limits retained data to 1 MiB and records nested output without
+delivering it recursively to listeners.
+
 ## Client resource packages
 
 The client configuration publishes archives for started resources, including
@@ -390,6 +423,38 @@ Rust currently exempts loopback and authenticated requests from the public
 limiter. Stock's proxy exemptions and socket cooldown behavior are outside
 the matched cases.
 [Ordered metric and HTTP records](../tests/fixtures/server-metrics/) · [Stock performance handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp)
+
+## Structured script trace output
+
+`PrintStructuredTrace` and `Citizen.InvokeNative(0x90892DED, ...)` submit
+JSON payloads to inherited writable descriptor 3. Both return one Lua
+boolean `false` on a successful call or a JSON parse warning. A missing
+argument raises a native error. With no descriptor, valid input produces no
+trace and malformed JSON still reports a diagnostic.
+[Pinned native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp) ·
+[Pinned descriptor writer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/citicore/StructuredTraceImpl.cpp)
+
+On Windows, FXServer 38781 and Rust matched 18 normalized records. The
+comparison covered eight Lua probe lines, one descriptor handshake, six
+trace payloads, and three native errors. The payload cases included named
+and hash calls, a NUL-terminated string, invalid UTF-8 replaced with
+U+FFFD, a leading UTF-8 BOM, and number-to-string coercion through the
+named binding. Each runtime also reported one parse warning and emitted
+no trace for the malformed input.
+
+For reproduction, start `structured_probe` from
+`tests/fixtures/structured_trace/` on both hosts. Use a launcher that gives
+each process a writable descriptor 3 and captures the console output separately.
+For Rust, use `tests/structured-trace.toml`. Decode the descriptor capture
+as consecutive JSON values. Compare the handshake and each event's
+`channel` and `data` fields for `script_structured_trace`. Strip colored
+console prefixes for the `STRUCTURED-PROBE|` lines and compare the Lua error
+text from one script diagnostic per exception.
+
+The source metadata (`file`, `func`, `line`) identifies the originating
+implementation. Parse diagnostics use their respective JSON parser's text.
+Rust bounds the output queue to 32 records and skips records larger than
+1 MiB or arriving while that queue is full.
 
 ## Server loop watchdog
 
@@ -1439,3 +1504,98 @@ A separate stock probe returned float zero for an initialized float pointer
 in `SetEntityHeading`'s scalar heading slot. Rust still echoes the pointer's
 initializer in that case. Live client effects and the original client hashes
 associated with the aliases remain open for this RPC family.
+
+## Local player connection deferrals
+
+Loopback `initConnect` dispatches the server-side `playerConnecting` event
+after request validation and before issuing a session token. The temporary
+numeric `source` starts at 65,536. Lua can query its player name, GUID,
+endpoint and IP identifier. An event cancellation rejects the request,
+with the reason supplied by `setKickReason` when present. Deferred
+requests stream protocol version 2 progress records, wait for the pending
+resources to finish and include handover data in the acceptance reply.
+The ENet join carries the temporary ID into `playerJoining(oldID)` with
+the final player ID as its numeric `source`.
+
+This follows the pinned [admission path][admission-reference] and
+[deferral callbacks][deferral-reference]. The temporary reservation is
+released when the HTTP response ends or the client closes the connection.
+The local server bounds simultaneous attempts by session capacity and
+expires deferrals after 120 seconds. Deferred responses send a null-message
+heartbeat when no progress arrives for a second.
+
+The fixture in `tests/fixtures/player_connecting` matched 15 ordered JSON
+records across seven HTTP cases on Windows FXServer 38781 and Rust.
+It checks immediate acceptance, default and custom cancellation,
+immediate handover, deferred acceptance, deferred rejection, and combined
+progress and handover from two resources. Each initial callback observed
+a numeric temporary source and could read its player name. The comparison
+replaces each random acceptance token with a boolean indicating its
+presence. The Rust integration test also closes a request during deferral
+and verifies that a new request can reuse the same GUID before the
+abandoned callback finishes.
+
+Install the `primary` and `secondary` fixture resources, start them in
+that order, and use loopback listeners and 12 slots on both servers.
+Use GTA V build 3889, legacy fixed-slot OneSync, and disable population.
+For stock, enable `sv_lan`. For Rust, enable `local_game` and
+`local_onesync` with the regular dictionary. Run
+`python -B tests/fixtures/player_connecting/probe.py PORT` once against
+each fresh server and compare the JSON documents. Restart the servers
+before rerunning with the same test GUIDs. Run
+`cargo test --locked streams_connection_deferrals_and_releases_abandoned_requests`
+for the Rust cleanup check.
+
+Two live GTA V Legacy 3889 clients per server also matched both
+`playerJoining` records after a deferred admission. The fixture checks that
+the final `source` is numeric, `oldID` is a string, the IDs differ, and
+`oldID` maps to the name returned during `playerConnecting`. It also
+checks that the final source resolves to the same player name. Connect
+both clients after startup and compare the two `ADMISSION-JOIN|` lines.
+Use the normal stock spawn resource or stage the repository's local
+`spawn.lua` in a separate client resource when also checking spawn.
+
+Local deferrals do not enable signed Cfx.re admission. Drop callbacks, server-initiated
+disconnects, and full player-registry parity remain separate work.
+
+[admission-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp
+[deferral-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ClientDeferral.cpp
+
+### Adaptive Card deferrals
+
+After `defer()`, `presentCard` can send a Lua table or serialized JSON in a
+version 2 deferral frame. The loopback `submitCard` method uses the pending
+connection's token and delivers the parsed JSON and original JSON text to
+the resource callback. The token grants a game session only after admission
+succeeds.
+
+Windows FXServer 38781 and Rust matched two end-to-end HTTP cases in
+`tests/fixtures/admission_card`. A table card accepted the user and
+preserved the token in the final reply. A serialized card rejected the
+user with the callback's reason. Both cases compared the card JSON,
+missing fields, an unknown token, and malformed submission JSON before a
+valid submission. The acceptance case also checks the reply to a later
+submission with the accepted token.
+
+Install and start `admission_card` on both servers. Use loopback with
+`sv_lan` and GTA V build 3889 on stock and `local_game = true` on Rust.
+Run `python -B tests/fixtures/admission_card/probe.py PORT` against each
+server and compare the normalized JSON. An optional second argument changes
+the base GUID for repeated runs.
+
+The same fixture was exercised from the FiveM connection UI with GTA V
+Legacy build 3889 against stock Windows FXServer 38781 and Rust. Both
+servers displayed the Local admission card with Continue and Decline.
+Each server produced one `CARD-UI|no|true` callback and displayed
+`Card declined.` when Decline was submitted. Continue produced one
+`CARD-UI|yes|true` callback on each server and both clients reached
+the GTA V loading phase. The Rust client also spawned. Both HTTP probe
+cases still matched with the two-button card.
+
+For the live check, connect to each loopback server and activate Decline.
+Reconnect and activate Continue. The buttons can be selected with reverse
+Tab navigation and activated with Space. Compare the callback lines with
+the client connection messages. The stock acceptance run required a
+FiveM client restart after the ticket service rejected the previous
+client version. Signed Cfx.re admission remains a separate verification
+item.

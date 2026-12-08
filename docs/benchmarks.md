@@ -1186,3 +1186,185 @@ To repeat this comparison, build the two commits in separate worktrees with
 separate Cargo target directories. Use the unchanged runner and the
 [Windows reproduction commands](#reproduce-on-windows), substituting each executable in
 turn and keeping the results from both launch orders.
+
+## Remaining 1.5× benchmark targets on Windows
+
+On December 7, 2026, the unchanged `tools/server_benchmark.py` compared
+Windows FXServer 38781 with Rust `480c878` built with rustc 1.100.1 and
+`cargo build --release --locked`. The client used Python 3.12.10 on Windows
+11 Pro build 26300 and an Intel Core i7-13700H (14 cores, 20 logical
+processors). The stock executable SHA-256 was
+`6fef8c145dfc190dbd5e7ec1d6c87921d45763afec8830276b69f98ea2ab0172`.
+There were nine measured Lua batches and seven measured HTTP trials per
+server and condition in each launch order.
+
+| Launch order | Workload | FXServer median | Rust median | Rust speed ratio |
+| --- | --- | ---: | ---: | ---: |
+| Stock first | Three cost-11 bcrypt verifications | 425.529 ms | 404.331 ms | 1.05× |
+| Rust first | Three cost-11 bcrypt verifications | 373.968 ms | 397.218 ms | 0.94× |
+| Stock first | Fresh TCP, 1 worker | 205.8 req/s | 179.6 req/s | 0.87× |
+| Rust first | Fresh TCP, 1 worker | 220.4 req/s | 212.8 req/s | 0.97× |
+| Stock first | Fresh TCP, 32 workers | 2,564.0 req/s | 2,452.1 req/s | 0.96× |
+| Rust first | Fresh TCP, 32 workers | 2,204.7 req/s | 2,212.2 req/s | 1.00× |
+
+Lua speed ratios divide stock time by Rust time. HTTP speed ratios divide
+Rust throughput by stock throughput. The bcrypt timing includes three
+synchronous verifications per batch with checksum 3 in every measured batch.
+All 13 Lua workload checksums matched across servers and orders. For
+example, named native batches took 3.780/1.944 ms (FXServer/Rust) stock first
+and 2.933/1.788 ms Rust first, with checksum 735157013. The resource
+registry batch was slower on Rust in both orders (94.118 vs. 75.437 ms
+and 91.233 vs. 64.013 ms).
+
+| Launch order | Fresh TCP workers | FXServer p50 / p95 | Rust p50 / p95 |
+| --- | ---: | ---: | ---: |
+| Stock first | 1 | 1.255 / 18.473 ms | 1.038 / 16.060 ms |
+| Rust first | 1 | 1.310 / 20.322 ms | 1.053 / 16.951 ms |
+| Stock first | 32 | 11.367 / 19.276 ms | 11.639 / 19.925 ms |
+| Rust first | 32 | 13.052 / 22.445 ms | 12.695 / 21.661 ms |
+
+Across both launch orders the runner completed 57,344 measured HTTP
+requests over all worker counts and both connection policies. Each server
+closed 192 connections per one-worker fresh-TCP trial and 512 per
+32-worker trial. The checked status fields matched. The response used 126
+bytes on Rust and 126–127 bytes on stock.
+
+The 1.5× target on these runs would require at most 283.686/249.312 ms
+per bcrypt batch, at least 308.7/330.7 req/s for one fresh TCP worker,
+and at least 3,846.0/3,307.1 req/s for 32 fresh TCP workers
+(stock-first/Rust-first). The measured release missed all three thresholds.
+Use the [README benchmark commands](../README.md#performance-benchmark)
+to reproduce both launch orders.
+
+### Paired TCP connect timing
+
+A separate run timed successful calls to Python's
+`socket.create_connection` with `perf_counter_ns` around the original
+function. It reused the benchmark's Python HTTP client, request, timeout
+and connection-close policy. It ran only the 1- and 32-worker fresh TCP
+conditions after the registry state workload had finished. It used the
+usual warmup and seven measured trials for each server in each launch order,
+alternating which server was measured first. The instrumented timing is
+separate from the acceptance results.
+
+| Launch order | Workers | FXServer connect p95 | Rust connect p95 | FXServer connects >10 ms | Rust connects >10 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock first | 1 | 15.388 ms | 15.232 ms | 380 / 1,344 | 342 / 1,344 |
+| Rust first | 1 | 20.944 ms | 15.003 ms | 446 / 1,344 | 444 / 1,344 |
+| Stock first | 32 | 10.849 ms | 11.043 ms | 304 / 3,584 | 252 / 3,584 |
+| Rust first | 32 | 11.703 ms | 11.523 ms | 432 / 3,584 | 368 / 3,584 |
+
+At one worker the median per-trial share of elapsed time inside
+`socket.create_connection` was 86.9%/86.8% for stock and 88.1%/88.2% for
+Rust (stock-first/Rust-first). That leaves a conditional speedup of about
+1.14× over the measured Rust trial if connect durations stay fixed and the
+rest of the work takes zero time. At 32 workers the connect calls overlap.
+Their summed durations cannot establish the fraction of wall time spent
+in connection setup.
+
+Windows Performance Recorder denied the Network profile with
+`0xc5585011`. The user-space timing includes socket creation, address
+resolution and the connect call. It does not attribute time to client
+scheduling, Winsock, server accept or task wakeup. Paired kernel traces
+remain necessary before proposing a listener change on this evidence.
+
+## HTTP write coalescing and live status caching
+
+The Windows host and Python client were the same as in the
+[December 7 benchmark](#remaining-15-benchmark-targets-on-windows).
+The Rust baseline executable was `480c878`. Each focused A/B run reused
+the standard HTTP trial definitions and alternated trial order. It included
+nine measured batches each for the resource-state and cost-11 password
+workloads, and seven HTTP trials per worker count, connection policy,
+executable and launch order. Password and resource-state checksums
+matched at 3 and 25,000 respectively.
+
+### Contiguous writes on Windows
+
+The prototype delivered the same HTTP response through an Axum listener
+whose stream exposed scalar writes to Hyper. This made Hyper combine the
+headers and chunked response bytes in its contiguous write buffer. HTTP
+and TCP connection policies stayed the same.
+
+| Workload | Baseline first, req/s before → after | Prototype first, req/s before → after |
+| --- | ---: | ---: |
+| Fresh TCP, 1 worker | 199.6 → 228.7 (+14.6%) | 174.8 → 218.5 (+25.1%) |
+| Fresh TCP, 32 workers | 2,725.4 → 2,731.0 (+0.2%) | 2,602.7 → 2,587.9 (−0.6%) |
+| Keep-alive, 32 workers | 4,639.2 → 4,468.1 (−3.7%) | 4,661.6 → 4,285.2 (−8.1%) |
+
+At one fresh-TCP worker, the p95 stayed around 16 ms. At 32 keep-alive
+workers, the p95 rose from 14.089 to 14.486 ms with the baseline first
+and from 13.856 to 14.815 ms with the prototype first. The server retains
+Hyper's usual vectored writes because the one-worker throughput gains
+came with a repeatable concurrent keep-alive regression.
+
+### Cached dynamic status
+
+`/dynamic.json` already had a serialized startup snapshot. With local game
+sessions enabled it still cloned and serialized the JSON for every request,
+including an empty server. Requests now reuse the startup bytes at zero
+clients and cache the last rendered nonzero player count. Each response
+reads the current connected count. A published status revision creates
+a fresh snapshot and its own cache.
+
+An isolated release test timed the original clone-and-serialize path and
+the cache through the same status snapshot and session registry. It used
+zero, one and two sessions populated through the in-process registry.
+For each count it warmed both paths, checked that the JSON bytes matched,
+and alternated the order of seven batches of 100,000 calls. The table shows
+median nanoseconds per call including the roster count lookup and bytes
+retrieval. It excludes HTTP framing, sockets and client processing.
+
+| Connected sessions | Previous response preparation | Cached response preparation |
+| --- | ---: | ---: |
+| 0 | 1,359.50 ns | 78.32 ns |
+| 1 | 1,654.75 ns | 82.81 ns |
+| 2 | 1,545.87 ns | 86.11 ns |
+
+With `local_game = true` and zero connected clients, the HTTP A/B gave
+mixed throughput results. The table shows medians of seven trials per
+build and launch order using the existing request and worker counts.
+
+| Workload | Baseline first, req/s before → after | Cache first, req/s before → after |
+| --- | ---: | ---: |
+| Keep-alive, 1 worker | 4,406.7 → 4,285.8 | 3,650.6 → 4,026.2 |
+| Keep-alive, 32 workers | 4,862.4 → 4,758.5 | 4,369.1 → 4,332.1 |
+| Fresh TCP, 1 worker | 224.7 → 218.7 | 167.3 → 173.3 |
+| Fresh TCP, 32 workers | 2,606.8 → 2,700.7 | 2,616.3 → 2,526.6 |
+
+At 32 workers, keep-alive p95 rose from 13.342 to 13.739 ms and from
+14.491 to 15.253 ms across the two orders. Fresh TCP p95 was
+18.095 → 18.215 ms and 18.478 → 18.405 ms. The password workload served
+as a control because this change did not touch it. It measured
+378.026 → 369.194 ms and 398.847 → 367.797 ms, showing run-to-run
+variation even for an unchanged implementation.
+
+### Unchanged FXServer comparison after caching
+
+The standard runner uses the default Rust configuration with local game
+sessions disabled, so it does not exercise the cache. It completed another
+57,344 measured HTTP requests and matched all 13 Lua checksums against both
+the baseline run and stock in each launch order.
+
+| Launch order | Workload | FXServer median | Rust median | Rust speed ratio |
+| --- | --- | ---: | ---: | ---: |
+| Stock first | Three cost-11 bcrypt verifications | 371.191 ms | 391.385 ms | 0.95× |
+| Rust first | Three cost-11 bcrypt verifications | 370.683 ms | 385.736 ms | 0.96× |
+| Stock first | Fresh TCP, 1 worker | 161.5 req/s | 189.4 req/s | 1.17× |
+| Rust first | Fresh TCP, 1 worker | 172.3 req/s | 140.2 req/s | 0.81× |
+| Stock first | Fresh TCP, 32 workers | 2,955.3 req/s | 3,353.3 req/s | 1.13× |
+| Rust first | Fresh TCP, 32 workers | 3,053.4 req/s | 3,074.4 req/s | 1.01× |
+
+| Launch order | Fresh TCP workers | FXServer p50 / p95 | Rust p50 / p95 |
+| --- | ---: | ---: | ---: |
+| Stock first | 1 | 1.176 / 17.740 ms | 0.874 / 16.934 ms |
+| Rust first | 1 | 1.201 / 16.294 ms | 1.029 / 16.147 ms |
+| Stock first | 32 | 9.450 / 15.856 ms | 8.796 / 14.639 ms |
+| Rust first | 32 | 9.734 / 16.866 ms | 9.448 / 15.855 ms |
+
+Compared with the baseline, the one-worker Rust throughput increased in
+the stock-first run (179.6 to 189.4 req/s) and decreased in the Rust-first
+run (212.8 to 140.2 req/s). Stock also changed between campaigns. The
+32-worker throughput increased for both executables in both orders.
+These runs leave all three 1.5× targets open. Repeat them with the
+[standard benchmark commands](../README.md#performance-benchmark).

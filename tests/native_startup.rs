@@ -249,6 +249,20 @@ fn starts_the_live_state_bag_probe_and_compiles_its_client_script() -> Result<()
 }
 
 #[test]
+fn matches_stock_structured_trace_lua_results_without_a_listener() -> Result<()> {
+    check_reference_records(
+        "structured-trace.toml",
+        "STRUCTURED-PROBE|",
+        include_str!("fixtures/structured-trace-stock.txt"),
+        &[
+            "PRINT_STRUCTURED_TRACE failed:",
+            "native 0000000090892ded: Argument at index 0 was null.",
+            "native 0000000090892ded: arg[0]: expected pointer, got non-zero integer",
+        ],
+    )
+}
+
+#[test]
 fn runs_the_multi_native_lua_resource_through_the_server_cli() -> Result<()> {
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-parity.toml");
     let logs = tempfile::tempdir()?;
@@ -630,6 +644,130 @@ fn verify_client_entry_points(address: SocketAddr, dynamic: &Value) -> Result<()
             "unexpected response for {method} {form}: {body:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn streams_connection_deferrals_and_releases_abandoned_requests() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    for (name, script) in [
+        (
+            "primary",
+            include_str!("fixtures/player_connecting/primary/server.lua"),
+        ),
+        (
+            "secondary",
+            include_str!("fixtures/player_connecting/secondary/server.lua"),
+        ),
+    ] {
+        let resource = directory.path().join("resources").join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'\n",
+        )?;
+        fs::write(resource.join("server.lua"), script)?;
+    }
+    let config = directory.path().join("server.toml");
+    fs::write(
+        &config,
+        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nstart_resources = ['primary', 'secondary']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let form = |name, guid| {
+        format!("method=initConnect&name={name}&guid={guid}&protocol=12&gameName=gta5")
+    };
+    let post = |name, guid| -> Result<Vec<Value>> {
+        let (status, body) = request_http(address, "POST", "/client", "", &form(name, guid))?;
+        ensure!(status == 200);
+        std::str::from_utf8(&body)?
+            .lines()
+            .map(|line| Ok(serde_json::from_str(line)?))
+            .collect()
+    };
+
+    let denied = post("Denied", 41)?;
+    assert_eq!(
+        denied,
+        [serde_json::json!({"error": "Fixture refused this connection."})]
+    );
+    let deferred = post("DeferredDenied", 42)?;
+    assert_eq!(
+        deferred.last().unwrap()["error"],
+        "Deferred fixture refusal."
+    );
+    assert_eq!(deferred[0]["deferVersion"], 2);
+    assert!(deferred.iter().all(|record| record["token"].is_null()));
+    let accepted = post("Combined", 43)?;
+    let (final_reply, progress) = accepted
+        .split_last()
+        .context("missing admission response")?;
+    assert_eq!(progress.len(), 4);
+    assert!(
+        progress
+            .iter()
+            .all(|frame| frame["defer"] == true && frame["token"].is_null())
+    );
+    assert_eq!(
+        progress[0]["message"],
+        "primary: Deferring connection...\nsecondary: Deferring connection...\n"
+    );
+    assert_eq!(
+        progress.last().unwrap()["message"],
+        "secondary: Checking secondary\n"
+    );
+    assert_eq!(final_reply["handover"]["fixture"]["mode"], "deferred");
+    assert_eq!(final_reply["handover"]["secondary"], 42);
+    assert!(
+        final_reply["token"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty())
+    );
+
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let abandoned = form("Abandoned", 44);
+    write!(
+        stream,
+        "POST /client HTTP/1.0\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n{abandoned}",
+        abandoned.len()
+    )?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        ensure!(std::io::BufRead::read_line(&mut reader, &mut line)? > 0);
+        if line.contains("Deferring connection...") {
+            break;
+        }
+    }
+    drop(reader);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let response = post("Denied", 44)?;
+        if response == denied {
+            break;
+        }
+        ensure!(response[0]["error"] == "A client with this GUID already has a session.");
+        ensure!(
+            Instant::now() < deadline,
+            "abandoned HTTP request still owns the temporary player"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(read_status_json(address, "/dynamic.json")?["clients"], 0);
     Ok(())
 }
 
@@ -1057,6 +1195,64 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("outbound fixture panicked"))??;
     result?;
+    Ok(())
+}
+
+#[test]
+fn matches_stock_console_output_and_listener_cleanup() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    for (name, manifest, script) in [
+        (
+            "console_probe",
+            include_str!("fixtures/console_output/console_probe/fxmanifest.lua"),
+            include_str!("fixtures/console_output/console_probe/server.lua"),
+        ),
+        (
+            "console_watch",
+            include_str!("fixtures/console_output/console_watch/fxmanifest.lua"),
+            include_str!("fixtures/console_output/console_watch/server.lua"),
+        ),
+    ] {
+        let resource = directory.path().join("resources").join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(resource.join("fxmanifest.lua"), manifest)?;
+        fs::write(resource.join("server.lua"), script)?;
+    }
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['console_probe', 'console_watch']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let expected = [
+        "CONSOLE-PROBE|ready",
+        "CONSOLE-PROBE|register|false",
+        "CONSOLE-PROBE|register-hash|false",
+        "CONSOLE-PROBE|named|script:console_probe|before",
+        "CONSOLE-PROBE|hash|script:console_probe|before",
+        "CONSOLE-PROBE|buffer|before|false|true",
+        "CONSOLE-PROBE|buffer|after|true|true",
+    ];
+    wait_for_startup_listener(&mut server.0, &log_path, &expected[..3])?;
+    let mut input = server.0.stdin.take().context("missing console input")?;
+    writeln!(input, "console_fixture_emit before")?;
+    wait_for_startup_listener(&mut server.0, &log_path, &expected[3..6])?;
+    writeln!(input, "stop console_watch")?;
+    writeln!(input, "console_fixture_emit after")?;
+    let (_, output) = wait_for_startup_listener(&mut server.0, &log_path, &expected[6..])?;
+    let records: Vec<_> = output
+        .lines()
+        .filter(|line| line.starts_with("CONSOLE-PROBE|"))
+        .collect();
+    assert_eq!(records, expected);
     Ok(())
 }
 

@@ -1,0 +1,3 @@
+bind = "127.0.0.1:0"
+resources_dir = "fixtures/structured_trace"
+start_resources = ["structured_probe"]

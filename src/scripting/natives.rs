@@ -2,6 +2,7 @@ mod administration;
 mod arguments;
 pub(super) mod build_tasks;
 pub(super) mod colshapes;
+pub(super) mod console_output;
 pub(super) mod convar_listeners;
 mod convars;
 mod entities;
@@ -22,6 +23,7 @@ mod runtime;
 mod script_host_tests;
 pub(super) mod stack_trace;
 pub(super) mod state_bags;
+mod structured_trace;
 pub(super) mod vectors;
 
 use std::{collections::BTreeMap, rc::Rc};
@@ -80,6 +82,7 @@ pub(super) fn register(
     )?;
     kvp::register(lua, &globals, resource, kvp_store)?;
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
+    let structured_trace_raw = structured_trace::register(lua, &globals, resource)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
     direct.raw_set(0x4039_b485_i64, resource_state)?;
     let definition = resources.exact(resource).expect("registered resource");
@@ -92,7 +95,7 @@ pub(super) fn register(
         &resources.references,
     )?;
     let [(_, get_reference), ..] = &reference_helpers;
-    let register_command_raw =
+    let (register_command_raw, register_console_raw) =
         administration::register(lua, &globals, resource, &resources, get_reference)?;
     let http_raw = http::register(
         lua,
@@ -128,9 +131,11 @@ pub(super) fn register(
     raw_bindings.extend([
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
+        (structured_trace::HASH, structured_trace_raw),
         (convar_listeners::ADD_HASH, add_listener_raw),
         (build_tasks::HASH, build_factory_raw),
         (administration::REGISTER, register_command_raw),
+        (administration::CONSOLE_LISTENER, register_console_raw),
         (http::HASH, http_raw),
         (state_bags::ADD_HANDLER, add_bag_handler_raw),
     ]);
