@@ -13,12 +13,12 @@ local function waitUntil(check, milliseconds)
 end
 
 local stages = {
-    {name = 'world-grid', position = 195.0, bucket = 0, radius = 5.0, visible = true},
-    {name = 'distance-exit', position = 650.0, bucket = 4, radius = 50.0, visible = false},
-    {name = 'player-override', position = 650.0, bucket = 4, radius = 0.0, playerRadius = 500.0, visible = true},
-    {name = 'distance-return', position = 195.0, bucket = 4, radius = 50.0, visible = true},
-    {name = 'bucket-exit', position = 195.0, bucket = 2, radius = 50.0, visible = false},
-    {name = 'bucket-return', position = 195.0, bucket = 4, radius = 50.0, visible = true},
+    {name = 'world-grid', position = 220.0, bucket = 0, radius = 5.0, visible = true},
+    {name = 'distance-exit', position = 650.0, bucket = 0, radius = 50.0, visible = false},
+    {name = 'player-override', position = 650.0, bucket = 0, radius = 0.0, playerRadius = 500.0, visible = true},
+    {name = 'distance-return', position = 220.0, bucket = 0, radius = 50.0, visible = true},
+    {name = 'bucket-exit', position = 220.0, bucket = 2, radius = 50.0, visible = false},
+    {name = 'bucket-return', position = 220.0, bucket = 0, radius = 50.0, visible = true},
 }
 
 RegisterNetEvent('cullingProbe:ready', function()
@@ -43,26 +43,31 @@ RegisterNetEvent('cullingProbe:created', function(id)
             print('CULL|failure|vehicle')
             return
         end
-        SetRoutingBucketPopulationEnabled(4, false)
-        SetRoutingBucketPopulationEnabled(2, false)
-        for index, stage in ipairs(stages) do
-            if index == 2 then
-                SetPlayerRoutingBucket(creator, 4)
-                SetEntityRoutingBucket(vehicle, 4)
-            end
+        for _, stage in ipairs(stages) do
             SetEntityDistanceCullingRadius(vehicle, stage.radius)
             SetPlayerCullingRadius(tostring(observer), stage.playerRadius or 0.0)
             SetPlayerRoutingBucket(observer, stage.bucket)
-            TriggerClientEvent('cullingProbe:observe', observer, stage.name, id, stage.position, stage.visible)
+            if math.abs(GetEntityCoords(vehicle).x - stage.position) >= 5 then
+                TriggerClientEvent('cullingProbe:move', creator, id, stage.position)
+            end
             if not waitUntil(function()
-                local ped = GetPlayerPed(tostring(observer))
-                return ped ~= 0 and math.abs(GetEntityCoords(ped).x - stage.position) < 30
+                return math.abs(GetEntityCoords(vehicle).x - stage.position) < 5
             end, 15000) then
-                print('CULL|failure|observer-position')
+                print('CULL|failure|vehicle-position')
                 return
             end
+            TriggerClientEvent('cullingProbe:observe', observer, stage.name, id, stage.visible)
             if not waitUntil(function() return observations[stage.name] ~= nil end, 30000) then
                 print('CULL|failure|' .. stage.name)
+                return
+            end
+            local playerPosition = GetEntityCoords(GetPlayerPed(tostring(observer)))
+            local vehiclePosition = GetEntityCoords(vehicle)
+            local vehicleOwner = tonumber(NetworkGetEntityOwner(vehicle))
+            print(('CULL-DIAG|%s|%.1f|%.1f|%s'):format(
+                stage.name, playerPosition.x, vehiclePosition.x, tostring(vehicleOwner)))
+            if vehicleOwner ~= creator then
+                print('CULL|failure|vehicle-owner')
                 return
             end
             print(('CULL|%s|%s'):format(stage.name, tostring(observations[stage.name])))
@@ -79,3 +84,7 @@ RegisterNetEvent('cullingProbe:observed', function(stage, visible)
 end)
 
 print('CULL|ready')
+print(('CULL-DIAG|settings|%s|%s|%s'):format(
+    GetConvar('onesync_distanceCulling', 'true'),
+    GetConvar('onesync_enableInfinity', 'false'),
+    GetConvar('onesync_enableBeyond', 'false')))
