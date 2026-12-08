@@ -315,7 +315,7 @@ pub(crate) struct EntityFlags {
     pub(crate) radio_station: u8,
     pub(crate) engine_running: bool,
     pub(crate) engine_starting: bool,
-    pub(crate) heli_engine_off: bool,
+    pub(crate) aircraft: AircraftControls,
     pub(crate) handbrake: bool,
     pub(crate) owned_by_player: bool,
     pub(crate) steering_angle: f32,
@@ -329,6 +329,16 @@ pub(crate) struct BoatCondition {
     pub(crate) anchored: bool,
     pub(crate) wrecked_action: u8,
     pub(crate) sink_timer_or_resistance_active: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AircraftControls {
+    pub(crate) pitch: f32,
+    pub(crate) roll: f32,
+    pub(crate) throttle: f32,
+    pub(crate) yaw: f32,
+    pub(crate) engine_off: bool,
+    pub(crate) landing_gear: u8,
 }
 
 #[derive(Clone, Copy, Default)]

@@ -234,6 +234,9 @@ pub(super) fn register(
             entity.appearance.horn
         }),
         ("GetVehicleHeadlightsColour", 0xd714_7656, |_| 0),
+        ("GetLandingGearState", 0xa6f0_2670, |entity| {
+            i32::from(entity.flags.aircraft.landing_gear)
+        }),
         ("GetHeliBodyHealth", 0xa886_495d, |entity| {
             if entity.net_type == 4 {
                 entity.health.heli.body
@@ -324,7 +327,7 @@ pub(super) fn register(
             |entity| entity.health.heli.disable_body_explosion,
         ),
         ("GetIsHeliEngineRunning", 0x3efe_38d1, |entity| {
-            entity.net_type == 4 && !entity.flags.heli_engine_off
+            entity.net_type == 4 && !entity.flags.aircraft.engine_off
         }),
         ("IsHeliTailBoomBreakable", 0x23e4_6bd7, |entity| {
             entity.health.heli.boom_breakable
@@ -559,6 +562,18 @@ pub(super) fn register(
         }),
         ("GetVehiclePetrolTankHealth", 0xe415_95ce, |entity| {
             entity.health.petrol_tank as f32
+        }),
+        ("GetHeliPitchControl", 0x1944_ac95, |entity| {
+            entity.flags.aircraft.pitch
+        }),
+        ("GetHeliRollControl", 0x1294_8de9, |entity| {
+            entity.flags.aircraft.roll
+        }),
+        ("GetHeliThrottleControl", 0x8e86_238d, |entity| {
+            entity.flags.aircraft.throttle
+        }),
+        ("GetHeliYawControl", 0x8fdc_0768, |entity| {
+            entity.flags.aircraft.yaw
         }),
         ("GetHeliMainRotorHealth", 0xf01e_2aab, |entity| {
             entity.health.heli.main_rotor as f32

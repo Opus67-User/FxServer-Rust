@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **286 of 385** canonical natives in
-the Lua runtime. The other 99 are pending.
+The Rust server has named Lua bindings for **294 of 385** canonical natives in
+the Lua runtime. The other 91 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -59,6 +59,8 @@ entry is marked.
 | Ped inventory RPCs | Seven named and hash RPC calls for giving, removing, selecting, and setting ammunition for GTA V inventory items. [Ped inventory RPCs](onesync-transform-rpc.md#ped-inventory-rpcs) |
 | Train state queries | Ten named and hash reads of replicated train state, including linked carriage lookup. [Train state queries](onesync-server-entities.md#train-state-queries) |
 | Helicopter condition queries | Thirteen named and hash reads of helicopter health, rotor damage scales, and condition flags. [Helicopter condition queries](onesync-lua-gameplay.md#helicopter-condition-queries) |
+| Aircraft controls and landing gear | Five named and hash reads of the helicopter control and plane game-state nodes. [Stock aircraft comparison](onesync-lua-gameplay.md#aircraft-controls-and-landing-gear) |
+| Boat condition queries | Three named and hash reads of boat anchoring and wreck state. [Boat comparison](onesync-server-entities.md#boat-condition-queries) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 

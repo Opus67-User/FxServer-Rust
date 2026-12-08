@@ -349,6 +349,16 @@ fn matches_stock_helicopter_health_defaults() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_aircraft_control_defaults() -> Result<()> {
+    check_startup_records(
+        "aircraft_controls",
+        "AIRCRAFT-CONTROL|zero|",
+        include_str!("fixtures/onesync-aircraft-controls/probe.lua"),
+        include_str!("fixtures/onesync-aircraft-controls/zero.log"),
+    )
+}
+
 fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

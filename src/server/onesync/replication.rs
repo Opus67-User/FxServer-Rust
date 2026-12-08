@@ -14,6 +14,7 @@ use super::{
     world::{ServerSpawn, SpawnKind, is_vehicle},
 };
 
+mod aircraft;
 mod appearance;
 mod health;
 mod ped_state;
@@ -1384,12 +1385,14 @@ impl SyncTree {
             }
         }
         if net_type == 4
-            && let Some(engine_off) = reader(26).and_then(|mut bits| {
-                bits.skip(32)?;
-                bits.read(1)
-            })
+            && let Some(controls) = reader(26).and_then(aircraft::helicopter_controls)
         {
-            self.flags.heli_engine_off = engine_off != 0;
+            self.flags.aircraft = controls;
+        }
+        if net_type == 9
+            && let Some(gear) = reader(25).and_then(|mut bits| bits.read(3))
+        {
+            self.flags.aircraft.landing_gear = gear as u8;
         }
         if net_type == BOAT_TYPE
             && let Some(condition) = reader(24).and_then(vehicle_state::boat_condition)
