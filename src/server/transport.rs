@@ -1579,6 +1579,7 @@ mod tests {
     use std::net::{Ipv4Addr, UdpSocket as StdUdpSocket};
 
     mod aircraft_controls;
+    mod aircraft_lock_on;
     mod heli_health;
     mod vehicle_lights;
 

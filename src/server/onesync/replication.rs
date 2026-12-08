@@ -1420,6 +1420,12 @@ impl SyncTree {
         if let Some(task) = task_node.and_then(reader).and_then(ped_tasks::read) {
             self.flags.ped_script_task = task;
         }
+        if net_type == 9
+            && let Some(lock_on) = reader(25)
+                .and_then(|bits| aircraft::plane_lock_on(bits, codec::id_width(self.extended_ids)))
+        {
+            self.flags.aircraft_lock_on = lock_on;
+        }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
         {

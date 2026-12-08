@@ -245,6 +245,9 @@ pub(super) fn register(
             entity.appearance.horn
         }),
         ("GetVehicleHeadlightsColour", 0xd714_7656, |_| 0),
+        ("GetVehicleHomingLockonState", 0xfbde_9fd8, |entity| {
+            i32::from(entity.flags.aircraft_lock_on.state)
+        }),
         ("GetLandingGearState", 0xa6f0_2670, |entity| {
             i32::from(entity.flags.aircraft.landing_gear)
         }),
@@ -826,6 +829,22 @@ pub(super) fn register(
                 .as_ref()
                 .and_then(|world| world.entity_for_handle(handle))
                 .is_some())
+        })?,
+    )?;
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x4a55_7117)?;
+    globals.raw_set(
+        "GetVehicleLockOnTarget",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let target = entity(read.as_ref(), handle)?
+                .and_then(|entity| {
+                    let target = entity.flags.aircraft_lock_on.target;
+                    (target != 0).then_some(target)
+                })
+                .and_then(|target| read.as_ref()?.entity_for_object(target));
+            Ok(target.map_or(0, |entity| entity.handle))
         })?,
     )?;
 
