@@ -64,7 +64,6 @@ claiming an item.
 - [ ] Maintain a live comparison case for every implemented native. Cover ordinary input, edge input, and state transitions or client effects where applicable.
 - [ ] Pass the full reference comparison with equivalent configuration, resource registry, and client scenarios. Record the exact FXServer build, Rust revision, platform, and comparison output.
 - [ ] Keep a repeatable two-client test session for the shipped protocol and OneSync modes. Record the client build, fixtures, settings, and which normal and failure scenarios passed against stock.
-- [ ] Pass formatting, Clippy, debug and release tests, and an end-to-end startup check on each supported platform.
 - [ ] Assign each native family to an isolated development branch, review its evidence, and commit and push each verified change.
 
 ### Local verification commands

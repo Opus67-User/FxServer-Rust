@@ -168,6 +168,7 @@ claiming an item.
 
 - [x] Audit the checked canonical names against the functions registered in a startup Lua VM.
 - [x] Exercise the 19 startup query and file bindings from the dev compatibility batch in the checked-in stock comparison.
+- [x] Pass formatting, Clippy, debug and release tests, and an end-to-end startup check on each supported platform. The verification workflow passed on Windows Server 2022 and Ubuntu 24.04 at `932a5ae`. [Verification run](https://github.com/Pandatean/FxServer-Rust/actions/runs/48109163005)
 - [x] Re-run the unchanged status and Lua benchmark after performance work. Publish native timings, HTTP throughput, latency, checksums, and any regressions in the English README. The December 8 release candidate comparison verified all 13 workload checksums in both launch orders. [Summary](README.md#performance-benchmark) · [Measurements](docs/benchmarks.md#bcrypt-key-words-and-s-box-layout)
 
 ## Native-by-native checklist
