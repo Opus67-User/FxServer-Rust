@@ -178,6 +178,12 @@ pub(super) fn register(
             entity.health.maximum
         }),
         ("GetPedArmour", 0x2ce3_11a7, |entity| entity.health.armour),
+        ("GetPedScriptTaskCommand", 0x084f_e084, |entity| {
+            entity.ped_script_task().command
+        }),
+        ("GetPedScriptTaskStage", 0x44b0_e5e2, |entity| {
+            i32::from(entity.ped_script_task().stage)
+        }),
         ("GetPedCauseOfDeath", 0x6345_8c27, |entity| {
             entity.health.cause_of_death
         }),
@@ -443,6 +449,18 @@ pub(super) fn register(
             })?,
         )?;
     }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x7f45_63d3)?;
+    globals.raw_set(
+        "GetPedSpecificTaskType",
+        lua.create_function(move |_, (handle, index): (Value, Value)| {
+            let handle = slot.call::<i32>(handle)?;
+            let index = slot.call::<i32>(index)?;
+            Ok(entity(read.as_ref(), handle)?
+                .map_or(0, |entity| entity.ped_script_task().specific_type(index)))
+        })?,
+    )?;
 
     let read = world.clone();
     let slot = scalar_argument(lua, 0x48c8_0210)?;
