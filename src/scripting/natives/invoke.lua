@@ -152,10 +152,13 @@ local function invoke_general(hash, ...)
             end
             pointer_count = pointer_count + 1
         elseif expected == "P" and args[index] ~= nil then
-            if kind(args[index]) ~= "table" then
-                native_error(hash, format("arg[%d]: expected pointer", index - 1))
+            if kind(args[index]) == "table" then
+                pointer_count = pointer_count + 1
+            elseif args[index] == false or args[index] == 0 then
+                args[index] = nil
+            else
+                native_error(hash, format("arg[%d]: expected pointer, got non-zero integer", index - 1))
             end
-            pointer_count = pointer_count + 1
         end
     end
     if not outputs then

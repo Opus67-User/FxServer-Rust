@@ -72,11 +72,7 @@ pub(crate) enum ServerEvent {
         resource: u32,
         operation: PlayerRpcOperation,
     },
-    CreateAreaBlip {
-        resource: u32,
-        token: u32,
-        dimensions: [i32; 5],
-    },
+    Blip(BlipRpc),
     CreateVehicle {
         target: u16,
         resource: u32,
@@ -122,6 +118,54 @@ impl PlayerRpcOperation {
             }
             Self::ClearWantedLevel => {}
         }
+        data
+    }
+}
+
+pub(crate) const BLIP_HANDLE_BASE: u32 = 0x100_0000;
+pub(crate) const MAX_BLIP_ENTRIES: usize = 8192;
+
+pub(crate) struct BlipRpc {
+    pub(crate) resource: u32,
+    pub(crate) token: u32,
+    pub(crate) operation: BlipOperation,
+}
+
+pub(crate) enum BlipOperation {
+    Area([i32; 5]),
+    Coordinate([i32; 3]),
+    Entity(u32),
+    Radius([i32; 4]),
+    Sprite(i32),
+    Remove,
+}
+
+impl BlipRpc {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        let hash: u64 = match self.operation {
+            BlipOperation::Area(_) => 0xce5d_0e5e_315d_b238,
+            BlipOperation::Coordinate(_) => 0x5a03_9bb0_bca6_04b6,
+            BlipOperation::Entity(_) => 0x5cde_92c7_02a8_fce7,
+            BlipOperation::Radius(_) => 0x4681_8d79_b1f7_499a,
+            BlipOperation::Sprite(_) => 0xdf73_5600_a469_6daf,
+            BlipOperation::Remove => 0x86a6_5257_0e5f_25dd,
+        };
+        let mut data = Vec::with_capacity(36);
+        data.extend(hash.to_le_bytes());
+        data.extend(self.resource.to_le_bytes());
+        data.extend(self.token.to_le_bytes());
+        let words: &[i32] = match &self.operation {
+            BlipOperation::Area(values) => values,
+            BlipOperation::Coordinate(values) => values,
+            BlipOperation::Radius(values) => values,
+            BlipOperation::Sprite(value) => std::slice::from_ref(value),
+            BlipOperation::Entity(value) => {
+                data.extend(value.to_le_bytes());
+                &[]
+            }
+            BlipOperation::Remove => &[],
+        };
+        data.extend(words.iter().flat_map(|word| word.to_le_bytes()));
         data
     }
 }

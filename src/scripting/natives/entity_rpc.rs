@@ -11,7 +11,7 @@ pub(super) const PED_DECORATION_HASH: i64 = 0x7055_9ac7;
 pub(super) const VEHICLE_PLATE_HASH: i64 = 0x400f_9556;
 
 const FIRST_ENTITY_HANDLE: i32 = 0x2_0000;
-const MAX_RPC_WORDS: usize = 14;
+pub(super) const MAX_RPC_WORDS: usize = 14;
 pub(super) const PLAY_ANIMATION_HASH: i64 = 0x5ab5_52c6;
 pub(super) const PLAY_ADVANCED_ANIMATION_HASH: i64 = 0x3dde_b0e6;
 
@@ -456,29 +456,6 @@ end
         ));
     }
 
-    let world = world.clone();
-    let send = send.cloned();
-    let scalar = scalar_argument(lua, 0x6228_f159)?;
-    let add_blip = lua.create_function(move |_, args: MultiValue| {
-        let [x, y, z, width, height, ..] = words(args, &scalar, 5)?;
-        let (Some(world), Some(send)) = (&world, &send) else {
-            return Ok(0);
-        };
-        let Ok(permit) = send.try_reserve() else {
-            return Ok(0);
-        };
-        let Some(token) = world.reserve_blip_token() else {
-            return Ok(0);
-        };
-        permit.send(ServerEvent::CreateAreaBlip {
-            resource,
-            token,
-            dimensions: [x, y, z, width, height],
-        });
-        Ok(token + 0x100_0000)
-    })?;
-    globals.raw_set("AddBlipForArea", add_blip.clone())?;
-    globals.raw_set("N_0xce5d0e5e315db238", add_blip)?;
     Ok(())
 }
 
@@ -699,7 +676,7 @@ end
     .call((dispatch, VEHICLE_PLATE_HASH))
 }
 
-fn entity_handle(world: &ScriptWorld, handle: i32) -> Option<i32> {
+pub(super) fn entity_handle(world: &ScriptWorld, handle: i32) -> Option<i32> {
     if handle >= FIRST_ENTITY_HANDLE {
         Some(handle)
     } else {
@@ -707,7 +684,11 @@ fn entity_handle(world: &ScriptWorld, handle: i32) -> Option<i32> {
     }
 }
 
-fn words(args: MultiValue, scalar: &Function, limit: usize) -> mlua::Result<[i32; MAX_RPC_WORDS]> {
+pub(super) fn words(
+    args: MultiValue,
+    scalar: &Function,
+    limit: usize,
+) -> mlua::Result<[i32; MAX_RPC_WORDS]> {
     let mut output = [0; MAX_RPC_WORDS];
     let mut slots = output[..limit].iter_mut();
     for argument in args.into_iter().take(limit) {

@@ -27,8 +27,9 @@ use super::{
         state_bags::{SentBags, ingress as state_bag_ingress},
     },
     script_events::{
-        ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay, GameEvents,
-        IncomingEvent, ResourceEventDecision, ServerEvent, split_client_event,
+        BlipOperation, ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay,
+        GameEvents, IncomingEvent, MAX_BLIP_ENTRIES, ResourceEventDecision, ServerEvent,
+        split_client_event,
     },
     sessions::{PeerStatistics, PlayerSnapshot, PlayerUpdate, Sessions},
 };
@@ -197,11 +198,17 @@ struct GameHost {
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
     deferred_entity_rpcs: VecDeque<EntityRpc>,
-    area_blips: Vec<Packet>,
+    blip_replays: BTreeMap<u32, BlipReplay>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     convars: Option<ReplicatedConvars>,
     trace_enabled: bool,
     next_latent_event: u64,
+}
+
+#[derive(Default)]
+struct BlipReplay {
+    creation: Option<Packet>,
+    sprite: Option<Packet>,
 }
 
 struct ReplicatedConvars {
@@ -351,7 +358,7 @@ impl GameHost {
             host_player: None,
             waiting_order: VecDeque::new(),
             deferred_entity_rpcs: VecDeque::new(),
-            area_blips: Vec::new(),
+            blip_replays: BTreeMap::new(),
             commands,
             convars,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
@@ -521,7 +528,7 @@ impl GameHost {
                     return;
                 };
                 let previous_ped =
-                    (!self.area_blips.is_empty()).then(|| onesync.player_ped(source));
+                    (!self.blip_replays.is_empty()).then(|| onesync.player_ped(source));
                 if let Some(data) = onesync.route(source, payload) {
                     let _ = self
                         .host
@@ -532,8 +539,10 @@ impl GameHost {
                     && let Some(ped) = onesync.player_ped(source)
                     && previous_ped != Some(ped)
                 {
-                    for packet in &self.area_blips {
-                        let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, packet);
+                    for replay in self.blip_replays.values() {
+                        for packet in replay.creation.iter().chain(&replay.sprite) {
+                            let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, packet);
+                        }
                     }
                 }
             } else if kind == packet_type("gameStateNAck") {
@@ -603,18 +612,26 @@ impl GameHost {
                 self.queue_latent_event(target, &name, &payload, bps);
                 return;
             }
-            ServerEvent::CreateAreaBlip {
-                resource,
-                token,
-                dimensions,
-            } => {
-                let mut fields = Vec::with_capacity(36);
-                fields.extend(0xce5d_0e5e_315d_b238_u64.to_le_bytes());
-                fields.extend(resource.to_le_bytes());
-                fields.extend(token.to_le_bytes());
-                fields.extend(dimensions.into_iter().flat_map(i32::to_le_bytes));
-                let packet = message("msgRpcNative", &[&fields]);
-                self.area_blips.push(packet.clone());
+            ServerEvent::Blip(rpc) => {
+                let packet = message("msgRpcNative", &[&rpc.encode()]);
+                let token = rpc.token;
+                match rpc.operation {
+                    BlipOperation::Sprite(_) => {
+                        if self.blip_replays.len() < MAX_BLIP_ENTRIES
+                            || (1..=MAX_BLIP_ENTRIES as u32).contains(&token)
+                            || self.blip_replays.contains_key(&token)
+                        {
+                            self.blip_replays.entry(token).or_default().sprite =
+                                Some(packet.clone());
+                        }
+                    }
+                    BlipOperation::Remove => {
+                        self.blip_replays.remove(&token);
+                    }
+                    _ => {
+                        self.blip_replays.entry(token).or_default().creation = Some(packet.clone())
+                    }
+                }
                 (None, packet)
             }
             ServerEvent::CreateVehicle {
@@ -1581,6 +1598,7 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 
 #[cfg(test)]
 mod tests {
+    mod blips;
     mod entity_attachment;
     mod entity_physics;
     mod ped_animation;

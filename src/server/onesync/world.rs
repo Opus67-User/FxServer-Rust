@@ -11,6 +11,8 @@ use super::{
     state_bags::{BagId, BagUpdate, Bags, SentBags, ingress::StateBagPacket},
 };
 
+use crate::server::script_events::MAX_BLIP_ENTRIES;
+
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
 const MAX_PENDING_CLIENT_BAG_WRITES: usize = 256;
@@ -34,7 +36,8 @@ struct SharedWorld {
 pub(super) struct World {
     next_handle: i32,
     next_creation: u64,
-    area_blips: u16,
+    next_blip_token: usize,
+    blip_sprites: BTreeMap<u32, i32>,
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
@@ -56,7 +59,8 @@ impl Default for World {
         Self {
             next_handle: FIRST_HANDLE,
             next_creation: 0,
-            area_blips: 0,
+            next_blip_token: 0,
+            blip_sprites: BTreeMap::new(),
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
             pending_vehicles: BTreeMap::new(),
@@ -1326,14 +1330,38 @@ impl ScriptWorld {
         })
     }
 
+    pub(crate) fn blip_entity_context(&self, handle: i32) -> Option<u32> {
+        let world = self.read();
+        if let Some(entity) = world.handles.get(&handle).and_then(|id| world.entity(*id))
+            && entity.state != CloneState::Removed
+        {
+            return Some(u32::from(entity.object_id));
+        }
+        let (token, _) = world.rpc_pending_vehicle(handle)?;
+        Some(token | 0x8000_0000)
+    }
+
     pub(crate) fn reserve_blip_token(&self) -> Option<u32> {
-        const MAX_AREA_BLIPS: u16 = 8192;
         let mut world = self.read();
-        if world.area_blips == MAX_AREA_BLIPS {
+        if world.next_blip_token == MAX_BLIP_ENTRIES {
             return None;
         }
-        world.area_blips += 1;
-        Some(u32::from(world.area_blips))
+        world.next_blip_token += 1;
+        Some(world.next_blip_token as u32)
+    }
+
+    pub(crate) fn set_blip_sprite(&self, token: u32, sprite: i32) {
+        let mut world = self.read();
+        if world.blip_sprites.len() < MAX_BLIP_ENTRIES
+            || (1..=MAX_BLIP_ENTRIES as u32).contains(&token)
+            || world.blip_sprites.contains_key(&token)
+        {
+            world.blip_sprites.insert(token, sprite);
+        }
+    }
+
+    pub(crate) fn blip_sprite(&self, token: u32) -> i32 {
+        self.read().blip_sprites.get(&token).copied().unwrap_or(0)
     }
 
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {

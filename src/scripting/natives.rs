@@ -1,5 +1,6 @@
 mod administration;
 mod arguments;
+mod blips;
 pub(super) mod build_tasks;
 pub(super) mod colshapes;
 pub(super) mod console_output;

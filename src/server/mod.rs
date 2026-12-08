@@ -26,8 +26,9 @@ pub(crate) use onesync::{
     ScriptWorld, SpawnKind, WorldEvent,
 };
 pub(crate) use script_events::{
-    ClientEvent, ConnectionNotice, ConnectionRequest, EntityRpc, EntityRpcOperation, IncomingEvent,
-    MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, PlayerRpcOperation, ServerEvent,
+    BLIP_HANDLE_BASE, BlipOperation, BlipRpc, ClientEvent, ConnectionNotice, ConnectionRequest,
+    EntityRpc, EntityRpcOperation, IncomingEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD,
+    MAX_LATENT_EVENT_PAYLOAD, PlayerRpcOperation, ServerEvent,
 };
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
