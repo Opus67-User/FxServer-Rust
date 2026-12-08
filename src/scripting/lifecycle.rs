@@ -172,7 +172,7 @@ impl ScriptRuntime {
 
     pub(crate) fn player_dropped(&self, notice: PlayerDrop) {
         self.reset_budgets();
-        if let Some(source) = notice.begin_dispatch() {
+        if let Some(source) = notice.source() {
             self.registry.events.trigger_player_event(
                 b"playerDropped",
                 source,

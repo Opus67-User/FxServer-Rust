@@ -122,8 +122,8 @@ fn encode_ranges(mut ids: &[u16]) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn slot_id(net_id: u16) -> Option<u8> {
-    let offset = u8::try_from(net_id.checked_sub(1)?).ok()?;
+pub(crate) fn slot_id(slot_index: u16) -> Option<u8> {
+    let offset = u8::try_from(slot_index.checked_sub(1)?).ok()?;
     let slot = HIGHEST_SLOT.checked_sub(offset)?;
     slot.checked_sub(u8::from(slot <= RESERVED_SLOT))
 }

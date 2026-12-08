@@ -60,8 +60,8 @@ impl PlayerDrop {
         }
     }
 
-    pub(crate) fn begin_dispatch(&self) -> Option<u16> {
-        self.sessions.begin_drop(&self.player)
+    pub(crate) fn source(&self) -> Option<u16> {
+        self.player.id()
     }
 }
 

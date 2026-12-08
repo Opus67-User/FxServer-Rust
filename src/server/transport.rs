@@ -30,7 +30,7 @@ use super::{
         ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay, GameEvents,
         IncomingEvent, PlayerDrop, ResourceEventDecision, ServerEvent, split_client_event,
     },
-    sessions::{PlayerSnapshot, Sessions},
+    sessions::{ConnectedPlayer, PlayerSnapshot, Sessions},
 };
 use crate::{
     SERVER_START,
@@ -538,9 +538,11 @@ impl GameHost {
             } else if (kind == packet_type(state_bag_ingress::LEGACY)
                 || kind == packet_type(state_bag_ingress::V2))
                 && let Some(state) = self.peers.get_mut(&peer)
+                && let Some(slot) = state.player.as_ref().and_then(|player| player.slot)
             {
                 let decision = onesync.receive_state_bag(
                     source,
+                    slot,
                     &mut state.state_bag_budget,
                     kind == packet_type(state_bag_ingress::LEGACY),
                     body,
@@ -978,16 +980,24 @@ impl GameHost {
         let Some(waiting) = state.waiting.take() else {
             return;
         };
-        let Some((id, name, previous)) =
-            self.sessions
-                .connect_session(state.address, &waiting.guid, &waiting.token)
+        let Some(ConnectedPlayer {
+            id,
+            slot_index,
+            name,
+            previous,
+        }) = self.sessions.connect_session(
+            state.address,
+            &waiting.guid,
+            &waiting.token,
+            self.onesync.is_some(),
+        )
         else {
             self.reject(peer, "Invalid connection token received.");
             return;
         };
 
         let slot = if self.onesync.is_some() {
-            let Some(slot) = control::slot_id(id) else {
+            let Some(slot) = control::slot_id(slot_index) else {
                 self.sessions.disconnect(state.address, id);
                 self.reject(peer, "No OneSync player slot.");
                 return;
@@ -1274,7 +1284,7 @@ impl GameHost {
             return;
         };
         if self.script_events.is_some()
-            && let Some(snapshot) = self.sessions.snapshot_for_peer(player.id, state.address)
+            && let Some(snapshot) = self.sessions.begin_drop(player.id, state.address)
         {
             self.pending_drops.push_back(PlayerDrop::new(
                 self.sessions.clone(),
@@ -2775,7 +2785,7 @@ end)
                 .send(GAME_CHANNEL, &message("msgIQuit", &[]))?;
             second.flush();
             tokio::time::timeout(Duration::from_secs(3), async {
-                while sessions.connected_count() != 1 {
+                while sessions.has_player(2) {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
@@ -2786,7 +2796,7 @@ end)
             let (mut replacement, replacement_peer) =
                 connect_client(address, &replacement_token, 44).await;
             let (_, handshake) = next_kind(&mut replacement, HANDSHAKE).await;
-            assert!(handshake.data()[4..].starts_with(b" 2 "));
+            assert!(handshake.data()[4..].starts_with(b" 3 -1 -1 127 "));
             assert!(
                 tokio::time::timeout(
                     Duration::from_millis(300),
