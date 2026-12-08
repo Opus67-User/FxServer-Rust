@@ -1246,6 +1246,7 @@ pub(super) fn register(
     )?;
     super::entity_rpc::register(lua, globals, world, resource, send.as_ref(), &mut raw)?;
     super::blips::register(lua, globals, world, resource, send.as_ref(), &mut raw)?;
+    super::entity_creation::register(lua, globals, world, resource, send.as_ref(), &mut raw)?;
 
     let world = world.clone();
     let slot = scalar_argument(lua, 0xdd75_460a)?;
@@ -1276,18 +1277,21 @@ pub(super) fn register(
                     return Ok(0);
                 };
                 if send
-                    .try_send(ServerEvent::CreateVehicle {
-                        target,
-                        resource,
-                        token,
-                        model,
-                        transform,
-                        networked,
-                        mission,
-                    })
+                    .try_send(ServerEvent::CreateEntity(
+                        crate::server::EntityCreationRpc {
+                            target: Some(target),
+                            resource,
+                            token,
+                            model,
+                            operation: crate::server::EntityCreation::Vehicle {
+                                transform,
+                                flags: [networked, mission],
+                            },
+                        },
+                    ))
                     .is_err()
                 {
-                    world.release_vehicle(token);
+                    world.release_creation(token);
                     return Ok(0);
                 }
                 Ok(handle)

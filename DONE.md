@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 367 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 370 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -138,6 +138,7 @@ claiming an item.
 - [x] Port ten named and hash train state queries. Match 100 Lua results on FXServer 38781 with an admitted OneSync peer. [Train state queries](docs/onesync-server-entities.md#train-state-queries)
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 - [x] Add six named and hash bindings for server-created blips. Match 19 Lua checks and nine normalized broadcast packets per peer against FXServer 38781. Verify replay of five shared packets and target-token removal in Rust. [Blip comparison](docs/onesync-lua-gameplay.md#server-created-blips)
+- [x] Add named and hash bindings for object and ped creation. Six normalized Lua records and two creation RPC packets matched FXServer 38781 with two admitted peers. Both client-assisted handles resolved to the clones carrying their creation tokens. [Creation comparison](docs/onesync-server-entities.md#object-and-ped-creation)
 
 ### State bags
 
@@ -214,7 +215,10 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `CreateColshapePolygon`
 - [x] `CreateColshapeRectangle`
 - [x] `CreateColshapeSphere`
+- [x] `CreateObject`
 - [x] `CreateObjectNoOffset`
+- [x] `CreatePed`
+- [x] `CreatePedInsideVehicle`
 - [x] `CreateVehicle`
 - [x] `CreateVehicleServerSetter`
 - [x] `DeleteColshape`
