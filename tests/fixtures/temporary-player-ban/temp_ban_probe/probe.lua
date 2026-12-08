@@ -1,0 +1,15 @@
+RegisterCommand('observe_temp_ban', function(observer, args)
+    local player = args[1]
+    local named = TempBanPlayer(player, 'Named LAN probe')
+    local immediately = DoesPlayerExist(player)
+    SetTimeout(1500, function()
+        local beforeHash = DoesPlayerExist(player)
+        local hashed = Citizen.InvokeNative(0x1e35dbba, player, 'Hash LAN probe')
+        SetTimeout(1200, function()
+            local atEnd = DoesPlayerExist(player)
+            TriggerClientEvent('temporary_ban:observed', observer, named, hashed, immediately, beforeHash, atEnd)
+            print(('TEMP-BAN|%s|%s|%s|%s|%s'):format(
+                tostring(named), tostring(hashed), tostring(immediately), tostring(beforeHash), tostring(atEnd)))
+        end)
+    end)
+end, false)

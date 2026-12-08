@@ -534,6 +534,25 @@ fn drive_player_administration(tcp: SocketAddr, udp: SocketAddr) -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated stock FXServer with the temporary ban fixture"]
+fn drives_stock_lan_temporary_ban() -> Result<()> {
+    let endpoint: SocketAddr = std::env::var("FX_TEMP_BAN_ADDRESS")?.parse()?;
+    ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
+    let guid = 600_000 + u64::from(std::process::id()) * 2;
+    let mut observer = PlayerPeer::connect(endpoint, endpoint, guid)?;
+    observer.claim_legacy_host()?;
+    let player = PlayerPeer::connect(endpoint, endpoint, guid + 1)?;
+    observer.send(&format!("observe_temp_ban {}", player.id))?;
+    let result: (bool, bool, i32, i32, i32) =
+        observer.wait_player_event(b"temporary_ban:observed\0", |_| true)?;
+    assert_eq!(result, (false, false, 1, 1, 1));
+    wait_player_status(endpoint, |players| {
+        players.iter().any(|entry| entry["id"] == player.id)
+    })?;
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an isolated FXServer instance with the player administration fixture"]
 fn drives_stock_player_administration() -> Result<()> {
     drive_player_administration(
