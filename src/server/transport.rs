@@ -30,7 +30,7 @@ use super::{
         ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay, GameEvents,
         IncomingEvent, ResourceEventDecision, ServerEvent, split_client_event,
     },
-    sessions::{PlayerSnapshot, Sessions},
+    sessions::{PlayerSnapshot, PlayerUpdate, Sessions},
 };
 use crate::{
     SERVER_START,
@@ -139,6 +139,7 @@ impl Transport {
                 _ = tick.tick() => game.update_peers(metrics.as_ref()),
                 event = game.next_server_event() => {
                     if let Some(event) = event {
+                        game.update_player_administration();
                         game.send_server_event(event);
                     } else {
                         game.script_events = None;
@@ -154,6 +155,7 @@ impl Transport {
                 }) => result.context("cannot wait on game UDP socket")?,
                 _ = shutdown.changed() => {
                     if let Some(reason) = shutdown.borrow().as_ref() {
+                        game.update_player_administration();
                         game.shutdown(reason);
                     }
                     return Ok(());
@@ -272,6 +274,7 @@ struct WaitingConnection {
 
 struct Player {
     id: u16,
+    identity: PlayerSnapshot,
     name: String,
     slot: Option<u8>,
 }
@@ -344,6 +347,7 @@ impl GameHost {
 
     fn service(&mut self) -> Result<()> {
         self.host.socket_mut().receive_budget = SERVICE_BUDGET;
+        self.update_player_administration();
         for _ in 0..SERVICE_BUDGET {
             let Some(event) = self.host.service().context("ENet game transport failed")? else {
                 break;
@@ -412,6 +416,7 @@ impl GameHost {
             return;
         };
         if !self.sessions.touch(state.address, player.id) {
+            self.update_player_administration();
             self.disconnect(peer);
             return;
         }
@@ -964,7 +969,7 @@ impl GameHost {
         let Some(waiting) = state.waiting.take() else {
             return;
         };
-        let Some((id, name, previous)) =
+        let Some((identity, name, previous)) =
             self.sessions
                 .connect_session(state.address, &waiting.guid, &waiting.token)
         else {
@@ -972,6 +977,7 @@ impl GameHost {
             return;
         };
 
+        let id = identity.net_id();
         let slot = if self.onesync.is_some() {
             let Some(slot) = control::slot_id(id) else {
                 self.sessions.disconnect(state.address, id);
@@ -982,7 +988,12 @@ impl GameHost {
         } else {
             None
         };
-        state.player = Some(Player { id, name, slot });
+        state.player = Some(Player {
+            id,
+            identity,
+            name,
+            slot,
+        });
         state.last_packet = Instant::now();
         let ping = self.host.peer(peer).round_trip_time();
         self.sessions
@@ -1026,10 +1037,15 @@ impl GameHost {
     }
 
     fn reject(&mut self, peer: PeerID, reason: &str) {
+        self.send_error(peer, reason.as_bytes());
+        self.disconnect(peer);
+    }
+
+    fn send_error(&self, peer: PeerID, reason: &[u8]) {
         if let Some(state) = self.peers.get(&peer) {
             let mut error = OOB_PREFIX.to_vec();
             error.extend_from_slice(b"error ");
-            error.extend_from_slice(reason.as_bytes());
+            error.extend_from_slice(reason);
             self.host.socket().send_datagram(
                 EndpointPeer {
                     remote: state.address,
@@ -1038,7 +1054,50 @@ impl GameHost {
                 &error,
             );
         }
-        self.disconnect(peer);
+    }
+
+    fn update_player_administration(&mut self) {
+        let updates = self.sessions.take_player_updates();
+        if updates.is_empty() {
+            return;
+        }
+        for update in updates {
+            match update {
+                PlayerUpdate::Renamed {
+                    player,
+                    old_name,
+                    name,
+                    resource,
+                } => {
+                    let Some(current) = self.peers.values_mut().find_map(|peer| {
+                        peer.player
+                            .as_mut()
+                            .filter(|current| current.identity.same_session(&player))
+                    }) else {
+                        continue;
+                    };
+                    let args = rmp_serde::to_vec(&(current.id, old_name, &name, resource))
+                        .expect("player fields serialize to MessagePack");
+                    current.name = name;
+                    self.broadcast(&client_event(b"onPlayerNameChanged\0", &args));
+                }
+                PlayerUpdate::Dropped { player, reason } => {
+                    let peer = self.peers.iter().find_map(|(&peer, state)| {
+                        state
+                            .player
+                            .as_ref()
+                            .is_some_and(|current| current.identity.same_session(&player))
+                            .then_some(peer)
+                    });
+                    if let Some(peer) = peer {
+                        self.send_error(peer, &reason);
+                        self.disconnect(peer);
+                    }
+                    self.sessions.release_dropped_slot(&player);
+                }
+            }
+        }
+        self.host.flush();
     }
 
     fn shutdown(&mut self, reason: &str) {

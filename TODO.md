@@ -104,7 +104,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `DoesPlayerOwnSku`
 - [ ] `DoesPlayerOwnSkuExt`
 - [ ] `DoesTrainStopAtStations`
-- [ ] `DropPlayer`
 - [ ] `FlagServerAsPrivate`
 
 </details>
@@ -248,7 +247,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `SetPlayerControl`
 - [ ] `SetPlayerInvincible`
 - [ ] `SetPlayerModel`
-- [ ] `SetPlayerName`
 - [ ] `SetPlayerWantedLevel`
 - [ ] `SetVehicleAlarm`
 - [ ] `SetVehicleBodyHealth`

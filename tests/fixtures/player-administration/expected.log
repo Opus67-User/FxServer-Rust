@@ -1,0 +1,34 @@
+PLAYER-ADMIN|ready|
+PLAYER-ADMIN|connecting-before|string:Administration Probe|string:Administration Probe
+PLAYER-ADMIN|connecting-drop|boolean:false
+PLAYER-ADMIN|connecting-rename|number:1
+PLAYER-ADMIN|connecting-after|string:Pending Probe
+PLAYER-ADMIN|rename-event|string:number|string:Administration Probe|string:Pending Probe|string:player_admin_probe
+PLAYER-ADMIN|connecting-before|string:Administration Probe|string:Administration Probe
+PLAYER-ADMIN|connecting-drop|boolean:false
+PLAYER-ADMIN|connecting-rename|number:1
+PLAYER-ADMIN|connecting-after|string:Pending Probe
+PLAYER-ADMIN|rename-event|string:number|string:Administration Probe|string:Pending Probe|string:player_admin_probe
+PLAYER-ADMIN|rename-missing|boolean:false
+PLAYER-ADMIN|rename-empty|boolean:false
+PLAYER-ADMIN|rename-identical|boolean:false
+PLAYER-ADMIN|rename-long|number:1
+PLAYER-ADMIN|rename-long-read|number:202|boolean:true
+PLAYER-ADMIN|rename-invalid|number:1
+PLAYER-ADMIN|rename-invalid-read|number:5|boolean:true
+PLAYER-ADMIN|rename-named|number:1
+PLAYER-ADMIN|rename-named-read|string:Named Probe
+PLAYER-ADMIN|rename-hash|number:1
+PLAYER-ADMIN|rename-hash-read|string:Hash Probe
+PLAYER-ADMIN|rename-event|string:number|string:Pending Probe|string:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx�|string:player_admin_probe
+PLAYER-ADMIN|rename-event|string:number|string:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx�|string:A�B|string:player_admin_probe
+PLAYER-ADMIN|rename-event|string:number|string:A�B|string:Named Probe|string:player_admin_probe
+PLAYER-ADMIN|rename-event|string:number|string:Named Probe|string:Hash Probe|string:player_admin_probe
+PLAYER-ADMIN|drop-missing|boolean:false
+PLAYER-ADMIN|drop-event|string:number|string:Named reason|string:player_admin_probe|number:1|string:Hash Probe
+PLAYER-ADMIN|drop-reentrant|number:2146290430
+PLAYER-ADMIN|drop-named|number:2146290430
+PLAYER-ADMIN|drop-after|boolean:false|nil:nil
+PLAYER-ADMIN|drop-event|string:number|string:Dropped.|string:player_admin_probe|number:1|string:Pending Probe
+PLAYER-ADMIN|drop-hash|number:2146290430
+PLAYER-ADMIN|done|boolean:false

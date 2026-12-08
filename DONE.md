@@ -112,6 +112,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Negotiate 13-bit or opt-in 16-bit object IDs in the fixed-slot local OneSync mode. Verify HTTP admission, object grants, client clones, and acknowledgments with ENet peers. [Mode and packet widths](docs/onesync-wire.md#mode-and-packet-widths)
 - [x] Run the built-in outfit replication probe on two GTA V Legacy 3889 clients. Both clients observed the same model, component, drawable, and texture. [Outfit replication](docs/local-onesync.md#outfit-replication)
 - [x] Implement the roster queries `GetNumPlayerIndices`, `GetPlayerFromIndex`, `DoesPlayerExist`, and `GetPlayerName` by name and hash. [Player roster](docs/native-compatibility.md#player-roster)
+- [x] Rename and drop players through named and hash natives and publish the resulting Lua and transport notifications. [Player administration](docs/native-compatibility.md#player-administration)
 - [x] Read the connected player's GUID and TCP endpoint by name and hash. [Player identity queries](docs/native-compatibility.md#player-identity-queries)
 - [x] Read actual ENet round-trip time, last received message age, and online time by name and hash. [Player connection metrics](docs/native-compatibility.md#player-connection-metrics)
 - [x] Expose the validated loopback endpoint as the player IP identifier, with indexed and typed lookups by name and hash. [Player session identifiers](docs/native-compatibility.md#player-session-identifiers)
@@ -199,6 +200,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `DoesColshapeExist`
 - [x] `DoesEntityExist`
 - [x] `DoesPlayerExist`
+- [x] `DropPlayer`
 - [x] `DuplicateFunctionReference`
 - [x] `EnableEnhancedHostSupport`
 - [x] `EndFindKvp`
@@ -388,6 +390,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `SetMapName`
 - [x] `SetPedHairTint`
 - [x] `SetPlayerCullingRadius`
+- [x] `SetPlayerName`
 - [x] `SetPlayerRoutingBucket`
 - [x] `SetResourceKvp`
 - [x] `SetResourceKvpFloat`
