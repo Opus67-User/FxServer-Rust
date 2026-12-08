@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Once};
 
 use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
 
@@ -211,6 +211,30 @@ pub(super) fn register(
         ("GetVehicleHornType", 0xdea4_9773, |entity| {
             entity.appearance.horn
         }),
+        ("GetLandingGearState", 0xa6f0_2670, |entity| {
+            i32::from(entity.flags.aircraft.landing_gear)
+        }),
+        ("GetHeliBodyHealth", 0xa886_495d, |entity| {
+            if entity.net_type == 4 {
+                entity.health.heli.body
+            } else {
+                1000
+            }
+        }),
+        ("GetHeliGasTankHealth", 0xd4ec_7858, |entity| {
+            if entity.net_type == 4 {
+                entity.health.heli.gas_tank
+            } else {
+                1000
+            }
+        }),
+        ("GetHeliEngineHealth", 0xa0fa_0354, |entity| {
+            if entity.net_type == 4 {
+                entity.health.heli.engine
+            } else {
+                1000
+            }
+        }),
         ("GetVehicleTotalRepairs", 0x9963_d5f9, |entity| {
             i32::from(entity.health.repairs)
         }),
@@ -254,6 +278,20 @@ pub(super) fn register(
             entity.flags.owned_by_player
         }),
         ("IsPedAPlayer", 0x4047_94ca, |entity| entity.player),
+        (
+            "GetHeliDisableExplodeFromBodyDamage",
+            0x82af_c0a3,
+            |entity| entity.health.heli.disable_body_explosion,
+        ),
+        ("GetIsHeliEngineRunning", 0x3efe_38d1, |entity| {
+            entity.net_type == 4 && !entity.flags.aircraft.engine_off
+        }),
+        ("IsHeliTailBoomBreakable", 0x23e4_6bd7, |entity| {
+            entity.health.heli.boom_breakable
+        }),
+        ("IsHeliTailBoomBroken", 0x2c59_f987, |entity| {
+            entity.health.heli.boom_broken
+        }),
         ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
             entity.flags.doors.siren
         }),
@@ -389,6 +427,38 @@ pub(super) fn register(
         }),
         ("GetVehiclePetrolTankHealth", 0xe415_95ce, |entity| {
             entity.health.petrol_tank as f32
+        }),
+        ("GetHeliPitchControl", 0x1944_ac95, |entity| {
+            entity.flags.aircraft.pitch
+        }),
+        ("GetHeliRollControl", 0x1294_8de9, |entity| {
+            entity.flags.aircraft.roll
+        }),
+        ("GetHeliThrottleControl", 0x8e86_238d, |entity| {
+            entity.flags.aircraft.throttle
+        }),
+        ("GetHeliYawControl", 0x8fdc_0768, |entity| {
+            entity.flags.aircraft.yaw
+        }),
+        ("GetHeliMainRotorHealth", 0xf01e_2aab, |entity| {
+            entity.health.heli.main_rotor as f32
+        }),
+        ("GetHeliRearRotorHealth", 0x33ee_6e2b, |entity| {
+            entity.health.heli.rear_rotor as f32
+        }),
+        (
+            "GetHeliTailRotorHealth",
+            0xa41b_c13d,
+            deprecated_tail_rotor_health,
+        ),
+        ("GetHeliMainRotorDamageScale", 0x0c37_d668, |entity| {
+            entity.health.heli.main_damage
+        }),
+        ("GetHeliRearRotorDamageScale", 0xc401_61e2, |entity| {
+            entity.health.heli.rear_damage
+        }),
+        ("GetHeliTailRotorDamageScale", 0x2223_9130, |entity| {
+            entity.health.heli.tail_damage
         }),
         ("GetVehicleBodyHealth", 0x2b2f_cc28, |entity| {
             entity.health.body as f32
@@ -895,6 +965,14 @@ fn model_hash(slot: &mlua::Function, model: Value) -> mlua::Result<u32> {
         ),
         other => slot.call::<i32>(other)? as u32,
     })
+}
+
+fn deprecated_tail_rotor_health(entity: ScriptEntity) -> f32 {
+    static WARNING: Once = Once::new();
+    WARNING.call_once(|| {
+        eprintln!("Warning: [natives] GET_HELI_TAIL_ROTOR_HEALTH is deprecated because there is no tail motor. Use GET_HELI_REAR_ROTOR_HEALTH instead.");
+    });
+    entity.health.heli.rear_rotor as f32
 }
 
 fn int(value: i32) -> Value {
