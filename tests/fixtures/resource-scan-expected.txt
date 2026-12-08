@@ -1,0 +1,7 @@
+RESOURCE-SCAN|named-return|false
+RESOURCE-SCAN|named|2|0|0|true|scan probe|legacy probe|1|outdated_manifest|warning
+RESOURCE-SCAN|hash-return|false
+RESOURCE-SCAN|hash|2|0|0|true|scan probe|legacy probe|1|outdated_manifest|warning
+RESOURCE-SCAN|missing|0|0
+RESOURCE-SCAN|outside|0|scan_failed
+RESOURCE-SCAN|done

@@ -75,6 +75,7 @@ impl ScriptRuntime {
         let (outbound_reply, outbound_replies) = mpsc::unbounded_channel();
         let registry = Rc::new(ScriptResources::new(
             catalog,
+            config,
             sessions,
             Arc::clone(&state),
             server_events,
@@ -206,6 +207,12 @@ impl ScriptRuntime {
                 .chain((!self.notifications.is_empty()).then_some(time))
                 .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
                 .chain(self.registry.http.pending().then_some(time + TICK))
+                .chain(
+                    self.registry
+                        .resource_scans
+                        .pending()
+                        .then_some(time + TICK),
+                )
                 .chain(std::iter::once(idle_tick))
                 .chain(
                     crate::config::StartupState::read(&self.state)
@@ -444,6 +451,9 @@ impl ScriptRuntime {
         }
         let now = Instant::now();
         self.dispatch_colshape_events(now);
+        self.registry
+            .resource_scans
+            .deliver(&self.registry.references);
         for resource in &self.resources {
             let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
             let _span = crate::profiler::resource(&self.state, &resource.name, "tick");

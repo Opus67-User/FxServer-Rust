@@ -17,6 +17,7 @@ pub(super) mod players;
 mod profiler;
 pub(super) mod references;
 mod resource_files;
+pub(super) mod resource_scan;
 mod resources;
 mod runtime;
 #[cfg(test)]
@@ -95,6 +96,13 @@ pub(super) fn register(
         &resources.references,
     )?;
     let [(_, get_reference), ..] = &reference_helpers;
+    let scan_raw = resource_scan::register(
+        lua,
+        &globals,
+        Rc::clone(&resources.resource_scans),
+        Rc::clone(&resources.references),
+        get_reference,
+    )?;
     let (register_command_raw, register_console_raw) =
         administration::register(lua, &globals, resource, &resources, get_reference)?;
     let http_raw = http::register(
@@ -132,6 +140,7 @@ pub(super) fn register(
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
         (structured_trace::HASH, structured_trace_raw),
+        (resource_scan::HASH, scan_raw),
         (convar_listeners::ADD_HASH, add_listener_raw),
         (build_tasks::HASH, build_factory_raw),
         (administration::REGISTER, register_command_raw),

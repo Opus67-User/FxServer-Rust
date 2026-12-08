@@ -1348,6 +1348,37 @@ the prefixed Lua records and the HTTP resource membership at each phase.
 These runs exercise the Lua vector and callable wire values. Full CfxLua
 primitive behavior remains pending.
 
+### Asynchronous resource discovery from Lua
+
+`ScanResourceRoot` and canonical hash `0x636F097F` schedule an isolated
+scan and return one Lua boolean `false`. A callback receives counters,
+resource paths and manifest metadata, and structured diagnostics. Scanning
+does not start resources or refresh the running registry. The Rust scanner
+only reads within the configured resources directory and delivers callbacks
+on the owning Lua runtime. It limits each scan to 1,024 directory entries
+and 4 MiB of manifest metadata, with up to four concurrent scans.
+[Pinned scan handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-monitor/src/MonitorScripting.ResourceList.cpp)
+
+The Windows FXServer 38781 gameplay executable exposed the native to an
+ordinary resource. Both entry points returned false before the callback.
+Both callbacks reported a newly discovered resource, its author metadata,
+and a diagnostics array in a simple scan. The stock process crashed during
+ordinary-resource callback testing, including a separate attempt launched
+from a console command. The broader Rust fixture covers legacy manifests,
+warning identifiers, a missing directory, path containment, and nil argument
+errors through `cargo run --locked -- tests/resource-scan.toml`. Those
+results were checked locally and the full stock comparison remains open.
+
+### Unverified listing and ban effects
+
+The Windows FXServer 38781 Lua runtime exposed `FlagServerAsPrivate` and
+`TempBanPlayer` as functions. Their named and hash calls returned false
+when probed with a boolean privacy flag and an invalid player ID respectively.
+The probe did not measure a listing visibility change or a ban applied to an
+admitted player. These two bindings remain pending.
+[Pinned privacy declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/FlagServerAsPrivate.md) ·
+[Pinned ban declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/TempBanPlayer.md)
+
 ## Reproduce the native parity probe
 
 The [native parity probe](../tests/fixtures/native_parity/) exercises server

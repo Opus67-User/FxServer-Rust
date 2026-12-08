@@ -7,6 +7,7 @@ unsafe extern "C-unwind" {
 use super::{arguments::data_metafield, convars::FloatWordBindings};
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
+    (super::resource_scan::HASH, "ScanResourceRoot", "ss", "void"),
     (
         super::convar_listeners::ADD_HASH,
         "AddConvarChangeListener",
