@@ -1,0 +1,10 @@
+TRAIN-DELETE|zero|boolean=false|boolean=false|number=0
+TRAIN-DELETE|ready
+TRAIN-DELETE|engine|boolean=true
+TRAIN-DELETE|caboose|boolean=true
+TRAIN-DELETE|blank|boolean=true
+TRAIN-DELETE|delete_caboose|boolean=false
+TRAIN-DELETE|after_caboose|boolean=false|boolean=false|boolean=true
+TRAIN-DELETE|delete_blank|boolean=false
+TRAIN-DELETE|after_blank|boolean=false|boolean=false|boolean=false
+TRAIN-DELETE|done

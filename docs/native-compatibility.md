@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **343 of 385** canonical natives in
-the Lua runtime. The other 42 are pending.
+The Rust server has named Lua bindings for **344 of 385** canonical natives in
+the Lua runtime. The other 41 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -70,6 +70,7 @@ entry is marked.
 | `GetEntityAttachedTo` | Resolves the attachment target to a live script handle. [Entity attachment comparison](onesync-lua-gameplay.md#entity-attachment-query) |
 | `GetPedRelationshipGroupHash` | Reads the signed relationship-group hash from the accepted ped AI node. [Ped relationship group comparison](onesync-lua-gameplay.md#ped-relationship-group-query) |
 | `HasEntityBeenMarkedAsNoLongerNeeded` | Read the ambient population type and pending removal state. [Entity release comparison](onesync-server-entities.md#entity-release-state-query) |
+| `DeleteTrain` | Removes the linked train from the OneSync registry. [Linked train deletion](onesync-server-entities.md#linked-train-deletion) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 

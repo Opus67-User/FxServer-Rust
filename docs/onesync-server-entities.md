@@ -81,8 +81,7 @@ It compared both named and hash calls, including link resolution, positive
 and negative cruise speed, and changes to direction and station stopping.
 The fixture logs link results as network IDs to compare script handles
 allocated independently by each server. Rust matched with both 13-bit and
-16-bit clone IDs. GTA V client behavior and train chain removal and migration
-remain open.
+16-bit clone IDs. GTA V client behavior and train chain migration remain open.
 
 Install the [`native_train_state` fixture](../tests/fixtures/onesync-train-state/native_train_state/)
 on both servers and use GTA V build 3889 with OneSync enabled. Use LAN mode
@@ -94,6 +93,31 @@ driver uses the clone ID width advertised during admission. Compare the
 $env:FX_TRAIN_STATE_ADDRESS = '127.0.0.1:41633'
 cargo test --locked drives_train_state_comparison_peer -- --ignored
 ```
+
+## Linked train deletion
+
+`DeleteTrain` is available by Lua name and hash `0x523ba3da`. The
+server marks the supplied entity for removal. A linked train resolves
+its engine and follows the backward carriage chain. It stops at a
+missing link or an already visited object ID. A train without a usable
+engine link still removes the starting carriage. Both entry points
+return boolean false under the default Lua result mode.
+
+The [fixture and stock capture](../tests/fixtures/onesync-train-deletion/)
+matched eight Lua rows and two markers on Windows FXServer 38781 and
+Rust with both clone ID widths. An admitted ENet peer created a
+linked engine and caboose and a separate train without its state node.
+Deleting via the caboose removed both linked members. Deleting the
+separate train by hash removed that train as well. The checks observe
+server registry removal. GTA V rendering, chain migration, and the
+train-specific rules of `DeleteEntity` remain separate.
+
+Run the fixture as `train_deletion_probe` with the same loopback and
+build settings as the train query comparison. Set
+`onesync_distanceCulling false` on stock, then point
+`FX_TRAIN_STATE_ADDRESS` at each listener and run
+`cargo test --locked drives_train_deletion_comparison_peer -- --ignored`.
+Compare the ordered `TRAIN-DELETE|` rows.
 
 ## Boat condition queries
 
