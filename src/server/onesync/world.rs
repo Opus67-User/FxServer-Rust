@@ -963,6 +963,10 @@ impl ScriptWorld {
         entries.into_iter().map(|(_, handle)| handle).collect()
     }
 
+    pub(crate) fn has_rpc_context(&self, handle: i32) -> bool {
+        self.rpc_target(handle).is_some()
+    }
+
     pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
         let world = self.read();
         if let Some(id) = world.handles.get(&handle)

@@ -97,6 +97,16 @@ pub(crate) enum EntityRpcOperation {
     Freeze(bool),
     PedDecoration([i32; 2]),
     PedHairTint([i32; 2]),
+    VehicleAlarm(bool),
+    VehicleBodyHealth(f32),
+    VehicleColourCombination(i32),
+    VehicleColours([i32; 2]),
+    VehicleCustomPrimaryColour([i32; 3]),
+    VehicleCustomSecondaryColour([i32; 3]),
+    VehicleDirtLevel(f32),
+    VehicleDoorBroken(i32, bool),
+    VehicleDoorsLocked(i32),
+    VehicleNumberPlateText(Vec<u8>),
 }
 
 impl EntityRpcOperation {
@@ -109,6 +119,16 @@ impl EntityRpcOperation {
             Self::Freeze(_) => 0x428c_a6db_d109_4446,
             Self::PedDecoration(_) => 0x5f5d_1665_e352_a839,
             Self::PedHairTint(_) => 0x4cff_c654_54c9_3a49,
+            Self::VehicleAlarm(_) => 0xcde5_e70c_1ddb_954c,
+            Self::VehicleBodyHealth(_) => 0xb77d_05ac_8c78_aadb,
+            Self::VehicleColourCombination(_) => 0x33e8_cd33_22e2_fe31,
+            Self::VehicleColours(_) => 0x4f1d_4be3_a7f2_4601,
+            Self::VehicleCustomPrimaryColour(_) => 0x7141_766f_91d1_5bea,
+            Self::VehicleCustomSecondaryColour(_) => 0x36ce_d73b_fed8_9754,
+            Self::VehicleDirtLevel(_) => 0x79d3_b596_fe44_ee8b,
+            Self::VehicleDoorBroken(..) => 0xd4d4_f6a4_ab57_5a33,
+            Self::VehicleDoorsLocked(_) => 0xb664_292e_aecf_7fa6,
+            Self::VehicleNumberPlateText(_) => 0x95a8_8f0b_409c_da47,
         };
         let mut data = Vec::with_capacity(33);
         data.extend(hash.to_le_bytes());
@@ -120,7 +140,9 @@ impl EntityRpcOperation {
                 data.extend(position.into_iter().flat_map(f32::to_le_bytes));
                 data.extend(flags.map(u8::from));
             }
-            Self::Heading(heading) => data.extend(heading.to_le_bytes()),
+            Self::Heading(value)
+            | Self::VehicleBodyHealth(value)
+            | Self::VehicleDirtLevel(value) => data.extend(value.to_le_bytes()),
             Self::Rotation(euler, order, check) => {
                 data.extend(euler.into_iter().flat_map(f32::to_le_bytes));
                 data.extend(order.to_le_bytes());
@@ -129,9 +151,26 @@ impl EntityRpcOperation {
             Self::Velocity(velocity) => {
                 data.extend(velocity.into_iter().flat_map(f32::to_le_bytes))
             }
-            Self::Freeze(frozen) => data.push(u8::from(frozen)),
-            Self::PedDecoration(values) | Self::PedHairTint(values) => {
+            Self::Freeze(value) | Self::VehicleAlarm(value) => data.push(u8::from(value)),
+            Self::PedDecoration(values)
+            | Self::PedHairTint(values)
+            | Self::VehicleColours(values) => {
                 data.extend(values.into_iter().flat_map(i32::to_le_bytes));
+            }
+            Self::VehicleColourCombination(value) | Self::VehicleDoorsLocked(value) => {
+                data.extend(value.to_le_bytes())
+            }
+            Self::VehicleCustomPrimaryColour(values)
+            | Self::VehicleCustomSecondaryColour(values) => {
+                data.extend(values.into_iter().flat_map(i32::to_le_bytes));
+            }
+            Self::VehicleDoorBroken(door, detach) => {
+                data.extend(door.to_le_bytes());
+                data.push(u8::from(detach));
+            }
+            Self::VehicleNumberPlateText(text) => {
+                data.extend((text.len() as u16).to_le_bytes());
+                data.extend(text);
             }
         }
         data

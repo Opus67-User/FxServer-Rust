@@ -1820,8 +1820,123 @@ mod tests {
         assert_eq!(body, expected);
     }
 
+    async fn expect_vehicle_setters(client: &mut Host<StdUdpSocket>, resource: u32, context: u32) {
+        let body_health = 725.5_f32.to_le_bytes();
+        let dirt = 8.5_f32.to_le_bytes();
+        let colour_combinations = 7_i32.to_le_bytes();
+        let primary = [18, 52, 86].map(i32::to_le_bytes);
+        let secondary = [101, 67, 33].map(i32::to_le_bytes);
+        let colours = [12, 34].map(i32::to_le_bytes);
+        let door = 2_i32.to_le_bytes();
+        let lock = 3_i32.to_le_bytes();
+        let cases: [(u64, &[&[u8]]); 10] = [
+            (0xcde5_e70c_1ddb_954c, &[&[1]]),
+            (0xb77d_05ac_8c78_aadb, &[&body_health]),
+            (0x33e8_cd33_22e2_fe31, &[&colour_combinations]),
+            (0x4f1d_4be3_a7f2_4601, &[&colours[0], &colours[1]]),
+            (
+                0x7141_766f_91d1_5bea,
+                &[&primary[0], &primary[1], &primary[2]],
+            ),
+            (
+                0x36ce_d73b_fed8_9754,
+                &[&secondary[0], &secondary[1], &secondary[2]],
+            ),
+            (0x79d3_b596_fe44_ee8b, &[&dirt]),
+            (0xd4d4_f6a4_ab57_5a33, &[&door, &[0]]),
+            (0xb664_292e_aecf_7fa6, &[&lock]),
+            (0x95a8_8f0b_409c_da47, &[&[7, 0], b"FX38781"]),
+        ];
+        for (hash, fields) in cases {
+            for _ in 0..2 {
+                expect_rpc(client, hash, resource, context, fields).await;
+            }
+        }
+        for text in [b"125".as_slice(), b"METAMETH", b"TABLE"] {
+            let size = (text.len() as u16).to_le_bytes();
+            expect_rpc(
+                client,
+                0x95a8_8f0b_409c_da47,
+                resource,
+                context,
+                &[&size, text],
+            )
+            .await;
+        }
+    }
+
     #[tokio::test]
-    async fn routes_lua_transform_and_alias_rpcs_over_enet() -> Result<()> {
+    #[ignore = "requires an isolated loopback stock or Rust vehicle RPC fixture"]
+    async fn drives_vehicle_rpc_comparison_peers() -> Result<()> {
+        use anyhow::{Context, ensure};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server: SocketAddr = std::env::var("FX_VEHICLE_RPC_ADDRESS")?.parse()?;
+        ensure!(server.ip().is_loopback(), "fixture is loopback-only");
+        let connect = |guid| async move {
+            let form = format!(
+                "method=initConnect&name=Vehicle+RPC+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
+            );
+            let request = format!(
+                "POST /client HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+                form.len()
+            );
+            let mut connection = tokio::net::TcpStream::connect(server).await?;
+            connection.write_all(request.as_bytes()).await?;
+            let mut response = Vec::new();
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                connection.read_to_end(&mut response),
+            )
+            .await??;
+            let body = response
+                .windows(4)
+                .position(|field| field == b"\r\n\r\n")
+                .context("invalid initConnect response")?;
+            let session: serde_json::Value = serde_json::from_slice(&response[body + 4..])?;
+            let token = session["token"]
+                .as_str()
+                .with_context(|| format!("missing local session token: {}", session["error"]))?;
+            let (mut client, peer) = connect_client(server, token, guid).await;
+            next_kind(&mut client, HANDSHAKE).await;
+            anyhow::Ok((client, peer))
+        };
+        let (mut first, first_peer) = connect(424_251).await?;
+        let (mut second, _) = connect(424_252).await?;
+        let name = b"vehicle_rpc:probe\0";
+        first.peer_mut(first_peer).send(
+            GAME_CHANNEL,
+            &message(
+                pistol::SERVER_EVENT,
+                &[&(name.len() as u16).to_le_bytes(), name, &[0x90]],
+            ),
+        )?;
+        first.flush();
+
+        let (owner, observer, (channel, create)) = tokio::select! {
+            packet = next_kind(&mut first, packet_type("msgRpcNative")) => (&mut first, &mut second, packet),
+            packet = next_kind(&mut second, packet_type("msgRpcNative")) => (&mut second, &mut first, packet),
+        };
+        assert_eq!(channel, GAME_CHANNEL);
+        let resource = rage_hash(b"native_vehicle_rpc".iter().copied());
+        let (_, body) = read_message(create.data()).unwrap();
+        assert_eq!(&body[..8], &0xaf35_d0d2_5830_51b0_u64.to_le_bytes());
+        assert_eq!(&body[8..12], &resource.to_le_bytes());
+        let token = u32::from_le_bytes(body[12..16].try_into().unwrap());
+        expect_vehicle_setters(owner, resource, token | 0x8000_0000).await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                next_kind(observer, packet_type("msgRpcNative"))
+            )
+            .await
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn routes_lua_transform_alias_and_vehicle_rpcs_over_enet() -> Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},
             resources::ResourceCatalog,
@@ -1841,7 +1956,7 @@ mod tests {
             .admit(local.into(), 43, "Second".into())
             .map_err(anyhow::Error::msg)?;
         let (incoming, _client_events) = mpsc::channel(16);
-        let (server_events, outgoing) = mpsc::channel(16);
+        let (server_events, outgoing) = mpsc::channel(64);
         let world = ScriptWorld::default();
         let mut onesync = OneSync::for_test(3);
         onesync.set_script_world(world.clone());
@@ -1917,7 +2032,9 @@ mod tests {
         let script = probe.join("probe.lua");
         fs::write(
             &script,
-            r#"
+            [
+                include_str!("../../tests/fixtures/onesync-vehicle-rpc/native_vehicle_rpc/server.lua"),
+                r#"
 local player = 1
 local vehicle = NetworkGetEntityFromNetworkId(2)
 assert(vehicle ~= 0)
@@ -1928,10 +2045,13 @@ assert(FreezeEntityPosition(vehicle, true) == false)
 assert(SetEntityHeading(vehicle, 32) == false)
 assert(SetEntityHeading(-1, 180.0) == false)
 assert(SetEntityHeading(0x2ffff, 180.0) == false)
+run_cases("live", vehicle)
 local pending = CreateVehicle('blista', 0.0, 0.0, 0.0, 0.0, true, true)
 assert(pending ~= 0)
 assert(SetEntityHeading(pending, 125.5) == false)
 "#,
+            ]
+            .concat(),
         )?;
         let catalog = ResourceCatalog::discover(directory.path())?;
         let mut config = ServerConfig::default();
@@ -1998,6 +2118,7 @@ assert(SetEntityHeading(pending, 125.5) == false)
             &[&32_u32.to_le_bytes()],
         )
         .await;
+        expect_vehicle_setters(&mut owner, resource, 2).await;
         let (channel, create) = next_kind(&mut owner, packet_type("msgRpcNative")).await;
         assert_eq!(channel, GAME_CHANNEL);
         let (_, body) = read_message(create.data()).unwrap();
@@ -2033,6 +2154,7 @@ assert(SetEntityHeading(pending, 125.5) == false)
 local vehicle = NetworkGetEntityFromNetworkId(2)
 local wrapper = setmetatable({}, {__data = function() return vehicle end})
 assert(SetEntityHeading(wrapper, {__data = 135.5}) == false)
+assert(SetVehicleAlarm(wrapper, {__data = true}) == false)
 "#,
         )?;
         let _scripts = start()?;
@@ -2057,6 +2179,7 @@ assert(SetEntityHeading(wrapper, {__data = 135.5}) == false)
             &[&135.5_f32.to_le_bytes()],
         )
         .await;
+        expect_rpc(&mut observer, 0xcde5_e70c_1ddb_954c, resource, 2, &[&[1]]).await;
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(100),
