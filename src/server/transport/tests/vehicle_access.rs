@@ -1,64 +1,12 @@
 use super::*;
 
-struct ProbePeer {
-    host: Host<StdUdpSocket>,
-    peer: PeerID,
-    width: usize,
-    first_object: u16,
-}
-
-impl ProbePeer {
-    async fn connect(server: SocketAddr, guid: u64) -> Result<Self> {
-        let (mut host, peer, extended) = connect_rpc_comparison_peer(server, guid).await?;
-        host.peer_mut(peer)
-            .send(DATA_CHANNEL, &message("msgRequestObjectIds", &[]))?;
-        host.flush();
-        let (_, grant) = next_kind(&mut host, packet_type("msgObjectIds")).await;
-        let (_, ranges) = read_message(grant.data()).unwrap();
-        Ok(Self {
-            host,
-            peer,
-            width: if extended { 16 } else { 13 },
-            first_object: u16::from_le_bytes(ranges[2..4].try_into()?) + 1,
-        })
-    }
-
-    async fn create(&mut self, object: u16, net_type: u64, tree: &[(usize, u64)]) {
-        let bits = tree.iter().map(|(width, _)| width).sum::<usize>();
-        let bytes = bits.div_ceil(8);
-        let mut fields = vec![
-            (3, 5),
-            (32, 7),
-            (3, 1),
-            (16, 14),
-            (self.width, object.into()),
-            (32, 0),
-            (4, net_type),
-            (12, bytes as u64),
-        ];
-        fields.extend_from_slice(tree);
-        fields.push((bytes * 8 - bits, 0));
-        send_transform_test_clones(&mut self.host, self.peer, &fields);
-        next_kind(&mut self.host, packet_type("msgPackedAcks")).await;
-    }
-
-    async fn create_player(&mut self) {
-        self.create(
-            self.first_object,
-            11,
-            &[(self.width, 5), (5, 0b11001), (14, 0)],
-        )
-        .await;
-    }
-}
-
 #[tokio::test]
 #[ignore = "requires an isolated loopback stock or Rust vehicle access fixture"]
 async fn drives_vehicle_access_comparison_peers() -> Result<()> {
     let server = std::env::var("FX_VEHICLE_ACCESS_ADDRESS")?.parse()?;
     let guid = u64::from(getrandom::u32()?) * 2;
-    let mut ped_owner = ProbePeer::connect(server, guid).await?;
-    let mut vehicle_owner = ProbePeer::connect(server, guid + 1).await?;
+    let mut ped_owner = RpcComparisonPeer::connect(server, guid).await?;
+    let mut vehicle_owner = RpcComparisonPeer::connect(server, guid + 1).await?;
     ped_owner.create_player().await;
     vehicle_owner.create_player().await;
     let ped = ped_owner.first_object;

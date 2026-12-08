@@ -1581,6 +1581,7 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 mod tests {
     mod entity_attachment;
     mod ped_equipment;
+    mod ped_movement;
     mod ped_probe;
     mod ped_relationship;
     mod ped_script_task;
@@ -2401,6 +2402,58 @@ mod tests {
         next_kind(&mut client, HANDSHAKE).await;
         let extended_ids = session["onesync_lh"].as_bool().unwrap_or_default();
         Ok((client, peer, extended_ids))
+    }
+
+    struct RpcComparisonPeer {
+        host: Host<StdUdpSocket>,
+        peer: PeerID,
+        width: usize,
+        first_object: u16,
+    }
+
+    impl RpcComparisonPeer {
+        async fn connect(server: SocketAddr, guid: u64) -> Result<Self> {
+            let (mut host, peer, extended) = connect_rpc_comparison_peer(server, guid).await?;
+            host.peer_mut(peer)
+                .send(DATA_CHANNEL, &message("msgRequestObjectIds", &[]))?;
+            host.flush();
+            let (_, grant) = next_kind(&mut host, packet_type("msgObjectIds")).await;
+            let (_, ranges) = read_message(grant.data()).unwrap();
+            Ok(Self {
+                host,
+                peer,
+                width: if extended { 16 } else { 13 },
+                first_object: u16::from_le_bytes(ranges[2..4].try_into()?) + 1,
+            })
+        }
+
+        async fn create(&mut self, object: u16, net_type: u64, tree: &[(usize, u64)]) {
+            let bits = tree.iter().map(|(width, _)| width).sum::<usize>();
+            let bytes = bits.div_ceil(8);
+            let mut fields = vec![
+                (3, 5),
+                (32, 7),
+                (3, 1),
+                (16, 14),
+                (self.width, object.into()),
+                (32, 0),
+                (4, net_type),
+                (12, bytes as u64),
+            ];
+            fields.extend_from_slice(tree);
+            fields.push((bytes * 8 - bits, 0));
+            send_transform_test_clones(&mut self.host, self.peer, &fields);
+            next_kind(&mut self.host, packet_type("msgPackedAcks")).await;
+        }
+
+        async fn create_player(&mut self) {
+            self.create(
+                self.first_object,
+                11,
+                &[(self.width, 5), (5, 0b11001), (14, 0)],
+            )
+            .await;
+        }
     }
 
     #[tokio::test]
