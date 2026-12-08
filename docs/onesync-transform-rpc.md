@@ -424,3 +424,35 @@ cargo test --locked drives_entity_physics_comparison_peers -- --ignored --nocapt
 
 Compare ordered `ENTITY-PHYSICS|` lines with the
 [stock capture](../tests/fixtures/onesync-entity-physics/stock.log).
+
+## Ped combat and flee tasks
+
+`TaskCombatPed`, `TaskDriveBy`, `TaskReactAndFleePed`, `TaskShootAtCoord`,
+and `TaskShootAtEntity` use the ped as the routing context. The server
+translates auxiliary entity handles and player server IDs to their
+network object IDs. An unresolved target suppresses dispatch, including
+either target handle in `TaskDriveBy`. The named firing-pattern
+arguments accept strings and call `GetHashKey`. Hash invocations accept
+the numeric pattern word. The `TaskDriveBy` flag carries the low byte.
+
+Windows FXServer 38781 and both Rust OneSync ID widths matched 25 Lua
+return rows, two completion markers, and all 11 RPC bodies delivered to
+the ped owner. Two admitted ENet peers owned separate player clones.
+The second peer also owned the automobile and initiated the calls. It
+received no task RPCs. The calls cover named and hash entry points,
+explicit integer results, wrapped handles, fractional coordinates,
+omitted fields, and unresolved targets. GTA V client task execution
+remains unverified.
+
+Install the [probe resource](../tests/fixtures/onesync-ped-combat/native_ped_combat/)
+on each runtime. Enable OneSync and the local test profile with game
+build 3889, allow at least two connections, and bind TCP and UDP to the
+same loopback port. Configure the pinned dictionary on Rust.
+
+```powershell
+$env:FX_PED_COMBAT_ADDRESS = '127.0.0.1:46585'
+cargo test --locked drives_ped_combat_comparison_peers -- --ignored --nocapture
+```
+
+Compare ordered `PED-COMBAT|` lines with the
+[stock capture](../tests/fixtures/onesync-ped-combat/stock.log).

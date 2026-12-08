@@ -262,6 +262,19 @@ pub(crate) enum EntityRpcOperation {
         turn_timeout: i32,
         extra: u8,
     },
+    CombatPed(u32, [i32; 2]),
+    DriveBy {
+        target_ped: u32,
+        target_vehicle: u32,
+        position: [f32; 3],
+        distance: f32,
+        accuracy: i32,
+        extra: u8,
+        pattern: u32,
+    },
+    ReactAndFlee(u32),
+    ShootAtCoord([f32; 3], i32, u32),
+    ShootAtEntity(u32, i32, u32),
     VehicleAlarm(bool),
     VehicleBodyHealth(f32),
     VehicleColourCombination(i32),
@@ -324,6 +337,11 @@ impl EntityRpcOperation {
             Self::GoToCoordAnyMeans { .. } => 0x5bc4_48cb_78fa_3e88,
             Self::GoToEntity { .. } => 0x6a07_1245_eb0d_1882,
             Self::HandsUp { .. } => 0xf2ea_b319_79a7_f910,
+            Self::CombatPed(..) => 0xf166_e484_07ba_c484,
+            Self::DriveBy { .. } => 0x2f8a_f0e8_2773_a171,
+            Self::ReactAndFlee(_) => 0x72c8_9646_4915_d1b1,
+            Self::ShootAtCoord(..) => 0x46a6_cc01_e082_6106,
+            Self::ShootAtEntity(..) => 0x08da_95e8_298a_e772,
             Self::VehicleAlarm(_) => 0xcde5_e70c_1ddb_954c,
             Self::VehicleBodyHealth(_) => 0xb77d_05ac_8c78_aadb,
             Self::VehicleColourCombination(_) => 0x33e8_cd33_22e2_fe31,
@@ -520,6 +538,38 @@ impl EntityRpcOperation {
                 data.extend(facing_ped.to_le_bytes());
                 data.extend(turn_timeout.to_le_bytes());
                 data.push(extra);
+            }
+            Self::CombatPed(target, flags) => {
+                data.extend(target.to_le_bytes());
+                data.extend(flags.into_iter().flat_map(i32::to_le_bytes));
+            }
+            Self::DriveBy {
+                target_ped,
+                target_vehicle,
+                position,
+                distance,
+                accuracy,
+                extra,
+                pattern,
+            } => {
+                data.extend(target_ped.to_le_bytes());
+                data.extend(target_vehicle.to_le_bytes());
+                data.extend(position.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(distance.to_le_bytes());
+                data.extend(accuracy.to_le_bytes());
+                data.push(extra);
+                data.extend(pattern.to_le_bytes());
+            }
+            Self::ReactAndFlee(target) => data.extend(target.to_le_bytes()),
+            Self::ShootAtCoord(position, duration, pattern) => {
+                data.extend(position.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(duration.to_le_bytes());
+                data.extend(pattern.to_le_bytes());
+            }
+            Self::ShootAtEntity(target, duration, pattern) => {
+                data.extend(target.to_le_bytes());
+                data.extend(duration.to_le_bytes());
+                data.extend(pattern.to_le_bytes());
             }
             Self::VehicleDoorBroken(door, detach) => {
                 data.extend(door.to_le_bytes());
