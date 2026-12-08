@@ -178,6 +178,12 @@ pub(super) fn register(
             entity.health.maximum
         }),
         ("GetPedArmour", 0x2ce3_11a7, |entity| entity.health.armour),
+        ("GetCurrentPedWeapon", 0xb023_7302, |entity| {
+            entity.flags.current_weapon as i32
+        }),
+        ("GetSelectedPedWeapon", 0xd240_123e, |entity| {
+            entity.flags.current_weapon as i32
+        }),
         ("GetPedCauseOfDeath", 0x6345_8c27, |entity| {
             entity.health.cause_of_death
         }),
@@ -265,6 +271,9 @@ pub(super) fn register(
             entity.flags.handcuffed
         }),
         ("IsPedRagdoll", 0xc833_bbe1, |entity| entity.flags.ragdoll),
+        ("IsFlashLightOn", 0x7687_6154, |entity| {
+            entity.flags.flashlight
+        }),
         ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
             entity.flags.doors.siren
         }),

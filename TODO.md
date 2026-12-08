@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 215 of 385 named bindings. The other 170 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 218 of 385 named bindings. The other 167 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
@@ -115,7 +115,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `GetAirDragMultiplierForPlayersVehicle`
 - [ ] `GetAllObjects`
 - [ ] `GetBlipSprite`
-- [ ] `GetCurrentPedWeapon`
 - [ ] `GetEntitiesInRadius`
 - [ ] `GetEntityAttachedTo`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
@@ -159,7 +158,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `GetPlayerWeaponDefenseModifier`
 - [ ] `GetPlayerWeaponDefenseModifier_2`
 - [ ] `GetSeatPedIsUsing`
-- [ ] `GetSelectedPedWeapon`
 - [ ] `GetThrusterSideRcsThrottle`
 - [ ] `GetThrusterThrottle`
 - [ ] `GetTrainBackwardCarriage`
@@ -187,7 +185,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `HasVehicleBeenDamagedByBullets`
 - [ ] `IsBoatAnchoredAndFrozen`
 - [ ] `IsBoatWrecked`
-- [ ] `IsFlashLightOn`
 - [ ] `IsHeliTailBoomBreakable`
 - [ ] `IsHeliTailBoomBroken`
 - [ ] `IsPedInAnyVehicle`

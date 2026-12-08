@@ -1331,11 +1331,13 @@ impl SyncTree {
             _ => None,
         } {
             let id_width = codec::id_width(self.extended_ids);
-            if let Some([action_mode, handcuffed]) =
+            if let Some(state) =
                 reader(game_state).and_then(|bits| ped_state::game_state(bits, id_width))
             {
-                self.flags.action_mode = action_mode;
-                self.flags.handcuffed = handcuffed;
+                self.flags.action_mode = state.action_mode;
+                self.flags.handcuffed = state.handcuffed;
+                self.flags.current_weapon = state.weapon;
+                self.flags.flashlight = state.flashlight;
             }
             if let Some([stealth, strafing, ragdoll]) =
                 reader(movement).and_then(ped_state::movement)

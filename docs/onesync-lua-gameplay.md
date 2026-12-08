@@ -212,6 +212,32 @@ loopback server using LAN admission, OneSync, and GTA V build 3889. Set
 `cargo test --locked drives_stock_ped_state_flags -- --ignored --nocapture`.
 [Fixture and stock records](../tests/fixtures/ped-state-flags/)
 
+## Ped equipment queries
+
+`GetCurrentPedWeapon` and `GetSelectedPedWeapon` return the same current
+weapon hash from the ped game-state node. The server wrappers take one ped
+handle and return one signed integer. `IsFlashLightOn` reads the node's
+flashlight bit and returns `false` or integer `1`. A missing weapon clears
+the hash. When a clone update omits the game-state node, both fields retain
+the last accepted values.
+
+Windows FXServer 38781 and Rust matched 60 ordered Lua records from an
+admitted ENet peer with a live player clone. The cases covered the zero
+handle, clone defaults, a hash with the sign bit set, a weapon switch,
+flashlight changes, persistence through a movement-only update, and reset.
+The named and hash calls also covered absent output pointers, an explicit
+`nil` slot, and an initialized extra pointer. Stock returned the untouched
+pointer value when requested alongside the native result. Rust replayed both
+clone ID widths. Ordinary ped clones and weapon or flashlight behavior in
+the GTA client remain unverified.
+
+Run `cargo test --locked exposes_ped_equipment_through_clone_updates` for
+the Rust replay. To repeat the stock run, start `ped_equipment_probe` on an
+isolated loopback server using LAN admission, OneSync, and GTA V build 3889.
+Set `FX_PED_EQUIPMENT_ADDRESS` to that server's loopback address and run
+`cargo test --locked drives_stock_ped_equipment_queries -- --ignored --nocapture`.
+[Fixture and stock records](../tests/fixtures/ped-equipment-queries/)
+
 ## Entity model, population type, and first owner
 
 The Lua names and hash bindings read the model and population type from the

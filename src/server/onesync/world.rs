@@ -255,6 +255,8 @@ pub(crate) struct EntityFlags {
     pub(crate) action_mode: bool,
     pub(crate) handcuffed: bool,
     pub(crate) ragdoll: bool,
+    pub(crate) current_weapon: u32,
+    pub(crate) flashlight: bool,
     pub(crate) radio_station: u8,
     pub(crate) engine_running: bool,
     pub(crate) engine_starting: bool,
