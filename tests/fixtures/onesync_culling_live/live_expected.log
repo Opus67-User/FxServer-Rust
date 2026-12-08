@@ -1,0 +1,8 @@
+CULL|ready
+CULL|world-grid|true
+CULL|distance-exit|false
+CULL|player-override|true
+CULL|distance-return|true
+CULL|bucket-exit|false
+CULL|bucket-return|true
+CULL|done

@@ -183,10 +183,34 @@ removal, reset, bucket isolation, and the world-grid exception.
 
 An initial run with two GTA V Legacy 3889 clients per runtime matched all
 eight records on Windows FXServer 38781 and Rust `73caa49`. The client
-observed the remote vehicle with a five-unit radius in its world-grid area.
+observed the vehicle with a five-unit radius in its world-grid area.
 Routing bucket isolation removed it, and returning to the same bucket
 restored it. The vehicle remained visible in both runtimes after attempting
-to cross the distance boundary with population enabled.
+to cross the distance boundary with population enabled. Stock reported
+virtual client slots, while Rust used fixed slots.
+
+The [live culling fixture](../tests/fixtures/onesync_culling_live/) enables
+population and holds the observer at the spawn point. The other player
+creates and moves the vehicle. Server records check that this player
+retains ownership and that the vehicle reaches the requested position.
+Start the repository spawn script before the fixture client script on
+stock. Let the primary 3889 client spawn before connecting the secondary,
+then collect the ordered `CULL|` records from the server.
+
+The controlled rerun matched all eight [ordered records](../tests/fixtures/onesync_culling_live/live_expected.log)
+on Windows FXServer 38781 and Rust `d173fef` with two GTA V Legacy 3889
+clients on each runtime. Both used fixed slots 128 and 127 and 13-bit
+object IDs. Stock used `onesync legacy`, `onesync_population true`,
+`onesync_enableInfinity false`, and `onesync_enableBeyond false`.
+Rust used `local_onesync_population = true`.
+
+The observer saw the remote vehicle at approximately 25 units with an
+entity culling radius of 5 because it was in the observer's world grid.
+At approximately 453 units, the entity override hid the vehicle.
+Clearing it and setting the player's override to 500 made the vehicle
+visible again. Moving the vehicle back restored near visibility, and
+the bucket change removed and restored it. The creating player retained
+ownership at every step.
 
 ## Regular resource event limits
 
