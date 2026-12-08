@@ -17,6 +17,7 @@ const MAX_PENDING_CLIENT_BAG_WRITES: usize = 256;
 const EVENTS_PER_TICK: usize = 64;
 const MAX_PENDING_VEHICLES: usize = 128;
 const VEHICLE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const TRAIN_TYPE: u8 = 13;
 
 #[derive(Clone, Default)]
 pub(crate) struct ScriptWorld(Arc<SharedWorld>);
@@ -124,7 +125,7 @@ impl SpawnKind {
             Self::Plane => 9,
             Self::Submarine => 10,
             Self::Trailer => 12,
-            Self::Train => 13,
+            Self::Train => TRAIN_TYPE,
         }
     }
 }
@@ -179,6 +180,7 @@ pub(crate) struct Entity {
     pub(crate) health: Health,
     pub(crate) flags: EntityFlags,
     pub(crate) appearance: VehicleAppearance,
+    pub(crate) train: Option<TrainState>,
     pub(crate) player: bool,
     pub(crate) orphan_mode: OrphanMode,
     pub(super) server_created: bool,
@@ -229,6 +231,7 @@ pub(super) struct EntityData {
     pub(super) health: Health,
     pub(super) flags: EntityFlags,
     pub(super) appearance: VehicleAppearance,
+    pub(super) train: Option<TrainState>,
     pub(super) player_sync: PlayerSync,
 }
 
@@ -252,6 +255,21 @@ pub(super) enum CameraFocus {
     Player,
     Absolute([f32; 3]),
     Offset([f32; 3]),
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TrainState {
+    pub(crate) engine: u16,
+    pub(crate) backward: u16,
+    pub(crate) forward: u16,
+    pub(crate) carriage_index: u8,
+    pub(crate) track_index: u8,
+    pub(crate) cruise_speed: f32,
+    pub(crate) state: u8,
+    pub(crate) is_engine: bool,
+    pub(crate) is_caboose: bool,
+    pub(crate) direction: bool,
+    pub(crate) stop_at_stations: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -643,6 +661,7 @@ impl ScriptWorld {
                     ..EntityFlags::default()
                 },
                 appearance: VehicleAppearance::default(),
+                train: (kind.wire_type() == TRAIN_TYPE).then(TrainState::default),
                 coordinates: Coordinates {
                     has_position: true,
                     position: [x, y, z],
@@ -770,6 +789,7 @@ impl ScriptWorld {
                 health: data.health,
                 flags: data.flags,
                 appearance: data.appearance,
+                train: data.train,
                 player,
                 culling_radius_squared: 0.0,
                 first_owner_dropped: false,
@@ -814,6 +834,7 @@ impl ScriptWorld {
             entity.flags = data.flags;
             entity.appearance = data.appearance;
             entity.player_sync = data.player_sync;
+            entity.train = data.train;
             let handle = entity.handle;
             world.update_seat(handle, previous, current);
         }

@@ -21,10 +21,11 @@ mod player_sync;
 mod schemas;
 mod vehicle_state;
 use super::world::{
-    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, PlayerSync,
-    VehicleAppearance, VehicleSeat,
+    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, PlayerSync, TRAIN_TYPE,
+    TrainState, VehicleAppearance, VehicleSeat,
 };
 mod server_spawns;
+mod train_state;
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
     PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
@@ -1192,6 +1193,7 @@ struct SyncTree {
     flags: EntityFlags,
     appearance: VehicleAppearance,
     player_sync: PlayerSync,
+    train: TrainState,
     extended_ids: bool,
 }
 
@@ -1211,6 +1213,13 @@ impl SyncTree {
                 .and_then(|node| appearance::vehicle(node.reader()))
         {
             self.appearance = decoded;
+        }
+        if net_type == TRAIN_TYPE
+            && let Some(decoded) = self.nodes[24].as_ref().and_then(|node| {
+                train_state::decode(node.reader(), codec::id_width(self.extended_ids))
+            })
+        {
+            self.train = decoded;
         }
         let health_index = match net_type {
             vehicle if is_vehicle(vehicle) => Some(14),
@@ -1311,6 +1320,7 @@ impl SyncTree {
             flags: self.flags,
             appearance: self.appearance,
             player_sync: self.player_sync,
+            train: (net_type == TRAIN_TYPE).then_some(self.train),
         }
     }
 
@@ -1627,6 +1637,7 @@ impl SyncTree {
             flags: EntityFlags::default(),
             appearance: VehicleAppearance::default(),
             player_sync: PlayerSync::default(),
+            train: TrainState::default(),
         }
     }
 
@@ -1712,7 +1723,7 @@ fn entity_schema(entity_type: u8) -> Option<&'static Node> {
         9 => Some(&PLANE_TREE),
         10 => Some(&SUBMARINE_TREE),
         PLAYER_TYPE => Some(&PLAYER_TREE),
-        13 => Some(&TRAIN_TREE),
+        TRAIN_TYPE => Some(&TRAIN_TREE),
         _ => None,
     }
 }
@@ -3148,6 +3159,7 @@ SetConvar("seat_result", "verified")
                         flags: EntityFlags::default(),
                         appearance: VehicleAppearance::default(),
                         player_sync: PlayerSync::default(),
+                        train: None,
                     }
                 )
                 .is_err()

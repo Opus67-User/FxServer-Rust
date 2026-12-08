@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 260 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 270 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -135,6 +135,7 @@ OneSync. See
 claiming an item.
 
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
+- [x] Port ten named and hash train state queries. Match 100 Lua results on FXServer 38781 with an admitted OneSync peer. [Train state queries](docs/onesync-server-entities.md#train-state-queries)
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 
 ### State bags
@@ -208,6 +209,7 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `DoesColshapeExist`
 - [x] `DoesEntityExist`
 - [x] `DoesPlayerExist`
+- [x] `DoesTrainStopAtStations`
 - [x] `DropPlayer`
 - [x] `DuplicateFunctionReference`
 - [x] `EnableEnhancedHostSupport`
@@ -307,6 +309,14 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `GetSeatPedIsUsing`
 - [x] `GetStateBagKeys`
 - [x] `GetStateBagValue`
+- [x] `GetTrainBackwardCarriage`
+- [x] `GetTrainCarriageEngine`
+- [x] `GetTrainCarriageIndex`
+- [x] `GetTrainCruiseSpeed`
+- [x] `GetTrainDirection`
+- [x] `GetTrainForwardCarriage`
+- [x] `GetTrainState`
+- [x] `GetTrainTrackIndex`
 - [x] `GetVehicleBodyHealth`
 - [x] `GetVehicleColours`
 - [x] `GetVehicleCustomPrimaryColour`
@@ -368,6 +378,7 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `IsPlayerAceAllowed`
 - [x] `IsPointInsideColshape`
 - [x] `IsPrincipalAceAllowed`
+- [x] `IsTrainCaboose`
 - [x] `IsVehicleEngineStarting`
 - [x] `IsVehicleExtraTurnedOn`
 - [x] `IsVehicleSirenOn`

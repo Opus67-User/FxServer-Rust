@@ -184,6 +184,19 @@ pub(super) fn register(
         ("GetPedCauseOfDeath", 0x6345_8c27, |entity| {
             entity.health.cause_of_death
         }),
+        ("GetTrainCarriageIndex", 0x4b82_85cf, |entity| {
+            entity
+                .train
+                .map_or(-1, |train| i32::from(train.carriage_index))
+        }),
+        ("GetTrainState", 0x81b5_0033, |entity| {
+            entity.train.map_or(-1, |train| i32::from(train.state))
+        }),
+        ("GetTrainTrackIndex", 0x09aa_339d, |entity| {
+            entity
+                .train
+                .map_or(-1, |train| i32::from(train.track_index))
+        }),
         ("GetVehicleRadioStationIndex", 0x5703_7960, |entity| {
             i32::from(entity.flags.radio_station)
         }),
@@ -269,6 +282,15 @@ pub(super) fn register(
             entity.flags.handcuffed
         }),
         ("IsPedRagdoll", 0xc833_bbe1, |entity| entity.flags.ragdoll),
+        ("GetTrainDirection", 0x8daf_79b6, |entity| {
+            entity.train.is_some_and(|train| train.direction)
+        }),
+        ("IsTrainCaboose", 0xfa93_36e5, |entity| {
+            entity.train.is_some_and(|train| train.is_caboose)
+        }),
+        ("DoesTrainStopAtStations", 0x77cc_80dc, |entity| {
+            entity.train.is_some_and(|train| train.stop_at_stations)
+        }),
         ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
             entity.flags.doors.siren
         }),
@@ -291,6 +313,37 @@ pub(super) fn register(
                 } else {
                     Value::Boolean(false)
                 })
+            })?,
+        )?;
+    }
+
+    for (name, hash, carriage) in [
+        (
+            "GetTrainBackwardCarriage",
+            0x0456_e34a,
+            (|entity: ScriptEntity| {
+                let train = entity.train?;
+                (!train.is_caboose).then_some(train.backward)
+            }) as fn(ScriptEntity) -> Option<u16>,
+        ),
+        ("GetTrainCarriageEngine", 0x0950_70fa, |entity| {
+            entity.train.map(|train| train.engine)
+        }),
+        ("GetTrainForwardCarriage", 0x24dc_88d9, |entity| {
+            let train = entity.train?;
+            (!train.is_engine).then_some(train.forward)
+        }),
+    ] {
+        let world = world.clone();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, handle: Value| {
+                let handle = slot.call::<i32>(handle)?;
+                let linked = entity(world.as_ref(), handle)?
+                    .and_then(carriage)
+                    .and_then(|id| world.as_ref()?.entity_for_object(id));
+                Ok(linked.map_or(0, |entity| entity.handle))
             })?,
         )?;
     }
@@ -440,6 +493,9 @@ pub(super) fn register(
         }),
         ("GetPedDesiredHeading", 0xc182_f76e, |entity| {
             heading(entity.desired_heading)
+        }),
+        ("GetTrainCruiseSpeed", 0xa492_1ef5, |entity| {
+            entity.train.map_or(0.0, |train| train.cruise_speed)
         }),
         ("GetVehicleEngineHealth", 0x8880_038a, |entity| {
             entity.health.engine as f32
