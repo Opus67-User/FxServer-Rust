@@ -2024,6 +2024,19 @@ mod tests {
         .await;
     }
 
+    async fn expect_ped_task_resets(client: &mut Host<StdUdpSocket>, resource: u32, context: u32) {
+        for hash in [
+            0xe1ef_3c12_16af_f2cd,
+            0xaaa3_4f8a_7cb3_2098,
+            0x176c_ecf6_f920_d707,
+            0xe1ef_3c12_16af_f2cd,
+        ] {
+            for _ in 0..2 {
+                expect_rpc(client, hash, resource, context, &[]).await;
+            }
+        }
+    }
+
     async fn drive_ped_probe(
         server: SocketAddr,
         name: &[u8],
@@ -2090,6 +2103,18 @@ mod tests {
         let (mut owner, observer, context) = drive_ped_probe(server, b"ped_weapon:probe\0").await?;
         let resource = rage_hash(b"native_ped_weapon".iter().copied());
         expect_ped_inventory(&mut owner, resource, context).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust ped task reset fixture"]
+    async fn drives_ped_task_reset_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PED_TASK_RESET_ADDRESS")?.parse()?;
+        let (mut owner, observer, context) =
+            drive_ped_probe(server, b"ped_task_reset:probe\0").await?;
+        let resource = rage_hash(b"native_ped_task_reset".iter().copied());
+        expect_ped_task_resets(&mut owner, resource, context).await;
         expect_no_observer_rpc(observer).await;
         Ok(())
     }
@@ -2206,6 +2231,7 @@ mod tests {
                 include_str!("../../tests/fixtures/onesync-vehicle-rpc/native_vehicle_rpc/server.lua"),
                 include_str!("../../tests/fixtures/onesync-ped-appearance/native_ped_appearance/server.lua"),
                 include_str!("../../tests/fixtures/onesync-ped-weapon/native_ped_weapon/server.lua"),
+                include_str!("../../tests/fixtures/onesync-ped-task-reset/native_ped_task_reset/server.lua"),
                 r#"
 local player = 1
 local vehicle = NetworkGetEntityFromNetworkId(2)
@@ -2220,6 +2246,7 @@ assert(SetEntityHeading(0x2ffff, 180.0) == false)
 run_cases("live", vehicle)
 run_ped_cases("live", NetworkGetEntityFromNetworkId(1))
 run_ped_inventory("live", NetworkGetEntityFromNetworkId(1))
+run_ped_task_resets("live", NetworkGetEntityFromNetworkId(1))
 local pending = CreateVehicle('blista', 0.0, 0.0, 0.0, 0.0, true, true)
 assert(pending ~= 0)
 assert(SetEntityHeading(pending, 125.5) == false)
@@ -2295,6 +2322,7 @@ assert(SetEntityHeading(pending, 125.5) == false)
         expect_vehicle_setters(&mut owner, resource, 2).await;
         expect_ped_setters(&mut owner, resource, 1).await;
         expect_ped_inventory(&mut owner, resource, 1).await;
+        expect_ped_task_resets(&mut owner, resource, 1).await;
         let (channel, create) = next_kind(&mut owner, packet_type("msgRpcNative")).await;
         assert_eq!(channel, GAME_CHANNEL);
         let (_, body) = read_message(create.data()).unwrap();

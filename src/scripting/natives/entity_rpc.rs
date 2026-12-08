@@ -40,6 +40,9 @@ enum Binding {
     RemoveWeapon,
     SetCurrentWeapon,
     SetAmmo,
+    ClearPedTasks,
+    ClearPedTasksImmediately,
+    ClearPedSecondaryTask,
     VehicleAlarm,
     VehicleBodyHealth,
     VehicleColourCombination,
@@ -96,6 +99,9 @@ impl Binding {
             Self::RemoveWeapon => EntityRpcOperation::RemoveWeapon(x),
             Self::SetCurrentWeapon => EntityRpcOperation::SetCurrentWeapon(x, y as u8),
             Self::SetAmmo => EntityRpcOperation::SetAmmo([x, y]),
+            Self::ClearPedTasks => EntityRpcOperation::ClearPedTasks,
+            Self::ClearPedTasksImmediately => EntityRpcOperation::ClearPedTasksImmediately,
+            Self::ClearPedSecondaryTask => EntityRpcOperation::ClearPedSecondaryTask,
             Self::VehicleAlarm => EntityRpcOperation::VehicleAlarm(boolean(x)),
             Self::VehicleBodyHealth => {
                 EntityRpcOperation::VehicleBodyHealth(f32::from_bits(x as u32))
@@ -201,6 +207,19 @@ pub(super) fn register(
             3,
         ),
         ("SetPedAmmo", 0xbf90_df1a, Binding::SetAmmo, 3),
+        ("ClearPedTasks", 0xde33_16ab, Binding::ClearPedTasks, 1),
+        (
+            "ClearPedTasksImmediately",
+            0xbc04_5625,
+            Binding::ClearPedTasksImmediately,
+            1,
+        ),
+        (
+            "ClearPedSecondaryTask",
+            0xa635_f451,
+            Binding::ClearPedSecondaryTask,
+            1,
+        ),
         ("SetVehicleAlarm", 0x2487_7d84, Binding::VehicleAlarm, 2),
         (
             "SetVehicleBodyHealth",

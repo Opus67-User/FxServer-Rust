@@ -200,3 +200,37 @@ an owned player clone, then triggers the Lua calls from the observer. Compare
 $env:FX_PED_INVENTORY_ADDRESS = '127.0.0.1:41629'
 cargo test --locked drives_ped_inventory_comparison_peers -- --ignored
 ```
+
+## Ped task resets
+
+`ClearPedTasks`, `ClearPedTasksImmediately`, and `ClearPedSecondaryTask`
+use the owning peer's reliable entity-context RPC route. Stock
+`rpc_natives.json` and the generated Lua wrappers declare a single entity
+argument. The RPC body contains the client native hash, the resource hash,
+and the translated entity ID. See the [native inventory](server-native-inventory.csv)
+for each server and client hash.
+
+Windows FXServer 38781 and Rust returned the same 16 Lua results and two
+completion markers. The default result was one boolean `false` for both
+live and missing contexts. An explicit integer result produced numeric
+`0`. The named wrapper accepted a `__data` entity table and ignored an extra
+argument.
+
+Each server delivered eight byte-for-byte matching RPC bodies to the owner
+during the live probe, including the three operations by name and hash and
+the table and integer-result calls. The observer received none. Rust matched
+stock using both 13-bit and 16-bit clone IDs. The probe did not measure
+the effect on GTA V ped animations or task execution.
+[Normalized stock results](../tests/fixtures/onesync-ped-task-reset/stock.log)
+
+Install the [ped task reset fixture](../tests/fixtures/onesync-ped-task-reset/native_ped_task_reset/)
+on both servers and use the same OneSync, GTA V build, and LAN settings as
+the appearance comparison. The driver admits an owner and an observer,
+creates a player clone, then triggers the Lua calls from the observer.
+Compare the ordered suffixes starting at `PED-TASK-RESET|` in the server
+logs. The final marker is `PED-TASK-RESET|owned.complete`.
+
+```powershell
+$env:FX_PED_TASK_RESET_ADDRESS = '127.0.0.1:46542'
+cargo test --locked drives_ped_task_reset_comparison_peers -- --ignored
+```

@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 210 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 241 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -154,6 +154,8 @@ claiming an item.
 - [x] Compare NAK and ARQ under induced packet loss with two stock GTA V Legacy 3889 clients. Both runs completed the same gameplay checks, including the canceled-entity removal, while the proxy recorded random and burst losses. [Live loss comparison](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison)
 - [x] Compare the Lua gameplay fixture across Rust and Windows FXServer 38781 with two GTA V Legacy 3889 clients. Record the shared event, vehicle, isolation, and cancellation results, and the stock differences in fixed-slot bag observation and the owner-disconnect removal notification. [Live gameplay comparison](docs/onesync-lua-gameplay.md#windows-fxserver-38781-live-gameplay-comparison)
 
+- [x] Expose the ped task reset natives by name and hash. [Stock RPC comparison](docs/onesync-transform-rpc.md#ped-task-resets)
+
 ## Script HTTP, public status, and diagnostics
 
 - [x] Implement resource-scoped `SetHttpHandler`. Five stock records matched for request metadata, text and binary bodies, cancellation, response headers, and removal on resource stop. [HTTP handler comparison](docs/native-compatibility.md#resource-scoped-http-handlers)
@@ -186,6 +188,9 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `AddStateBagChangeHandler`
 - [x] `CancelEvent`
 - [x] `ClearPedProp`
+- [x] `ClearPedSecondaryTask`
+- [x] `ClearPedTasks`
+- [x] `ClearPedTasksImmediately`
 - [x] `CreateColshapeCircle`
 - [x] `CreateColshapeCuboid`
 - [x] `CreateColshapeCylinder`

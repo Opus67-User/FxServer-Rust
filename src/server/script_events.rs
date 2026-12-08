@@ -120,6 +120,9 @@ pub(crate) enum EntityRpcOperation {
     RemoveWeapon(i32),
     SetCurrentWeapon(i32, u8),
     SetAmmo([i32; 2]),
+    ClearPedTasks,
+    ClearPedTasksImmediately,
+    ClearPedSecondaryTask,
     VehicleAlarm(bool),
     VehicleBodyHealth(f32),
     VehicleColourCombination(i32),
@@ -160,6 +163,9 @@ impl EntityRpcOperation {
             Self::RemoveWeapon(_) => 0x4899_cb08_8edf_59b8,
             Self::SetCurrentWeapon(..) => 0xadf6_92b2_5497_7c0c,
             Self::SetAmmo(_) => 0x14e5_6bc5_b5db_6a19,
+            Self::ClearPedTasks => 0xe1ef_3c12_16af_f2cd,
+            Self::ClearPedTasksImmediately => 0xaaa3_4f8a_7cb3_2098,
+            Self::ClearPedSecondaryTask => 0x176c_ecf6_f920_d707,
             Self::VehicleAlarm(_) => 0xcde5_e70c_1ddb_954c,
             Self::VehicleBodyHealth(_) => 0xb77d_05ac_8c78_aadb,
             Self::VehicleColourCombination(_) => 0x33e8_cd33_22e2_fe31,
@@ -194,7 +200,11 @@ impl EntityRpcOperation {
             }
             Self::Freeze(value) | Self::VehicleAlarm(value) => data.push(u8::from(value)),
             Self::RemoveAllWeapons(value) => data.push(value),
-            Self::PedDefaultComponentVariation | Self::PedRandomProps => {}
+            Self::PedDefaultComponentVariation
+            | Self::PedRandomProps
+            | Self::ClearPedTasks
+            | Self::ClearPedTasksImmediately
+            | Self::ClearPedSecondaryTask => {}
             Self::ClearPedProp(value)
             | Self::PedEyeColor(value)
             | Self::PedRandomComponentVariation(value)
