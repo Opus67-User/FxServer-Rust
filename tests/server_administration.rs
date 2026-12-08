@@ -658,6 +658,91 @@ fn matches_stock_live_convar_permissions_and_listener_cleanup() -> Result<()> {
 }
 
 #[test]
+fn hides_departing_player_from_enumeration_before_clearing_player_details() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let resource = root.join("resources/roster");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'roster.lua'\n",
+    )?;
+    fs::copy(
+        Path::new(FIXTURES).join("roster.lua"),
+        resource.join("roster.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 8\nstart_resources = ['roster']\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut first = PlayerPeer::connect(tcp, udp, 424241)?;
+    server.wait_for(
+        root,
+        &format!("ROSTER|join|{}|string|1|true|true", first.id),
+    )?;
+    first.claim_legacy_host()?;
+    let mut second = PlayerPeer::connect(tcp, udp, 424242)?;
+    server.wait_for(
+        root,
+        &format!("ROSTER|join|{}|string|2|true|true", second.id),
+    )?;
+
+    let mut packet = rage_hash("msgIQuit").to_le_bytes().to_vec();
+    packet.extend_from_slice(b"Fixture exit\0");
+    second
+        .host
+        .peer_mut(second.peer)
+        .send(0, &Packet::reliable(packet))?;
+    second.host.flush();
+    let dropped = format!(
+        "ROSTER|drop|{}|1|false|true|__cfx_internal:client|2|Fixture exit",
+        second.id,
+    );
+    server.wait_for(root, &dropped)?;
+    server.send(&format!("roster_after {}", second.id))?;
+    server.wait_for(root, &format!("ROSTER|after|{}|1|false|false", second.id))?;
+
+    let reconnected = PlayerPeer::connect(tcp, udp, 424242)?;
+    let log = server.wait_for(
+        root,
+        &format!("ROSTER|join|{}|string|2|true|true", reconnected.id),
+    )?;
+    assert_eq!(log.matches(&dropped).count(), 1);
+    let joined = format!("ROSTER|join|{}|string|2|true|true", reconnected.id);
+    let log = if reconnected.id == second.id {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let log = fs::read_to_string(root.join("server.log"))?;
+            if log.matches(&joined).count() == 2 {
+                break log;
+            }
+            ensure!(Instant::now() < deadline, "missing rejoin event: {log}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    } else {
+        log
+    };
+    assert!(log.rfind(&joined) > log.find(&dropped));
+    server.send("quit roster-fixture")?;
+    assert!(server.exit()?.success());
+    let log = fs::read_to_string(root.join("server.log"))?;
+    for player in [first.id, reconnected.id] {
+        let prefix = format!("ROSTER|drop|{player}|");
+        assert!(log.lines().any(|line| {
+            line.starts_with(&prefix)
+                && line.ends_with(
+                    "|false|true|__cfx_internal:server|7|Server shutting down: roster-fixture",
+                )
+        }));
+    }
+    Ok(())
+}
+
+#[test]
 fn replicates_startup_and_live_convars_to_admitted_peers() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

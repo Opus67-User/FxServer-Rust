@@ -1565,11 +1565,39 @@ both clients after startup and compare the two `ADMISSION-JOIN|` lines.
 Use the normal stock spawn resource or stage the repository's local
 `spawn.lua` in a separate client resource when also checking spawn.
 
-Local deferrals do not enable signed Cfx.re admission. Drop callbacks, server-initiated
-disconnects, and full player-registry parity remain separate work.
+Signed Cfx.re admission and full player-registry parity remain open. The
+local drop callback is covered by the [player roster fixture](#live-player-roster).
 
 [admission-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp
 [deferral-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ClientDeferral.cpp
+
+### Live player roster
+
+On Windows FXServer 38781 with two GTA V Legacy 3889 clients, the joining
+player was enumerable and had a name during `playerJoining`. The string
+argument was the previous ID. The secondary player's normal disconnect
+reduced the enumerated roster from two players to one before
+`playerDropped`. The player name was still available by ID inside the
+callback. After the callback, a console command confirmed that the name
+had also been cleared. The callback reported `Disconnected.`,
+`__cfx_internal:client`, and code 2.
+
+The local server now follows this enumeration and lookup ordering. Its CLI
+test connects two ENet peers, sends a voluntary quit with a custom reason,
+checks cleanup and reconnection, and verifies code 7 callbacks during
+server shutdown while the script is still running.
+
+Install [the roster fixture](../tests/fixtures/server-administration/roster.lua)
+as a server script on both runtimes. Use LAN mode with OneSync on, and start
+the repository spawn script as a client script on stock. Connect the
+primary 3889 client, then the secondary client started with `-cl2 -b3889`.
+Issue `disconnect` on the secondary client, run `roster_after ID` from the
+server console, then reconnect the secondary. Compare the `ROSTER|`
+lines without printing account identifiers.
+
+```sh
+cargo test --locked --test server_administration hides_departing_player_from_enumeration_before_clearing_player_details
+```
 
 ### Adaptive Card deferrals
 

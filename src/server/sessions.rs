@@ -64,6 +64,7 @@ struct Session {
     token: String,
     token_hash: u32,
     peer: Option<SocketAddr>,
+    dropping: bool,
     temporary_id: Option<u32>,
     first_seen: Instant,
     last_seen: Instant,
@@ -234,6 +235,7 @@ impl Sessions {
                 token: token.clone(),
                 token_hash,
                 peer: None,
+                dropping: false,
                 temporary_id: reservation.map(|entry| entry.id),
                 first_seen: now,
                 last_seen: now,
@@ -334,6 +336,32 @@ impl Sessions {
         }
     }
 
+    pub(super) fn disconnect_snapshot(&self, player: &PlayerSnapshot) {
+        let index = usize::from(player.id - 1);
+        let mut entries = self.live_entries();
+        if entries
+            .slots
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_some_and(|session| {
+                Weak::ptr_eq(&player.lifetime, &Arc::downgrade(&session.lifetime))
+            })
+        {
+            entries.remove(index);
+        }
+    }
+
+    pub(super) fn begin_drop(&self, player: &PlayerSnapshot) -> Option<u16> {
+        let index = usize::from(player.id - 1);
+        let mut entries = self.live_entries();
+        let session = entries.slots.get_mut(index)?.as_mut()?;
+        if !Weak::ptr_eq(&player.lifetime, &Arc::downgrade(&session.lifetime)) {
+            return None;
+        }
+        session.dropping = true;
+        Some(player.id)
+    }
+
     pub(super) fn touch(&self, peer: SocketAddr, id: u16) -> bool {
         let Some(index) = id.checked_sub(1).map(usize::from) else {
             return false;
@@ -376,7 +404,7 @@ impl Sessions {
             .slots
             .iter()
             .flatten()
-            .filter(|session| session.peer.is_some())
+            .filter(|session| session.peer.is_some() && !session.dropping)
             .count()
     }
 
@@ -402,7 +430,8 @@ impl Sessions {
             .enumerate()
             .filter_map(|(index, entry)| {
                 let session = entry.as_ref()?;
-                session.peer.map(|_| {
+                let peer = session.peer.filter(|_| !session.dropping);
+                peer.map(|_| {
                     (
                         player_id(index),
                         session.name.clone(),
@@ -426,10 +455,13 @@ impl Sessions {
                         let session = slot.as_ref()?;
                         (session.guid == guid).then_some((index, session))
                     })?;
-                session.peer.map(|_| PlayerSnapshot {
-                    id: player_id(index),
-                    lifetime: Arc::downgrade(&session.lifetime),
-                })
+                session
+                    .peer
+                    .filter(|_| !session.dropping)
+                    .map(|_| PlayerSnapshot {
+                        id: player_id(index),
+                        lifetime: Arc::downgrade(&session.lifetime),
+                    })
             })
             .collect()
     }
@@ -471,6 +503,15 @@ impl Sessions {
             id,
             lifetime: Arc::downgrade(&session.lifetime),
         })
+    }
+
+    pub(super) fn snapshot_for_peer(&self, id: u16, peer: SocketAddr) -> Option<PlayerSnapshot> {
+        self.connected_player(id, |session| {
+            (session.peer == Some(peer)).then(|| PlayerSnapshot {
+                id,
+                lifetime: Arc::downgrade(&session.lifetime),
+            })
+        })?
     }
 
     pub(crate) fn command_principals(&self, player: &PlayerSnapshot) -> Option<(u16, String)> {
