@@ -61,3 +61,36 @@ Pinned references are [vehicle setters](https://github.com/citizenfx/fivem/blob/
 [vehicle tree definitions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h),
 [entity setters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp),
 and [server clone management](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp).
+
+## Train state queries
+
+The ten train queries read the GTA V build 3889 train state node from
+type-13 clones. `GetTrainCarriageEngine`, `GetTrainBackwardCarriage`, and
+`GetTrainForwardCarriage` resolve network IDs to current script handles.
+The engine has no forward result and the caboose has no backward result,
+even when those links are present in its node. Missing links return zero
+through the named wrappers. Before a train receives its first state node,
+its scalar fields use their default values. Named cruise speed returns a
+float and untyped hash calls return its native integer word. Truthy flag
+results return the Lua integer `1`.
+
+Windows FXServer 38781 and Rust returned the same 100 ordered Lua results
+with one admitted ENet peer each. The fixture covered a missing handle,
+engine, caboose, a train without its state node, and a replicated update.
+It compared both named and hash calls, including link resolution, positive
+and negative cruise speed, and changes to direction and station stopping.
+The fixture logs link results as network IDs to compare script handles
+allocated independently by each server. Rust matched with both 13-bit and
+16-bit clone IDs. GTA V client behavior and train chain removal and migration
+remain open.
+
+Install the [`native_train_state` fixture](../tests/fixtures/onesync-train-state/native_train_state/)
+on both servers and use GTA V build 3889 with OneSync enabled. Use LAN mode
+on stock. Bind TCP and UDP to the same loopback port on each runtime. The
+driver uses the clone ID width advertised during admission. Compare the
+`TRAIN-STATE|` lines in the two server logs after stripping console prefixes.
+
+```powershell
+$env:FX_TRAIN_STATE_ADDRESS = '127.0.0.1:41633'
+cargo test --locked drives_train_state_comparison_peer -- --ignored
+```

@@ -128,6 +128,7 @@ OneSync. See
 claiming an item.
 
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
+- [x] Port ten named and hash train state queries. Match 100 Lua results on FXServer 38781 with an admitted OneSync peer. [Train state queries](docs/onesync-server-entities.md#train-state-queries)
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 
 ### State bags
@@ -199,6 +200,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `DoesColshapeExist`
 - [x] `DoesEntityExist`
 - [x] `DoesPlayerExist`
+- [x] `DoesTrainStopAtStations`
 - [x] `DuplicateFunctionReference`
 - [x] `EnableEnhancedHostSupport`
 - [x] `EndFindKvp`
@@ -291,6 +293,14 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetResourceState`
 - [x] `GetStateBagKeys`
 - [x] `GetStateBagValue`
+- [x] `GetTrainBackwardCarriage`
+- [x] `GetTrainCarriageEngine`
+- [x] `GetTrainCarriageIndex`
+- [x] `GetTrainCruiseSpeed`
+- [x] `GetTrainDirection`
+- [x] `GetTrainForwardCarriage`
+- [x] `GetTrainState`
+- [x] `GetTrainTrackIndex`
 - [x] `GetVehicleBodyHealth`
 - [x] `GetVehicleColours`
 - [x] `GetVehicleCustomPrimaryColour`
@@ -342,6 +352,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `IsPlayerAceAllowed`
 - [x] `IsPointInsideColshape`
 - [x] `IsPrincipalAceAllowed`
+- [x] `IsTrainCaboose`
 - [x] `IsVehicleEngineStarting`
 - [x] `IsVehicleSirenOn`
 - [x] `IsVehicleTyreBurst`
