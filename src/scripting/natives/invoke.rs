@@ -183,6 +183,18 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x78d8_64c7, "GetStateBagKeys", "s", "object"),
     (0x637f_4c75, "GetStateBagValue", "ss", "object"),
     (0xed4b_0486, "GetEntityRoutingBucket", "n", "int32"),
+    (
+        0x91b3_8fb6,
+        "GetEntityRemoteSyncedScenesAllowed",
+        "n",
+        "int32",
+    ),
+    (
+        0xd3fc_9d88,
+        "SetEntityRemoteSyncedScenesAllowed",
+        "nn",
+        "void",
+    ),
     (0x6e31_e993, "GetPlayerPed", "s", "int32"),
     (
         super::players::CAMERA_ROTATION_HASH,

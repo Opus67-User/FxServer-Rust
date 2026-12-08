@@ -1081,6 +1081,56 @@ pub(super) fn register(
         })?,
     )?;
 
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x91b3_8fb6)?;
+    let read_remote_scene_permission = lua.create_function(move |_, handle: Value| {
+        let handle = slot.call::<i32>(handle)?;
+        Ok(entity(read.as_ref(), handle)?.map_or(0, |entity| entity.remote_scene_permission))
+    })?;
+    let read = read_remote_scene_permission.clone();
+    globals.raw_set(
+        "GetEntityRemoteSyncedScenesAllowed",
+        lua.create_function(move |_, handle: Value| {
+            let permission = read.call::<u8>(handle)?;
+            Ok(if permission == 0 {
+                Value::Boolean(false)
+            } else {
+                Value::Integer(i64::from(permission))
+            })
+        })?,
+    )?;
+    raw.push((0x91b3_8fb6, read_remote_scene_permission));
+
+    let write = world.clone();
+    let slot = scalar_argument(lua, 0xd3fc_9d88)?;
+    let write_remote_scene_permission =
+        lua.create_function(move |_, (handle, allow): (Value, Value)| {
+            let handle = slot.call::<i32>(handle)?;
+            let permission = slot.call::<i32>(allow)? as u8;
+            let Some(world) = &write else { return Ok(0) };
+            if handle == 0 {
+                return Ok(0);
+            }
+            if !world.set_remote_scene_permission(handle, permission) {
+                return Err(Error::runtime(format!(
+                    "Tried to access invalid entity: {handle}"
+                )));
+            }
+            Ok(1)
+        })?;
+    let write = write_remote_scene_permission.clone();
+    globals.raw_set(
+        "SetEntityRemoteSyncedScenesAllowed",
+        lua.create_function(move |_, (handle, allow): (Value, Value)| {
+            Ok(if write.call::<i32>((handle, allow))? == 0 {
+                Value::Boolean(false)
+            } else {
+                Value::Integer(0x7fed_cafe)
+            })
+        })?,
+    )?;
+    raw.push((0xd3fc_9d88, write_remote_scene_permission));
+
     let resource = rage_hash(resource.bytes().map(|byte| byte.to_ascii_lowercase()));
     let write = world.clone();
     let model_slot = scalar_argument(lua, 0x6ae5_1d4b)?;

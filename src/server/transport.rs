@@ -825,7 +825,9 @@ impl GameHost {
     }
 
     fn route_game_event(&mut self, source: u16, body: &[u8]) {
-        let Some(onesync) = &self.onesync else { return };
+        let Some(onesync) = &mut self.onesync else {
+            return;
+        };
         let Some(event) = onesync.read_game_event(body) else {
             return;
         };
@@ -833,7 +835,7 @@ impl GameHost {
             .script_events
             .as_ref()
             .map(|events| StartupState::read(&events.state));
-        if !event.enabled(config.as_deref()) {
+        if !event.enabled(config.as_deref()) || !onesync.allows_scene_event(source, &event) {
             return;
         }
         drop(config);
@@ -1598,6 +1600,7 @@ mod tests {
     mod aircraft_lock_on;
     mod entity_release;
     mod heli_health;
+    mod remote_scene;
     mod vehicle_lights;
 
     #[test]

@@ -1,8 +1,11 @@
+mod scene;
+
 use serde::Serialize;
 
 use crate::{config::StartupState, hash::rage_hash};
 
 use super::codec::BitReader;
+use scene::SceneEvent;
 
 pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
 
@@ -14,10 +17,11 @@ pub(in crate::server) struct GameEvent<'a> {
     pub(in crate::server) name: &'static str,
     pub(super) vehicle: Option<u16>,
     vehicle_control: Option<VehicleControl>,
+    scene: Option<SceneEvent>,
 }
 
 impl<'a> GameEvent<'a> {
-    pub(super) fn read(body: &'a [u8], object_id_bits: usize) -> Option<Self> {
+    pub(super) fn read(body: &'a [u8], object_id_bits: usize, game_build: u16) -> Option<Self> {
         let (&count, body) = body.split_first()?;
         let (targets, event) = body.split_at_checked(usize::from(count) * 2)?;
         let (header, data) = event.split_first_chunk::<7>()?;
@@ -39,6 +43,10 @@ impl<'a> GameEvent<'a> {
             "NETWORK_PLAY_SOUND_EVENT",
             "REQUEST_PHONE_EXPLOSION_EVENT",
             "SCRIPT_ENTITY_STATE_CHANGE_EVENT",
+            scene::REQUEST,
+            scene::START,
+            scene::UPDATE,
+            scene::STOP,
         ]
         .into_iter()
         .find(|name| rage_hash(name.bytes()) == hash)?;
@@ -55,12 +63,24 @@ impl<'a> GameEvent<'a> {
         } else {
             None
         };
+        let scene = if matches!(
+            name,
+            scene::REQUEST | scene::START | scene::UPDATE | scene::STOP
+        ) {
+            if is_reply != 0 {
+                return None;
+            }
+            Some(SceneEvent::read(name, data, object_id_bits, game_build)?)
+        } else {
+            None
+        };
         Some(Self {
             targets: targets.as_chunks::<2>().0,
             event,
             name,
             vehicle,
             vehicle_control,
+            scene,
         })
     }
 
@@ -89,6 +109,9 @@ impl<'a> GameEvent<'a> {
     }
 
     pub(in crate::server) fn lua_callback(&self, sender: u16) -> Option<(&'static [u8], Vec<u8>)> {
+        if let Some(scene) = &self.scene {
+            return Some(scene.lua_callback(&sender.to_string()));
+        }
         let vehicle = self.vehicle_control.as_ref()?;
         let sender = sender.to_string();
         match vehicle {
@@ -103,6 +126,10 @@ impl<'a> GameEvent<'a> {
                     .expect("serializable vehicle component reply"),
             )),
         }
+    }
+
+    pub(super) fn scene_participants(&self) -> Option<impl Iterator<Item = u16> + '_> {
+        self.scene.as_ref()?.participants()
     }
 }
 
@@ -184,15 +211,15 @@ mod tests {
         let mut bytes = vec![2, 20, 0, 20, 0];
         bytes.extend(rage_hash("REQUEST_CONTROL_EVENT".bytes()).to_le_bytes());
         bytes.extend([31, 0, 0, 0, 25 << 3]);
-        let request = GameEvent::read(&bytes, 13).unwrap();
+        let request = GameEvent::read(&bytes, 13, 3889).unwrap();
         assert_eq!(request.vehicle, Some(25));
         assert!(request.targets(20));
         assert!(!request.targets(19));
         assert_eq!(request.event(), &bytes[5..]);
 
-        assert!(GameEvent::read(&bytes[..bytes.len() - 1], 13).is_none());
+        assert!(GameEvent::read(&bytes[..bytes.len() - 1], 13, 3889).is_none());
         bytes[11] = 2;
-        assert!(GameEvent::read(&bytes, 13).is_none());
+        assert!(GameEvent::read(&bytes, 13, 3889).is_none());
     }
 
     #[test]
@@ -264,7 +291,7 @@ mod tests {
             let mut wire = vec![0];
             wire.extend(rage_hash(name.bytes()).to_le_bytes());
             wire.extend([0, 0, 0]);
-            let event = GameEvent::read(&wire, 13).unwrap();
+            let event = GameEvent::read(&wire, 13, 3889).unwrap();
             assert_eq!(event.enabled(None), default);
             assert_eq!(event.enabled(Some(&StartupState::read(&config))), default);
 
