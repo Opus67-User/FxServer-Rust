@@ -186,7 +186,15 @@ eight records on Windows FXServer 38781 and Rust `73caa49`. The client
 observed the remote vehicle with a five-unit radius in its world-grid area.
 Routing bucket isolation removed it, and returning to the same bucket
 restored it. The vehicle remained visible in both runtimes after attempting
-to cross the distance boundary with population enabled.
+to cross the distance boundary with population enabled. Stock reported
+virtual client slots, while Rust used fixed slots.
+
+The [live culling fixture](../tests/fixtures/onesync_culling_live/) first
+checks the world grid with population enabled. It then uses a separate
+population-disabled bucket and verifies each observer position on the
+server. Start the repository spawn script before the fixture client script
+on stock. Let the primary 3889 client spawn before connecting the
+secondary, then collect the ordered `CULL|` records from the server.
 
 ## Regular resource event limits
 
