@@ -192,6 +192,12 @@ pub(super) fn register(
         ("GetSelectedPedWeapon", 0xd240_123e, |entity| {
             entity.flags.current_weapon as i32
         }),
+        ("GetPedScriptTaskCommand", 0x084f_e084, |entity| {
+            entity.ped_script_task().command
+        }),
+        ("GetPedScriptTaskStage", 0x44b0_e5e2, |entity| {
+            i32::from(entity.ped_script_task().stage)
+        }),
         ("GetPedCauseOfDeath", 0x6345_8c27, |entity| {
             entity.health.cause_of_death
         }),
@@ -683,6 +689,18 @@ pub(super) fn register(
             } else {
                 Value::Boolean(false)
             })
+        })?,
+    )?;
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x7f45_63d3)?;
+    globals.raw_set(
+        "GetPedSpecificTaskType",
+        lua.create_function(move |_, (handle, index): (Value, Value)| {
+            let handle = slot.call::<i32>(handle)?;
+            let index = slot.call::<i32>(index)?;
+            Ok(entity(read.as_ref(), handle)?
+                .map_or(0, |entity| entity.ped_script_task().specific_type(index)))
         })?,
     )?;
 

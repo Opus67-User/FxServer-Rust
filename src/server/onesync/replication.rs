@@ -18,6 +18,7 @@ mod aircraft;
 mod appearance;
 mod health;
 mod ped_state;
+mod ped_tasks;
 mod player_sync;
 mod schemas;
 mod vehicle_state;
@@ -1407,6 +1408,14 @@ impl SyncTree {
             && let Some(damage) = reader(12).and_then(vehicle_state::damage)
         {
             self.flags.vehicle_damage = damage;
+        }
+        let task_node = match net_type {
+            6 => Some(18),
+            PLAYER_TYPE => Some(19),
+            _ => None,
+        };
+        if let Some(task) = task_node.and_then(reader).and_then(ped_tasks::read) {
+            self.flags.ped_script_task = task;
         }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))

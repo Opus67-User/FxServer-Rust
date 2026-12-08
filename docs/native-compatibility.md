@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **303 of 385** canonical natives in
-the Lua runtime. The other 82 are pending.
+The Rust server has named Lua bindings for **306 of 385** canonical natives in
+the Lua runtime. The other 79 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -63,6 +63,7 @@ entry is marked.
 | Aircraft controls, landing gear, and thruster state | Eight named and hash reads of the helicopter controls and plane game-state and control nodes. [Stock aircraft comparison](onesync-lua-gameplay.md#aircraft-controls-and-landing-gear) |
 | Boat condition queries | Three named and hash reads of boat anchoring and wreck state. [Boat comparison](onesync-server-entities.md#boat-condition-queries) |
 | `HasVehicleBeenDamagedByBullets`, `IsVehicleWindowIntact` | Bullet damage and the window flags on an accepted OneSync vehicle. [Vehicle damage queries](onesync-lua-gameplay.md#vehicle-damage-queries) |
+| `GetPedScriptTaskCommand`, `GetPedScriptTaskStage`, `GetPedSpecificTaskType` | Queries over accepted OneSync player and ped task nodes. [Ped script task queries](onesync-lua-gameplay.md#ped-script-task-queries) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 

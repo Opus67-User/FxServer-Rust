@@ -535,6 +535,36 @@ loopback address and run
 Compare the `AIRCRAFT-CONTROL|` lines after removing log prefixes and ANSI
 escapes.
 
+## Ped script task queries
+
+`GetPedScriptTaskCommand`, `GetPedScriptTaskStage`, and
+`GetPedSpecificTaskType` expose the accepted task state of a player or
+ordinary ped by Lua name and hash. Specific task indices range from 0 to 7.
+Before a task node arrives, the valid indices, command, and stage read as
+zero. An accepted task node can clear the command to `0x811e343c`, the stage
+to 3, and the task type to 531. Existing non-ped entities use those same
+no-task values. An out-of-range index returns 531 for an existing entity
+on the tested game build. A zero handle returns zero with the named or
+explicit integer result and `false` with untyped hash dispatch.
+
+Windows FXServer 38781 matched all 153 ordered Lua records with Rust in
+both clone ID widths. An admitted ENet peer created a player clone and an
+ordinary ped clone. The records cover a zero handle, a server-created
+automobile, initial clone defaults, a signed script command and stage 6,
+populated indices 0, 2, and 7, a player update without a task node, and
+explicit clearing for both clone types. The selectors include nil, omitted,
+boolean, float, and a wide integer. GTA V game-side behavior and older
+game builds remain unverified.
+
+Load the fixture resource on loopback. On stock, use
+`+set onesync on +set sv_enforceGameBuild 3889`. On Rust, use `local_game`
+and `local_onesync` with a OneSync dictionary, and run once for each value
+of `local_onesync_extended_ids`. Set `FX_PED_SCRIPT_TASK_ADDRESS` to the
+listener and run
+`cargo test --locked --bin fxserver-rust drives_ped_script_task_comparison_peer -- --ignored --nocapture`.
+The driver compares all Lua receipts against the checked-in reference.
+[Fixture and stock records](../tests/fixtures/ped-script-task-queries/)
+
 ## Vehicle ownership, repairs, steering, and neon
 
 `HasVehicleBeenOwnedByPlayer`, `GetVehicleTotalRepairs`,
