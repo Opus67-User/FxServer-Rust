@@ -355,6 +355,18 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "ns",
         "void",
     ),
+    (
+        super::entity_rpc::PLAY_ANIMATION_HASH,
+        "TaskPlayAnim",
+        "nssnnnnnnnn",
+        "void",
+    ),
+    (
+        super::entity_rpc::PLAY_ADVANCED_ANIMATION_HASH,
+        "TaskPlayAnimAdvanced",
+        "nssnnnnnnnnnnnnn",
+        "void",
+    ),
     (0x6228_f159, "AddBlipForArea", "nnnnn", "int32"),
     (0xdd75_460a, "CreateVehicle", "nnnnnnn", "int32"),
     (

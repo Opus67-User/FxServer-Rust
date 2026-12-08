@@ -332,3 +332,33 @@ The final marker is `VEHICLE-ACCESS|owned.complete`.
 $env:FX_VEHICLE_ACCESS_ADDRESS = '127.0.0.1:46558'
 cargo test --locked drives_vehicle_access_comparison_peers -- --ignored
 ```
+
+## Ped animation tasks
+
+`TaskPlayAnim` and `TaskPlayAnimAdvanced` are available by name and hash.
+They dispatch to the animation target's OneSync owner. The two strings
+are length-prefixed byte sequences truncated at the first NUL. The basic
+call encodes each axis lock in one byte. The advanced call writes every
+argument after the strings as a 32-bit word, retaining both trailing
+words and the animation-time bit pattern.
+
+With an admitted owner, its player clone, and a separate observer,
+Windows FXServer 38781 and Rust matched seven Lua result rows, two
+null-argument diagnostics, two completion markers, and five exact
+RPC bodies. Neither server sent animation RPCs to the observer.
+The tests cover empty strings, NUL truncation, non-UTF-8 bytes, defaults,
+and both Rust clone ID widths. GTA V animation playback remains unverified.
+
+Install the [probe resource](../tests/fixtures/onesync-ped-animation/native_ped_animation)
+on each runtime. Enable OneSync and the local test profile, use game build
+3889, and give the listener at least two player slots. Bind TCP and UDP to
+the same loopback port and configure the pinned dictionary on Rust.
+If the server uses the sample port, run:
+
+```powershell
+$env:FX_PED_ANIMATION_ADDRESS = '127.0.0.1:46579'
+cargo test --locked drives_ped_animation_comparison_peers -- --ignored --nocapture
+```
+
+Compare ordered `PED-ANIMATION|` lines and normalized null diagnostics
+with the [stock capture](../tests/fixtures/onesync-ped-animation/stock.log).
