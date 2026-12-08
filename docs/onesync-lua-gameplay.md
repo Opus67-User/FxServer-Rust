@@ -105,7 +105,7 @@ use the same registry query as `GetGamePool('CObject')` and
 `GetGamePool('CNetObject')`. The pinned handler enumerates valid object-class
 entities, including doors and pickups. Rust returns the handles for objects
 in its local registry, including decoded doors and type-7 pickup clones.
-[Pinned handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1237-L1260)
+[Pinned handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1152-L1173)
 
 Windows FXServer 38781 and Rust matched all six observations without
 connected clients. Both entry points returned one Lua table. The populated
@@ -205,10 +205,11 @@ counts and agreed on the presence of the target handle.
 | Map script door (type 3) | 1 | 0 |
 | Ambient health pickup (type 7) | 1 | 0 |
 
-Portable pickup, pickup placement, and persistent map door attempts produced
-zero server candidates on both runtimes. This probe covered server pool
-membership and deletion. The other client's entity visibility result was
-unavailable for the three registered clones.
+Portable pickup, the `CreatePickupRotate` placement, and persistent map door
+attempts produced zero server candidates on both runtimes. The
+[`CreatePickup` follow-up](#type-8-pickup-placement) found a placement on stock.
+This probe covered server pool membership and deletion. The other client's
+entity visibility result was unavailable for the three registered clones.
 
 Rust now admits type-7 clones using the pickup sync tree and assigns them
 to the existing object class. The server position uses the coarse sector
@@ -217,6 +218,35 @@ origin, and the pickup-specific offset payload is preserved for peers.
 
 Run the local clone and pool regression with
 `cargo test --locked client_pickup_enters_the_object_pool_and_is_removed_by_script_deletion`.
+
+#### Type-8 pickup placement
+
+Use the same two-client GTA V Legacy 3889 setup with Windows FXServer 38781.
+Load `prop_ld_health_pack` on the creating client and call the non-rotating
+native near the two spawned players with flags `0`, value `1`, and
+`scriptHostObject = true`.
+
+```lua
+local placement = CreatePickup(GetHashKey('PICKUP_HEALTH_STANDARD'),
+    204.0, -938.0, 31.0, 0, 1, true, GetHashKey('prop_ld_health_pack'))
+```
+
+Use the server's `entityCreated` event to find the placement independently of
+the pool query. The pickup object returned by `GetPickupObject(placement)`
+had no network ID in this trial. The server observed `DoesEntityExist = true`,
+`GetNetTypeFromEntity = 8`, and `GetEntityType = 0`, and confirmed the creating
+client as first owner. The named binding, hash binding, `CObject`, and
+`CNetObject` all returned an empty table with the placement present. Calling
+server `DeleteEntity` removed its handle, and all four queries stayed empty.
+[Pinned class mapping](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L81-L112)
+
+With two GTA V Legacy 3889 sessions on Rust revision `6a85507`, the identical
+fixture sent a 49-byte type-8 clone create. Rust rejected it as `unsupported
+type`. The four queries returned empty tables after the creation attempt,
+and the final sample after client cleanup was empty. Rust had no server
+handle for the `DeleteEntity` step. Pool exclusion matched the reference
+observation while clone admission and the server deletion path remain open.
+[Pinned placement tree](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h#L4409-L4417)
 
 ## Entity coordinates
 
