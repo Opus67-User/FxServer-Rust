@@ -181,6 +181,7 @@ claiming an item.
 
 Available named Lua bindings. The [release gates](TODO.md#release-gates) track behavioral compatibility.
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
+See the [player camera, focus, and voice position comparison](docs/native-compatibility.md#player-camera-focus-and-voice-positions) for the corresponding stock observations.
 
 <details>
 <summary>A–F</summary>
