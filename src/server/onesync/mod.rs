@@ -236,6 +236,7 @@ impl OneSync {
     pub(super) fn receive_state_bag(
         &self,
         player: u16,
+        slot: u8,
         budget: &mut PeerBudget,
         legacy: bool,
         body: &[u8],
@@ -246,7 +247,6 @@ impl OneSync {
         if decision == PacketDecision::Accept
             && !legacy
             && let Some(packet) = StateBagPacket::parse_v2(body)
-            && let Some(slot) = control::slot_id(player)
         {
             self.replication.queue_state_bag_write(player, slot, packet);
         }

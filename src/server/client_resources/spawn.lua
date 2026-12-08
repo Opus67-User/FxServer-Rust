@@ -46,7 +46,7 @@ CreateThread(function()
         serverId = GetPlayerServerId(player)
     end
 
-    local slot = serverId - 1
+    local slot = (serverId - 1) % 128
     local x = spawnX + (slot % 8) * 3.5
     local y = spawnY - (slot // 8) * 3.5
     local z = spawnZ
