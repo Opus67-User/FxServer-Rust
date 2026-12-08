@@ -4,6 +4,17 @@ local queries = {
     {'voice', NetworkGetVoiceProximityOverrideForPlayer, 0xffeef513},
 }
 
+local protectionQueries = {
+    {'invincible', GetPlayerInvincible, 0x680c90ee},
+    {'max-armour', GetPlayerMaxArmour, 0x02a50657},
+    {'max-health', GetPlayerMaxHealth, 0x8154e470},
+    {'team', GetPlayerTeam, 0x9873e404},
+}
+
+local function scalar(value)
+    return (math.type(value) or type(value)) .. ':' .. tostring(value)
+end
+
 local function value(vector)
     return ('%s:%.6f,%.6f,%.6f'):format(type(vector), vector.x + 0.0, vector.y + 0.0, vector.z + 0.0)
 end
@@ -27,6 +38,15 @@ RegisterNetEvent('sync_pos:query', function(stage)
         record(('PLAYER-SYNC|%s|%s|%d:%s|%d:%s|%s:%s'):format(
             stage, query[1], named.n, value(named[1]), hashed.n, value(hashed[1]),
             type(implicit), tostring(implicit)))
+    end
+    for _, query in ipairs(protectionQueries) do
+        local native = query[2]
+        local named = table.pack(native(player))
+        local hashed = table.pack(Citizen.InvokeNative(query[3], player, Citizen.ResultAsInteger()))
+        local implicit = table.pack(Citizen.InvokeNative(query[3], player))
+        record(('PLAYER-SYNC|%s|%s|%d:%s|%d:%s|%d:%s'):format(
+            stage, query[1], named.n, scalar(named[1]), hashed.n, scalar(hashed[1]),
+            implicit.n, scalar(implicit[1])))
     end
     TriggerClientEvent('sync_pos:receipt', source, stage, rows)
     if stage == 'reset' then print('PLAYER-SYNC|done') end

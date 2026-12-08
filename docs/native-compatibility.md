@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **310 of 385** canonical natives in
-the Lua runtime. The other 75 are pending.
+The Rust server has named Lua bindings for **314 of 385** canonical natives in
+the Lua runtime. The other 71 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -1406,6 +1406,29 @@ address and run `cargo test --locked drives_stock_player_sync_positions --
 [pinned native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
 and [sync nodes](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h)
 for the reference implementation.
+
+### Player protection and team
+
+`GetPlayerInvincible`, `GetPlayerMaxArmour`, `GetPlayerMaxHealth`, and
+`GetPlayerTeam` read the accepted player game-state node through the same
+player ID conversion as the position queries. Missing players, admitted
+players without a clone, and a clone before its first player game-state
+node expose zero or false. A parsed node without custom limits sets both
+limits to 100. On GTA V build 3889, FXServer 38781 consumes 16 bits for
+custom health and 12 bits for custom armour despite the pinned source's
+13-bit health read. Team is a six-bit value.
+
+The player sync fixture adds 32 protection and team records. It observes
+43,210 health, 1,614 armour, team 37 and the invincibility bit with an
+admitted player clone. Unrelated clone updates preserve the game state.
+The next player game-state update clears invincibility, resets both
+limits to 100, and sets team 63. The named invincibility query returns Lua
+integer 1 or boolean false. Its hash with `Citizen.ResultAsInteger()`
+returns 1 or 0. For the other three queries the named and typed hash
+results are integers, while zero is boolean false through the untyped
+hash. The fixture compares all three entry forms with both Rust clone ID
+widths. Older game-build layouts and GTA client gameplay effects remain
+unverified.
 
 ### Local Lua events
 

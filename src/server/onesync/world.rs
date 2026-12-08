@@ -245,8 +245,17 @@ pub(super) struct EntityData {
 pub(super) struct PlayerSync {
     pub(super) camera: PlayerCamera,
     pub(super) voice: [f32; 3],
+    pub(super) protection: PlayerProtection,
     pub(super) position: [f32; 3],
     pub(super) vehicle: Option<u16>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PlayerProtection {
+    pub(crate) invincible: bool,
+    pub(crate) max_armour: i32,
+    pub(crate) max_health: i32,
+    pub(crate) team: i32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1200,6 +1209,12 @@ impl ScriptWorld {
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
         let world = self.read();
         Some(world.entity(world.players.get(&player)?.ped?)?.handle)
+    }
+
+    pub(crate) fn player_protection(&self, player: u16) -> Option<PlayerProtection> {
+        let world = self.read();
+        let entity = world.entity(world.players.get(&player)?.ped?)?;
+        Some(entity.player_sync.protection)
     }
 
     pub(crate) fn player_camera_rotation(&self, player: u16) -> Option<[f32; 3]> {

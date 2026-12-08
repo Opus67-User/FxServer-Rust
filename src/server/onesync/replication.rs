@@ -1305,11 +1305,14 @@ impl SyncTree {
             {
                 self.player_sync.camera = camera;
             }
-            if let Some(voice) = self.nodes[7]
+            if let Some((voice, protection)) = self.nodes[7]
                 .as_ref()
-                .and_then(|node| player_sync::voice(node.reader()))
+                .and_then(|node| player_sync::game_state(node.reader()))
             {
                 self.player_sync.voice = voice;
+                if let Some(protection) = protection {
+                    self.player_sync.protection = protection;
+                }
             }
         }
         EntityData {
