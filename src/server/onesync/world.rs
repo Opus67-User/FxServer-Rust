@@ -720,7 +720,8 @@ impl ScriptWorld {
         let kind = match entity_type {
             6 | 11 => 1,
             3 | 5 | 7 => 3,
-            _ => 2,
+            vehicle if is_vehicle(vehicle) => 2,
+            _ => 0,
         };
         let creation = world.next_creation;
         world.next_creation += 1;

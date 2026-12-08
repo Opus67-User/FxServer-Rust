@@ -210,6 +210,16 @@ pub(super) const PICKUP_TREE: Node = group(
     ],
 );
 
+pub(super) const PICKUP_PLACEMENT_TREE: Node = group(
+    BOTH,
+    0,
+    &[
+        field(CREATE, 0, false, 0),
+        field(BOTH, BOTH, false, 2),
+        field(BOTH, BOTH, false, 3),
+    ],
+);
+
 pub(super) const PED_TREE: Node = group(
     BOTH,
     0,

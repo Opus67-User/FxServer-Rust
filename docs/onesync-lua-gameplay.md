@@ -233,20 +233,28 @@ local placement = CreatePickup(GetHashKey('PICKUP_HEALTH_STANDARD'),
 
 Use the server's `entityCreated` event to find the placement independently of
 the pool query. The pickup object returned by `GetPickupObject(placement)`
-had no network ID in this trial. The server observed `DoesEntityExist = true`,
-`GetNetTypeFromEntity = 8`, and `GetEntityType = 0`, and confirmed the creating
+had no network ID in this trial. Both servers found a live placement with
+`GetNetTypeFromEntity = 8` and `GetEntityType = 0`, and confirmed the creating
 client as first owner. The named binding, hash binding, `CObject`, and
 `CNetObject` all returned an empty table with the placement present. Calling
-server `DeleteEntity` removed its handle, and all four queries stayed empty.
+server `DeleteEntity` removed its handle on both servers, and all four
+queries stayed empty.
 [Pinned class mapping](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L81-L112)
 
-With two GTA V Legacy 3889 sessions on Rust revision `6a85507`, the identical
-fixture sent a 49-byte type-8 clone create. Rust rejected it as `unsupported
-type`. The four queries returned empty tables after the creation attempt,
-and the final sample after client cleanup was empty. Rust had no server
-handle for the `DeleteEntity` step. Pool exclusion matched the reference
-observation while clone admission and the server deletion path remain open.
+On 2026-12-08, the same Lua fixture ran on Windows FXServer 38781 and Rust
+with two GTA V Legacy 3889 sessions and mutual player visibility on each
+runtime. Nine of ten ordered records matched exactly. For the live placement,
+`DoesEntityExist` returned `1` on stock and `true` on Rust.
+
+Rust now admits the 49-byte type-8 clone that revision `6a85507` rejected.
+The placement is registered for network and script handle lookup and uses
+the normal deletion path. Its type classification excludes it from both
+the vehicle and object pools. The placement's own creation node supplies
+the coordinates used for scope.
 [Pinned placement tree](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h#L4409-L4417)
+
+Run the local clone and pool regression with
+`cargo test --locked client_pickup_placement_can_be_deleted_without_entering_the_pools`.
 
 ## Entity coordinates
 

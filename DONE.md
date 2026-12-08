@@ -132,6 +132,7 @@ claiming an item.
 - [x] Expose `GetAllObjects` by name and hash. Six stock observations matched, including ordered server-created handles and visibility before and after the sync worker processed deletion. [Object pool comparison](docs/onesync-lua-gameplay.md#getallobjects)
 - [x] Compare server deletion of two client-created objects with two GTA V Legacy 3889 sessions. All thirteen stock records matched, including both deletions within the Lua callback and the removals observed by both clients. [Live object pool comparison](docs/onesync-lua-gameplay.md#client-created-object-deletion)
 - [x] Compare `GetAllObjects` for client-created doors and type-7 pickups with two connected GTA V Legacy 3889 clients. All 38 stock records matched, including the pool before and after each registered clone's deletion. [Door and pickup comparison](docs/onesync-lua-gameplay.md#client-created-door-and-pickup-deletion)
+- [x] Admit and delete client-created type-8 pickup placement clones with two GTA V Legacy 3889 clients. The placement stayed out of all four object pool queries before and after deletion on stock and Rust. [Stock placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
 
 ### State bags
 
