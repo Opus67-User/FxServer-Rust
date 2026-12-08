@@ -82,6 +82,9 @@ python -B tools/native_inventory.py
 
 ## Native-by-native checklist
 
+`GetMount` and `IsPedOnMount` require RedM admission and replicated
+mount state. [Stock mode comparison](docs/native-compatibility.md#ped-mount-queries)
+
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
 
