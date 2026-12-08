@@ -285,6 +285,16 @@ fn matches_stock_host_id_results_before_host_election() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_ped_vehicle_queries_without_an_entity() -> Result<()> {
+    check_reference_records(
+        "ped-vehicle-queries.toml",
+        "PED-VEHICLE-QUERY|",
+        include_str!("fixtures/ped-vehicle-queries-stock.txt"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_structured_trace_lua_results_without_a_listener() -> Result<()> {
     check_reference_records(
         "structured-trace.toml",

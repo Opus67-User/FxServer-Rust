@@ -190,6 +190,12 @@ pub(crate) struct Entity {
     last_vehicle: Option<u16>,
 }
 
+impl Entity {
+    pub(crate) fn vehicle_seat(self) -> Option<i32> {
+        self.coordinates.seat.map(|seat| i32::from(seat.index) - 2)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Coordinates {
     pub(super) has_position: bool,

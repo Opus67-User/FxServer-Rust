@@ -2440,6 +2440,105 @@ mod tests {
     }
 
     #[test]
+    fn ped_vehicle_natives_follow_seat_updates() -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        sync.add_peer(10);
+        sync.add_peer(20);
+        for (player, clone) in [(20, create(2)), (10, automobile(11, 0x1234, 5, 0))] {
+            sync.handle(player, ClientPacket::Clones(vec![clone]), |_| true)
+                .unwrap();
+            let events = world.events();
+            let [crate::server::WorldEvent::Creating(handle)] = events.as_slice() else {
+                panic!("expected entity creation");
+            };
+            assert!(world.resolve_creation(*handle, true));
+        }
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("seat_probe");
+        fs::create_dir(&root)?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
+        let ped = world.entity_for_object(2).unwrap().handle;
+        let vehicle = world.entity_for_object(11).unwrap().handle;
+        let mut config = ServerConfig::default();
+        config.server_root = temp.path().to_owned();
+        config.start_resources.push("seat_probe".to_owned());
+
+        for (seat, result, occupied) in [(Some(1), -1, "1"), (Some(5), 3, "1"), (None, -3, "false")]
+        {
+            let mut state = BitOutput::default();
+            state.write(29, 0);
+            state.write(1, usize::from(seat.is_some()));
+            if let Some(seat) = seat {
+                state.write(13, 11);
+                state.write(1, 1);
+                state.write(5, seat);
+            }
+            let mut tree = SyncTree::empty(&PLAYER_TREE);
+            tree.nodes[4] = Some(NodeData {
+                bits: state.bytes,
+                len: state.offset,
+            });
+            let mut payload = BitOutput::default();
+            payload.write(1, 0);
+            emit_client_update(tree.schema, &mut payload, &tree.nodes, false);
+            sync.handle(
+                20,
+                ClientPacket::Clones(vec![ClientClone::Sync {
+                    object_id: 2,
+                    uniqifier: 14,
+                    payload: payload.bytes,
+                }]),
+                |_| true,
+            )
+            .unwrap();
+
+            fs::write(
+                root.join("probe.lua"),
+                format!(
+                    r#"
+assert(GetSeatPedIsUsing({ped}) == {result})
+assert(Citizen.InvokeNative(0x57b78c17, {ped}) == {result})
+assert(IsPedInAnyVehicle({ped}) == {occupied})
+assert(Citizen.InvokeNative(0x3b0171ee, {ped}) == {occupied})
+assert(IsPedInVehicle({ped}, {vehicle}) == {occupied})
+assert(Citizen.InvokeNative(0x7da6bc83, {ped}, {vehicle}) == {occupied})
+assert(IsPedInVehicle({ped}, 0) == false)
+assert(IsPedInVehicle({ped}, 2000000111) == false)
+SetConvar("seat_result", "verified")
+"#
+                ),
+            )?;
+            let state = StartupState::new(&config);
+            let _scripts = ScriptRuntime::start_with_state(
+                &ResourceCatalog::discover(temp.path())?,
+                &config,
+                state.clone(),
+                None,
+                None,
+                Some(world.clone()),
+            )?;
+            assert_eq!(
+                StartupState::read(&state).text_convar("seat_result"),
+                "verified"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exposes_replicated_peds_and_vehicles_through_lua_entity_pools() -> anyhow::Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},

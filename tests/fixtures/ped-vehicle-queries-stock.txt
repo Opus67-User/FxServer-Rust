@@ -1,0 +1,8 @@
+PED-VEHICLE-QUERY|seat-zero|1|number|0
+PED-VEHICLE-QUERY|seat-hash-zero|1|boolean|false
+PED-VEHICLE-QUERY|seat-hash-int-zero|1|number|0
+PED-VEHICLE-QUERY|any-zero|1|boolean|false
+PED-VEHICLE-QUERY|any-hash-zero|1|boolean|false
+PED-VEHICLE-QUERY|in-zero|1|boolean|false
+PED-VEHICLE-QUERY|in-hash-zero|1|boolean|false
+PED-VEHICLE-QUERY|done
