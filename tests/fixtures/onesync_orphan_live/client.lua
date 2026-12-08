@@ -25,7 +25,7 @@ CreateThread(function()
     end
 end)
 
-RegisterNetEvent('orphanProbe:create', function()
+RegisterNetEvent('orphanProbe:create', function(occupied)
     RequestModel(model)
     if not waitUntil(function() return HasModelLoaded(model) end, 10000) then return end
     local cars = {}
@@ -33,6 +33,9 @@ RegisterNetEvent('orphanProbe:create', function()
         cars[index] = CreateVehicle(model, 202.0 + index * 3.0, -936.0, 30.1, 150.0, true, true)
     end
     SetModelAsNoLongerNeeded(model)
+    if occupied then
+        SetPedIntoVehicle(PlayerPedId(), cars[1], -1)
+    end
     local ids = {}
     if waitUntil(function()
         for index, car in ipairs(cars) do
@@ -46,11 +49,16 @@ RegisterNetEvent('orphanProbe:create', function()
     end
 end)
 
-RegisterNetEvent('orphanProbe:observe', function(first, second, third)
+RegisterNetEvent('orphanProbe:observe', function(occupied, first, second, third)
     waitUntil(function() return visible(first) and visible(second) and visible(third) end, 25000)
+    if occupied and visible(first) then
+        SetPedIntoVehicle(PlayerPedId(), NetworkGetEntityFromNetworkId(first), 0)
+    end
     TriggerServerEvent('orphanProbe:before', visible(first), visible(second), visible(third))
 end)
 
 RegisterNetEvent('orphanProbe:after', function(first, second, third)
-    TriggerServerEvent('orphanProbe:observed', visible(first), visible(second), visible(third))
+    local firstVisible = visible(first)
+    local seated = firstVisible and GetVehiclePedIsIn(PlayerPedId(), false) == NetworkGetEntityFromNetworkId(first)
+    TriggerServerEvent('orphanProbe:observed', firstVisible, visible(second), visible(third), seated)
 end)

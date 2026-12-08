@@ -1,0 +1,10 @@
+ORPHAN|ready
+ORPHAN|modes|0|1|2
+ORPHAN|before|true|true|true
+ORPHAN|occupied|true
+ORPHAN|disconnect-now
+ORPHAN|owner-drop
+ORPHAN|after-server|observer|missing|observer
+ORPHAN|after-client|true|false|true
+ORPHAN|after-seat|true
+ORPHAN|done
