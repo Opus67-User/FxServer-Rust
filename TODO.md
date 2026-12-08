@@ -86,6 +86,11 @@ python -B tools/native_inventory.py
 `GetMount` and `IsPedOnMount` require RedM admission and replicated
 mount state. [Stock mode comparison](docs/native-compatibility.md#ped-mount-queries)
 
+`LoadPlayerCommerceDataExt`, `IsPlayerCommerceInfoLoadedExt`, and
+`DoesPlayerOwnSkuExt` require authenticated Cfx.re admission and a
+private Tebex FiveM test store to verify package loading and ownership.
+[Stock no-store behavior and prerequisites](docs/native-compatibility.md#tebex-backed-commerce-natives)
+
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
 

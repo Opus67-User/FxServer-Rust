@@ -2008,3 +2008,56 @@ the same diagnostic through both entry points. The comparison covers ten
 observable rows and one completion marker. Scheduler latency and interactions
 with additional stock script runtimes remain unmeasured.
 [Fixture and capture](../tests/fixtures/resource-tick/)
+## Tebex-backed commerce natives
+
+The three Ext natives address the per-client commerce component.
+The loader uses the admitted player's Cfx.re identity to request a
+package list from Tebex's Plugin API. The query natives read the
+component's loaded flag and owned package IDs, respectively. A missing
+player reaches the shared native default before any commerce lookup.
+An admitted LAN player without a Cfx.re identity has an empty commerce
+component and cannot start the package request.
+[Pinned native handlers and package cache](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerExtCommerce.cpp#L450-L650) · [Shared client lookup](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/MakeClientFunction.h)
+
+Windows FXServer 38781 with an empty store configuration returned exactly
+one Lua `false` for all 20 recorded calls. Both named and hash entry points
+were exercised for a missing player and for an admitted LAN ENet peer
+without a Cfx.re identity. Each case queried loaded and owned state before
+and 200 milliseconds after invoking the loader by both entry points.
+Both completion markers were present. These cases required no Tebex requests.
+The three Rust bindings remain pending because the loaded and owned
+states depend on the authenticated package cache.
+[Fixture and normalized stock capture](../tests/fixtures/extended-commerce/)
+
+To reproduce the stock capture, start the probe on a fresh loopback
+Windows FXServer 38781 instance with LAN mode enabled, OneSync off, and
+the store secret unset. The probe records the missing-player results
+at startup. Admit the test peer and run the LAN case with the following
+driver, then extract the `EXT-COMMERCE|` rows from the stock log.
+
+```powershell
+$env:FX_EXT_COMMERCE_ADDRESS = '127.0.0.1:46600'
+cargo test --locked --test server_administration drives_stock_lan_extended_commerce -- --ignored --nocapture
+```
+
+The loader is asynchronous. A successful response replaces the owned
+package set and marks the component loaded, including for an empty list.
+A refresh clears the loaded flag while the request is pending and leaves
+the previous package set in place until the next successful response.
+The source blocks refreshes during the ten seconds after a successful
+update while the component is loaded. Authentication errors, response
+parse failures, and retry behavior need executable evidence.
+
+An authenticated comparison requires an authorized private FiveM test
+store, its linked game server, a game-server secret supplied through
+private configuration, and an admitted test player with a genuine
+Cfx.re identity. Use prearranged non-production package ownership so
+the test can check one owned and one absent package, as well as an empty
+package list. Record only result types, flags, and scenario names.
+Measure initial loading, a repeat within ten seconds, a refresh after
+the delay, lookup during refresh, reconnect, and failure recovery. A
+local HTTP fixture can exercise errors and response decoding on Rust.
+The stock package lookup uses the fixed Tebex HTTPS endpoint. Enabling
+the secret also activates stock's separate store polling and client
+events, so use an isolated authorized test store for stock verification.
+[FiveM integration](https://docs.tebex.io/creators/tebex-control-panel/game-servers/fivem) · [Plugin API authentication](https://docs.tebex.io/developers/game-server-api/authentication) · [Private store test mode](https://docs.tebex.io/creators/tebex-control-panel/how-to-create-packages/how-to-test-a-package)
