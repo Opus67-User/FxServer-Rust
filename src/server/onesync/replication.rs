@@ -25,7 +25,7 @@ use super::world::{
 mod server_spawns;
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
-    PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
+    PICKUP_TREE, PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
 };
 
 const PLAYER_TYPE: u8 = 11;
@@ -84,6 +84,10 @@ impl Entity {
         match self.entity_type {
             3 => self.tree.door_position(),
             5 => self.tree.object_position(),
+            7 => {
+                let [x, y, _] = self.tree.coordinates(7);
+                Some([x, y])
+            }
             vehicle if is_vehicle(vehicle) => self.tree.position(16, 17, false),
             6 => self.tree.position(27, 28, false),
             PLAYER_TYPE => self.tree.position(28, 29, true),
@@ -1299,7 +1303,7 @@ impl SyncTree {
             vehicle if is_vehicle(vehicle) => (4, 6, Some(9), Some(5)),
             6 => (4, 7, Some(10), None),
             PLAYER_TYPE => (3, 6, None, None),
-            5 => (4, 6, Some(9), None),
+            5 | 7 => (4, 6, Some(9), None),
             _ => return,
         };
         let reader = |index: usize| self.nodes[index].as_ref().map(NodeData::reader);
@@ -1442,13 +1446,14 @@ impl SyncTree {
 
     fn coordinates(&self, net_type: u8) -> [f32; 3] {
         let (sector_node, offset_node, player) = match net_type {
-            vehicle if is_vehicle(vehicle) => (16, 17, false),
-            6 => (27, 28, false),
-            PLAYER_TYPE => (28, 29, true),
+            vehicle if is_vehicle(vehicle) => (16, Some(17), false),
+            6 => (27, Some(28), false),
+            7 => (16, None, false),
+            PLAYER_TYPE => (28, Some(29), true),
             _ => return [0.0; 3],
         };
         let mut sector = self.nodes[sector_node].as_ref().map(NodeData::reader);
-        let mut offset = self.sector_offset(offset_node, player);
+        let mut offset = offset_node.and_then(|index| self.sector_offset(index, player));
         let mut sector = |width, default| {
             sector
                 .as_mut()
@@ -1478,6 +1483,7 @@ impl SyncTree {
             5 => (16, 17, false),
             vehicle if is_vehicle(vehicle) => (16, 17, false),
             6 => (27, 28, false),
+            7 => return Some(self.coordinates(net_type)),
             PLAYER_TYPE => (28, 29, true),
             _ => return None,
         };
@@ -1694,6 +1700,7 @@ fn entity_schema(entity_type: u8) -> Option<&'static Node> {
         4 => Some(&HELICOPTER_TREE),
         5 => Some(&OBJECT_TREE),
         6 => Some(&PED_TREE),
+        7 => Some(&PICKUP_TREE),
         9 => Some(&PLANE_TREE),
         10 => Some(&SUBMARINE_TREE),
         PLAYER_TYPE => Some(&PLAYER_TREE),
@@ -3466,6 +3473,58 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
         sync.process_world(103);
         assert!(!sync.entities.contains_key(&3));
         assert!(!sync.entities.contains_key(&object_id));
+    }
+
+    #[test]
+    fn client_pickup_enters_the_object_pool_and_is_removed_by_script_deletion() {
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        near_player(&mut sync, &world, 10, 1);
+        near_player(&mut sync, &world, 20, 2);
+
+        let mut pickup = BitOutput::default();
+        pickup.write(13, 32);
+        pickup.write(32, 0x8f707c18);
+        pickup.write(1, 0);
+        pickup.write(1, 1);
+        pickup.write(1, 1);
+        pickup.write(13, 26);
+        pickup.write(10, 513);
+        pickup.write(10, 511);
+        pickup.write(6, 25);
+        pickup.write(1, 1);
+        pickup.write(13, 36);
+        pickup.write(18, 123);
+        pickup.write(18, 456);
+        pickup.write(3, 0);
+
+        assert!(world.entity_pool(3).is_empty());
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![ClientClone::Create {
+                object_id: 3,
+                uniqifier: 4,
+                entity_type: 7,
+                creation_token: 1,
+                payload: pickup.bytes,
+            }]),
+            |_| true,
+        )
+        .unwrap();
+
+        let handle = world.entity_for_object(3).unwrap().handle;
+        assert!(world.resolve_creation(handle, true));
+        assert_eq!(world.entity_pool(3), [handle]);
+        assert_eq!(world.entity_coordinates(handle), Some([54.0, -54.0, 25.0]));
+        sync.frame(20, 100).unwrap();
+        assert!(sync.players[&20].visible.contains_key(&3));
+
+        world.request_entity_deletion(handle);
+        sync.process_world(101);
+        assert!(world.entity_pool(3).is_empty());
+        assert!(world.entity_for_handle(handle).is_none());
+        assert!(sync.players[&20].pending_removals.contains_key(&(3, 4)));
     }
 
     #[test]

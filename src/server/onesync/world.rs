@@ -719,7 +719,7 @@ impl ScriptWorld {
         };
         let kind = match entity_type {
             6 | 11 => 1,
-            3 | 5 => 3,
+            3 | 5 | 7 => 3,
             _ => 2,
         };
         let creation = world.next_creation;
