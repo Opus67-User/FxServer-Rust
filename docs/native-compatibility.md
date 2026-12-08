@@ -1582,10 +1582,19 @@ callback. After the callback, a console command confirmed that the name
 had also been cleared. The callback reported `Disconnected.`,
 `__cfx_internal:client`, and code 2.
 
-The local server now follows this enumeration and lookup ordering. Its CLI
-test connects two ENet peers, sends a voluntary quit with a custom reason,
-checks cleanup and reconnection, and verifies code 7 callbacks during
-server shutdown while the script is still running.
+The first Rust run matched four of the five ordered records. It reused
+network ID 2 when the second client rejoined. Stock assigned ID 3. Rust
+`2e76a25` separates the OneSync network ID from the reusable client slot.
+The retest matched all five ordered records. The returning client received
+ID 3 and retained the available fixed slot 127. The stock run used
+`onesync on` and the Rust run used fixed slots. The records compare
+the Lua roster and the assigned network IDs.
+
+The CLI test sends a voluntary quit with a custom reason through two
+ENet peers. It also checks cleanup and code 7 callbacks during server
+shutdown. Separate registry tests verify immediate token revocation and
+ID wraparound. Account identifier parity and individual server-initiated
+removal with `DropPlayer` remain open.
 
 Install [the roster fixture](../tests/fixtures/server-administration/roster.lua)
 as a server script on both runtimes. Use LAN mode with OneSync on, and start
@@ -1593,7 +1602,7 @@ the repository spawn script as a client script on stock. Connect the
 primary 3889 client, then the secondary client started with `-cl2 -b3889`.
 Issue `disconnect` on the secondary client, run `roster_after ID` from the
 server console, then reconnect the secondary. Compare the `ROSTER|`
-lines without printing account identifiers.
+lines with the [ordered records](../tests/fixtures/server-administration/roster_expected.log).
 
 ```sh
 cargo test --locked --test server_administration hides_departing_player_from_enumeration_before_clearing_player_details

@@ -1,0 +1,5 @@
+ROSTER|join|1|string|1|true|true
+ROSTER|join|2|string|2|true|true
+ROSTER|drop|2|1|false|true|__cfx_internal:client|2|Disconnected.
+ROSTER|after|2|1|false|false
+ROSTER|join|3|string|2|true|true
