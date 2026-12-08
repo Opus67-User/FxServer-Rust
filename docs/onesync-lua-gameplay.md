@@ -626,6 +626,33 @@ and repeat with and without `local_onesync_extended_ids`. Set
 `cargo test --locked --bin fxserver-rust drives_player_wanted_comparison_peer -- --ignored`.
 The driver compares all receipts against the checked-in reference.
 
+## Entity attachment query
+
+`GetEntityAttachedTo` and hash `0xfe1589f9` return the script handle for
+the current attachment target. Player and NPC peds use the replicated ped
+attachment node. Vehicles and objects use the physical attachment node.
+The accepted attachment survives clone updates that omit its node, and an
+explicit detach clears it. A zero source handle or missing target returns
+zero by name and with `Citizen.ResultAsInteger()`, or boolean false through
+untyped hash dispatch.
+
+The [fixture and stock capture](../tests/fixtures/entity-attachment-query/)
+contain 21 ordered queries and two markers that matched Windows FXServer
+38781 with both Rust clone ID widths. One admitted ENet peer created a
+player, ordinary ped, automobile, and object. The fixture checks each
+entity before attachment, with a live target, after an omitted update,
+with an unallocated target ID, and after detaching. It normalizes the
+runtime's script handle only after checking that it matches the target's
+network ID. Other clone families, older game builds, and GTA V client
+attachment behavior remain unverified.
+
+Start the probe resource on an isolated loopback OneSync LAN server with
+GTA V build 3889. Bind TCP and UDP to the same port and configure the
+pinned dictionary on Rust. After `ENTITY-ATTACHMENT|ready`, set
+`FX_ENTITY_ATTACHMENT_ADDRESS` to the listener and run
+`cargo test --locked drives_entity_attachment_comparison_peer -- --ignored`.
+The driver asserts the ordered query results against the checked-in capture.
+
 ## Ped relationship group query
 
 `GetPedRelationshipGroupHash` reads the signed 32-bit relationship-group

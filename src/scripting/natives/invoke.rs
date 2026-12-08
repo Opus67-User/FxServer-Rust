@@ -125,6 +125,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xfbde_9fd8, "GetVehicleHomingLockonState", "n", "int32"),
     (0x4a55_7117, "GetVehicleLockOnTarget", "n", "int32"),
     (0xa6f0_2670, "GetLandingGearState", "n", "int32"),
+    (0xfe15_89f9, "GetEntityAttachedTo", "n", "int32"),
     (0x8e32_22b7, "GetEntityHealth", "n", "int32"),
     (0xc7ae_6aa1, "GetEntityMaxHealth", "n", "int32"),
     (0x354f_283c, "GetPedRelationshipGroupHash", "n", "int32"),

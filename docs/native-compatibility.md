@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **335 of 385** canonical natives in
-the Lua runtime. The other 50 are pending.
+The Rust server has named Lua bindings for **336 of 385** canonical natives in
+the Lua runtime. The other 49 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -67,6 +67,7 @@ entry is marked.
 | `GetPedScriptTaskCommand`, `GetPedScriptTaskStage`, `GetPedSpecificTaskType` | Queries over accepted OneSync player and ped task nodes. [Ped script task queries](onesync-lua-gameplay.md#ped-script-task-queries) |
 | Aircraft lock-on state and target | Two named and hash reads of the accepted plane game-state. [Stock lock-on comparison](onesync-lua-gameplay.md#aircraft-lock-on-queries) |
 | Player wanted-state queries | Five named and hash reads of wanted levels, pursuit durations, center position, and evasion. [Stock comparison](onesync-lua-gameplay.md#player-wanted-state-queries) |
+| `GetEntityAttachedTo` | Resolves the attachment target to a live script handle. [Entity attachment comparison](onesync-lua-gameplay.md#entity-attachment-query) |
 | `GetPedRelationshipGroupHash` | Reads the signed relationship-group hash from the accepted ped AI node. [Ped relationship group comparison](onesync-lua-gameplay.md#ped-relationship-group-query) |
 | `HasEntityBeenMarkedAsNoLongerNeeded` | Read the ambient population type and pending removal state. [Entity release comparison](onesync-server-entities.md#entity-release-state-query) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |

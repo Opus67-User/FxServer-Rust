@@ -657,6 +657,19 @@ pub(super) fn register(
         })?,
     )?;
 
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0xfe15_89f9)?;
+    globals.raw_set(
+        "GetEntityAttachedTo",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let target = entity(read.as_ref(), handle)?
+                .and_then(|entity| entity.flags.attachment_target)
+                .and_then(|object| read.as_ref()?.entity_for_object(object));
+            Ok(target.map_or(0, |entity| entity.handle))
+        })?,
+    )?;
+
     for (name, hash, only_dead) in [
         ("GetPedSourceOfDamage", 0x535d_b43f, false),
         ("GetPedSourceOfDeath", 0x84ad_f9eb, true),

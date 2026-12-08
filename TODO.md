@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 335 of 385 named bindings. The other 50 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 336 of 385 named bindings. The other 49 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
@@ -107,7 +107,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 
 - [ ] `GetAllObjects`
 - [ ] `GetBlipSprite`
-- [ ] `GetEntityAttachedTo`
 - [ ] `GetEntityRemoteSyncedScenesAllowed`
 - [ ] `GetMount`
 - [ ] `GetNumPlayerTokens`
