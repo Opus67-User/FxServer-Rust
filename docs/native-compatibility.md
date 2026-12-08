@@ -1645,8 +1645,26 @@ results were checked locally and the full stock comparison remains open.
 The Windows FXServer 38781 Lua runtime exposed `FlagServerAsPrivate` and
 `TempBanPlayer` as functions. Their named and hash calls returned false
 when probed with a boolean privacy flag and an invalid player ID respectively.
-The probe did not measure a listing visibility change or a ban applied to an
-admitted player. These two bindings remain pending.
+The probe did not measure a listing visibility change.
+
+In a separate loopback LAN test, two ENet peers joined Windows FXServer
+38781 with `sv_lan 1`. The named and hash ban calls both returned false
+for the admitted target. `DoesPlayerExist` returned numeric 1 immediately,
+after 1.5 seconds before the hash call, and after another 1.2 seconds.
+The independent peer still saw the target in the HTTP player list.
+The default fixture tests LAN admission. The effects on a signed-in
+client and on subsequent admission remain unverified. These two bindings
+remain pending.
+
+Install the [temporary ban fixture](../tests/fixtures/temporary-player-ban/temp_ban_probe)
+on a loopback-only legacy stock listener and set
+`sv_playersToken player-admin-fixture`. Bind HTTP and UDP to the same port
+and keep the server running until the driver reports success.
+
+```powershell
+$env:FX_TEMP_BAN_ADDRESS = '127.0.0.1:46594'
+cargo test --locked --test server_administration drives_stock_lan_temporary_ban -- --ignored --nocapture
+```
 [Pinned privacy declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/FlagServerAsPrivate.md) ·
 [Pinned ban declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/TempBanPlayer.md)
 
