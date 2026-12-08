@@ -1247,6 +1247,13 @@ impl SyncTree {
         if let Some(value) = decoded {
             self.health = value;
         }
+        if net_type == 4
+            && let Some(decoded) = self.nodes[25]
+                .as_ref()
+                .and_then(|node| health::heli(node.reader(), self.health.heli))
+        {
+            self.health.heli = decoded;
+        }
         let (model, population) = self.model_and_population(net_type);
         let (rotation, desired_heading) = match net_type {
             vehicle if is_vehicle(vehicle) => (self.vehicle_rotation().unwrap_or_default(), 0.0),
@@ -1373,6 +1380,14 @@ impl SyncTree {
                 self.flags.strafing = strafing;
                 self.flags.ragdoll = ragdoll;
             }
+        }
+        if net_type == 4
+            && let Some(engine_off) = reader(26).and_then(|mut bits| {
+                bits.skip(32)?;
+                bits.read(1)
+            })
+        {
+            self.flags.heli_engine_off = engine_off != 0;
         }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
