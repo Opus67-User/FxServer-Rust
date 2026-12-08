@@ -12,8 +12,8 @@ use crate::{
     config::{ConsoleInput, ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
     resources::ResourceCatalog,
     server::{
-        CustomResources, IncomingEvent, PlayerSnapshot, ScriptWorld, ServerEvent, Sessions,
-        WorldEvent,
+        CustomResources, IncomingEvent, PlayerDrop, PlayerSnapshot, ScriptWorld, ServerEvent,
+        Sessions, WorldEvent,
     },
 };
 
@@ -170,12 +170,23 @@ impl ScriptRuntime {
         &self.client_packages
     }
 
+    pub(crate) fn player_dropped(&self, notice: PlayerDrop) {
+        self.reset_budgets();
+        if let Some(source) = notice.begin_dispatch() {
+            self.registry.events.trigger_player_event(
+                b"playerDropped",
+                source,
+                (&notice.reason, notice.resource, notice.code),
+            );
+        }
+    }
+
     pub(crate) async fn run(
         &mut self,
         config: &ServerConfig,
         mut commands: mpsc::Receiver<CommandRequest>,
         command_output: mpsc::Sender<(PlayerSnapshot, String)>,
-        mut client_events: mpsc::Receiver<IncomingEvent>,
+        client_events: &mut mpsc::Receiver<IncomingEvent>,
         mut http_requests: mpsc::Receiver<crate::server::resource_http::Request>,
         mut publish: impl FnMut(&Self),
     ) -> String {
@@ -243,6 +254,7 @@ impl ScriptRuntime {
                         self.reset_budgets();
                         match event {
                             IncomingEvent::PlayerJoining { source, previous } => self.registry.events.trigger_joining(source, previous),
+                            IncomingEvent::PlayerDropped(notice) => self.player_dropped(notice),
                             IncomingEvent::CardSubmission { source, data } => {
                                 if let Err(error) = self.registry.events.submit_card(source, &data) {
                                     eprintln!("could not dispatch card submission: {error:#}");

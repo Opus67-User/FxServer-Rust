@@ -26,7 +26,7 @@ pub(crate) use onesync::{
 };
 pub(crate) use script_events::{
     ClientEvent, ConnectionNotice, ConnectionRequest, EntityRpc, EntityRpcOperation, IncomingEvent,
-    MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
+    MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, PlayerDrop, ServerEvent,
 };
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
@@ -77,7 +77,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let sessions = config
         .local_game
         .then(|| Sessions::new(config.max_clients()).with_voice(voice.clone()));
-    let (incoming, client_events) = mpsc::channel(64);
+    let (incoming, mut client_events) = mpsc::channel(64);
     let (server_events, outgoing) = mpsc::channel(64);
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
         incoming: incoming.clone(),
@@ -199,7 +199,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             result?;
             None
         }
-        reason = watchdog.watch(Lane::Main, scripts.run(config, commands, output_tx, client_events, resource_http_rx, |scripts| {
+        reason = watchdog.watch(Lane::Main, scripts.run(config, commands, output_tx, &mut client_events, resource_http_rx, |scripts| {
             resource_status.publish(&scripts.names().collect::<Vec<_>>());
             package_sender.send_replace(scripts.client_packages().clone());
         })) => Some(reason),
@@ -208,11 +208,27 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             Some("Ctrl+C".to_owned())
         }
     };
-    watchdog.run(Lane::Main, || scripts.stop_all());
     if let Some(reason) = reason {
         println!("-> Quitting: {reason}");
         shutdown.send_replace(Some(reason));
-        game.await?;
+        let transport_result = loop {
+            tokio::select! {
+                result = &mut game => break result,
+                Some(event) = client_events.recv() => {
+                    if let IncomingEvent::PlayerDropped(notice) = event {
+                        watchdog.run(Lane::Main, || scripts.player_dropped(notice));
+                    }
+                }
+            }
+        };
+        client_events.close();
+        while let Ok(event) = client_events.try_recv() {
+            if let IncomingEvent::PlayerDropped(notice) = event {
+                watchdog.run(Lane::Main, || scripts.player_dropped(notice));
+            }
+        }
+        watchdog.run(Lane::Main, || scripts.stop_all());
+        transport_result?;
         match tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(result) = listeners.join_next().await {
                 result.context("HTTP listener task failed")??;
@@ -224,6 +240,8 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             Ok(result) => result?,
             Err(_) => listeners.shutdown().await,
         }
+    } else {
+        watchdog.run(Lane::Main, || scripts.stop_all());
     }
     Ok(())
 }

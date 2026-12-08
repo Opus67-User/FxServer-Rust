@@ -28,7 +28,7 @@ use super::{
     },
     script_events::{
         ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay, GameEvents,
-        IncomingEvent, ResourceEventDecision, ServerEvent, split_client_event,
+        IncomingEvent, PlayerDrop, ResourceEventDecision, ServerEvent, split_client_event,
     },
     sessions::{PlayerSnapshot, Sessions},
 };
@@ -50,6 +50,8 @@ const FRAME_INTERVAL: Duration = Duration::from_secs(1);
 const SERVICE_INTERVAL: Duration = Duration::from_millis(20);
 const SERVICE_BUDGET: usize = 64;
 const MAX_DEFERRED_ENTITY_RPCS: usize = 256;
+const CLIENT_DROP_RESOURCE: &str = "__cfx_internal:client";
+const SERVER_DROP_RESOURCE: &str = "__cfx_internal:server";
 const ENET_HEADER_PEER_MASK: u16 = 0x0fff;
 const ENET_INITIAL_HEADER: u16 = 0x8fff;
 const ENET_CONNECT_COMMAND: u8 = 0x82;
@@ -153,8 +155,9 @@ impl Transport {
                     Poll::Pending
                 }) => result.context("cannot wait on game UDP socket")?,
                 _ = shutdown.changed() => {
-                    if let Some(reason) = shutdown.borrow().as_ref() {
-                        game.shutdown(reason);
+                    let reason = shutdown.borrow().clone();
+                    if let Some(reason) = reason {
+                        game.shutdown(&reason).await;
                     }
                     return Ok(());
                 }
@@ -181,6 +184,7 @@ struct GameHost {
     script_events: Option<GameEvents>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
+    pending_drops: VecDeque<PlayerDrop>,
     deferred_entity_rpcs: VecDeque<EntityRpc>,
     area_blips: Vec<Packet>,
     commands: Option<mpsc::Sender<CommandRequest>>,
@@ -333,6 +337,7 @@ impl GameHost {
             script_events,
             host_player: None,
             waiting_order: VecDeque::new(),
+            pending_drops: VecDeque::new(),
             deferred_entity_rpcs: VecDeque::new(),
             area_blips: Vec::new(),
             commands,
@@ -375,7 +380,9 @@ impl GameHost {
                         },
                     );
                 }
-                EventNoRef::Disconnect { peer, .. } => self.remove(peer),
+                EventNoRef::Disconnect { peer, .. } => {
+                    self.remove(peer, "Disconnected.", CLIENT_DROP_RESOURCE, 2)
+                }
                 EventNoRef::Receive {
                     peer,
                     channel_id,
@@ -383,6 +390,7 @@ impl GameHost {
                 } => self.receive(peer, channel_id, &packet),
             }
         }
+        self.flush_player_drops();
         self.release_waiters();
         Ok(())
     }
@@ -418,7 +426,13 @@ impl GameHost {
         state.last_packet = Instant::now();
         let source = player.id;
         if kind == packet_type("msgIQuit") {
-            self.disconnect(peer);
+            let reason = body
+                .strip_suffix(&[0])
+                .filter(|reason| !reason.is_empty() && reason.len() <= 1024)
+                .map(String::from_utf8_lossy)
+                .unwrap_or("Dropped.".into());
+            self.host.peer_mut(peer).disconnect_now(0);
+            self.remove(peer, &reason, CLIENT_DROP_RESOURCE, 2);
         } else if kind == packet_type(pistol::SERVER_EVENT) {
             self.receive_server_event(peer, source, body);
         } else if kind == packet_type(LatentVersion::V2.message()) {
@@ -1026,6 +1040,10 @@ impl GameHost {
     }
 
     fn reject(&mut self, peer: PeerID, reason: &str) {
+        self.reject_with_reason(peer, reason, 3);
+    }
+
+    fn reject_with_reason(&mut self, peer: PeerID, reason: &str, code: u32) {
         if let Some(state) = self.peers.get(&peer) {
             let mut error = OOB_PREFIX.to_vec();
             error.extend_from_slice(b"error ");
@@ -1038,16 +1056,29 @@ impl GameHost {
                 &error,
             );
         }
-        self.disconnect(peer);
+        self.host.peer_mut(peer).disconnect_now(0);
+        self.remove(peer, reason, SERVER_DROP_RESOURCE, code);
     }
 
-    fn shutdown(&mut self, reason: &str) {
+    async fn shutdown(&mut self, reason: &str) {
         let reason = format!("Server shutting down: {reason}");
         let peers: Vec<_> = self.peers.keys().copied().collect();
         for peer in peers {
-            self.reject(peer, &reason);
+            self.reject_with_reason(peer, &reason, 7);
         }
         self.host.flush();
+        if let Some(events) = &self.script_events {
+            while let Some(notice) = self.pending_drops.pop_front() {
+                if events
+                    .incoming
+                    .send(IncomingEvent::PlayerDropped(notice))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
     }
 
     fn send_frame(&mut self, peer: PeerID) {
@@ -1135,8 +1166,13 @@ impl GameHost {
         for (peer, waiting_timed_out) in expired {
             if waiting_timed_out {
                 self.reject(peer, "Timed out waiting for the game host.");
-            } else {
-                self.disconnect(peer);
+            } else if let Some(state) = self.peers.get(&peer) {
+                let elapsed = state.last_packet.elapsed().as_millis();
+                self.reject_with_reason(
+                    peer,
+                    &format!("Server->client connection timed out. Last seen {elapsed} msec ago."),
+                    5,
+                );
             }
         }
         self.sessions
@@ -1222,10 +1258,10 @@ impl GameHost {
 
     fn disconnect(&mut self, peer: PeerID) {
         self.host.peer_mut(peer).disconnect_now(0);
-        self.remove(peer);
+        self.remove(peer, "Dropped.", SERVER_DROP_RESOURCE, 3);
     }
 
-    fn remove(&mut self, peer: PeerID) {
+    fn remove(&mut self, peer: PeerID, reason: &str, resource: &'static str, code: u32) {
         let Some(state) = self.peers.remove(&peer) else {
             return;
         };
@@ -1237,7 +1273,19 @@ impl GameHost {
         let Some(player) = state.player else {
             return;
         };
-        self.sessions.disconnect(state.address, player.id);
+        if self.script_events.is_some()
+            && let Some(snapshot) = self.sessions.snapshot_for_peer(player.id, state.address)
+        {
+            self.pending_drops.push_back(PlayerDrop::new(
+                self.sessions.clone(),
+                snapshot,
+                reason.to_owned(),
+                resource,
+                code,
+            ));
+        } else {
+            self.sessions.disconnect(state.address, player.id);
+        }
         if let Some(onesync) = &mut self.onesync {
             onesync.remove_peer(player.id);
         }
@@ -1260,6 +1308,26 @@ impl GameHost {
             self.broadcast(&host_change(u16::MAX, u32::from(u16::MAX)));
         }
         self.broadcast(&player_event(b"onPlayerDropped\0", &player));
+    }
+
+    fn flush_player_drops(&mut self) {
+        let Some(events) = &self.script_events else {
+            self.pending_drops.clear();
+            return;
+        };
+        while !self.pending_drops.is_empty() {
+            match events.incoming.try_reserve() {
+                Ok(permit) => {
+                    let drop = self.pending_drops.pop_front().expect("pending drop");
+                    permit.send(IncomingEvent::PlayerDropped(drop));
+                }
+                Err(mpsc::error::TrySendError::Full(())) => break,
+                Err(mpsc::error::TrySendError::Closed(())) => {
+                    self.pending_drops.clear();
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -2535,7 +2603,7 @@ assert(SetPedHairColor(1, 7, 8) == false)
         let token_two = sessions
             .admit(local.into(), 43, "Second".into())
             .map_err(anyhow::Error::msg)?;
-        let (incoming, client_events) = mpsc::channel(16);
+        let (incoming, mut client_events) = mpsc::channel(16);
         let (server_events, outgoing) = mpsc::channel(16);
         let (command_tx, commands) = mpsc::channel(1);
         let (output_tx, output_rx) = mpsc::channel(1);
@@ -2786,7 +2854,7 @@ end)
 
         tokio::select! {
             result = exercise => result?,
-            _ = scripts.run(&config, commands, output_tx, client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+            _ = scripts.run(&config, commands, output_tx, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
         }
         transport.abort();
         Ok(())
@@ -2833,7 +2901,7 @@ end)
         let token = sessions
             .admit(local.into(), 42, "First".into())
             .map_err(anyhow::Error::msg)?;
-        let (incoming, client_events) = mpsc::channel(16);
+        let (incoming, mut client_events) = mpsc::channel(16);
         let (server_events, outgoing) = mpsc::channel(16);
         let (_command_tx, commands) = mpsc::channel(1);
         let (output_tx, _output_rx) = mpsc::channel(1);
@@ -2971,7 +3039,7 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
         };
         tokio::select! {
             result = exercise => result?,
-            _ = scripts.run(&config, commands, output_tx, client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+            _ = scripts.run(&config, commands, output_tx, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
         }
         transport.abort();
         Ok(())
@@ -2997,7 +3065,7 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
         let world = ScriptWorld::default();
         let mut onesync = OneSync::for_test(3);
         onesync.set_script_world(world.clone());
-        let (incoming, client_events) = mpsc::channel(16);
+        let (incoming, mut client_events) = mpsc::channel(16);
         let (server_events, outgoing) = mpsc::channel(16);
         let (_command_tx, commands) = mpsc::channel(1);
         let (output_tx, _output_rx) = mpsc::channel(1);
@@ -3167,7 +3235,7 @@ end)
         };
         tokio::select! {
             result = tokio::time::timeout(Duration::from_secs(8), exercise) => result??,
-            _ = scripts.run(&config, commands, output_tx, client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
+            _ = scripts.run(&config, commands, output_tx, &mut client_events, mpsc::channel(1).1, |_| {}) => unreachable!(),
         }
         transport.abort();
         Ok(())

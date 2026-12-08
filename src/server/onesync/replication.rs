@@ -3641,7 +3641,7 @@ end)
         let (transmit, mut reports) = mpsc::channel(16);
         let (command, commands) = mpsc::channel(1);
         let (output, _output) = mpsc::channel(1);
-        let (_incoming, incoming) = mpsc::channel(1);
+        let (_incoming, mut incoming) = mpsc::channel(1);
         let (_http_request, http_requests) = mpsc::channel(1);
         let mut runtime = ScriptRuntime::start_with_state(
             &ResourceCatalog::discover(&root)?,
@@ -3684,7 +3684,7 @@ end)
         };
         tokio::select! {
             () = exercise => {}
-            _ = runtime.run(&config, commands, output, incoming, http_requests, |_| {}) => unreachable!(),
+            _ = runtime.run(&config, commands, output, &mut incoming, http_requests, |_| {}) => unreachable!(),
         }
         Ok(())
     }

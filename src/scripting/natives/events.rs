@@ -147,7 +147,7 @@ impl Events {
     pub(in crate::scripting) fn trigger_network(&self, event: &ClientEvent) {
         if matches!(
             event.name.as_slice(),
-            b"playerConnecting" | b"playerJoining"
+            b"playerConnecting" | b"playerJoining" | b"playerDropped"
         ) {
             return;
         }
@@ -204,15 +204,27 @@ impl Events {
     }
 
     pub(in crate::scripting) fn trigger_joining(&self, source: u16, previous: u32) {
-        let event = b"playerJoining";
-        let arguments = rmp_serde::to_vec(&(previous.to_string(),));
-        let result = arguments.map_err(Error::external).and_then(|payload| {
-            self.dispatch_with(event, true, None, |route| {
-                route.deliver_internal(event, &payload, source)
-            })
-        });
+        self.trigger_player_event(b"playerJoining", source, (previous.to_string(),));
+    }
+
+    pub(in crate::scripting) fn trigger_player_event(
+        &self,
+        event: &[u8],
+        source: u16,
+        arguments: impl serde::Serialize,
+    ) {
+        let result = rmp_serde::to_vec(&arguments)
+            .map_err(Error::external)
+            .and_then(|payload| {
+                self.dispatch_with(event, true, None, |route| {
+                    route.deliver_internal(event, &payload, source)
+                })
+            });
         if let Err(error) = result {
-            eprintln!("could not dispatch playerJoining: {error:#}");
+            eprintln!(
+                "could not dispatch {}: {error:#}",
+                String::from_utf8_lossy(event)
+            );
         }
     }
 

@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 
 use crate::config::SharedStartupState;
 
-use super::PlayerSnapshot;
+use super::{PlayerSnapshot, Sessions};
 
 pub(crate) const MAX_EVENT_NAME: usize = 1024;
 pub(crate) const MAX_EVENT_PAYLOAD: usize = 384 * 1024;
@@ -27,11 +27,48 @@ pub(crate) enum IncomingEvent {
         source: u16,
         previous: u32,
     },
+    PlayerDropped(PlayerDrop),
     Game {
         name: &'static [u8],
         arguments: Vec<u8>,
         relay: GameEventRelay,
     },
+}
+
+pub(crate) struct PlayerDrop {
+    sessions: Sessions,
+    player: PlayerSnapshot,
+    pub(crate) reason: String,
+    pub(crate) resource: &'static str,
+    pub(crate) code: u32,
+}
+
+impl PlayerDrop {
+    pub(super) fn new(
+        sessions: Sessions,
+        player: PlayerSnapshot,
+        reason: String,
+        resource: &'static str,
+        code: u32,
+    ) -> Self {
+        Self {
+            sessions,
+            player,
+            reason,
+            resource,
+            code,
+        }
+    }
+
+    pub(crate) fn begin_dispatch(&self) -> Option<u16> {
+        self.sessions.begin_drop(&self.player)
+    }
+}
+
+impl Drop for PlayerDrop {
+    fn drop(&mut self) {
+        self.sessions.disconnect_snapshot(&self.player);
+    }
 }
 
 pub(crate) struct ConnectionRequest {

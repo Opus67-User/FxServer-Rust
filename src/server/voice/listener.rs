@@ -455,7 +455,7 @@ end, true)
         )?;
         let (commands, commands_rx) = mpsc::channel(2);
         let (output_tx, _output_rx) = mpsc::channel(1);
-        let (_event_tx, event_rx) = mpsc::channel(1);
+        let (_event_tx, mut event_rx) = mpsc::channel(1);
         let mixed = MixedListener::new(listener, sessions.clone(), voice, acceptor);
         let server = tokio::spawn(async move {
             let app = Router::new().route(
@@ -587,7 +587,7 @@ end, true)
         };
         tokio::select! {
             result = timeout(Duration::from_secs(10), exercise) => result??,
-            _ = scripts.run(&config, commands_rx, output_tx, event_rx, mpsc::channel(1).1, |_| {}) => unreachable!(),
+            _ = scripts.run(&config, commands_rx, output_tx, &mut event_rx, mpsc::channel(1).1, |_| {}) => unreachable!(),
         }
         server.abort();
         Ok(())
