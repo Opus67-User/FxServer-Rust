@@ -258,6 +258,45 @@ pub(crate) struct EntityFlags {
     pub(crate) steering_angle: f32,
     pub(crate) doors: VehicleDoors,
     pub(crate) lights: [bool; 2],
+    pub(super) ped_script_task: PedScriptTask,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PedScriptTask {
+    pub(crate) command: i32,
+    pub(crate) stage: u8,
+    pub(super) specific: [u16; 8],
+}
+
+impl PedScriptTask {
+    const NO_SPECIFIC_TASK: u16 = 531;
+
+    pub(super) fn no_task() -> Self {
+        Self {
+            command: 0x811e_343c_u32 as i32,
+            stage: 3,
+            specific: [Self::NO_SPECIFIC_TASK; 8],
+        }
+    }
+
+    pub(crate) fn specific_type(self, index: i32) -> i32 {
+        i32::from(
+            self.specific
+                .get(index as usize)
+                .copied()
+                .unwrap_or(Self::NO_SPECIFIC_TASK),
+        )
+    }
+}
+
+impl Entity {
+    pub(crate) fn ped_script_task(self) -> PedScriptTask {
+        if self.kind == 1 {
+            self.flags.ped_script_task
+        } else {
+            PedScriptTask::no_task()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]

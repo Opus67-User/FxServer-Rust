@@ -16,6 +16,7 @@ use super::{
 
 mod appearance;
 mod health;
+mod ped_tasks;
 mod schemas;
 mod vehicle_state;
 use super::world::{
@@ -1323,6 +1324,14 @@ impl SyncTree {
         }
         if let Some(bits) = vehicle.and_then(reader) {
             vehicle_state::update(bits, &mut self.flags, codec::id_width(self.extended_ids));
+        }
+        let task_node = match net_type {
+            6 => Some(18),
+            PLAYER_TYPE => Some(19),
+            _ => None,
+        };
+        if let Some(task) = task_node.and_then(reader).and_then(ped_tasks::read) {
+            self.flags.ped_script_task = task;
         }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
