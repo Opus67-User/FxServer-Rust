@@ -1,4 +1,5 @@
 use super::{Bits, Health};
+use crate::server::onesync::world::HeliHealth;
 
 pub(super) fn ped(mut bits: Bits<'_>, previous: Health, wide_field: usize) -> Option<Health> {
     let fine = bits.read(1)? != 0;
@@ -102,7 +103,38 @@ pub(super) fn vehicle(mut bits: Bits<'_>, previous: Health, wide_field: usize) -
         tyres_fine,
         tyres,
         repairs,
+        heli: previous.heli,
         ..Health::default()
+    })
+}
+
+pub(super) fn heli(mut bits: Bits<'_>, previous: HeliHealth) -> Option<HeliHealth> {
+    let main_rotor = bits.read(17)? as i32;
+    let rear_rotor = bits.read(17)? as i32;
+    let boom_broken = bits.read(1)? != 0;
+    let boom_breakable = bits.read(1)? != 0;
+    let (body, gas_tank, engine) = if bits.read(1)? != 0 {
+        (
+            bits.read(17)? as i32,
+            bits.read(17)? as i32,
+            bits.read(17)? as i32,
+        )
+    } else {
+        (previous.body, previous.gas_tank, previous.engine)
+    };
+    let damage = |bits: &mut Bits<'_>| Some((bits.read_signed(11)? as f32 / 1023.0) * 100.0);
+    Some(HeliHealth {
+        body,
+        gas_tank,
+        engine,
+        main_rotor,
+        rear_rotor,
+        main_damage: damage(&mut bits)?,
+        rear_damage: damage(&mut bits)?,
+        tail_damage: damage(&mut bits)?,
+        boom_broken,
+        boom_breakable,
+        disable_body_explosion: bits.read(1)? != 0,
     })
 }
 

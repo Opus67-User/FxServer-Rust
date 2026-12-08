@@ -329,6 +329,16 @@ fn matches_stock_vehicle_detail_defaults() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_helicopter_health_defaults() -> Result<()> {
+    check_startup_records(
+        "heli_health",
+        "HELI-HEALTH|zero|",
+        include_str!("fixtures/onesync-heli-health/probe.lua"),
+        include_str!("fixtures/onesync-heli-health/zero.log"),
+    )
+}
+
 fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

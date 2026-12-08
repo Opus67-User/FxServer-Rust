@@ -1497,6 +1497,8 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, UdpSocket as StdUdpSocket};
 
+    mod heli_health;
+
     #[test]
     fn route_statistics_distinguish_rejected_and_forwarded_packets() {
         let mut routes = RouteStats::default();
