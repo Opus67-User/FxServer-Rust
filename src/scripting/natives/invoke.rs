@@ -63,6 +63,8 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x1294_8de9, "GetHeliRollControl", "n", "float"),
     (0x8e86_238d, "GetHeliThrottleControl", "n", "float"),
     (0x8fdc_0768, "GetHeliYawControl", "n", "float"),
+    (0xfbde_9fd8, "GetVehicleHomingLockonState", "n", "int32"),
+    (0x4a55_7117, "GetVehicleLockOnTarget", "n", "int32"),
     (0xa6f0_2670, "GetLandingGearState", "n", "int32"),
     (0x8e32_22b7, "GetEntityHealth", "n", "int32"),
     (0xc7ae_6aa1, "GetEntityMaxHealth", "n", "int32"),

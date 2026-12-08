@@ -254,11 +254,18 @@ pub(crate) struct EntityFlags {
     pub(crate) engine_running: bool,
     pub(crate) engine_starting: bool,
     pub(crate) aircraft: AircraftControls,
+    pub(crate) aircraft_lock_on: AircraftLockOn,
     pub(crate) handbrake: bool,
     pub(crate) owned_by_player: bool,
     pub(crate) steering_angle: f32,
     pub(crate) doors: VehicleDoors,
     pub(crate) lights: [bool; 2],
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AircraftLockOn {
+    pub(crate) state: u8,
+    pub(crate) target: u16,
 }
 
 #[derive(Clone, Copy, Default)]

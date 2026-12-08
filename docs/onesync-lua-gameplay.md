@@ -426,6 +426,34 @@ loopback address and run
 Compare the `AIRCRAFT-CONTROL|` lines after removing log prefixes and ANSI
 escapes.
 
+## Aircraft lock-on queries
+
+`GetVehicleHomingLockonState` and `GetVehicleLockOnTarget` read the accepted
+plane game-state node. The target resolves to the current script handle
+for the replicated object ID. A missing target yields zero while the
+mode can remain nonzero. Clearing lock-on resets both fields. The
+decoder follows the negotiated width for the damaged-section mask, the
+broken-section mask, and the target field. Only the low 13 damaged
+section bits index the optional section health values.
+
+Windows FXServer 38781 and Rust matched 13 Lua rows containing 52 named
+and hash results, plus two markers, with one admitted ENet peer each.
+The [fixture and stock capture](../tests/fixtures/onesync-aircraft-lock-on/)
+cover zero, unrelated automobiles, the admitted player's live ped as
+the target, an unallocated ID, resets, and the optional preceding damage
+and rotor fields. Rust matched with 13-bit and 16-bit clone IDs. An
+initial stock driver attempt timed out after the plane creation record.
+The successful replay repeated that identical creation record once.
+GTA V client targeting behavior and older game builds remain unverified.
+
+Start the fixture in OneSync loopback LAN mode as `aircraft_lock_on` on
+both runtimes. Use the pinned dictionary on Rust. After
+`AIRCRAFT-LOCK-ON|ready`, set `FX_AIRCRAFT_LOCK_ON_ADDRESS` to the server's
+loopback address and run
+`cargo test --locked drives_aircraft_lock_on_comparison_peer -- --ignored`.
+Compare the ordered `AIRCRAFT-LOCK-ON|` rows after stripping console
+prefixes and ANSI escapes.
+
 ## Vehicle ownership, repairs, steering, and neon
 
 `HasVehicleBeenOwnedByPlayer`, `GetVehicleTotalRepairs`,

@@ -120,7 +120,7 @@ async fn drives_aircraft_controls_comparison_peer() -> Result<()> {
     Ok(())
 }
 
-fn aircraft_creation(id_width: usize, model: &str) -> Vec<(usize, u64)> {
+pub(super) fn aircraft_creation(id_width: usize, model: &str) -> Vec<(usize, u64)> {
     vec![
         (id_width, 110),
         (32, rage_hash(model.bytes()).into()),
