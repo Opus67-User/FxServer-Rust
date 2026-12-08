@@ -58,7 +58,7 @@ entry is marked.
 | Ped appearance setters | Eleven named and hash RPC calls for ped components, props, eyes, face, head blend, and overlays. [Ped appearance setters](onesync-transform-rpc.md#ped-appearance-setters) |
 | Ped inventory RPCs | Seven named and hash RPC calls for giving, removing, selecting, and setting ammunition for GTA V inventory items. [Ped inventory RPCs](onesync-transform-rpc.md#ped-inventory-rpcs) |
 | Train state queries | Ten named and hash reads of replicated train state, including linked carriage lookup. [Train state queries](onesync-server-entities.md#train-state-queries) |
-| Helicopter condition queries | Thirteen named and hash reads of helicopter health, rotor damage scales, and condition flags. [Helicopter condition queries](onesync-lua-gameplay.md#helicopter-health-and-condition) |
+| Helicopter condition queries | Thirteen named and hash reads of helicopter health, rotor damage scales, and condition flags. [Helicopter condition queries](onesync-lua-gameplay.md#helicopter-condition-queries) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 
