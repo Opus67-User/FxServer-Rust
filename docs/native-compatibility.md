@@ -1332,7 +1332,9 @@ checks 67 Lua records, including values, result counts, diagnostics and
 markers. It checks the sampled RTTs, variances, and epochs by their types
 and relationships because they depend on timing. On stock, the observed
 loss and throttle epochs advanced by 10,023 ms and 11,096 ms respectively.
-Both runtimes recorded zero loss and loss variance on loopback. The fixture
+The initial loopback captures recorded zero loss and loss variance.
+A later Rust release run recorded loss 282 and variance 564 during shared-host
+tests. The process test checks the live counters against the ENet scale. It
 compares both invocation paths, checks the RTT aliases against
 `GetPlayerPing`, and verifies both epochs advance. Stock captures errors
 with `pcall`, while Rust compares diagnostics from isolated callbacks.

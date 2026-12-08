@@ -1048,7 +1048,9 @@ fn verify_peer_statistics_records(log: &str) -> Result<BTreeMap<&str, &str>> {
             *field = sample(&format!("named_{index}"))?;
             assert_eq!(*field, sample(&format!("hash_{index}"))?);
         }
-        assert_eq!(&fields[0..2], &[0, 0]);
+        let loss_scale = rusty_enet::consts::PEER_PACKET_LOSS_SCALE as i32;
+        assert!((0..=loss_scale).contains(&fields[0]));
+        assert!((0..=loss_scale).contains(&fields[1]));
         assert!(fields[3] > 0 && fields[4] >= 0);
         assert!(fields[5] > 0 && fields[6] >= 0);
         assert!(fields[2] > 0 && fields[7] > 0);
