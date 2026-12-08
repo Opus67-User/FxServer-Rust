@@ -65,7 +65,6 @@ claiming an item.
 - [ ] Pass the full reference comparison with equivalent configuration, resource registry, and client scenarios. Record the exact FXServer build, Rust revision, platform, and comparison output.
 - [ ] Keep a repeatable two-client test session for the shipped protocol and OneSync modes. Record the client build, fixtures, settings, and which normal and failure scenarios passed against stock.
 - [ ] Pass formatting, Clippy, debug and release tests, and an end-to-end startup check on each supported platform.
-- [ ] Re-run the unchanged status and Lua benchmark after performance work. Publish native timings, HTTP throughput, latency, checksums, and any regressions in the English README.
 - [ ] Assign each native family to an isolated development branch, review its evidence, and commit and push each verified change.
 
 ### Local verification commands

@@ -185,6 +185,12 @@ the existing verifier. [Full server and kernel measurements](docs/benchmarks.md#
 A follow-up reused precomputed key words within each full bcrypt
 verification and tested four S-box layouts. The selected cost-11 build
 measured 1.23× and 1.27× against stock in the two launch orders.
+All 13 Lua checksums matched, including checksum 3 for bcrypt. Fresh
+TCP throughput with one worker was 265 and 255 requests/s for Rust
+versus 352 and 221 for stock, in stock-first and Rust-first order.
+The corresponding Rust p95 latencies were 15.85 and 16.03 ms. The
+stock-first candidate verification took 2.0% longer than the previous
+BMI2 candidate, and the production verifier remains unchanged.
 [Key schedule and layout results](docs/benchmarks.md#bcrypt-key-words-and-s-box-layout)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
