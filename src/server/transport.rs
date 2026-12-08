@@ -795,7 +795,9 @@ impl GameHost {
     }
 
     fn route_game_event(&mut self, source: u16, body: &[u8]) {
-        let Some(onesync) = &self.onesync else { return };
+        let Some(onesync) = &mut self.onesync else {
+            return;
+        };
         let Some(event) = onesync.read_game_event(body) else {
             return;
         };
@@ -803,7 +805,7 @@ impl GameHost {
             .script_events
             .as_ref()
             .map(|events| StartupState::read(&events.state));
-        if !event.enabled(config.as_deref()) {
+        if !event.enabled(config.as_deref()) || !onesync.allows_scene_event(source, &event) {
             return;
         }
         drop(config);
@@ -1496,6 +1498,8 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, UdpSocket as StdUdpSocket};
+
+    mod remote_scene;
 
     #[test]
     fn route_statistics_distinguish_rejected_and_forwarded_packets() {

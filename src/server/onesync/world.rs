@@ -181,6 +181,7 @@ pub(crate) struct Entity {
     pub(crate) appearance: VehicleAppearance,
     pub(crate) player: bool,
     pub(crate) orphan_mode: OrphanMode,
+    pub(crate) remote_scene_permission: u8,
     pub(super) server_created: bool,
     first_owner_dropped: bool,
     culling_radius_squared: f32,
@@ -616,6 +617,7 @@ impl ScriptWorld {
                 creation,
                 culling_radius_squared: 0.0,
                 orphan_mode: OrphanMode::Default,
+                remote_scene_permission: 0,
                 state: CloneState::Visible,
             },
         );
@@ -661,6 +663,34 @@ impl ScriptWorld {
                 world.mark_removed(id);
             }
         }
+    }
+
+    pub(crate) fn set_remote_scene_permission(&self, handle: i32, permission: u8) -> bool {
+        let mut world = self.read();
+        let Some(id) = world.handles.get(&handle).copied() else {
+            return false;
+        };
+        let Some(entity) = world.entities.get_mut(&id) else {
+            return false;
+        };
+        if entity.state == CloneState::Removed {
+            return false;
+        }
+        entity.remote_scene_permission = permission;
+        true
+    }
+
+    pub(super) fn allows_scene_entities(
+        &self,
+        sender: u16,
+        mut participants: impl Iterator<Item = u16>,
+    ) -> bool {
+        let world = self.read();
+        participants.all(|id| {
+            world.entities.get(&id).is_none_or(|entity| {
+                entity.owner == 0 || entity.owner == sender || entity.remote_scene_permission != 0
+            })
+        })
     }
 
     pub(super) fn add_entity(
@@ -738,6 +768,7 @@ impl ScriptWorld {
                 first_owner_dropped: false,
                 server_created: false,
                 orphan_mode: OrphanMode::Default,
+                remote_scene_permission: 0,
                 state: CloneState::Pending,
                 creation,
                 coordinates: data.coordinates,
@@ -1163,6 +1194,29 @@ impl ScriptWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_scene_permissions_follow_owner_and_reset_on_entity_replacement() {
+        let world = ScriptWorld::default();
+        world.add_player(1);
+        world.add_player(2);
+        world.add_entity(3, 1, 0, 0, EntityData::default()).unwrap();
+        world.add_entity(4, 1, 6, 0, EntityData::default()).unwrap();
+        assert!(world.allows_scene_entities(1, [3, 4].into_iter()));
+        assert!(world.allows_scene_entities(2, [9].into_iter()));
+        assert!(!world.allows_scene_entities(2, [3, 4].into_iter()));
+        let automobile = world.entity_for_object(3).unwrap();
+        let ped = world.entity_for_object(4).unwrap();
+        assert!(world.set_remote_scene_permission(automobile.handle, 1));
+        assert!(!world.allows_scene_entities(2, [3, 4].into_iter()));
+        assert!(world.set_remote_scene_permission(ped.handle, 2));
+        assert!(world.allows_scene_entities(2, [3, 4].into_iter()));
+        world.remove_entity(4);
+        assert!(!world.set_remote_scene_permission(ped.handle, 1));
+        assert!(world.allows_scene_entities(2, [3, 4].into_iter()));
+        world.add_entity(4, 1, 6, 0, EntityData::default()).unwrap();
+        assert!(!world.allows_scene_entities(2, [3, 4].into_iter()));
+    }
 
     #[test]
     fn client_state_bag_writes_follow_current_ownership_and_entity_lifetime() {

@@ -41,6 +41,8 @@ pub(super) struct OneSync {
     player_capacity: u16,
     state_bag_ingress: StateBagIngress,
     extended_ids: bool,
+    game_build: u16,
+    last_scene_denial: Option<std::time::Instant>,
 }
 
 impl OneSync {
@@ -50,6 +52,10 @@ impl OneSync {
         player_capacity: u16,
         state: SharedStartupState,
     ) -> Result<Self> {
+        let game_build = crate::config::StartupState::read(&state)
+            .convar(b"sv_enforceGameBuild")
+            .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
+            .unwrap_or(3889);
         let mut replication = Replication::new(settings.extended_ids);
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
@@ -63,6 +69,8 @@ impl OneSync {
             player_capacity,
             state_bag_ingress: StateBagIngress::new(state),
             extended_ids: settings.extended_ids,
+            game_build,
+            last_scene_denial: None,
         })
     }
 
@@ -87,6 +95,8 @@ impl OneSync {
                 &crate::config::ServerConfig::default(),
             )),
             extended_ids,
+            game_build: 3889,
+            last_scene_denial: None,
         }
     }
 
@@ -199,7 +209,29 @@ impl OneSync {
     }
 
     pub(super) fn read_game_event<'a>(&self, body: &'a [u8]) -> Option<GameEvent<'a>> {
-        GameEvent::read(body, codec::id_width(self.extended_ids))
+        GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)
+    }
+
+    pub(super) fn allows_scene_event(&mut self, sender: u16, event: &GameEvent<'_>) -> bool {
+        let Some(participants) = event.scene_participants() else {
+            return true;
+        };
+        if self.replication.allows_scene_entities(sender, participants) {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if self
+            .last_scene_denial
+            .is_none_or(|last| now.duration_since(last) > std::time::Duration::from_secs(120))
+        {
+            self.last_scene_denial = Some(now);
+            eprintln!(
+                "A client (netID {sender}) tried to use NetworkStartSynchronisedScene, but it was rejected.\n\
+                 Synchronized Scenes that include remotely owned entities need to be allowlisted. \
+                 To fix this, use \"SetEntityRemoteSyncedScenesAllowed(entityId, true)\"."
+            );
+        }
+        false
     }
 
     pub(super) fn can_route_game_event(

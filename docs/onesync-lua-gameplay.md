@@ -543,3 +543,35 @@ disconnected. Both runs ended the 12-second observation window without
 a removal event. The fixture measured the notification. Subsequent
 stock vehicle ownership and persistence are outside that measurement.
 [Live mode and loss settings](onesync-wire.md#live-protocol-and-acknowledgment-comparison)
+
+## Remote synchronized scene permissions
+
+`GetEntityRemoteSyncedScenesAllowed` and `SetEntityRemoteSyncedScenesAllowed`
+use the entity's server-side allowlist value. It starts at zero. The setter
+stores the low byte of the native argument. The getter returns one Lua
+`false` for zero and one integer for a nonzero value. The setter returns one
+`false` for the zero handle and one integer `0x7fedcafe` for a successful
+mutation. The hash handlers preserve requested numeric results. Stock also
+reported an invalid entity error for both named bindings with a nonzero
+missing handle.
+
+A V2 scene start checks every ped and non-ped participant before invoking
+Lua or forwarding. An entity's owner may include it with permission zero.
+An entity owned by another client needs nonzero permission. Unowned and
+missing entities do not require permission. The attachment point and map
+entries are outside the participant check. The four V2 scene events have
+their stock Lua callback payloads, and `CancelEvent()` suppresses forwarding.
+The transport keeps the existing routing-bucket and peer-scope checks.
+[Pinned native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L307-L322) · [Pinned scene event](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L5987-L6220)
+
+Run the same [probe resource and capture](../tests/fixtures/entity-remote-scenes/)
+with loopback OneSync and the 3889 game build on both servers. Set
+`FX_REMOTE_SCENE_ADDRESS` to the server's loopback address and run
+`cargo test --locked drives_remote_scene_comparison -- --ignored --nocapture`.
+The driver admits two ENet peers, creates two player clones and an
+automobile, and compares 24 ordered records from Windows FXServer 38781.
+They cover eight Lua native records, six event callbacks, and ten
+forwarding decisions. The driver also compares five forwarded event bodies
+byte for byte with the original sends. Rust uses the same fixture with
+13- and 16-bit object IDs. GTA animation playback, older game builds, and
+legacy game-event packet handling remain unverified.

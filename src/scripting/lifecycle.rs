@@ -989,6 +989,39 @@ end
         let valid = globals
             .get::<mlua::Function>("CreateVehicleServerSetter")?
             .call::<i32>((1, "automobile", 0, 0, 0, 0))?;
+        let lua = &runtime.resources[0]._lua;
+        let verify_remote_scene = lua.load(
+            r#"
+local handle = ...
+local get = GetEntityRemoteSyncedScenesAllowed
+local set = SetEntityRemoteSyncedScenesAllowed
+assert(get(handle) == false)
+assert(set(handle, true) == 0x7fedcafe)
+assert(get(handle) == 1)
+assert(set(handle, 'true') == 0x7fedcafe)
+assert(get(handle) == 254)
+assert(Citizen.InvokeNative(0xd3fc9d88, handle, 256, Citizen.ResultAsInteger()) == 0x7fedcafe)
+assert(Citizen.InvokeNative(0x91b38fb6, handle, Citizen.ResultAsInteger()) == 0)
+assert(set(handle, {__data = 2}) == 0x7fedcafe)
+assert(Citizen.InvokeNative(0x91b38fb6, handle) == 2)
+assert(set(handle, 1.0) == 0x7fedcafe)
+assert(get(handle) == false)
+"#,
+        );
+        verify_remote_scene.call::<()>(valid)?;
+        for call in [
+            "GetEntityRemoteSyncedScenesAllowed(111)",
+            "SetEntityRemoteSyncedScenesAllowed(111, true)",
+            "Citizen.InvokeNative(0x91b38fb6, 111)",
+            "Citizen.InvokeNative(0xd3fc9d88, 111, true)",
+        ] {
+            let error = lua.load(call).exec().unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Tried to access invalid entity: 111")
+            );
+        }
         let invalid_mode = globals
             .get::<mlua::Function>("SetEntityOrphanMode")?
             .call::<()>((valid, 3))

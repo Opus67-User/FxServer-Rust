@@ -244,6 +244,22 @@ impl Replication {
         })
     }
 
+    pub(super) fn allows_scene_entities(
+        &self,
+        sender: u16,
+        mut participants: impl Iterator<Item = u16>,
+    ) -> bool {
+        if let Some(world) = &self.script_world {
+            world.allows_scene_entities(sender, participants)
+        } else {
+            participants.all(|id| {
+                self.entities
+                    .get(&id)
+                    .is_none_or(|entity| entity.owner == 0 || entity.owner == sender)
+            })
+        }
+    }
+
     pub(super) fn player_position(&self, player: u16) -> Option<[f32; 2]> {
         let id = self.players.get(&player)?.entity_id?;
         self.entities.get(&id)?.position()
