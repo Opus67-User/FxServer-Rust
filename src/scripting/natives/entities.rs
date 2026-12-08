@@ -772,6 +772,20 @@ pub(super) fn register(
         })?,
     )?;
     let write = world.clone();
+    let slot = scalar_argument(lua, 0x523b_a3da)?;
+    globals.raw_set(
+        "DeleteTrain",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            if entity(write.as_ref(), handle)?.is_some()
+                && let Some(world) = &write
+            {
+                world.delete_train(handle);
+            }
+            Ok(Value::Boolean(false))
+        })?,
+    )?;
+    let write = world.clone();
     let handle_slot = scalar_argument(lua, 0xfaa3_d236)?;
     globals.raw_set(
         "DeleteEntity",

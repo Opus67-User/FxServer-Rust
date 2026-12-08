@@ -669,6 +669,40 @@ impl ScriptWorld {
         }
     }
 
+    pub(crate) fn delete_train(&self, handle: i32) {
+        let mut world = self.read();
+        let Some(id) = world.handles.get(&handle).copied() else {
+            return;
+        };
+        let Some(initial) = world.entity(id) else {
+            return;
+        };
+        world.mark_removed(id);
+        let Some(state) = initial.train else {
+            return;
+        };
+        let next = if state.is_engine {
+            state.backward
+        } else {
+            state.engine
+        };
+        if !state.is_engine && next == id {
+            return;
+        }
+        let mut visited = BTreeSet::new();
+        let mut cursor = next;
+        while cursor != 0 && visited.insert(cursor) {
+            let Some(carriage) = world
+                .entity(cursor)
+                .filter(|entity| entity.net_type == TRAIN_TYPE)
+            else {
+                break;
+            };
+            world.mark_removed(cursor);
+            cursor = carriage.train.map_or(0, |train| train.backward);
+        }
+    }
+
     pub(crate) fn set_entity_orphan_mode(&self, handle: i32, mode: OrphanMode) {
         let mut world = self.read();
         let Some(id) = world.handles.get(&handle).copied() else {

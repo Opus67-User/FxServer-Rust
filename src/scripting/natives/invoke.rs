@@ -7,6 +7,7 @@ unsafe extern "C-unwind" {
 use super::{arguments::data_metafield, convars::FloatWordBindings};
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
+    (0x523b_a3da, "DeleteTrain", "n", "void"),
     (0x0456_e34a, "GetTrainBackwardCarriage", "n", "int32"),
     (0x0950_70fa, "GetTrainCarriageEngine", "n", "int32"),
     (0x4b82_85cf, "GetTrainCarriageIndex", "n", "int32"),

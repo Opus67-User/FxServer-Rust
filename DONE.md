@@ -197,6 +197,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `DeleteFunctionReference`
 - [x] `DeleteResourceKvp`
 - [x] `DeleteResourceKvpNoSync`
+- [x] `DeleteTrain`
 - [x] `DoesColshapeExist`
 - [x] `DoesEntityExist`
 - [x] `DoesPlayerExist`

@@ -1907,6 +1907,16 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated loopback stock or Rust train state fixture"]
     async fn drives_train_state_comparison_peer() -> Result<()> {
+        drive_train_comparison(false).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust train deletion fixture"]
+    async fn drives_train_deletion_comparison_peer() -> Result<()> {
+        drive_train_comparison(true).await
+    }
+
+    async fn drive_train_comparison(deletion: bool) -> Result<()> {
         use anyhow::{Context, ensure};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2002,6 +2012,14 @@ mod tests {
         )
         .await?;
         query_train_clone(&mut client, peer, "updated", caboose).await?;
+        if deletion {
+            query_train_clone(&mut client, peer, "delete_caboose", caboose).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            query_train_clone(&mut client, peer, "after_caboose", engine).await?;
+            query_train_clone(&mut client, peer, "delete_blank", blank).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            query_train_clone(&mut client, peer, "after_blank", blank).await?;
+        }
         Ok(())
     }
 
