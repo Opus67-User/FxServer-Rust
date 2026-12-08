@@ -1494,6 +1494,7 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 
 #[cfg(test)]
 mod tests {
+    mod ped_relationship;
     mod ped_script_task;
 
     use super::*;

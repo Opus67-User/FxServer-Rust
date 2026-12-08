@@ -388,6 +388,30 @@ listener and run
 The driver compares all Lua receipts against the checked-in reference.
 [Fixture and stock records](../tests/fixtures/ped-script-task-queries/)
 
+## Ped relationship group query
+
+`GetPedRelationshipGroupHash` reads the signed 32-bit relationship-group
+hash from the accepted ped AI node. The following decision-maker hash does
+not affect the query. A node update can set or clear the group, while an
+omitted node keeps the previous value. Before the first AI update, or
+for an unrelated entity or a zero handle, the named binding and typed
+hash call return zero. Untyped hash dispatch returns `false` for zero.
+
+Windows FXServer 38781 and Rust returned the same ten Lua records, with
+three return values per record, and two markers. One admitted ENet peer
+created a player and an ordinary ped. The positive and negative group
+hashes, omitted updates, and explicit clears matched with 13-bit and
+16-bit Rust clone IDs. GTA V client behavior and older game builds
+remain unverified.
+
+Start the [fixture](../tests/fixtures/ped-relationship-group/) in OneSync
+loopback LAN mode as `ped_relationship_probe` with GTA V build 3889. Use
+the pinned dictionary on Rust. Set `FX_PED_RELATIONSHIP_ADDRESS` to the
+listener and run
+`cargo test --locked drives_ped_relationship_comparison_peer -- --ignored`.
+Compare the ordered `PED-RELATIONSHIP|` lines in the separate server
+logs after stripping console prefixes and ANSI codes.
+
 ## Vehicle ownership, repairs, steering, and neon
 
 `HasVehicleBeenOwnedByPlayer`, `GetVehicleTotalRepairs`,
