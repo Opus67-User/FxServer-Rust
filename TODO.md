@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 210 of 385 named bindings. The other 175 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 211 of 385 named bindings. The other 174 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
@@ -24,6 +24,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Client sessions and resource delivery
 
+- [ ] Reproduce the stock warm stream index behavior for assets registered during Lua resource startup. [Lua stream registration](docs/native-compatibility.md#lua-stream-registration)
 - [ ] Run the native pistol damage probe against stationary, moving, and covered targets on direct and delayed connections. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Verify OneSync entity streaming, occupied vehicle migration on owner disconnect, and clone removal after burst loss with two live 3889 clients. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Observe multipart clone frames and recovery after fragment loss under population load. Verify that population coverage follows the player's vehicle during sustained driving. [Pending live verification](docs/local-onesync.md#pending-live-verification)
@@ -209,7 +210,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
 - [ ] `NetworkGetVoiceProximityOverrideForPlayer`
-- [ ] `RegisterResourceAsset`
 - [ ] `RemoveAllPedWeapons`
 - [ ] `RemoveBlip`
 - [ ] `RemoveWeaponComponentFromPed`

@@ -1,0 +1,145 @@
+{
+  "cold": {
+    "config": {
+      "status": 200,
+      "streamFiles": {
+        "collide.ytd": {
+          "hash": "6e33a0c254b4220569b5544af19cc573c93bf385",
+          "rscFlags": 3,
+          "rscVersion": 0,
+          "size": 3
+        }
+      }
+    },
+    "late_config": {
+      "status": 200,
+      "streamFiles": {
+        "collide.ytd": {
+          "hash": "6e33a0c254b4220569b5544af19cc573c93bf385",
+          "rscFlags": 3,
+          "rscVersion": 0,
+          "size": 3
+        }
+      }
+    }
+  },
+  "warm": {
+    "config": {
+      "status": 200,
+      "streamFiles": {
+        "collide.ytd": {
+          "hash": "6e33a0c254b4220569b5544af19cc573c93bf385",
+          "rscFlags": 3,
+          "rscVersion": 0,
+          "size": 3
+        },
+        "header.ytd": {
+          "hash": "d97fcfe0ef89638fd1569355b697c74c82d4463b",
+          "rscFlags": 16,
+          "rscVersion": 165,
+          "size": 16,
+          "rscPagesVirtual": 2,
+          "rscPagesPhysical": 3,
+          "e": false
+        },
+        "paired.raw": {
+          "hash": "00e3d9598bcd4eb85ffe94e451d1411a1eae6592",
+          "rscFlags": 4,
+          "rscVersion": 165,
+          "size": 4,
+          "rscPagesVirtual": 2,
+          "rscPagesPhysical": 3,
+          "e": false
+        },
+        "same.raw": {
+          "hash": "a6268b14430fe06777fcc9c17442ec1a75a22db5",
+          "rscFlags": 3,
+          "rscVersion": 0,
+          "size": 3
+        }
+      }
+    },
+    "late_config": {
+      "status": 200,
+      "streamFiles": {
+        "collide.ytd": {
+          "hash": "6e33a0c254b4220569b5544af19cc573c93bf385",
+          "rscFlags": 3,
+          "rscVersion": 0,
+          "size": 3
+        },
+        "header.ytd": {
+          "hash": "d97fcfe0ef89638fd1569355b697c74c82d4463b",
+          "rscFlags": 16,
+          "rscVersion": 165,
+          "size": 16,
+          "rscPagesVirtual": 2,
+          "rscPagesPhysical": 3,
+          "e": false
+        },
+        "paired.raw": {
+          "hash": "00e3d9598bcd4eb85ffe94e451d1411a1eae6592",
+          "rscFlags": 4,
+          "rscVersion": 165,
+          "size": 4,
+          "rscPagesVirtual": 2,
+          "rscPagesPhysical": 3,
+          "e": false
+        },
+        "same.raw": {
+          "hash": "a6268b14430fe06777fcc9c17442ec1a75a22db5",
+          "rscFlags": 3,
+          "rscVersion": 0,
+          "size": 3
+        }
+      }
+    }
+  },
+  "downloads": [
+    [
+      "same.raw",
+      200,
+      3
+    ],
+    [
+      "header.ytd",
+      200,
+      16
+    ],
+    [
+      "collide.ytd",
+      200,
+      3
+    ],
+    [
+      "paired.raw",
+      200,
+      4
+    ],
+    [
+      "missing.ytd",
+      404,
+      null
+    ],
+    [
+      "late.bin",
+      404,
+      null
+    ],
+    [
+      "late.bin",
+      200,
+      3
+    ],
+    [
+      "same.raw",
+      404,
+      null
+    ],
+    [
+      "late.bin",
+      404,
+      null
+    ]
+  ]
+}

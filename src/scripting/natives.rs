@@ -73,7 +73,7 @@ pub(super) fn register(
         &resources.outbound_http,
         &resources.outbound_reply,
     )?);
-    resource_files::register(
+    let register_asset = resource_files::register(
         lua,
         &globals,
         resource,
@@ -129,6 +129,7 @@ pub(super) fn register(
         &resources.references,
     )?;
     raw_bindings.extend([
+        (resource_files::REGISTER_ASSET, register_asset),
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
         (structured_trace::HASH, structured_trace_raw),
