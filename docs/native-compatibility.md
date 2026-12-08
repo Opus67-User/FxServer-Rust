@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **204 of 385** canonical natives in
-the Lua runtime. The other 181 are pending.
+The Rust server has named Lua bindings for **217 of 385** canonical natives in
+the Lua runtime. The other 168 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -1205,6 +1205,63 @@ NUL truncation, and lookup after disconnect. Connect at `PLAYER-BAG|ready`
 and disconnect after `PLAYER-BAG|progress` to reproduce the
 [stock trace](../tests/fixtures/player-bag-lookup-stock.txt). All seven
 records and the null-argument diagnostic matched Windows FXServer 38781.
+
+### Player camera, focus, and voice positions
+
+`GetPlayerCameraRotation`, `GetPlayerFocusPos`, and
+`NetworkGetVoiceProximityOverrideForPlayer` are available by name and hash.
+They read the player clone through the shared OneSync world. Rotation reports
+the camera's X and Z in radians, with Y set to zero. Focus follows the player
+in normal mode, uses the absolute position in free camera mode, and adds a
+relative offset in offset mode. The player position follows the current
+vehicle when available. Voice proximity uses the player's override position
+until a sync update clears it.
+
+One admitted loopback ENet peer with a live player clone produced all 32
+matching [records](../tests/fixtures/player-sync-positions/expected.log) on
+Windows FXServer 38781 and Rust. The comparison covered unknown players,
+admitted players before clone creation, clone defaults, position updates,
+free camera, relative camera offsets, movement with that offset, and reset.
+The named wrappers and hashes with `Citizen.ResultAsVector()` each returned
+one `vector3`. The fixture also compared untyped hash results, including the
+stock sentinel integer when the first vector component was nonzero. The Rust
+test replayed both 13-bit and 16-bit object ID layouts. Actual GTA client
+camera behavior, occupied-vehicle focus, and older game-build layouts for the
+voice node remain unverified.
+
+Run `cargo test --locked exposes_player_sync_positions_through_clone_updates`
+for the Rust replay. To repeat the stock comparison, start the
+[`player_sync_probe`](../tests/fixtures/player-sync-positions/player_sync_probe)
+resource on an isolated loopback stock server with LAN admission, OneSync,
+and GTA V build 3889. Set `FX_PLAYER_SYNC_ADDRESS` to that server's loopback
+address and run `cargo test --locked drives_stock_player_sync_positions --
+--ignored --nocapture`. Use the
+[pinned native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
+and [sync nodes](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h)
+for the reference implementation.
+
+### Player protection and team
+
+`GetPlayerInvincible`, `GetPlayerMaxArmour`, `GetPlayerMaxHealth`, and
+`GetPlayerTeam` read the accepted player game-state node through the same
+player ID conversion as the position queries. Missing players, admitted
+players without a clone, and a clone before its first player game-state
+node expose zero or false. A parsed node without custom limits sets both
+limits to 100. On GTA V build 3889, FXServer 38781 consumes 16 bits for
+custom health and 12 bits for custom armour despite the pinned source's
+13-bit health read. Team is a six-bit value.
+
+The player sync fixture adds 32 protection and team records. It observes
+43,210 health, 1,614 armour, team 37 and the invincibility bit with an
+admitted player clone. Unrelated clone updates preserve the game state.
+The next player game-state update clears invincibility, resets both
+limits to 100, and sets team 63. The named invincibility query returns Lua
+integer 1 or boolean false. Its hash with `Citizen.ResultAsInteger()`
+returns 1 or 0. For the other three queries the named and typed hash
+results are integers, while zero is boolean false through the untyped
+hash. The fixture compares all three entry forms with both Rust clone ID
+widths. Older game-build layouts and GTA client gameplay effects remain
+unverified.
 
 ### Local Lua events
 

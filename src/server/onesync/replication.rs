@@ -16,11 +16,12 @@ use super::{
 
 mod appearance;
 mod health;
+mod player_sync;
 mod schemas;
 mod vehicle_state;
 use super::world::{
-    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, VehicleAppearance,
-    VehicleSeat,
+    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, PlayerSync,
+    VehicleAppearance, VehicleSeat,
 };
 mod server_spawns;
 use schemas::{
@@ -1189,6 +1190,7 @@ struct SyncTree {
     health: Health,
     flags: EntityFlags,
     appearance: VehicleAppearance,
+    player_sync: PlayerSync,
     extended_ids: bool,
 }
 
@@ -1275,10 +1277,29 @@ impl SyncTree {
         let exiting_vehicle =
             ped_vehicle.and_then(|(vehicle, index)| index.is_none().then_some(vehicle));
         let position = self.decoded_position(net_type);
+        if net_type == PLAYER_TYPE {
+            self.player_sync.position = self.coordinates(net_type, 0.0);
+            self.player_sync.vehicle = ped_vehicle.map(|(vehicle, _)| vehicle);
+            if let Some(camera) = self.nodes[30]
+                .as_ref()
+                .and_then(|node| player_sync::camera(node.reader()))
+            {
+                self.player_sync.camera = camera;
+            }
+            if let Some((voice, protection)) = self.nodes[7]
+                .as_ref()
+                .and_then(|node| player_sync::game_state(node.reader()))
+            {
+                self.player_sync.voice = voice;
+                if let Some(protection) = protection {
+                    self.player_sync.protection = protection;
+                }
+            }
+        }
         EntityData {
             coordinates: Coordinates {
                 has_position: position.is_some(),
-                position: position.unwrap_or_else(|| self.coordinates(net_type)),
+                position: position.unwrap_or_else(|| self.coordinates(net_type, 512.0)),
                 seat,
             },
             exiting_vehicle,
@@ -1291,6 +1312,7 @@ impl SyncTree {
             health: self.health,
             flags: self.flags,
             appearance: self.appearance,
+            player_sync: self.player_sync,
         }
     }
 
@@ -1440,7 +1462,7 @@ impl SyncTree {
         }
     }
 
-    fn coordinates(&self, net_type: u8) -> [f32; 3] {
+    fn coordinates(&self, net_type: u8, horizontal_origin: f32) -> [f32; 3] {
         let (sector_node, offset_node, player) = match net_type {
             vehicle if is_vehicle(vehicle) => (16, 17, false),
             6 => (27, 28, false),
@@ -1462,8 +1484,8 @@ impl SyncTree {
                 .map_or(0.0, |value| (value as f32 / 4095.0) * divisor)
         };
         [
-            (sector(10, 512.0) - 512.0) * 54.0 + offset(54.0),
-            (sector(10, 512.0) - 512.0) * 54.0 + offset(54.0),
+            (sector(10, horizontal_origin) - 512.0) * 54.0 + offset(54.0),
+            (sector(10, horizontal_origin) - 512.0) * 54.0 + offset(54.0),
             sector(6, 0.0) * 69.0 + offset(69.0) - 1700.0,
         ]
     }
@@ -1612,6 +1634,7 @@ impl SyncTree {
             health: Health::default(),
             flags: EntityFlags::default(),
             appearance: VehicleAppearance::default(),
+            player_sync: PlayerSync::default(),
         }
     }
 
@@ -3033,6 +3056,7 @@ mod tests {
                         health: Health::default(),
                         flags: EntityFlags::default(),
                         appearance: VehicleAppearance::default(),
+                        player_sync: PlayerSync::default(),
                     }
                 )
                 .is_err()

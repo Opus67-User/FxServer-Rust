@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 210 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 217 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -173,6 +173,7 @@ claiming an item.
 
 Available named Lua bindings. The [release gates](TODO.md#release-gates) track behavioral compatibility.
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
+See the [player camera, focus, and voice position comparison](docs/native-compatibility.md#player-camera-focus-and-voice-positions) for the corresponding stock observations.
 
 <details>
 <summary>A–F</summary>
@@ -268,17 +269,23 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetPedMaxHealth`
 - [x] `GetPedSourceOfDamage`
 - [x] `GetPedSourceOfDeath`
+- [x] `GetPlayerCameraRotation`
 - [x] `GetPlayerEndpoint`
+- [x] `GetPlayerFocusPos`
 - [x] `GetPlayerFromIndex`
 - [x] `GetPlayerFromStateBagName`
 - [x] `GetPlayerGuid`
 - [x] `GetPlayerIdentifier`
 - [x] `GetPlayerIdentifierByType`
+- [x] `GetPlayerInvincible`
 - [x] `GetPlayerLastMsg`
+- [x] `GetPlayerMaxArmour`
+- [x] `GetPlayerMaxHealth`
 - [x] `GetPlayerName`
 - [x] `GetPlayerPed`
 - [x] `GetPlayerPing`
 - [x] `GetPlayerRoutingBucket`
+- [x] `GetPlayerTeam`
 - [x] `GetPlayerTimeOnline`
 - [x] `GetRegisteredCommands`
 - [x] `GetResourceByFindIndex`
@@ -353,6 +360,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `NetworkGetEntityOwner`
 - [x] `NetworkGetFirstEntityOwner`
 - [x] `NetworkGetNetworkIdFromEntity`
+- [x] `NetworkGetVoiceProximityOverrideForPlayer`
 - [x] `PerformHttpRequestInternal`
 - [x] `PerformHttpRequestInternalEx`
 - [x] `PrintStructuredTrace`
