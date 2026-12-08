@@ -62,6 +62,11 @@ enum Binding {
     GoToCoordAnyMeans,
     GoToEntity,
     HandsUp,
+    CombatPed,
+    DriveBy,
+    ReactAndFlee,
+    ShootAtCoord,
+    ShootAtEntity,
     VehicleAlarm,
     VehicleBodyHealth,
     VehicleColourCombination,
@@ -184,6 +189,23 @@ impl Binding {
                 turn_timeout: z,
                 extra: a as u8,
             },
+            Self::CombatPed => EntityRpcOperation::CombatPed(entity_argument(x)?, [y, z]),
+            Self::DriveBy => EntityRpcOperation::DriveBy {
+                target_ped: entity_argument(x)?,
+                target_vehicle: entity_argument(y)?,
+                position: [z, a, b].map(float),
+                distance: float(c),
+                accuracy: d,
+                extra: e as u8,
+                pattern: f as u32,
+            },
+            Self::ReactAndFlee => EntityRpcOperation::ReactAndFlee(entity_argument(x)?),
+            Self::ShootAtCoord => {
+                EntityRpcOperation::ShootAtCoord([x, y, z].map(float), a, b as u32)
+            }
+            Self::ShootAtEntity => {
+                EntityRpcOperation::ShootAtEntity(entity_argument(x)?, y, z as u32)
+            }
             Self::VehicleAlarm => EntityRpcOperation::VehicleAlarm(boolean(x)),
             Self::VehicleBodyHealth => {
                 EntityRpcOperation::VehicleBodyHealth(f32::from_bits(x as u32))
@@ -349,6 +371,11 @@ pub(super) fn register(
         ),
         ("TaskGoToEntity", 0x3748_27c2, Binding::GoToEntity, 7),
         ("TaskHandsUp", 0x8dcc_19c5, Binding::HandsUp, 5),
+        ("TaskCombatPed", 0xcb0d_8932, Binding::CombatPed, 4),
+        ("TaskDriveBy", 0x2b84_d1c4, Binding::DriveBy, 10),
+        ("TaskReactAndFleePed", 0x8a63_2bd8, Binding::ReactAndFlee, 2),
+        ("TaskShootAtCoord", 0x601c_22e3, Binding::ShootAtCoord, 6),
+        ("TaskShootAtEntity", 0xac06_31c9, Binding::ShootAtEntity, 4),
         ("SetVehicleAlarm", 0x2487_7d84, Binding::VehicleAlarm, 2),
         (
             "SetVehicleBodyHealth",
@@ -459,7 +486,7 @@ end
     Ok(())
 }
 
-pub(super) fn register_inventory_wrappers(
+pub(super) fn register_hash_argument_wrappers(
     lua: &Lua,
     globals: &Table,
     citizen: &Table,
@@ -468,7 +495,7 @@ pub(super) fn register_inventory_wrappers(
         r#"
 local globals, invoke = ...
 
-local function item_hash(value)
+local function native_hash(value)
     if globals.type(value) == 'string' then
         return globals.GetHashKey(value)
     end
@@ -477,30 +504,39 @@ end
 
 local function bind_component(native)
     return function(ped, weapon, component)
-        return invoke(native, ped, item_hash(weapon), item_hash(component))
+        return invoke(native, ped, native_hash(weapon), native_hash(component))
     end
 end
 
 globals.GiveWeaponComponentToPed = bind_component(0x3e1e286d)
 globals.RemoveWeaponComponentFromPed = bind_component(0x412aa00d)
 globals.GiveWeaponToPed = function(ped, weapon, ammo, hidden, equip)
-    return invoke(0xc4d88a85, ped, item_hash(weapon), ammo, hidden, equip)
+    return invoke(0xc4d88a85, ped, native_hash(weapon), ammo, hidden, equip)
 end
 globals.RemoveAllPedWeapons = function(ped, flag)
     return invoke(0xa44ce817, ped, flag)
 end
 globals.RemoveWeaponFromPed = function(ped, weapon)
-    return invoke(0x9c37f220, ped, item_hash(weapon))
+    return invoke(0x9c37f220, ped, native_hash(weapon))
 end
 globals.SetCurrentPedWeapon = function(ped, weapon, equip)
-    return invoke(0xb8278882, ped, item_hash(weapon), equip)
+    return invoke(0xb8278882, ped, native_hash(weapon), equip)
 end
 globals.SetPedAmmo = function(ped, weapon, ammo)
-    return invoke(0xbf90df1a, ped, item_hash(weapon), ammo)
+    return invoke(0xbf90df1a, ped, native_hash(weapon), ammo)
+end
+globals.TaskDriveBy = function(ped, target_ped, vehicle, x, y, z, distance, accuracy, extra, pattern)
+    return invoke(0x2b84d1c4, ped, target_ped, vehicle, x, y, z, distance, accuracy, extra, native_hash(pattern))
+end
+globals.TaskShootAtCoord = function(ped, x, y, z, duration, pattern)
+    return invoke(0x601c22e3, ped, x, y, z, duration, native_hash(pattern))
+end
+globals.TaskShootAtEntity = function(ped, target, duration, pattern)
+    return invoke(0xac0631c9, ped, target, duration, native_hash(pattern))
 end
 "#,
     )
-    .set_name("Named ped inventory RPCs")
+    .set_name("Named ped RPCs with hash arguments")
     .call((
         globals.clone(),
         citizen.raw_get::<Function>("InvokeNative")?,

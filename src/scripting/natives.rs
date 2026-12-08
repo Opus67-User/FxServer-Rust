@@ -173,7 +173,7 @@ pub(super) fn register(
     let citizen: Table = globals.raw_get("Citizen")?;
     entity_rpc::register_plate_wrapper(lua, &globals, &citizen)?;
     entity_rpc::register_animation_wrappers(lua, &globals, &citizen)?;
-    entity_rpc::register_inventory_wrappers(lua, &globals, &citizen)?;
+    entity_rpc::register_hash_argument_wrappers(lua, &globals, &citizen)?;
     for (name, helper) in reference_helpers {
         citizen.raw_set(name, helper)?;
     }

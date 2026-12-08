@@ -188,6 +188,7 @@ claiming an item.
 
 Available named Lua bindings. The [release gates](TODO.md#release-gates) track behavioral compatibility.
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
+See the [ped combat and flee task RPC comparison](docs/onesync-transform-rpc.md#ped-combat-and-flee-tasks) for the corresponding stock observations.
 See the [player camera, focus, and voice position comparison](docs/native-compatibility.md#player-camera-focus-and-voice-positions) for the corresponding stock observations.
 
 <details>
@@ -556,6 +557,8 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `StartResource`
 - [x] `StateBagHasKey`
 - [x] `StopResource`
+- [x] `TaskCombatPed`
+- [x] `TaskDriveBy`
 - [x] `TaskEnterVehicle`
 - [x] `TaskEveryoneLeaveVehicle`
 
@@ -569,6 +572,9 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `TaskLeaveVehicle`
 - [x] `TaskPlayAnim`
 - [x] `TaskPlayAnimAdvanced`
+- [x] `TaskReactAndFleePed`
+- [x] `TaskShootAtCoord`
+- [x] `TaskShootAtEntity`
 - [x] `TaskWarpPedIntoVehicle`
 - [x] `TriggerClientEventInternal`
 - [x] `TriggerEventInternal`

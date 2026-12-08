@@ -1602,6 +1602,7 @@ mod tests {
     mod entity_attachment;
     mod entity_physics;
     mod ped_animation;
+    mod ped_combat;
     mod ped_equipment;
     mod ped_movement;
     mod ped_probe;
