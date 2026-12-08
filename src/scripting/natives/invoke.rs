@@ -7,6 +7,16 @@ unsafe extern "C-unwind" {
 use super::{arguments::data_metafield, convars::FloatWordBindings};
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
+    (0x0456_e34a, "GetTrainBackwardCarriage", "n", "int32"),
+    (0x0950_70fa, "GetTrainCarriageEngine", "n", "int32"),
+    (0x4b82_85cf, "GetTrainCarriageIndex", "n", "int32"),
+    (0xa492_1ef5, "GetTrainCruiseSpeed", "n", "float"),
+    (0x8daf_79b6, "GetTrainDirection", "n", "int32"),
+    (0x24dc_88d9, "GetTrainForwardCarriage", "n", "int32"),
+    (0x81b5_0033, "GetTrainState", "n", "int32"),
+    (0x09aa_339d, "GetTrainTrackIndex", "n", "int32"),
+    (0xfa93_36e5, "IsTrainCaboose", "n", "int32"),
+    (0x77cc_80dc, "DoesTrainStopAtStations", "n", "int32"),
     (
         super::convar_listeners::ADD_HASH,
         "AddConvarChangeListener",

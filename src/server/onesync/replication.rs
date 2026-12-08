@@ -19,10 +19,11 @@ mod health;
 mod schemas;
 mod vehicle_state;
 use super::world::{
-    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, VehicleAppearance,
-    VehicleSeat,
+    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, TRAIN_TYPE, TrainState,
+    VehicleAppearance, VehicleSeat,
 };
 mod server_spawns;
+mod train_state;
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
     PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
@@ -1189,6 +1190,7 @@ struct SyncTree {
     health: Health,
     flags: EntityFlags,
     appearance: VehicleAppearance,
+    train: TrainState,
     extended_ids: bool,
 }
 
@@ -1208,6 +1210,13 @@ impl SyncTree {
                 .and_then(|node| appearance::vehicle(node.reader()))
         {
             self.appearance = decoded;
+        }
+        if net_type == TRAIN_TYPE
+            && let Some(decoded) = self.nodes[24].as_ref().and_then(|node| {
+                train_state::decode(node.reader(), codec::id_width(self.extended_ids))
+            })
+        {
+            self.train = decoded;
         }
         let health_index = match net_type {
             vehicle if is_vehicle(vehicle) => Some(14),
@@ -1291,6 +1300,7 @@ impl SyncTree {
             health: self.health,
             flags: self.flags,
             appearance: self.appearance,
+            train: (net_type == TRAIN_TYPE).then_some(self.train),
         }
     }
 
@@ -1612,6 +1622,7 @@ impl SyncTree {
             health: Health::default(),
             flags: EntityFlags::default(),
             appearance: VehicleAppearance::default(),
+            train: TrainState::default(),
         }
     }
 
@@ -1697,7 +1708,7 @@ fn entity_schema(entity_type: u8) -> Option<&'static Node> {
         9 => Some(&PLANE_TREE),
         10 => Some(&SUBMARINE_TREE),
         PLAYER_TYPE => Some(&PLAYER_TREE),
-        13 => Some(&TRAIN_TREE),
+        TRAIN_TYPE => Some(&TRAIN_TREE),
         _ => None,
     }
 }
@@ -3033,6 +3044,7 @@ mod tests {
                         health: Health::default(),
                         flags: EntityFlags::default(),
                         appearance: VehicleAppearance::default(),
+                        train: None,
                     }
                 )
                 .is_err()
