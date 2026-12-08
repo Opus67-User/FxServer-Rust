@@ -228,6 +228,7 @@ pub(super) struct EntityData {
 pub(crate) struct VehicleAppearance {
     pub(crate) paint: [u8; 2],
     pub(crate) extras: [u8; 2],
+    pub(crate) disabled_extras: u16,
     pub(crate) interior: u8,
     pub(crate) dashboard: u8,
     pub(crate) primary_rgb: Option<[u8; 3]>,

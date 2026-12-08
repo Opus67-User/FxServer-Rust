@@ -9,9 +9,9 @@ pub(super) fn vehicle(mut bits: Bits<'_>) -> Option<VehicleAppearance> {
     let secondary_rgb = optional_rgb(&mut bits)?;
     bits.read(8)?;
 
-    let (dirt, livery, roof_livery) = if bits.read(1)? != 0 {
+    let (dirt, disabled_extras, livery, roof_livery) = if bits.read(1)? != 0 {
         let dirt = bits.read(5)? as u8;
-        bits.read(16)?;
+        let disabled_extras = bits.read(16)? as u16;
         let livery = if bits.read(1)? != 0 {
             bits.read(5)? as i8
         } else {
@@ -22,9 +22,9 @@ pub(super) fn vehicle(mut bits: Bits<'_>) -> Option<VehicleAppearance> {
         } else {
             0
         };
-        (dirt, livery, roof)
+        (dirt, disabled_extras, livery, roof)
     } else {
-        (1, -1, -1)
+        (1, 0, -1, -1)
     };
 
     let wheel = if bits.read(2)? != 0 {
@@ -65,6 +65,7 @@ pub(super) fn vehicle(mut bits: Bits<'_>) -> Option<VehicleAppearance> {
     Some(VehicleAppearance {
         paint,
         extras,
+        disabled_extras,
         interior,
         dashboard,
         primary_rgb,
