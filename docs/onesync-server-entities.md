@@ -75,7 +75,28 @@ resource and start it on both runtimes. Use `onesync legacy` and
 client script. Connect both clients, wait for `OWNED|done` in the server
 console, and compare the `OWNED|` lines against the
 [ordered records](../tests/fixtures/onesync_server_owned_live/live_expected.log).
-Orphan modes, owner disconnect, and migration remain open.
+
+## Live orphan policy
+
+The [client-created vehicle fixture](../tests/fixtures/onesync_orphan_live/)
+uses the same fixed-slot, population-disabled setup. Include the repository
+spawn script before the fixture client script on stock. Let the primary
+3889 client spawn before connecting the secondary. The primary creates three instances of the
+same vehicle and the server applies orphan modes 0, 1, and 2. Wait for
+`ORPHAN|disconnect-now` and disconnect the primary client. The server and
+secondary client report the result for each mode.
+
+The Windows FXServer 38781 [capture](../tests/fixtures/onesync_orphan_live/live_expected.log)
+recorded that modes 0 and 2 transferred to the remaining client. Mode 1
+removed the vehicle on the first owner's disconnect. The three vehicles
+were visible to the second client before disconnect. They were unoccupied.
+
+The initial Rust comparison matched five of seven records. It removed
+the default-mode vehicle along with the mode 1 vehicle. Rust `34b5abb`
+now transfers a visible vehicle to an eligible peer on disconnect before
+cleaning up the departing player's remaining clones. The repeated live
+run matched all seven ordered records, including the second client's
+visibility and the server's ownership after the disconnect.
 
 Pinned references are [vehicle setters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerSetters.cpp),
 [vehicle tree definitions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h),

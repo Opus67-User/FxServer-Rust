@@ -320,7 +320,8 @@ in scope. Unknown positions retain the existing streaming eligibility.
 The scheduler favors nearby entities and player-occupied vehicles while
 accounting for the age of the last send. On disconnect, a visible car or
 bike occupied by a remaining player can migrate with its existing
-network ID. Other clones owned by the departing player are removed.
+network ID. An eligible peer already observing an unoccupied vehicle can
+also take ownership. [Live orphan policy](onesync-server-entities.md#live-orphan-policy)
 
 Clone removals are retried in bounded batches until acknowledged or until
 the 1,800-frame retention window elapses. A missing-frame NAK can schedule
