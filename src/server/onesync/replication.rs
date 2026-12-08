@@ -16,6 +16,7 @@ use super::{
 
 mod appearance;
 mod health;
+mod ped_state;
 mod schemas;
 mod vehicle_state;
 use super::world::{
@@ -1324,6 +1325,26 @@ impl SyncTree {
         if let Some(bits) = vehicle.and_then(reader) {
             vehicle_state::update(bits, &mut self.flags, codec::id_width(self.extended_ids));
         }
+        if let Some((game_state, movement)) = match net_type {
+            PLAYER_TYPE => Some((4, 10)),
+            6 => Some((5, 13)),
+            _ => None,
+        } {
+            let id_width = codec::id_width(self.extended_ids);
+            if let Some([action_mode, handcuffed]) =
+                reader(game_state).and_then(|bits| ped_state::game_state(bits, id_width))
+            {
+                self.flags.action_mode = action_mode;
+                self.flags.handcuffed = handcuffed;
+            }
+            if let Some([stealth, strafing, ragdoll]) =
+                reader(movement).and_then(ped_state::movement)
+            {
+                self.flags.stealth_movement = stealth;
+                self.flags.strafing = strafing;
+                self.flags.ragdoll = ragdoll;
+            }
+        }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
         {
@@ -1565,33 +1586,7 @@ impl SyncTree {
 
     fn ped_vehicle(&self, node: usize) -> Option<(u16, Option<u8>)> {
         let mut state = self.nodes[node].as_ref()?.reader();
-        state.read(15)?;
-        if state.read(1)? != 0 {
-            state.read(35)?;
-        }
-        state.read(6)?;
-        if state.read(1)? != 0 {
-            state.read(5)?;
-        }
-        for _ in 0..state.read(4)? {
-            state.read(32)?;
-            if state.read(1)? != 0 {
-                state.read(5)?;
-            }
-        }
-        for _ in 0..state.read(2)? {
-            state.read(32)?;
-        }
-        if state.read(1)? == 0 {
-            return None;
-        }
-        let vehicle = state.read(codec::id_width(self.extended_ids))? as u16;
-        let seat = if state.read(1)? != 0 {
-            Some(state.read(5)? as u8)
-        } else {
-            None
-        };
-        (vehicle != 0).then_some((vehicle, seat))
+        ped_state::vehicle(&mut state, codec::id_width(self.extended_ids))?
     }
 
     fn new(schema: &'static Node, payload: &[u8], extended_ids: bool) -> Option<Self> {
