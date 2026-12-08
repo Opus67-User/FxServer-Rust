@@ -122,6 +122,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Network events and OneSync
 
+- [x] Compare server-created vehicles and objects, owner assignment, and state bag visibility with two stock GTA V clients. All eight ordered records matched Windows FXServer 38781, including both clients' observations after explicit deletion. [Live verification](docs/onesync-server-entities.md#live-creation-ownership-and-deletion)
+
 The current live baseline is loopback GTA V Legacy 3889 with non-big
 OneSync. See
 [WORKING.md](WORKING.md) for in-progress and reviewed branches before

@@ -50,12 +50,32 @@ cargo test --locked server_objects
 ```
 
 These fixtures exercise the Rust Lua and clone paths using local protocol
-records. No FXServer 38781 executable records or GTA V clients were used for
-this milestone. Non-finite or out-of-range spawn coordinates return zero.
+records. Non-finite or out-of-range spawn coordinates return zero.
 Follow-up live scenarios include water and aircraft streaming, real door
 movement, and train chains. Linked-train removal, simultaneous migration,
 and orphan policy propagation require chain handling. The five added named
 bindings are tracked independently from `Citizen.InvokeNative` hash coverage.
+
+## Live creation, ownership, and deletion
+
+Windows FXServer 38781 and Rust `716ad6c` matched all eight ordered probe
+records with two GTA V Legacy 3889 clients per server. The servers ran on
+loopback with fixed-slot OneSync, population disabled, and eight configured
+client slots. The test spawned a Blista and a barrel from server Lua. Both
+clients resolved the expected model for each network ID and read the
+replicated state bag values. The server observed an owner from the connected
+pair for each entity. After explicit deletion, both clients stopped
+resolving either network ID.
+
+Install the [fixture](../tests/fixtures/onesync_server_owned_live/) as a
+resource and start it on both runtimes. Use `onesync legacy` and
+`onesync_population false` on stock, and enable `local_game` and
+`local_onesync` with the clone dictionary on Rust. On stock, include the
+[spawn script](../src/server/client_resources/spawn.lua) before the fixture
+client script. Connect both clients, wait for `OWNED|done` in the server
+console, and compare the `OWNED|` lines against the
+[ordered records](../tests/fixtures/onesync_server_owned_live/live_expected.log).
+Orphan modes, owner disconnect, and migration remain open.
 
 Pinned references are [vehicle setters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerSetters.cpp),
 [vehicle tree definitions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h),
