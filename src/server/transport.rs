@@ -1573,6 +1573,8 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, UdpSocket as StdUdpSocket};
 
+    mod vehicle_lights;
+
     #[test]
     fn route_statistics_distinguish_rejected_and_forwarded_packets() {
         let mut routes = RouteStats::default();

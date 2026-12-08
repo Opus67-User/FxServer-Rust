@@ -1,0 +1,13 @@
+LIGHT-SPAWN|headlights_named|number:0
+LIGHT-SPAWN|headlights_hash|number:0
+LIGHT-SPAWN|neon_named|boolean:false
+LIGHT-SPAWN|neon_hash|number:0
+LIGHT-SPAWN|extra_named|number:1
+LIGHT-SPAWN|extra_hash|number:1
+LIGHT-SPAWN|extra_hash_default|number:1
+LIGHT-SPAWN|extra_named_omitted|number:1
+LIGHT-SPAWN|extra_hash_omitted|number:1
+LIGHT-SPAWN|extra_hash_nil|number:1
+LIGHT-SPAWN|extra_hash_negative|number:1
+LIGHT-SPAWN|extra_hash_high|number:1
+LIGHT-SPAWN|done

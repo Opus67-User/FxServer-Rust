@@ -1,0 +1,17 @@
+LIGHT-CLONE|ready
+LIGHT-CLONE|headlights|number:0|number:0
+LIGHT-CLONE|neon_0|boolean:false|number:0
+LIGHT-CLONE|neon_1|boolean:false|number:0
+LIGHT-CLONE|neon_2|boolean:false|number:0
+LIGHT-CLONE|neon_3|boolean:false|number:0
+LIGHT-CLONE|extra_-1|number:1|number:1
+LIGHT-CLONE|extra_0|boolean:false|number:0
+LIGHT-CLONE|extra_1|number:1|number:1
+LIGHT-CLONE|extra_2|boolean:false|number:0
+LIGHT-CLONE|extra_13|number:1|number:1
+LIGHT-CLONE|extra_14|boolean:false|number:0
+LIGHT-CLONE|extra_15|number:1|number:1
+LIGHT-CLONE|extra_31|number:1|number:1
+LIGHT-CLONE|extra_32|boolean:false|number:0
+LIGHT-CLONE|extra_omitted|boolean:false|number:0
+LIGHT-CLONE|done

@@ -391,11 +391,51 @@ and neon RGB values 151, 5, and 37. The server polls the accepted clone state
 after the client identifies its vehicle, since steering updates and network
 events can arrive on different ticks. The stock run returned false for all
 four `GetVehicleNeonEnabled` selectors after the client enabled selector 0.
-The selector native remains open.
 
 Run the live client and server resources in the same loopback configuration as
 the vehicle appearance probe, then compare `DETAIL-LIVE` records.
 [Startup and live vehicle detail fixtures](../tests/fixtures/onesync-vehicle-detail/)
+
+## Vehicle headlights, neon selectors, and extras
+
+The Lua bindings and hashes for `GetVehicleHeadlightsColour` (`0xD7147656`),
+`GetVehicleNeonEnabled` (`0x684BDBF2`), and `IsVehicleExtraTurnedOn`
+(`0x042098B5`) follow the Windows FXServer 38781 handlers.
+
+- The headlights handler reads the colour only when the game-state node
+  contains the standard-headlights flag. That branch resets the colour to
+  zero, so both standard and custom headlights return integer zero.
+- The neon handler reads the entity handle in the selector slot. Valid
+  script handles are above the selector range, so all four queries return
+  Lua `false`. The admitted-clone fixture checks that the neon RGB was
+  received before it checks the selectors.
+- The extras query reads the 16-bit disabled-extras mask from the vehicle
+  appearance node. A clear bit at `extraId + 1` returns Lua integer `1`. A
+  set bit returns `false`. The shift wraps at 32 bits on the pinned build.
+  Omission supplies index zero through both Lua entry points. A vehicle
+  without an appearance update starts with a zero mask. The handler
+  reports a clear bit even for extra IDs the vehicle model may lack.
+
+[Stock handlers](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
+
+Stock and Rust matched 36 Lua query records and four markers across the
+[zero-handle, server-spawn, and admitted-clone fixtures](../tests/fixtures/onesync-vehicle-lights/).
+The clone fixture admitted one loopback ENet peer on each runtime and
+submitted the same automobile with custom headlights colour 5, active
+left and front neon fields, neon RGB 151/5/37, and disabled mask `0x800a`.
+The query covered extras on both sides of the mask and shift boundaries.
+
+To repeat the zero-handle comparison, run
+`cargo test --locked --test resource_lifecycle matches_stock_vehicle_light_defaults -- --exact`.
+For the spawn and clone comparisons, install the chosen fixture as `probe.lua`
+in an ordinary resource with `server_script 'probe.lua'`. Use OneSync in
+loopback LAN mode and the same TCP and UDP port. The Rust server also needs
+the pinned OneSync dictionary. For the clone fixture, wait for
+`LIGHT-CLONE|ready`, set `FX_VEHICLE_LIGHT_ADDRESS` to the server's loopback
+endpoint, and run
+`cargo test --locked drives_vehicle_light_comparison_peer -- --ignored`.
+Compare the records beginning with `LIGHT-SPAWN|` or `LIGHT-CLONE|` against
+the corresponding captures.
 
 ## Client state bag writes
 

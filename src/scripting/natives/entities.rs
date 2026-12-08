@@ -14,6 +14,8 @@ use crate::{
 };
 
 pub(super) const VEHICLE_LIGHTS: u32 = 0x7c27_8621;
+pub(super) const VEHICLE_EXTRA: u32 = 0x0420_98b5;
+pub(super) const VEHICLE_NEON: u32 = 0x684b_dbf2;
 
 type ColourQuery = fn(ScriptEntity) -> [i32; 3];
 
@@ -142,6 +144,7 @@ pub(super) fn register(
         )?;
         raw.push((i64::from(hash), read_colour));
     }
+    register_vehicle_light_queries(lua, globals, world.as_ref())?;
     for (name, hash, query) in [
         (
             "GetEntityType",
@@ -211,6 +214,7 @@ pub(super) fn register(
         ("GetVehicleHornType", 0xdea4_9773, |entity| {
             entity.appearance.horn
         }),
+        ("GetVehicleHeadlightsColour", 0xd714_7656, |_| 0),
         ("GetVehicleTotalRepairs", 0x9963_d5f9, |entity| {
             i32::from(entity.health.repairs)
         }),
@@ -937,6 +941,42 @@ fn model_hash(slot: &mlua::Function, model: Value) -> mlua::Result<u32> {
         ),
         other => slot.call::<i32>(other)? as u32,
     })
+}
+
+fn register_vehicle_light_queries(
+    lua: &Lua,
+    globals: &Table,
+    world: Option<&ScriptWorld>,
+) -> mlua::Result<()> {
+    for (name, hash, query) in [
+        (
+            "GetVehicleNeonEnabled",
+            VEHICLE_NEON,
+            (|_, _| false) as fn(ScriptEntity, i32) -> bool,
+        ),
+        ("IsVehicleExtraTurnedOn", VEHICLE_EXTRA, |vehicle, index| {
+            let bit = 1u32.wrapping_shl(index.wrapping_add(1) as u32);
+            vehicle.kind == 2 && u32::from(vehicle.appearance.disabled_extras) & bit == 0
+        }),
+    ] {
+        let read = world.cloned();
+        let slot = scalar_argument(lua, hash)?;
+        globals.raw_set(
+            name,
+            lua.create_function(move |_, (handle, index): (Value, Value)| {
+                let handle = slot.call::<i32>(handle)?;
+                let index = slot.call::<i32>(index)?;
+                let enabled =
+                    entity(read.as_ref(), handle)?.is_some_and(|entity| query(entity, index));
+                Ok(if enabled {
+                    int(1)
+                } else {
+                    Value::Boolean(false)
+                })
+            })?,
+        )?;
+    }
+    Ok(())
 }
 
 fn int(value: i32) -> Value {

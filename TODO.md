@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 252 of 385 named bindings. The other 133 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 255 of 385 named bindings. The other 130 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
@@ -166,10 +166,8 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `GetTrainState`
 - [ ] `GetTrainTrackIndex`
 - [ ] `GetVehicleFlightNozzlePosition`
-- [ ] `GetVehicleHeadlightsColour`
 - [ ] `GetVehicleHomingLockonState`
 - [ ] `GetVehicleLockOnTarget`
-- [ ] `GetVehicleNeonEnabled`
 
 </details>
 
@@ -194,7 +192,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `IsPlayerInFreeCamMode`
 - [ ] `IsPlayerUsingSuperJump`
 - [ ] `IsTrainCaboose`
-- [ ] `IsVehicleExtraTurnedOn`
 - [ ] `IsVehicleWindowIntact`
 - [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
