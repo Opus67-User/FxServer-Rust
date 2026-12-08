@@ -86,9 +86,13 @@ async fn sync_player(
     Ok(())
 }
 
-fn player_game_state(custom: bool) -> Fields {
+fn player_game_state(custom: bool, width: usize) -> Fields {
     let team = if custom { 37 } else { 63 };
-    let mut fields = vec![(4, 0), (6, team), (1, 0), (1, 1), (1, u64::from(custom))];
+    let mut fields = vec![(4, 0), (6, team), (1, 0), (1, u64::from(!custom))];
+    if custom {
+        fields.push((7, 31));
+    }
+    fields.push((1, u64::from(custom)));
     if custom {
         fields.extend([(16, 43_210), (12, 1_614)]);
     }
@@ -98,7 +102,27 @@ fn player_game_state(custom: bool) -> Fields {
     if custom {
         fields.extend([(19, 0x7fff), (19, 0x42aaa), (19, 0x346ab)]);
     }
-    fields.extend([(19, 0), (1, u64::from(custom)), (32, 0), (32, 0)]);
+    fields.extend([
+        (19, 0),
+        (1, u64::from(custom)),
+        (15, 0),
+        (8, if custom { 127 } else { 128 }),
+        (8, if custom { 63 } else { 128 }),
+        (1, 0),
+        (width, 0),
+        (16, 0),
+        (5, 0),
+        (8, 0),
+        (1, u64::from(custom)),
+    ]);
+    if custom {
+        fields.push((10, 300));
+    }
+    fields.push((1, u64::from(custom)));
+    if custom {
+        fields.push((10, 777));
+    }
+    fields.extend([(1, 0), (1, u64::from(custom)), (32, 0)]);
     fields
 }
 
@@ -175,7 +199,7 @@ async fn drive_positions(
                     (10, 0x2a0),
                     (10, 200),
                 ]),
-                game_state: Some(player_game_state(true)),
+                game_state: Some(player_game_state(true, width)),
                 ..PlayerNodes::default()
             },
         ),
@@ -204,7 +228,7 @@ async fn drive_positions(
             "reset",
             PlayerNodes {
                 camera: Some(vec![(3, 0), (10, 0), (10, 0)]),
-                game_state: Some(player_game_state(false)),
+                game_state: Some(player_game_state(false, width)),
                 ..PlayerNodes::default()
             },
         ),

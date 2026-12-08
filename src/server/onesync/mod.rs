@@ -23,8 +23,8 @@ use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagP
 
 pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
 pub(crate) use world::{
-    ClientStateBagWrite, Entity as ScriptEntity, OrphanMode, PlayerProtection, ScriptWorld,
-    SpawnKind, WorldEvent,
+    ClientStateBagWrite, Entity as ScriptEntity, OrphanMode, PlayerModifiers, PlayerProtection,
+    ScriptWorld, SpawnKind, WorldEvent,
 };
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";

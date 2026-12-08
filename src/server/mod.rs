@@ -22,8 +22,8 @@ use std::{
 
 pub(crate) use client_resources::CustomResources;
 pub(crate) use onesync::{
-    ClientStateBagWrite, OrphanMode, PlayerProtection, ScriptEntity, ScriptWorld, SpawnKind,
-    WorldEvent,
+    ClientStateBagWrite, OrphanMode, PlayerModifiers, PlayerProtection, ScriptEntity, ScriptWorld,
+    SpawnKind, WorldEvent,
 };
 pub(crate) use script_events::{
     ClientEvent, ConnectionNotice, ConnectionRequest, EntityRpc, EntityRpcOperation, IncomingEvent,

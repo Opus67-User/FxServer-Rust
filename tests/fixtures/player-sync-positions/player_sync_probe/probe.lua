@@ -11,7 +11,20 @@ local protectionQueries = {
     {'team', GetPlayerTeam, 0x9873e404},
 }
 
+local modifierQueries = {
+    {'air-drag', GetAirDragMultiplierForPlayersVehicle, 0x62fc38d0},
+    {'melee-damage', GetPlayerMeleeWeaponDamageModifier, 0x8689a825},
+    {'weapon-damage', GetPlayerWeaponDamageModifier, 0x2a3d7cda},
+    {'weapon-defense', GetPlayerWeaponDefenseModifier, 0xf1543251},
+    {'weapon-defense-2', GetPlayerWeaponDefenseModifier_2, 0x986b65ff},
+    {'super-jump', IsPlayerUsingSuperJump, 0xc7d2c20c, true},
+    {'free-cam', IsPlayerInFreeCamMode, 0x1f14f2ac, true},
+}
+
 local function scalar(value)
+    if math.type(value) == 'float' then
+        return ('float:%08x'):format(string.unpack('<I4', string.pack('<f', value)))
+    end
     return (math.type(value) or type(value)) .. ':' .. tostring(value)
 end
 
@@ -43,6 +56,16 @@ RegisterNetEvent('sync_pos:query', function(stage)
         local native = query[2]
         local named = table.pack(native(player))
         local hashed = table.pack(Citizen.InvokeNative(query[3], player, Citizen.ResultAsInteger()))
+        local implicit = table.pack(Citizen.InvokeNative(query[3], player))
+        record(('PLAYER-SYNC|%s|%s|%d:%s|%d:%s|%d:%s'):format(
+            stage, query[1], named.n, scalar(named[1]), hashed.n, scalar(hashed[1]),
+            implicit.n, scalar(implicit[1])))
+    end
+    for _, query in ipairs(modifierQueries) do
+        local native = query[2]
+        local named = table.pack(native(player))
+        local result = query[4] and Citizen.ResultAsInteger() or Citizen.ResultAsFloat()
+        local hashed = table.pack(Citizen.InvokeNative(query[3], player, result))
         local implicit = table.pack(Citizen.InvokeNative(query[3], player))
         record(('PLAYER-SYNC|%s|%s|%d:%s|%d:%s|%d:%s'):format(
             stage, query[1], named.n, scalar(named[1]), hashed.n, scalar(hashed[1]),

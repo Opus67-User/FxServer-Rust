@@ -231,6 +231,7 @@ pub(super) struct PlayerSync {
     pub(super) camera: PlayerCamera,
     pub(super) voice: [f32; 3],
     pub(super) protection: PlayerProtection,
+    pub(super) modifiers: PlayerModifiers,
     pub(super) position: [f32; 3],
     pub(super) vehicle: Option<u16>,
 }
@@ -241,6 +242,16 @@ pub(crate) struct PlayerProtection {
     pub(crate) max_armour: i32,
     pub(crate) max_health: i32,
     pub(crate) team: i32,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PlayerModifiers {
+    pub(crate) air_drag: f32,
+    pub(crate) melee_damage: f32,
+    pub(crate) weapon_damage: f32,
+    pub(crate) weapon_defense: f32,
+    pub(crate) weapon_defense_secondary: f32,
+    pub(crate) super_jump: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1044,6 +1055,21 @@ impl ScriptWorld {
         let world = self.read();
         let entity = world.entity(world.players.get(&player)?.ped?)?;
         Some(entity.player_sync.protection)
+    }
+
+    pub(crate) fn player_modifiers(&self, player: u16) -> Option<PlayerModifiers> {
+        let world = self.read();
+        let entity = world.entity(world.players.get(&player)?.ped?)?;
+        Some(entity.player_sync.modifiers)
+    }
+
+    pub(crate) fn player_uses_free_camera(&self, player: u16) -> bool {
+        let world = self.read();
+        world
+            .players
+            .get(&player)
+            .and_then(|player| world.entity(player.ped?))
+            .is_some_and(|entity| !matches!(entity.player_sync.camera.focus, CameraFocus::Player))
     }
 
     pub(crate) fn player_camera_rotation(&self, player: u16) -> Option<[f32; 3]> {

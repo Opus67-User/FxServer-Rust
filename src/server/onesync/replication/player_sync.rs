@@ -1,5 +1,5 @@
 use super::{
-    super::world::{CameraFocus, PlayerCamera, PlayerProtection},
+    super::world::{CameraFocus, PlayerCamera, PlayerModifiers, PlayerProtection},
     Bits,
 };
 
@@ -28,13 +28,21 @@ pub(super) fn camera(mut bits: Bits<'_>) -> Option<PlayerCamera> {
     Some(PlayerCamera { rotation, focus })
 }
 
-pub(super) fn game_state(mut bits: Bits<'_>) -> Option<([f32; 3], Option<PlayerProtection>)> {
+pub(super) struct GameState {
+    pub(super) voice: [f32; 3],
+    pub(super) protection: Option<PlayerProtection>,
+    pub(super) modifiers: Option<PlayerModifiers>,
+}
+
+pub(super) fn game_state(mut bits: Bits<'_>, id_width: usize) -> Option<GameState> {
     bits.skip(4)?;
     let team = bits.read(6)? as i32;
     skip_optional(&mut bits, 8)?;
-    if bits.read(1)? == 0 {
-        bits.read(7)?;
-    }
+    let air_drag = if bits.read(1)? == 0 {
+        unsigned(&mut bits, 7, 50.0)?
+    } else {
+        1.0
+    };
     let (max_health, max_armour) = if bits.read(1)? != 0 {
         (bits.read(16)? as i32, bits.read(12)? as i32)
     } else {
@@ -80,7 +88,54 @@ pub(super) fn game_state(mut bits: Bits<'_>) -> Option<([f32; 3], Option<PlayerP
             max_health,
             team,
         });
-    Some((voice, protection))
+    let modifiers = protection.and_then(|_| modifiers(bits, id_width, air_drag));
+    Some(GameState {
+        voice,
+        protection,
+        modifiers,
+    })
+}
+
+fn modifiers(mut bits: Bits<'_>, id_width: usize, air_drag: f32) -> Option<PlayerModifiers> {
+    skip_optional(&mut bits, 3)?;
+    if bits.read(1)? != 0 {
+        let count = bits.read(2)?;
+        bits.skip(count * 67)?;
+    }
+    bits.skip(2)?;
+    skip_optional(&mut bits, 5)?;
+    skip_optional(&mut bits, 8)?;
+    bits.skip(9)?;
+    let weapon_defense = unsigned(&mut bits, 8, 2.0)?;
+    let weapon_defense_secondary = unsigned(&mut bits, 8, 2.0)?;
+    skip_optional(&mut bits, 57)?;
+    bits.skip(id_width + 16)?;
+    bits.skip(4)?;
+    skip_optional(&mut bits, 3)?;
+    bits.skip(8)?;
+    let weapon_damage = optional_modifier(&mut bits, 10.0)?;
+    let melee_damage = optional_modifier(&mut bits, 100.0)?;
+    skip_optional(&mut bits, 10)?;
+    Some(PlayerModifiers {
+        air_drag,
+        weapon_defense,
+        weapon_defense_secondary,
+        weapon_damage,
+        melee_damage,
+        super_jump: bits.read(1)? != 0,
+    })
+}
+
+fn optional_modifier(bits: &mut Bits<'_>, limit: f32) -> Option<f32> {
+    if bits.read(1)? != 0 {
+        unsigned(bits, 10, limit)
+    } else {
+        Some(1.0)
+    }
+}
+
+fn unsigned(bits: &mut Bits<'_>, width: usize, scale: f32) -> Option<f32> {
+    Some(bits.read(width)? as f32 * (scale / ((1 << width) - 1) as f32))
 }
 
 fn skip_optional(bits: &mut Bits<'_>, width: usize) -> Option<()> {
