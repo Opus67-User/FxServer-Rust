@@ -254,14 +254,14 @@ impl Sessions {
             .slots
             .iter()
             .flatten()
-            .any(|session| session.ip == ip && session.token == token)
+            .any(|session| !session.dropping && session.ip == ip && session.token == token)
     }
 
     pub(super) fn allows_token_hash(&self, hash: u32, peer: SocketAddr) -> bool {
         let ip = peer.ip().to_canonical();
         let mut authorized = false;
         for session in self.live_entries().slots.iter().flatten() {
-            let matches = session.token_hash == hash && session.ip == ip;
+            let matches = !session.dropping && session.token_hash == hash && session.ip == ip;
             if session.peer == Some(peer) {
                 return matches;
             }
@@ -351,15 +351,18 @@ impl Sessions {
         }
     }
 
-    pub(super) fn begin_drop(&self, player: &PlayerSnapshot) -> Option<u16> {
-        let index = usize::from(player.id - 1);
+    pub(super) fn begin_drop(&self, id: u16, peer: SocketAddr) -> Option<PlayerSnapshot> {
+        let index = usize::from(id.checked_sub(1)?);
         let mut entries = self.live_entries();
         let session = entries.slots.get_mut(index)?.as_mut()?;
-        if !Weak::ptr_eq(&player.lifetime, &Arc::downgrade(&session.lifetime)) {
+        if session.peer != Some(peer) || session.dropping {
             return None;
         }
         session.dropping = true;
-        Some(player.id)
+        Some(PlayerSnapshot {
+            id,
+            lifetime: Arc::downgrade(&session.lifetime),
+        })
     }
 
     pub(super) fn touch(&self, peer: SocketAddr, id: u16) -> bool {
@@ -505,15 +508,6 @@ impl Sessions {
         })
     }
 
-    pub(super) fn snapshot_for_peer(&self, id: u16, peer: SocketAddr) -> Option<PlayerSnapshot> {
-        self.connected_player(id, |session| {
-            (session.peer == Some(peer)).then(|| PlayerSnapshot {
-                id,
-                lifetime: Arc::downgrade(&session.lifetime),
-            })
-        })?
-    }
-
     pub(crate) fn command_principals(&self, player: &PlayerSnapshot) -> Option<(u16, String)> {
         self.connected_player(player.id, |session| {
             Weak::ptr_eq(&player.lifetime, &Arc::downgrade(&session.lifetime))
@@ -568,7 +562,9 @@ impl Sessions {
         let now = Instant::now();
         let Registry { slots, order, .. } = &mut *entries;
         for slot in slots {
-            if slot.as_ref().is_some_and(|session| session.expires <= now)
+            if slot
+                .as_ref()
+                .is_some_and(|session| !session.dropping && session.expires <= now)
                 && let Some(expired) = slot.take()
             {
                 order.remove(&expired.guid.to_string());
@@ -598,7 +594,8 @@ fn match_session<'a>(
         .enumerate()
         .filter_map(|(index, entry)| Some((index, entry.as_mut()?)))
         .find(|(_, session)| {
-            session.token == token
+            !session.dropping
+                && session.token == token
                 && session.guid == guid
                 && session.ip == ip
                 && session.peer.is_none_or(|bound| bound == peer)
@@ -709,6 +706,39 @@ mod tests {
         assert_eq!(sessions.player_ip_identifier(1), None);
         assert!(!sessions.authorizes_http(ip, &token));
         assert!(sessions.admit(ip, 42, "Local".into()).is_ok());
+    }
+
+    #[test]
+    fn revokes_dropping_player_token_before_removing_the_registry_entry() {
+        let sessions = Sessions::new(1);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let peer = SocketAddr::new(ip, 30121);
+        let token = sessions.admit(ip, 101, "Alpha".into()).unwrap();
+        let hash = rage_hash(token.bytes());
+        assert_eq!(
+            sessions.connect(peer, "101", &token),
+            Some((1, "Alpha".into()))
+        );
+
+        assert!(sessions.authorizes_http(ip, &token));
+        assert!(sessions.allows_token_hash(hash, peer));
+        let dropping = sessions.begin_drop(1, peer).unwrap();
+        assert!(sessions.player_snapshot().is_empty());
+        assert_eq!(sessions.connected_count(), 0);
+        assert_eq!(sessions.player_name(1).as_deref(), Some("Alpha"));
+        assert!(!sessions.authorizes_http(ip, &token));
+        assert!(!sessions.allows_token_hash(hash, peer));
+        assert_eq!(sessions.connect(peer, "101", &token), None);
+
+        sessions.disconnect_snapshot(&dropping);
+        assert_eq!(sessions.player_name(1), None);
+        let replacement = sessions.admit(ip, 101, "Beta".into()).unwrap();
+        assert_eq!(
+            sessions.connect(peer, "101", &replacement),
+            Some((1, "Beta".into()))
+        );
+        sessions.disconnect_snapshot(&dropping);
+        assert_eq!(sessions.player_name(1).as_deref(), Some("Beta"));
     }
 
     #[test]

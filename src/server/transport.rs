@@ -1274,7 +1274,7 @@ impl GameHost {
             return;
         };
         if self.script_events.is_some()
-            && let Some(snapshot) = self.sessions.snapshot_for_peer(player.id, state.address)
+            && let Some(snapshot) = self.sessions.begin_drop(player.id, state.address)
         {
             self.pending_drops.push_back(PlayerDrop::new(
                 self.sessions.clone(),
@@ -2775,7 +2775,7 @@ end)
                 .send(GAME_CHANNEL, &message("msgIQuit", &[]))?;
             second.flush();
             tokio::time::timeout(Duration::from_secs(3), async {
-                while sessions.connected_count() != 1 {
+                while sessions.has_player(2) {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
