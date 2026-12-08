@@ -1412,3 +1412,49 @@ server-side budgets. The candidate was kept out of the production
 verifier and the 1.5× roadmap item remains open. Use the
 [standard benchmark commands](../README.md#performance-benchmark) to
 repeat the server baseline.
+
+## Bcrypt x86-64 round experiment
+
+A follow-up Windows run on the same Ryzen 5 5500 compared the original
+release verifier and a separate Rust release that replaced the Blowfish
+encryption round with an unrolled x86-64 BMI2 implementation. The candidate
+extracted S-box indices through byte registers, scheduled the four lookups
+and moved the round-key XOR ahead of the dependent chain. The bcrypt
+password and salt expansion counts were unchanged. The Lua wrapper and
+constant-time digest comparison were shared with the original build.
+
+A second instruction schedule was also measured in isolation. Both
+schedules matched 90 complete digests across five costs, three salts and
+six synthetic inputs, including binary and 72-byte inputs. In ten
+alternating three-call trials pinned to logical CPU 6, the two schedules
+took 263.076 and 264.165 ms at cost 11. Their paired RustCrypto reference
+medians were 288.827 and 287.093 ms. The faster schedule headed the
+end-to-end comparison and passed all three password native tests in
+release mode.
+
+The unchanged server benchmark ran the baseline and candidate in both
+launch orders. It used nine measured batches of three synchronous cost-11
+verifications per runtime per run. All 13 Lua checksums matched across
+all four runs, including the bcrypt checksum of 3.
+
+| Rust build | Launch order | FXServer bcrypt | Rust bcrypt | Stock / Rust |
+| --- | --- | ---: | ---: | ---: |
+| Baseline | Stock first | 339.353 ms | 308.012 ms | 1.10× |
+| BMI2 candidate | Stock first | 334.852 ms | 264.154 ms | 1.27× |
+| BMI2 candidate | Rust first | 330.786 ms | 265.614 ms | 1.25× |
+| Baseline | Rust first | 340.074 ms | 306.075 ms | 1.11× |
+
+Candidate fresh TCP medians from the same standard runs follow.
+
+| Launch order | Workers | FXServer req/s | Rust req/s | FXServer p50/p95 | Rust p50/p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock first | 1 | 266.9 | 319.3 | 0.630/15.787 ms | 0.464/15.536 ms |
+| Rust first | 1 | 314.0 | 269.2 | 0.587/15.869 ms | 0.498/15.701 ms |
+| Stock first | 32 | 3,427.0 | 3,705.9 | 8.370/14.266 ms | 7.810/13.759 ms |
+| Rust first | 32 | 3,802.8 | 3,935.5 | 7.682/12.906 ms | 7.443/12.509 ms |
+
+The 1.5× gate would have required 223.235 ms in the stock-first candidate
+run and 220.524 ms in the Rust-first candidate run. The production verifier
+continues to use RustCrypto. The [standard runner](../tools/server_benchmark.py)
+was used with the same options for the baseline and candidate and
+`--reverse-order` for the reversed measurements.
