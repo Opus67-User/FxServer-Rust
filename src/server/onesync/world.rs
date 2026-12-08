@@ -259,6 +259,7 @@ pub(crate) struct EntityFlags {
     pub(crate) doors: VehicleDoors,
     pub(crate) lights: [bool; 2],
     pub(super) ped_script_task: PedScriptTask,
+    pub(crate) ped_relationship_group: i32,
 }
 
 #[derive(Clone, Copy, Default)]

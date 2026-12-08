@@ -174,6 +174,9 @@ pub(super) fn register(
         ("GetEntityMaxHealth", 0xc7ae_6aa1, |entity| {
             entity.health.maximum
         }),
+        ("GetPedRelationshipGroupHash", 0x354f_283c, |entity| {
+            entity.flags.ped_relationship_group
+        }),
         ("GetPedMaxHealth", 0xa45b_6c8d, |entity| {
             entity.health.maximum
         }),

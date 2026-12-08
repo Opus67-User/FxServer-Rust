@@ -1325,6 +1325,18 @@ impl SyncTree {
         if let Some(bits) = vehicle.and_then(reader) {
             vehicle_state::update(bits, &mut self.flags, codec::id_width(self.extended_ids));
         }
+        let ai_node = match net_type {
+            6 => Some(14),
+            PLAYER_TYPE => Some(11),
+            _ => None,
+        };
+        if let Some(relationship_group) = ai_node.and_then(reader).and_then(|mut bits| {
+            let hash = bits.read(32)?;
+            bits.skip(32)?;
+            Some(hash as i32)
+        }) {
+            self.flags.ped_relationship_group = relationship_group;
+        }
         let task_node = match net_type {
             6 => Some(18),
             PLAYER_TYPE => Some(19),
