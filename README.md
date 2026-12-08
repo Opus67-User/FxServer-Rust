@@ -173,6 +173,20 @@ isolated release test, response preparation fell from 1.36–1.65 µs to
 The unchanged benchmark still places all three remaining targets below
 1.5×. [Cache measurements and Windows TCP results](docs/benchmarks.md#http-write-coalescing-and-live-status-caching)
 
+The December 8 Windows retest on a Ryzen 5 5500 measured the unchanged
+cost-11 verifier at 1.12× and 1.03× in the two launch orders. A standalone
+full-cost kernel pilot improved on the current kernel but stayed above
+both elapsed-time budgets. [Bcrypt, HTTP, and latency measurements](docs/benchmarks.md#synchronous-bcrypt-retest-on-amd-zen-3)
+
+A separate full-cost x86-64 bcrypt candidate reached 1.27× and 1.25×
+against stock in the two launch orders. The checked-in release retains
+the existing verifier. [Full server and kernel measurements](docs/benchmarks.md#bcrypt-x86-64-round-experiment)
+
+A follow-up reused precomputed key words within each full bcrypt
+verification and tested four S-box layouts. The selected cost-11 build
+measured 1.23× and 1.27× against stock in the two launch orders.
+[Key schedule and layout results](docs/benchmarks.md#bcrypt-key-words-and-s-box-layout)
+
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.
 
