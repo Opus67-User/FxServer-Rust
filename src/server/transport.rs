@@ -1572,6 +1572,7 @@ mod tests {
     mod ped_probe;
     mod ped_state;
     mod player_sync;
+    mod vehicle_damage;
 
     use super::*;
     use std::net::{Ipv4Addr, UdpSocket as StdUdpSocket};

@@ -321,6 +321,7 @@ pub(crate) struct EntityFlags {
     pub(crate) steering_angle: f32,
     pub(crate) doors: VehicleDoors,
     pub(crate) lights: [bool; 2],
+    pub(crate) vehicle_damage: VehicleDamage,
     pub(super) boat: BoatCondition,
 }
 
@@ -339,6 +340,12 @@ pub(crate) struct AircraftControls {
     pub(crate) yaw: f32,
     pub(crate) engine_off: bool,
     pub(crate) landing_gear: u8,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VehicleDamage {
+    pub(crate) damaged_by_bullets: bool,
+    pub(crate) broken_windows: u8,
 }
 
 #[derive(Clone, Copy, Default)]

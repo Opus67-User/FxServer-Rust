@@ -143,6 +143,8 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x23e4_6bd7, "IsHeliTailBoomBreakable", "n", "int32"),
     (0x2c59_f987, "IsHeliTailBoomBroken", "n", "int32"),
     (0x48c8_0210, "IsVehicleTyreBurst", "nnn", "int32"),
+    (0xb8af_3137, "HasVehicleBeenDamagedByBullets", "n", "int32"),
+    (0xac4e_f23d, "IsVehicleWindowIntact", "nn", "int32"),
     (0xc14c_9b6b, "GetEntityVelocity", "n", "vector"),
     (0x9bf8_a73f, "GetEntityRotationVelocity", "n", "vector"),
     (0x9e1e_4798, "GetEntitySpeed", "n", "float"),

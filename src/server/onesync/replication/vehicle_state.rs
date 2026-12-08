@@ -1,5 +1,5 @@
 use super::{Bits, EntityFlags};
-use crate::server::onesync::world::BoatCondition;
+use crate::server::onesync::world::{BoatCondition, VehicleDamage};
 
 pub(super) fn boat_condition(mut bits: Bits<'_>) -> Option<BoatCondition> {
     let anchored = bits.read(1)? != 0;
@@ -99,6 +99,31 @@ pub(super) fn update(mut bits: Bits<'_>, flags: &mut EntityFlags, id_width: usiz
     Some(())
 }
 
+pub(super) fn damage(mut bits: Bits<'_>) -> Option<VehicleDamage> {
+    if bits.read(1)? != 0 {
+        bits.skip(12)?;
+    }
+    let damaged_by_bullets = bits.read(1)? != 0;
+    if damaged_by_bullets {
+        bits.skip(48)?;
+    }
+    if bits.read(1)? != 0 {
+        bits.skip(4)?;
+    }
+    if bits.read(1)? != 0 {
+        bits.skip(22)?;
+    }
+    let broken_windows = if bits.read(1)? != 0 {
+        (bits.read(8)? as u8).reverse_bits()
+    } else {
+        0
+    };
+    Some(VehicleDamage {
+        damaged_by_bullets,
+        broken_windows,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +158,21 @@ mod tests {
             node.len -= 1;
             assert!(boat_condition(node.reader()).is_none());
         }
+    }
+
+    #[test]
+    fn reads_window_indices_in_wire_order() {
+        let damage = damage(Bits::new(&[0x0c, 0x88])).unwrap();
+        assert_eq!(damage.broken_windows, 0b1000_1001);
+        assert!(!damage.damaged_by_bullets);
+    }
+
+    #[test]
+    fn separates_clear_damage_from_truncation() {
+        let clear = damage(Bits::new(&[0])).unwrap();
+        assert_eq!(clear.broken_windows, 0);
+        assert!(!clear.damaged_by_bullets);
+        assert!(damage(Bits::new(&[0x08])).is_none());
+        assert!(damage(Bits::new(&[0x40])).is_none());
     }
 }

@@ -1399,6 +1399,11 @@ impl SyncTree {
         {
             self.flags.boat = condition;
         }
+        if vehicle.is_some()
+            && let Some(damage) = reader(12).and_then(vehicle_state::damage)
+        {
+            self.flags.vehicle_damage = damage;
+        }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
         {
