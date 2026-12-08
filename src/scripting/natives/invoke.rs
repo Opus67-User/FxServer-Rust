@@ -184,6 +184,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x637f_4c75, "GetStateBagValue", "ss", "object"),
     (0xed4b_0486, "GetEntityRoutingBucket", "n", "int32"),
     (
+        0x9f7f_8d36,
+        "SetEntityIgnoreRequestControlFilter",
+        "nn",
+        "void",
+    ),
+    (
         0x91b3_8fb6,
         "GetEntityRemoteSyncedScenesAllowed",
         "n",

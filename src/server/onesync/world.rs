@@ -86,6 +86,37 @@ enum Lockdown {
     NoDummy,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestControlFilter {
+    Off,
+    SettledPlayer,
+    Player,
+    PlayerOrSettled,
+    All,
+}
+
+impl RequestControlFilter {
+    pub(super) fn from_convar(value: i32) -> Self {
+        match value {
+            0 => Self::Off,
+            1 => Self::SettledPlayer,
+            3 => Self::PlayerOrSettled,
+            4 => Self::All,
+            _ => Self::Player,
+        }
+    }
+
+    fn allows(self, player_occupied: bool, settled: bool) -> bool {
+        match self {
+            Self::Off => true,
+            Self::SettledPlayer => !(player_occupied && settled),
+            Self::Player => !player_occupied,
+            Self::PlayerOrSettled => !(player_occupied || settled),
+            Self::All => false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum EntityAdmissionError {
     Unavailable,
@@ -190,11 +221,13 @@ pub(crate) struct Entity {
     pub(crate) player: bool,
     pub(crate) orphan_mode: OrphanMode,
     pub(crate) remote_scene_permission: u8,
+    ignores_control_filter: bool,
     pub(super) server_created: bool,
     first_owner_dropped: bool,
     culling_radius_squared: f32,
     state: CloneState,
     creation: u64,
+    created_at: Instant,
     coordinates: Coordinates,
     player_sync: PlayerSync,
     last_vehicle: Option<u16>,
@@ -846,7 +879,9 @@ impl ScriptWorld {
                 culling_radius_squared: 0.0,
                 orphan_mode: OrphanMode::Default,
                 remote_scene_permission: 0,
+                ignores_control_filter: false,
                 state: CloneState::Visible,
+                created_at: Instant::now(),
             },
         );
         world.handles.insert(handle, object_id);
@@ -942,6 +977,67 @@ impl ScriptWorld {
         true
     }
 
+    pub(crate) fn set_control_filter_override(&self, handle: i32, ignore: bool) -> bool {
+        let mut world = self.read();
+        let Some(id) = world.handles.get(&handle).copied() else {
+            return false;
+        };
+        let Some(entity) = world.entities.get_mut(&id) else {
+            return false;
+        };
+        if entity.state == CloneState::Removed {
+            return false;
+        }
+        entity.ignores_control_filter = ignore;
+        true
+    }
+
+    pub(super) fn allows_control_request(
+        &self,
+        sender: u16,
+        id: u16,
+        filter: RequestControlFilter,
+        settle_ms: i32,
+    ) -> bool {
+        let world = self.read();
+        let Some(entity) = world.entities.get(&id) else {
+            return false;
+        };
+        if entity.state != CloneState::Visible
+            || entity.player
+            || world.player_bucket(sender) != Some(entity.bucket)
+        {
+            return false;
+        }
+        if entity.ignores_control_filter {
+            return true;
+        }
+        if matches!(world.lockdown.get(&entity.bucket), Some(Lockdown::Strict)) {
+            return false;
+        }
+        let player_occupied = is_vehicle(entity.net_type)
+            && world
+                .vehicle_seats
+                .range(
+                    VehicleSeat {
+                        vehicle: id,
+                        index: 0,
+                    }..=VehicleSeat {
+                        vehicle: id,
+                        index: u8::MAX,
+                    },
+                )
+                .any(|(_, occupants)| {
+                    occupants
+                        .current
+                        .and_then(|handle| world.handles.get(&handle))
+                        .and_then(|object| world.entities.get(object))
+                        .is_some_and(|ped| ped.player && ped.state == CloneState::Visible)
+                });
+        let settled = entity.created_at.elapsed() >= Duration::from_millis(settle_ms.max(0) as u64);
+        filter.allows(player_occupied, settled)
+    }
+
     pub(super) fn allows_scene_entities(
         &self,
         sender: u16,
@@ -1032,8 +1128,10 @@ impl ScriptWorld {
                 server_created: false,
                 orphan_mode: OrphanMode::Default,
                 remote_scene_permission: 0,
+                ignores_control_filter: false,
                 state: CloneState::Pending,
                 creation,
+                created_at: Instant::now(),
                 coordinates: data.coordinates,
                 player_sync: data.player_sync,
                 last_vehicle: data.exiting_vehicle,
@@ -1587,6 +1685,48 @@ impl ScriptWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_request_policy_tracks_occupants_settlement_and_entity_lifetime() {
+        let world = ScriptWorld::default();
+        world.add_player(1);
+        world.add_player(2);
+        let player = EntityData {
+            coordinates: Coordinates {
+                seat: Some(VehicleSeat {
+                    vehicle: 3,
+                    index: 1,
+                }),
+                ..Coordinates::default()
+            },
+            ..EntityData::default()
+        };
+        for (id, kind, data) in [
+            (3, 0, EntityData::default()),
+            (4, 0, EntityData::default()),
+            (5, 11, player),
+        ] {
+            world.add_entity(id, 1, kind, 0, data).unwrap();
+            let entity = world.entity_for_object(id).unwrap();
+            assert!(world.resolve_creation(entity.handle, true));
+        }
+        let allows = |id, filter, settle| world.allows_control_request(2, id, filter, settle);
+        assert!(allows(3, RequestControlFilter::SettledPlayer, i32::MAX));
+        assert!(!allows(3, RequestControlFilter::SettledPlayer, 0));
+        assert!(!allows(3, RequestControlFilter::Player, 0));
+        assert!(allows(4, RequestControlFilter::Player, 0));
+        let handle = world.entity_for_object(3).unwrap().handle;
+        assert!(world.set_control_filter_override(handle, true));
+        assert!(allows(3, RequestControlFilter::All, 0));
+        assert!(!allows(4, RequestControlFilter::All, 0));
+        assert!(!allows(5, RequestControlFilter::All, 0));
+        world.remove_entity(3);
+        assert!(!world.set_control_filter_override(handle, true));
+        world.add_entity(3, 1, 0, 0, EntityData::default()).unwrap();
+        let replacement = world.entity_for_object(3).unwrap();
+        assert!(world.resolve_creation(replacement.handle, true));
+        assert!(!allows(3, RequestControlFilter::All, 0));
+    }
 
     #[test]
     fn remote_scene_permissions_follow_owner_and_reset_on_entity_replacement() {

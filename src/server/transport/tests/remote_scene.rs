@@ -6,16 +6,16 @@ const START: &str = "NETWORK_START_SYNCED_SCENE_EVENT";
 const STOCK_CAPTURE: &str =
     include_str!("../../../../tests/fixtures/entity-remote-scenes/stock.log");
 
-struct ScenePeer {
-    host: Host<StdUdpSocket>,
-    peer: PeerID,
-    player: u16,
-    object: u16,
-    width: usize,
+pub(super) struct ScenePeer {
+    pub(super) host: Host<StdUdpSocket>,
+    pub(super) peer: PeerID,
+    pub(super) player: u16,
+    pub(super) object: u16,
+    pub(super) width: usize,
 }
 
 impl ScenePeer {
-    async fn connect(address: SocketAddr, guid: u64) -> Result<Self> {
+    pub(super) async fn connect(address: SocketAddr, guid: u64) -> Result<Self> {
         let form = format!(
             "method=initConnect&name=Remote+Scene+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
         );
@@ -66,7 +66,7 @@ impl ScenePeer {
         })
     }
 
-    async fn add_clone(&mut self, object: u16, kind: u8, tree: &[(usize, u64)]) {
+    pub(super) async fn add_clone(&mut self, object: u16, kind: u8, tree: &[(usize, u64)]) {
         let len = tree.iter().map(|(width, _)| width).sum::<usize>();
         let bytes = len.div_ceil(8);
         let mut fields = vec![
@@ -101,7 +101,7 @@ impl ScenePeer {
     }
 }
 
-async fn scene_notice(host: &mut Host<StdUdpSocket>, event: &[u8]) -> Vec<u8> {
+pub(super) async fn scene_notice(host: &mut Host<StdUdpSocket>, event: &[u8]) -> Vec<u8> {
     loop {
         let (_, packet) = next_kind(host, packet_type("msgNetEvent")).await;
         let (_, body) = read_message(packet.data()).unwrap();

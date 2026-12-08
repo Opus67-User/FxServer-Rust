@@ -33,12 +33,15 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **366 of 385** canonical natives in
-the Lua runtime. The other 19 are pending.
+The Rust server has named Lua bindings for **367 of 385** canonical natives in
+the Lua runtime. The other 18 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
 entry is marked.
+
+`SetEntityIgnoreRequestControlFilter` is available by name and hash.
+[Stock Lua and V2 control-request comparison](onesync-lua-gameplay.md#request-control-filtering-per-entity)
 
 The remote synchronized scene getter and setter are available by name
 and by hash. [Stock Lua and V2 event comparison](onesync-lua-gameplay.md#remote-synchronized-scene-permissions)

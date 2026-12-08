@@ -1189,6 +1189,17 @@ assert(get(handle) == false)
                     .contains("Tried to access invalid entity: 111")
             );
         }
+        for call in [
+            "SetEntityIgnoreRequestControlFilter(111, true)",
+            "Citizen.InvokeNative(0x9f7f8d36, 111, true)",
+        ] {
+            let error = lua.load(call).exec().unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("native 000000009f7f8d36: Tried to access invalid entity: 111")
+            );
+        }
         let invalid_mode = globals
             .get::<mlua::Function>("SetEntityOrphanMode")?
             .call::<()>((valid, 3))

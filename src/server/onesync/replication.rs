@@ -241,13 +241,38 @@ impl Replication {
             self.peers_share_bucket(sender, owner)
                 && entity.owner == owner
                 && is_vehicle(entity.entity_type)
-                && self.players.get(&sender).is_some_and(|player| {
-                    player
-                        .visible
-                        .get(&id)
-                        .is_some_and(|visibility| visibility.create_frame.is_some())
-                })
+                && self.has_seen_entity(sender, id)
         })
+    }
+
+    fn has_seen_entity(&self, player: u16, id: u16) -> bool {
+        self.players.get(&player).is_some_and(|player| {
+            player
+                .visible
+                .get(&id)
+                .is_some_and(|visibility| visibility.create_frame.is_some())
+        })
+    }
+
+    pub(super) fn can_forward_control_request(
+        &self,
+        sender: u16,
+        recipient: u16,
+        id: u16,
+        filter: super::world::RequestControlFilter,
+        settle_ms: i32,
+    ) -> bool {
+        if filter == super::world::RequestControlFilter::Off {
+            return self.can_request_control(sender, recipient, id);
+        }
+        self.entities
+            .get(&id)
+            .is_some_and(|entity| entity.owner == recipient)
+            && self.has_seen_entity(sender, id)
+            && self
+                .script_world
+                .as_ref()
+                .is_some_and(|world| world.allows_control_request(sender, id, filter, settle_ms))
     }
 
     pub(super) fn allows_scene_entities(

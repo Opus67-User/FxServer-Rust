@@ -1,0 +1,167 @@
+use super::{
+    remote_scene::{ScenePeer, scene_notice},
+    *,
+};
+use anyhow::ensure;
+
+const CAPTURE: &str = include_str!("../../../../tests/fixtures/entity-control-override/stock.log");
+
+async fn configure(requester: &mut ScenePeer, stage: &str, object: u16) -> Result<String> {
+    let name = b"control_override:config\0";
+    let args = rmp_serde::to_vec(&(stage, object))?;
+    requester.host.peer_mut(requester.peer).send(
+        GAME_CHANNEL,
+        &message(
+            pistol::SERVER_EVENT,
+            &[&(name.len() as u16).to_le_bytes(), name, &args],
+        ),
+    )?;
+    requester.host.flush();
+    let (row,): (String,) = rmp_serde::from_slice(
+        &scene_notice(&mut requester.host, b"control_override:receipt").await,
+    )?;
+    assert!(row.starts_with(&format!("CONTROL-OVERRIDE|lua-{stage}|")));
+    Ok(row)
+}
+
+async fn request(
+    requester: &mut ScenePeer,
+    recipient: &mut ScenePeer,
+    stage: &str,
+    event_id: u16,
+    object: u16,
+    expected: bool,
+) -> Result<String> {
+    let recipient_id = recipient.player.to_le_bytes();
+    let bits = object << (16 - requester.width);
+    let packet = game_datagram(
+        &[1, recipient_id[0], recipient_id[1]],
+        "REQUEST_CONTROL_EVENT",
+        event_id,
+        false,
+        &bits.to_be_bytes(),
+    );
+    requester
+        .host
+        .peer_mut(requester.peer)
+        .send(DATA_CHANNEL, &packet)?;
+    requester.host.flush();
+    let relay = tokio::time::timeout(
+        Duration::from_millis(if expected { 2000 } else { 250 }),
+        next_kind(&mut recipient.host, packet_type(GAME_EVENT_MESSAGE)),
+    )
+    .await;
+    assert_eq!(
+        relay.is_ok(),
+        expected,
+        "request-control forwarding after {stage}"
+    );
+    if let Ok((_, relay)) = relay {
+        assert_eq!(&relay.data()[4..6], &requester.player.to_le_bytes());
+        assert_eq!(&relay.data()[6..], &packet.data()[7..]);
+    }
+    Ok(format!("CONTROL-OVERRIDE|wire-{stage}|{expected}"))
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated loopback stock or Rust request-control fixture"]
+async fn drives_control_override_comparison() -> Result<()> {
+    let address: SocketAddr = std::env::var("FX_CONTROL_OVERRIDE_ADDRESS")?.parse()?;
+    ensure!(address.ip().is_loopback(), "fixture is loopback-only");
+    let guid = u64::from(getrandom::u32()?);
+    let mut requester = ScenePeer::connect(address, guid).await?;
+    let mut owner = ScenePeer::connect(address, guid + 1).await?;
+    let width = requester.width;
+    assert_eq!(width, owner.width);
+    let player = owner.object;
+    let automobile = player + 1;
+    let other = automobile + 1;
+    let mut rows = vec![configure(&mut requester, "zero", 0).await?];
+    for peer in [&mut requester, &mut owner] {
+        peer.add_clone(peer.object, 11, &[(width, 5), (5, 0b11001), (14, 0)])
+            .await;
+    }
+    for car in [automobile, other] {
+        owner
+            .add_clone(
+                car,
+                0,
+                &[
+                    (width, 110),
+                    (32, rage_hash("adder".bytes()).into()),
+                    (4, 7),
+                    (16, 0),
+                    (1, 0),
+                    (19, 1000),
+                    (3, 0),
+                    (32, 0),
+                    (3, 0),
+                    (width, 1),
+                    (1, 1),
+                    (8, 0),
+                ],
+            )
+            .await;
+    }
+    for peer in [&mut requester, &mut owner] {
+        next_kind(&mut peer.host, packet_type("msgPackedClones")).await;
+    }
+    for (index, (stage, subject, target, expected)) in [
+        ("filter-all", automobile, automobile, false),
+        ("allow-named", automobile, automobile, true),
+        ("allow-named-other", automobile, other, false),
+        ("omitted-hash", automobile, automobile, false),
+        ("allow-named", automobile, automobile, true),
+        ("omitted-named", automobile, automobile, false),
+        ("allow-hash", automobile, automobile, true),
+        ("clear-nil", automobile, automobile, false),
+        ("allow-named", automobile, automobile, true),
+        ("clear-byte", automobile, automobile, false),
+        ("allow-named", player, player, false),
+        ("allow-named", automobile, automobile, true),
+        ("move-bucket", automobile, automobile, false),
+        ("reset-bucket", automobile, automobile, true),
+        ("filter-player", automobile, other, true),
+        ("strict", automobile, other, false),
+        ("strict-override", automobile, automobile, true),
+        ("inactive", automobile, other, true),
+        ("filter-settled", automobile, other, false),
+        ("settled-override", automobile, automobile, true),
+        ("filter-off", automobile, other, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !matches!(
+            stage,
+            "allow-named-other" | "strict-override" | "settled-override"
+        ) {
+            rows.push(configure(&mut requester, stage, subject).await?);
+        }
+        if stage == "reset-bucket" {
+            let deadline = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < deadline {
+                requester.host.service()?;
+                owner.host.service()?;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        rows.push(
+            request(
+                &mut requester,
+                &mut owner,
+                stage,
+                index as u16,
+                target,
+                expected,
+            )
+            .await?,
+        );
+    }
+    println!("CONTROL-OVERRIDE|width|{width}");
+    for row in &rows {
+        println!("{row}");
+    }
+    assert_eq!(rows, CAPTURE.lines().collect::<Vec<_>>());
+    Ok(())
+}
