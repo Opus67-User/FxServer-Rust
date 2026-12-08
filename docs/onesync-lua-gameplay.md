@@ -593,6 +593,39 @@ listener and run
 The driver compares all Lua receipts against the checked-in reference.
 [Fixture and stock records](../tests/fixtures/ped-script-task-queries/)
 
+## Player wanted-state queries
+
+`GetPlayerFakeWantedLevel`, `GetPlayerWantedLevel`,
+`GetPlayerWantedCentrePosition`, `GetPlayerTimeInPursuit`, and
+`IsPlayerEvadingWantedLevel` read the accepted player wanted-state node
+by Lua name and hash. Missing player clones use zero levels, a zero
+vector, pursuit durations of `-1`, and a false evasion flag. The
+pursuit timer uses the reported difference between current and start
+times, with a zero start yielding zero and a 32-bit wrapped difference
+preserving the signed duration. When a pursuit ends, its duration
+moves to the previous slot and survives later inactive updates.
+The optional selector reads the low byte of a native scalar word.
+The evasion flag can be set independently of the current level.
+`Citizen.ResultAsVector()` returns all three center components.
+
+Windows FXServer 38781 matched all 99 ordered Lua records with Rust in
+both clone ID widths. An admitted ENet peer exercised the pre-clone and
+initial-clone defaults, both levels, signed center coordinates, pursuit
+transitions, wraparound, and nil, Boolean, integer, and floating-point
+selectors. Each row covers the named, untyped hash, and explicit result
+hash forms. The untyped center hash returned false when X was zero even
+with nonzero Y and Z. Older game builds and actual gameplay that
+generates these updates remain unverified.
+
+Load the [fixture resource](../tests/fixtures/player-wanted-queries/)
+on stock in loopback LAN mode with OneSync enabled and build 3889. On
+Rust use `local_game` and `local_onesync` with the OneSync dictionary,
+and repeat with and without `local_onesync_extended_ids`. Set
+`FX_PLAYER_WANTED_ADDRESS` to the active listener after
+`PLAYER-WANTED|ready`, then run
+`cargo test --locked --bin fxserver-rust drives_player_wanted_comparison_peer -- --ignored`.
+The driver compares all receipts against the checked-in reference.
+
 ## Vehicle ownership, repairs, steering, and neon
 
 `HasVehicleBeenOwnedByPlayer`, `GetVehicleTotalRepairs`,

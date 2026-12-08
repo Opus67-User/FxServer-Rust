@@ -1573,6 +1573,7 @@ mod tests {
     mod ped_script_task;
     mod ped_state;
     mod player_sync;
+    mod player_wanted;
     mod vehicle_damage;
 
     use super::*;

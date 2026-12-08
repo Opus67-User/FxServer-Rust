@@ -331,6 +331,7 @@ pub(crate) struct EntityFlags {
     pub(crate) steering_angle: f32,
     pub(crate) doors: VehicleDoors,
     pub(crate) lights: [bool; 2],
+    pub(super) wanted: PlayerWanted,
     pub(super) ped_script_task: PedScriptTask,
     pub(crate) vehicle_damage: VehicleDamage,
     pub(super) boat: BoatCondition,
@@ -402,6 +403,29 @@ impl Entity {
             self.flags.ped_script_task
         } else {
             PedScriptTask::no_task()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PlayerWanted {
+    pub(crate) level: u8,
+    pub(crate) fake_level: u8,
+    pub(crate) centre: [f32; 3],
+    pub(crate) duration: i32,
+    pub(crate) last_duration: i32,
+    pub(crate) evading: bool,
+}
+
+impl Default for PlayerWanted {
+    fn default() -> Self {
+        Self {
+            level: 0,
+            fake_level: 0,
+            centre: [0.0; 3],
+            duration: -1,
+            last_duration: -1,
+            evading: false,
         }
     }
 }
@@ -1258,6 +1282,12 @@ impl ScriptWorld {
 
     pub(crate) fn player_bucket(&self, player: u16) -> Option<i32> {
         self.read().player_bucket(player)
+    }
+
+    pub(crate) fn player_wanted(&self, player: u16) -> Option<PlayerWanted> {
+        let world = self.read();
+        let ped = world.players.get(&player)?.ped?;
+        Some(world.entity(ped)?.flags.wanted)
     }
 
     pub(crate) fn set_player_bucket(&self, player: u16, bucket: i32) -> Option<i32> {

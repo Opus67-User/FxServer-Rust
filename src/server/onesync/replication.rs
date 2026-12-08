@@ -20,6 +20,7 @@ mod health;
 mod ped_state;
 mod ped_tasks;
 mod player_sync;
+mod player_wanted;
 mod schemas;
 mod vehicle_state;
 use super::world::{
@@ -1425,6 +1426,12 @@ impl SyncTree {
                 .and_then(|bits| aircraft::plane_lock_on(bits, codec::id_width(self.extended_ids)))
         {
             self.flags.aircraft_lock_on = lock_on;
+        }
+        if net_type == PLAYER_TYPE
+            && let Some(wanted) =
+                reader(31).and_then(|bits| player_wanted::read(bits, self.flags.wanted))
+        {
+            self.flags.wanted = wanted;
         }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
