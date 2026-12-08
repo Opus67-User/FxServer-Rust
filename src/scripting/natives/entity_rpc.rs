@@ -1,12 +1,17 @@
-use mlua::{Function, Lua, MultiValue, Table, Value};
+use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
 use tokio::sync::mpsc;
 
-use super::{arguments::scalar_argument, vectors::Vector};
+use super::{
+    arguments::{c_string, scalar_argument, string_argument},
+    vectors::Vector,
+};
 use crate::server::{EntityRpc, EntityRpcOperation, ScriptWorld, ServerEvent};
 
 pub(super) const PED_DECORATION_HASH: i64 = 0x7055_9ac7;
+pub(super) const VEHICLE_PLATE_HASH: i64 = 0x400f_9556;
 
 const FIRST_ENTITY_HANDLE: i32 = 0x2_0000;
+const MAX_RPC_WORDS: usize = 11;
 
 #[derive(Clone, Copy)]
 enum Binding {
@@ -17,13 +22,34 @@ enum Binding {
     Freeze,
     PedDecoration,
     PedHairTint,
+    ClearPedProp,
+    PedComponentVariation,
+    PedDefaultComponentVariation,
+    PedEyeColor,
+    PedFaceFeature,
+    PedHeadBlendData,
+    PedHeadOverlay,
+    PedHeadOverlayColor,
+    PedPropIndex,
+    PedRandomComponentVariation,
+    PedRandomProps,
+    VehicleAlarm,
+    VehicleBodyHealth,
+    VehicleColourCombination,
+    VehicleColours,
+    VehicleCustomPrimaryColour,
+    VehicleCustomSecondaryColour,
+    VehicleDirtLevel,
+    VehicleDoorBroken,
+    VehicleDoorsLocked,
 }
 
 impl Binding {
-    fn operation(self, words: [i32; 8]) -> Option<EntityRpcOperation> {
-        let [_, x, y, z, a, b, c, d] = words;
+    fn operation(self, words: [i32; MAX_RPC_WORDS]) -> Option<EntityRpcOperation> {
+        let [_, x, y, z, a, b, c, d, e, f, g] = words;
+        let float = |word| f32::from_bits(word as u32);
         let floats = |values: [i32; 3]| {
-            let floats = values.map(|word| f32::from_bits(word as u32));
+            let floats = values.map(float);
             floats
                 .iter()
                 .all(|value| value.is_finite())
@@ -40,6 +66,39 @@ impl Binding {
             Self::Freeze => EntityRpcOperation::Freeze(boolean(x)),
             Self::PedDecoration => EntityRpcOperation::PedDecoration([x, y]),
             Self::PedHairTint => EntityRpcOperation::PedHairTint([x, y]),
+            Self::ClearPedProp => EntityRpcOperation::ClearPedProp(x),
+            Self::PedComponentVariation => EntityRpcOperation::PedComponentVariation([x, y, z, a]),
+            Self::PedDefaultComponentVariation => EntityRpcOperation::PedDefaultComponentVariation,
+            Self::PedEyeColor => EntityRpcOperation::PedEyeColor(x),
+            Self::PedFaceFeature => EntityRpcOperation::PedFaceFeature(x, float(y)),
+            Self::PedHeadBlendData => EntityRpcOperation::PedHeadBlendData {
+                shapes: [x, y, z],
+                skins: [a, b, c],
+                mixes: [d, e, f].map(float),
+                is_parent: boolean(g),
+            },
+            Self::PedHeadOverlay => EntityRpcOperation::PedHeadOverlay([x, y], float(z)),
+            Self::PedHeadOverlayColor => EntityRpcOperation::PedHeadOverlayColor([x, y, z, a]),
+            Self::PedPropIndex => EntityRpcOperation::PedPropIndex([x, y, z], boolean(a)),
+            Self::PedRandomComponentVariation => EntityRpcOperation::PedRandomComponentVariation(x),
+            Self::PedRandomProps => EntityRpcOperation::PedRandomProps,
+            Self::VehicleAlarm => EntityRpcOperation::VehicleAlarm(boolean(x)),
+            Self::VehicleBodyHealth => {
+                EntityRpcOperation::VehicleBodyHealth(f32::from_bits(x as u32))
+            }
+            Self::VehicleColourCombination => EntityRpcOperation::VehicleColourCombination(x),
+            Self::VehicleColours => EntityRpcOperation::VehicleColours([x, y]),
+            Self::VehicleCustomPrimaryColour => {
+                EntityRpcOperation::VehicleCustomPrimaryColour([x, y, z])
+            }
+            Self::VehicleCustomSecondaryColour => {
+                EntityRpcOperation::VehicleCustomSecondaryColour([x, y, z])
+            }
+            Self::VehicleDirtLevel => {
+                EntityRpcOperation::VehicleDirtLevel(f32::from_bits(x as u32))
+            }
+            Self::VehicleDoorBroken => EntityRpcOperation::VehicleDoorBroken(x, boolean(y)),
+            Self::VehicleDoorsLocked => EntityRpcOperation::VehicleDoorsLocked(x),
         })
     }
 }
@@ -65,6 +124,86 @@ pub(super) fn register(
             3,
         ),
         ("SetPedHairTint", 0xa23f_e32c, Binding::PedHairTint, 3),
+        ("ClearPedProp", 0x2d23_d743, Binding::ClearPedProp, 2),
+        (
+            "SetPedComponentVariation",
+            0xd4f7_b05c,
+            Binding::PedComponentVariation,
+            5,
+        ),
+        (
+            "SetPedDefaultComponentVariation",
+            0xc866_a984,
+            Binding::PedDefaultComponentVariation,
+            1,
+        ),
+        ("SetPedEyeColor", 0xec09_db1b, Binding::PedEyeColor, 2),
+        ("SetPedFaceFeature", 0x6c8d_4458, Binding::PedFaceFeature, 3),
+        (
+            "SetPedHeadBlendData",
+            0x6074_6b88,
+            Binding::PedHeadBlendData,
+            11,
+        ),
+        ("SetPedHeadOverlay", 0xd28d_ba90, Binding::PedHeadOverlay, 4),
+        (
+            "SetPedHeadOverlayColor",
+            0x7893_5a27,
+            Binding::PedHeadOverlayColor,
+            5,
+        ),
+        ("SetPedPropIndex", 0x0829_f2e2, Binding::PedPropIndex, 5),
+        (
+            "SetPedRandomComponentVariation",
+            0x4111_ba46,
+            Binding::PedRandomComponentVariation,
+            2,
+        ),
+        ("SetPedRandomProps", 0xe331_8e0e, Binding::PedRandomProps, 1),
+        ("SetVehicleAlarm", 0x2487_7d84, Binding::VehicleAlarm, 2),
+        (
+            "SetVehicleBodyHealth",
+            0x920c_2517,
+            Binding::VehicleBodyHealth,
+            2,
+        ),
+        (
+            "SetVehicleColourCombination",
+            0xa557_aead,
+            Binding::VehicleColourCombination,
+            2,
+        ),
+        ("SetVehicleColours", 0x57f2_4253, Binding::VehicleColours, 3),
+        (
+            "SetVehicleCustomPrimaryColour",
+            0x8df9_f9bc,
+            Binding::VehicleCustomPrimaryColour,
+            4,
+        ),
+        (
+            "SetVehicleCustomSecondaryColour",
+            0x9d77_259e,
+            Binding::VehicleCustomSecondaryColour,
+            4,
+        ),
+        (
+            "SetVehicleDirtLevel",
+            0x2b39_128b,
+            Binding::VehicleDirtLevel,
+            2,
+        ),
+        (
+            "SetVehicleDoorBroken",
+            0x8147_fea7,
+            Binding::VehicleDoorBroken,
+            3,
+        ),
+        (
+            "SetVehicleDoorsLocked",
+            0x4cdd_35d0,
+            Binding::VehicleDoorsLocked,
+            2,
+        ),
     ] {
         let script_world = world.clone();
         let send = send.cloned();
@@ -113,6 +252,11 @@ end
         globals.raw_set(name, function)?;
     }
 
+    raw.push((
+        VEHICLE_PLATE_HASH,
+        register_plate_rpc(lua, world, resource, send)?,
+    ));
+
     let world = world.clone();
     let send = send.cloned();
     let scalar = scalar_argument(lua, 0x6228_f159)?;
@@ -139,6 +283,79 @@ end
     Ok(())
 }
 
+pub(super) fn register_plate_wrapper(
+    lua: &Lua,
+    globals: &Table,
+    citizen: &Table,
+) -> mlua::Result<()> {
+    let wrapper: Function = lua
+        .load(
+            r#"
+local invoke, hash, stringify = ...
+return function(vehicle, text)
+    return invoke(hash, vehicle, stringify(text))
+end
+"#,
+        )
+        .set_name("SetVehicleNumberPlateText")
+        .call((
+            citizen.raw_get::<Function>("InvokeNative")?,
+            VEHICLE_PLATE_HASH,
+            string_argument(lua)?,
+        ))?;
+    globals.raw_set("SetVehicleNumberPlateText", wrapper)
+}
+
+fn register_plate_rpc(
+    lua: &Lua,
+    world: &Option<ScriptWorld>,
+    resource: u32,
+    send: Option<&mpsc::Sender<ServerEvent>>,
+) -> mlua::Result<Function> {
+    let world = world.clone();
+    let send = send.cloned();
+    let scalar = scalar_argument(lua, VEHICLE_PLATE_HASH as u32)?;
+    let dispatch = lua.create_function(move |_, (handle, text): (Value, Option<LuaString>)| {
+        let handle = scalar.call::<i32>(handle)?;
+        let (Some(world), Some(send)) = (&world, &send) else {
+            return Ok(false);
+        };
+        let Some(handle) =
+            entity_handle(world, handle).filter(|handle| world.has_rpc_context(*handle))
+        else {
+            return Ok(false);
+        };
+        let Some(text) = text else {
+            return Ok(true);
+        };
+        if let Ok(permit) = send.try_reserve() {
+            let bytes = text.as_bytes();
+            let text = c_string(&bytes);
+            let length = usize::from(text.len() as u16);
+            permit.send(ServerEvent::EntityRpc(EntityRpc {
+                handle,
+                resource,
+                operation: EntityRpcOperation::VehicleNumberPlateText(text[..length].to_vec()),
+            }));
+        }
+        Ok(false)
+    })?;
+    lua.load(
+        r#"
+local dispatch, hash = ...
+local fail, format = error, string.format
+return function(vehicle, text)
+    if dispatch(vehicle, text) then
+        fail(format("native %016x: Argument at index 1 was null.", hash), 0)
+    end
+    return false
+end
+"#,
+    )
+    .set_name("SetVehicleNumberPlateText RPC")
+    .call((dispatch, VEHICLE_PLATE_HASH))
+}
+
 fn entity_handle(world: &ScriptWorld, handle: i32) -> Option<i32> {
     if handle >= FIRST_ENTITY_HANDLE {
         Some(handle)
@@ -147,8 +364,8 @@ fn entity_handle(world: &ScriptWorld, handle: i32) -> Option<i32> {
     }
 }
 
-fn words(args: MultiValue, scalar: &Function, limit: usize) -> mlua::Result<[i32; 8]> {
-    let mut output = [0; 8];
+fn words(args: MultiValue, scalar: &Function, limit: usize) -> mlua::Result<[i32; MAX_RPC_WORDS]> {
+    let mut output = [0; MAX_RPC_WORDS];
     let mut slots = output[..limit].iter_mut();
     for argument in args.into_iter().take(limit) {
         if slots.len() == 0 {
@@ -165,4 +382,66 @@ fn words(args: MultiValue, scalar: &Function, limit: usize) -> mlua::Result<[i32
         }
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use anyhow::{Context, Result};
+
+    use crate::{
+        config::{ServerConfig, StartupState},
+        resources::ResourceCatalog,
+        scripting::ScriptRuntime,
+        server::SpawnKind,
+    };
+
+    use super::*;
+
+    #[test]
+    fn reports_stock_vehicle_plate_argument_errors() -> Result<()> {
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/onesync-vehicle-rpc");
+        let catalog = ResourceCatalog::discover(&fixtures)?;
+        let mut config = ServerConfig::default();
+        config.start_resources.push("native_vehicle_rpc".to_owned());
+        let world = ScriptWorld::default();
+        let vehicle = world
+            .spawn(1, SpawnKind::Automobile, [0.0; 4], 0)
+            .context("server vehicle handle")?;
+        let (send, mut outgoing) = mpsc::channel(16);
+        let runtime = ScriptRuntime::start_with_state(
+            &catalog,
+            &config,
+            StartupState::new(&config),
+            None,
+            Some(send),
+            Some(world),
+        )?;
+        let lua = &runtime.resources.first().context("vehicle probe")?._lua;
+        lua.globals().set("vehicle", vehicle)?;
+        for (call, expected) in [
+            (
+                "return SetVehicleNumberPlateText(vehicle)",
+                "native 00000000400f9556: Argument at index 1 was null.",
+            ),
+            (
+                "return Citizen.InvokeNative(0x400f9556, vehicle, 125)",
+                "native 00000000400f9556: arg[1]: expected pointer, got non-zero integer",
+            ),
+            (
+                "return Citizen.InvokeNative(0x400f9556, 0, 125)",
+                "native 00000000400f9556: arg[1]: expected pointer, got non-zero integer",
+            ),
+        ] {
+            let error = lua.load(call).eval::<Value>().unwrap_err();
+            let mlua::Error::RuntimeError(actual) = error else {
+                panic!("{error}");
+            };
+            assert_eq!(actual.lines().next(), Some(expected));
+        }
+        assert!(outgoing.try_recv().is_err());
+        Ok(())
+    }
 }
