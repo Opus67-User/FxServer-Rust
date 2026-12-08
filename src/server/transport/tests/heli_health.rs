@@ -1,6 +1,6 @@
 use super::*;
 
-async fn connect_heli_comparison_peer(
+pub(super) async fn connect_aircraft_comparison_peer(
     server: SocketAddr,
     guid: u64,
 ) -> Result<(Host<StdUdpSocket>, PeerID, bool)> {
@@ -9,7 +9,7 @@ async fn connect_heli_comparison_peer(
 
     ensure!(server.ip().is_loopback(), "fixture is loopback-only");
     let form = format!(
-        "method=initConnect&name=Helicopter+Health+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
+        "method=initConnect&name=Aircraft+State+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
     );
     let request = format!(
         "POST /client HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
@@ -42,7 +42,7 @@ async fn connect_heli_comparison_peer(
 async fn drives_heli_health_comparison_peer() -> Result<()> {
     let address = std::env::var("FX_HELI_HEALTH_ADDRESS")?.parse()?;
     let guid = u64::from(getrandom::u32()?);
-    let (mut client, peer, extended_ids) = connect_heli_comparison_peer(address, guid).await?;
+    let (mut client, peer, extended_ids) = connect_aircraft_comparison_peer(address, guid).await?;
     client
         .peer_mut(peer)
         .send(DATA_CHANNEL, &message("msgRequestObjectIds", &[]))?;
@@ -87,7 +87,7 @@ async fn drives_heli_health_comparison_peer() -> Result<()> {
         (32, 0),
         (4, 4),
     ];
-    append_heli_payload(&mut record, &mut create);
+    append_clone_payload(&mut record, &mut create);
     send_transform_test_clones(&mut client, peer, &record);
     next_kind(&mut client, packet_type("msgPackedAcks")).await;
     observe_heli_health(&mut client, peer, object_id, "created").await?;
@@ -114,14 +114,14 @@ async fn drives_heli_health_comparison_peer() -> Result<()> {
         (5, 0b10000),
     ];
     let mut record = vec![(3, 2), (16, 14), (id_width, object_id.into())];
-    append_heli_payload(&mut record, &mut update);
+    append_clone_payload(&mut record, &mut update);
     send_transform_test_clones(&mut client, peer, &record);
     next_kind(&mut client, packet_type("msgPackedAcks")).await;
     observe_heli_health(&mut client, peer, object_id, "updated").await?;
     Ok(())
 }
 
-fn append_heli_payload(record: &mut Vec<(usize, u64)>, fields: &mut Vec<(usize, u64)>) {
+pub(super) fn append_clone_payload(record: &mut Vec<(usize, u64)>, fields: &mut Vec<(usize, u64)>) {
     let bit_count = fields.iter().map(|(width, _)| *width).sum::<usize>();
     let bytes = bit_count.div_ceil(8);
     record.push((12, bytes as u64));
