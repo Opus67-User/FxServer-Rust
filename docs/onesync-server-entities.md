@@ -135,3 +135,25 @@ cargo test --locked drives_boat_condition_comparison_peer -- --ignored --nocaptu
 Use the active listener port for each run. Compare the ordered suffixes
 starting at `BOAT-CONDITION|` in the separate server logs with the stock
 capture. The final marker is `BOAT-CONDITION|timer-and-resistance.complete`.
+
+## Entity radius query
+
+`GetEntitiesInRadius` and hash `0xdffba12f` query the OneSync registry.
+The last named argument is a dense sequence of signed 32-bit model hashes.
+The hash entry point takes its MessagePack array and byte count, followed
+by `Citizen.ResultAsObject2()`. An omitted or undecodable filter matches
+all models. Entity type 1, 2, or 3 selects peds, vehicles, or objects.
+Other types return an empty Lua sequence. An entity's squared distance
+must be strictly below the squared radius. The optional ordering uses
+distance or the registry's creation order.
+
+The [fixture](../tests/fixtures/entity-radius-query/probe.lua) creates
+four server-owned automobiles across two models, including a vehicle on
+the radius boundary and another above the center. The [stock capture](../tests/fixtures/entity-radius-query/stock.log)
+records 17 Windows FXServer 38781 queries and the completion marker that
+matched Rust, including a query after deletion. Set OneSync on, use GTA V build
+3889, include the stock system resources, and start this file as a server
+script in a resource on each runtime. Compare the ordered `RADIUS|` lines.
+The Cargo test exercises the startup queries using the same resource and
+a test OneSync registry. Connected or seated peds, objects, and ties
+between distances need separate stock comparisons.

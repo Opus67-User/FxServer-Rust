@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **296 of 385** canonical natives in
-the Lua runtime. The other 89 are pending.
+The Rust server has named Lua bindings for **297 of 385** canonical natives in
+the Lua runtime. The other 88 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -52,6 +52,7 @@ entry is marked.
 | `RegisterCommand`, `ExecuteCommand`, `GetRegisteredCommands`, `GetResourceCommands`, `IsAceAllowed`, `IsPrincipalAceAllowed`, `IsPlayerAceAllowed` | Live command registration, execution, enumeration, and ACE checks for the console, resources, and admitted players. |
 | `AddStateBagChangeHandler`, `RemoveStateBagChangeHandler`, `GetEntityFromStateBagName` | Filtered callbacks for server-written state, callback cleanup, and lookup of an entity's script handle by bag name. [Stock callback comparison](onesync-lua-gameplay.md#state-bag-change-handlers) |
 | `GetAllPeds`, `GetAllVehicles`, `GetGamePool`, `GetNetTypeFromEntity`, `GetVehicleType` | Pool and type queries over the local OneSync registry. [Entity pool and type queries](onesync-lua-gameplay.md#entity-pool-and-type-queries) |
+| `GetEntitiesInRadius` | Read model-filtered OneSync handles in creation or distance order. [Entity radius comparison](onesync-server-entities.md#entity-radius-query) |
 | `GetPedStealthMovement`, `IsPedStrafing`, `IsPedUsingActionMode`, `IsPedHandcuffed`, `IsPedRagdoll` | Queries over accepted OneSync ped movement and game-state nodes. [Ped movement and restraint state](onesync-lua-gameplay.md#ped-movement-and-restraint-state) |
 | `GetCurrentPedWeapon`, `GetSelectedPedWeapon`, `IsFlashLightOn` | Current weapon hash and flashlight state from the accepted OneSync ped game-state node. [Ped equipment queries](onesync-lua-gameplay.md#ped-equipment-queries) |
 | Vehicle property setters | Ten named and hash RPC calls with typed payloads sent to the owning client. [Vehicle setters](onesync-transform-rpc.md#vehicle-setters) |

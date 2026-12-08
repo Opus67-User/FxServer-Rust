@@ -2496,6 +2496,50 @@ mod tests {
     }
 
     #[test]
+    fn matches_stock_entity_radius_queries_through_lua() -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("resources");
+        let probe = root.join("radius_probe");
+        fs::create_dir_all(&probe)?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            probe.join("probe.lua"),
+            include_str!("../../../tests/fixtures/entity-radius-query/probe.lua"),
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_path_buf();
+        config.start_resources.push("radius_probe".to_owned());
+        let state = StartupState::new(&config);
+        let world = OneSync::for_test(1).create_script_world();
+        let _scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&root)?,
+            &config,
+            state.clone(),
+            None,
+            None,
+            Some(world),
+        )?;
+        let stock = include_str!("../../../tests/fixtures/entity-radius-query/stock.log");
+        let expected: Vec<_> = stock
+            .lines()
+            .take_while(|row| !row.starts_with("RADIUS|deleted|"))
+            .collect();
+        let startup = StartupState::read(&state).text_convar("entity_radius_rows");
+        assert_eq!(startup.lines().collect::<Vec<_>>(), expected);
+        Ok(())
+    }
+
+    #[test]
     fn ped_vehicle_natives_follow_seat_updates() -> anyhow::Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},

@@ -473,6 +473,17 @@ impl World {
         self.players.get(&player).map(|state| state.bucket)
     }
 
+    fn entity_position(&self, entity: &Entity) -> [f32; 3] {
+        entity
+            .coordinates
+            .seat
+            .and_then(|seat| self.entities.get(&seat.vehicle))
+            .filter(|vehicle| vehicle.kind == 2 && vehicle.state != CloneState::Removed)
+            .map_or(entity.coordinates.position, |vehicle| {
+                vehicle.coordinates.position
+            })
+    }
+
     pub(super) fn entity(&self, object_id: u16) -> Option<Entity> {
         self.entities.get(&object_id).copied()
     }
@@ -896,15 +907,46 @@ impl ScriptWorld {
         if entity.state == CloneState::Removed {
             return None;
         }
-        let position = entity
-            .coordinates
-            .seat
-            .and_then(|seat| world.entities.get(&seat.vehicle))
-            .filter(|vehicle| vehicle.kind == 2 && vehicle.state != CloneState::Removed)
-            .map_or(entity.coordinates.position, |vehicle| {
-                vehicle.coordinates.position
-            });
-        Some(position)
+        Some(world.entity_position(entity))
+    }
+
+    pub(crate) fn entities_in_radius(
+        &self,
+        origin: [f32; 3],
+        radius: f32,
+        kind: i32,
+        sort_by_distance: bool,
+        models: &BTreeSet<i32>,
+    ) -> Vec<i32> {
+        if !(1..=3).contains(&kind) {
+            return Vec::new();
+        }
+        let world = self.read();
+        let limit = radius * radius;
+        let [ox, oy, oz] = origin;
+        let mut matches: Vec<_> = world
+            .entities
+            .values()
+            .filter(|entity| {
+                i32::from(entity.kind) == kind
+                    && entity.state != CloneState::Removed
+                    && (models.is_empty() || models.contains(&(entity.model as i32)))
+            })
+            .filter_map(|entity| {
+                let [x, y, z] = world.entity_position(entity);
+                let [dx, dy, dz] = [x - ox, y - oy, z - oz];
+                let distance = dx * dx + dy * dy + dz * dz;
+                if distance >= limit {
+                    return None;
+                }
+                Some((entity.creation, entity.handle, distance))
+            })
+            .collect();
+        matches.sort_unstable_by_key(|&(creation, _, _)| creation);
+        if sort_by_distance {
+            matches.sort_by(|left, right| left.2.total_cmp(&right.2));
+        }
+        matches.into_iter().map(|(_, handle, _)| handle).collect()
     }
 
     pub(crate) fn colshape_samples(&self) -> Vec<(i32, u8, [f32; 3])> {
