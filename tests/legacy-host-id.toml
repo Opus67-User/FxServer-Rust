@@ -1,0 +1,3 @@
+bind = "127.0.0.1:0"
+resources_dir = "fixtures/legacy_host_id"
+start_resources = ["host_probe"]

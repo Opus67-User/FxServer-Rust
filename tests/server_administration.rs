@@ -566,6 +566,41 @@ fn publishes_live_status_and_protects_connected_player_details() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated legacy FXServer or Rust instance"]
+fn drives_host_id_comparison_peers() -> Result<()> {
+    let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;
+    let udp: SocketAddr = std::env::var("FX_ADMIN_UDP")?.parse()?;
+    ensure!(
+        tcp.ip().is_loopback() && udp.ip().is_loopback(),
+        "fixture is loopback-only"
+    );
+    let mut first = PlayerPeer::connect(tcp, udp, 424242)?;
+    first.claim_legacy_host()?;
+    let until = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < until {
+        first.host.service()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut second = PlayerPeer::connect(tcp, udp, 424243)?;
+    first.host.peer_mut(first.peer).disconnect_now(0);
+    first.host.flush();
+    let until = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < until {
+        second.host.service()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    second.claim_legacy_host()?;
+    let until = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < until {
+        second.host.service()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    second.host.peer_mut(second.peer).disconnect_now(0);
+    second.host.flush();
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an isolated FXServer instance and the live status comparison driver"]
 fn drives_public_status_comparison_peer() -> Result<()> {
     let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;

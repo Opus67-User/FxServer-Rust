@@ -275,6 +275,16 @@ fn matches_stock_resource_start_and_stop_from_lua() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_host_id_results_before_host_election() -> Result<()> {
+    check_reference_records(
+        "legacy-host-id.toml",
+        "HOST-ID-PROBE|",
+        include_str!("fixtures/legacy-host-id-stock.txt"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_structured_trace_lua_results_without_a_listener() -> Result<()> {
     check_reference_records(
         "structured-trace.toml",
