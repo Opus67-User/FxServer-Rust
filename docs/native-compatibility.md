@@ -52,6 +52,7 @@ entry is marked.
 | `RegisterCommand`, `ExecuteCommand`, `GetRegisteredCommands`, `GetResourceCommands`, `IsAceAllowed`, `IsPrincipalAceAllowed`, `IsPlayerAceAllowed` | Live command registration, execution, enumeration, and ACE checks for the console, resources, and admitted players. |
 | `AddStateBagChangeHandler`, `RemoveStateBagChangeHandler`, `GetEntityFromStateBagName` | Filtered callbacks for server-written state, callback cleanup, and lookup of an entity's script handle by bag name. [Stock callback comparison](onesync-lua-gameplay.md#state-bag-change-handlers) |
 | `GetAllPeds`, `GetAllVehicles`, `GetGamePool`, `GetNetTypeFromEntity`, `GetVehicleType` | Pool and type queries over the local OneSync registry. [Entity pool and type queries](onesync-lua-gameplay.md#entity-pool-and-type-queries) |
+| `GetPedStealthMovement`, `IsPedStrafing`, `IsPedUsingActionMode`, `IsPedHandcuffed`, `IsPedRagdoll` | Queries over accepted OneSync ped movement and game-state nodes. [Ped movement and restraint state](onesync-lua-gameplay.md#ped-movement-and-restraint-state) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 

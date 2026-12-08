@@ -186,6 +186,32 @@ fixture with `live_server.lua` and `live_client.lua` in the health fixture.
 Compare the `HEALTH-LIVE` records to `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-health/)
 
+## Ped movement and restraint state
+
+`GetPedStealthMovement`, `IsPedStrafing`, and `IsPedRagdoll` read the ped
+movement group. `IsPedUsingActionMode` and `IsPedHandcuffed` read the ped
+game-state node. The default movement group clears its three flags. A
+movement update that omits the game-state node preserves the last accepted
+action-mode and restraint state. The named wrapper and untyped hash call
+return `false` or integer `1`. `Citizen.ResultAsInteger()` returns `0` or `1`.
+
+Windows FXServer 38781 and Rust matched 35 ordered records from one admitted
+ENet peer with a live player clone. The cases covered the zero handle before
+creation, clone defaults, nonzero values for all five natives, persistence,
+and reset. Rust matched those cases with both clone ID widths. The stock
+capture also records five invalid-handle diagnostics. The Rust fixture uses
+direct calls because resource VMs disable protected calls, so those five
+diagnostic records were compared only on stock. Native behavior with ordinary
+ped clones, older game-build layouts, and an actual GTA client remains outside
+this comparison.
+
+Run `cargo test --locked exposes_ped_state_flags_through_clone_updates` for
+the Rust replay. To repeat the stock run, start `ped_state_probe` on an isolated
+loopback server using LAN admission, OneSync, and GTA V build 3889. Set
+`FX_PED_STATE_ADDRESS` to the server's loopback address and run
+`cargo test --locked drives_stock_ped_state_flags -- --ignored --nocapture`.
+[Fixture and stock records](../tests/fixtures/ped-state-flags/)
+
 ## Entity model, population type, and first owner
 
 The Lua names and hash bindings read the model and population type from the
