@@ -295,6 +295,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     ),
     (super::players::PING_HASH, "GetPlayerPing", "s", "int32"),
     (
+        super::players::PEER_STATISTICS_HASH,
+        "GetPlayerPeerStatistics",
+        "sn",
+        "int32",
+    ),
+    (
         super::players::TIME_ONLINE_HASH,
         "GetPlayerTimeOnline",
         "s",

@@ -70,7 +70,7 @@ struct Session {
     temporary_id: Option<u32>,
     first_seen: Instant,
     last_seen: Instant,
-    ping_ms: i32,
+    peer_statistics: Option<PeerStatistics>,
     expires: Instant,
     lifetime: Arc<()>,
     dropping: bool,
@@ -93,6 +93,19 @@ pub(super) enum PlayerUpdate {
 pub(crate) struct PlayerSnapshot {
     id: u16,
     lifetime: Weak<()>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PeerStatistics(pub(super) [u32; 8]);
+
+impl PeerStatistics {
+    pub(crate) fn value(self, index: u8) -> Option<i32> {
+        self.0.get(usize::from(index)).map(|&word| word as i32)
+    }
+
+    fn ping(self) -> i32 {
+        self.0[3] as i32
+    }
 }
 
 impl PlayerSnapshot {
@@ -292,7 +305,7 @@ impl Sessions {
                 temporary_id: reservation.map(|entry| entry.id),
                 first_seen: now,
                 last_seen: now,
-                ping_ms: -1,
+                peer_statistics: None,
                 expires: now + JOIN_TIMEOUT,
                 lifetime: Arc::new(()),
                 dropping: false,
@@ -408,21 +421,21 @@ impl Sessions {
         true
     }
 
-    pub(super) fn update_player_pings(
+    pub(super) fn update_player_peer_statistics(
         &self,
-        pings: impl IntoIterator<Item = (u16, SocketAddr, Duration)>,
+        statistics: impl IntoIterator<Item = (u16, SocketAddr, PeerStatistics)>,
     ) {
-        let mut pings = pings.into_iter().peekable();
-        if pings.peek().is_none() {
+        let mut statistics = statistics.into_iter().peekable();
+        if statistics.peek().is_none() {
             return;
         }
         let mut entries = self.live_entries();
-        for (id, address, ping) in pings {
+        for (id, address, statistics) in statistics {
             if let Some(index) = id.checked_sub(1)
                 && let Some(Some(session)) = entries.slots.get_mut(usize::from(index))
                 && session.peer == Some(address)
             {
-                session.ping_ms = ping.as_millis() as i32;
+                session.peer_statistics = Some(statistics);
             }
         }
     }
@@ -463,7 +476,7 @@ impl Sessions {
                         player_id(index),
                         session.name.clone(),
                         format!("ip:{}", session.ip),
-                        session.ping_ms,
+                        session.peer_statistics.map_or(-1, PeerStatistics::ping),
                     )
                 })
             })
@@ -625,7 +638,24 @@ impl Sessions {
     }
 
     pub(crate) fn player_ping(&self, id: u16) -> Option<i32> {
-        self.connected_player(id, |session| session.ping_ms)
+        self.connected_player(id, |session| {
+            session.peer_statistics.map_or(-1, PeerStatistics::ping)
+        })
+    }
+
+    pub(crate) fn player_peer_statistics(&self, id: u32) -> Option<PeerStatistics> {
+        if let Ok(id) = u16::try_from(id) {
+            return self
+                .connected_player(id, |session| session.peer_statistics.unwrap_or_default());
+        }
+        let entries = self.live_entries();
+        (entries.connecting.contains_key(&id)
+            || entries
+                .slots
+                .iter()
+                .flatten()
+                .any(|session| session.peer.is_none() && session.temporary_id == Some(id)))
+        .then(PeerStatistics::default)
     }
 
     pub(crate) fn player_last_message(&self, id: u16) -> Option<i32> {
@@ -809,9 +839,14 @@ mod tests {
             session.first_seen = now - Duration::from_secs(8);
             session.last_seen = now - Duration::from_secs(3);
         }
-        sessions.update_player_pings([(1, peer, Duration::from_millis(32))]);
-        sessions.update_player_pings([(1, other_port, Duration::from_millis(400))]);
+        let statistics = PeerStatistics([32_768, 4_096, u32::MAX, 32, 3, 31, 4, 150]);
+        sessions.update_player_peer_statistics([(1, peer, statistics)]);
+        sessions.update_player_peer_statistics([(1, other_port, PeerStatistics::default())]);
         assert_eq!(sessions.player_ping(1), Some(32));
+        let snapshot = sessions.player_peer_statistics(1).unwrap();
+        for (index, expected) in statistics.0.into_iter().enumerate() {
+            assert_eq!(snapshot.value(index as u8), Some(expected as i32));
+        }
         assert!(sessions.player_last_message(1).unwrap() >= 3000);
         assert_eq!(sessions.player_time_online(1), Some(5));
 

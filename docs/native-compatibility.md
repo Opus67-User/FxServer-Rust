@@ -1283,7 +1283,52 @@ the fixture compares integer types, ranges, and online time progression. All
 eight records and the null-argument diagnostic matched Windows FXServer 38781.
 Start the resource, connect at `CONNECTION-METRICS|ready`, and disconnect
 after `CONNECTION-METRICS|progress` to reproduce the [stock trace](../tests/fixtures/player-connection-metrics-stock.txt).
-The detailed `GetPlayerPeerStatistics` binding needs additional ENet counters.
+### Player ENet peer statistics
+
+`GetPlayerPeerStatistics(playerSrc, peerStatistic)` and hash `0x9A928294`
+read the live session's ENet snapshot. Indices 0 through 7 select loss,
+loss variance, loss epoch, smoothed RTT, RTT variance, last RTT, last RTT
+variance, and throttle epoch. Loss and variance use ENet's 65,536 scale.
+RTT and epoch values use milliseconds. The epoch fields track updates
+against the server clock. `GetPlayerPing` reads the same smoothed RTT.
+[Pinned Lua handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp) · [Stock ENet fields](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServerNet.ENet.cpp)
+
+A missing player returns zero before checking the statistic. A player in
+admission has zero-valued statistics and receives the same range error as
+an active player. An omitted index selects 0. Stock uses the low byte of
+the native argument, so 259 and -253 select the RTT. The named Lua wrapper
+returns an integer. A zero result from the unmarked hash call is Lua
+`false`. A null source and invalid indices on present players raise the
+native diagnostics.
+
+Windows FXServer 38781 and Rust each ran the same fixture with an admitted
+loopback ENet peer across two snapshots scheduled 11.35 seconds apart. The comparison
+checks 67 Lua records, including values, result counts, diagnostics and
+markers. It checks the sampled RTTs, variances, and epochs by their types
+and relationships because they depend on timing. On stock, the observed
+loss and throttle epochs advanced by 10,023 ms and 11,096 ms respectively.
+Both runtimes recorded zero loss and loss variance on loopback. The fixture
+compares both invocation paths, checks the RTT aliases against
+`GetPlayerPing`, and verifies both epochs advance. Stock captures errors
+with `pcall`, while Rust compares diagnostics from isolated callbacks.
+[Stock capture](../tests/fixtures/peer-statistics/stock.log)
+
+The transport extends the existing batched ping update at admission and
+on the network maintenance tick. Each session stores eight 32-bit ENet
+values in one optional snapshot. The tick adds seven counter reads per
+connected player and retains the same registry lock and cadence. The
+vendored, MIT-licensed `rusty_enet` 0.4.1 adds four read-only accessors for
+the existing epoch and last-RTT fields. The game transport supplies a
+monotonic server-uptime clock to ENet.
+[Upstream crate revision](https://github.com/jabuwu/rusty_enet/tree/226e6ad303f5b1b4dd4887f3068b7be31b7f3f2e)
+
+Run `cargo test --locked --test server_administration snapshots_peer_statistics_for_lua_over_an_admitted_enet_peer`
+for the Rust process comparison. To repeat the stock capture, install the
+same Lua fixture as an ordinary resource, copying `manifest.lua` as
+`fxmanifest.lua`. Run build 38781 in legacy LAN mode with TCP and UDP bound
+to the same loopback address, set `FX_PEER_STATS_ADDRESS` to that address,
+and run `cargo test --locked --test server_administration drives_peer_statistics_comparison_peer -- --ignored --exact`.
+Capture the `PEER-STATS` records from the stock console.
 
 ### Player session identifiers
 

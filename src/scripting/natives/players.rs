@@ -14,6 +14,7 @@ pub(super) const SET_PLAYER_NAME_HASH: i64 = 0xd985_7112;
 pub(super) const GUID_HASH: i64 = 0xe52d_9680;
 pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
 pub(super) const PING_HASH: i64 = 0xff12_90d4;
+pub(super) const PEER_STATISTICS_HASH: i64 = 0x9a92_8294;
 pub(super) const LAST_MESSAGE_HASH: i64 = 0x427e_8e6a;
 pub(super) const TIME_ONLINE_HASH: i64 = 0x67d2_e605;
 pub(super) const NUM_IDENTIFIERS_HASH: i64 = 0xff7f_66ab;
@@ -178,6 +179,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
                 .unwrap_or(missing)
         })?;
     }
+    register_peer_statistics(lua, globals, players)?;
     register_identifiers(lua, globals, players)?;
     register_voice(lua, globals, players.sessions.as_ref())?;
 
@@ -347,6 +349,41 @@ fn normalize_name(bytes: &[u8]) -> String {
             }
         }
     }
+}
+
+fn register_peer_statistics(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua::Result<()> {
+    let roster = Rc::clone(players);
+    let lookup = lua.create_function(move |_, (id, index): (LuaString, u8)| {
+        let statistics = script_player_id(&id.as_bytes())
+            .and_then(|id| roster.sessions.as_ref()?.player_peer_statistics(id));
+        Ok(statistics.map_or(Some(0), |statistics| statistics.value(index)))
+    })?;
+    let wrapped = lua
+        .load(
+            r#"
+local lookup, str, scalar = ...
+local fail = error
+
+return function(id, index)
+    id, index = str(id), scalar(index) & 0xff
+    if id == nil then
+        fail("native 000000009a928294: Argument at index 0 was null.", 0)
+    end
+    local statistic = lookup(id, index)
+    if statistic == nil then
+        fail("native 000000009a928294: Argument 1 is out of range, max peer statistics is 7, got " .. index, 0)
+    end
+    return statistic
+end
+"#,
+        )
+        .set_name("GetPlayerPeerStatistics")
+        .call::<Function>((
+            lookup,
+            string_argument(lua)?,
+            scalar_argument(lua, PEER_STATISTICS_HASH as u32)?,
+        ))?;
+    globals.raw_set("GetPlayerPeerStatistics", wrapped)
 }
 
 fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> mlua::Result<()> {

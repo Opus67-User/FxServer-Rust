@@ -976,6 +976,115 @@ fn gates_commands_from_an_admitted_peer_on_the_secondary_udp_endpoint() -> Resul
 }
 
 #[test]
+fn snapshots_peer_statistics_for_lua_over_an_admitted_enet_peer() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resource = root.join("resources/peer_stats_probe");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        include_str!("fixtures/peer-statistics/manifest.lua"),
+    )?;
+    fs::write(
+        resource.join("server.lua"),
+        include_str!("fixtures/peer-statistics/server.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\nstart_resources = ['peer_stats_probe']\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "FxServer-Rust UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut player = PlayerPeer::connect(tcp, udp, 41626)?;
+    service_peer_statistics(&mut player)?;
+    let log = server.wait_for(root, "PEER-STATS|later_done|1|boolean|true")?;
+    let stock = include_str!("fixtures/peer-statistics/stock.log");
+    assert_eq!(
+        verify_peer_statistics_records(&log)?,
+        verify_peer_statistics_records(stock)?
+    );
+    for (label, error) in peer_statistics_records(stock) {
+        let Some(error) = error.strip_prefix("1|string|native ") else {
+            continue;
+        };
+        let reporter = if label == "pending_invalid" {
+            "resource \"peer_stats_probe\" local event handler failed"
+        } else {
+            server.send(&format!("peer_stats_err_{label}"))?;
+            "Console command callback failed"
+        };
+        let expected = format!("PEER-STATS-ERR|{label}\n{reporter}: runtime error: native {error}");
+        server.wait_for(root, &expected)?;
+    }
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+fn peer_statistics_records(log: &str) -> BTreeMap<&str, &str> {
+    log.lines()
+        .filter_map(|line| line.strip_prefix("PEER-STATS|")?.split_once('|'))
+        .collect()
+}
+
+fn verify_peer_statistics_records(log: &str) -> Result<BTreeMap<&str, &str>> {
+    let mut records = peer_statistics_records(log);
+    let mut epochs = Vec::new();
+    for phase in ["first", "later"] {
+        let mut sample = |field: &str| -> Result<i32> {
+            let label = format!("{phase}_{field}");
+            let value = records
+                .remove(label.as_str())
+                .with_context(|| format!("missing {label}"))?;
+            let value = value
+                .strip_prefix("1|integer|")
+                .with_context(|| format!("expected one integer for {label}, got {value}"))?;
+            Ok(value.parse()?)
+        };
+        let mut fields = [0; 8];
+        for (index, field) in fields.iter_mut().enumerate() {
+            *field = sample(&format!("named_{index}"))?;
+            assert_eq!(*field, sample(&format!("hash_{index}"))?);
+        }
+        assert_eq!(&fields[0..2], &[0, 0]);
+        assert!(fields[3] > 0 && fields[4] >= 0);
+        assert!(fields[5] > 0 && fields[6] >= 0);
+        assert!(fields[2] > 0 && fields[7] > 0);
+        epochs.push((fields[2], fields[7]));
+        for field in ["ping", "wrapped", "negative_wrap", "prefix", "source_nul"] {
+            assert_eq!(sample(field)?, fields[3]);
+        }
+        for (field, index) in [("omitted", 0), ("float", 0), ("boolean", 1)] {
+            assert_eq!(sample(field)?, fields[index]);
+        }
+    }
+    assert!(epochs[1].0 - epochs[0].0 >= 10_000);
+    assert!(epochs[1].1 - epochs[0].1 >= 1_000);
+    records.retain(|_, record| !record.starts_with("1|string|native "));
+    Ok(records)
+}
+
+fn service_peer_statistics(player: &mut PlayerPeer) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < deadline {
+        player.command_print()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated FXServer instance with the peer statistics fixture"]
+fn drives_peer_statistics_comparison_peer() -> Result<()> {
+    let address: SocketAddr = std::env::var("FX_PEER_STATS_ADDRESS")?.parse()?;
+    ensure!(address.ip().is_loopback(), "fixture is loopback-only");
+    let mut player = PlayerPeer::connect(address, address, 41626)?;
+    service_peer_statistics(&mut player)
+}
+
+#[test]
 #[ignore = "requires an isolated FXServer fixture and its paired comparison driver"]
 fn drives_admin_comparison_peer() -> Result<()> {
     let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;
