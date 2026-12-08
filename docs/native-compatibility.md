@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **366 of 385** canonical natives in
-the Lua runtime. The other 19 are pending.
+The Rust server has named Lua bindings for **371 of 385** canonical natives in
+the Lua runtime. The other 14 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -1639,6 +1639,27 @@ from a console command. The broader Rust fixture covers legacy manifests,
 warning identifiers, a missing directory, path containment, and nil argument
 errors through `cargo run --locked -- tests/resource-scan.toml`. Those
 results were checked locally and the full stock comparison remains open.
+
+### Deprecated commerce natives
+
+The five legacy names `CanPlayerStartCommerceSession`, `DoesPlayerOwnSku`,
+`IsPlayerCommerceInfoLoaded`, `LoadPlayerCommerceData`, and
+`RequestPlayerCommerceSession` retain the behavior measured on Windows
+FXServer 38781. Each named and untyped hash call returns false. An integer
+result marker returns 0. The named wrapper applies the Lua string
+conversion to the player value, and each binding emits its own deprecation
+warning once per process.
+
+The [fixture](../tests/fixtures/deprecated-commerce-native/commerce_legacy_probe)
+matched 20 return results, the five string conversions, the completion
+marker, and five diagnostic texts with no connected players. Run it on
+stock as a startup resource or on Rust with
+`cargo run --locked -- tests/deprecated-commerce.toml`.
+The [normalized stock capture](../tests/fixtures/deprecated-commerce-native/stock.log)
+contains the ordered Lua results. The three Ext bindings depend on
+Tebex-backed commerce state and remain pending.
+[Pinned legacy handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerCommerce.cpp) ·
+[Pinned Ext handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerExtCommerce.cpp)
 
 ### Unverified listing and ban effects
 

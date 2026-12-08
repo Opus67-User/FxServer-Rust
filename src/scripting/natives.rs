@@ -6,6 +6,7 @@ pub(super) mod colshapes;
 pub(super) mod console_output;
 pub(super) mod convar_listeners;
 mod convars;
+mod deprecated_commerce;
 mod entities;
 mod entity_rpc;
 pub(super) mod events;
@@ -57,6 +58,7 @@ pub(super) fn register(
     );
     let (direct, float_word) = convars::register(lua, &globals, writes)?;
     passwords::register(lua, &globals)?;
+    deprecated_commerce::register(lua, &globals)?;
     events::register(
         lua,
         &globals,
@@ -171,6 +173,7 @@ pub(super) fn register(
     ]);
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
     let citizen: Table = globals.raw_get("Citizen")?;
+    deprecated_commerce::register_wrappers(lua, &globals, &citizen)?;
     entity_rpc::register_plate_wrapper(lua, &globals, &citizen)?;
     entity_rpc::register_animation_wrappers(lua, &globals, &citizen)?;
     entity_rpc::register_hash_argument_wrappers(lua, &globals, &citizen)?;

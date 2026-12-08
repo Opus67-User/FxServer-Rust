@@ -623,6 +623,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
 pub(in crate::scripting) fn supports_hash(hash: u64) -> bool {
     i64::try_from(hash).is_ok_and(|hash| {
         BINDINGS.iter().any(|binding| binding.0 == hash)
+            || super::deprecated_commerce::BINDINGS
+                .iter()
+                .any(|binding| binding.0 == hash)
             || super::entities::VEHICLE_COLOURS
                 .iter()
                 .any(|binding| i64::from(binding.0) == hash)
@@ -650,7 +653,12 @@ pub(super) fn register(
     let colour_bindings = super::entities::VEHICLE_COLOURS
         .iter()
         .map(|&(hash, name, args, _)| (i64::from(hash), name, args, "void"));
-    for (hash, name, argument_types, result_type) in BINDINGS.iter().copied().chain(colour_bindings)
+    for (hash, name, argument_types, result_type) in
+        BINDINGS.iter().copied().chain(colour_bindings).chain(
+            super::deprecated_commerce::BINDINGS
+                .iter()
+                .map(|(hash, name, args, _)| (*hash, *name, *args, "int32")),
+        )
     {
         let binding = if result_type == "float_bits" {
             float_word.wrapped.clone()
