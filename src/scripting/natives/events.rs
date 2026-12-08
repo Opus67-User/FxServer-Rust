@@ -2,7 +2,7 @@ mod connection;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     rc::Rc,
 };
 
@@ -48,6 +48,7 @@ pub(in crate::scripting) struct Events {
     frames: RefCell<Vec<bool>>,
     last_canceled: Cell<bool>,
     connecting: RefCell<Vec<Rc<RefCell<connection::Connection>>>>,
+    player_renames: RefCell<VecDeque<(u32, Vec<u8>)>>,
 }
 
 impl Events {
@@ -147,7 +148,7 @@ impl Events {
     pub(in crate::scripting) fn trigger_network(&self, event: &ClientEvent) {
         if matches!(
             event.name.as_slice(),
-            b"playerConnecting" | b"playerJoining"
+            b"playerConnecting" | b"playerJoining" | b"playerDropped" | b"onPlayerNameChanged"
         ) {
             return;
         }
@@ -208,11 +209,47 @@ impl Events {
         let arguments = rmp_serde::to_vec(&(previous.to_string(),));
         let result = arguments.map_err(Error::external).and_then(|payload| {
             self.dispatch_with(event, true, None, |route| {
-                route.deliver_internal(event, &payload, source)
+                route.deliver_internal(event, &payload, source.into())
             })
         });
         if let Err(error) = result {
             eprintln!("could not dispatch playerJoining: {error:#}");
+        }
+    }
+
+    pub(super) fn queue_player_rename(&self, source: u32, old: &str, new: &str, resource: &str) {
+        let payload = rmp_serde::to_vec(&(old, new, resource))
+            .expect("player fields serialize to MessagePack");
+        self.player_renames
+            .borrow_mut()
+            .push_back((source, payload));
+    }
+
+    pub(in crate::scripting) fn dispatch_player_renames(&self) -> bool {
+        let renames = std::mem::take(&mut *self.player_renames.borrow_mut());
+        let pending = !renames.is_empty();
+        for (source, payload) in renames {
+            self.trigger_player_event(b"onPlayerNameChanged", &payload, source);
+        }
+        pending
+    }
+
+    pub(super) fn trigger_player_drop(&self, source: u32, reason: &[u8], resource: &str) {
+        let mut payload = Vec::new();
+        rmp::encode::write_array_len(&mut payload, 3).expect("Vec writes cannot fail");
+        rmp::encode::write_str_len(&mut payload, reason.len() as u32)
+            .expect("Vec writes cannot fail");
+        payload.extend_from_slice(reason);
+        rmp::encode::write_str(&mut payload, resource).expect("Vec writes cannot fail");
+        rmp::encode::write_u8(&mut payload, 1).expect("Vec writes cannot fail");
+        self.trigger_player_event(b"playerDropped", &payload, source);
+    }
+
+    fn trigger_player_event(&self, event: &[u8], payload: &[u8], source: u32) {
+        if let Err(error) = self.dispatch_with(event, true, None, |route| {
+            route.deliver_internal(event, payload, source)
+        }) {
+            eprintln!("could not dispatch a player event: {error:#}");
         }
     }
 
@@ -317,7 +354,7 @@ impl Route {
         self.deliver_arguments(&lua, event, name, args, count, source.map(u32::from))
     }
 
-    fn deliver_internal(&self, event: &[u8], payload: &[u8], source: u16) -> mlua::Result<()> {
+    fn deliver_internal(&self, event: &[u8], payload: &[u8], source: u32) -> mlua::Result<()> {
         if !self.active.get() {
             return Ok(());
         }
@@ -331,7 +368,7 @@ impl Route {
             lua.create_string(event)?,
             args,
             None,
-            Some(u32::from(source)),
+            Some(source),
         )
     }
 

@@ -1198,6 +1198,54 @@ records after removing server log prefixes and trailing whitespace.
 The fixture reports Lua types and consistency checks for player IDs and names
 so comparisons can use different network IDs and display names.
 
+### Player administration
+
+`SetPlayerName` updates the registry immediately for connecting and admitted
+players. It truncates the input at the first NUL, limits the remaining input
+to 200 bytes, and then repairs malformed UTF-8. A successful rename returns
+Lua number `1`. Missing players, empty names, and names that are unchanged
+after normalization return `false`. The deferred server event
+`onPlayerNameChanged` carries a numeric source, the old and new names, and the
+calling resource. Admitted players also receive the client event.
+
+`DropPlayer` accepts admitted players. It defaults an empty reason to
+`Dropped.` and sends the reason in an out-of-band error packet. While the
+synchronous `playerDropped` handler runs, the player remains available to
+lookup natives. Its arguments are the reason, the calling resource, and
+drop code `1`. A recursive drop of the same player returns the stock
+success value without dispatching another event. The registry then removes
+the player and reserves the old network ID until transport cleanup finishes.
+The connected roster, pending player lookup, and peer notifications use the
+same session registry as the other player natives.
+
+Windows FXServer 38781 and Rust matched 34 ordered Lua records with two
+admitted loopback ENet peers per server and OneSync disabled. The comparison
+also verified the authenticated HTTP roster before and after mutations, the
+observer's rename and drop packets, and delivery of both drop reasons to the
+target peers. The named and hash entry points were exercised on each
+runtime. [Fixture and captured records](../tests/fixtures/player-administration/) ·
+[Stock player native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp) ·
+[Stock name normalization](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/PlayerName.h) ·
+[Stock drop lifecycle](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp#L1027-L1104)
+
+Run `cargo test --locked --test server_administration renames_and_drops_admitted_players_through_lua`
+for the Rust process test. For a live stock comparison, copy
+`tests/fixtures/player-administration/player_admin_probe` into an isolated
+stock resource directory, include the bundled system resources, and
+`ensure player_admin_probe`. Set `sv_lan 1` and
+`sv_playersToken player-admin-fixture`, bind the test endpoints to IPv4
+loopback, and launch with `+set onesync off +set onesync_enableInfinity false +set onesync_enableBeyond false`
+before the configuration file. Set `FX_ADMIN_TCP` and `FX_ADMIN_UDP` to
+the isolated server addresses and run
+`cargo test --locked --test server_administration drives_stock_player_administration -- --ignored`.
+Strip stock log prefixes and compare the `PLAYER-ADMIN|` records to the
+fixture.
+
+Rust queues `playerJoining` separately from the transport's join
+announcement. A mutation initiated inside that event may therefore
+reach peers after the original join announcement. BigMode and GTA client
+name display remain outside the verified comparison.
+
 ### Player identity queries
 
 `GetPlayerGuid` returns the connected session's GUID as a decimal Lua string.

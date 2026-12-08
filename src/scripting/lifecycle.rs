@@ -343,6 +343,9 @@ impl ScriptRuntime {
                     tokio::task::yield_now().await;
                 }
             }
+            if self.registry.events.dispatch_player_renames() {
+                self.apply_commands(config, true);
+            }
             if self.lifecycle.resource_revision.get() != revision
                 || self.registry.client_packages.borrow().stream_revision() != stream_revision
                 || crate::config::StartupState::read(&self.state).status_revision()

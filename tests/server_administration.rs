@@ -418,30 +418,166 @@ impl PlayerPeer {
         }
     }
 
+    fn wait_player_event<R: serde::de::DeserializeOwned>(
+        &mut self,
+        event: &[u8],
+        matching: impl Fn(&R) -> bool,
+    ) -> Result<R> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(EventNoRef::Receive { packet, .. }) =
+                self.host.service()?.map(rusty_enet::Event::no_ref)
+                && packet
+                    .data()
+                    .starts_with(&rage_hash("msgNetEvent").to_le_bytes())
+                && packet.data().get(8..8 + event.len()) == Some(event)
+            {
+                let value = rmp_serde::from_slice(&packet.data()[8 + event.len()..])?;
+                if matching(&value) {
+                    return Ok(value);
+                }
+            }
+            ensure!(Instant::now() < deadline, "missing player event: {event:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn wait_shutdown(&mut self, reason: &str) -> Result<()> {
-        let expected = [
-            b"\xff\xff\xff\xfferror Server shutting down: ",
-            reason.as_bytes(),
-        ]
-        .concat();
+        self.wait_error(&format!("Server shutting down: {reason}"))
+    }
+
+    fn wait_error(&mut self, reason: &str) -> Result<()> {
         let deadline = Instant::now() + TIMEOUT;
         let mut bytes = [0; 2048];
         loop {
-            match self.host.socket().peek_from(&mut bytes) {
-                Ok((length, _)) if bytes[..length] == expected => return Ok(()),
-                Ok(_) => {
-                    self.host.service()?;
+            match self.host.socket().recv_from(&mut bytes) {
+                Ok((length, _)) => {
+                    if let Some(message) = bytes[..length].strip_prefix(b"\xff\xff\xff\xfferror ") {
+                        assert_eq!(message, reason.as_bytes(), "unexpected error packet");
+                        return Ok(());
+                    }
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error.into()),
             }
             ensure!(
                 Instant::now() < deadline,
-                "player did not receive shutdown reason"
+                "player did not receive error {reason:?}"
             );
             thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+fn wait_player_status(address: SocketAddr, matching: impl Fn(&[Value]) -> bool) -> Result<()> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let status = http_json(
+            address,
+            "/players.json",
+            "",
+            "X-Players-Token: player-admin-fixture\r\n",
+        )?;
+        if matching(status.as_array().context("missing player list")?) {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "unexpected player list: {status}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn drive_player_administration(tcp: SocketAddr, udp: SocketAddr) -> Result<()> {
+    ensure!(
+        tcp.ip().is_loopback() && udp.ip().is_loopback(),
+        "fixture is loopback-only"
+    );
+    let first_guid = 500_000 + u64::from(std::process::id()) * 2;
+    let mut observer = PlayerPeer::connect(tcp, udp, first_guid)?;
+    observer.claim_legacy_host()?;
+    let mut player = PlayerPeer::connect(tcp, udp, first_guid + 1)?;
+    let id = player.id;
+    wait_player_status(tcp, |players| {
+        players
+            .iter()
+            .any(|entry| entry["id"] == id && entry["name"] == "Pending Probe")
+    })?;
+
+    observer.send(&format!("player_admin_rename {id}"))?;
+    let renamed: (u16, String, String, String) = observer.wait_player_event(
+        b"onPlayerNameChanged\0",
+        |record: &(u16, String, String, String)| record.0 == id && record.2 == "Hash Probe",
+    )?;
+    assert_eq!(renamed.1, "Named Probe");
+    assert_eq!(renamed.3, "player_admin_probe");
+    wait_player_status(tcp, |players| {
+        players
+            .iter()
+            .any(|entry| entry["id"] == id && entry["name"] == "Hash Probe")
+    })?;
+
+    observer.send(&format!("player_admin_drop {id}"))?;
+    player.wait_error("Named reason")?;
+    let dropped: (u16, String, u32) = observer
+        .wait_player_event(b"onPlayerDropped\0", |record: &(u16, String, u32)| {
+            record.0 == id
+        })?;
+    assert_eq!(dropped.1, "Hash Probe");
+    wait_player_status(tcp, |players| {
+        players.len() == 1 && players[0]["id"] == observer.id
+    })?;
+    observer.send("player_admin_drop_self")?;
+    observer.wait_error("Dropped.")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated FXServer instance with the player administration fixture"]
+fn drives_stock_player_administration() -> Result<()> {
+    drive_player_administration(
+        std::env::var("FX_ADMIN_TCP")?.parse()?,
+        std::env::var("FX_ADMIN_UDP")?.parse()?,
+    )
+}
+
+#[test]
+fn renames_and_drops_admitted_players_through_lua() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player-administration");
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 8\nresources_dir = '{}'\nstart_resources = ['player_admin_probe']\n",
+            fixtures.display()
+        ),
+    )?;
+    fs::write(
+        root.join("player-admin.cfg"),
+        "set sv_playersToken player-admin-fixture\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml", "+exec", "player-admin.cfg"])?;
+    server.wait_for(root, "PLAYER-ADMIN|ready|")?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    drive_player_administration(tcp, udp)
+        .with_context(|| fs::read_to_string(root.join("server.log")).unwrap_or_default())?;
+    let log = server.wait_for(root, "PLAYER-ADMIN|done|")?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.find("PLAYER-ADMIN|").map(|index| &line[index..]))
+        .collect();
+    let expected: Vec<_> = include_str!("fixtures/player-administration/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, expected);
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    Ok(())
 }
 
 #[test]

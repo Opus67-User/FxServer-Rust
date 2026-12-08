@@ -3,9 +3,14 @@ use std::{cell::RefCell, rc::Rc};
 use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
-use crate::server::{PlayerSnapshot, Sessions};
+use crate::{
+    scripting::ScriptResources,
+    server::{PlayerSnapshot, Sessions},
+};
 
 pub(super) const HOST_ID_HASH: i64 = 0x5f70_f5a3;
+pub(super) const DROP_PLAYER_HASH: i64 = 0xba06_13e1;
+pub(super) const SET_PLAYER_NAME_HASH: i64 = 0xd985_7112;
 pub(super) const GUID_HASH: i64 = 0xe52d_9680;
 pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
 pub(super) const PING_HASH: i64 = 0xff12_90d4;
@@ -192,6 +197,156 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     })?;
     let name = "GetPlayerFromStateBagName";
     globals.raw_set(name, wrap_query(lua, lookup, name, PLAYER_FROM_BAG_HASH)?)
+}
+
+pub(super) fn register_administration(
+    lua: &Lua,
+    globals: &Table,
+    resources: &ScriptResources,
+    resource: &str,
+) -> mlua::Result<[(i64, Function); 2]> {
+    let owner = resource.to_owned();
+    let sessions = resources.players.sessions.clone();
+    let events = Rc::clone(&resources.events);
+    let rename = lua.create_function(move |_, (id, name): (LuaString, Option<LuaString>)| {
+        let Some(sessions) = &sessions else {
+            return Ok((0, false));
+        };
+        let Some(id) = script_player_id(&id.as_bytes()) else {
+            return Ok((0, false));
+        };
+        let Some(name) = name else {
+            return Ok((0, sessions.player_name(id).is_some()));
+        };
+        let name = normalize_name(c_string(&name.as_bytes()));
+        if name.is_empty() {
+            return Ok((0, false));
+        }
+        let Some(old) = sessions.rename_player(id, name.clone(), &owner) else {
+            return Ok((0, false));
+        };
+        events.queue_player_rename(id, &old, &name, &owner);
+        Ok((1, false))
+    })?;
+
+    let owner = resource.to_owned();
+    let sessions = resources.players.sessions.clone();
+    let events = Rc::clone(&resources.events);
+    let drop = lua.create_function(move |_, (id, reason): (LuaString, Option<LuaString>)| {
+        let Some(sessions) = &sessions else {
+            return Ok((0, false));
+        };
+        let Some((id, player)) =
+            player_id(&id.as_bytes()).and_then(|id| Some((id, sessions.connected_snapshot(id)?)))
+        else {
+            return Ok((0, false));
+        };
+        let Some(reason) = reason else {
+            return Ok((0, true));
+        };
+        if sessions.begin_drop(&player) {
+            let bytes = reason.as_bytes();
+            let reason = match c_string(&bytes) {
+                [] => b"Dropped.".to_vec(),
+                reason => reason.to_vec(),
+            };
+            events.trigger_player_drop(u32::from(id), &reason, &owner);
+            sessions.finish_drop(player, reason);
+        }
+        Ok((1, false))
+    })?;
+
+    Ok([
+        (
+            SET_PLAYER_NAME_HASH,
+            wrap_administration(
+                lua,
+                globals,
+                "SetPlayerName",
+                SET_PLAYER_NAME_HASH,
+                rename,
+                1,
+            )?,
+        ),
+        (
+            DROP_PLAYER_HASH,
+            wrap_administration(
+                lua,
+                globals,
+                "DropPlayer",
+                DROP_PLAYER_HASH,
+                drop,
+                0x7fed_cafe,
+            )?,
+        ),
+    ])
+}
+
+fn wrap_administration(
+    lua: &Lua,
+    globals: &Table,
+    name: &str,
+    hash: i64,
+    run: Function,
+    success: i64,
+) -> mlua::Result<Function> {
+    let (named, raw) = lua
+        .load(
+            r#"
+local run, convert, prefix, success = ...
+local fail = error
+
+local function raw(id, text)
+    if id == nil then fail(prefix .. "Argument at index 0 was null.", 0) end
+    local result, missing_text = run(id, text)
+    if missing_text then fail(prefix .. "Argument at index 1 was null.", 0) end
+    return result
+end
+
+local function named(id, text)
+    if raw(convert(id), convert(text)) == 0 then return false end
+    return success
+end
+
+return named, raw
+"#,
+        )
+        .set_name(name)
+        .call::<(Function, Function)>((
+            run,
+            string_argument(lua)?,
+            format!("native {hash:016x}: "),
+            success,
+        ))?;
+    globals.raw_set(name, named)?;
+    Ok(raw)
+}
+
+fn normalize_name(bytes: &[u8]) -> String {
+    let mut remaining = &bytes[..bytes.len().min(200)];
+    let mut name = String::new();
+    loop {
+        match std::str::from_utf8(remaining) {
+            Ok(valid) => {
+                name.push_str(valid);
+                return name;
+            }
+            Err(error) => {
+                let (prefix, invalid) = remaining.split_at(error.valid_up_to());
+                name.push_str(std::str::from_utf8(prefix).expect("valid UTF-8 prefix"));
+                name.push('�');
+                let replacement_len = if matches!(invalid[0], 0xc0..=0xf7) {
+                    1 + invalid[1..]
+                        .iter()
+                        .take_while(|&&byte| matches!(byte, 0x80..=0xbf))
+                        .count()
+                } else {
+                    1
+                };
+                remaining = &invalid[replacement_len..];
+            }
+        }
+    }
 }
 
 fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> mlua::Result<()> {
