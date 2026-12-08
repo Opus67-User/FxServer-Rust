@@ -395,3 +395,32 @@ cargo test --locked drives_ped_animation_comparison_peers -- --ignored --nocaptu
 
 Compare ordered `PED-ANIMATION|` lines and normalized null diagnostics
 with the [stock capture](../tests/fixtures/onesync-ped-animation/stock.log).
+
+## Entity force and ped ragdoll
+
+`ApplyForceToEntity`, `SetPedToRagdoll`, and `SetPedToRagdollWithFall`
+are available by name and hash. The server sends force only to the
+vehicle owner and ragdoll tasks only to the ped owner in the comparison.
+The payloads retain the complete force and fall vectors, signed integer
+parameters, and low-byte flags. An omitted word becomes zero. Lua
+returns false by name or integer zero with `Citizen.ResultAsInteger()`.
+
+The [loopback fixture](../tests/fixtures/onesync-entity-physics/native_entity_physics)
+matched 19 Lua result rows, two completion markers, and all nine RPC
+bodies in Windows FXServer 38781 and both Rust OneSync ID widths.
+It used two admitted peers with owned player and automobile clones.
+Neither recipient received the other recipient's payloads. GTA V
+physics and animation remain unverified.
+
+Install the fixture as `native_entity_physics`, enable OneSync with game
+build 3889, and configure the pinned dictionary on Rust. Allow two
+connections and bind TCP and UDP to the same loopback port. With the
+listener on the sample port, run:
+
+```powershell
+$env:FX_ENTITY_PHYSICS_ADDRESS = '127.0.0.1:46582'
+cargo test --locked drives_entity_physics_comparison_peers -- --ignored --nocapture
+```
+
+Compare ordered `ENTITY-PHYSICS|` lines with the
+[stock capture](../tests/fixtures/onesync-entity-physics/stock.log).

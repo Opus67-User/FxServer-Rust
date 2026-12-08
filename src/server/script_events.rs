@@ -138,6 +138,21 @@ pub(crate) enum EntityRpcOperation {
     Rotation([f32; 3], i32, bool),
     Velocity([f32; 3]),
     Freeze(bool),
+    ApplyForce {
+        force_type: i32,
+        force: [f32; 3],
+        offset: [f32; 3],
+        component: i32,
+        flags: [u8; 5],
+    },
+    Ragdoll([i32; 3], [u8; 3]),
+    RagdollWithFall {
+        times_and_type: [i32; 3],
+        direction: [f32; 3],
+        ground_height: f32,
+        first_grab: [f32; 3],
+        second_grab: [f32; 3],
+    },
     PedDecoration([i32; 2]),
     PedHairTint([i32; 2]),
     ClearPedProp(i32),
@@ -225,6 +240,9 @@ impl EntityRpcOperation {
             Self::Rotation(..) => 0x8524_a8b0_171d_5e07,
             Self::Velocity(_) => 0x1c99_bb7b_6e96_d16f,
             Self::Freeze(_) => 0x428c_a6db_d109_4446,
+            Self::ApplyForce { .. } => 0xc5f6_8be9_613e_2d18,
+            Self::Ragdoll(..) => 0xae99_fb95_5581_844a,
+            Self::RagdollWithFall { .. } => 0xd766_32d9_9e49_66c8,
             Self::PedDecoration(_) => 0x5f5d_1665_e352_a839,
             Self::PedHairTint(_) => 0x4cff_c654_54c9_3a49,
             Self::ClearPedProp(_) => 0x0943_e5b8_e078_e76e,
@@ -297,6 +315,39 @@ impl EntityRpcOperation {
                 data.extend(velocity.into_iter().flat_map(f32::to_le_bytes))
             }
             Self::Freeze(value) | Self::VehicleAlarm(value) => data.push(u8::from(value)),
+            Self::ApplyForce {
+                force_type,
+                force,
+                offset,
+                component,
+                flags,
+            } => {
+                data.extend(force_type.to_le_bytes());
+                data.extend(force.into_iter().chain(offset).flat_map(f32::to_le_bytes));
+                data.extend(component.to_le_bytes());
+                data.extend(flags);
+            }
+            Self::Ragdoll(times_and_type, flags) => {
+                data.extend(times_and_type.into_iter().flat_map(i32::to_le_bytes));
+                data.extend(flags);
+            }
+            Self::RagdollWithFall {
+                times_and_type,
+                direction,
+                ground_height,
+                first_grab,
+                second_grab,
+            } => {
+                data.extend(times_and_type.into_iter().flat_map(i32::to_le_bytes));
+                data.extend(direction.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(ground_height.to_le_bytes());
+                data.extend(
+                    first_grab
+                        .into_iter()
+                        .chain(second_grab)
+                        .flat_map(f32::to_le_bytes),
+                );
+            }
             Self::RemoveAllWeapons(value) | Self::PedCanRagdoll(value) => data.push(value),
             Self::PedDefaultComponentVariation
             | Self::PedRandomProps
