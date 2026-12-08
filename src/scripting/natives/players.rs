@@ -2,12 +2,18 @@ use std::{cell::RefCell, rc::Rc};
 
 use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
-use super::arguments::{c_string, scalar_argument, string_argument};
+use super::{
+    arguments::{c_string, scalar_argument, string_argument},
+    vectors::Vector,
+};
 use crate::{
     scripting::ScriptResources,
-    server::{PlayerSnapshot, Sessions},
+    server::{PlayerSnapshot, ScriptWorld, Sessions},
 };
 
+pub(super) const CAMERA_ROTATION_HASH: i64 = 0x433c_765d;
+pub(super) const FOCUS_POSITION_HASH: i64 = 0x586f_80ff;
+pub(super) const VOICE_PROXIMITY_HASH: i64 = 0xffee_f513;
 pub(super) const HOST_ID_HASH: i64 = 0x5f70_f5a3;
 pub(super) const DROP_PLAYER_HASH: i64 = 0xba06_13e1;
 pub(super) const SET_PLAYER_NAME_HASH: i64 = 0xd985_7112;
@@ -384,6 +390,40 @@ end
             scalar_argument(lua, PEER_STATISTICS_HASH as u32)?,
         ))?;
     globals.raw_set("GetPlayerPeerStatistics", wrapped)
+}
+
+pub(super) fn register_sync(
+    lua: &Lua,
+    globals: &Table,
+    world: &Option<ScriptWorld>,
+) -> mlua::Result<()> {
+    for (name, hash, query) in [
+        (
+            "GetPlayerCameraRotation",
+            CAMERA_ROTATION_HASH,
+            ScriptWorld::player_camera_rotation as fn(&ScriptWorld, u16) -> Option<[f32; 3]>,
+        ),
+        (
+            "GetPlayerFocusPos",
+            FOCUS_POSITION_HASH,
+            ScriptWorld::player_focus_position,
+        ),
+        (
+            "NetworkGetVoiceProximityOverrideForPlayer",
+            VOICE_PROXIMITY_HASH,
+            ScriptWorld::player_voice_proximity_override,
+        ),
+    ] {
+        let world = world.clone();
+        let lookup = lua.create_function(move |_, id: LuaString| {
+            let value = player_id(&id.as_bytes())
+                .and_then(|player| query(world.as_ref()?, player))
+                .unwrap_or_default();
+            Ok(Vector::xyz(value))
+        })?;
+        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+    }
+    Ok(())
 }
 
 fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> mlua::Result<()> {

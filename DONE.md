@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 242 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 245 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -127,6 +127,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Support per-resource file server selection and invalidation on configuration changes. Six authenticated client configuration records matched after adding and removing live `fileserver` mappings. [File server comparison](docs/native-compatibility.md#per-resource-file-servers)
 
 ## Network events and OneSync
+
+- [x] Query synchronized player camera, focus, and voice positions through named and hash bindings. [FXServer 38781 comparison](docs/native-compatibility.md#player-camera-focus-and-voice-positions)
 
 The current live baseline is loopback GTA V Legacy 3889 with non-big
 OneSync. See
@@ -277,7 +279,9 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetPedMaxHealth`
 - [x] `GetPedSourceOfDamage`
 - [x] `GetPedSourceOfDeath`
+- [x] `GetPlayerCameraRotation`
 - [x] `GetPlayerEndpoint`
+- [x] `GetPlayerFocusPos`
 - [x] `GetPlayerFromIndex`
 - [x] `GetPlayerFromStateBagName`
 - [x] `GetPlayerGuid`
@@ -366,6 +370,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `NetworkGetEntityOwner`
 - [x] `NetworkGetFirstEntityOwner`
 - [x] `NetworkGetNetworkIdFromEntity`
+- [x] `NetworkGetVoiceProximityOverrideForPlayer`
 - [x] `PerformHttpRequestInternal`
 - [x] `PerformHttpRequestInternalEx`
 - [x] `PrintStructuredTrace`
