@@ -129,6 +129,7 @@ claiming an item.
 
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
+- [x] Add six named and hash bindings for server-created blips. Match 19 Lua checks and nine normalized broadcast packets per peer against FXServer 38781. Verify replay of five shared packets and target-token removal in Rust. [Blip comparison](docs/onesync-lua-gameplay.md#server-created-blips)
 
 ### State bags
 
@@ -178,6 +179,9 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <summary>A–F</summary>
 
 - [x] `AddBlipForArea`
+- [x] `AddBlipForCoord`
+- [x] `AddBlipForEntity`
+- [x] `AddBlipForRadius`
 - [x] `AddConvarChangeListener`
 - [x] `AddPedDecorationFromHashes`
 - [x] `AddStateBagChangeHandler`
@@ -216,6 +220,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 
 - [x] `GetAllPeds`
 - [x] `GetAllVehicles`
+- [x] `GetBlipSprite`
 - [x] `GetColshapeCircleData`
 - [x] `GetColshapeCuboidData`
 - [x] `GetColshapeCylinderData`
@@ -363,6 +368,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `RegisterConsoleListener`
 - [x] `RegisterResourceAsEventHandler`
 - [x] `RegisterResourceBuildTaskFactory`
+- [x] `RemoveBlip`
 - [x] `RemoveConvarChangeListener`
 - [x] `RemoveStateBagChangeHandler`
 
@@ -372,6 +378,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <summary>S–Z</summary>
 
 - [x] `SaveResourceFile`
+- [x] `SetBlipSprite`
 - [x] `SetColshapeEntityType`
 - [x] `SetConvar`
 - [x] `SetConvarReplicated`

@@ -118,6 +118,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     ),
     (0xa23f_e32c, "SetPedHairTint", "nnn", "void"),
     (0x6228_f159, "AddBlipForArea", "nnnnn", "int32"),
+    (0xc6f4_3d0e, "AddBlipForCoord", "nnn", "int32"),
+    (0x3082_2554, "AddBlipForEntity", "n", "int32"),
+    (0x4626_756c, "AddBlipForRadius", "nnnn", "int32"),
+    (0x72ff_2e73, "GetBlipSprite", "n", "int32"),
+    (0x8dbb_b0b9, "SetBlipSprite", "nn", "void"),
+    (0xd8c3_c1cd, "RemoveBlip", "P", "void"),
     (0xdd75_460a, "CreateVehicle", "nnnnnnn", "int32"),
     (
         super::state_bags::ADD_HANDLER,

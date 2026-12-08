@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 210 of 385 named bindings. The other 175 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 216 of 385 named bindings. The other 169 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
@@ -48,6 +48,7 @@ claiming an item.
 - [ ] Compare population deltas and bucket transitions, including occupied vehicles and disabled population, with stock clients. [Population wire evidence](docs/local-onesync.md) · [Lockdown branch ready for review](https://github.com/Pandatean/FxServer-Rust/commit/8b2924f)
 - [ ] Compare GTA V network array updates with stock clients. Local ENet tests covered late join, binary payloads, bucket isolation and release on disconnect. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Expand the OneSync RPC bridge beyond entity transforms and `CreateVehicle`. [Transform payload and owner tests](docs/onesync-transform-rpc.md) Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
+- [ ] Verify blip creation, sprite changes, and removal on the GTA V HUD with two real clients. The loopback fixture compares Lua results and reliable wire messages in FXServer 38781 and Rust. [Blip comparison](docs/onesync-lua-gameplay.md#server-created-blips)
 
 ### Network events and voice
 
@@ -86,9 +87,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <details>
 <summary>A–F</summary>
 
-- [ ] `AddBlipForCoord`
-- [ ] `AddBlipForEntity`
-- [ ] `AddBlipForRadius`
 - [ ] `ApplyForceToEntity`
 - [ ] `CanPlayerStartCommerceSession`
 - [ ] `ClearPedProp`
@@ -114,7 +112,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 
 - [ ] `GetAirDragMultiplierForPlayersVehicle`
 - [ ] `GetAllObjects`
-- [ ] `GetBlipSprite`
 - [ ] `GetCurrentPedWeapon`
 - [ ] `GetEntitiesInRadius`
 - [ ] `GetEntityAttachedTo`
@@ -211,7 +208,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `NetworkGetVoiceProximityOverrideForPlayer`
 - [ ] `RegisterResourceAsset`
 - [ ] `RemoveAllPedWeapons`
-- [ ] `RemoveBlip`
 - [ ] `RemoveWeaponComponentFromPed`
 - [ ] `RemoveWeaponFromPed`
 - [ ] `RequestPlayerCommerceSession`
@@ -223,7 +219,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 
 - [ ] `ScanResourceRoot`
 - [ ] `ScheduleResourceTick`
-- [ ] `SetBlipSprite`
 - [ ] `SetCurrentPedWeapon`
 - [ ] `SetEntityIgnoreRequestControlFilter`
 - [ ] `SetEntityRemoteSyncedScenesAllowed`

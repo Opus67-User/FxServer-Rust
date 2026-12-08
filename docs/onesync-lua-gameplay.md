@@ -153,6 +153,56 @@ fixture, name the resource `flags_live`, and declare this fixture's
 records with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-flags/)
 
+## Server-created blips
+
+The six named bindings and their canonical server hashes create coordinate,
+radius, or entity blips, get and set sprites, and remove blips. Area blips
+use the same handle space. Entity creation accepts an entity handle, a
+player source with an existing ped, or a pending `CreateVehicle` handle.
+Creation returns an opaque integer handle. Invalid entities return zero
+through the named function and `false` through the raw hash without a result
+marker. A sprite query starts at zero and retains the most recent signed
+integer sprite, including for an unknown handle or after a removal.
+
+The Windows FXServer 38781 fixture used three admitted loopback ENet peers
+and real cloned player peds. Stock negotiated 16-bit object IDs. Rust ran
+separately with 13-bit and 16-bit IDs. All three runs passed 19 Lua checks.
+Both existing peers received 11 reliable RPCs in each run. After normalizing
+opaque handles, nine packets matched per peer, including all five creates and
+four sprite writes. The entity-handle and player-source forms sent the
+same cloned player's network ID. The late peer received five shared replay
+packets: the radius blip and its latest sprite, two entity blips, and the
+sprite write for an unknown handle. The radius create preceded its sprite.
+
+The two `RemoveBlip` calls returned the original initialized integer
+pointer values on both servers. Directly supplying a nonzero integer to the
+hash produced `native 00000000d8c3c1cd: arg[0]: expected pointer, got non-zero integer`
+in the stock Lua probe. The stock remove packets encoded pointer-derived
+tokens and left the coordinate and area blips in the replay list. Stock
+therefore sent three extra replay packets to the late peer. Rust encodes
+the handle's token and removes both blips from replay. Rust assigns
+sequential opaque handles and caps creation at 8,192 tokens per server
+lifetime. Rust bounds the retained entries for sprites written to arbitrary
+handles. The comparison observes Lua and the network; GTA V HUD effects
+remain open.
+
+To reproduce, install [the fixture](../tests/fixtures/onesync-blips/) as the
+`blip_probe` resource and ensure it on an isolated stock server. On Rust,
+start `blip_probe` with local game and OneSync enabled, the 3889 compression
+dictionary, and space for three clients. Use a fresh server for each run.
+Set `FX_BLIP_ADDRESS` to the loopback address and port and run:
+
+```powershell
+$env:FX_BLIP_STOCK = '1'
+cargo test --locked drives_blip_comparison_peer -- --ignored --nocapture
+```
+
+Set `FX_BLIP_STOCK` to `0` for Rust and run once for each value of
+`local_onesync_extended_ids`. Check the server's `BLIP-LIVE` line and the
+test's `BLIP-WIRE` summary. The Rust probe expects the two removed blips
+to be absent for the late peer. It keeps pointer-derived values out of the
+comparison output.
+
 ## Ped and vehicle health
 
 The health natives read accepted GTA V 3889 clone snapshots. Ped and player
