@@ -77,6 +77,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Add eight canonical OneSync RPC hashes for entity transforms, freezing, ped decoration, hair tint, and area blips. Match 26 Lua result cases against FXServer 38781. [RPC hash dispatch](docs/native-compatibility.md#onesync-rpc-hash-dispatch)
 - [x] Add ten named and hash OneSync vehicle setters. Match 47 Lua results and 23 owner-targeted packets against FXServer 38781. [Vehicle setters](docs/onesync-transform-rpc.md#vehicle-setters)
 - [x] Add eleven named and hash OneSync ped appearance setters. Match 48 Lua results and 24 owner-targeted packets against FXServer 38781. [Ped appearance setters](docs/onesync-transform-rpc.md#ped-appearance-setters)
+- [x] Add seven named and hash OneSync ped inventory calls. Match 32 Lua results and 16 owner-targeted packets against FXServer 38781. [Ped inventory RPCs](docs/onesync-transform-rpc.md#ped-inventory-rpcs)
 
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
@@ -323,6 +324,8 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetVehicleTyreSmokeColor`
 - [x] `GetVehicleWheelType`
 - [x] `GetVehicleWindowTint`
+- [x] `GiveWeaponComponentToPed`
+- [x] `GiveWeaponToPed`
 
 </details>
 
@@ -367,7 +370,10 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `RegisterResourceAsEventHandler`
 - [x] `RegisterResourceBuildTaskFactory`
 - [x] `RemoveConvarChangeListener`
+- [x] `RemoveAllPedWeapons`
 - [x] `RemoveStateBagChangeHandler`
+- [x] `RemoveWeaponComponentFromPed`
+- [x] `RemoveWeaponFromPed`
 
 </details>
 
@@ -379,6 +385,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `SetConvar`
 - [x] `SetConvarReplicated`
 - [x] `SetConvarServerInfo`
+- [x] `SetCurrentPedWeapon`
 - [x] `SetEntityCoords`
 - [x] `SetEntityDistanceCullingRadius`
 - [x] `SetEntityHeading`
@@ -389,6 +396,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `SetGameType`
 - [x] `SetHttpHandler`
 - [x] `SetMapName`
+- [x] `SetPedAmmo`
 - [x] `SetPedComponentVariation`
 - [x] `SetPedDefaultComponentVariation`
 - [x] `SetPedEyeColor`

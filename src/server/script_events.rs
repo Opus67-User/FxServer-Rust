@@ -113,6 +113,13 @@ pub(crate) enum EntityRpcOperation {
     PedPropIndex([i32; 3], bool),
     PedRandomComponentVariation(i32),
     PedRandomProps,
+    GiveWeaponComponent([i32; 2]),
+    GiveWeapon([i32; 2], [u8; 2]),
+    RemoveAllWeapons(u8),
+    RemoveWeaponComponent([i32; 2]),
+    RemoveWeapon(i32),
+    SetCurrentWeapon(i32, u8),
+    SetAmmo([i32; 2]),
     VehicleAlarm(bool),
     VehicleBodyHealth(f32),
     VehicleColourCombination(i32),
@@ -146,6 +153,13 @@ impl EntityRpcOperation {
             Self::PedPropIndex(..) => 0x9337_6b65_a266_eb5f,
             Self::PedRandomComponentVariation(_) => 0xc8a9_481a_01e6_3c28,
             Self::PedRandomProps => 0xc44a_a053_45c9_92c6,
+            Self::GiveWeaponComponent(_) => 0xd966_d51a_a5b2_8bb9,
+            Self::GiveWeapon(..) => 0xbf0f_d6e5_6c96_4fcb,
+            Self::RemoveAllWeapons(_) => 0xf25d_f915_fa38_c5f3,
+            Self::RemoveWeaponComponent(_) => 0x1e8b_e90c_74fb_4c09,
+            Self::RemoveWeapon(_) => 0x4899_cb08_8edf_59b8,
+            Self::SetCurrentWeapon(..) => 0xadf6_92b2_5497_7c0c,
+            Self::SetAmmo(_) => 0x14e5_6bc5_b5db_6a19,
             Self::VehicleAlarm(_) => 0xcde5_e70c_1ddb_954c,
             Self::VehicleBodyHealth(_) => 0xb77d_05ac_8c78_aadb,
             Self::VehicleColourCombination(_) => 0x33e8_cd33_22e2_fe31,
@@ -179,10 +193,12 @@ impl EntityRpcOperation {
                 data.extend(velocity.into_iter().flat_map(f32::to_le_bytes))
             }
             Self::Freeze(value) | Self::VehicleAlarm(value) => data.push(u8::from(value)),
+            Self::RemoveAllWeapons(value) => data.push(value),
             Self::PedDefaultComponentVariation | Self::PedRandomProps => {}
             Self::ClearPedProp(value)
             | Self::PedEyeColor(value)
-            | Self::PedRandomComponentVariation(value) => {
+            | Self::PedRandomComponentVariation(value)
+            | Self::RemoveWeapon(value) => {
                 data.extend(value.to_le_bytes());
             }
             Self::PedComponentVariation(values) | Self::PedHeadOverlayColor(values) => {
@@ -212,8 +228,15 @@ impl EntityRpcOperation {
             }
             Self::PedDecoration(values)
             | Self::PedHairTint(values)
+            | Self::GiveWeaponComponent(values)
+            | Self::RemoveWeaponComponent(values)
+            | Self::SetAmmo(values)
             | Self::VehicleColours(values) => {
                 data.extend(values.into_iter().flat_map(i32::to_le_bytes));
+            }
+            Self::GiveWeapon(values, flags) => {
+                data.extend(values.into_iter().flat_map(i32::to_le_bytes));
+                data.extend(flags);
             }
             Self::VehicleColourCombination(value) | Self::VehicleDoorsLocked(value) => {
                 data.extend(value.to_le_bytes())
@@ -221,6 +244,10 @@ impl EntityRpcOperation {
             Self::VehicleCustomPrimaryColour(values)
             | Self::VehicleCustomSecondaryColour(values) => {
                 data.extend(values.into_iter().flat_map(i32::to_le_bytes));
+            }
+            Self::SetCurrentWeapon(weapon, active) => {
+                data.extend(weapon.to_le_bytes());
+                data.push(active);
             }
             Self::VehicleDoorBroken(door, detach) => {
                 data.extend(door.to_le_bytes());
