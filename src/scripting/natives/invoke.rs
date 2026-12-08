@@ -288,6 +288,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x1d5d_50c2, "MumbleIsPlayerMuted", "n", "int32"),
     (0xcc6c_2eb1, "MumbleSetPlayerMuted", "nn", "void"),
     (0x76a9_ee1f, "LoadResourceFile", "ss", "string"),
+    (
+        super::resource_files::REGISTER_ASSET,
+        "RegisterResourceAsset",
+        "ss",
+        "string",
+    ),
     (0xd233_a168, "RegisterResourceAsEventHandler", "s", "void"),
     (
         super::administration::REGISTER,

@@ -23,7 +23,7 @@ use mlua::{
 use crate::{
     config::SharedStartupState,
     resources::{RegistryOrder, ResourceCatalog, ResourceDefinition},
-    server::Sessions,
+    server::{CustomResources, Sessions},
 };
 
 use self::natives::{
@@ -48,6 +48,7 @@ struct StartedResource {
 
 struct ScriptResources {
     registry: RefCell<ResourceRegistry>,
+    client_packages: RefCell<CustomResources>,
     snapshot: RefCell<Vec<Rc<str>>>,
     shapes: Rc<RefCell<Shapes>>,
     players: Rc<Players>,
@@ -225,6 +226,7 @@ impl ScriptResources {
         ));
         Self {
             registry: RefCell::new(ResourceRegistry::new(catalog)),
+            client_packages: RefCell::default(),
             snapshot: RefCell::default(),
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),

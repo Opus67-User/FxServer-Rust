@@ -1,4 +1,5 @@
 use std::{
+    cell::Ref,
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     rc::Rc,
     sync::Arc,
@@ -39,7 +40,6 @@ pub(crate) struct ScriptRuntime {
     pending_builds: BTreeSet<String>,
     notifications: VecDeque<(&'static [u8], String)>,
     resource_revision: u64,
-    client_packages: CustomResources,
     outbound_replies: mpsc::UnboundedReceiver<natives::outbound_http::Completed>,
     quit_reason: Option<String>,
     next_colshape_tick: Instant,
@@ -102,7 +102,6 @@ impl ScriptRuntime {
             pending_builds: BTreeSet::new(),
             notifications: VecDeque::new(),
             resource_revision: 0,
-            client_packages: CustomResources::default(),
             outbound_replies,
             quit_reason: None,
             next_colshape_tick: Instant::now(),
@@ -166,8 +165,8 @@ impl ScriptRuntime {
         }
     }
 
-    pub(crate) fn client_packages(&self) -> &CustomResources {
-        &self.client_packages
+    pub(crate) fn client_packages(&self) -> Ref<'_, CustomResources> {
+        self.registry.client_packages.borrow()
     }
 
     pub(crate) async fn run(
@@ -193,6 +192,7 @@ impl ScriptRuntime {
                 return reason;
             }
             let revision = self.resource_revision;
+            let stream_revision = self.client_packages().stream_revision();
             let status_revision = crate::config::StartupState::read(&self.state).status_revision();
             let time = Instant::now();
             let deadline = self
@@ -303,6 +303,7 @@ impl ScriptRuntime {
                 }
             }
             if self.resource_revision != revision
+                || self.client_packages().stream_revision() != stream_revision
                 || crate::config::StartupState::read(&self.state).status_revision()
                     != status_revision
             {
@@ -597,7 +598,7 @@ impl ScriptRuntime {
             resource.status.own_lua_state.borrow_mut().take();
             self.dependencies.remove_dependant(&name);
             if result.is_err() {
-                self.client_packages.stop(&name);
+                self.registry.client_packages.borrow_mut().stop(&name);
                 self.registry.events.unregister(&name);
                 self.registry.state_bags.unregister(&name);
                 self.registry.convar_listeners.remove_resource(&name);
@@ -669,9 +670,6 @@ impl ScriptRuntime {
             return Ok(StartOutcome::Deferred);
         }
 
-        if config.local_game {
-            self.client_packages.start(name, &resource.definition)?;
-        }
         let lua = start_resource(
             name,
             &resource.definition,
@@ -680,6 +678,12 @@ impl ScriptRuntime {
             Rc::clone(&self.write_permissions),
             Rc::clone(&self.kvp_store),
         )?;
+        if config.local_game {
+            self.registry
+                .client_packages
+                .borrow_mut()
+                .start(name, &resource.definition)?;
+        }
         self.resources.push(StartedResource {
             name: name.to_owned(),
             _lua: lua,
@@ -742,11 +746,11 @@ impl ScriptRuntime {
                 crate::config::StartupState::read(&self.state)
                     .metrics
                     .remove_resource(&name);
-                self.client_packages.stop(&name);
                 self.resource_revision = self.resource_revision.wrapping_add(1);
             } else {
                 resource.status.set(ResourceState::Stopped)?;
             }
+            self.registry.client_packages.borrow_mut().stop(&name);
             self.dependencies.remove_dependant(&name);
             self.notifications
                 .push_back((b"onServerResourceStop", name));
@@ -771,6 +775,7 @@ impl ScriptRuntime {
             .collect();
         for name in moved {
             self.stop_one(&name)?;
+            self.registry.client_packages.borrow_mut().stop(&name);
         }
         self.registry.registry.borrow_mut().refresh(&catalog);
         self.registry

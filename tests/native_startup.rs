@@ -1063,6 +1063,157 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
 }
 
 #[test]
+fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/asset_probe");
+    for path in ["assets/a", "assets/b", "stream"] {
+        fs::create_dir_all(resource.join(path))?;
+    }
+    let header = b"RSC7\xa5\0\0\0\x02\0\0\0\x03\0\0\0";
+    let files = [
+        ("assets/a/same.raw", b"\x09\0\x08".as_slice()),
+        ("assets/b/same.raw", b"\x01\x02"),
+        ("assets/b/header.ytd", header),
+        ("assets/b/collide.ytd", b"\x07\x05\x03"),
+        ("stream/collide.ytd", b"\x01\x02\x03\x04"),
+        ("assets/a/paired.raw", b"\x06\0\x05\x04"),
+        ("assets/a/paired.raw.stream_raw", header),
+        ("assets/a/late.bin", b"c\0x"),
+    ];
+    for (name, bytes) in files {
+        fs::write(resource.join(name), bytes)?;
+    }
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        include_str!("fixtures/resource-asset/manifest.lua"),
+    )?;
+    fs::write(
+        resource.join("server.lua"),
+        include_str!("fixtures/resource-asset/server.lua"),
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\nstart_resources = ['asset_probe']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .stdin(Stdio::piped())
+            .spawn()?,
+    );
+    let (address, _) =
+        wait_for_startup_listener(&mut server.0, &log_path, &["RESOURCE-ASSET|done"])?;
+    let mut input = server.0.stdin.take().context("missing console input")?;
+    let (_, admitted) = request_http(
+        address,
+        "POST",
+        "/client",
+        "",
+        "method=initConnect&name=Asset+Probe&guid=18862&protocol=12&gameName=gta5&gameBuild=3889",
+    )?;
+    let admitted: Value = serde_json::from_slice(&admitted)?;
+    let token = admitted["token"]
+        .as_str()
+        .context("missing asset session")?;
+    let headers = format!("X-CitizenFX-Token: {token}\r\n");
+    let client_configuration = || -> Result<Value> {
+        let (status, body) = request_http(
+            address,
+            "POST",
+            "/client",
+            &headers,
+            "method=getConfiguration&resources=asset_probe",
+        )?;
+        let body: Value = serde_json::from_slice(&body)?;
+        assert_eq!(body["resources"][0]["name"], "asset_probe");
+        Ok(serde_json::json!({
+            "status": status,
+            "streamFiles": body["resources"][0]["streamFiles"],
+        }))
+    };
+    let stock: Value =
+        serde_json::from_str(include_str!("fixtures/resource-asset/stock-http.json"))?;
+    assert_eq!(client_configuration()?, stock["cold"]["config"]);
+    let get_file = |name| {
+        request_http(
+            address,
+            "GET",
+            &format!("/files/asset_probe/{name}"),
+            &headers,
+            "",
+        )
+    };
+    let mut downloads = Vec::new();
+    let mut download = |name, expected: Option<&[u8]>| -> Result<()> {
+        let (status, body) = get_file(name)?;
+        if let Some(expected) = expected {
+            assert_eq!(body, expected);
+        }
+        downloads.push(serde_json::json!([
+            name,
+            status,
+            (status == 200).then_some(body.len())
+        ]));
+        Ok(())
+    };
+    download("same.raw", Some(files[0].1))?;
+    download("header.ytd", Some(header))?;
+    download("collide.ytd", Some(files[3].1))?;
+    download("paired.raw", Some(files[5].1))?;
+    download("missing.ytd", None)?;
+    download("late.bin", None)?;
+    writeln!(input, "asset_register_late")?;
+    let (_, output) =
+        wait_for_startup_listener(&mut server.0, &log_path, &["RESOURCE-ASSET|late|"])?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    while get_file("late.bin")?.0 != 200 {
+        ensure!(
+            Instant::now() < deadline,
+            "late asset did not become available"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    download("late.bin", Some(files[7].1))?;
+    assert_eq!(client_configuration()?, stock["cold"]["late_config"]);
+    let mut expected = Vec::new();
+    for record in include_str!("fixtures/resource-asset/stock.log").lines() {
+        let Some((label, error)) = record.split_once("|1|string|native ") else {
+            expected.push(record);
+            continue;
+        };
+        let label = label.trim_start_matches("RESOURCE-ASSET|");
+        writeln!(input, "asset_error_{label}")?;
+        let marker = format!(
+            "RESOURCE-ASSET-ERROR|{label}\nConsole command callback failed: runtime error: native {error}"
+        );
+        wait_for_startup_listener(&mut server.0, &log_path, &[&marker])?;
+    }
+    let records = output
+        .lines()
+        .filter(|line| line.starts_with("RESOURCE-ASSET|"))
+        .collect::<Vec<_>>();
+    assert_eq!(records, expected);
+
+    writeln!(input, "stop asset_probe")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    while get_file("same.raw")?.0 != 404 {
+        ensure!(
+            Instant::now() < deadline,
+            "asset was still available after stop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    download("same.raw", None)?;
+    download("late.bin", None)?;
+    assert_eq!(Value::Array(downloads), stock["downloads"]);
+    Ok(())
+}
+
+#[test]
 fn serves_resource_http_through_the_script_vm() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let resource = directory.path().join("resources/http_fixture");

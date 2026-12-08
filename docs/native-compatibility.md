@@ -547,7 +547,6 @@ body. The SHA-1 in the comparison is taken from client configuration
 and verified against the files on disk.
 [Ordered stream records](../tests/fixtures/resource-downloads/stream-expected.log)
 
-
 One Windows GTA V Legacy 3889 client used the same local cache over three
 connections to one Rust server process. A resource with a unique name
 contained a client script and a text payload. The script checked the
@@ -574,6 +573,44 @@ count requests under that resource's archive URL. The native-startup test
 `serves_client_configuration_and_archive_for_a_local_session` also
 checks SHA-1 and RSC7 metadata, replacement of a streamed file, and a 404
 after a streamed file is removed from the refreshed package.
+
+### Lua stream registration
+
+`RegisterResourceAsset(resourceName, fileName)` and the canonical hash
+`0x9862B266` return the target asset's cache metadata as a Lua string.
+The SHA-1 and size describe the file bytes. A `.stream_raw` companion can
+supply the resource header fields. The first file registered under a basename
+wins. A startup registration that shares a basename with a file in
+`stream/` supplies the advertised entry. Other manual registrations are
+available by basename on the file endpoint. Stopping the target resource clears
+its downloads. Rust resolves filenames within the named resource's canonical
+root and applies the existing per-file and aggregate download budgets.
+[Pinned native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp#L1051-L1077) · [Stock stream index](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceStreamComponent.cpp)
+
+A cold-cache Windows FXServer 38781 probe and Rust matched eight Lua returns,
+eight error messages, one startup marker, two authenticated configuration
+responses, and nine download status and size records. The Lua cases include RSC7 metadata,
+an opaque file containing a NUL byte, duplicate names, argument conversion,
+missing files and resources, a raw header companion, and late registration.
+Stock caught the errors with `pcall`. Rust exercised the same calls through
+separate console handlers and compared the native error text.
+The Rust test verifies the exact bytes for each successful download. The
+stock file filter transforms the response bodies. On a stock warm start,
+`resource.sfl` reloads the previous startup registrations into the advertised
+stream list. Rust rebuilds its stream list in memory on each start. The
+late registration stayed out of the stock configuration on both runs.
+[Lua records](../tests/fixtures/resource-asset/stock.log) · [Cold and warm HTTP records](../tests/fixtures/resource-asset/stock-http.json)
+
+Run `cargo test --locked --test native_startup registers_streamed_assets_through_named_and_hash_natives`.
+To repeat the stock capture, use the same resource files and binary inputs
+from the test on a private loopback instance with `sv_lan 1` and an empty
+`sv_master1`. Copy the manifest fixture as `fxmanifest.lua` into a fresh
+resource directory for the cold run. Admit a
+loopback HTTP session using protocol 12 and game build 3889, send its token as
+`X-CitizenFX-Token`, and query `getConfiguration` with `resources=asset_probe`.
+Check the file routes, run `asset_register_late`, and repeat the queries
+before and after `stop asset_probe`. For the warm run, start the resource
+again with the original fixture and cache.
 
 ## Live comparison on Windows
 

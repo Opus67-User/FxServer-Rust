@@ -1,0 +1,17 @@
+RESOURCE-ASSET|opaque|1|string|{"hash":"a6268b14430fe06777fcc9c17442ec1a75a22db5","isResource":false,"rscPagesPhysical":0,"rscPagesVirtual":0,"rscVersion":0,"size":3}
+RESOURCE-ASSET|hash|1|string|{"hash":"d97fcfe0ef89638fd1569355b697c74c82d4463b","isResource":true,"rscPagesPhysical":3,"rscPagesVirtual":2,"rscVersion":165,"size":16}
+RESOURCE-ASSET|duplicate|1|string|{"hash":"a6268b14430fe06777fcc9c17442ec1a75a22db5","isResource":false,"rscPagesPhysical":0,"rscPagesVirtual":0,"rscVersion":0,"size":3}
+RESOURCE-ASSET|auto_collision|1|string|{"hash":"6e33a0c254b4220569b5544af19cc573c93bf385","isResource":false,"rscPagesPhysical":0,"rscPagesVirtual":0,"rscVersion":0,"size":3}
+RESOURCE-ASSET|missing_resource|1|string|native 000000009862b266: Invalid resource name passed to REGISTER_RESOURCE_ASSET.
+RESOURCE-ASSET|missing_file|1|string|native 000000009862b266: Failed to register streaming file in REGISTER_RESOURCE_ASSET.
+RESOURCE-ASSET|nil_resource|1|string|native 000000009862b266: Argument at index 0 was null.
+RESOURCE-ASSET|nil_file|1|string|native 000000009862b266: Argument at index 1 was null.
+RESOURCE-ASSET|nul_path|1|string|{"hash":"a6268b14430fe06777fcc9c17442ec1a75a22db5","isResource":false,"rscPagesPhysical":0,"rscPagesVirtual":0,"rscVersion":0,"size":3}
+RESOURCE-ASSET|tostring|1|string|{"hash":"a6268b14430fe06777fcc9c17442ec1a75a22db5","isResource":false,"rscPagesPhysical":0,"rscPagesVirtual":0,"rscVersion":0,"size":3}
+RESOURCE-ASSET|hash_nil_name|1|string|native 000000009862b266: Argument at index 0 was null.
+RESOURCE-ASSET|hash_nil_file|1|string|native 000000009862b266: Argument at index 1 was null.
+RESOURCE-ASSET|hash_pointer|1|string|native 000000009862b266: arg[1]: expected pointer, got non-zero integer
+RESOURCE-ASSET|raw_meta|1|string|{"hash":"00e3d9598bcd4eb85ffe94e451d1411a1eae6592","isResource":true,"rscPagesPhysical":3,"rscPagesVirtual":2,"rscVersion":165,"size":4}
+RESOURCE-ASSET|raw_rejected|1|string|native 000000009862b266: Failed to register streaming file in REGISTER_RESOURCE_ASSET.
+RESOURCE-ASSET|done
+RESOURCE-ASSET|late|1|string|{"hash":"bf88df2805c2869921b7ed32082d0af99b827a6d","isResource":false,"rscPagesPhysical":0,"rscPagesVirtual":0,"rscVersion":0,"size":3}

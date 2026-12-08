@@ -1,0 +1,40 @@
+local function report(label, ...)
+    print('RESOURCE-ASSET|' .. label .. '|' .. tostring(select('#', ...)) .. '|' .. type(select(1, ...)) .. '|' .. tostring(select(1, ...)))
+end
+local function probe(label, fn, ...)
+    report(label, fn(...))
+end
+local function probe_error(label, fn, ...)
+    if pcall then
+        local result = table.pack(pcall(fn, ...))
+        assert(not result[1])
+        report(label, table.unpack(result, 2, result.n))
+    else
+        local arguments = table.pack(...)
+        RegisterCommand('asset_error_' .. label, function()
+            print('RESOURCE-ASSET-ERROR|' .. label)
+            fn(table.unpack(arguments, 1, arguments.n))
+        end, false)
+    end
+end
+local name = GetCurrentResourceName()
+local hash = 0x9862B266
+probe('opaque', RegisterResourceAsset, name, 'assets/a/same.raw')
+probe('hash', Citizen.InvokeNative, hash, name, 'assets/b/header.ytd', Citizen.ResultAsString())
+probe('duplicate', RegisterResourceAsset, name, 'assets/b/same.raw')
+probe('auto_collision', RegisterResourceAsset, name, 'assets/b/collide.ytd')
+probe_error('missing_resource', RegisterResourceAsset, 'asset_missing', nil)
+probe_error('missing_file', RegisterResourceAsset, name, 'missing.ytd')
+probe_error('nil_resource', RegisterResourceAsset, nil, 'missing.ytd')
+probe_error('nil_file', RegisterResourceAsset, name, nil)
+probe('nul_path', RegisterResourceAsset, name .. '\0ignored', 'assets/a/same.raw\0ignored')
+probe('tostring', RegisterResourceAsset, setmetatable({}, { __tostring = function() return name end }), 'assets/a/same.raw')
+probe_error('hash_nil_name', Citizen.InvokeNative, hash, nil, 'missing.ytd', Citizen.ResultAsString())
+probe_error('hash_nil_file', Citizen.InvokeNative, hash, name, nil, Citizen.ResultAsString())
+probe_error('hash_pointer', Citizen.InvokeNative, hash, name, 5, Citizen.ResultAsString())
+probe('raw_meta', RegisterResourceAsset, name, 'assets/a/paired.raw')
+probe_error('raw_rejected', RegisterResourceAsset, name, 'assets/a/paired.raw.stream_raw')
+RegisterCommand('asset_register_late', function()
+    probe('late', RegisterResourceAsset, name, 'assets/a/late.bin')
+end, false)
+print('RESOURCE-ASSET|done')
