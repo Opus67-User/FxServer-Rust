@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **350 of 385** canonical natives in
-the Lua runtime. The other 35 are pending.
+The Rust server has named Lua bindings for **352 of 385** canonical natives in
+the Lua runtime. The other 33 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -61,6 +61,7 @@ and by hash. [Stock Lua and V2 event comparison](onesync-lua-gameplay.md#remote-
 | Player control and wanted-level setters | Five named and hash RPCs target an admitted player session. [Stock comparison](onesync-transform-rpc.md#player-control-and-wanted-level-setters) |
 | Vehicle property setters | Ten named and hash RPC calls with typed payloads sent to the owning client. [Vehicle setters](onesync-transform-rpc.md#vehicle-setters) |
 | Ped appearance setters | Eleven named and hash RPC calls for ped components, props, eyes, face, head blend, and overlays. [Ped appearance setters](onesync-transform-rpc.md#ped-appearance-setters) |
+| Ped animation tasks | Two named and hash RPCs forward animation arguments to the entity owner. [Ped animation tasks](onesync-transform-rpc.md#ped-animation-tasks) |
 | Ped inventory RPCs | Seven named and hash RPC calls for giving, removing, selecting, and setting ammunition for GTA V inventory items. [Ped inventory RPCs](onesync-transform-rpc.md#ped-inventory-rpcs) |
 | Ped movement task RPCs | Four named and hash RPCs that send movement and hands-up tasks to the ped owner. [Ped movement tasks](onesync-transform-rpc.md#ped-movement-tasks) |
 | Train state queries | Ten named and hash reads of replicated train state, including linked carriage lookup. [Train state queries](onesync-server-entities.md#train-state-queries) |

@@ -213,6 +213,8 @@ pub(crate) enum EntityRpcOperation {
     VehicleDoorBroken(i32, bool),
     VehicleDoorsLocked(i32),
     VehicleNumberPlateText(Vec<u8>),
+    PlayAnimation([Vec<u8>; 2], [i32; 5], [u8; 3]),
+    PlayAdvancedAnimation([Vec<u8>; 2], [i32; 13]),
 }
 
 impl EntityRpcOperation {
@@ -269,6 +271,8 @@ impl EntityRpcOperation {
             Self::VehicleDirtLevel(_) => 0x79d3_b596_fe44_ee8b,
             Self::VehicleDoorBroken(..) => 0xd4d4_f6a4_ab57_5a33,
             Self::VehicleDoorsLocked(_) => 0xb664_292e_aecf_7fa6,
+            Self::PlayAnimation(..) => 0xea47_fe37_1916_5b94,
+            Self::PlayAdvancedAnimation(..) => 0x83cd_b10e_a29b_370b,
             Self::VehicleNumberPlateText(_) => 0x95a8_8f0b_409c_da47,
         };
         let mut data = Vec::with_capacity(53);
@@ -427,12 +431,29 @@ impl EntityRpcOperation {
                 data.push(u8::from(detach));
             }
             Self::VehicleNumberPlateText(text) => {
-                data.extend((text.len() as u16).to_le_bytes());
-                data.extend(text);
+                write_rpc_string(&mut data, &text);
+            }
+            Self::PlayAnimation(clips, words, locks) => {
+                for clip in clips {
+                    write_rpc_string(&mut data, &clip);
+                }
+                data.extend(words.into_iter().flat_map(i32::to_le_bytes));
+                data.extend(locks);
+            }
+            Self::PlayAdvancedAnimation(clips, words) => {
+                for clip in clips {
+                    write_rpc_string(&mut data, &clip);
+                }
+                data.extend(words.into_iter().flat_map(i32::to_le_bytes));
             }
         }
         data
     }
+}
+
+fn write_rpc_string(data: &mut Vec<u8>, text: &[u8]) {
+    data.extend((text.len() as u16).to_le_bytes());
+    data.extend(text);
 }
 
 pub(super) struct GameEvents {

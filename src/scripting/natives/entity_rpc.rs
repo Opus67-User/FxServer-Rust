@@ -11,7 +11,9 @@ pub(super) const PED_DECORATION_HASH: i64 = 0x7055_9ac7;
 pub(super) const VEHICLE_PLATE_HASH: i64 = 0x400f_9556;
 
 const FIRST_ENTITY_HANDLE: i32 = 0x2_0000;
-const MAX_RPC_WORDS: usize = 11;
+const MAX_RPC_WORDS: usize = 13;
+pub(super) const PLAY_ANIMATION_HASH: i64 = 0x5ab5_52c6;
+pub(super) const PLAY_ADVANCED_ANIMATION_HASH: i64 = 0x3dde_b0e6;
 
 #[derive(Clone, Copy)]
 enum Binding {
@@ -75,7 +77,7 @@ impl Binding {
         words: [i32; MAX_RPC_WORDS],
     ) -> Option<EntityRpcOperation> {
         let entity_argument = |value| world.rpc_entity_argument(entity_handle(world, value)?);
-        let [_, x, y, z, a, b, c, d, e, f, g] = words;
+        let [_, x, y, z, a, b, c, d, e, f, g, ..] = words;
         let float = |word| f32::from_bits(word as u32);
         let floats = |values: [i32; 3]| {
             let floats = values.map(float);
@@ -416,6 +418,16 @@ end
         register_plate_rpc(lua, world, resource, send)?,
     ));
 
+    for (hash, advanced) in [
+        (PLAY_ANIMATION_HASH, false),
+        (PLAY_ADVANCED_ANIMATION_HASH, true),
+    ] {
+        raw.push((
+            hash,
+            register_animation_rpc(lua, world, resource, send, hash, advanced)?,
+        ));
+    }
+
     let world = world.clone();
     let send = send.cloned();
     let scalar = scalar_argument(lua, 0x6228_f159)?;
@@ -488,6 +500,101 @@ end
         globals.clone(),
         citizen.raw_get::<Function>("InvokeNative")?,
     ))
+}
+
+pub(super) fn register_animation_wrappers(
+    lua: &Lua,
+    globals: &Table,
+    citizen: &Table,
+) -> mlua::Result<()> {
+    for (name, hash, arguments) in [
+        (
+            "TaskPlayAnim",
+            PLAY_ANIMATION_HASH,
+            "blend_in, blend_out, duration, flags, playback, lock_x, lock_y, lock_z",
+        ),
+        (
+            "TaskPlayAnimAdvanced",
+            PLAY_ADVANCED_ANIMATION_HASH,
+            "x, y, z, rot_x, rot_y, rot_z, blend_in, blend_out, duration, flags, time, p14, p15",
+        ),
+    ] {
+        let source = format!(
+            "local invoke, hash, stringify = ...; return function(ped, dictionary, clip, {arguments})              return invoke(hash, ped, stringify(dictionary), stringify(clip), {arguments}) end"
+        );
+        let wrapper = lua.load(source).set_name(name).call::<Function>((
+            citizen.raw_get::<Function>("InvokeNative")?,
+            hash,
+            string_argument(lua)?,
+        ))?;
+        globals.raw_set(name, wrapper)?;
+    }
+    Ok(())
+}
+
+fn register_animation_rpc(
+    lua: &Lua,
+    world: &Option<ScriptWorld>,
+    resource: u32,
+    send: Option<&mpsc::Sender<ServerEvent>>,
+    hash: i64,
+    advanced: bool,
+) -> mlua::Result<Function> {
+    let world = world.clone();
+    let send = send.cloned();
+    let scalar = scalar_argument(lua, hash as u32)?;
+    let dispatch = lua.create_function(move |_, mut args: MultiValue| {
+        let handle = scalar.call::<i32>(args.pop_front().unwrap_or(Value::Nil))?;
+        let (Some(world), Some(send)) = (&world, &send) else {
+            return Ok(None);
+        };
+        let Some(handle) =
+            entity_handle(world, handle).filter(|handle| world.has_rpc_context(*handle))
+        else {
+            return Ok(None);
+        };
+        let mut clips = [Vec::new(), Vec::new()];
+        for (index, clip) in clips.iter_mut().enumerate() {
+            let Some(Value::String(text)) = args.pop_front() else {
+                return Ok(Some(index + 1));
+            };
+            let bytes = text.as_bytes();
+            let text = c_string(&bytes);
+            clip.extend_from_slice(&text[..usize::from(text.len() as u16)]);
+        }
+        let words = words(args, &scalar, if advanced { 13 } else { 8 })?;
+        let operation = if advanced {
+            EntityRpcOperation::PlayAdvancedAnimation(clips, words)
+        } else {
+            let [blend_in, blend_out, duration, flags, rate, x, y, z, ..] = words;
+            EntityRpcOperation::PlayAnimation(
+                clips,
+                [blend_in, blend_out, duration, flags, rate],
+                [x, y, z].map(|value| value as u8),
+            )
+        };
+        let _ = send.try_send(ServerEvent::EntityRpc(EntityRpc {
+            handle,
+            resource,
+            operation,
+        }));
+        Ok(None)
+    })?;
+    lua.load(
+        r#"
+local dispatch, hash = ...
+local fail, format = error, string.format
+return function(...)
+    local index = dispatch(...)
+    if index then
+        fail(format("native %016x: Argument at index %d was null.", hash, index), 0)
+    end
+    return false
+end
+"#,
+    )
+    .set_name("Ped animation RPC")
+    .call((dispatch, hash))
 }
 
 pub(super) fn register_plate_wrapper(
