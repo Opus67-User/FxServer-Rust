@@ -5,7 +5,7 @@ use tokio::net::{TcpListener, UdpSocket};
 
 use crate::config::ServerConfig;
 
-const EPHEMERAL_BIND_ATTEMPTS: usize = 32;
+const EPHEMERAL_BIND_ATTEMPTS: usize = 512;
 
 pub(super) struct Bound {
     pub(super) tcp: Vec<TcpListener>,
