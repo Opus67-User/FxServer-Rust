@@ -2,8 +2,11 @@ use std::{cell::RefCell, rc::Rc};
 
 use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
-use super::arguments::{c_string, scalar_argument, string_argument};
-use crate::server::{PlayerSnapshot, Sessions};
+use super::{
+    arguments::{c_string, scalar_argument, string_argument},
+    vectors::Vector,
+};
+use crate::server::{PlayerSnapshot, PlayerWanted, ScriptWorld, Sessions};
 
 pub(super) const GUID_HASH: i64 = 0xe52d_9680;
 pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
@@ -179,6 +182,85 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     })?;
     let name = "GetPlayerFromStateBagName";
     globals.raw_set(name, wrap_query(lua, lookup, name, PLAYER_FROM_BAG_HASH)?)
+}
+
+pub(super) fn register_wanted(
+    lua: &Lua,
+    globals: &Table,
+    world: &Option<ScriptWorld>,
+) -> mlua::Result<()> {
+    register_wanted_query(
+        lua,
+        globals,
+        world,
+        "GetPlayerFakeWantedLevel",
+        0x0098_d244,
+        |wanted| wanted.fake_level,
+    )?;
+    register_wanted_query(
+        lua,
+        globals,
+        world,
+        "GetPlayerWantedLevel",
+        0xbdcd_d163,
+        |wanted| wanted.level,
+    )?;
+    register_wanted_query(
+        lua,
+        globals,
+        world,
+        "GetPlayerWantedCentrePosition",
+        0x821f_2d2c,
+        |wanted| Vector::xyz(wanted.centre),
+    )?;
+    register_wanted_query(
+        lua,
+        globals,
+        world,
+        "IsPlayerEvadingWantedLevel",
+        0x89a3_881a,
+        |wanted| {
+            if wanted.evading {
+                Value::Integer(1)
+            } else {
+                Value::Boolean(false)
+            }
+        },
+    )?;
+
+    let world = world.clone();
+    let selector = scalar_argument(lua, 0x7ade_63e1)?;
+    let lookup = lua.create_function(move |_, (id, last): (LuaString, Value)| {
+        let last = selector.call::<i32>(last)? as u8 != 0;
+        let wanted = wanted_state(world.as_ref(), &id);
+        Ok(if last {
+            wanted.last_duration
+        } else {
+            wanted.duration
+        })
+    })?;
+    let name = "GetPlayerTimeInPursuit";
+    globals.raw_set(name, wrap_query(lua, lookup, name, 0x7ade_63e1)?)
+}
+
+fn register_wanted_query<R: IntoLua>(
+    lua: &Lua,
+    globals: &Table,
+    world: &Option<ScriptWorld>,
+    name: &str,
+    hash: i64,
+    query: impl Fn(PlayerWanted) -> R + 'static,
+) -> mlua::Result<()> {
+    let world = world.clone();
+    let lookup =
+        lua.create_function(move |_, id: LuaString| Ok(query(wanted_state(world.as_ref(), &id))))?;
+    globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)
+}
+
+fn wanted_state(world: Option<&ScriptWorld>, id: &LuaString) -> PlayerWanted {
+    player_id(&id.as_bytes())
+        .and_then(|id| world?.player_wanted(id))
+        .unwrap_or_default()
 }
 
 fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> mlua::Result<()> {

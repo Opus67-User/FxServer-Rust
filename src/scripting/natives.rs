@@ -65,6 +65,7 @@ pub(super) fn register(
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
     let polygon_raw = colshapes::register(lua, &globals, &resources.shapes, resource)?;
     players::register(lua, &globals, &resources.players)?;
+    players::register_wanted(lua, &globals, &resources.world)?;
     let mut raw_bindings = entities::register(lua, &globals, &resources, resource)?;
     raw_bindings.extend(outbound_http::register(
         lua,
