@@ -1,6 +1,6 @@
 use super::{Bits, EntityFlags};
 
-pub(super) fn update(mut bits: Bits<'_>, flags: &mut EntityFlags) -> Option<()> {
+pub(super) fn update(mut bits: Bits<'_>, flags: &mut EntityFlags, id_width: usize) -> Option<()> {
     let radio = bits.read(7)?;
     let state = bits.read(5)?;
     flags.radio_station = radio as u8;
@@ -54,14 +54,14 @@ pub(super) fn update(mut bits: Bits<'_>, flags: &mut EntityFlags) -> Option<()> 
 
     if bits.read(1)? != 0 {
         bits.read(32)?;
-        bits.read(13)?;
+        bits.read(id_width)?;
     }
     let has_group = bits.read(1)? != 0;
     if has_group {
         bits.read(26)?;
     }
     if bits.read(1)? != 0 {
-        bits.read(13)?;
+        bits.read(id_width)?;
     }
     let lights = bits.read(2)?;
     flags.lights = [lights & 2 != 0, lights & 1 != 0];

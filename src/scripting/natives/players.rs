@@ -31,11 +31,15 @@ impl Players {
     fn ip_identifier(&self, id: &LuaString) -> Option<String> {
         self.sessions
             .as_ref()?
-            .player_ip_identifier(player_id(&id.as_bytes())?)
+            .player_ip_identifier(script_player_id(&id.as_bytes())?)
     }
 }
 
 pub(super) fn player_id(bytes: &[u8]) -> Option<u16> {
+    u16::try_from(script_player_id(bytes)?).ok()
+}
+
+fn script_player_id(bytes: &[u8]) -> Option<u32> {
     let bytes = c_string(bytes);
     let first = bytes
         .iter()
@@ -43,8 +47,8 @@ pub(super) fn player_id(bytes: &[u8]) -> Option<u16> {
     let bytes = &bytes[first..];
     let bytes = bytes.strip_prefix(b"+").unwrap_or(bytes);
     let mut digits = bytes.iter().take_while(|byte| byte.is_ascii_digit());
-    digits.try_fold(0u16, |value, &byte| {
-        value.checked_mul(10)?.checked_add(u16::from(byte - b'0'))
+    digits.try_fold(0u32, |value, &byte| {
+        value.checked_mul(10)?.checked_add(u32::from(byte - b'0'))
     })
 }
 
@@ -109,7 +113,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
             let text = stringify.call::<Option<LuaString>>(id)?;
             Ok(text
                 .as_ref()
-                .and_then(|text| player_id(&text.as_bytes()))
+                .and_then(|text| script_player_id(&text.as_bytes()))
                 .and_then(|id| roster.sessions.as_ref()?.player_name(id)))
         })?,
     )?;
@@ -152,11 +156,12 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     ] {
         register_query(lua, globals, players, name, hash, move |sessions, id| {
             sessions
-                .and_then(|sessions| query(sessions, id))
+                .and_then(|sessions| query(sessions, u16::try_from(id).ok()?))
                 .unwrap_or(missing)
         })?;
     }
     register_identifiers(lua, globals, players)?;
+    register_voice(lua, globals, players.sessions.as_ref())?;
 
     let roster = Rc::clone(players);
     let lookup = lua.create_function(move |_, bag: LuaString| {
@@ -176,17 +181,63 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     globals.raw_set(name, wrap_query(lua, lookup, name, PLAYER_FROM_BAG_HASH)?)
 }
 
+fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> mlua::Result<()> {
+    let voice = sessions.and_then(Sessions::voice).cloned();
+    let channels = voice.clone();
+    let channel_arg = scalar_argument(lua, 0x2626_63c5)?;
+    globals.raw_set(
+        "MumbleCreateChannel",
+        lua.create_function(move |_, channel: Value| {
+            let id = channel_arg.call::<i32>(channel)?;
+            if let Some(voice) = &channels {
+                voice.create_channel(id);
+            }
+            Ok(Value::Integer(0x7fed_cafe))
+        })?,
+    )?;
+    let muted = voice.clone();
+    let player_arg = scalar_argument(lua, 0x1d5d_50c2)?;
+    globals.raw_set(
+        "MumbleIsPlayerMuted",
+        lua.create_function(move |_, player: Value| {
+            let player = player_arg.call::<i32>(player)?;
+            Ok(
+                if muted
+                    .as_ref()
+                    .is_some_and(|voice| voice.player_muted(player))
+                {
+                    Value::Integer(1)
+                } else {
+                    Value::Boolean(false)
+                },
+            )
+        })?,
+    )?;
+    let scalar_arg = scalar_argument(lua, 0xcc6c_2eb1)?;
+    globals.raw_set(
+        "MumbleSetPlayerMuted",
+        lua.create_function(move |_, (player, mute): (Value, Value)| {
+            let player = scalar_arg.call::<i32>(player)?;
+            let mute = scalar_arg.call::<i32>(mute)? != 0;
+            if let Some(voice) = &voice {
+                voice.set_player_muted(player, mute);
+            }
+            Ok(Value::Integer(0x7fed_cafe))
+        })?,
+    )
+}
+
 fn register_query<R: IntoLua>(
     lua: &Lua,
     globals: &Table,
     players: &Rc<Players>,
     name: &str,
     hash: i64,
-    query: impl Fn(Option<&Sessions>, u16) -> R + 'static,
+    query: impl Fn(Option<&Sessions>, u32) -> R + 'static,
 ) -> mlua::Result<()> {
     let roster = Rc::clone(players);
     let lookup = lua.create_function(move |_, id: LuaString| {
-        let id = player_id(&id.as_bytes()).unwrap_or_default();
+        let id = script_player_id(&id.as_bytes()).unwrap_or_default();
         Ok(query(roster.sessions.as_ref(), id))
     })?;
     let wrapped = wrap_query(lua, lookup, name, hash)?;
@@ -220,7 +271,9 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
         players,
         "GetNumPlayerIdentifiers",
         NUM_IDENTIFIERS_HASH,
-        |sessions, id| i32::from(sessions.is_some_and(|sessions| sessions.has_player(id))),
+        |sessions, id| {
+            i32::from(sessions.is_some_and(|sessions| sessions.player_ip_identifier(id).is_some()))
+        },
     )?;
 
     let roster = Rc::clone(players);

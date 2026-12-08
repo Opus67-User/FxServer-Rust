@@ -6,10 +6,14 @@ use std::{
 
 use tokio::sync::Notify;
 
-use super::state_bags::{BagId, BagUpdate, Bags, SentBags};
+use super::{
+    control::ObjectIds,
+    state_bags::{BagId, BagUpdate, Bags, SentBags, ingress::StateBagPacket},
+};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
+const MAX_PENDING_CLIENT_BAG_WRITES: usize = 256;
 const EVENTS_PER_TICK: usize = 64;
 const MAX_PENDING_VEHICLES: usize = 128;
 const VEHICLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -21,19 +25,25 @@ pub(crate) struct ScriptWorld(Arc<SharedWorld>);
 struct SharedWorld {
     data: Mutex<World>,
     changed: Notify,
+    objects: Arc<Mutex<ObjectIds>>,
 }
 
 pub(super) struct World {
     next_handle: i32,
     next_creation: u64,
+    area_blips: u16,
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
     pending_vehicles: BTreeMap<u32, PendingVehicle>,
     vehicle_seats: BTreeMap<VehicleSeat, SeatOccupants>,
+    server_spawns: BTreeMap<u16, ServerSpawn>,
+    next_uniqifier: u16,
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
     lockdown: BTreeMap<i32, Lockdown>,
     events: VecDeque<WorldEvent>,
+    pending_client_bag_writes: usize,
+    next_player_generation: u64,
     rejected: Vec<u16>,
     bags: Bags,
 }
@@ -43,14 +53,19 @@ impl Default for World {
         Self {
             next_handle: FIRST_HANDLE,
             next_creation: 0,
+            area_blips: 0,
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
             pending_vehicles: BTreeMap::new(),
             vehicle_seats: BTreeMap::new(),
+            server_spawns: BTreeMap::new(),
+            next_uniqifier: 1,
             players: BTreeMap::new(),
             disabled_population: BTreeSet::new(),
             lockdown: BTreeMap::new(),
             events: VecDeque::new(),
+            pending_client_bag_writes: 0,
+            next_player_generation: 0,
             rejected: Vec::new(),
             bags: Bags::default(),
         }
@@ -64,6 +79,7 @@ enum Lockdown {
     NoDummy,
 }
 
+#[derive(Debug)]
 pub(super) enum EntityAdmissionError {
     Unavailable,
     Lockdown,
@@ -71,15 +87,78 @@ pub(super) enum EntityAdmissionError {
 
 #[derive(Default)]
 struct Player {
+    generation: u64,
     bucket: i32,
     ped: Option<u16>,
     focus: Option<[f32; 2]>,
+    culling_radius_squared: f32,
 }
 
 struct PendingVehicle {
     handle: i32,
     owner: u16,
     expires: Instant,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SpawnKind {
+    Automobile,
+    Bike,
+    Boat,
+    Helicopter,
+    Plane,
+    Submarine,
+    Trailer,
+    Train,
+    Object { dynamic: bool },
+}
+
+impl SpawnKind {
+    pub(super) fn wire_type(self) -> u8 {
+        match self {
+            Self::Automobile => 0,
+            Self::Bike => 1,
+            Self::Boat => 2,
+            Self::Helicopter => 4,
+            Self::Object { .. } => 5,
+            Self::Plane => 9,
+            Self::Submarine => 10,
+            Self::Trailer => 12,
+            Self::Train => 13,
+        }
+    }
+}
+
+pub(super) fn is_vehicle(entity_type: u8) -> bool {
+    matches!(entity_type, 0..=2 | 4 | 9 | 10 | 12 | 13)
+}
+
+pub(super) struct ServerSpawn {
+    pub(super) object_id: u16,
+    pub(super) model: u32,
+    pub(super) kind: SpawnKind,
+    pub(super) transform: [f32; 4],
+    pub(super) resource: u32,
+    pub(super) uniqifier: u16,
+    pub(super) random_seed: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OrphanMode {
+    Default = 0,
+    DeleteOnFirstOwnerDrop = 1,
+    Keep = 2,
+}
+
+impl OrphanMode {
+    pub(crate) fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Default),
+            1 => Some(Self::DeleteOnFirstOwnerDrop),
+            2 => Some(Self::Keep),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -101,14 +180,19 @@ pub(crate) struct Entity {
     pub(crate) flags: EntityFlags,
     pub(crate) appearance: VehicleAppearance,
     pub(crate) player: bool,
+    pub(crate) orphan_mode: OrphanMode,
+    pub(super) server_created: bool,
+    first_owner_dropped: bool,
+    culling_radius_squared: f32,
     state: CloneState,
     creation: u64,
     coordinates: Coordinates,
     last_vehicle: Option<u16>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Coordinates {
+    pub(super) has_position: bool,
     pub(super) position: [f32; 3],
     pub(super) seat: Option<VehicleSeat>,
 }
@@ -125,6 +209,7 @@ struct SeatOccupants {
     last: Option<i32>,
 }
 
+#[derive(Default)]
 pub(super) struct EntityData {
     pub(super) coordinates: Coordinates,
     pub(super) exiting_vehicle: Option<u16>,
@@ -207,14 +292,31 @@ enum CloneState {
 }
 
 #[derive(Clone, Copy)]
+pub(in crate::server) enum RpcTarget {
+    Peer { owner: u16, context: u32 },
+    Ownerless,
+}
+
 pub(crate) enum WorldEvent {
     Creating(i32),
+    ServerCreated(i32),
     Removed(i32),
     Scope {
         observer: u16,
         player: u16,
         entered: bool,
     },
+    StateBagWrite(ClientStateBagWrite),
+}
+
+pub(crate) struct ClientStateBagWrite {
+    player: u16,
+    bag: BagId,
+    stamp: (u64, Option<i32>),
+    pub(crate) slot: u8,
+    pub(crate) name: String,
+    pub(crate) key: Vec<u8>,
+    pub(crate) value: Vec<u8>,
 }
 
 impl World {
@@ -245,12 +347,39 @@ impl World {
         }
     }
 
+    fn mark_removed(&mut self, object_id: u16) {
+        let Some(entity) = self.entities.get_mut(&object_id) else {
+            return;
+        };
+        if !entity.player && entity.state != CloneState::Removed {
+            entity.state = CloneState::Removed;
+            self.rejected.push(object_id);
+        }
+    }
+
+    pub(super) fn kept_entity(&self, object_id: u16) -> bool {
+        self.entities.get(&object_id).is_some_and(|entity| {
+            entity.state != CloneState::Removed
+                && !entity.player
+                && (entity.server_created || entity.orphan_mode == OrphanMode::Keep)
+        })
+    }
+
     pub(super) fn player_bucket(&self, player: u16) -> Option<i32> {
         self.players.get(&player).map(|state| state.bucket)
     }
 
     pub(super) fn entity(&self, object_id: u16) -> Option<Entity> {
         self.entities.get(&object_id).copied()
+    }
+
+    pub(super) fn culling_radius_squared(&self, player: u16, object_id: u16) -> Option<f32> {
+        let entity = self.entities.get(&object_id)?;
+        if entity.culling_radius_squared != 0.0 {
+            return Some(entity.culling_radius_squared);
+        }
+        let radius = self.players.get(&player)?.culling_radius_squared;
+        (radius != 0.0).then_some(radius)
     }
 
     pub(super) fn entity_in_scope(&self, object_id: u16, bucket: i32) -> bool {
@@ -278,12 +407,32 @@ impl World {
         }
     }
 
+    fn client_bag_stamp(&self, player: u16, bag: BagId) -> Option<(u64, Option<i32>)> {
+        let generation = self.players.get(&player)?.generation;
+        match bag {
+            BagId::Player(id) if id == player => Some((generation, None)),
+            BagId::Entity(id) => {
+                let entity = self.entity(id)?;
+                (entity.owner == player && entity.state != CloneState::Removed)
+                    .then_some((generation, Some(entity.handle)))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn population_enabled(&self, bucket: i32) -> bool {
         !self.disabled_population.contains(&bucket)
     }
 }
 
 impl ScriptWorld {
+    pub(super) fn with_object_ids(objects: Arc<Mutex<ObjectIds>>) -> Self {
+        Self(Arc::new(SharedWorld {
+            objects,
+            ..SharedWorld::default()
+        }))
+    }
+
     pub(super) fn read(&self) -> MutexGuard<'_, World> {
         self.0.data.lock().expect("OneSync world lock")
     }
@@ -292,8 +441,29 @@ impl ScriptWorld {
         self.0.changed.notified().await;
     }
 
+    #[cfg(test)]
+    pub(super) fn object_ids(&self) -> Arc<Mutex<ObjectIds>> {
+        Arc::clone(&self.0.objects)
+    }
+
+    pub(super) fn release_server_slot(&self, id: u16) {
+        self.0
+            .objects
+            .lock()
+            .expect("OneSync object ID lock")
+            .release_server(id);
+    }
+
     pub(super) fn add_player(&self, id: u16) {
-        self.read().players.entry(id).or_default();
+        let mut world = self.read();
+        let generation = world.next_player_generation;
+        if let std::collections::btree_map::Entry::Vacant(entry) = world.players.entry(id) {
+            entry.insert(Player {
+                generation,
+                ..Player::default()
+            });
+            world.next_player_generation += 1;
+        }
     }
 
     pub(super) fn remove_player(&self, id: u16) {
@@ -308,6 +478,23 @@ impl ScriptWorld {
         world
             .pending_vehicles
             .retain(|_, vehicle| vehicle.owner != id);
+    }
+
+    pub(super) fn note_first_owner_drop(&self, owner: u16) {
+        let mut world = self.read();
+        let mut deleted = Vec::new();
+        for entity in world.entities.values_mut() {
+            if entity.first_owner == Some(owner) {
+                entity.first_owner = None;
+                entity.first_owner_dropped = true;
+                if entity.orphan_mode == OrphanMode::DeleteOnFirstOwnerDrop {
+                    deleted.push(entity.object_id);
+                }
+            }
+        }
+        for id in deleted {
+            world.mark_removed(id);
+        }
     }
 
     pub(super) fn update_player_focus(&self, id: u16, focus: Option<[f32; 2]>) {
@@ -354,6 +541,128 @@ impl ScriptWorld {
         self.read().pending_vehicles.remove(&token);
     }
 
+    pub(crate) fn spawn(
+        &self,
+        model: u32,
+        kind: SpawnKind,
+        transform: [f32; 4],
+        resource: u32,
+    ) -> Option<i32> {
+        let [x, y, z, heading] = transform;
+        if !(-27648.0..27648.0).contains(&x)
+            || !(-27648.0..27648.0).contains(&y)
+            || !(-1700.0..2716.0).contains(&z)
+            || !heading.is_finite()
+        {
+            return None;
+        }
+        let mut world = self.read();
+        if world.events.len() >= MAX_PENDING_EVENTS {
+            return None;
+        }
+        let handle = world.next_handle;
+        let next_handle = handle.checked_add(1)?;
+        let random_seed = getrandom::u32().ok()? as u16;
+        let object_id = self
+            .0
+            .objects
+            .lock()
+            .expect("OneSync object ID lock")
+            .reserve_server(|id| world.entities.contains_key(&id))?;
+        let uniqifier = world.next_uniqifier;
+        world.next_uniqifier = uniqifier.wrapping_add(1);
+        world.next_handle = next_handle;
+        let creation = world.next_creation;
+        world.next_creation += 1;
+        world.entities.insert(
+            object_id,
+            Entity {
+                handle,
+                object_id,
+                owner: 0,
+                kind: if matches!(kind, SpawnKind::Object { .. }) {
+                    3
+                } else {
+                    2
+                },
+                bucket: 0,
+                player: false,
+                first_owner: None,
+                first_owner_dropped: false,
+                server_created: true,
+                net_type: kind.wire_type(),
+                model,
+                population: if matches!(kind, SpawnKind::Object { .. }) {
+                    0
+                } else {
+                    7
+                },
+                velocity: [0.0; 3],
+                angular_velocity: [0.0; 3],
+                rotation: [0.0, 0.0, heading],
+                desired_heading: 0.0,
+                health: Health::default(),
+                flags: EntityFlags {
+                    script_hash: Some(resource),
+                    ..EntityFlags::default()
+                },
+                appearance: VehicleAppearance::default(),
+                coordinates: Coordinates {
+                    has_position: true,
+                    position: [x, y, z],
+                    seat: None,
+                },
+                last_vehicle: None,
+                creation,
+                culling_radius_squared: 0.0,
+                orphan_mode: OrphanMode::Default,
+                state: CloneState::Visible,
+            },
+        );
+        world.handles.insert(handle, object_id);
+        world.server_spawns.insert(
+            object_id,
+            ServerSpawn {
+                object_id,
+                model,
+                kind,
+                transform,
+                resource,
+                uniqifier,
+                random_seed,
+            },
+        );
+        world.events.push_back(WorldEvent::ServerCreated(handle));
+        self.0.changed.notify_one();
+        Some(handle)
+    }
+
+    pub(super) fn take_server_spawns(&self) -> Vec<ServerSpawn> {
+        std::mem::take(&mut self.read().server_spawns)
+            .into_values()
+            .collect()
+    }
+
+    pub(crate) fn delete_entity(&self, handle: i32) {
+        let mut world = self.read();
+        if let Some(id) = world.handles.get(&handle).copied() {
+            world.mark_removed(id);
+        }
+    }
+
+    pub(crate) fn set_entity_orphan_mode(&self, handle: i32, mode: OrphanMode) {
+        let mut world = self.read();
+        let Some(id) = world.handles.get(&handle).copied() else {
+            return;
+        };
+        if let Some(entity) = world.entities.get_mut(&id) {
+            entity.orphan_mode = mode;
+            if mode == OrphanMode::DeleteOnFirstOwnerDrop && entity.first_owner_dropped {
+                world.mark_removed(id);
+            }
+        }
+    }
+
     pub(super) fn add_entity(
         &self,
         object_id: u16,
@@ -384,7 +693,7 @@ impl ScriptWorld {
             }
         }
         let handle = match reserved {
-            Some(vehicle) if vehicle.owner == owner && matches!(entity_type, 0 | 1) => {
+            Some(vehicle) if vehicle.owner == owner && is_vehicle(entity_type) => {
                 let handle = vehicle.handle;
                 world.pending_vehicles.remove(&creation_token);
                 handle
@@ -398,7 +707,11 @@ impl ScriptWorld {
                 handle
             }
         };
-        let kind = if matches!(entity_type, 6 | 11) { 1 } else { 2 };
+        let kind = match entity_type {
+            6 | 11 => 1,
+            3 | 5 => 3,
+            _ => 2,
+        };
         let creation = world.next_creation;
         world.next_creation += 1;
         world.entities.insert(
@@ -421,6 +734,10 @@ impl ScriptWorld {
                 flags: data.flags,
                 appearance: data.appearance,
                 player,
+                culling_radius_squared: 0.0,
+                first_owner_dropped: false,
+                server_created: false,
+                orphan_mode: OrphanMode::Default,
                 state: CloneState::Pending,
                 creation,
                 coordinates: data.coordinates,
@@ -480,6 +797,15 @@ impl ScriptWorld {
         Some(position)
     }
 
+    pub(crate) fn colshape_samples(&self) -> Vec<(i32, u8, [f32; 3])> {
+        self.read()
+            .entities
+            .values()
+            .filter(|entity| entity.state == CloneState::Visible && entity.coordinates.has_position)
+            .map(|entity| (entity.handle, entity.net_type, entity.coordinates.position))
+            .collect()
+    }
+
     pub(super) fn transfer_entity(&self, object_id: u16, owner: u16) {
         if let Some(entity) = self.read().entities.get_mut(&object_id) {
             entity.owner = owner;
@@ -488,6 +814,7 @@ impl ScriptWorld {
 
     pub(super) fn remove_entity(&self, object_id: u16) {
         let mut world = self.read();
+        world.server_spawns.remove(&object_id);
         if let Some(entity) = world.entities.remove(&object_id) {
             world.update_seat(entity.handle, entity.coordinates.seat, None);
             if entity.kind == 2 {
@@ -528,7 +855,11 @@ impl ScriptWorld {
     pub(crate) fn events(&self) -> Vec<WorldEvent> {
         let mut world = self.read();
         let count = world.events.len().min(EVENTS_PER_TICK);
-        let events = world.events.drain(..count).collect();
+        let events: Vec<_> = world.events.drain(..count).collect();
+        world.pending_client_bag_writes -= events
+            .iter()
+            .filter(|event| matches!(event, WorldEvent::StateBagWrite(_)))
+            .count();
         if !world.events.is_empty() {
             self.0.changed.notify_one();
         }
@@ -632,6 +963,42 @@ impl ScriptWorld {
         entries.into_iter().map(|(_, handle)| handle).collect()
     }
 
+    pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
+        let world = self.read();
+        if let Some(id) = world.handles.get(&handle)
+            && let Some(entity) = world.entity(*id)
+            && entity.state != CloneState::Removed
+        {
+            return Some(if entity.owner == 0 {
+                RpcTarget::Ownerless
+            } else {
+                RpcTarget::Peer {
+                    owner: entity.owner,
+                    context: u32::from(entity.object_id),
+                }
+            });
+        }
+
+        let (&token, pending) = world
+            .pending_vehicles
+            .iter()
+            .find(|(_, pending)| pending.handle == handle && pending.expires > Instant::now())?;
+        Some(RpcTarget::Peer {
+            owner: pending.owner,
+            context: token | 0x8000_0000,
+        })
+    }
+
+    pub(crate) fn reserve_blip_token(&self) -> Option<u32> {
+        const MAX_AREA_BLIPS: u16 = 8192;
+        let mut world = self.read();
+        if world.area_blips == MAX_AREA_BLIPS {
+            return None;
+        }
+        world.area_blips += 1;
+        Some(u32::from(world.area_blips))
+    }
+
     pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
         let world = self.read();
         Some(world.entity(world.players.get(&player)?.ped?)?.handle)
@@ -651,6 +1018,24 @@ impl ScriptWorld {
             entity.bucket = bucket;
         }
         Some(before)
+    }
+
+    pub(crate) fn set_player_culling_radius(&self, player: u16, radius: f32) {
+        if radius >= 0.0
+            && let Some(state) = self.read().players.get_mut(&player)
+        {
+            state.culling_radius_squared = radius * radius;
+        }
+    }
+
+    pub(crate) fn set_entity_culling_radius(&self, handle: i32, radius: f32) {
+        let mut world = self.read();
+        if let Some(&id) = world.handles.get(&handle)
+            && let Some(entity) = world.entities.get_mut(&id)
+            && entity.state != CloneState::Removed
+        {
+            entity.culling_radius_squared = radius * radius;
+        }
     }
 
     pub(crate) fn set_entity_bucket(&self, handle: i32, bucket: i32) -> Option<i32> {
@@ -701,6 +1086,56 @@ impl ScriptWorld {
         world.has_bag(id) && world.bags.set(id, key, value, replicated)
     }
 
+    pub(super) fn queue_client_state_bag_write(
+        &self,
+        player: u16,
+        slot: u8,
+        packet: StateBagPacket<'_>,
+    ) {
+        if !Bags::valid_write(packet.key, packet.value) {
+            return;
+        }
+        let Some(bag) = BagId::parse(packet.name) else {
+            return;
+        };
+        let mut world = self.read();
+        let Some(stamp) = world.client_bag_stamp(player, bag) else {
+            return;
+        };
+        if world.events.len() >= MAX_PENDING_EVENTS
+            || world.pending_client_bag_writes >= MAX_PENDING_CLIENT_BAG_WRITES
+        {
+            return;
+        }
+        let name = bag.name();
+        if name.as_bytes() != packet.name {
+            return;
+        }
+        world.pending_client_bag_writes += 1;
+        world
+            .events
+            .push_back(WorldEvent::StateBagWrite(ClientStateBagWrite {
+                player,
+                bag,
+                stamp,
+                slot,
+                name,
+                key: packet.key.to_vec(),
+                value: packet.value.to_vec(),
+            }));
+        self.0.changed.notify_one();
+    }
+
+    pub(crate) fn can_apply_client_state_bag_write(&self, update: &ClientStateBagWrite) -> bool {
+        self.read().client_bag_stamp(update.player, update.bag) == Some(update.stamp)
+    }
+
+    pub(crate) fn apply_client_state_bag_write(&self, update: &ClientStateBagWrite) -> bool {
+        let mut world = self.read();
+        world.client_bag_stamp(update.player, update.bag) == Some(update.stamp)
+            && world.bags.set(update.bag, &update.key, &update.value, true)
+    }
+
     pub(crate) fn set_population(&self, bucket: i32, enabled: bool) {
         let mut world = self.read();
         if enabled {
@@ -722,5 +1157,73 @@ impl ScriptWorld {
             _ => return,
         };
         self.read().lockdown.insert(bucket, mode);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_state_bag_writes_follow_current_ownership_and_entity_lifetime() {
+        let world = ScriptWorld::default();
+        world.add_player(1);
+        world.add_player(2);
+        world.add_entity(3, 1, 0, 0, EntityData::default()).unwrap();
+        let entity = world.entity_for_object(3).unwrap();
+        assert!(world.resolve_creation(entity.handle, true));
+        world.events();
+
+        let queue = |player, name| {
+            world.queue_client_state_bag_write(
+                player,
+                129 - player as u8,
+                StateBagPacket {
+                    name,
+                    key: b"test",
+                    value: b"\xc3",
+                },
+            );
+        };
+        queue(2, b"entity:3");
+        queue(1, b"global");
+        queue(1, b"player:2");
+        queue(1, b"entity:03");
+        assert!(world.events().is_empty());
+
+        queue(1, b"entity:3");
+        world.transfer_entity(3, 2);
+        queue(1, b"entity:3");
+        queue(2, b"entity:3");
+        let events = world.events();
+        let [
+            WorldEvent::StateBagWrite(stale),
+            WorldEvent::StateBagWrite(current),
+        ] = events.as_slice()
+        else {
+            panic!("expected the previous and current owner writes");
+        };
+        assert!(!world.can_apply_client_state_bag_write(stale));
+        assert!(!world.apply_client_state_bag_write(stale));
+        assert!(world.apply_client_state_bag_write(current));
+        assert_eq!(
+            world.state_bag_value(b"entity:3", b"test"),
+            Some(vec![0xc3])
+        );
+        world.remove_entity(3);
+        world.add_entity(3, 2, 0, 0, EntityData::default()).unwrap();
+        assert!(!world.apply_client_state_bag_write(current));
+        assert_eq!(world.state_bag_value(b"entity:3", b"test"), None);
+        world.events();
+
+        queue(2, b"player:2");
+        let events = world.events();
+        let [WorldEvent::StateBagWrite(previous_session)] = events.as_slice() else {
+            panic!("expected one player bag write");
+        };
+        world.remove_player(2);
+        world.add_player(2);
+        assert!(!world.apply_client_state_bag_write(previous_session));
+        assert_eq!(world.state_bag_value(b"player:2", b"test"), None);
     }
 }

@@ -3,7 +3,7 @@
 The local OneSync configuration targets the GTA V 3889 executable and
 accepts up to 55 loopback sessions. Earlier live verification used two
 clients. The server replicates client-owned players, automobiles, bikes,
-and peds using the FiveM clone protocol, with 13-bit object IDs and fixed
+and peds using the FiveM clone protocol, with 13-bit object IDs by default and fixed
 client slots. This is a local Rust capacity setting. Public FiveM
 servers are subject to the [Cfx.re OneSync slot requirements](https://docs.fivem.net/docs/scripting-reference/onesync/).
 
@@ -40,6 +40,13 @@ The preset sets `local_onesync_population = true`. The server assigns nearby
 population sectors using each player's replicated position. FiveM generates
 the ambient peds and road traffic in the sectors assigned to it. Set the
 option to `false` for a session without game-generated population.
+
+Set `local_onesync_extended_ids = true` to test 16-bit object IDs in a
+local OneSync session. The option keeps the same player capacity and
+slot mapping. The default configuration uses the earlier live-tested
+13-bit mode. The 16-bit check uses a loopback protocol fixture and
+still requires comparison with stock FXServer and retail GTA V.
+[Mode and packet widths](onesync-wire.md#mode-and-packet-widths)
 
 ## Custom clothes and vehicles
 
@@ -250,6 +257,33 @@ the server's normal FiveM resource download and startup path at
 The scope is client-owned entities in a single local session. Public
 admission, routing buckets, other entity classes, and larger OneSync modes
 remain on the [roadmap](../TODO.md).
+
+## Population grid updates
+
+The local OneSync population grid gives each routing bucket its own
+sector ownership. A peer can acquire a free sector after covering it
+for at least 100 ms. Moving out of coverage frees the corresponding
+slot without moving the peer's other slots. Bucket changes and
+disconnects release old ownership. Disabling population for a bucket
+clears its peers' grids. Re-enabling population starts a new acquisition
+period for that bucket.
+
+The server sends the 32-entry snapshot and four-byte slot changes in
+reliable `msgWorldGrid3` packets on ENet channel 1. Packet offsets are
+relative to the recipient's grid. The server sends a new snapshot when
+the recipient's bucket changes and after a failed ENet enqueue.
+[Pinned world-grid implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L2219)
+
+Run `cargo test --locked population` to exercise the exact 100 ms
+eligibility window, position bounds, stable slots, reassignments after a
+bucket move or disconnect, and bucket-scoped clearing and re-enable.
+The ENet test admits a loopback client, creates a positioned player clone
+and checks its empty snapshot, 25 sector updates and a cleared grid on
+the production transport. Rust clears grid allocations directly when
+population is disabled. The pinned GTA grid update follows player focus
+and the stock request-control path checks the bucket population setting.
+The stock and GTA V comparison
+of live population toggles and ownership migration remains open.
 
 ## Pending live verification
 

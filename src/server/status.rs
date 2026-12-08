@@ -1,4 +1,7 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, RwLock},
+};
 
 use axum::{
     Extension, Router,
@@ -18,7 +21,7 @@ use crate::{
 };
 
 #[derive(Clone)]
-struct StatusResponses {
+pub(super) struct StatusResponses {
     info: Bytes,
     dynamic: Bytes,
     live: Option<Arc<LiveStatus>>,
@@ -26,6 +29,7 @@ struct StatusResponses {
 
 struct LiveStatus {
     dynamic: Value,
+    rendered: RwLock<Option<(usize, Bytes)>>,
     sessions: Sessions,
     state: SharedStartupState,
 }
@@ -40,6 +44,10 @@ pub(super) struct ResourceStatusPublisher {
 }
 
 impl ResourceStatusPublisher {
+    pub(super) fn listing_snapshot(&self) -> watch::Receiver<StatusResponses> {
+        self.responses.subscribe()
+    }
+
     pub(super) fn publish(&mut self, names: &[&str]) {
         let revision = StartupState::read(&self.state).status_revision();
         if revision == self.status_revision
@@ -114,6 +122,7 @@ impl StatusResponses {
                 live: sessions.map(|sessions| {
                     Arc::new(LiveStatus {
                         dynamic,
+                        rendered: RwLock::new(None),
                         sessions,
                         state: shared_state,
                     })
@@ -124,14 +133,34 @@ impl StatusResponses {
     }
 
     fn dynamic(&self) -> Bytes {
-        self.live.as_ref().map_or_else(
-            || self.dynamic.clone(),
-            |live| {
-                let mut value = live.dynamic.clone();
-                value["clients"] = json!(live.sessions.connected_count());
-                Bytes::from(value.to_string())
-            },
-        )
+        let Some(live) = &self.live else {
+            return self.dynamic.clone();
+        };
+        let count = live.sessions.connected_count();
+        if count == 0 {
+            return self.dynamic.clone();
+        }
+
+        if let Some((cached_count, body)) = &*live.rendered.read().unwrap()
+            && *cached_count == count
+        {
+            return body.clone();
+        }
+
+        let mut value = live.dynamic.clone();
+        value["clients"] = json!(count);
+        let body = Bytes::from(value.to_string());
+        *live.rendered.write().unwrap() = Some((count, body.clone()));
+        body
+    }
+
+    pub(super) fn fallback_data(&self) -> Value {
+        let json_value = |body: Bytes| serde_json::from_slice::<Value>(&body).expect("status JSON");
+        json!({
+            "info": json_value(self.info.clone()),
+            "dynamic": json_value(self.dynamic()),
+            "players": json_value(self.players(&HeaderMap::new(), &Uri::from_static("/players.json"))),
+        })
     }
 
     fn players(&self, headers: &HeaderMap, uri: &Uri) -> Bytes {
@@ -365,10 +394,9 @@ mod tests {
             json!([{ "id": 0, "name": "Player", "identifiers": [],
                 "endpoint": "127.0.0.1", "ping": 0 }])
         );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&responses.dynamic())?["clients"],
-            1
-        );
+        let dynamic = responses.dynamic();
+        assert_eq!(serde_json::from_slice::<Value>(&dynamic)?["clients"], 1);
+        assert_eq!(responses.dynamic().as_ptr(), dynamic.as_ptr());
         assert!(
             discovery
                 .response(b"\xff\xff\xff\xffgetinfo xyz")
@@ -376,7 +404,22 @@ mod tests {
                 .windows(b"\\clients\\1\\challenge".len())
                 .any(|field| field == b"\\clients\\1\\challenge")
         );
+        let second_peer: SocketAddr = "127.0.0.1:30122".parse()?;
+        let token = sessions
+            .admit(second_peer.ip(), 43, "Second".into())
+            .unwrap();
+        let (second_id, _) = sessions.connect(second_peer, "43", &token).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&responses.dynamic())?["clients"],
+            2
+        );
+        sessions.disconnect(second_peer, second_id);
+        assert_eq!(responses.dynamic(), dynamic);
         sessions.disconnect(peer, id);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&responses.dynamic())?["clients"],
+            0
+        );
         assert_eq!(responses.players(&headers, &uri), "[]");
         Ok(())
     }

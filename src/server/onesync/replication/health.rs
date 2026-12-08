@@ -1,6 +1,6 @@
 use super::{Bits, Health};
 
-pub(super) fn ped(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
+pub(super) fn ped(mut bits: Bits<'_>, previous: Health, wide_field: usize) -> Option<Health> {
     let fine = bits.read(1)? != 0;
     let maximum = if bits.read(1)? != 0 {
         bits.read(14)? as i32
@@ -17,20 +17,20 @@ pub(super) fn ped(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
         current
     };
     let armour = if bits.read(1)? == 0 {
-        bits.read(13)? as i32
+        bits.read(wide_field)? as i32
     } else {
         0
     };
     let use_default = bits.read(1)? != 0;
     let has_override = bits.read(1)? != 0;
     if has_override {
-        bits.read(13)?;
+        bits.read(wide_field)?;
     }
     if !use_default {
-        bits.read(13)?;
+        bits.read(wide_field)?;
     }
     let damage_source = if bits.read(1)? != 0 {
-        bits.read(13)? as u16
+        bits.read(wide_field)? as u16
     } else {
         0
     };
@@ -45,7 +45,7 @@ pub(super) fn ped(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
     })
 }
 
-pub(super) fn vehicle(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
+pub(super) fn vehicle(mut bits: Bits<'_>, previous: Health, wide_field: usize) -> Option<Health> {
     bits.read(2)?;
     let engine_damaged = bits.read(1)? != 0;
     let tank_damaged = bits.read(1)? != 0;
@@ -93,7 +93,7 @@ pub(super) fn vehicle(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
     } else {
         1000
     };
-    let repairs = vehicle_repairs(&mut bits).unwrap_or(previous.repairs);
+    let repairs = vehicle_repairs(&mut bits, wide_field).unwrap_or(previous.repairs);
     Some(Health {
         current,
         engine,
@@ -106,9 +106,9 @@ pub(super) fn vehicle(mut bits: Bits<'_>, previous: Health) -> Option<Health> {
     })
 }
 
-fn vehicle_repairs(bits: &mut Bits<'_>) -> Option<u8> {
+fn vehicle_repairs(bits: &mut Bits<'_>, wide_field: usize) -> Option<u8> {
     if bits.read(1)? != 0 {
-        bits.skip(13 + 32)?;
+        bits.skip(wide_field + 32)?;
     }
     bits.skip(4)?;
     Some(bits.read(4)? as u8)

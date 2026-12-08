@@ -30,6 +30,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("fileserver_add", 2),
     ("fileserver_list", 0),
     ("fileserver_remove", 1),
+    ("heartbeat", 0),
     ("list_aces", 0),
     ("list_principals", 0),
     ("profiler", 1),
@@ -75,6 +76,7 @@ pub(super) struct Administration {
     contexts: RefCell<Vec<Vec<String>>>,
     effects: RefCell<VecDeque<Effect>>,
     player_output: RefCell<Option<String>>,
+    pub(super) console: super::natives::console_output::ConsoleOutput,
 }
 
 impl Administration {
@@ -96,6 +98,7 @@ impl Administration {
             contexts: RefCell::default(),
             effects: RefCell::default(),
             player_output: RefCell::default(),
+            console: super::natives::console_output::ConsoleOutput::default(),
         }
     }
 
@@ -141,6 +144,7 @@ impl Administration {
     }
 
     pub(super) fn unregister(&self, resource: &str) {
+        self.console.remove_resource(resource);
         let mut acl = self.acl.borrow_mut();
         let owner = format!("resource.{resource}");
         self.registered.borrow_mut().retain(|key, entry| {
@@ -192,7 +196,10 @@ impl Administration {
     }
 
     fn player_principals(&self, id: u16) -> Option<Vec<String>> {
-        let identifier = self.sessions.as_ref()?.player_ip_identifier(id)?;
+        let identifier = self
+            .sessions
+            .as_ref()?
+            .player_ip_identifier(u32::from(id))?;
         Some(vec![
             format!("identifier.{identifier}"),
             format!("player.{id}"),
@@ -257,6 +264,8 @@ impl Administration {
     fn diagnostic(&self, text: &str) {
         if !self.capture_print(text) {
             eprint!("{text}");
+            self.console
+                .record(&self.references, "cmd", text.as_bytes());
         }
     }
 
@@ -387,6 +396,11 @@ impl Administration {
                         print!("{line}");
                     }
                 }
+            }
+            ("heartbeat", []) => {
+                StartupState::read(&self.state)
+                    .listing_refresh
+                    .send_replace(());
             }
             ("quit", [] | [""]) => self.queue(Effect::Quit("Quit command executed.".to_owned())),
             ("quit", [reason]) => self.queue(Effect::Quit((*reason).to_owned())),

@@ -2,9 +2,11 @@ mod administration;
 mod arguments;
 pub(super) mod build_tasks;
 pub(super) mod colshapes;
+pub(super) mod console_output;
 pub(super) mod convar_listeners;
 mod convars;
 mod entities;
+mod entity_rpc;
 pub(super) mod events;
 pub(super) mod http;
 mod invoke;
@@ -21,6 +23,7 @@ mod runtime;
 mod script_host_tests;
 pub(super) mod stack_trace;
 pub(super) mod state_bags;
+mod structured_trace;
 pub(super) mod vectors;
 
 use std::{collections::BTreeMap, rc::Rc};
@@ -44,7 +47,7 @@ pub(super) fn register(
     let hash_text = runtime::register(lua, &globals)?;
     profiler::register(lua, &globals, resource, &state)?;
     let writes = convars::Writes::new(
-        state,
+        state.clone(),
         resource,
         Rc::clone(&resources.convar_listeners),
         Rc::clone(&resources.references),
@@ -57,9 +60,10 @@ pub(super) fn register(
         resource,
         &resources.events,
         resources.server_events.clone(),
+        state,
     )?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
-    let polygon_raw = colshapes::register(lua, &globals, &resources.shapes)?;
+    let polygon_raw = colshapes::register(lua, &globals, &resources.shapes, resource)?;
     players::register(lua, &globals, &resources.players)?;
     let mut raw_bindings = entities::register(lua, &globals, &resources, resource)?;
     raw_bindings.extend(outbound_http::register(
@@ -78,6 +82,7 @@ pub(super) fn register(
     )?;
     kvp::register(lua, &globals, resource, kvp_store)?;
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
+    let structured_trace_raw = structured_trace::register(lua, &globals, resource)?;
     direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
     direct.raw_set(0x4039_b485_i64, resource_state)?;
     let definition = resources.exact(resource).expect("registered resource");
@@ -90,7 +95,7 @@ pub(super) fn register(
         &resources.references,
     )?;
     let [(_, get_reference), ..] = &reference_helpers;
-    let register_command_raw =
+    let (register_command_raw, register_console_raw) =
         administration::register(lua, &globals, resource, &resources, get_reference)?;
     let http_raw = http::register(
         lua,
@@ -126,9 +131,11 @@ pub(super) fn register(
     raw_bindings.extend([
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
+        (structured_trace::HASH, structured_trace_raw),
         (convar_listeners::ADD_HASH, add_listener_raw),
         (build_tasks::HASH, build_factory_raw),
         (administration::REGISTER, register_command_raw),
+        (administration::CONSOLE_LISTENER, register_console_raw),
         (http::HASH, http_raw),
         (state_bags::ADD_HANDLER, add_bag_handler_raw),
     ]);
@@ -160,19 +167,40 @@ mod tests {
                     .context("invalid native inventory row")
             })
             .collect::<Result<BTreeSet<_>>>()?;
-        let mut checklist = include_str!("../../TODO.md").lines();
+        let bindings = |document: &str, marker: &str| -> Result<BTreeSet<String>> {
+            let mut checklist = document.lines();
+            ensure!(
+                checklist.any(|line| line == "## Native-by-native checklist"),
+                "native checklist section is missing"
+            );
+            let mut names = BTreeSet::new();
+            for name in checklist
+                .take_while(|line| *line != "### Lua aliases")
+                .filter_map(|line| {
+                    line.strip_prefix(marker)?
+                        .strip_prefix('`')?
+                        .strip_suffix('`')
+                })
+            {
+                ensure!(names.insert(name.to_owned()), "duplicate native: {name}");
+            }
+            Ok(names)
+        };
+        let checked = bindings(include_str!("../../DONE.md"), "- [x] ")?;
+        let pending = bindings(include_str!("../../TODO.md"), "- [ ] ")?;
         ensure!(
-            checklist.any(|line| line == "## Native-by-native checklist"),
-            "native checklist section is missing"
+            checked.is_disjoint(&pending),
+            "native listed in TODO and DONE"
         );
-        let checked = checklist
-            .take_while(|line| *line != "### Lua aliases")
-            .filter_map(|line| line.strip_prefix("- [x] `")?.strip_suffix('`'))
+        let listed = checked
+            .union(&pending)
+            .map(String::as_str)
             .collect::<BTreeSet<_>>();
         ensure!(
-            checked.is_subset(&inventory),
-            "checked names absent from the canonical inventory: {:?}",
-            checked.difference(&inventory).collect::<Vec<_>>()
+            listed == inventory,
+            "missing inventory names: {:?}; unknown names: {:?}",
+            inventory.difference(&listed).collect::<Vec<_>>(),
+            listed.difference(&inventory).collect::<Vec<_>>()
         );
 
         let directory = tempfile::tempdir()?;
@@ -197,7 +225,7 @@ mod tests {
         let mut registered = BTreeSet::new();
         for name in inventory {
             if matches!(globals.get::<Value>(name)?, Value::Function(_)) {
-                registered.insert(name);
+                registered.insert(name.to_owned());
             }
         }
         ensure!(

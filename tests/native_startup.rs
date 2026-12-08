@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
+use sha1::{Digest, Sha1};
 
 const COMPLETION_GROUPS: [&str; 6] = [
     "IsDuplicityVersion, GetGameName, GetHashKey",
@@ -217,6 +218,48 @@ fn check_reference_records(
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn starts_the_live_network_event_probe_and_compiles_its_client_script() -> Result<()> {
+    mlua::Lua::new()
+        .load(include_str!("fixtures/onesync_network_events/client.lua"))
+        .set_name("network event probe client")
+        .into_function()?;
+    check_reference_records(
+        "network-event-probe.toml",
+        "NETWORK-PROBE|",
+        "NETWORK-PROBE|ready|true",
+        &[],
+    )
+}
+
+#[test]
+fn starts_the_live_state_bag_probe_and_compiles_its_client_script() -> Result<()> {
+    mlua::Lua::new()
+        .load(include_str!("fixtures/onesync-state-bags/client.lua"))
+        .set_name("state bag probe client")
+        .into_function()?;
+    check_reference_records(
+        "state-bag-probe.toml",
+        "STATE-BAG-PROBE|",
+        "STATE-BAG-PROBE|ready",
+        &[],
+    )
+}
+
+#[test]
+fn matches_stock_structured_trace_lua_results_without_a_listener() -> Result<()> {
+    check_reference_records(
+        "structured-trace.toml",
+        "STRUCTURED-PROBE|",
+        include_str!("fixtures/structured-trace-stock.txt"),
+        &[
+            "PRINT_STRUCTURED_TRACE failed:",
+            "native 0000000090892ded: Argument at index 0 was null.",
+            "native 0000000090892ded: arg[0]: expected pointer, got non-zero integer",
+        ],
+    )
 }
 
 #[test]
@@ -605,7 +648,137 @@ fn verify_client_entry_points(address: SocketAddr, dynamic: &Value) -> Result<()
 }
 
 #[test]
+fn streams_connection_deferrals_and_releases_abandoned_requests() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    for (name, script) in [
+        (
+            "primary",
+            include_str!("fixtures/player_connecting/primary/server.lua"),
+        ),
+        (
+            "secondary",
+            include_str!("fixtures/player_connecting/secondary/server.lua"),
+        ),
+    ] {
+        let resource = directory.path().join("resources").join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'\n",
+        )?;
+        fs::write(resource.join("server.lua"), script)?;
+    }
+    let config = directory.path().join("server.toml");
+    fs::write(
+        &config,
+        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nstart_resources = ['primary', 'secondary']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let form = |name, guid| {
+        format!("method=initConnect&name={name}&guid={guid}&protocol=12&gameName=gta5")
+    };
+    let post = |name, guid| -> Result<Vec<Value>> {
+        let (status, body) = request_http(address, "POST", "/client", "", &form(name, guid))?;
+        ensure!(status == 200);
+        std::str::from_utf8(&body)?
+            .lines()
+            .map(|line| Ok(serde_json::from_str(line)?))
+            .collect()
+    };
+
+    let denied = post("Denied", 41)?;
+    assert_eq!(
+        denied,
+        [serde_json::json!({"error": "Fixture refused this connection."})]
+    );
+    let deferred = post("DeferredDenied", 42)?;
+    assert_eq!(
+        deferred.last().unwrap()["error"],
+        "Deferred fixture refusal."
+    );
+    assert_eq!(deferred[0]["deferVersion"], 2);
+    assert!(deferred.iter().all(|record| record["token"].is_null()));
+    let accepted = post("Combined", 43)?;
+    let (final_reply, progress) = accepted
+        .split_last()
+        .context("missing admission response")?;
+    assert_eq!(progress.len(), 4);
+    assert!(
+        progress
+            .iter()
+            .all(|frame| frame["defer"] == true && frame["token"].is_null())
+    );
+    assert_eq!(
+        progress[0]["message"],
+        "primary: Deferring connection...\nsecondary: Deferring connection...\n"
+    );
+    assert_eq!(
+        progress.last().unwrap()["message"],
+        "secondary: Checking secondary\n"
+    );
+    assert_eq!(final_reply["handover"]["fixture"]["mode"], "deferred");
+    assert_eq!(final_reply["handover"]["secondary"], 42);
+    assert!(
+        final_reply["token"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty())
+    );
+
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let abandoned = form("Abandoned", 44);
+    write!(
+        stream,
+        "POST /client HTTP/1.0\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n{abandoned}",
+        abandoned.len()
+    )?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        ensure!(std::io::BufRead::read_line(&mut reader, &mut line)? > 0);
+        if line.contains("Deferring connection...") {
+            break;
+        }
+    }
+    drop(reader);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let response = post("Denied", 44)?;
+        if response == denied {
+            break;
+        }
+        ensure!(response[0]["error"] == "A client with this GUID already has a session.");
+        ensure!(
+            Instant::now() < deadline,
+            "abandoned HTTP request still owns the temporary player"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(read_status_json(address, "/dynamic.json")?["clients"], 0);
+    Ok(())
+}
+
+#[test]
 fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
+    let digest = |bytes: &[u8]| -> String {
+        Sha1::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
     let directory = tempfile::tempdir()?;
     let assets = directory.path().join("resources/local_clothing");
     fs::create_dir_all(assets.join("stream"))?;
@@ -767,6 +940,9 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     for (index, (name, expected)) in streams.into_iter().enumerate() {
         let entry = &custom["streamFiles"][name];
         ensure!(entry["size"] == expected.len() && entry["rscPagesPhysical"] == index + 3);
+        ensure!(entry["rscFlags"] == expected.len());
+        ensure!(entry["rscVersion"] == index + 1 && entry["e"] == false);
+        ensure!(entry["hash"] == digest(expected));
         let (status, bytes) = request_http(
             address,
             "GET",
@@ -820,6 +996,9 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     }
     let updated_apparel = b"<ShopPedApparel>updated</ShopPedApparel>";
     fs::write(assets.join("data/clothing.meta"), updated_apparel)?;
+    let updated_stream = b"RSC7\x07\0\0\0\x08\0\0\0\x09\0\0\0new";
+    fs::write(assets.join("stream/local_top.ytd"), updated_stream)?;
+    fs::remove_file(assets.join("stream/local_top.ydd"))?;
     let input = server.0.stdin.as_mut().context("missing console input")?;
     writeln!(input, "refresh; restart local_clothing")?;
     let deadline = Instant::now() + STARTUP_TIMEOUT;
@@ -836,6 +1015,29 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         if advertised["files"]["resource.rpf"].is_string() && advertised["files"] != custom["files"]
         {
             ensure!(advertised["fileServer"] == "https://live.example.test/files");
+            let stream = &advertised["streamFiles"]["local_top.ytd"];
+            ensure!(stream["hash"] == digest(updated_stream));
+            ensure!(stream["rscVersion"] == 7 && stream["rscPagesPhysical"] == 9);
+            ensure!(advertised["streamFiles"].get("local_top.ydd").is_none());
+            ensure!(
+                request_http(
+                    address,
+                    "GET",
+                    "/files/local_clothing/local_top.ytd",
+                    &token_header,
+                    ""
+                )? == (200, updated_stream.to_vec())
+            );
+            ensure!(
+                request_http(
+                    address,
+                    "GET",
+                    "/files/local_clothing/local_top.ydd",
+                    &token_header,
+                    ""
+                )?
+                .0 == 404
+            );
             let (status, archive) = request_http(
                 address,
                 "GET",
@@ -854,6 +1056,70 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
         ensure!(
             Instant::now() < deadline,
             "archive did not refresh: {updated}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
+fn serves_resource_http_through_the_script_vm() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/http_fixture");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        include_str!("fixtures/resource-http/probe.lua"),
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['http_fixture']\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let (status, body) = request_http(
+        address,
+        "GET",
+        "/http_fixture/nested%20path?tag=1",
+        "x-fixture: value\r\n",
+        "",
+    )?;
+    ensure!(status == 201 && body == b"GET|/nested%20path?tag=1|value|true");
+    let (status, body) = request_http(address, "POST", "/http_fixture/binary", "", "a\0b")?;
+    ensure!(status == 202 && body == b"string|610062");
+    let (status, body) = request_http(
+        address,
+        "POST",
+        "/http_fixture/callback-registration",
+        "",
+        "registered",
+    )?;
+    ensure!(status == 200 && body == b"registered");
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(input, "stop http_fixture")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(address, "GET", "/http_fixture/after-stop", "", "")?;
+        if status == 404 {
+            ensure!(body == b"Route /http_fixture/after-stop not found.");
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "resource HTTP endpoint survived stop"
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -933,21 +1199,28 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
 }
 
 #[test]
-fn serves_resource_http_through_the_script_vm() -> Result<()> {
+fn matches_stock_console_output_and_listener_cleanup() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let resource = directory.path().join("resources/http_fixture");
-    fs::create_dir_all(&resource)?;
-    fs::write(
-        resource.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
-    )?;
-    fs::write(
-        resource.join("probe.lua"),
-        include_str!("fixtures/resource-http/probe.lua"),
-    )?;
+    for (name, manifest, script) in [
+        (
+            "console_probe",
+            include_str!("fixtures/console_output/console_probe/fxmanifest.lua"),
+            include_str!("fixtures/console_output/console_probe/server.lua"),
+        ),
+        (
+            "console_watch",
+            include_str!("fixtures/console_output/console_watch/fxmanifest.lua"),
+            include_str!("fixtures/console_output/console_watch/server.lua"),
+        ),
+    ] {
+        let resource = directory.path().join("resources").join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(resource.join("fxmanifest.lua"), manifest)?;
+        fs::write(resource.join("server.lua"), script)?;
+    }
     fs::write(
         directory.path().join("server.toml"),
-        "bind = '127.0.0.1:0'\nstart_resources = ['http_fixture']\n",
+        "bind = '127.0.0.1:0'\nstart_resources = ['console_probe', 'console_watch']\n",
     )?;
     let log_path = directory.path().join("stdout.log");
     let log = File::create(&log_path)?;
@@ -959,112 +1232,27 @@ fn serves_resource_http_through_the_script_vm() -> Result<()> {
             .stderr(log)
             .spawn()?,
     );
-    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
-    let (status, body) = request_http(
-        address,
-        "GET",
-        "/http_fixture/nested%20path?tag=1",
-        "x-fixture: value\r\n",
-        "",
-    )?;
-    ensure!(status == 201 && body == b"GET|/nested%20path?tag=1|value|true");
-    let (status, body) = request_http(address, "POST", "/http_fixture/binary", "", "a\0b")?;
-    ensure!(status == 202 && body == b"string|610062");
-    let input = server.0.stdin.as_mut().context("missing console input")?;
-    writeln!(input, "stop http_fixture")?;
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
-    loop {
-        let (status, body) = request_http(address, "GET", "/http_fixture/after-stop", "", "")?;
-        if status == 404 {
-            ensure!(body == b"Route /http_fixture/after-stop not found.");
-            break;
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "resource HTTP endpoint survived stop"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
-    Ok(())
-}
-
-#[test]
-fn exposes_live_tick_metrics_and_keeps_credentials_private() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let resource = directory.path().join("resources/perf_fixture");
-    fs::create_dir_all(&resource)?;
-    fs::write(
-        resource.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
-    )?;
-    fs::write(
-        resource.join("probe.lua"),
-        r#"
-assert(GetConvar('sv_prometheusBasicAuthUser', 'hidden') == 'hidden')
-assert(GetConvar('sv_prometheusBasicAuthPassword', 'hidden') == 'hidden')
-print('PERF_CREDENTIALS_HIDDEN')
-CreateThread(function()
-    while true do Wait(0) end
-end)
-"#,
-    )?;
-    fs::write(
-        directory.path().join("server.toml"),
-        "bind = '127.0.0.1:0'\nstart_resources = ['perf_fixture']\n\
-         [convars]\nsv_prometheusBasicAuthUser = 'fixture'\n\
-         sv_prometheusBasicAuthPassword = 'first'\n",
-    )?;
-    let log_path = directory.path().join("stdout.log");
-    let log = File::create(&log_path)?;
-    let mut server = ServerProcess(
-        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
-            .current_dir(directory.path())
-            .stdin(Stdio::piped())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .spawn()?,
-    );
-    let (address, _) =
-        wait_for_startup_listener(&mut server.0, &log_path, &["PERF_CREDENTIALS_HIDDEN"])?;
-    let initial = "Authorization: Basic Zml4dHVyZTpmaXJzdA==\r\n";
-    let rotated = "Authorization: Basic Zml4dHVyZTpzZWNvbmQ=\r\n";
-    assert_eq!(
-        request_http(address, "GET", "/perf", "", "")?,
-        (401, b"Unauthorized.".to_vec()),
-    );
-    assert_eq!(request_http(address, "GET", "/perf", rotated, "")?.0, 401);
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
-    loop {
-        let (status, body) = request_http(address, "GET", "/perf", initial, "")?;
-        assert_eq!(status, 200);
-        let body = String::from_utf8(body)?;
-        if body.contains("resourceTickTime_count{resource=\"perf_fixture\"}") {
-            assert!(body.contains("# TYPE tickTime histogram"));
-            assert!(body.contains("tickTime_bucket{name=\"svMain\",le=\"+Inf\"}"));
-            break;
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "Lua tick histogram did not appear"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
-    let input = server.0.stdin.as_mut().context("missing console input")?;
-    writeln!(input, "set sv_prometheusBasicAuthPassword second")?;
-    writeln!(input, "stop perf_fixture")?;
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
-    loop {
-        let (status, body) = request_http(address, "GET", "/perf", rotated, "")?;
-        if status == 200 && !String::from_utf8(body)?.contains("resourceTickTime_count") {
-            assert_eq!(request_http(address, "GET", "/perf", initial, "")?.0, 401);
-            break;
-        }
-        ensure!(Instant::now() < deadline, "metrics state did not update");
-        thread::sleep(Duration::from_millis(20));
-    }
-    let info = read_status_json(address, "/info.json")?;
-    assert!(info["vars"].get("sv_prometheusBasicAuthUser").is_none());
-    assert!(info["vars"].get("sv_prometheusBasicAuthPassword").is_none());
+    let expected = [
+        "CONSOLE-PROBE|ready",
+        "CONSOLE-PROBE|register|false",
+        "CONSOLE-PROBE|register-hash|false",
+        "CONSOLE-PROBE|named|script:console_probe|before",
+        "CONSOLE-PROBE|hash|script:console_probe|before",
+        "CONSOLE-PROBE|buffer|before|false|true",
+        "CONSOLE-PROBE|buffer|after|true|true",
+    ];
+    wait_for_startup_listener(&mut server.0, &log_path, &expected[..3])?;
+    let mut input = server.0.stdin.take().context("missing console input")?;
+    writeln!(input, "console_fixture_emit before")?;
+    wait_for_startup_listener(&mut server.0, &log_path, &expected[3..6])?;
+    writeln!(input, "stop console_watch")?;
+    writeln!(input, "console_fixture_emit after")?;
+    let (_, output) = wait_for_startup_listener(&mut server.0, &log_path, &expected[6..])?;
+    let records: Vec<_> = output
+        .lines()
+        .filter(|line| line.starts_with("CONSOLE-PROBE|"))
+        .collect();
+    assert_eq!(records, expected);
     Ok(())
 }
 
@@ -1151,6 +1339,86 @@ fn captures_and_exports_lua_resource_profile() -> Result<()> {
         ("tick (profiler_fixture)", "E"),
     ];
     ensure!(spans.windows(nested.len()).any(|window| window == nested));
+    Ok(())
+}
+
+#[test]
+fn exposes_live_tick_metrics_and_keeps_credentials_private() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/perf_fixture");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        r#"
+assert(GetConvar('sv_prometheusBasicAuthUser', 'hidden') == 'hidden')
+assert(GetConvar('sv_prometheusBasicAuthPassword', 'hidden') == 'hidden')
+print('PERF_CREDENTIALS_HIDDEN')
+CreateThread(function()
+    while true do Wait(0) end
+end)
+"#,
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['perf_fixture']\n\
+         [convars]\nsv_prometheusBasicAuthUser = 'fixture'\n\
+         sv_prometheusBasicAuthPassword = 'first'\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) =
+        wait_for_startup_listener(&mut server.0, &log_path, &["PERF_CREDENTIALS_HIDDEN"])?;
+    let initial = "Authorization: Basic Zml4dHVyZTpmaXJzdA==\r\n";
+    let rotated = "Authorization: Basic Zml4dHVyZTpzZWNvbmQ=\r\n";
+    assert_eq!(
+        request_http(address, "GET", "/perf", "", "")?,
+        (401, b"Unauthorized.".to_vec()),
+    );
+    assert_eq!(request_http(address, "GET", "/perf", rotated, "")?.0, 401);
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(address, "GET", "/perf", initial, "")?;
+        assert_eq!(status, 200);
+        let body = String::from_utf8(body)?;
+        if body.contains("resourceTickTime_count{resource=\"perf_fixture\"}") {
+            assert!(body.contains("# TYPE tickTime histogram"));
+            assert!(body.contains("tickTime_bucket{name=\"svMain\",le=\"+Inf\"}"));
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Lua tick histogram did not appear"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    writeln!(input, "set sv_prometheusBasicAuthPassword second")?;
+    writeln!(input, "stop perf_fixture")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(address, "GET", "/perf", rotated, "")?;
+        if status == 200 && !String::from_utf8(body)?.contains("resourceTickTime_count") {
+            assert_eq!(request_http(address, "GET", "/perf", initial, "")?.0, 401);
+            break;
+        }
+        ensure!(Instant::now() < deadline, "metrics state did not update");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let info = read_status_json(address, "/info.json")?;
+    assert!(info["vars"].get("sv_prometheusBasicAuthUser").is_none());
+    assert!(info["vars"].get("sv_prometheusBasicAuthPassword").is_none());
     Ok(())
 }
 

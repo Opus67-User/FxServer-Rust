@@ -1,10 +1,13 @@
 use std::{
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
 };
 
 use crate::{hash::rage_hash, resources::RegistryOrder};
+
+use super::voice::Voice;
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
@@ -13,11 +16,14 @@ const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) struct Sessions {
     capacity: u16,
     entries: Arc<Mutex<Registry>>,
+    voice: Option<Voice>,
 }
 
 struct Registry {
     slots: Vec<Option<Session>>,
     order: RegistryOrder,
+    connecting: HashMap<u32, ConnectingPlayer>,
+    next_temporary_id: u32,
 }
 
 impl Registry {
@@ -28,6 +34,29 @@ impl Registry {
     }
 }
 
+struct ConnectingPlayer {
+    card_token: String,
+    guid: u64,
+    name: String,
+    ip: IpAddr,
+}
+
+pub(super) struct ConnectingPlayerGuard {
+    entries: Arc<Mutex<Registry>>,
+    pub(super) id: u32,
+    pub(super) card_token: String,
+}
+
+impl Drop for ConnectingPlayerGuard {
+    fn drop(&mut self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .connecting
+            .remove(&self.id);
+    }
+}
+
 struct Session {
     ip: IpAddr,
     guid: u64,
@@ -35,6 +64,7 @@ struct Session {
     token: String,
     token_hash: u32,
     peer: Option<SocketAddr>,
+    temporary_id: Option<u32>,
     first_seen: Instant,
     last_seen: Instant,
     ping_ms: i32,
@@ -68,19 +98,92 @@ impl Sessions {
                     .take(usize::from(capacity))
                     .collect(),
                 order: RegistryOrder::new(),
+                connecting: HashMap::new(),
+                next_temporary_id: 0x1_0000,
             })),
+            voice: None,
         }
+    }
+
+    pub(super) fn with_voice(mut self, voice: Option<Voice>) -> Self {
+        self.voice = voice;
+        self
+    }
+
+    pub(crate) fn voice(&self) -> Option<&Voice> {
+        self.voice.as_ref()
+    }
+
+    pub(super) fn voice_snapshot(&self, id: u16, ip: IpAddr, name: &str) -> Option<PlayerSnapshot> {
+        self.connected_player(id, |session| {
+            (session.ip == ip.to_canonical() && session.name == name).then(|| PlayerSnapshot {
+                id,
+                lifetime: Arc::downgrade(&session.lifetime),
+            })
+        })?
     }
 
     pub(super) fn capacity(&self) -> u16 {
         self.capacity
     }
 
+    pub(super) fn reserve_connecting(
+        &self,
+        ip: IpAddr,
+        guid: u64,
+        name: String,
+    ) -> Result<ConnectingPlayerGuard, &'static str> {
+        let mut entries = self.live_entries();
+        if entries.connecting.values().any(|entry| entry.guid == guid) {
+            return Err("A client with this GUID already has a session.");
+        }
+        if entries.connecting.len() >= usize::from(self.capacity) {
+            return Err("The local game server is full.");
+        }
+        let id = entries.next_temporary_id;
+        entries.next_temporary_id = id.checked_add(1).ok_or("Temporary player IDs exhausted.")?;
+        let card_token = generate_token().ok_or("Could not create a card token.")?;
+        entries.connecting.insert(
+            id,
+            ConnectingPlayer {
+                guid,
+                name,
+                ip,
+                card_token: card_token.clone(),
+            },
+        );
+        Ok(ConnectingPlayerGuard {
+            entries: Arc::clone(&self.entries),
+            id,
+            card_token,
+        })
+    }
+
+    pub(super) fn card_source(&self, ip: IpAddr, token: &str) -> Option<u32> {
+        self.live_entries()
+            .connecting
+            .iter()
+            .find_map(|(&id, player)| {
+                (player.ip == ip.to_canonical() && player.card_token == token).then_some(id)
+            })
+    }
+
+    #[cfg(test)]
     pub(super) fn admit(
         &self,
         ip: IpAddr,
         guid: u64,
         name: String,
+    ) -> Result<String, &'static str> {
+        self.admit_with_source(ip, guid, name, None)
+    }
+
+    pub(super) fn admit_with_source(
+        &self,
+        ip: IpAddr,
+        guid: u64,
+        name: String,
+        reservation: Option<&ConnectingPlayerGuard>,
     ) -> Result<String, &'static str> {
         let ip = ip.to_canonical();
         if !ip.is_loopback() {
@@ -106,7 +209,10 @@ impl Sessions {
         };
 
         for _ in 0..8 {
-            let token = generate_token().ok_or("Could not create a connection token.")?;
+            let token = reservation
+                .map(|entry| entry.card_token.clone())
+                .or_else(generate_token)
+                .ok_or("Could not create a connection token.")?;
             let token_hash = rage_hash(token.bytes());
             if entries
                 .slots
@@ -128,6 +234,7 @@ impl Sessions {
                 token: token.clone(),
                 token_hash,
                 peer: None,
+                temporary_id: reservation.map(|entry| entry.id),
                 first_seen: now,
                 last_seen: now,
                 ping_ms: -1,
@@ -161,19 +268,34 @@ impl Sessions {
         authorized
     }
 
+    #[cfg(test)]
     pub(super) fn connect(
         &self,
         peer: SocketAddr,
         guid: &str,
         token: &str,
     ) -> Option<(u16, String)> {
+        self.connect_session(peer, guid, token)
+            .map(|(id, name, _)| (id, name))
+    }
+
+    pub(super) fn connect_session(
+        &self,
+        peer: SocketAddr,
+        guid: &str,
+        token: &str,
+    ) -> Option<(u16, String, Option<u32>)> {
         let mut entries = self.live_entries();
         let (index, session) = match_session(&mut entries.slots, peer, guid, token)?;
         let now = Instant::now();
         session.peer = Some(peer);
         session.last_seen = now;
         session.expires = now + CONNECTED_TIMEOUT;
-        Some((player_id(index), session.name.clone()))
+        Some((
+            player_id(index),
+            session.name.clone(),
+            session.temporary_id.take(),
+        ))
     }
 
     pub(super) fn validate_pending(&self, peer: SocketAddr, guid: &str, token: &str) -> bool {
@@ -312,27 +434,39 @@ impl Sessions {
             .collect()
     }
 
-    pub(crate) fn player_name(&self, id: u16) -> Option<String> {
-        self.connected_player(id, |session| session.name.clone())
+    pub(crate) fn player_name(&self, id: u32) -> Option<String> {
+        u16::try_from(id)
+            .ok()
+            .and_then(|id| self.connected_player(id, |session| session.name.clone()))
+            .or_else(|| self.connecting_player(id, |entry| entry.name.clone()))
     }
 
     pub(crate) fn has_player(&self, id: u16) -> bool {
         self.connected_player(id, |_| ()).is_some()
     }
 
-    pub(crate) fn player_guid(&self, id: u16) -> Option<String> {
-        self.connected_player(id, |session| session.guid.to_string())
+    pub(crate) fn player_guid(&self, id: u32) -> Option<String> {
+        u16::try_from(id)
+            .ok()
+            .and_then(|id| self.connected_player(id, |session| session.guid.to_string()))
+            .or_else(|| self.connecting_player(id, |entry| entry.guid.to_string()))
     }
 
-    pub(crate) fn player_endpoint(&self, id: u16) -> Option<String> {
-        self.connected_player(id, |session| session.ip.to_string())
+    pub(crate) fn player_endpoint(&self, id: u32) -> Option<String> {
+        u16::try_from(id)
+            .ok()
+            .and_then(|id| self.connected_player(id, |session| session.ip.to_string()))
+            .or_else(|| self.connecting_player(id, |entry| entry.ip.to_string()))
     }
 
-    pub(crate) fn player_ip_identifier(&self, id: u16) -> Option<String> {
-        self.connected_player(id, |session| format!("ip:{}", session.ip))
+    pub(crate) fn player_ip_identifier(&self, id: u32) -> Option<String> {
+        u16::try_from(id)
+            .ok()
+            .and_then(|id| self.connected_player(id, |session| format!("ip:{}", session.ip)))
+            .or_else(|| self.connecting_player(id, |entry| format!("ip:{}", entry.ip)))
     }
 
-    pub(super) fn command_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
+    pub(super) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
         self.connected_player(id, |session| PlayerSnapshot {
             id,
             lifetime: Arc::downgrade(&session.lifetime),
@@ -363,6 +497,21 @@ impl Sessions {
         })
     }
 
+    fn connecting_player<T>(
+        &self,
+        id: u32,
+        read: impl FnOnce(&ConnectingPlayer) -> T,
+    ) -> Option<T> {
+        if id < 0x1_0000 {
+            return None;
+        }
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.connecting.get(&id).map(read)
+    }
+
     fn connected_player<T>(&self, id: u16, read: impl FnOnce(&Session) -> T) -> Option<T> {
         let index = usize::from(id.checked_sub(1)?);
         let entries = self.live_entries();
@@ -376,7 +525,7 @@ impl Sessions {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
-        let Registry { slots, order } = &mut *entries;
+        let Registry { slots, order, .. } = &mut *entries;
         for slot in slots {
             if slot.as_ref().is_some_and(|session| session.expires <= now)
                 && let Some(expired) = slot.take()

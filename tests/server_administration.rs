@@ -26,9 +26,14 @@ struct Server {
 
 impl Server {
     fn launch(root: &Path, args: &[&str]) -> Result<Self> {
+        Self::launch_with_env(root, args, &[])
+    }
+
+    fn launch_with_env(root: &Path, args: &[&str], vars: &[(&str, &str)]) -> Result<Self> {
         let log = File::create(root.join("server.log"))?;
         let mut child = Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
             .args(args)
+            .envs(vars.iter().copied())
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(log.try_clone()?)
@@ -851,5 +856,75 @@ fn drives_admin_comparison_peer() -> Result<()> {
     }
     player.wait_shutdown("fixture shutdown")?;
     fs::write(directory.join("shutdown-reason"), "fixture shutdown")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn posts_private_listing_heartbeat_with_the_public_status_snapshot() -> Result<()> {
+    use axum::{Router, body::Bytes, http::HeaderMap, routing::post};
+
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let receiver = listener.local_addr()?;
+    let udp = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let udp_receiver = udp.local_addr()?;
+    let (capture, mut requests) = tokio::sync::mpsc::channel(1);
+    let route = post(move |headers: HeaderMap, body: Bytes| async move {
+        let _ = capture.send((headers, body)).await;
+        "{}"
+    });
+    let server =
+        tokio::spawn(
+            async move { axum::serve(listener, Router::new().route("/master", route)).await },
+        );
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("probe.cfg"),
+        format!(
+            "endpoint_add_tcp 127.0.0.1:0\nendpoint_add_udp 127.0.0.1:0\nset sv_master2 http://{receiver}/master\nset sv_master3 {udp_receiver}\nset sv_listingIpOverride 127.0.0.1\nset sv_listingHostOverride localhost.test\nset sv_forceIndirectListing true\nsv_hostname Diagnostics\n",
+        ),
+    )?;
+    let mut child = Server::launch_with_env(
+        root.path(),
+        &["+exec", "probe.cfg"],
+        &[("CFX_LISTING_TOKEN", "fixture-listing-token")],
+    )?;
+    let (headers, body) = tokio::time::timeout(TIMEOUT, requests.recv())
+        .await?
+        .context("listing receiver stopped")?;
+    let payload: Value = serde_json::from_slice(&body)?;
+    let startup = child.wait_for(root.path(), "FxServer-Rust UDP discovery listening")?;
+    let address = addresses(&startup, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp_source = addresses(&startup, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut packet = [0; 128];
+    let (length, from) = tokio::time::timeout(TIMEOUT, udp.recv_from(&mut packet)).await??;
+    assert_eq!(from, udp_source);
+    assert_eq!(&packet[..length], b"\xff\xff\xff\xffheartbeat DarkPlaces\n");
+    assert_eq!(headers["content-type"], "application/json; charset=utf-8");
+    assert_eq!(payload["port"], address.port());
+    assert_eq!(payload["listingToken"], "fixture-listing-token");
+    assert_eq!(payload["ipOverride"], "127.0.0.1");
+    assert_eq!(payload["hostOverride"], "localhost.test");
+    assert_eq!(payload["private"], true);
+    assert_eq!(payload["forceIndirectListing"], true);
+    for (field, route) in [
+        ("info", "/info.json"),
+        ("dynamic", "/dynamic.json"),
+        ("players", "/players.json"),
+    ] {
+        let published = info(address, route, "")?;
+        assert_eq!(payload["fallbackData"][field], published);
+        assert!(!published.to_string().contains("fixture-listing-token"));
+    }
+    child.send("heartbeat")?;
+    let (_, second) = tokio::time::timeout(TIMEOUT, requests.recv())
+        .await?
+        .context("manual heartbeat did not reach the HTTP receiver")?;
+    assert_eq!(serde_json::from_slice::<Value>(&second)?, payload);
+    let (length, from) = tokio::time::timeout(TIMEOUT, udp.recv_from(&mut packet)).await??;
+    assert_eq!(from, udp_source);
+    assert_eq!(&packet[..length], b"\xff\xff\xff\xffheartbeat DarkPlaces\n");
+    child.send("quit")?;
+    assert!(child.exit()?.success());
+    server.abort();
     Ok(())
 }

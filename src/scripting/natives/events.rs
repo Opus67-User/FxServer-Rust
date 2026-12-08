@@ -1,3 +1,5 @@
+mod connection;
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -7,13 +9,20 @@ use std::{
 use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
 use tokio::sync::mpsc;
 
-use crate::server::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent};
+use crate::{
+    config::{SharedStartupState, StartupState},
+    server::{
+        ClientEvent, ConnectionRequest, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD,
+        MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
+    },
+};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use crate::scripting::{InstructionBudget, messagepack, scheduler};
 
 const TRIGGER: u32 = 0x9131_0870;
 const TRIGGER_CLIENT: u32 = 0x2f7a_49e6;
+const TRIGGER_LATENT_CLIENT: u32 = 0x70b3_5890;
 const REGISTER: u32 = 0xd233_a168;
 const VOID_RESULT_SENTINEL: i64 = 0x7fed_cafe;
 const MAX_DISPATCH_DEPTH: usize = 32;
@@ -38,6 +47,7 @@ pub(in crate::scripting) struct Events {
     routes: RefCell<HashMap<Vec<u8>, Vec<Route>>>,
     frames: RefCell<Vec<bool>>,
     last_canceled: Cell<bool>,
+    connecting: RefCell<Vec<Rc<RefCell<connection::Connection>>>>,
 }
 
 impl Events {
@@ -71,6 +81,9 @@ impl Events {
     }
 
     pub(in crate::scripting) fn unregister(&self, resource: &str) {
+        for connection in self.connecting.borrow().iter() {
+            connection.borrow_mut().remove_card_callback(resource);
+        }
         self.routes.borrow_mut().retain(|_, entries| {
             entries.retain(|entry| {
                 if entry.resource.as_ref() != resource {
@@ -132,8 +145,84 @@ impl Events {
     }
 
     pub(in crate::scripting) fn trigger_network(&self, event: &ClientEvent) {
+        if matches!(
+            event.name.as_slice(),
+            b"playerConnecting" | b"playerJoining"
+        ) {
+            return;
+        }
         if let Err(error) = self.dispatch(&event.name, &event.payload, Some(event.source), None) {
             eprintln!("could not dispatch a client resource event: {error:#}");
+        }
+    }
+
+    pub(in crate::scripting) fn trigger_connecting(&self, request: ConnectionRequest) {
+        if request.notices.is_closed() {
+            return;
+        }
+        let name = request.name.clone();
+        let source = request.source;
+        let connection = connection::Connection::new(request);
+        let allowed = self
+            .dispatch_with(b"playerConnecting", true, None, |route| {
+                route.deliver_connecting(source, &name, &connection)
+            })
+            .unwrap_or(false);
+        connection.borrow_mut().dispatched(allowed);
+        if connection.borrow().active() {
+            self.connecting.borrow_mut().push(connection);
+        }
+    }
+
+    pub(in crate::scripting) fn submit_card(&self, source: u32, raw: &str) -> mlua::Result<()> {
+        let callback = self.connecting.borrow().iter().find_map(|connection| {
+            let connection = connection.borrow();
+            (connection.source == source)
+                .then(|| connection.submission_callback())
+                .flatten()
+        });
+        let Some(callback) = callback else {
+            return Ok(());
+        };
+        let Some(lua) = callback.weak_lua().try_upgrade() else {
+            return Ok(());
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return Ok(());
+        };
+        let payload = rmp_serde::to_vec(&(parsed,)).map_err(Error::external)?;
+        let Value::Table(args) = messagepack::unpack(&lua, &payload)? else {
+            return Ok(());
+        };
+        scheduler::run_immediate(&lua, callback.bind((args.raw_get::<Value>(1)?, raw))?)
+    }
+
+    pub(in crate::scripting) fn reap_connections(&self) {
+        self.connecting
+            .borrow_mut()
+            .retain(|connection| connection.borrow().active());
+    }
+
+    pub(in crate::scripting) fn trigger_joining(&self, source: u16, previous: u32) {
+        let event = b"playerJoining";
+        let arguments = rmp_serde::to_vec(&(previous.to_string(),));
+        let result = arguments.map_err(Error::external).and_then(|payload| {
+            self.dispatch_with(event, true, None, |route| {
+                route.deliver_internal(event, &payload, source)
+            })
+        });
+        if let Err(error) = result {
+            eprintln!("could not dispatch playerJoining: {error:#}");
+        }
+    }
+
+    pub(in crate::scripting) fn trigger_game(&self, name: &[u8], arguments: &[u8]) -> bool {
+        match self.trigger(name, arguments) {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                eprintln!("could not dispatch a game event: {error:#}");
+                false
+            }
         }
     }
 
@@ -162,6 +251,18 @@ impl Events {
         source: Option<u16>,
         owner: Option<&str>,
     ) -> mlua::Result<bool> {
+        self.dispatch_with(event, source.is_none(), owner, |route| {
+            route.deliver(event, payload, source)
+        })
+    }
+
+    fn dispatch_with(
+        &self,
+        event: &[u8],
+        local: bool,
+        owner: Option<&str>,
+        deliver: impl Fn(&Route) -> mlua::Result<()>,
+    ) -> mlua::Result<bool> {
         {
             let mut frames = self.frames.borrow_mut();
             if frames.len() >= MAX_DISPATCH_DEPTH {
@@ -172,7 +273,7 @@ impl Events {
         if !event.starts_with(b"__cfx_nui:") {
             let deliveries = {
                 let routes = self.routes.borrow();
-                [source.is_none().then_some(b"*".as_slice()), Some(event)]
+                [local.then_some(b"*".as_slice()), Some(event)]
                     .into_iter()
                     .flatten()
                     .filter_map(|name| routes.get(name))
@@ -181,7 +282,7 @@ impl Events {
                     .collect::<Vec<_>>()
             };
             for entry in deliveries {
-                if let Err(error) = entry.deliver(event, payload, source) {
+                if let Err(error) = deliver(&entry) {
                     eprintln!(
                         "resource {:?} could not deliver an event: {error:#}",
                         entry.resource
@@ -203,7 +304,6 @@ impl Route {
         let Some(lua) = self.handler.weak_lua().try_upgrade() else {
             return Ok(());
         };
-        let globals = lua.globals();
         let name = lua.create_string(event)?;
         let (args, count) = if source.is_some() {
             if self.network_names.raw_get::<Option<bool>>(&name)? != Some(true) {
@@ -214,6 +314,61 @@ impl Route {
         } else {
             (messagepack::unpack(&lua, payload)?, None)
         };
+        self.deliver_arguments(&lua, event, name, args, count, source.map(u32::from))
+    }
+
+    fn deliver_internal(&self, event: &[u8], payload: &[u8], source: u16) -> mlua::Result<()> {
+        if !self.active.get() {
+            return Ok(());
+        }
+        let Some(lua) = self.handler.weak_lua().try_upgrade() else {
+            return Ok(());
+        };
+        let args = messagepack::unpack(&lua, payload)?;
+        self.deliver_arguments(
+            &lua,
+            event,
+            lua.create_string(event)?,
+            args,
+            None,
+            Some(u32::from(source)),
+        )
+    }
+
+    fn deliver_connecting(
+        &self,
+        source: u32,
+        name: &str,
+        connection: &Rc<RefCell<connection::Connection>>,
+    ) -> mlua::Result<()> {
+        if !self.active.get() {
+            return Ok(());
+        }
+        let Some(lua) = self.handler.weak_lua().try_upgrade() else {
+            return Ok(());
+        };
+        let event = b"playerConnecting";
+        let arguments = connection::arguments(&lua, &self.resource, name, connection)?;
+        self.deliver_arguments(
+            &lua,
+            event,
+            lua.create_string(event)?,
+            Value::Table(arguments),
+            Some(3),
+            Some(source),
+        )
+    }
+
+    fn deliver_arguments(
+        &self,
+        lua: &Lua,
+        event: &[u8],
+        name: LuaString,
+        args: Value,
+        count: Option<usize>,
+        source: Option<u32>,
+    ) -> mlua::Result<()> {
+        let globals = lua.globals();
         let previous = globals.raw_get::<Value>("source")?;
         if let Some(source) = source {
             globals.raw_set("source", source)?;
@@ -230,6 +385,9 @@ impl Route {
             }
             let event = String::from_utf8_lossy(event);
             crate::profiler::resource(state, &self.resource, &format!("event:{event}"))
+        });
+        let _watch = crate::watchdog::resource(&self.resource, || {
+            format!("event:{}", String::from_utf8_lossy(event))
         });
         let result = self.handler.call::<()>((name, args, count));
         let restore = globals.raw_set("source", previous);
@@ -259,6 +417,7 @@ pub(super) fn register(
     resource: &str,
     events: &Rc<Events>,
     server_events: Option<mpsc::Sender<ServerEvent>>,
+    state: SharedStartupState,
 ) -> mlua::Result<()> {
     let bus = Rc::clone(events);
     globals.raw_set(
@@ -347,12 +506,14 @@ pub(super) fn register(
                     c_string(&name),
                     c_string(&target),
                     payload,
+                    None,
                 )?;
                 Ok(Value::Integer(VOID_RESULT_SENTINEL))
             },
         )?,
     )?;
     let stringify = string_argument(lua)?;
+    let transmit = server_events.clone();
     globals.raw_set(
         "TriggerClientEvent",
         lua.create_function(
@@ -361,12 +522,60 @@ pub(super) fn register(
                 let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
                 let payload = messagepack::pack(args)?;
                 send_client_event(
-                    server_events.as_ref(),
+                    transmit.as_ref(),
                     c_string(&name.as_bytes()),
                     c_string(&target.as_bytes()),
                     &payload,
+                    None,
                 )?;
                 Ok(Value::Integer(VOID_RESULT_SENTINEL))
+            },
+        )?,
+    )?;
+
+    let stringify = string_argument(lua)?;
+    let scalar = scalar_argument(lua, TRIGGER_LATENT_CLIENT)?;
+    let latent = lua.create_function(
+        move |_, (event, target, payload, length, bps): (Value, Value, Value, Value, Value)| {
+            if !StartupState::read(&state).latent_events_enabled() {
+                eprintln!("TRIGGER_LATENT_CLIENT_EVENT_INTERNAL requires setr sv_enableNetEventReassembly true");
+                return Ok(Value::Integer(VOID_RESULT_SENTINEL));
+            }
+            let name = text(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
+            let target = text(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
+            let payload = text(&stringify, payload, TRIGGER_LATENT_CLIENT, 2)?;
+            let length = scalar.call::<i32>(length)? as u32 as usize;
+            let bps = scalar.call::<i32>(bps)?;
+            let bytes = payload.as_bytes();
+            let data = bytes.get(..length).ok_or_else(|| {
+                Error::runtime("latent client event payload length exceeds its input")
+            })?;
+            send_client_event(
+                server_events.as_ref(),
+                c_string(&name.as_bytes()),
+                c_string(&target.as_bytes()),
+                data,
+                Some(bps),
+            )?;
+            Ok(Value::Integer(VOID_RESULT_SENTINEL))
+        },
+    )?;
+    let tonumber: Function = globals.raw_get("tonumber")?;
+    let trigger = latent.clone();
+    globals.raw_set("TriggerLatentClientEventInternal", latent)?;
+    globals.raw_set(
+        "TriggerLatentClientEvent",
+        lua.create_function(
+            move |lua, (event, target, bps, args): (Value, Value, Value, MultiValue)| {
+                let payload = messagepack::pack_for(lua, args)?;
+                let bps = tonumber.call::<Value>(bps)?;
+                trigger.call::<Value>((
+                    event,
+                    target,
+                    lua.create_string(&payload)?,
+                    payload.len(),
+                    bps,
+                ))
             },
         )?,
     )?;
@@ -404,8 +613,14 @@ fn send_client_event(
     name: &[u8],
     target: &[u8],
     payload: &[u8],
+    latent_bps: Option<i32>,
 ) -> mlua::Result<()> {
-    if name.is_empty() || name.len() > MAX_EVENT_NAME || payload.len() > MAX_EVENT_PAYLOAD {
+    let max_payload = if latent_bps.is_some() {
+        MAX_LATENT_EVENT_PAYLOAD
+    } else {
+        MAX_EVENT_PAYLOAD
+    };
+    if name.is_empty() || name.len() > MAX_EVENT_NAME || payload.len() > max_payload {
         return Err(Error::runtime(
             "client event name or payload exceeds its limit",
         ));
@@ -422,18 +637,27 @@ fn send_client_event(
         Some(id)
     };
     if let Some(transmit) = transmit {
-        transmit
-            .try_send(ServerEvent::Resource {
+        let name = name.to_vec();
+        let payload = payload.to_vec();
+        let event = match latent_bps {
+            Some(bps) => ServerEvent::Latent {
                 target,
-                name: name.to_vec(),
-                payload: payload.to_vec(),
+                name,
+                payload,
+                bps,
+            },
+            None => ServerEvent::Resource {
+                target,
+                name,
+                payload,
+            },
+        };
+        transmit.try_send(event).map_err(|error| {
+            Error::runtime(match error {
+                mpsc::error::TrySendError::Full(_) => "client event queue is full",
+                mpsc::error::TrySendError::Closed(_) => "client event transport stopped",
             })
-            .map_err(|error| {
-                Error::runtime(match error {
-                    mpsc::error::TrySendError::Full(_) => "client event queue is full",
-                    mpsc::error::TrySendError::Closed(_) => "client event transport stopped",
-                })
-            })?;
+        })?;
     }
     Ok(())
 }
@@ -447,7 +671,14 @@ mod tests {
         let globals = lua.globals();
         globals.raw_set("Citizen", lua.create_table()?)?;
         scheduler::register(&lua)?;
-        register(&lua, &globals, "probe", events, None)?;
+        register(
+            &lua,
+            &globals,
+            "probe",
+            events,
+            None,
+            StartupState::new(&crate::config::ServerConfig::default()),
+        )?;
         lua.load(source).exec()?;
         Ok(lua)
     }

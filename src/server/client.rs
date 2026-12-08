@@ -1,19 +1,31 @@
-use std::{borrow::Cow, collections::BTreeMap, net::SocketAddr};
+use std::{
+    borrow::Cow, collections::BTreeMap, convert::Infallible, net::SocketAddr, time::Duration,
+};
 
 use axum::{
     Router,
-    body::to_bytes,
+    body::{Body, to_bytes},
     extract::{ConnectInfo, Path, Request, State},
     http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{any, get},
 };
-use serde_json::{Value, json};
-use tokio::sync::watch;
+use futures_util::{StreamExt, stream};
+use serde_json::{Map, Value, json};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{Instant, sleep, sleep_until},
+};
 
 use crate::config::{SharedStartupState, StartupState};
 
-use super::{client_resources, sessions::Sessions};
+use crate::config::OneSyncSettings;
+
+use super::{
+    client_resources,
+    script_events::{ConnectionNotice, ConnectionRequest, IncomingEvent},
+    sessions::{ConnectingPlayerGuard, Sessions},
+};
 
 const MAX_REQUEST_BYTES: usize = 100 * 1024;
 const TOKEN_HEADER: &str = "x-citizenfx-token";
@@ -26,8 +38,7 @@ type Fields<'a> = BTreeMap<Cow<'a, str>, Cow<'a, str>>;
 struct ClientState {
     sessions: Option<Sessions>,
     file_server: String,
-    onesync: bool,
-    population: bool,
+    onesync: Option<OneSyncSettings>,
     custom_resources: watch::Receiver<client_resources::CustomResources>,
     startup: SharedStartupState,
 }
@@ -35,8 +46,7 @@ struct ClientState {
 pub(super) fn router(
     sessions: Option<Sessions>,
     address: SocketAddr,
-    onesync: bool,
-    population: bool,
+    onesync: Option<OneSyncSettings>,
     custom_resources: watch::Receiver<client_resources::CustomResources>,
     startup: SharedStartupState,
 ) -> Router {
@@ -47,7 +57,6 @@ pub(super) fn router(
             sessions,
             file_server: format!("http://{address}/files"),
             onesync,
-            population,
             custom_resources,
             startup,
         })
@@ -69,6 +78,10 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
             peer.ip().to_canonical().is_loopback()
                 && !request.headers().contains_key(header::ORIGIN)
         });
+    let admission_events = request
+        .extensions()
+        .get::<mpsc::Sender<IncomingEvent>>()
+        .cloned();
     let config_token = request.headers().get(TOKEN_HEADER).cloned();
     let Ok(body) = to_bytes(request.into_body(), MAX_REQUEST_BYTES).await else {
         return error("POST data too big").to_string().into_response();
@@ -80,8 +93,11 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
     }
 
     let (value, line_ending) = match field(&fields, "method") {
-        Some("initConnect") => (
-            init_connect(&fields, local_session, state.onesync, state.population),
+        Some("initConnect") => {
+            return init_connect(&fields, local_session, state.onesync, admission_events).await;
+        }
+        Some("submitCard") => (
+            submit_card(&fields, local_session, admission_events),
             "\r\n",
         ),
         Some("getEndpoints") => {
@@ -109,7 +125,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                     client_resources::configuration(
                         &state.file_server,
                         field(&fields, "resources"),
-                        state.onesync,
+                        state.onesync.is_some(),
                         &state.custom_resources.borrow(),
                         &StartupState::read(&state.startup).file_servers,
                     )
@@ -124,34 +140,179 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
     format!("{value}{line_ending}").into_response()
 }
 
-fn init_connect(
+fn submit_card(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
-    onesync: bool,
-    population: bool,
+    events: Option<mpsc::Sender<IncomingEvent>>,
 ) -> Value {
+    let (Some(token), Some(data)) = (field(fields, "token"), field(fields, "data")) else {
+        return error("fields missing");
+    };
+    let Some((sessions, ConnectInfo(peer))) = local_session else {
+        return error("no client");
+    };
+    let Some(source) = sessions.card_source(peer.ip(), token) else {
+        return if sessions.authorizes_http(peer.ip(), token) {
+            json!({"result": "ok"})
+        } else {
+            error("no client")
+        };
+    };
+    if let Some(events) = events
+        && events
+            .try_send(IncomingEvent::CardSubmission {
+                source,
+                data: data.to_owned(),
+            })
+            .is_ok()
+    {
+        json!({"result": "ok"})
+    } else {
+        error("The server is busy. Please retry.")
+    }
+}
+
+async fn init_connect(
+    fields: &Fields<'_>,
+    local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
+    onesync: Option<OneSyncSettings>,
+    events: Option<mpsc::Sender<IncomingEvent>>,
+) -> Response {
+    let admission = match parse_connection(fields, local_session, onesync) {
+        Ok(request) => request,
+        Err(reason) => return connect_line(error(reason)).into_response(),
+    };
+    let Some(events) = events else {
+        return connect_line(admission.complete(Ok(Map::new()), None)).into_response();
+    };
+    let reservation = match admission.sessions.reserve_connecting(
+        admission.address.ip(),
+        admission.guid,
+        admission.name.clone(),
+    ) {
+        Ok(reservation) => reservation,
+        Err(reason) => return connect_line(error(reason)).into_response(),
+    };
+    let (notices, receiver) = mpsc::channel(16);
+    let finish = notices
+        .clone()
+        .try_reserve_owned()
+        .expect("new admission channel");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let request = ConnectionRequest {
+        source: reservation.id,
+        name: admission.name.clone(),
+        notices,
+        finish,
+    };
+    if events.try_send(IncomingEvent::Connecting(request)).is_err() {
+        return connect_line(error("The server is busy. Please retry.")).into_response();
+    }
+    let mut pending = PendingAdmission {
+        admission,
+        reservation,
+        notices: receiver,
+        deadline,
+    };
+    match pending.next(false).await {
+        ConnectionNotice::Frame(frame) => {
+            let frame = pending.frame(frame);
+            let first = stream::once(async move { Ok::<_, Infallible>(frame) });
+            let rest = stream::unfold(Some(pending), |pending| async {
+                let mut pending = pending?;
+                match pending.next(true).await {
+                    ConnectionNotice::Frame(frame) => {
+                        Some((Ok(pending.frame(frame)), Some(pending)))
+                    }
+                    ConnectionNotice::Finished(outcome) => Some((
+                        Ok(connect_line(
+                            pending
+                                .admission
+                                .complete(outcome, Some(&pending.reservation)),
+                        )),
+                        None,
+                    )),
+                }
+            });
+            Response::new(Body::from_stream(first.chain(rest)))
+        }
+        ConnectionNotice::Finished(outcome) => connect_line(
+            pending
+                .admission
+                .complete(outcome, Some(&pending.reservation)),
+        )
+        .into_response(),
+    }
+}
+
+struct PendingAdmission {
+    admission: Admission,
+    reservation: ConnectingPlayerGuard,
+    notices: mpsc::Receiver<ConnectionNotice>,
+    deadline: Instant,
+}
+
+impl PendingAdmission {
+    fn frame(&self, mut frame: Value) -> String {
+        if frame.get("card").is_some() {
+            frame["token"] = json!(self.reservation.card_token);
+        }
+        connect_line(frame)
+    }
+
+    async fn next(&mut self, deferred: bool) -> ConnectionNotice {
+        tokio::select! {
+            biased;
+            () = sleep_until(self.deadline) =>
+                ConnectionNotice::Finished(Err("Connection deferral timed out.".into())),
+            notice = self.notices.recv() => notice.unwrap_or_else(||
+                ConnectionNotice::Finished(Err("Connection deferral ended before completion.".into()))),
+            () = sleep(Duration::from_secs(1)), if deferred =>
+                ConnectionNotice::Frame(json!({"defer": true, "deferVersion": 2, "message": null})),
+        }
+    }
+}
+
+fn connect_line(value: Value) -> String {
+    format!("{value}\r\n")
+}
+
+struct Admission {
+    sessions: Sessions,
+    address: SocketAddr,
+    guid: u64,
+    name: String,
+    game: String,
+    onesync: Option<OneSyncSettings>,
+}
+
+fn parse_connection(
+    fields: &Fields<'_>,
+    local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
+    onesync: Option<OneSyncSettings>,
+) -> Result<Admission, String> {
     let (Some(name), Some(guid), Some(version)) = (
         field(fields, "name"),
         field(fields, "guid"),
         field(fields, "protocol"),
     ) else {
-        return error("fields missing");
+        return Err("fields missing".into());
     };
     if protocol(version) < 12 {
-        return error(concat!(
+        return Err(concat!(
             "Client/server version mismatch. Restart your game client to update. ",
             "If that did not help, this server is using too new a version for the current game client."
-        ));
+        ).into());
     }
     let game = field(fields, "gameName").unwrap_or_default();
     if !matches!(game, "" | "gta5") {
-        return error(format!("Client/Server game mismatch: {game}/gta5"));
+        return Err(format!("Client/Server game mismatch: {game}/gta5"));
     }
     let Some((sessions, ConnectInfo(peer))) = local_session else {
-        return error(SESSION_UNAVAILABLE);
+        return Err(SESSION_UNAVAILABLE.into());
     };
     let Ok(guid) = guid.parse::<u64>() else {
-        return error("Invalid client GUID.");
+        return Err("Invalid client GUID.".into());
     };
     let name: String = name
         .chars()
@@ -159,26 +320,51 @@ fn init_connect(
         .take(64)
         .collect();
     if name.trim().is_empty() {
-        return error("Parsing name failed.");
+        return Err("Parsing name failed.".into());
     }
 
-    match sessions.admit(peer.ip(), guid, name) {
-        Ok(token) => json!({
-            "protocol": 5,
-            "bitVersion": 0x202501010000_u64,
-            "pure": 0,
-            "sH": false,
-            "enhancedHostSupport": false,
-            "onesync": onesync,
-            "onesync_big": false,
-            "onesync_lh": false,
-            "onesync_population": population,
-            "token": token,
-            "gamename": game,
-            "netlibVersion": 2,
-            "maxClients": sessions.capacity(),
-        }),
-        Err(reason) => error(reason),
+    Ok(Admission {
+        sessions: sessions.clone(),
+        address: peer,
+        guid,
+        name,
+        game: game.to_owned(),
+        onesync,
+    })
+}
+
+impl Admission {
+    fn complete(
+        self,
+        outcome: Result<Map<String, Value>, String>,
+        reservation: Option<&ConnectingPlayerGuard>,
+    ) -> Value {
+        let handover = match outcome {
+            Ok(handover) => handover,
+            Err(reason) => return error(reason),
+        };
+        match self
+            .sessions
+            .admit_with_source(self.address.ip(), self.guid, self.name, reservation)
+        {
+            Ok(token) => json!({
+                "protocol": 5,
+                "bitVersion": 0x202501010000_u64,
+                "pure": 0,
+                "sH": false,
+                "enhancedHostSupport": false,
+                "onesync": self.onesync.is_some(),
+                "onesync_big": false,
+                "onesync_lh": self.onesync.is_some_and(|settings| settings.extended_ids),
+                "onesync_population": self.onesync.is_some_and(|settings| settings.population),
+                "token": token,
+                "gamename": self.game,
+                "netlibVersion": 2,
+                "maxClients": self.sessions.capacity(),
+                "handover": handover,
+            }),
+            Err(reason) => error(reason),
+        }
     }
 }
 

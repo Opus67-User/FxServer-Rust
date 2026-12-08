@@ -20,6 +20,12 @@ use subtle::ConstantTimeEq;
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
+const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
+const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
+    ("sv_enablenetworkedsounds", true),
+    ("sv_enablenetworkedphoneexplosions", false),
+    ("sv_enablenetworkedscriptentitystates", true),
+];
 
 pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("gamename", "gta5"),
@@ -72,6 +78,7 @@ pub(crate) struct StartupState {
     convar_names: HashMap<Vec<u8>, Vec<u8>>,
     server_info: HashMap<Vec<u8>, Vec<u8>>,
     status_revision: u64,
+    pub(crate) listing_refresh: tokio::sync::watch::Sender<()>,
     replicated: HashSet<Vec<u8>>,
     replication_revision: u64,
     convar_readers: HashMap<Vec<u8>, HashSet<String>>,
@@ -112,6 +119,7 @@ impl StartupState {
             convar_names,
             server_info,
             status_revision: 0,
+            listing_refresh: tokio::sync::watch::channel(()).0,
             replicated: HashSet::new(),
             replication_revision: 0,
             convar_readers: HashMap::new(),
@@ -146,10 +154,21 @@ impl StartupState {
         value.map(Vec::as_slice)
     }
 
+    pub(crate) fn latent_events_enabled(&self) -> bool {
+        self.convar(LATENT_EVENTS_ENABLED.as_bytes()) == Some(b"true")
+    }
+
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
-            b"sv_enhancedhostsupport" | b"sv_enforcesteamauth" | b"resources_usesystemchat" => {
+            b"sv_enhancedhostsupport"
+            | b"sv_enforcesteamauth"
+            | b"sv_statebagstrictmode"
+            | b"resources_usesystemchat"
+            | b"sv_enableneteventreassembly"
+            | b"sv_enablenetworkedsounds"
+            | b"sv_enablenetworkedphoneexplosions"
+            | b"sv_enablenetworkedscriptentitystates" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
@@ -312,10 +331,14 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     profile_token: PlayersToken,
     pub(crate) local_game: bool,
+    pub(crate) local_voice: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
+    local_onesync_extended_ids: bool,
     pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
+    pub(crate) system_resources_dir: Option<PathBuf>,
+    pub(crate) watchdog: WatchdogSettings,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
     pub(crate) start_resources: Vec<String>,
@@ -329,6 +352,42 @@ pub(crate) struct ServerConfig {
     convars: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct WatchdogSettings {
+    pub(crate) warn_after_ms: u32,
+    pub(crate) shutdown_after_ms: u32,
+}
+
+impl Default for WatchdogSettings {
+    fn default() -> Self {
+        Self {
+            warn_after_ms: 45_000,
+            shutdown_after_ms: 300_000,
+        }
+    }
+}
+
+impl WatchdogSettings {
+    fn validate(self) -> Result<()> {
+        ensure!(
+            self.warn_after_ms > 0,
+            "watchdog.warn_after_ms must be positive"
+        );
+        ensure!(
+            self.shutdown_after_ms == 0 || self.shutdown_after_ms > self.warn_after_ms,
+            "watchdog.shutdown_after_ms must exceed warn_after_ms or be zero"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OneSyncSettings {
+    pub(crate) population: bool,
+    pub(crate) extended_ids: bool,
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -338,14 +397,18 @@ impl Default for ServerConfig {
             players_token: PlayersToken(None),
             profile_token: PlayersToken::default(),
             local_game: false,
+            local_voice: false,
             local_onesync: false,
             local_onesync_population: false,
+            local_onesync_extended_ids: false,
             onesync_dictionary: None,
             hostname: String::from("default FXServer"),
             gametype: None,
             mapname: None,
             max_clients: None,
             resources_dir: PathBuf::from("resources"),
+            system_resources_dir: None,
+            watchdog: Default::default(),
             server_root: PathBuf::from("."),
             start_resources: Vec::new(),
             startup_commands: Vec::new(),
@@ -414,6 +477,12 @@ impl ServerConfig {
             config.resources_dir = directory.join(&config.resources_dir);
         }
 
+        if let Some(path) = config.system_resources_dir.as_mut()
+            && path.is_relative()
+        {
+            *path = directory.join(&*path);
+        }
+
         if let Some(path) = config.onesync_dictionary.as_mut()
             && path.is_relative()
         {
@@ -470,6 +539,20 @@ impl ServerConfig {
         }
         let value = console_bool(&variables["sv_enforcesteamauth"]);
         variables.insert("sv_enforcesteamauth".into(), value.to_string());
+        let strict = variables
+            .get("sv_statebagstrictmode")
+            .is_some_and(|value| console_bool(value));
+        variables.insert("sv_statebagstrictmode".into(), strict.to_string());
+        let latent_events = variables
+            .entry(LATENT_EVENTS_ENABLED.into())
+            .or_insert_with(|| "true".into());
+        *latent_events = console_bool(latent_events).to_string();
+        for (name, default) in GAME_EVENT_CONVARS {
+            let value = variables
+                .entry(name.to_owned())
+                .or_insert_with(|| default.to_string());
+            *value = console_bool(value).to_string();
+        }
         variables.insert(
             "resources_usesystemchat".into(),
             self.use_system_chat().to_string(),
@@ -482,6 +565,13 @@ impl ServerConfig {
             .unwrap_or(if self.local_game { 1 } else { 30 })
     }
 
+    pub(crate) fn onesync_settings(&self) -> Option<OneSyncSettings> {
+        self.local_onesync.then_some(OneSyncSettings {
+            population: self.local_onesync_population,
+            extended_ids: self.local_onesync_extended_ids,
+        })
+    }
+
     pub(crate) fn use_system_chat(&self) -> bool {
         self.convars
             .iter()
@@ -490,13 +580,22 @@ impl ServerConfig {
     }
 
     fn validate(&self) -> Result<()> {
+        self.watchdog.validate()?;
         ensure!(
             !self.local_onesync_population || self.local_onesync,
             "local_onesync_population requires local_onesync"
         );
         ensure!(
+            !self.local_onesync_extended_ids || self.local_onesync,
+            "local_onesync_extended_ids requires local_onesync"
+        );
+        ensure!(
             !self.local_onesync || self.local_game,
             "local_onesync requires local_game"
+        );
+        ensure!(
+            !self.local_voice || self.local_game,
+            "local_voice requires local_game"
         );
         ensure!(
             !self.local_onesync || self.onesync_dictionary.is_some(),
@@ -533,6 +632,13 @@ impl ServerConfig {
         ensure!(
             !self.resources_dir.to_string_lossy().trim().is_empty(),
             "resources_dir cannot be blank"
+        );
+
+        ensure!(
+            self.system_resources_dir
+                .as_ref()
+                .is_none_or(|path| !path.to_string_lossy().trim().is_empty()),
+            "system_resources_dir cannot be blank"
         );
 
         let mut names = HashSet::new();
@@ -613,6 +719,7 @@ mod tests {
         let config = ServerConfig::load(&path)?;
         assert!(config.local_onesync);
         assert!(config.local_onesync_population);
+        assert!(!config.onesync_settings().unwrap().extended_ids);
         assert!(config.bind.ip().is_loopback());
         assert_eq!(config.max_clients(), MAX_LOCAL_ONESYNC_CLIENTS);
         assert_eq!(
@@ -630,6 +737,19 @@ mod tests {
         assert_eq!(convars["sv_defaultgamebuild"], "3889");
         assert_eq!(convars["sv_enforcegamebuild"], "3889");
         assert_eq!(convars["sv_replaceexetoswitchbuilds"], "false");
+        Ok(())
+    }
+
+    #[test]
+    fn opts_into_extended_ids_without_changing_the_local_session_limit() -> Result<()> {
+        let config: ServerConfig = toml::from_str(
+            "local_game = true\nlocal_onesync = true\nlocal_onesync_extended_ids = true\nonesync_dictionary = 'dictionary.bin'\nmax_clients = 55",
+        )?;
+        config.validate()?;
+        let settings = config.onesync_settings().unwrap();
+        assert!(settings.extended_ids);
+        assert!(!settings.population);
+        assert_eq!(config.max_clients(), MAX_LOCAL_ONESYNC_CLIENTS);
         Ok(())
     }
 
@@ -655,6 +775,10 @@ mod tests {
             (
                 "local_onesync_population = true",
                 "local_onesync_population requires local_onesync",
+            ),
+            (
+                "local_onesync_extended_ids = true",
+                "local_onesync_extended_ids requires local_onesync",
             ),
             ("max_clients = 0", "max_clients"),
             ("max_clients = 2050", "max_clients"),

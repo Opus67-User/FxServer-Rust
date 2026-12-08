@@ -18,6 +18,113 @@ the final fragment has its flag set. Packet bit fields use
 most-significant-bit order. The server sends these packets on the
 unreliable data channel.
 
+## Local NAK recovery
+
+The local server uses the OneSync negative acknowledgment path. For a
+valid missing-frame report, it retries a create that was sent in the
+reported range and resends the current full sync state when its last
+update fell in the range. A missing fragment is reported using the
+same frame index for both ends of the missing range. A matching
+removal is queued for retry, and reuse of that network ID remains
+blocked for the recipient until the removal retry window allows it.
+
+The regression tests send raw compressed client packets through
+`OneSync::route` and decode the server's numbered, compressed clone
+fragments. They omit a middle fragment and verify recovery of its
+creates, omit a sync frame and verify the replacement's exact payload,
+and omit a removal before reusing its ID with a new uniqifier. A late
+positive create acknowledgment cannot clear an already scheduled
+recreation. Lua player scope emits one enter and one exit across a lost
+or retried creation.
+
+Run `cargo test --locked server::onesync::replication` to reproduce
+the deterministic wire tests. They exercise local NAK recovery
+without launching a GTA V client. The
+[live protocol comparison](#live-protocol-and-acknowledgment-comparison)
+covers both stock acknowledgment styles under loss. The Rust server
+uses NAK for the local OneSync mode.
+[Pinned server NAK handling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L4353) ·
+[Pinned NAK packet declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/GameStateNAck.h)
+
+## Mode and packet widths
+
+The server chooses the mode at startup and returns it in `initConnect`.
+The pinned client reads `onesync_big` for player virtualization and
+`onesync_lh` for the bit-width change independently. Rust maintains
+the fixed-slot local OneSync mode and its 55-session capacity.
+`local_onesync_extended_ids = true` sets `onesync_lh` and expands the
+object ID pool to 65,534. The allocator keeps zero and 65,535 outside
+the pool. The default pool supports IDs through 8,191.
+[Pinned handshake](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp#L696)
+
+The extended mode widens the clone and acknowledgment object ID fields,
+the length fields in client sync-tree nodes, embedded standing and
+occupied-vehicle references, and object IDs in request-control and
+vehicle-component control events. It also widens the pinned 13-bit
+fields in the replicated health and vehicle-state decoders. Client IDs in clone records are always
+16 bits. Clone payload byte lengths stay 12 bits. Server-issued grants
+use the existing little-endian range layout. The transport and script
+world share the same allocator. Client grants start from the low end
+and server-created entities reserve IDs from the high end. The object ID and field width change follows the pinned
+GTA V bit reader and writer.
+[Pinned bit buffer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/shared/state/RlMessageBuffer.h)
+
+`cargo test --locked uses_the_advertised_clone_width` uses real HTTP
+admission and two ENet peers for each mode. It checks the HTTP mode
+bits, ENet slots 128 and 127, first object grants, acknowledgment bits,
+and peer clone bits for both ID widths. The extended case reserves
+lower IDs in the fixture and sends an admitted clone at ID 8,193
+through the normal transport. Each mode also checks the server-created
+automobile's ID and model hash in the outbound clone.
+`cargo test --locked reads_extended_sync_tree_lengths` checks embedded
+references that cross the 13-bit maximum.
+`cargo test --locked gives_lua_the_extended_vehicle_component_reference_values`
+checks the MessagePack arguments generated for Lua from an extended
+vehicle-component request and reply.
+[Pinned event readers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L5097)
+
+Big mode still requires per-recipient player slot and name announcements,
+scoped slot reuse, and larger capacity verification in Rust. See the
+[live mode results](#live-protocol-and-acknowledgment-comparison) for stock
+FXServer 38781 and GTA V Legacy 3889.
+
+## Live protocol and acknowledgment comparison
+
+Two GTA V Legacy 3889 clients ran the same
+[Lua gameplay resource](../tests/fixtures/onesync_lua_events/) in stock
+FXServer 38781 big mode with `onesync_automaticResend false` (NAK) and
+`true` (ARQ). Both clients received slot 128 in `connectOK`, spawned,
+and observed each other in both runs. Both runs completed the targeted
+round trips and broadcast, vehicle creation, bucket isolation and
+reentry, all three state bags, and cancellation and removal of the
+rejected vehicle in the same server-side order.
+
+The direct Rust and stock fixed-slot runs used slots 128 and 127 and
+kept distinct player IDs. To reproduce stock fixed-slot mode on build
+38781, set `+set onesync legacy +set onesync_enableInfinity false
++set onesync_enableBeyond false` on the command line. In this build,
+`onesync legacy` alone retains the default Infinity setting. Use
+`-ExpectedSlotMode Fixed` with the live pair helper. The Rust local
+preset uses fixed slots.
+
+The loopback proxy used 18 ms delay, 4 ms jitter, 3% random loss and
+45 ms burst windows every 1,800 ms with seed 3889. At the final proxy
+samples, NAK forwarded 10,258 datagrams and dropped 578, 250 during
+bursts. ARQ forwarded 10,141 and dropped 561, 235 during bursts. These
+are whole-session proxy counters. They include connection traffic and
+the observation window after the gameplay checks.
+
+To repeat, use the same spawn resource and disable ambient population.
+Set `sv_endpoints` to the loopback proxy address on stock so ENet
+crosses the proxy. Use separate ports for the proxy and the server:
+
+```powershell
+python -B tests/fixtures/local_onesync/udp_delay.py --port 30145 --backend-port 30146 --delay 18 --jitter 4 --loss 3 --burst-every-ms 1800 --burst-duration-ms 45 --seed 3889
+pwsh -NoProfile -File tools/live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30145 -ExpectedGameBuild 3889 -ExpectedSlotMode Big -VerifyLuaGameplay
+```
+
+[Stock acknowledgment implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp)
+
 ## Client dictionary
 
 Provide the raw 65,536 dictionary bytes as a local binary file. The reference
@@ -28,3 +135,67 @@ The expected SHA-256 is
 The applicable terms for upstream files are stated in the
 [CitizenFX license](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/LICENSE).
 This repository contains the verification digest and its own codec implementation.
+
+## Synchronized arrays
+
+GTA V array handlers 4 and 7 each accept 50 elements with up to 128
+payload bytes per element. A client update carries an 8-bit handler,
+16-bit element index, 16-bit byte length, and the element bytes. The
+reliable channel 0 server reply carries the same handler, the 16-bit
+owner network ID, a 32-bit element index, a 32-bit byte length, and
+the element bytes. Multibyte fields are little-endian. The server
+meters input per peer at 75 updates per second with a burst of 125.
+
+Each routing bucket holds independent elements. The first update with a
+nonempty payload assigns ownership to the submitting client. A zero-byte
+update by the owner or an owner disconnect releases the element. Pinned
+FXServer sends only elements with a live owner, so release does not
+emit a standalone packet. The server replays live elements to late peers
+in the bucket and discards data for empty buckets.
+
+The packet layouts and owner checks follow the pinned
+[declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/ArrayUpdate.h)
+and [server handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L4166-L4348).
+The local ENet test covers a binary element, bucket isolation, late replay,
+and replacement after the owner leaves. A focused test covers release,
+rejected foreign writes, the burst, and retry after a failed enqueue.
+Stock runtime and the GTA V array consumer still need comparison.
+## Culling overrides
+
+The named Lua bindings store squared radii in the OneSync world. An entity
+override takes precedence over the observing player's override. Zero
+clears an override, and a negative player radius leaves the old value in
+place. The distance comparison uses the horizontal plane and excludes an
+entity at the exact override boundary. Bucket isolation still applies.
+
+Without an override, the Rust streaming path keeps its existing 424-unit
+entry and 480-unit exit distances. It still keeps remote player peds and
+the local occupied vehicle in scope within the same bucket. An occupied
+remote vehicle is exempt from the override in the supported non-big mode,
+consistent with stock's default vehicle setting. The stock world-grid
+exception remains open.
+
+Run `cargo test --locked lua_culling_overrides_change_one_sync_clone_scope`
+to exercise a real Lua startup with two registered OneSync peer identities.
+The test checks override priority, a negative player radius, exact boundary
+removal, reset, and bucket isolation. Stock FXServer and retail GTA V
+clients still need a paired run for these bindings.
+
+## Regular resource event limits
+
+An admitted peer gets 50 client-to-server Lua events per second with a
+burst of 200. While that first bucket is empty, excess events use the
+75-per-second flood allowance with a burst of 300. Exhausting both
+buckets disconnects the peer. Accepted events also consume the byte
+allowance of 128 KiB per second with a burst of 384 KiB, counting the
+name without its terminator plus the payload. Overrunning the byte
+allowance disconnects the peer immediately. Rust retains its existing
+application event name cap.
+
+The constants and outcomes follow the
+[pinned server event handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/ServerEventPacketHandler.cpp).
+Local checks exercise the two count buckets, byte accounting and a
+two-peer ENet session where the over-limit peer is the only one removed.
+The [live FXServer 38781 comparison](latent-resource-events.md#live-resource-event-comparison)
+matches the overflow reason and records a difference in delivered Lua
+callbacks during a burst. Limiter convar overrides remain open.

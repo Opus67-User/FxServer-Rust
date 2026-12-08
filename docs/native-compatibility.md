@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **122 of 385** canonical natives in
-the Lua runtime. The other 263 are pending.
+The Rust server has named Lua bindings for **204 of 385** canonical natives in
+the Lua runtime. The other 181 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -127,13 +127,55 @@ system directory, and their registered build tasks can run when a resource
 starts.
 [Scan filters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResourceList.cpp#L83-L101) · [Resource build tasks](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceBuildTasks.cpp#L171-L199)
 
-FxServer-Rust discovers these manifests when the supplied resource directory
-has a sibling `citizen` directory containing `system_resources`. It applies the
-same chat selection and builder name filters. The Windows comparison covers ordinary
-discovery with the externally supplied stock files. Distribution of the
-bundled assets, txAdmin startup modes, chat with a connected client, and
-dependency-driven startup and JavaScript builds remain pending.
-[Rust discovery](../src/resources.rs) · [Rust startup](../src/scripting/mod.rs)
+### FxServer-Rust distribution and lifecycle
+
+Stock system resources are distributed by Cfx.re. FxServer-Rust ships its own
+example and test resources. To use the stock resources, set
+`system_resources_dir` in TOML to the extracted FXServer artifact's
+`citizen/system_resources` directory. Relative paths resolve from the TOML
+file. With the setting omitted, discovery uses the sibling
+`citizen/system_resources` location. Both startup and `refresh` scan the
+selected system directory after the local registry. Set
+`resources_useSystemChat` to `false` at startup to select local chat.
+
+Externally supplied `chat` uses normal Lua resource commands and can also be
+listed in `start_resources`. The catalog exposes the other three stock names
+for enumeration. A start request for a system resource with a declared
+JavaScript server or shared script reports the missing runtime. Its state
+returns to `stopped`, and its client package and start notifications are absent.
+The runtime rejects those requests before starting dependencies, so a failed
+`webpack` request cannot leave a placeholder `yarn` resource running.
+[Rust discovery](../src/resources.rs) · [Rust lifecycle](../src/scripting/lifecycle.rs)
+
+To reproduce the Windows check, extract the pinned artifact and configure
+`system_resources_dir`, `local_game = true`, and `bind = "127.0.0.1:0"`.
+Start a local Lua observer using this server script in a `cerulean` resource for
+`gta5`.
+
+```lua
+RegisterCommand('probe_system', function()
+    print('SYSTEM_STATE ' .. table.concat({
+        GetResourceState('chat'), GetResourceState('monitor'),
+        GetResourceState('webpack'), GetResourceState('yarn')
+    }, ','))
+end, false)
+AddEventHandler('chatMessage', function(player, author, message)
+    print(('SYSTEM_CHAT %d %s %s'):format(player, author, message))
+end)
+```
+
+| Console sequence | Observed on Rust with the four 38781 system resources |
+| --- | --- |
+| `probe_system` | All four states were `stopped` at startup. |
+| `ensure chat`, `probe_system`, `say first` | Chat reached `started` and dispatched one `chatMessage` from console with text `first`. |
+| `refresh`, `restart chat`, `say second` | The catalog refreshed and the restarted resource dispatched one `chatMessage` with text `second`. |
+| `stop chat`, `probe_system` | Chat returned to `stopped`. |
+| `ensure monitor`, `ensure yarn`, `ensure webpack`, `probe_system` | Each command named the missing JavaScript runtime and the offending script. All four resources stayed stopped. |
+
+The stock executable comparison reported earlier covers discovery. This
+lifecycle check used the original 38781 assets on Rust. Fresh stock executable
+lifecycle comparison, connected-client chat UI, txAdmin startup modes, and
+JavaScript builds are unverified here.
 
 
 ## Startup CFG command processing
@@ -222,6 +264,39 @@ returns Lua tables through its named bindings. External identity
 providers, remote console, and the stock unknown-player-command fallback
 event remain outside this coverage. Rust keeps replacement of a registered
 command within its owning resource.
+
+### Lua console output
+
+The named Lua entry points and the canonical hashes for `GetConsoleBuffer`
+(`0xE57429FA`) and `RegisterConsoleListener` (`0x281B5448`) are available.
+The stock implementation retains the most recent 1,500 fragments.
+[Pinned console buffer and listener handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerBufferReplay.cpp)
+
+Seven records matched live Windows FXServer 38781: probe startup, a false
+registration result for each binding, delivery through each listener with
+channel `script:console_probe` and fragment `before`, and buffer results before
+and after stopping the listener resource. The initial listener output
+interleaves with the original print in the retained buffer. After stop,
+the full tab-delimited line is contiguous and neither listener fires.
+
+Stage the two resources from `tests/fixtures/console_output/` in each
+server's resource directory. Start `console_probe` followed by
+`console_watch`, then run these server console commands in order.
+
+```text
+console_fixture_emit before
+stop console_watch
+console_fixture_emit after
+```
+
+Compare the `CONSOLE-PROBE|` records after stripping stock console prefixes.
+The Rust startup integration test checks the same records via piped server
+commands. No game client is needed.
+
+Stock collects the process-wide console stream. Rust records Lua `print`
+fragments and administration diagnostics routed through the shared console.
+Rust also limits retained data to 1 MiB and records nested output without
+delivering it recursively to listeners.
 
 ## Client resource packages
 
@@ -349,6 +424,84 @@ use the per-IP limiter. Stock's broader proxy exemptions and socket
 cooldown behavior remain unverified.
 [Ordered metric and HTTP records](../tests/fixtures/server-metrics/) · [Stock performance handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp)
 
+## Structured script trace output
+
+`PrintStructuredTrace` and `Citizen.InvokeNative(0x90892DED, ...)` submit
+JSON payloads to inherited writable descriptor 3. Both return one Lua
+boolean `false` on a successful call or a JSON parse warning. A missing
+argument raises a native error. With no descriptor, valid input produces no
+trace and malformed JSON still reports a diagnostic.
+[Pinned native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp) ·
+[Pinned descriptor writer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/citicore/StructuredTraceImpl.cpp)
+
+On Windows, FXServer 38781 and Rust matched 18 normalized records. The
+comparison covered eight Lua probe lines, one descriptor handshake, six
+trace payloads, and three native errors. The payload cases included named
+and hash calls, a NUL-terminated string, invalid UTF-8 replaced with
+U+FFFD, a leading UTF-8 BOM, and number-to-string coercion through the
+named binding. Each runtime also reported one parse warning and emitted
+no trace for the malformed input.
+
+For reproduction, start `structured_probe` from
+`tests/fixtures/structured_trace/` on both hosts. Use a launcher that gives
+each process a writable descriptor 3 and captures the console output separately.
+For Rust, use `tests/structured-trace.toml`. Decode the descriptor capture
+as consecutive JSON values. Compare the handshake and each event's
+`channel` and `data` fields for `script_structured_trace`. Strip colored
+console prefixes for the `STRUCTURED-PROBE|` lines and compare the Lua error
+text from one script diagnostic per exception.
+
+The source metadata (`file`, `func`, `line`) identifies the originating
+implementation. Parse diagnostics use their respective JSON parser's text.
+Rust bounds the output queue to 32 records and skips records larger than
+1 MiB or arriving while that queue is full.
+
+## Server loop watchdog
+
+The Rust watchdog samples monitored work on a separate OS thread. The main lane
+covers script startup, the runtime's active poll and resource shutdown.
+The network lane covers the ENet game transport poll, with an `svSync` label
+during OneSync replication. A task waiting for input, a timer, or a suspended
+Lua coroutine leaves the watchdog lane idle between polls. Progress through
+each long-lived loop resets its timing. When Lua is active, diagnostics report
+the innermost known resource and the event name or callback kind.
+
+The defaults are 45 seconds to warn and 300 seconds to terminate. The watchdog
+writes a line to stderr for the warning and a second line before terminating
+with exit code `70`. Forced exit works while the main future is blocked in
+synchronous code. It skips resource shutdown callbacks and queued persistence
+work. Set `shutdown_after_ms = 0` for warning-only operation.
+
+```toml
+[watchdog]
+warn_after_ms = 45000
+shutdown_after_ms = 300000
+```
+
+The Windows integration test starts a separate Rust server on an ephemeral
+port. It configures a 150 ms warning and a 700 ms shutdown, waits for a 900 ms
+Lua coroutine timer, then runs a local event handler that repeatedly calls
+the synchronous password hash native. It verifies the absence of warnings
+while waiting, one `svMain` warning naming the resource and event, one
+termination message with the same context, and exit code `70`. A separate
+warning-only run set a 100 ms warning and ran two successive console callbacks
+that each spent at least 400 ms in password hashing. Both completed, each
+printed a single resource-attributed warning, and `quit` exited normally.
+
+```powershell
+cargo test --locked --test resource_lifecycle watchdog_ignores_waiting
+cargo test --release --locked --test resource_lifecycle watchdog_ignores_waiting
+```
+
+The pinned stock source uses periodic loop check-ins, warnings after 45 and
+90 seconds, and a fatal platform exception after 300 seconds outside Windows
+desktop. The Rust implementation monitors its active script and transport
+work and applies the configured exit threshold across platforms. Stock crash
+dumps, upload, the stock default loop, and independent Tokio HTTP and UDP
+discovery tasks are outside the Rust watchdog scope. The stall test ran on
+Rust. This comparison of stock watchdog behavior comes from the source.
+[FXServer 38781 watchdog](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerWatchdog.cpp#L318-L415)
+
 ## Script profiler recording and export
 
 The console accepts `profiler record start`, `profiler record stop`, and
@@ -392,6 +545,34 @@ the fixture bytes directly. Stock applied its file filter to the response
 body. The SHA-1 in the comparison is taken from client configuration
 and verified against the files on disk.
 [Ordered stream records](../tests/fixtures/resource-downloads/stream-expected.log)
+
+
+One Windows GTA V Legacy 3889 client used the same local cache over three
+connections to one Rust server process. A resource with a unique name
+contained a client script and a text payload. The script checked the
+mounted payload and printed its revision. A loopback file-server relay
+counted requests and recorded SHA-1 over each returned archive.
+
+| Connection | Archive requests in this phase | Mounted revision | Downloaded archive SHA-1 |
+| --- | ---: | ---: | --- |
+| First connection | 1 | 1 | `c65e21a6510821d237c52aecf2e197fb54cbbd9b` |
+| Relaunch with the same cache | 0 | 1 | Reused the first archive |
+| Relaunch after stop, refresh, and start | 1 | 2 | `897b57a45a209f571d454ccd66e1a1da957cb68e` |
+
+Both downloads returned HTTP 200 and 10,240 bytes. During the first
+connection, the same Rust process recorded the resource's Lua activity,
+delivered a binary outbound HTTP response, and published the trace at
+`/profileData.json`.
+
+Reproduce the cache sequence with a new client resource name, a unique
+payload, and a client script that checks it with `LoadResourceFile`.
+Connect once, quit and relaunch FiveM without clearing its cache, then
+update the payload and script and run `stop`, `refresh`, and `start`
+before the third connection. Use a loopback `fileserver_add` relay to
+count requests under that resource's archive URL. The native-startup test
+`serves_client_configuration_and_archive_for_a_local_session` also
+checks SHA-1 and RSC7 metadata, replacement of a streamed file, and a 404
+after a streamed file is removed from the refreshed package.
 
 ## Live comparison on Windows
 
@@ -827,6 +1008,41 @@ verifies that the populated ped and vehicle tables match the named queries.
 Vector-producing natives and the pinned aliases are tracked separately.
 [Fixture and stock records](../tests/fixtures/native-object-results/)
 
+### Live colshape events
+
+The server samples supported OneSync clones with decoded coordinates every
+50 milliseconds while shapes exist. Lua receives `onColshapeEnter(entity,
+shape)` and `onColshapeExit(entity, shape)` with the script entity handle and
+numeric shape ID. Movement, entity type filters, and disappearance change
+membership. A resource stop frees the resource's shapes. Deleting a shape
+during callback dispatch also invalidates pending events for that shape
+generation.
+
+The [pinned FXServer entity feed](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ColshapeEntityFeed.cpp)
+samples entity positions and forwards enter and exit callbacks. Rust runs
+shape comparisons from the script tick and caps one pass at 4,096 transitions.
+The current feed uses the decoded clone position for players, peds, cars,
+and bikes. Attachment-relative positions remain open.
+
+On Windows, FXServer 38781 and Rust each received four matching callbacks
+from two GTA V Legacy build 3889 clients in fixed-slot OneSync sessions.
+Each client moved its player ped into and then out of an 8-meter sphere.
+The Lua fixture verified that each callback carried the matching player
+ped handle and sphere ID. The event order matched on both servers.
+
+Install `tests/fixtures/onesync_colshape_events` on both servers, enable
+OneSync with fixed slots, and disable population. On stock, place
+`src/server/client_resources/spawn.lua` in the fixture resource and load it
+before `client.lua`. Rust serves its local spawn resource when `local_game`
+is enabled. Start the fixture, connect two Legacy build 3889 clients to each
+server in turn, and compare the ordered `COLSHAPE-PROBE|` lines through
+`complete`.
+
+Run `cargo test --locked replicated_positions_drive_colshape_lua_events_and_owner_cleanup`
+to feed automobile clone updates into two Lua resources. The test checks
+vertical movement across a sphere, the raw type filter, exit after
+disconnect, and cleanup when the creating resource stops.
+
 ### Colshape natives
 
 The startup runtime shares a collision shape registry across Lua resources.
@@ -1201,3 +1417,185 @@ with Windows. On systems using GNU tar by default, select libarchive with
 | --- | --- |
 | `server.7z` | `f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624` |
 | `server-native-inventory.csv` (UTF-8 with LF) | `3f928edee1368f6fad253c00fbf91a08c03c4f27ab1561ba91353d18303bf9f6` |
+
+
+## Scheduler stack traces
+
+The same probe ran against Windows FXServer 38781 and Rust through the
+live Lua scheduler. It calls `FormatStackTrace` in a thread, after a
+yield, in a local event before and after a yield, in a timer, inside an
+export in a second resource VM, and in the callback through that export.
+Three of seven results matched. The initial local event, timer, and
+export callback returned nil in both runs. The first thread produced a
+trace on both servers, but stock named the scheduler frame `fn` and
+Rust used `[global chunk]`. Stock produced traces after the thread and
+event resumed, while Rust returned nil. Rust produced a trace in the
+export provider VM, while stock returned nil. The run order differed.
+The stock console strips colors from trace output. The Rust host does
+not provide JavaScript or C# runtime transitions.
+[Stock trace](../tests/fixtures/scheduler-stack/stock.log) and
+[Rust trace](../tests/fixtures/scheduler-stack/rust.log)
+
+Run the Rust probe with `cargo run --locked -- tests/scheduler-stack.toml`.
+Copy the `scheduler-stack` and `scheduler-stack-provider` resource
+directories to an isolated stock server. Start the provider first and
+capture the `SCHEDULER-STACK|` records from each console.
+
+## Server listing heartbeat
+
+A private Windows FXServer 38781 instance and Rust each sent an HTTP
+heartbeat to a loopback receiver. The comparison matched the request
+path and content type, the primary listener port in each process, the
+privacy flag, the IP override, the host override, the indirect-listing
+flag, and the fallback object structure and empty roster. The two
+runtimes publish their own server identity and status version. Rust
+omits the stock license token convar from the fallback info object and
+uses the public player roster so private player identifiers stay out
+of the listing snapshot. The controlled comparison used empty servers.
+Both executables sent the same legacy UDP datagram from their primary
+UDP listeners.
+The datagram contained four `0xff` bytes, `heartbeat DarkPlaces` and a
+newline.
+
+For an opt-in Rust heartbeat, set an HTTP or HTTPS `sv_master1`,
+`sv_master2` or `sv_master3` in the startup configuration and supply
+the listing token issued by a registration service through
+`CFX_LISTING_TOKEN`. This is a listing token, separate from the
+FXServer license key. The server takes master destinations from startup
+configuration before resources run. The default Cfx endpoint is used
+only when named explicitly. Each heartbeat uses the latest status
+snapshot and listing overrides, sends immediately after startup and
+repeats every three minutes. The `heartbeat` console command requests an
+immediate send. A master configured as a hostname or IP address uses
+legacy UDP, with default destination port 30110 when no port is
+configured. UDP masters can be used without a listing token. HTTP
+requests do not follow redirects.
+
+The local process test `posts_private_listing_heartbeat_with_the_public_status_snapshot`
+uses a fixture token, confirms that the fallback data agrees with all
+three status routes and checks that the token stays out of them. The test
+checks the legacy datagram and source port, and triggers a second HTTP and UDP
+heartbeat through the console. Supported Cfx registration and public
+listing visibility remain open.
+
+## OneSync RPC hash dispatch
+
+`Citizen.InvokeNative` dispatches the canonical server hashes for
+`SetEntityCoords`, `SetEntityHeading`, `SetEntityRotation`,
+`SetEntityVelocity`, `FreezeEntityPosition`, `AddPedDecorationFromHashes`,
+`SetPedHairTint`, and `AddBlipForArea`. The named Lua aliases retain their
+existing wrappers. The raw decoration hash uses the numeric native argument
+path directly. Vector arguments occupy consecutive native argument slots.
+
+The `native_bridge_rpc` fixture matched 26 of 26 Lua result cases on Windows
+FXServer 38781 and Rust with fixed OneSync slots and zero connected clients.
+Each hash was exercised with scalar arguments, no arguments, and an explicit
+integer result marker. The additional cases used a coordinate vector and
+strings passed directly to the decoration hash. The area-blip cases compare
+positive integer handles because handle allocation varies between processes.
+The ENet regression also checks the coordinate-vector and velocity payloads
+emitted for replicated entities after a hash call.
+
+Copy `tests/fixtures/native_bridge_rpc` to each server's resource directory,
+start it with OneSync enabled, and compare the ordered `BRIDGE-PROBE|` lines
+from the two server logs. The last line is the completion marker.
+
+A separate stock probe returned float zero for an initialized float pointer
+in `SetEntityHeading`'s scalar heading slot. Rust still echoes the pointer's
+initializer in that case. Live client effects and the original client hashes
+associated with the aliases remain open for this RPC family.
+
+## Local player connection deferrals
+
+Loopback `initConnect` dispatches the server-side `playerConnecting` event
+after request validation and before issuing a session token. The temporary
+numeric `source` starts at 65,536. Lua can query its player name, GUID,
+endpoint and IP identifier. An event cancellation rejects the request,
+with the reason supplied by `setKickReason` when present. Deferred
+requests stream protocol version 2 progress records, wait for the pending
+resources to finish and include handover data in the acceptance reply.
+The ENet join carries the temporary ID into `playerJoining(oldID)` with
+the final player ID as its numeric `source`.
+
+This follows the pinned [admission path][admission-reference] and
+[deferral callbacks][deferral-reference]. The temporary reservation is
+released when the HTTP response ends or the client closes the connection.
+The local server bounds simultaneous attempts by session capacity and
+expires deferrals after 120 seconds. Deferred responses send a null-message
+heartbeat when no progress arrives for a second.
+
+The fixture in `tests/fixtures/player_connecting` matched 15 ordered JSON
+records across seven HTTP cases on Windows FXServer 38781 and Rust.
+It checks immediate acceptance, default and custom cancellation,
+immediate handover, deferred acceptance, deferred rejection, and combined
+progress and handover from two resources. Each initial callback observed
+a numeric temporary source and could read its player name. The comparison
+replaces each random acceptance token with a boolean indicating its
+presence. The Rust integration test also closes a request during deferral
+and verifies that a new request can reuse the same GUID before the
+abandoned callback finishes.
+
+Install the `primary` and `secondary` fixture resources, start them in
+that order, and use loopback listeners and 12 slots on both servers.
+Use GTA V build 3889, legacy fixed-slot OneSync, and disable population.
+For stock, enable `sv_lan`. For Rust, enable `local_game` and
+`local_onesync` with the regular dictionary. Run
+`python -B tests/fixtures/player_connecting/probe.py PORT` once against
+each fresh server and compare the JSON documents. Restart the servers
+before rerunning with the same test GUIDs. Run
+`cargo test --locked streams_connection_deferrals_and_releases_abandoned_requests`
+for the Rust cleanup check.
+
+Two live GTA V Legacy 3889 clients per server also matched both
+`playerJoining` records after a deferred admission. The fixture checks that
+the final `source` is numeric, `oldID` is a string, the IDs differ, and
+`oldID` maps to the name returned during `playerConnecting`. It also
+checks that the final source resolves to the same player name. Connect
+both clients after startup and compare the two `ADMISSION-JOIN|` lines.
+Use the normal stock spawn resource or stage the repository's local
+`spawn.lua` in a separate client resource when also checking spawn.
+
+Local deferrals do not enable signed Cfx.re admission. Drop callbacks, server-initiated
+disconnects, and full player-registry parity remain separate work.
+
+[admission-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp
+[deferral-reference]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ClientDeferral.cpp
+
+### Adaptive Card deferrals
+
+After `defer()`, `presentCard` can send a Lua table or serialized JSON in a
+version 2 deferral frame. The loopback `submitCard` method uses the pending
+connection's token and delivers the parsed JSON and original JSON text to
+the resource callback. The token grants a game session only after admission
+succeeds.
+
+Windows FXServer 38781 and Rust matched two end-to-end HTTP cases in
+`tests/fixtures/admission_card`. A table card accepted the user and
+preserved the token in the final reply. A serialized card rejected the
+user with the callback's reason. Both cases compared the card JSON,
+missing fields, an unknown token, and malformed submission JSON before a
+valid submission. The acceptance case also checks the reply to a later
+submission with the accepted token.
+
+Install and start `admission_card` on both servers. Use loopback with
+`sv_lan` and GTA V build 3889 on stock and `local_game = true` on Rust.
+Run `python -B tests/fixtures/admission_card/probe.py PORT` against each
+server and compare the normalized JSON. An optional second argument changes
+the base GUID for repeated runs.
+
+The same fixture was exercised from the FiveM connection UI with GTA V
+Legacy build 3889 against stock Windows FXServer 38781 and Rust. Both
+servers displayed the Local admission card with Continue and Decline.
+Each server produced one `CARD-UI|no|true` callback and displayed
+`Card declined.` when Decline was submitted. Continue produced one
+`CARD-UI|yes|true` callback on each server and both clients reached
+the GTA V loading phase. The Rust client also spawned. Both HTTP probe
+cases still matched with the two-button card.
+
+For the live check, connect to each loopback server and activate Decline.
+Reconnect and activate Continue. The buttons can be selected with reverse
+Tab navigation and activated with Space. Compare the callback lines with
+the client connection messages. The stock acceptance run required a
+FiveM client restart after the ticket service rejected the previous
+client version. Signed Cfx.re admission remains a separate verification
+item.

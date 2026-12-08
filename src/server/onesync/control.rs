@@ -1,4 +1,6 @@
 const MAX_OBJECT_ID: u16 = (1 << 13) - 1;
+pub(super) const SERVER_OBJECT_SLOT: u16 = u16::MAX;
+const MAX_EXTENDED_OBJECT_ID: u16 = u16::MAX - 1;
 const HIGHEST_SLOT: u8 = 128;
 const RESERVED_SLOT: u8 = 31;
 
@@ -11,16 +13,28 @@ pub(crate) struct ObjectIds {
 
 impl Default for ObjectIds {
     fn default() -> Self {
-        Self {
-            owners: vec![0; usize::from(MAX_OBJECT_ID) + 1].into_boxed_slice(),
-        }
+        Self::new(false)
+    }
+}
+
+pub(super) fn max_object_id(extended: bool) -> u16 {
+    if extended {
+        MAX_EXTENDED_OBJECT_ID
+    } else {
+        MAX_OBJECT_ID
     }
 }
 
 impl ObjectIds {
+    pub(super) fn new(extended: bool) -> Self {
+        Self {
+            owners: vec![0; usize::from(max_object_id(extended)) + 1].into_boxed_slice(),
+        }
+    }
+
     pub(super) fn remaining_share(&self, owner: u16, capacity: u16) -> usize {
         let granted = self.owners.iter().filter(|&&id| id == owner).count();
-        usize::from(MAX_OBJECT_ID / capacity).saturating_sub(granted)
+        ((self.owners.len() - 1) / usize::from(capacity)).saturating_sub(granted)
     }
 
     pub(super) fn grant(
@@ -45,6 +59,22 @@ impl ObjectIds {
             }
         }
         encode_ranges(&granted)
+    }
+
+    pub(super) fn reserve_server(&mut self, pending: impl Fn(u16) -> bool) -> Option<u16> {
+        let (id, slot) = self
+            .owners
+            .iter_mut()
+            .enumerate()
+            .skip(1)
+            .rev()
+            .find(|(id, slot)| **slot == 0 && !pending(*id as u16))?;
+        *slot = SERVER_OBJECT_SLOT;
+        Some(id as u16)
+    }
+
+    pub(super) fn release_server(&mut self, id: u16) {
+        self.transfer(id, SERVER_OBJECT_SLOT, 0);
     }
 
     pub(crate) fn owns(&self, owner: u16, id: u16) -> bool {

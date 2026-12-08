@@ -1,3 +1,5 @@
+pub(in crate::server) mod ingress;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_KEYS: usize = 4096;
@@ -28,7 +30,7 @@ impl BagId {
         }
     }
 
-    fn name(self) -> String {
+    pub(super) fn name(self) -> String {
         match self {
             Self::Global => "global".to_owned(),
             Self::Player(id) => format!("player:{id}"),

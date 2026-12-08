@@ -1,0 +1,166 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+const ELEMENTS: u16 = 50;
+const MAX_DATA: usize = 128;
+const RATE_PER_SECOND: u64 = 75;
+const BURST: u64 = 125_000;
+const REQUEST_COST: u64 = 1_000;
+
+#[derive(Default)]
+pub(super) struct Arrays {
+    buckets: HashMap<i32, BTreeMap<(u8, u16), Element>>,
+    budgets: HashMap<u16, Budget>,
+}
+
+struct Element {
+    owner: u16,
+    data: Vec<u8>,
+    delivered: BTreeSet<u16>,
+}
+
+struct Budget {
+    credit: u64,
+    updated_at: u64,
+}
+
+impl Arrays {
+    pub(super) fn receive(&mut self, player: u16, bucket: i32, now: u64, body: &[u8]) {
+        let budget = self.budgets.entry(player).or_insert(Budget {
+            credit: BURST,
+            updated_at: now,
+        });
+        let elapsed = now.saturating_sub(budget.updated_at).min(BURST);
+        budget.credit = (budget.credit + elapsed * RATE_PER_SECOND).min(BURST);
+        budget.updated_at = now;
+        let Some(credit) = budget.credit.checked_sub(REQUEST_COST) else {
+            return;
+        };
+        budget.credit = credit;
+
+        let Some((&[handler, low_index, high_index, low_size, high_size], data)) =
+            body.split_first_chunk::<5>()
+        else {
+            return;
+        };
+        let index = u16::from_le_bytes([low_index, high_index]);
+        let size = usize::from(u16::from_le_bytes([low_size, high_size]));
+        if !matches!(handler, 4 | 7) || index >= ELEMENTS || size != data.len() || size > MAX_DATA {
+            return;
+        }
+
+        let key = (handler, index);
+        if data.is_empty() {
+            if let Some(elements) = self.buckets.get_mut(&bucket)
+                && elements
+                    .get(&key)
+                    .is_some_and(|element| element.owner == player)
+            {
+                elements.remove(&key);
+            }
+            return;
+        }
+
+        let elements = self.buckets.entry(bucket).or_default();
+        if elements
+            .get(&key)
+            .is_some_and(|element| element.owner != player)
+        {
+            return;
+        }
+        elements.insert(
+            key,
+            Element {
+                owner: player,
+                data: data.to_vec(),
+                delivered: BTreeSet::from([player]),
+            },
+        );
+    }
+
+    pub(super) fn send(&mut self, player: u16, bucket: i32, mut send: impl FnMut(&[u8]) -> bool) {
+        let Some(elements) = self.buckets.get_mut(&bucket) else {
+            return;
+        };
+        for (&(handler, index), element) in elements {
+            if element.delivered.contains(&player) {
+                continue;
+            }
+            let mut payload = Vec::with_capacity(11 + element.data.len());
+            payload.push(handler);
+            payload.extend_from_slice(&element.owner.to_le_bytes());
+            payload.extend_from_slice(&u32::from(index).to_le_bytes());
+            payload.extend_from_slice(&(element.data.len() as u32).to_le_bytes());
+            payload.extend_from_slice(&element.data);
+            if send(&payload) {
+                element.delivered.insert(player);
+            }
+        }
+    }
+
+    pub(super) fn remove_player(&mut self, player: u16) {
+        self.budgets.remove(&player);
+        for elements in self.buckets.values_mut() {
+            elements.retain(|_, element| {
+                element.delivered.remove(&player);
+                element.owner != player
+            });
+        }
+    }
+
+    pub(super) fn prune(&mut self, active_buckets: impl Fn(i32) -> bool) {
+        self.buckets
+            .retain(|bucket, elements| !elements.is_empty() && active_buckets(*bucket));
+    }
+
+    pub(super) fn has_elements(&self) -> bool {
+        !self.buckets.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_array_ownership_and_independent_ingress_bursts() {
+        let mut arrays = Arrays::default();
+        let first = [7, 0, 0, 1, 0, 10];
+        let second = [7, 0, 0, 1, 0, 20];
+        let clear = [7, 0, 0, 0, 0];
+        arrays.receive(1, 0, 0, &first);
+        arrays.receive(2, 0, 0, &second);
+        arrays.receive(2, 0, 0, &clear);
+        arrays.send(2, 0, |payload| {
+            assert_eq!(payload[11], 10);
+            false
+        });
+        let mut sent = 0;
+        arrays.send(2, 0, |payload| {
+            assert_eq!(payload[11], 10);
+            sent += 1;
+            true
+        });
+        arrays.send(2, 0, |_| panic!("already sent to peer"));
+        assert_eq!(sent, 1);
+        arrays.receive(1, 0, 0, &clear);
+        arrays.send(3, 0, |_| panic!("cleared entry has no stock owner to send"));
+        for _ in 2..125 {
+            arrays.receive(1, 0, 0, &[]);
+        }
+        arrays.receive(1, 0, 0, &first);
+        arrays.send(3, 0, |_| panic!("first player exhausted their burst"));
+        arrays.receive(2, 0, 0, &second);
+        arrays.send(3, 0, |payload| {
+            assert_eq!(payload[11], 20);
+            true
+        });
+        arrays.receive(2, 0, 0, &clear);
+        arrays.receive(1, 0, 14, &first);
+        arrays.send(3, 0, |payload| {
+            assert_eq!(payload[11], 10);
+            true
+        });
+        arrays.prune(|_| false);
+        assert!(!arrays.has_elements());
+    }
+}

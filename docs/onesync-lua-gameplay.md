@@ -26,13 +26,10 @@ sent the deletion or left its scope.
 The local NAK transport sends bounded removal retries and admits reentry
 after the retry window without a positive removal ACK.
 
-This milestone covers local GTA V Legacy 3889 sessions. Latent events,
-stock flood-disconnect behavior, the other OneSync RPCs, server-created
-entities without a client via `CreateVehicleServerSetter`, entity lockdown
-modes, and client-originated state bag updates remain
-open. The older OneSync code supports only selected clone types and the
-player scope events follow that scope. Client resources are packaged at
-server startup. Live client resource package invalidation remains open.
+The original milestone covered local GTA V Legacy 3889 sessions. The
+subsequent integration adds server-owned entities, client state bag writes,
+entity lockdown, latent events, and startup and live package refresh.
+The sections below distinguish recorded stock observations from local tests.
 
 ## Verified Windows session
 
@@ -87,7 +84,7 @@ remain pending.
 The Lua runtime exposes `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
 `GetNetTypeFromEntity`, and `GetVehicleType`. Pools return script handles
 in creation order and exclude removed entities. The ped pool includes
-player peds. Vehicle type results cover the automobile and bike clones
+player peds. Vehicle type results cover the eight supported vehicle classes
 currently decoded by the local server. The two type queries also accept
 their pinned hashes. Object clone decoding and populated object pools
 remain pending.
@@ -382,6 +379,113 @@ Run the live client and server resources in the same loopback configuration as
 the vehicle appearance probe, then compare `DETAIL-LIVE` records.
 [Startup and live vehicle detail fixtures](../tests/fixtures/onesync-vehicle-detail/)
 
+## Client state bag writes
+
+The admitted OneSync peer can update its own player bag and the bags of
+entities it currently owns. Global bags remain server-owned. Queued
+writes are rechecked against the player session and entity lifetime
+before Lua dispatch and commit. Lua change handlers receive the sender's
+OneSync slot and `replicated = true` before the new value is committed.
+The existing scope rules control outgoing updates.
+
+The pinned server advertises the V2 protocol and reads two little-endian
+length-prefixed byte fields followed by MessagePack data. Its legacy
+receive handler charges the packet budget and calls a decoder whose
+body is excluded from the FXServer build. The Rust server likewise
+meters legacy ingress without applying it and uses the legacy layout
+for reliable outgoing updates on channel 1.
+[Pinned packet definitions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/StateBag.h) ·
+[Pinned rate policy](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/StateBagPacketHandler.cpp)
+
+`sv_stateBagStrictMode` takes effect on receipt and permits server Lua
+writes while suppressing both client packet types. The per-peer and
+per-format defaults are 75 updates per second with a burst of 125,
+150 updates per second with a flood burst of 175, and 128 KiB per second
+with a data burst of 256 KiB. Server operators can set
+`rateLimiter_stateBag_{rate,burst}`,
+`rateLimiter_stateBagFlood_{rate,burst}`, and
+`rateLimiter_stateBagSize_{rate,burst}`. Rust keeps the existing 16 KiB
+state value limit and caps queued client writes at 256. Oversized values
+within the wire budget are ignored. The transport disconnects an
+over-budget peer with the state bag overflow message.
+
+`cargo test --locked state_bag` exercises real loopback ENet admission,
+V2 write and deletion, reliable outbound legacy packets, binary data with
+an embedded NUL, the Lua callback's slot and previous value, global and
+other-player isolation, stale ownership, session and entity ID reuse,
+live strict mode, and limiter refill. The
+[live comparison](#live-state-bag-comparison-fixture) verifies V2 with
+Windows FXServer 38781. Legacy ingress is covered by the local ENet test.
+
+## Live state bag comparison fixture
+
+Use the [state bag probe resource](../tests/fixtures/onesync-state-bags/)
+with an isolated Rust OneSync server and a registered Windows FXServer
+38781 instance. Match the loopback configuration, game build 3889, a
+two-slot OneSync server, disabled ambient population and normal initial
+player spawning. Set `sv_stateBagStrictMode` to false. Use the same
+two GTA V Legacy 3889 clients for each run. Start stock with
+`+set onesync on +set onesync_population false`, and set
+`local_onesync_population = false` on Rust. In the temporary stock resource,
+copy `src/server/client_resources/spawn.lua` and declare it before `client.lua`
+in the manifest. Rust includes the same spawn script with its local game
+resources. Supply the stock registration key through `CFX_BENCH_LICENSE_KEY`
+and the temporary configuration outside the checkout. The Rust startup test uses
+`tests/state-bag-probe.toml` and validates that the server registrations
+complete and the client script compiles.
+
+After both clients spawn, the probe moves one player out of scope before
+creating an automobile. The other player gets initial entity ownership.
+The probe compares state delivery to the owner, replay on bucket entry,
+attempted non-owner writes, accepted owner writes, ownership migration,
+another scope reentry, and state and entity removal. The server logs
+each matching callback's registration label, bag type, key, new and
+previous values, reserved argument type and replication flag. A decoy
+key and the player bag exercise both filters. The entity filter is
+removed before deletion. The probe checks the server readback and asks the
+clients to confirm the visible values. It records whether the attempted non-owner calls returned normally
+and separately checks the server readback.
+
+Require `STATE-BAG-PROBE|complete|state` in both server logs and check
+for `STATE-BAG-PROBE|failed|` or Lua errors. Compare the ordered
+`STATE-BAG-PROBE|change|`, `|write|` and `|visibility|` server
+records, which omit run-specific IDs. Compare client records by named
+step because the clients can log at different times.
+
+For each rate trial, use a fresh server and client session and wait for
+the state probe to complete before entering `statebag_probe_rate 100`
+in the server console. Lower `rateLimiter_stateBag_burst` and its
+refill rate to expose soft drops while allowing the trial to stay below
+the flood threshold. For a separate flood trial, use
+`statebag_probe_rate 250` with the stock default rates. Compare the
+accepted callback count, the connection outcome and the disconnect reason.
+Keep client writes and the server tick settings equivalent and retain
+the raw packet traces if the accepted counts differ. The client sends
+distinct keys so that key reuse cannot hide writes from the count.
+
+Windows FXServer 38781 and Rust produced the same 19 ordered server
+records with two GTA V Legacy 3889 clients. This includes the startup
+and completion markers, ten callbacks and seven case results. Both clients
+confirmed deletion, and the observer received scope replay and wrote as
+the new entity owner. A second Rust run produced the same trace.
+[Matched trace](../tests/fixtures/onesync-state-bags/live_expected.log)
+
+In the default-limiter trial, both servers accepted 125 of the 250
+attempted V2 writes and disconnected the sender. Both clients displayed
+`Reliable state bag packet overflow.` as the disconnect reason. Stock
+also reported the reason through the server Lua `playerDropped` event.
+The Rust comparison used the client log for the disconnect reason.
+The separately configured soft-limit run was outside this comparison.
+
+The GTA V Legacy 3889 clients negotiated V2 for client-originated writes.
+The project owner closed the live legacy comparison because the available
+clients send V2. The checked Rust ENet test sends both packet layouts,
+checks that only the valid V2 write reaches Lua, verifies callback order
+for bag and key filters and checks the outbound legacy write and deletion.
+The limiter
+test separately verifies independent packet-format budgets and strict
+mode. Use `cargo test --locked state_bag` to run the local checks.
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in
@@ -413,3 +517,29 @@ The pinned source contract is in the
 [server RPC implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerRPC.cpp),
 [OneSync state](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp)
 and [state bag component](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/StateBagComponent.cpp).
+
+
+## Windows FXServer 38781 live gameplay comparison
+
+Two GTA V Legacy 3889 clients ran the same gameplay fixture on
+Rust and stock FXServer 38781 with ambient population disabled and the
+same spawn script. Both direct fixed-slot runs used slots 128 and 127.
+The clients received individually addressed replies and the broadcast.
+Exactly one client confirmed bucket isolation. Both servers logged
+vehicle creation, cancellation of the second vehicle and removal of
+the canceled vehicle in that order.
+
+The Rust fixed-slot run and both stock big-mode loss runs reported
+all three bags to both clients after reentry. The stock fixed-slot run
+timed out waiting for the bag observation. An instrumented repeat
+showed that both stock fixed-slot clients could resolve the vehicle and
+read its entity bag and the global bag. Neither client observed the
+expected player-bag value during the ten-second polling window.
+
+The Rust server logged `removed-vehicle` after the original owner
+disconnected. In the stock big-mode ARQ run and the fixed-slot repeat,
+the dynamic roster showed one remaining client after the owner
+disconnected. Both runs ended the 12-second observation window without
+a removal event. The fixture measured the notification. Subsequent
+stock vehicle ownership and persistence are outside that measurement.
+[Live mode and loss settings](onesync-wire.md#live-protocol-and-acknowledgment-comparison)

@@ -105,6 +105,19 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "nn",
         "void",
     ),
+    (0xdf70_b41b, "SetEntityCoords", "nnnnnnnn", "void"),
+    (0xe0ff_064d, "SetEntityHeading", "nn", "void"),
+    (0x0a34_5efe, "SetEntityRotation", "nnnnnn", "void"),
+    (0xff5a_1988, "SetEntityVelocity", "nnnn", "void"),
+    (0x65c1_6d57, "FreezeEntityPosition", "nn", "void"),
+    (
+        super::entity_rpc::PED_DECORATION_HASH,
+        "AddPedDecorationFromHashes",
+        "nnn",
+        "void",
+    ),
+    (0xa23f_e32c, "SetPedHairTint", "nnn", "void"),
+    (0x6228_f159, "AddBlipForArea", "nnnnn", "int32"),
     (0xdd75_460a, "CreateVehicle", "nnnnnnn", "int32"),
     (
         super::state_bags::ADD_HANDLER,
@@ -135,6 +148,13 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xb321_0203, "EndFindKvp", "n", "int32"),
     (0xbd7b_ebc5, "FindKvp", "n", "string"),
     (0x561c_060b, "ExecuteCommand", "s", "void"),
+    (0xe574_29fa, "GetConsoleBuffer", "", "string"),
+    (
+        super::administration::CONSOLE_LISTENER,
+        "RegisterConsoleListener",
+        "s",
+        "void",
+    ),
     (0xe27c_97a0, "FlushResourceKvp", "", "int32"),
     (0xd70c_3bca, "FormatStackTrace", "sn", "string"),
     (0x1dc0_d547, "GetColshapeCircleData", "nppp", "int32"),
@@ -154,6 +174,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x98ef_f6f1, "GetHashKey", "s", "int32"),
     (0x9f1c_4383, "GetInstanceId", "", "int32"),
     (0x4d52_fe5b, "GetInvokingResource", "", "string"),
+    (
+        super::structured_trace::HASH,
+        "PrintStructuredTrace",
+        "s",
+        "void",
+    ),
     (0xc795_a4a9, "ProfilerEnterScope", "s", "void"),
     (0xb39c_a35c, "ProfilerExitScope", "", "void"),
     (0xf8b7_d7bb, "ProfilerIsRecording", "", "int32"),
@@ -238,6 +264,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xc53e_0758, "IsColshapeSphere", "n", "int32"),
     (0xcf24_c52e, "IsDuplicityVersion", "", "int32"),
     (0x324d_cfa6, "IsPointInsideColshape", "nnnn", "int32"),
+    (0x2626_63c5, "MumbleCreateChannel", "n", "void"),
+    (0x1d5d_50c2, "MumbleIsPlayerMuted", "n", "int32"),
+    (0xcc6c_2eb1, "MumbleSetPlayerMuted", "nn", "void"),
     (0x76a9_ee1f, "LoadResourceFile", "ss", "string"),
     (0xd233_a168, "RegisterResourceAsEventHandler", "s", "void"),
     (
@@ -269,6 +298,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x0cf9_a2ff, "SetResourceKvpNoSync", "ss", "int32"),
     (0xdd37_9006, "StartFindKvp", "s", "int32"),
     (0x2f7a_49e6, "TriggerClientEventInternal", "sssn", "void"),
+    (
+        0x70b3_5890,
+        "TriggerLatentClientEventInternal",
+        "sssnn",
+        "void",
+    ),
     (0x9131_0870, "TriggerEventInternal", "ssn", "void"),
     (0x2e31_0acd, "VerifyPasswordHash", "ss", "int32"),
     (0x5838_2a19, "WasEventCanceled", "", "int32"),
@@ -346,6 +381,15 @@ pub(super) fn register(
     }
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
     let make_pointer = lua.create_function(|lua, ()| lua.create_userdata(ResultMarker))?;
+    let vector_components = lua.create_function(|_, data: mlua::AnyUserData| {
+        let Ok(vector) = data.borrow::<super::vectors::Vector>() else {
+            return Ok(mlua::MultiValue::new());
+        };
+        Ok(vector
+            .components()
+            .map(|value| mlua::Value::Number(f64::from(value)))
+            .collect())
+    })?;
     let citizen: Table = lua
         .load(include_str!("invoke.lua"))
         .set_name("Startup native invoker")
@@ -356,6 +400,7 @@ pub(super) fn register(
             make_dispatch,
             fast,
             make_pointer,
+            vector_components,
         ))?;
     globals.raw_set("Citizen", citizen)
 }

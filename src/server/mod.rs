@@ -2,12 +2,15 @@ mod client;
 mod client_resources;
 mod discovery;
 mod endpoints;
+mod latent_events;
+mod listing;
 mod onesync;
 pub(crate) mod resource_http;
 mod script_events;
 mod sessions;
 mod status;
 mod transport;
+mod voice;
 
 use std::{
     io::{self, BufRead},
@@ -18,11 +21,17 @@ use std::{
 };
 
 pub(crate) use client_resources::CustomResources;
-pub(crate) use onesync::{ScriptEntity, ScriptWorld, WorldEvent};
-pub(crate) use script_events::{ClientEvent, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, ServerEvent};
+pub(crate) use onesync::{
+    ClientStateBagWrite, OrphanMode, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent,
+};
+pub(crate) use script_events::{
+    ClientEvent, ConnectionNotice, ConnectionRequest, EntityRpc, EntityRpcOperation, IncomingEvent,
+    MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, ServerEvent,
+};
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
 use anyhow::{Context, Result};
+use axum::serve::ListenerExt;
 use tokio::{
     net::{TcpListener, UdpSocket},
     sync::{mpsc, watch},
@@ -33,47 +42,59 @@ use crate::{
     config::{ServerConfig, StartupState},
     resources::ResourceCatalog,
     scripting::{CommandRequest, ScriptRuntime},
+    watchdog::{Lane, Monitor},
 };
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
-    let mut onesync = if config.local_onesync {
+    let state = StartupState::new(config);
+    let listing = listing::Listing::configured(&state);
+    let onesync_settings = config.onesync_settings();
+    let mut onesync = if let Some(settings) = onesync_settings {
         let path = config
             .onesync_dictionary
             .as_deref()
             .context("local_onesync requires an onesync_dictionary path")?;
         Some(onesync::OneSync::new(
             path,
-            config.local_onesync_population,
+            settings,
             config.max_clients(),
+            state.clone(),
         )?)
     } else {
         None
     };
-    let world = onesync.as_mut().map(|onesync| {
-        let world = ScriptWorld::default();
-        onesync.set_script_world(world.clone());
-        world
-    });
-    let catalog =
-        ResourceCatalog::discover_with_chat(&config.resources_dir, config.use_system_chat())?;
-    let endpoints = endpoints::Bound::bind(config).await?;
-    let state = StartupState::new(config);
+    let world = onesync
+        .as_mut()
+        .map(|onesync| onesync.create_script_world());
+    let catalog = ResourceCatalog::from_config(config)?;
+    let mut endpoints = endpoints::Bound::bind(config).await?;
+    let voice = config.local_voice.then(voice::Voice::default);
+    let voice_tls = config
+        .local_voice
+        .then(voice::tls)
+        .transpose()?
+        .map(|(acceptor, _)| acceptor);
     let sessions = config
         .local_game
-        .then(|| Sessions::new(config.max_clients()));
+        .then(|| Sessions::new(config.max_clients()).with_voice(voice.clone()));
     let (incoming, client_events) = mpsc::channel(64);
     let (server_events, outgoing) = mpsc::channel(64);
-    let game_events = sessions
-        .as_ref()
-        .map(|_| script_events::GameEvents { incoming, outgoing });
-    let mut scripts = ScriptRuntime::start_with_state(
-        &catalog,
-        config,
-        state.clone(),
-        sessions.clone(),
-        sessions.as_ref().map(|_| server_events),
-        world,
-    )?;
+    let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
+        incoming: incoming.clone(),
+        outgoing,
+        state: state.clone(),
+    });
+    let watchdog = Monitor::start(config.watchdog)?;
+    let mut scripts = watchdog.run(Lane::Main, || {
+        ScriptRuntime::start_with_state(
+            &catalog,
+            config,
+            state.clone(),
+            sessions.clone(),
+            sessions.as_ref().map(|_| server_events),
+            world,
+        )
+    })?;
     let started_resources: Vec<_> = scripts.names().collect();
     let (package_sender, packages) = watch::channel(scripts.client_packages().clone());
     let (status, discovery, mut resource_status) =
@@ -81,22 +102,41 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let (shutdown, _) = watch::channel::<Option<String>>(None);
     let (resource_http_tx, resource_http_rx) = mpsc::channel(64);
     let mut listeners = JoinSet::new();
-    if let Some(address) = endpoints
+    let primary_tcp = endpoints
         .tcp
         .first()
         .map(TcpListener::local_addr)
-        .transpose()?
-    {
+        .transpose()?;
+    if let Some(listing) = listing {
+        let listing_status = resource_status.listing_snapshot();
+        let listing_state = state.clone();
+        let listing_shutdown = shutdown.subscribe();
+        let udp = if listing.has_udp() && !endpoints.udp.is_empty() {
+            let socket = endpoints.udp.remove(0).into_std()?;
+            let listing_socket = UdpSocket::from_std(socket.try_clone()?)?;
+            endpoints.udp.insert(0, UdpSocket::from_std(socket)?);
+            Some(listing_socket)
+        } else {
+            None
+        };
+        tokio::spawn(async move {
+            tokio::select! {
+                () = listing.run(primary_tcp.map(|address| address.port()), udp, listing_status, listing_state) => {}
+                () = wait_for_shutdown(listing_shutdown) => {}
+            }
+        });
+    }
+    if let Some(address) = primary_tcp {
         let app = status
             .merge(client::router(
                 sessions.clone(),
                 address,
-                config.local_onesync,
-                config.local_onesync_population,
+                onesync_settings,
                 packages,
                 state.clone(),
             ))
-            .layer(axum::Extension(resource_http_tx));
+            .layer(axum::Extension(resource_http_tx))
+            .layer(axum::Extension(incoming));
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
             println!(
@@ -105,14 +145,23 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             );
             let app = app.clone().layer(axum::Extension(address));
             let graceful = shutdown.subscribe();
+            let voice = voice.clone().zip(voice_tls.clone()).zip(sessions.clone());
             listeners.spawn(async move {
-                axum::serve(
-                    listener,
-                    app.into_make_service_with_connect_info::<SocketAddr>(),
-                )
-                .with_graceful_shutdown(wait_for_shutdown(graceful))
-                .await
-                .with_context(|| format!("HTTP server failed on {address}"))
+                let app = app.into_make_service_with_connect_info::<SocketAddr>();
+                let shutdown = wait_for_shutdown(graceful);
+                let result = if let Some(((voice, tls), sessions)) = voice {
+                    axum::serve(
+                        voice::MixedListener::new(listener, sessions, voice, tls).tap_io(|_| {}),
+                        app,
+                    )
+                    .with_graceful_shutdown(shutdown)
+                    .await
+                } else {
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(shutdown)
+                        .await
+                };
+                result.with_context(|| format!("HTTP server failed on {address}"))
             });
         }
     }
@@ -139,7 +188,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             run_discovery(endpoints.udp, discovery, game_shutdown).await
         }
     };
-    let mut game = std::pin::pin!(game);
+    let mut game = std::pin::pin!(watchdog.watch(Lane::Network, game));
 
     let reason = tokio::select! {
         result = listeners.join_next(), if !listeners.is_empty() => {
@@ -150,16 +199,16 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             result?;
             None
         }
-        reason = scripts.run(config, commands, output_tx, client_events, resource_http_rx, |scripts| {
+        reason = watchdog.watch(Lane::Main, scripts.run(config, commands, output_tx, client_events, resource_http_rx, |scripts| {
             resource_status.publish(&scripts.names().collect::<Vec<_>>());
             package_sender.send_replace(scripts.client_packages().clone());
-        }) => Some(reason),
+        })) => Some(reason),
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;
             Some("Ctrl+C".to_owned())
         }
     };
-    scripts.stop_all();
+    watchdog.run(Lane::Main, || scripts.stop_all());
     if let Some(reason) = reason {
         println!("-> Quitting: {reason}");
         shutdown.send_replace(Some(reason));

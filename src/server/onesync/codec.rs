@@ -316,7 +316,7 @@ fn packet_type(name: &str) -> u32 {
     rage_hash(name.bytes())
 }
 
-fn id_width(large_ids: bool) -> usize {
+pub(super) fn id_width(large_ids: bool) -> usize {
     if large_ids { 16 } else { 13 }
 }
 
@@ -399,6 +399,18 @@ impl BitWriter {
         }
         Some(())
     }
+}
+
+#[cfg(test)]
+pub(in crate::server) fn encode_test_clone_bits(fields: &[(usize, u64)]) -> Vec<u8> {
+    let mut bits = BitWriter::default();
+    for &(width, value) in fields {
+        bits.write(width, value).unwrap();
+    }
+    bits.write(3, 7).unwrap();
+    let mut packet = packet_type("netclones").to_le_bytes().to_vec();
+    packet.extend(compress(&bits.bytes));
+    packet
 }
 
 #[cfg(test)]

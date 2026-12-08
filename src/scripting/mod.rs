@@ -57,9 +57,9 @@ struct ScriptResources {
     state_bags: Rc<natives::state_bags::StateBags>,
     references: Rc<References>,
     convar_listeners: Rc<Listeners>,
+    http: Rc<natives::http::Handlers>,
     outbound_http: Rc<natives::outbound_http::Requests>,
     outbound_reply: tokio::sync::mpsc::UnboundedSender<natives::outbound_http::Completed>,
-    http: Rc<natives::http::Handlers>,
     admin: Rc<administration::Administration>,
 }
 
@@ -234,9 +234,9 @@ impl ScriptResources {
             state_bags,
             references,
             convar_listeners,
+            http: Rc::new(natives::http::Handlers::default()),
             outbound_http: Rc::default(),
             outbound_reply,
-            http: Rc::new(natives::http::Handlers::default()),
             admin,
         }
     }
@@ -311,6 +311,7 @@ fn start_resource(
 ) -> Result<Lua> {
     let lua = new_vm()?;
     lua.set_app_data(state.clone());
+    let _watch = crate::watchdog::resource(name, || "start".into());
     let _span = crate::profiler::resource(&state, name, "start");
     natives::register(
         &lua,

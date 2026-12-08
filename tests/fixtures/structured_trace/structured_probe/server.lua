@@ -1,0 +1,15 @@
+local function probe(name, ...)
+    print(("STRUCTURED-PROBE|%s|%d|%s"):format(name, select("#", ...), tostring((...))))
+end
+
+probe("named", PrintStructuredTrace('{"case":"named","values":[true,null,7]}'))
+probe("hash", Citizen.InvokeNative(0x90892ded, '{"case":"hash","value":-4}'))
+probe("nul", PrintStructuredTrace('"trace-nul"\0ignored'))
+probe("utf8", PrintStructuredTrace('"trace-invalid-\255"'))
+probe("bom", PrintStructuredTrace('\239\187\191"trace-bom"'))
+probe("number", PrintStructuredTrace(42))
+probe("invalid", PrintStructuredTrace('{"case":'))
+Citizen.CreateThread(function() PrintStructuredTrace() end)
+Citizen.CreateThread(function() Citizen.InvokeNative(0x90892ded) end)
+Citizen.CreateThread(function() Citizen.InvokeNative(0x90892ded, 42) end)
+Citizen.CreateThread(function() print("STRUCTURED-PROBE|done") end)

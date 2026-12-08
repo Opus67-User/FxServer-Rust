@@ -34,6 +34,8 @@ damage with 200 ms nominal round-trip delay and 1% configured UDP loss.
 See the [driving probe and results](docs/local-onesync.md#vehicle-control-and-weapons-under-delay).
 The [Lua gameplay probe](docs/onesync-lua-gameplay.md) verifies client/server events,
 vehicle creation, routing buckets and server-written state bags with two clients.
+Set `local_voice = true` to enable the experimental loopback Mumble voice
+listener. [Configuration and automated checks](docs/local-mumble-voice.md)
 
 ### Run with Cargo
 
@@ -63,6 +65,19 @@ start_resources = ["example"]
 [convars]
 feature_enabled = "true"
 ```
+
+Use `system_resources_dir` to point to an existing FXServer installation's
+`citizen/system_resources` directory. When omitted, the server looks for
+`citizen/system_resources` alongside the configured resource directory.
+The stock files come from the FXServer installation. Use `ensure chat` to start
+its Lua chat resource. `monitor`, `yarn`, and `webpack` require the JavaScript
+server runtime. See the [system resource policy and checks](docs/native-compatibility.md#bundled-system-resources).
+
+The watchdog warns on stalled script and game transport work after 45 seconds
+and exits the server with code `70` after 300 seconds. Set `warn_after_ms` and
+`shutdown_after_ms` in the `[watchdog]` TOML table to tune the thresholds. A
+shutdown timeout of `0` keeps warnings and disables watchdog termination.
+[Watchdog behavior and verification](docs/native-compatibility.md#server-loop-watchdog)
 
 With `server.cfg` and `resources` in the repository root, let Cargo start
 the server with the FXServer-style configuration.
@@ -111,7 +126,7 @@ Startup natives cover resource queries and files, runtime identity, hashing,
 convars and change listeners, status setters, password hashing, resource KVP,
 collision shape geometry, the live player roster, local events, and resource exports. Lua
 scripts can call supported natives through `Citizen.InvokeNative`. See the
-[checked bindings](TODO.md#native-by-native-checklist) and [FXServer 38781
+[checked bindings](DONE.md#native-by-native-checklist) and [FXServer 38781
 comparisons](docs/native-compatibility.md).
 
 | Route | Response |
@@ -144,6 +159,19 @@ Windows release measurements on December 1, 2026 compare stock FXServer 38781 wi
 | Fresh TCP, 32 workers | 6,260 req/s | 4,090 req/s | 4,379 req/s | 1.07x | 1.01x / 0.95x |
 
 1 of these four targets reached a 1.5x lead in both launch orders. Ratios divide stock time by Rust time for Lua and Rust throughput by stock throughput for HTTP. [Full results, Lua and TCP diagnostics](docs/benchmarks.md#mixed-numeric-lua-prototype-and-transport-measurements)
+
+A December 7 repeat on Windows with release `480c878` kept all three
+remaining targets open. The cost-11 bcrypt ratios were 1.05× and 0.94×.
+Fresh TCP throughput ratios were 0.87× and 0.97× at one worker and 0.96×
+and 1.00× at 32 workers. In each pair, the first number is the stock-first
+run. [Timings and latency](docs/benchmarks.md#remaining-15-benchmark-targets-on-windows)
+
+With local game sessions enabled, `/dynamic.json` reuses a serialized
+response while the player count and status settings stay the same. In an
+isolated release test, response preparation fell from 1.36–1.65 µs to
+0.078–0.086 µs. The local-game HTTP comparison showed mixed throughput.
+The unchanged benchmark still places all three remaining targets below
+1.5×. [Cache measurements and Windows TCP results](docs/benchmarks.md#http-write-coalescing-and-live-status-caching)
 
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.

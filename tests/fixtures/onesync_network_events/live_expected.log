@@ -1,0 +1,12 @@
+NETWORK-PROBE|complete|true
+NETWORK-PROBE|latent-broadcast-observer|true
+NETWORK-PROBE|latent-broadcast-sender|true
+NETWORK-PROBE|latent-target-observer|true
+NETWORK-PROBE|latent-upload|true
+NETWORK-PROBE|ready|true
+NETWORK-PROBE|registration|true
+NETWORK-PROBE|regular-1|true
+NETWORK-PROBE|regular-2|true
+NETWORK-PROBE|regular-3|true
+NETWORK-PROBE|regular-observer|true
+NETWORK-PROBE|regular-sender|true
