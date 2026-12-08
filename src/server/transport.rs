@@ -1568,6 +1568,7 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 
 #[cfg(test)]
 mod tests {
+    mod ped_state;
     mod player_sync;
 
     use super::*;

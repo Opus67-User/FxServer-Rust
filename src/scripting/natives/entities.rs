@@ -258,6 +258,17 @@ pub(super) fn register(
             entity.flags.owned_by_player
         }),
         ("IsPedAPlayer", 0x4047_94ca, |entity| entity.player),
+        ("GetPedStealthMovement", 0x4032_1b83, |entity| {
+            entity.flags.stealth_movement
+        }),
+        ("IsPedStrafing", 0xefee_d13c, |entity| entity.flags.strafing),
+        ("IsPedUsingActionMode", 0x5ae7_eda2, |entity| {
+            entity.flags.action_mode
+        }),
+        ("IsPedHandcuffed", 0x2586_5633, |entity| {
+            entity.flags.handcuffed
+        }),
+        ("IsPedRagdoll", 0xc833_bbe1, |entity| entity.flags.ragdoll),
         ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
             entity.flags.doors.siren
         }),

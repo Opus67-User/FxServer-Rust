@@ -1,0 +1,40 @@
+PED-STATE|invalid|stealth|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999
+PED-STATE|invalid|strafing|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999
+PED-STATE|invalid|action|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999
+PED-STATE|invalid|cuffed|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999
+PED-STATE|invalid|ragdoll|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999|Tried to access invalid entity: 99999
+PED-STATE|preclone|stealth|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|preclone|strafing|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|preclone|action|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|preclone|cuffed|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|preclone|ragdoll|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|created|stealth|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|created|strafing|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|created|action|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|created|cuffed|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|created|ragdoll|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|stealth|stealth|1:number:1|1:number:1|1:number:1
+PED-STATE|stealth|strafing|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|stealth|action|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|stealth|cuffed|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|stealth|ragdoll|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|strafe-action|stealth|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|strafe-action|strafing|1:number:1|1:number:1|1:number:1
+PED-STATE|strafe-action|action|1:number:1|1:number:1|1:number:1
+PED-STATE|strafe-action|cuffed|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|strafe-action|ragdoll|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|cuff-ragdoll|stealth|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|cuff-ragdoll|strafing|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|cuff-ragdoll|action|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|cuff-ragdoll|cuffed|1:number:1|1:number:1|1:number:1
+PED-STATE|cuff-ragdoll|ragdoll|1:number:1|1:number:1|1:number:1
+PED-STATE|movement-default|stealth|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|movement-default|strafing|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|movement-default|action|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|movement-default|cuffed|1:number:1|1:number:1|1:number:1
+PED-STATE|movement-default|ragdoll|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|reset|stealth|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|reset|strafing|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|reset|action|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|reset|cuffed|1:boolean:false|1:boolean:false|1:number:0
+PED-STATE|reset|ragdoll|1:boolean:false|1:boolean:false|1:number:0
