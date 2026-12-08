@@ -2,9 +2,14 @@ use std::rc::Rc;
 
 use mlua::{Function, Lua, LuaString, Table};
 
-use crate::scripting::ScriptResources;
+use crate::{
+    config::{SharedStartupState, StartupState},
+    scripting::{ResourceState, ScriptResources},
+};
 
-use super::arguments::{c_string, scalar_argument};
+use super::arguments::{c_string, scalar_argument, string_argument};
+
+pub(super) const TICK_HASH: i64 = 0xb88a_73ad;
 
 pub(super) fn register(
     lua: &Lua,
@@ -79,4 +84,52 @@ end, get_state_by_text
     globals.raw_set("GetCurrentResourceName", get_name)?;
     globals.raw_set("GetResourceByFindIndex", by_index)?;
     Ok(get_state_by_text)
+}
+
+pub(super) fn register_schedule_tick(
+    lua: &Lua,
+    globals: &Table,
+    resources: Rc<ScriptResources>,
+    state: SharedStartupState,
+) -> mlua::Result<Function> {
+    let monitoring = lua.create_function(move |_, ()| {
+        Ok(StartupState::read(&state)
+            .convar(b"monitorMode")
+            .is_some_and(|value| value != b"0"))
+    })?;
+    let request = lua.create_function(move |_, name: LuaString| {
+        if let Ok(name) = std::str::from_utf8(c_string(&name.as_bytes()))
+            && let Some((_, resource)) = resources.find(name)
+            && resource.status.state.get() != ResourceState::Stopped
+        {
+            resource.status.tick_requested.set(true);
+        }
+        Ok(())
+    })?;
+    let (named, raw): (Function, Function) = lua
+        .load(
+            r#"
+local monitoring, request, convert = ...
+local fail = error
+
+local function schedule(name)
+    if not monitoring() then
+        if name == nil then
+            fail("native 00000000b88a73ad: Argument at index 0 was null.", 0)
+        end
+        request(name)
+    end
+    return 0
+end
+
+return function(name)
+    schedule(convert(name))
+    return false
+end, schedule
+"#,
+        )
+        .set_name("ScheduleResourceTick")
+        .call((monitoring, request, string_argument(lua)?))?;
+    globals.raw_set("ScheduleResourceTick", named)?;
+    Ok(raw)
 }

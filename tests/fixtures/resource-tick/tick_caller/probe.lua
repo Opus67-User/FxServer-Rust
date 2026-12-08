@@ -1,0 +1,21 @@
+local function check(label, method, ...)
+    local result = table.pack(method(...))
+    local value = type(result[1]) .. "=" .. tostring(result[1])
+    print("SCHED-TICK|" .. label .. "|" .. tostring(result.n) .. "|" .. value)
+end
+local function hash(name) return Citizen.InvokeNative(0xb88a73ad, name) end
+CreateThread(function()
+    check("missing.name", ScheduleResourceTick, "missing_tick_target")
+    check("missing.hash", hash, "missing_tick_target")
+    local self = false
+    SetTimeout(0, function() self = true end)
+    check("self.name", ScheduleResourceTick, "tick_caller")
+    print("SCHED-TICK|self.immediate|" .. tostring(self))
+    TriggerEvent("tick_probe:queue")
+    check("other.hash", hash, "tick_target")
+    print("SCHED-TICK|target.immediate|" .. GetConvar("tick_target_state", "waiting"))
+    Wait(50)
+    print("SCHED-TICK|self.later|" .. tostring(self))
+    print("SCHED-TICK|target.later|" .. GetConvar("tick_target_state", "waiting"))
+    print("SCHED-TICK|done")
+end)

@@ -33,10 +33,10 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **204 of 385** canonical natives in
-the Lua runtime. The other 181 are pending.
+The Rust server has named Lua bindings for **211 of 385** canonical natives in
+the Lua runtime. The other 174 are pending.
 
-The startup test checks that every canonical name marked in the TODO
+The startup test checks that every canonical name marked in DONE
 checklist resolves to a Lua function and that every registered canonical
 entry is marked.
 
@@ -1609,3 +1609,22 @@ the client connection messages. The stock acceptance run required a
 FiveM client restart after the ticket service rejected the previous
 client version. Signed Cfx.re admission remains a separate verification
 item.
+
+## Explicit resource tick scheduling
+
+`ScheduleResourceTick` and hash `0xb88a73ad` request a deferred scheduler
+pass for the resolved resource. The main loop can service that request
+between normal ticks, using the target VM's existing instruction budget
+and the scheduler's normal deadline checks. Requests for an already queued
+resource coalesce. A stopped resource drops any pending request. The pinned
+monitor-mode guard suppresses the request when `monitorMode` exists and differs
+from `0`.
+
+The Windows FXServer 38781 probe returned one Lua false for the missing,
+self, and cross-resource requests through named and hash entry points.
+A caller's zero-delay work and a separate resource's zero-delay work both
+remained pending during the call and completed later. Null arguments returned
+the same diagnostic through both entry points. The comparison covers ten
+observable rows and one completion marker. Scheduler latency and interactions
+with additional stock script runtimes remain unmeasured.
+[Fixture and capture](../tests/fixtures/resource-tick/)

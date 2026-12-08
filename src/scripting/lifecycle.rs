@@ -290,6 +290,17 @@ impl ScriptRuntime {
                     self.apply_commands(config, true);
                     tokio::task::yield_now().await;
                 }
+                () = std::future::ready(()), if self.resources.iter().any(|resource| resource.status.tick_requested.get()) => {
+                    let requested: Vec<_> = self.resources.iter()
+                        .filter(|resource| resource.status.tick_requested.replace(false))
+                        .collect();
+                    let now = Instant::now();
+                    for resource in requested {
+                        self.tick_resource(resource, now, &metrics);
+                    }
+                    self.apply_commands(config, true);
+                    tokio::task::yield_now().await;
+                }
                 () = wait_for_tick(deadline) => {
                     let started = Instant::now();
                     self.tick(config, &metrics);
@@ -445,12 +456,7 @@ impl ScriptRuntime {
         let now = Instant::now();
         self.dispatch_colshape_events(now);
         for resource in &self.resources {
-            let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
-            let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
-            let started = Instant::now();
-            if scheduler::tick(&resource._lua, &resource.name, now) {
-                metrics.observe_resource(&resource.name, started.elapsed());
-            }
+            self.tick_resource(resource, now, metrics);
         }
         if profiling
             && crate::config::StartupState::write(&self.state)
@@ -474,6 +480,20 @@ impl ScriptRuntime {
                     eprintln!("Couldn't start resource {name}: {error:#}");
                 }
             }
+        }
+    }
+
+    fn tick_resource(
+        &self,
+        resource: &StartedResource,
+        now: Instant,
+        metrics: &crate::metrics::Metrics,
+    ) {
+        let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
+        let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
+        let started = Instant::now();
+        if scheduler::tick(&resource._lua, &resource.name, now) {
+            metrics.observe_resource(&resource.name, started.elapsed());
         }
     }
 
@@ -683,6 +703,7 @@ impl ScriptRuntime {
         self.resources.push(StartedResource {
             name: name.to_owned(),
             _lua: lua,
+            status: Rc::clone(&resource.status),
         });
         self.resource_revision = self.resource_revision.wrapping_add(1);
         self.notifications
