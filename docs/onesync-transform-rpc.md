@@ -26,7 +26,7 @@ tracked separately.
 
 ## Evidence
 
-`cargo test --locked routes_lua_transform_and_alias_rpcs_over_enet`
+`cargo test --locked routes_lua_transform_alias_and_vehicle_rpcs_over_enet`
 starts the actual resource runtime and OneSync transport with two admitted
 local ENet peers. It submits player and vehicle clones using the network
 route, captures all five RPC packet layouts, checks that a second peer
@@ -76,3 +76,127 @@ blip arguments, the broadcast to two admitted peers, and replay to a third
 peer after ped creation. It checks ten alias-related RPC deliveries using
 local ENet peers. Windows FXServer 38781 and GTA V client effects remain
 to be verified live. This change covers the named Lua surface.
+
+## Vehicle setters
+
+The [native inventory](server-native-inventory.csv) names ten vehicle setters
+that dispatch through the entity-context RPC bridge. The named bindings and
+the canonical server hashes return one Lua boolean `false`. A resolved
+vehicle's current owner receives the packet on reliable channel 0. For a
+pending `CreateVehicle` handle, the packet carries the creation token with
+its high bit set. An unknown handle produces no packet.
+
+Alarm and door break flags occupy one byte. Colour indices, RGB components,
+door indices, and door lock state occupy signed 32-bit slots. Body health and
+dirt occupy 32-bit float slots and use the default Lua number marshalling
+described above. The plate packet carries a little-endian 16-bit byte length
+and bytes through the first embedded NUL. For strings beyond the wire length,
+Rust sends only the prefix the client would read with the truncated length.
+The named wrapper applies `tostring`, including `__tostring`, while the raw
+hash accepts a string or the usual `__data` conversion. A null plate argument
+raises the native error when the entity context resolves.
+
+Windows FXServer 38781 and the Rust server matched 47 ordered Lua result
+cases with missing and pending vehicle handles. Each server admitted two ENet
+peers and sent the same 23 ordered setter payloads for the pending vehicle
+exclusively to the selected owner. These cases include the ten named calls,
+the ten hash calls, embedded NUL truncation, named numeric coercion and
+`__tostring`, and raw `__data`. The two servers also produced the same
+null-string and non-pointer error messages in three related cases. The
+normal Rust test checks packets for a replicated vehicle and verifies delivery
+after a change of owner. Client-side GTA V effects remain open.
+
+To reproduce the packet comparison, install the
+[`native_vehicle_rpc` fixture](../tests/fixtures/onesync-vehicle-rpc/native_vehicle_rpc/) on
+each server, enable OneSync, and bind TCP and UDP to the same loopback port.
+Set the stock server to GTA V build 3889 and LAN mode. Configure Rust
+according to the [local OneSync instructions](local-onesync.md).
+Start the resource, point `FX_VEHICLE_RPC_ADDRESS` at each listener in
+turn, and run the paired driver. Its checks normalize the creation token
+against the vehicle creation packet. Compare the `VEHICLE-RPC|` lines
+in the two server logs after stripping the script and console prefixes.
+The stock error sample wrapped the named call with an omitted plate and the
+raw call with integer `125` in `pcall`, using pending and missing handles.
+The Rust test invokes the same error cases through the resource Lua VM.
+
+```powershell
+$env:FX_VEHICLE_RPC_ADDRESS = '127.0.0.1:41623'
+cargo test --locked drives_vehicle_rpc_comparison_peers -- --ignored
+cargo test --locked reports_stock_vehicle_plate_argument_errors
+```
+
+## Ped appearance setters
+
+The [native inventory](server-native-inventory.csv) maps eleven named ped
+appearance setters and their canonical server hashes to entity-context RPCs.
+The setters cover clearing and assigning props, selecting default and random
+components, setting eye colour and face features, and configuring head blend,
+overlays, and overlay colours. The transport sends the mutation to the
+current owner over reliable channel 0. The calling Lua VM receives one boolean
+`false` by default, including for unknown entities.
+
+Head blend uses eleven native argument slots. The context is followed by six
+signed 32-bit shape and skin indices, three 32-bit float words, and one
+parent flag byte. Face feature scale and overlay opacity also use 32-bit float
+words. Pass Lua floats for numeric values and integers to send raw words.
+The default component and random prop calls carry only the entity context.
+The random component setting's second parameter is a signed 32-bit slot
+according to the pinned `rpc_natives.json` in FXServer build 38781.
+
+Windows FXServer 38781 and Rust returned the same 48 ordered Lua results
+for missing and owned contexts. On each server the owner of the created
+player clone alone received the same 24 packets, including both invocation
+forms for each setter, head blend with a `__data` context and raw float
+words, and a face feature call with omitted scale and an explicit integer
+result marker. The probe request came from the other admitted peer. The
+normal Rust transport test verifies the same calls with 13-bit clone IDs.
+Effects on the ped in GTA V remain open.
+
+To run the paired packet comparison, install the
+[`native_ped_appearance` fixture](../tests/fixtures/onesync-ped-appearance/native_ped_appearance/)
+on each server. Use the same OneSync, game build, and LAN settings as the
+vehicle comparison and set `local_onesync_extended_ids = true` on Rust for
+the tested 16-bit layout. The driver admits two loopback ENet peers, encodes
+the object ID and creation leaf lengths using the advertised `onesync_lh`
+width, and creates a player clone using an object ID granted to its owner.
+It then triggers the probe from the other peer. Compare `PED-APPEARANCE|`
+records after stripping the script and console prefixes.
+
+```powershell
+$env:FX_PED_RPC_ADDRESS = '127.0.0.1:41625'
+cargo test --locked drives_ped_appearance_comparison_peers -- --ignored
+```
+
+## Ped inventory RPCs
+
+Seven entity-context RPCs change a GTA V ped's inventory. The Lua entry points
+are `GiveWeaponComponentToPed`, `GiveWeaponToPed`, `RemoveAllPedWeapons`,
+`RemoveWeaponComponentFromPed`, `RemoveWeaponFromPed`, `SetCurrentPedWeapon`,
+and `SetPedAmmo`. These calls route through the same owner-targeted reliable
+channel as the appearance setters. The default Lua result is one boolean
+`false`, including when the ped is missing.
+
+The named wrappers hash strings in weapon and component hash arguments using
+`GetHashKey`. `Citizen.InvokeNative` accepts the prepared native arguments.
+Hashes and ammunition counts occupy 32-bit words. Each flag occupies a byte
+and carries the low eight bits of its native argument slot. For example,
+integer flags `256` and `2` produce bytes `0` and `2`.
+
+Windows FXServer 38781 and Rust returned the same 32 ordered Lua results for
+missing and owned ped contexts. With two admitted ENet peers on each server,
+the player clone owner received the same 16 RPC payloads. The observer received
+none. The comparison covered named string hashing, raw integer hashes,
+negative ammunition, a table context, flag truncation, and omitted ammunition
+with an integer result marker. The normal Rust suite covers the same packets
+with 13-bit clone IDs. GTA V client inventory effects remain unverified.
+
+Install the [`native_ped_weapon` fixture](../tests/fixtures/onesync-ped-weapon/native_ped_weapon/)
+on both servers and use the same OneSync, GTA V build, and LAN settings as the
+appearance comparison. The driver admits an owner and an observer, creates
+an owned player clone, then triggers the Lua calls from the observer. Compare
+`PED-WEAPON|` records in both server logs after stripping the console prefixes.
+
+```powershell
+$env:FX_PED_INVENTORY_ADDRESS = '127.0.0.1:41629'
+cargo test --locked drives_ped_inventory_comparison_peers -- --ignored
+```
