@@ -354,7 +354,14 @@ mod tests {
             Some(send),
             Some(world),
         )?;
-        let lua = &runtime.resources.first().context("vehicle probe")?._lua;
+        let resource = runtime
+            .lifecycle
+            .resources
+            .borrow()
+            .first()
+            .cloned()
+            .context("vehicle probe")?;
+        let lua = &resource._lua;
         lua.globals().set("vehicle", vehicle)?;
         for (call, expected) in [
             (

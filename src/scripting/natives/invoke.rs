@@ -9,6 +9,18 @@ use super::{arguments::data_metafield, convars::FloatWordBindings};
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (super::resource_scan::HASH, "ScanResourceRoot", "ss", "void"),
     (
+        super::resources::START_RESOURCE,
+        "StartResource",
+        "s",
+        "int32",
+    ),
+    (
+        super::resources::STOP_RESOURCE,
+        "StopResource",
+        "s",
+        "int32",
+    ),
+    (
         super::convar_listeners::ADD_HASH,
         "AddConvarChangeListener",
         "ss",
@@ -458,8 +470,11 @@ mod tests {
         let catalog = ResourceCatalog::discover(&config.resources_dir)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
         let resource = runtime
+            .lifecycle
             .resources
+            .borrow()
             .first()
+            .cloned()
             .context("hash probe did not start")?;
         let lua = &resource._lua;
         ensure!(
@@ -519,8 +534,11 @@ mod tests {
         let catalog = ResourceCatalog::discover(&config.resources_dir)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
         let resource = runtime
+            .lifecycle
             .resources
+            .borrow()
             .first()
+            .cloned()
             .context("extended hash probe did not start")?;
         ensure!(
             resource

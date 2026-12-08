@@ -96,9 +96,15 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         )
     })?;
     let started_resources: Vec<_> = scripts.names().collect();
-    let (package_sender, packages) = watch::channel(scripts.client_packages().clone());
-    let (status, discovery, mut resource_status) =
-        status::router(state.clone(), &started_resources, sessions.clone());
+    let (package_sender, packages) = watch::channel(scripts.client_packages());
+    let (status, discovery, mut resource_status) = status::router(
+        state.clone(),
+        &started_resources
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        sessions.clone(),
+    );
     let (shutdown, _) = watch::channel::<Option<String>>(None);
     let (resource_http_tx, resource_http_rx) = mpsc::channel(64);
     let mut listeners = JoinSet::new();
@@ -200,8 +206,9 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             None
         }
         reason = watchdog.watch(Lane::Main, scripts.run(config, commands, output_tx, client_events, resource_http_rx, |scripts| {
-            resource_status.publish(&scripts.names().collect::<Vec<_>>());
-            package_sender.send_replace(scripts.client_packages().clone());
+            let names = scripts.names().collect::<Vec<_>>();
+            resource_status.publish(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            package_sender.send_replace(scripts.client_packages());
         })) => Some(reason),
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;

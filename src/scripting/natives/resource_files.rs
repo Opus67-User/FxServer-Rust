@@ -396,7 +396,7 @@ file_tests_done = true
             .insert("probe".into(), vec!["peer".into()]);
         let catalog = ResourceCatalog::discover(resources)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
-        let globals = runtime.resources[0]._lua.globals();
+        let globals = runtime.lifecycle.resources.borrow()[0]._lua.globals();
         assert!(globals.get::<bool>("file_tests_done")?);
         assert_eq!(fs::read(resources.join("probe/payload.bin"))?, b"");
         assert_eq!(fs::read(resources.join("peer/granted.bin"))?, b"x\0y");

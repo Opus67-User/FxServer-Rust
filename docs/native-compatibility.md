@@ -1417,6 +1417,38 @@ admitted player. These two bindings remain pending.
 [Pinned privacy declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/FlagServerAsPrivate.md) ·
 [Pinned ban declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/TempBanPlayer.md)
 
+### Lua resource start and stop
+
+`StartResource` (`0x29B440DC`) and `StopResource` (`0x21783161`)
+accept a resource name and return integer `1` for success or boolean
+`false` for failure. Both Lua names and canonical hashes use the
+same lifecycle as console commands. A successful call updates resource
+state before returning. The stock managed names and the calling resource
+are protected from direct native stop requests. [Pinned native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
+
+Windows FXServer 38781 and Rust matched 34 normalized records from
+`tests/fixtures/resource_control/`. This includes the 32 probe markers
+and two null-argument diagnostics. The probe checks missing and managed
+resources, self-stop, start cancellation, repeated start and stop,
+the state observed from startup scripts, the order of dependency and
+lifecycle events, nested calls across resource VMs, and C-string truncation
+in a named call. It also checks that stopping a dependency stops its
+dependant before the native returns.
+
+Stage the resources from the fixture directory on stock and run
+`ensure resource_control` after discovery. Run Rust with
+`cargo run --locked -- tests/resource-control.toml`. Compare the
+`RESOURCE-CONTROL|` lines after stripping stock console prefixes and
+compare one script diagnostic per missing-argument call.
+`tests/fixtures/resource-control-stock.txt` stores the stock probe markers
+for the startup regression test.
+
+Rust refuses a native stop if it would interrupt an in-progress resource
+start or stop, or reach the calling resource through a dependency. Rust
+also limits nested native lifecycle calls to 32 and suppresses new starts
+during shutdown. Those guards were outside the stock comparison. The
+resource scheduler and scanning natives have separate checklist entries.
+
 ## Reproduce the native parity probe
 
 The [native parity probe](../tests/fixtures/native_parity/) exercises server

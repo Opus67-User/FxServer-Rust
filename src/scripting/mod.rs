@@ -11,7 +11,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -42,11 +42,13 @@ pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
 
 struct StartedResource {
+    active: Cell<bool>,
     name: String,
     _lua: Lua,
 }
 
 struct ScriptResources {
+    lifecycle: RefCell<Weak<lifecycle::ResourceLifecycle>>,
     registry: RefCell<ResourceRegistry>,
     client_packages: RefCell<CustomResources>,
     snapshot: RefCell<Vec<Rc<str>>>,
@@ -227,6 +229,7 @@ impl ScriptResources {
             Rc::clone(&convar_listeners),
         ));
         Self {
+            lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
             client_packages: RefCell::default(),
             snapshot: RefCell::default(),
@@ -517,7 +520,7 @@ mod tests {
     }
 
     fn verify_resource_assertions(runtime: &ScriptRuntime) -> Result<()> {
-        for resource in &runtime.resources {
+        for resource in runtime.lifecycle.resources.borrow().iter() {
             ensure!(
                 resource
                     ._lua
@@ -830,9 +833,12 @@ fixture_verified = true
         let runtime = start_scripts(&catalog, &["first", "second"])?;
         verify_resource_assertions(&runtime)?;
         let first = runtime
+            .lifecycle
             .resources
+            .borrow()
             .iter()
             .find(|resource| resource.name == "first")
+            .cloned()
             .context("first resource did not start")?;
         first
             ._lua
@@ -945,7 +951,8 @@ fixture_verified = true
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["alias"])?;
         verify_resource_assertions(&runtime)?;
-        let lua = &runtime.resources[0]._lua;
+        let started = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        let lua = &started._lua;
         lua.load("assert(GetResourceState('replaced') == 'started')")
             .exec()?;
         let error = lua
@@ -1287,7 +1294,7 @@ fixture_verified = true
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["broken"])?;
         assert!(
-            runtime.resources[0]
+            runtime.lifecycle.resources.borrow()[0]
                 ._lua
                 .globals()
                 .get::<bool>("second_ran")?
