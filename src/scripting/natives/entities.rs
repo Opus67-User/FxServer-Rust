@@ -257,6 +257,9 @@ pub(super) fn register(
         ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
             entity.flags.doors.siren
         }),
+        ("HasVehicleBeenDamagedByBullets", 0xb8af_3137, |entity| {
+            entity.flags.vehicle_damage.damaged_by_bullets
+        }),
         ("GetIsVehiclePrimaryColourCustom", 0xd7ec_8760, |entity| {
             entity.appearance.primary_rgb.is_some()
         }),
@@ -443,6 +446,26 @@ pub(super) fn register(
             })?,
         )?;
     }
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0xac4e_f23d)?;
+    globals.raw_set(
+        "IsVehicleWindowIntact",
+        lua.create_function(move |_, (handle, index): (Value, Value)| {
+            let handle = slot.call::<i32>(handle)?;
+            let index = slot.call::<i32>(index)?;
+            let intact = entity(read.as_ref(), handle)?.is_some_and(|entity| {
+                entity.kind == 2
+                    && (0..8).contains(&index)
+                    && entity.flags.vehicle_damage.broken_windows & (1 << index) == 0
+            });
+            Ok(if intact {
+                Value::Integer(1)
+            } else {
+                Value::Boolean(false)
+            })
+        })?,
+    )?;
 
     let read = world.clone();
     let slot = scalar_argument(lua, 0x48c8_0210)?;

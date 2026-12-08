@@ -70,6 +70,8 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xe415_95ce, "GetVehiclePetrolTankHealth", "n", "float"),
     (0x2b2f_cc28, "GetVehicleBodyHealth", "n", "float"),
     (0x48c8_0210, "IsVehicleTyreBurst", "nnn", "int32"),
+    (0xb8af_3137, "HasVehicleBeenDamagedByBullets", "n", "int32"),
+    (0xac4e_f23d, "IsVehicleWindowIntact", "nn", "int32"),
     (0xc14c_9b6b, "GetEntityVelocity", "n", "vector"),
     (0x9bf8_a73f, "GetEntityRotationVelocity", "n", "vector"),
     (0x9e1e_4798, "GetEntitySpeed", "n", "float"),

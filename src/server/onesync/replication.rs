@@ -1324,6 +1324,11 @@ impl SyncTree {
         if let Some(bits) = vehicle.and_then(reader) {
             vehicle_state::update(bits, &mut self.flags, codec::id_width(self.extended_ids));
         }
+        if vehicle.is_some()
+            && let Some(damage) = reader(12).and_then(vehicle_state::damage)
+        {
+            self.flags.vehicle_damage = damage;
+        }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
         {

@@ -314,6 +314,34 @@ fixture with `live_server.lua` and `live_client.lua` in the vehicle door
 fixture. Compare the `DOORS-LIVE` records to `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-vehicle-doors/)
 
+## Vehicle damage queries
+
+`HasVehicleBeenDamagedByBullets` and `IsVehicleWindowIntact` read the OneSync
+vehicle damage node through both their Lua names and hashes. An existing
+vehicle with no damage update has eight intact windows and no bullet damage.
+Window indices outside 0 through 7 return false. A true result is the integer
+`1`. A false result is Lua `false` or integer `0` when the caller requests
+`Citizen.ResultAsInteger()`.
+
+Windows FXServer 38781 matched all 80 ordered Lua records with Rust in both
+the 13-bit and 16-bit clone ID modes. An admitted ENet peer created a
+player clone and a vehicle clone. The records cover a zero handle, initial
+vehicle defaults, a damage update, an update that omits the damage node,
+and explicit clearing. The damaged update includes optional deformation
+and light and bumper fields before the window mask. Windows 0, 3, and 7
+were broken. The probe also covers nil and omitted selectors, a boolean,
+a float, and a wide integer. GTA V game-side damage effects and other
+vehicle types remain unverified.
+
+To reproduce, load the fixture resource on loopback. On stock, use
+`+set onesync on +set sv_enforceGameBuild 3889`. On Rust, use `local_game`
+and `local_onesync` with a OneSync dictionary, and run once for each value
+of `local_onesync_extended_ids`. Set `FX_VEHICLE_DAMAGE_ADDRESS` to the
+listener and run
+`cargo test --locked --bin fxserver-rust drives_vehicle_damage_comparison_peer -- --ignored --nocapture`.
+The driver compares all Lua receipts against the checked-in reference.
+[Fixture and stock records](../tests/fixtures/vehicle-damage-queries/)
+
 ## Vehicle appearance
 
 The 17 Lua appearance queries read the accepted automobile and bike
