@@ -59,6 +59,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "nPP",
         "int32",
     ),
+    (0xfe15_89f9, "GetEntityAttachedTo", "n", "int32"),
     (0x8e32_22b7, "GetEntityHealth", "n", "int32"),
     (0xc7ae_6aa1, "GetEntityMaxHealth", "n", "int32"),
     (0x354f_283c, "GetPedRelationshipGroupHash", "n", "int32"),

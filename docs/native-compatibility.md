@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **214 of 385** canonical natives in
-the Lua runtime. The other 171 are pending.
+The Rust server has named Lua bindings for **215 of 385** canonical natives in
+the Lua runtime. The other 170 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -53,6 +53,7 @@ entry is marked.
 | `AddStateBagChangeHandler`, `RemoveStateBagChangeHandler`, `GetEntityFromStateBagName` | Filtered callbacks for server-written state, callback cleanup, and lookup of an entity's script handle by bag name. [Stock callback comparison](onesync-lua-gameplay.md#state-bag-change-handlers) |
 | `GetAllPeds`, `GetAllVehicles`, `GetGamePool`, `GetNetTypeFromEntity`, `GetVehicleType` | Pool and type queries over the local OneSync registry. [Entity pool and type queries](onesync-lua-gameplay.md#entity-pool-and-type-queries) |
 | `GetPedScriptTaskCommand`, `GetPedScriptTaskStage`, `GetPedSpecificTaskType` | Queries over accepted OneSync player and ped task nodes. [Ped script task queries](onesync-lua-gameplay.md#ped-script-task-queries) |
+| `GetEntityAttachedTo` | Resolves the attachment target to a live script handle. [Entity attachment comparison](onesync-lua-gameplay.md#entity-attachment-query) |
 | `GetPedRelationshipGroupHash` | Reads the signed relationship-group hash from the accepted ped AI node. [Ped relationship group comparison](onesync-lua-gameplay.md#ped-relationship-group-query) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |

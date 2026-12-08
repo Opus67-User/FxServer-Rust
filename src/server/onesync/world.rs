@@ -246,6 +246,7 @@ pub(crate) struct VehicleAppearance {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct EntityFlags {
+    pub(crate) attachment_target: Option<u16>,
     pub(crate) script_hash: Option<u32>,
     pub(crate) visible: bool,
     pub(crate) uses_collision: bool,

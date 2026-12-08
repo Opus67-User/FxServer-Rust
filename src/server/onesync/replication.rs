@@ -1304,6 +1304,23 @@ impl SyncTree {
             _ => return,
         };
         let reader = |index: usize| self.nodes[index].as_ref().map(NodeData::reader);
+        let attachment_node = match net_type {
+            PLAYER_TYPE => 8,
+            6 => 11,
+            _ => 10,
+        };
+        let attachment = reader(attachment_node).and_then(|mut bits| {
+            let target = if bits.read(1)? != 0 {
+                let target = bits.read(codec::id_width(self.extended_ids))? as u16;
+                (target != 0).then_some(target)
+            } else {
+                None
+            };
+            Some(target)
+        });
+        if let Some(target) = attachment {
+            self.flags.attachment_target = target;
+        }
         if let Some(visible) = reader(physical).and_then(|mut bits| bits.read(1)) {
             self.flags.visible = visible != 0;
         }
