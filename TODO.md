@@ -94,7 +94,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [ ] `CreatePedInsideVehicle`
 - [ ] `DoesPlayerOwnSku`
 - [ ] `DoesPlayerOwnSkuExt`
-- [ ] `FlagServerAsPrivate`
+- [ ] `FlagServerAsPrivate`. Compare the heartbeat privacy field and local status around the stock call. Use an authorized listing session or a loopback receiver with default-ingress egress blocked. [Stock heartbeat prerequisite](docs/native-compatibility.md#server-listing-privacy)
 
 </details>
 
