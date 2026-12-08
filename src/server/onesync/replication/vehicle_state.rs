@@ -1,4 +1,21 @@
 use super::{Bits, EntityFlags};
+use crate::server::onesync::world::BoatCondition;
+
+pub(super) fn boat_condition(mut bits: Bits<'_>) -> Option<BoatCondition> {
+    let anchored = bits.read(1)? != 0;
+    let wrecked_action = bits.read(2)? as u8;
+    bits.skip(3)?;
+    let sink_timer_active = bits.read_signed(14)? != 0;
+    let movement_resistant = bits.read(1)? != 0;
+    if movement_resistant && bits.read(1)? == 0 {
+        bits.skip(16)?;
+    }
+    Some(BoatCondition {
+        anchored,
+        wrecked_action,
+        sink_timer_or_resistance_active: sink_timer_active || movement_resistant,
+    })
+}
 
 pub(super) fn update(mut bits: Bits<'_>, flags: &mut EntityFlags, id_width: usize) -> Option<()> {
     let radio = bits.read(7)?;
@@ -80,4 +97,41 @@ pub(super) fn update(mut bits: Bits<'_>, flags: &mut EntityFlags, id_width: usiz
     };
     flags.doors.locked_for_all = has_lock && locked_players == u32::MAX;
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::onesync::replication::{BitOutput, NodeData};
+
+    #[test]
+    fn decodes_boat_flags_with_timer_and_optional_resistance() {
+        for (timer, movement_resistant, active) in [
+            (0, false, false),
+            (0x2000, false, false),
+            (13, false, true),
+            (0x200d, false, true),
+            (0, true, true),
+        ] {
+            let mut payload = BitOutput::default();
+            for (width, field) in [(1, 1), (2, 2), (3, 7), (14, timer)] {
+                payload.write(width, field);
+            }
+            payload.write(1, usize::from(movement_resistant));
+            if movement_resistant {
+                payload.write(1, 0);
+                payload.write(16, 123);
+            }
+            let mut node = NodeData {
+                bits: payload.bytes,
+                len: payload.offset,
+            };
+            let condition = boat_condition(node.reader()).unwrap();
+            assert!(condition.anchored);
+            assert_eq!(condition.wrecked_action, 2);
+            assert_eq!(condition.sink_timer_or_resistance_active, active);
+            node.len -= 1;
+            assert!(boat_condition(node.reader()).is_none());
+        }
+    }
 }

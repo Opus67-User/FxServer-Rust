@@ -19,8 +19,8 @@ mod health;
 mod schemas;
 mod vehicle_state;
 use super::world::{
-    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, VehicleAppearance,
-    VehicleSeat,
+    BOAT_TYPE, Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health,
+    VehicleAppearance, VehicleSeat,
 };
 mod server_spawns;
 use schemas::{
@@ -1324,6 +1324,11 @@ impl SyncTree {
         if let Some(bits) = vehicle.and_then(reader) {
             vehicle_state::update(bits, &mut self.flags, codec::id_width(self.extended_ids));
         }
+        if net_type == BOAT_TYPE
+            && let Some(condition) = reader(24).and_then(vehicle_state::boat_condition)
+        {
+            self.flags.boat = condition;
+        }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
         {
@@ -1689,7 +1694,7 @@ fn entity_schema(entity_type: u8) -> Option<&'static Node> {
     match entity_type {
         0 | 12 => Some(&AUTOMOBILE_TREE),
         1 => Some(&BIKE_TREE),
-        2 => Some(&BOAT_TREE),
+        BOAT_TYPE => Some(&BOAT_TREE),
         3 => Some(&DOOR_TREE),
         4 => Some(&HELICOPTER_TREE),
         5 => Some(&OBJECT_TREE),

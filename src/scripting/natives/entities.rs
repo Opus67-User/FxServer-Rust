@@ -254,6 +254,19 @@ pub(super) fn register(
             entity.flags.owned_by_player
         }),
         ("IsPedAPlayer", 0x4047_94ca, |entity| entity.player),
+        ("DoesBoatSinkWhenWrecked", 0x43f1_5989, |entity| {
+            entity
+                .boat_condition()
+                .is_none_or(|boat| boat.wrecked_action == 2)
+        }),
+        ("IsBoatAnchoredAndFrozen", 0xd5c3_9ee6, |entity| {
+            entity.boat_condition().is_some_and(|boat| boat.anchored)
+        }),
+        ("IsBoatWrecked", 0x9049_db44, |entity| {
+            entity
+                .boat_condition()
+                .is_some_and(|boat| !boat.sink_timer_or_resistance_active)
+        }),
         ("IsVehicleSirenOn", 0x25eb_5873, |entity| {
             entity.flags.doors.siren
         }),

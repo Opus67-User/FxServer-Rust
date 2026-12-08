@@ -17,6 +17,7 @@ const MAX_PENDING_CLIENT_BAG_WRITES: usize = 256;
 const EVENTS_PER_TICK: usize = 64;
 const MAX_PENDING_VEHICLES: usize = 128;
 const VEHICLE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const BOAT_TYPE: u8 = 2;
 
 #[derive(Clone, Default)]
 pub(crate) struct ScriptWorld(Arc<SharedWorld>);
@@ -118,7 +119,7 @@ impl SpawnKind {
         match self {
             Self::Automobile => 0,
             Self::Bike => 1,
-            Self::Boat => 2,
+            Self::Boat => BOAT_TYPE,
             Self::Helicopter => 4,
             Self::Object { .. } => 5,
             Self::Plane => 9,
@@ -190,6 +191,12 @@ pub(crate) struct Entity {
     last_vehicle: Option<u16>,
 }
 
+impl Entity {
+    pub(crate) fn boat_condition(&self) -> Option<BoatCondition> {
+        (self.net_type == BOAT_TYPE).then_some(self.flags.boat)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Coordinates {
     pub(super) has_position: bool,
@@ -258,6 +265,14 @@ pub(crate) struct EntityFlags {
     pub(crate) steering_angle: f32,
     pub(crate) doors: VehicleDoors,
     pub(crate) lights: [bool; 2],
+    pub(super) boat: BoatCondition,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BoatCondition {
+    pub(crate) anchored: bool,
+    pub(crate) wrecked_action: u8,
+    pub(crate) sink_timer_or_resistance_active: bool,
 }
 
 #[derive(Clone, Copy, Default)]
