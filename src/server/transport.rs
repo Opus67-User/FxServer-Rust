@@ -1587,6 +1587,7 @@ mod tests {
     mod ped_state;
     mod player_sync;
     mod player_wanted;
+    mod vehicle_access;
     mod vehicle_damage;
 
     use super::*;
