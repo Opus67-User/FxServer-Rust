@@ -855,7 +855,6 @@ impl GameHost {
         if !event.enabled(config.as_deref()) || !onesync.allows_scene_event(source, &event) {
             return;
         }
-        drop(config);
         let Some(sender) = self.sessions.connected_snapshot(source) else {
             return;
         };
@@ -864,12 +863,13 @@ impl GameHost {
             .values()
             .filter_map(|state| {
                 let recipient = state.player.as_ref()?.id;
-                if !onesync.can_route_game_event(source, recipient, &event) {
+                if !onesync.can_route_game_event(source, recipient, &event, config.as_deref()) {
                     return None;
                 }
                 self.sessions.connected_snapshot(recipient)
             })
             .collect();
+        drop(config);
         let relay = GameEventRelay {
             source: sender,
             targets,
@@ -1599,6 +1599,7 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 #[cfg(test)]
 mod tests {
     mod blips;
+    mod control_override;
     mod entity_attachment;
     mod entity_physics;
     mod ped_animation;

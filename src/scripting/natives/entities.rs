@@ -980,6 +980,36 @@ pub(super) fn register(
     )?;
 
     let write = world.clone();
+    let slot = scalar_argument(lua, 0x9f7f_8d36)?;
+    let override_control_filter =
+        lua.create_function(move |_, (handle, ignore): (Value, Value)| {
+            let handle = slot.call::<i32>(handle)?;
+            let ignore = slot.call::<i32>(ignore)? as u8 != 0;
+            let Some(world) = &write else { return Ok(0) };
+            if handle == 0 {
+                return Ok(0);
+            }
+            if !world.set_control_filter_override(handle, ignore) {
+                return Err(Error::runtime(format!(
+                    "native 000000009f7f8d36: Tried to access invalid entity: {handle}"
+                )));
+            }
+            Ok(1)
+        })?;
+    let write = override_control_filter.clone();
+    globals.raw_set(
+        "SetEntityIgnoreRequestControlFilter",
+        lua.create_function(move |_, (handle, ignore): (Value, Value)| {
+            Ok(if write.call::<i32>((handle, ignore))? == 0 {
+                Value::Boolean(false)
+            } else {
+                Value::Integer(0x7fed_cafe)
+            })
+        })?,
+    )?;
+    raw.push((0x9f7f_8d36, override_control_filter));
+
+    let write = world.clone();
     let bucket_slot = scalar_argument(lua, 0xce51_ac2c)?;
     globals.raw_set(
         "SetRoutingBucketPopulationEnabled",

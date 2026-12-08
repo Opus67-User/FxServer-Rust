@@ -240,12 +240,27 @@ impl OneSync {
         sender: u16,
         target: u16,
         event: &GameEvent<'_>,
+        config: Option<&crate::config::StartupState>,
     ) -> bool {
         event.targets(target)
             && self.game_event_in_scope(sender, target)
-            && event
-                .vehicle
-                .is_none_or(|id| self.replication.can_request_control(sender, target, id))
+            && event.vehicle.is_none_or(|id| {
+                let setting = |name| {
+                    config.and_then(|config| {
+                        std::str::from_utf8(config.convar(name)?).ok()?.parse().ok()
+                    })
+                };
+                let filter = world::RequestControlFilter::from_convar(
+                    setting(b"sv_filterRequestControl").unwrap_or(0),
+                );
+                self.replication.can_forward_control_request(
+                    sender,
+                    target,
+                    id,
+                    filter,
+                    setting(b"sv_filterRequestControlSettleTimer").unwrap_or(30000),
+                )
+            })
     }
 
     pub(super) fn game_event_in_scope(&self, sender: u16, target: u16) -> bool {

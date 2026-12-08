@@ -953,6 +953,40 @@ a removal event. The fixture measured the notification. Subsequent
 stock vehicle ownership and persistence are outside that measurement.
 [Live mode and loss settings](onesync-wire.md#live-protocol-and-acknowledgment-comparison)
 
+## Request-control filtering per entity
+
+`SetEntityIgnoreRequestControlFilter` and hash `0x9f7f8d36` set an
+entity's exception to `sv_filterRequestControl`. New entities start with
+the exception disabled. The low byte of the second argument determines
+the flag. An omitted or nil value clears it. The zero handle returns Lua
+`false`. A successful call returns the stock integer `0x7fedcafe`.
+Separate named and hash calls with a missing nonzero handle matched
+the stock invalid-entity diagnostic.
+
+An exception bypasses the selected filtering mode and strict bucket
+lockdown for that entity's control requests. It still requires a live
+non-player subject and a matching routing bucket when filtering is
+enabled. Rust also retains its existing recipient ownership and scope
+checks. V2 request forwarding never transfers ownership by itself.
+Filtering mode 1 uses the existing player seat index and the configurable
+settle timer. Modes 2 and 3 include player occupancy checks. Mode 4
+denies requests without the per-entity exception.
+[Pinned setter](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1609-L1618) · [Pinned filter](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L7397-L7541)
+
+Run the same [probe and capture](../tests/fixtures/entity-control-override/)
+with loopback OneSync and the 3889 game build on both servers. Set
+`FX_CONTROL_OVERRIDE_ADDRESS` to the server's loopback address and run
+`cargo test --locked drives_control_override_comparison -- --ignored --nocapture`.
+With two admitted peers, two player clones, and two automobile clones,
+Windows FXServer 38781 and both Rust ID widths matched all 40 rows.
+The rows contain 11 native result records, eight setup acknowledgments,
+and 21 request decisions. The driver verified all 11 relayed packets
+against the original bytes. The decisions cover modes 0, 2, 3, and 4,
+strict lockdown, entity isolation, clearing the exception, player
+clones, and routing buckets. Rust also tests player occupancy, settlement,
+and removal and replacement of a clone. GTA client ownership behavior
+and legacy game-event packets remain unverified.
+
 ## Remote synchronized scene permissions
 
 `GetEntityRemoteSyncedScenesAllowed` and `SetEntityRemoteSyncedScenesAllowed`
