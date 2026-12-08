@@ -60,8 +60,10 @@ bindings are tracked independently from `Citizen.InvokeNative` hash coverage.
 
 Windows FXServer 38781 and Rust `716ad6c` matched all eight ordered probe
 records with two GTA V Legacy 3889 clients per server. The servers ran on
-loopback with fixed-slot OneSync, population disabled, and eight configured
-client slots. The test spawned a Blista and a barrel from server Lua. Both
+loopback with population disabled and eight configured client slots. Rust
+used fixed client slots 128 and 127. Stock reported virtual slot 128 for
+both clients with its default infinity flags. The test spawned a Blista
+and a barrel from server Lua. Both
 clients resolved the expected model for each network ID and read the
 replicated state bag values. The server observed an owner from the connected
 pair for each entity. After explicit deletion, both clients stopped
@@ -79,10 +81,11 @@ console, and compare the `OWNED|` lines against the
 ## Live orphan policy
 
 The [client-created vehicle fixture](../tests/fixtures/onesync_orphan_live/)
-uses the same fixed-slot, population-disabled setup. Include the repository
-spawn script before the fixture client script on stock. Let the primary
-3889 client spawn before connecting the secondary. The primary creates three instances of the
-same vehicle and the server applies orphan modes 0, 1, and 2. Wait for
+uses the same population-disabled setup and runtime slot modes. Include
+the repository spawn script before the fixture client script on stock.
+Let the primary 3889 client spawn before connecting the secondary. The
+primary creates three instances of the same vehicle and the server
+applies orphan modes 0, 1, and 2. Wait for
 `ORPHAN|disconnect-now` and disconnect the primary client. The server and
 secondary client report the result for each mode.
 
