@@ -6,11 +6,15 @@ use super::{
     arguments::{c_string, scalar_argument, string_argument},
     vectors::Vector,
 };
-use crate::server::{PlayerSnapshot, ScriptWorld, Sessions};
+use crate::server::{PlayerProtection, PlayerSnapshot, ScriptWorld, Sessions};
 
 pub(super) const CAMERA_ROTATION_HASH: i64 = 0x433c_765d;
 pub(super) const FOCUS_POSITION_HASH: i64 = 0x586f_80ff;
 pub(super) const VOICE_PROXIMITY_HASH: i64 = 0xffee_f513;
+pub(super) const INVINCIBLE_HASH: i64 = 0x680c_90ee;
+pub(super) const MAX_ARMOUR_HASH: i64 = 0x02a5_0657;
+pub(super) const MAX_HEALTH_HASH: i64 = 0x8154_e470;
+pub(super) const TEAM_HASH: i64 = 0x9873_e404;
 pub(super) const GUID_HASH: i64 = 0xe52d_9680;
 pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
 pub(super) const PING_HASH: i64 = 0xff12_90d4;
@@ -218,7 +222,38 @@ pub(super) fn register_sync(
         })?;
         globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
     }
-    Ok(())
+    for (name, hash, query) in [
+        (
+            "GetPlayerMaxArmour",
+            MAX_ARMOUR_HASH,
+            (|protection: PlayerProtection| protection.max_armour) as fn(PlayerProtection) -> i32,
+        ),
+        ("GetPlayerMaxHealth", MAX_HEALTH_HASH, |protection| {
+            protection.max_health
+        }),
+        ("GetPlayerTeam", TEAM_HASH, |protection| protection.team),
+    ] {
+        let world = world.clone();
+        let lookup = lua.create_function(move |_, id: LuaString| {
+            Ok(player_id(&id.as_bytes())
+                .and_then(|id| world.as_ref()?.player_protection(id))
+                .map_or(0, query))
+        })?;
+        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+    }
+    let world = world.clone();
+    let lookup = lua.create_function(move |_, id: LuaString| {
+        let invincible = player_id(&id.as_bytes())
+            .and_then(|id| world.as_ref()?.player_protection(id))
+            .is_some_and(|protection| protection.invincible);
+        Ok(if invincible {
+            Value::Integer(1)
+        } else {
+            Value::Boolean(false)
+        })
+    })?;
+    let name = "GetPlayerInvincible";
+    globals.raw_set(name, wrap_query(lua, lookup, name, INVINCIBLE_HASH)?)
 }
 
 fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> mlua::Result<()> {

@@ -9,17 +9,17 @@ const EXPECTED: &str =
 
 #[derive(Default)]
 struct PlayerNodes {
-    voice: Option<Fields>,
+    game_state: Option<Fields>,
     sector: Option<Fields>,
     camera: Option<Fields>,
 }
 
 impl PlayerNodes {
     fn encode(self, width: usize) -> Fields {
-        let mut fields = vec![(1, 0), (1, u64::from(self.voice.is_some()))];
-        if let Some(voice) = self.voice {
+        let mut fields = vec![(1, 0), (1, u64::from(self.game_state.is_some()))];
+        if let Some(game_state) = self.game_state {
             fields.extend([(1, 1), (1, 0), (1, 1)]);
-            put_node(&mut fields, Some(voice), width);
+            put_node(&mut fields, Some(game_state), width);
             fields.extend([(1, 0); 7]);
         }
         let has_position = self.sector.is_some();
@@ -86,15 +86,19 @@ async fn sync_player(
     Ok(())
 }
 
-fn voice_node(enabled: bool) -> Fields {
-    let mut fields = vec![(10, 0), (1, 0), (1, 1), (1, 0)];
+fn player_game_state(custom: bool) -> Fields {
+    let team = if custom { 37 } else { 63 };
+    let mut fields = vec![(4, 0), (6, team), (1, 0), (1, 1), (1, u64::from(custom))];
+    if custom {
+        fields.extend([(16, 43_210), (12, 1_614)]);
+    }
     fields.extend([(4, 0), (1, 0), (10, 0), (2, 0)]);
     fields.extend([(1, 0), (1, 0), (2, 0), (1, 0), (1, 0), (1, 0), (2, 0)]);
-    fields.extend([(34, 0), (3, 0), (1, u64::from(enabled))]);
-    if enabled {
+    fields.extend([(34, 0), (3, 0), (1, u64::from(custom))]);
+    if custom {
         fields.extend([(19, 0x7fff), (19, 0x42aaa), (19, 0x346ab)]);
     }
-    fields.extend([(19, 0), (32, 0), (32, 0)]);
+    fields.extend([(19, 0), (1, u64::from(custom)), (32, 0), (32, 0)]);
     fields
 }
 
@@ -171,7 +175,7 @@ async fn drive_positions(
                     (10, 0x2a0),
                     (10, 200),
                 ]),
-                voice: Some(voice_node(true)),
+                game_state: Some(player_game_state(true)),
                 ..PlayerNodes::default()
             },
         ),
@@ -200,7 +204,7 @@ async fn drive_positions(
             "reset",
             PlayerNodes {
                 camera: Some(vec![(3, 0), (10, 0), (10, 0)]),
-                voice: Some(voice_node(false)),
+                game_state: Some(player_game_state(false)),
                 ..PlayerNodes::default()
             },
         ),

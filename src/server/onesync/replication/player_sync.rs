@@ -1,5 +1,5 @@
 use super::{
-    super::world::{CameraFocus, PlayerCamera},
+    super::world::{CameraFocus, PlayerCamera, PlayerProtection},
     Bits,
 };
 
@@ -28,13 +28,18 @@ pub(super) fn camera(mut bits: Bits<'_>) -> Option<PlayerCamera> {
     Some(PlayerCamera { rotation, focus })
 }
 
-pub(super) fn voice(mut bits: Bits<'_>) -> Option<[f32; 3]> {
-    bits.read(10)?;
+pub(super) fn game_state(mut bits: Bits<'_>) -> Option<([f32; 3], Option<PlayerProtection>)> {
+    bits.skip(4)?;
+    let team = bits.read(6)? as i32;
     skip_optional(&mut bits, 8)?;
     if bits.read(1)? == 0 {
         bits.read(7)?;
     }
-    skip_optional(&mut bits, 25)?;
+    let (max_health, max_armour) = if bits.read(1)? != 0 {
+        (bits.read(16)? as i32, bits.read(12)? as i32)
+    } else {
+        (100, 100)
+    };
 
     bits.read(4)?;
     let extra_proof_flags = bits.read(1)? != 0;
@@ -61,10 +66,21 @@ pub(super) fn voice(mut bits: Bits<'_>) -> Option<[f32; 3]> {
     skip_optional(&mut bits, 5)?;
     skip_optional(&mut bits, 32)?;
 
-    if bits.read(1)? == 0 {
-        return Some([0.0; 3]);
-    }
-    world_position(&mut bits)
+    let voice = if bits.read(1)? == 0 {
+        [0.0; 3]
+    } else {
+        world_position(&mut bits)?
+    };
+    let protection = bits
+        .skip(19)
+        .and_then(|_| bits.read(1))
+        .map(|invincible| PlayerProtection {
+            invincible: invincible != 0,
+            max_armour,
+            max_health,
+            team,
+        });
+    Some((voice, protection))
 }
 
 fn skip_optional(bits: &mut Bits<'_>, width: usize) -> Option<()> {
