@@ -4,7 +4,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 type BitField = (usize, u64);
 
-async fn connect_ped_task_peer(server: SocketAddr) -> Result<(Host<StdUdpSocket>, PeerID, usize)> {
+pub(super) async fn connect_ped_task_peer(
+    server: SocketAddr,
+) -> Result<(Host<StdUdpSocket>, PeerID, usize)> {
     ensure!(server.ip().is_loopback(), "fixture is loopback-only");
     let guid = u64::from(getrandom::u32()?);
     let form = format!(
@@ -40,7 +42,7 @@ async fn connect_ped_task_peer(server: SocketAddr) -> Result<(Host<StdUdpSocket>
     Ok((client, peer, width))
 }
 
-async fn send_clone_tree(
+pub(super) async fn send_clone_tree(
     client: &mut Host<StdUdpSocket>,
     peer: PeerID,
     width: usize,

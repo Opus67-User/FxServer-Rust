@@ -121,6 +121,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xa6f0_2670, "GetLandingGearState", "n", "int32"),
     (0x8e32_22b7, "GetEntityHealth", "n", "int32"),
     (0xc7ae_6aa1, "GetEntityMaxHealth", "n", "int32"),
+    (0x354f_283c, "GetPedRelationshipGroupHash", "n", "int32"),
     (0xa45b_6c8d, "GetPedMaxHealth", "n", "int32"),
     (0x2ce3_11a7, "GetPedArmour", "n", "int32"),
     (0x084f_e084, "GetPedScriptTaskCommand", "n", "int32"),

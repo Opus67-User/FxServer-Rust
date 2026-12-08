@@ -333,6 +333,7 @@ pub(crate) struct EntityFlags {
     pub(crate) lights: [bool; 2],
     pub(super) wanted: PlayerWanted,
     pub(super) ped_script_task: PedScriptTask,
+    pub(crate) ped_relationship_group: i32,
     pub(crate) vehicle_damage: VehicleDamage,
     pub(super) boat: BoatCondition,
 }
