@@ -1,0 +1,4 @@
+DOWNLOAD|initial|v1|archive-transferred
+DOWNLOAD|cached|v1|no-archive-transfer
+DOWNLOAD|changed|v2|archive-transferred|hash-changed
+DOWNLOAD|missing|404

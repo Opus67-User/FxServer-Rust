@@ -564,6 +564,16 @@ connection, the same Rust process recorded the resource's Lua activity,
 delivered a binary outbound HTTP response, and published the trace at
 `/profileData.json`.
 
+A repeat on the integrated Rust build and the saved Windows FXServer 38781
+run matched all four ordered records. The GTA V Legacy 3889 client
+downloaded one archive on the first connection, reused its cache after
+relaunch without fetching that archive, and downloaded one replacement
+after refresh and restart. The two Rust archive responses had SHA-1
+values `ddfd1025496c7b53870b956e9752e7362176dd90` and
+`688f207ea7d573678317a7acc54cbd4c5522538d`. The missing-asset request
+returned 404 on both servers.
+[Ordered cache records](../tests/fixtures/resource-downloads/cache-expected.log)
+
 Reproduce the cache sequence with a new client resource name, a unique
 payload, and a client script that checks it with `LoadResourceFile`.
 Connect once, quit and relaunch FiveM without clearing its cache, then
