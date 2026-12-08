@@ -234,3 +234,36 @@ logs. The final marker is `PED-TASK-RESET|owned.complete`.
 $env:FX_PED_TASK_RESET_ADDRESS = '127.0.0.1:46542'
 cargo test --locked drives_ped_task_reset_comparison_peers -- --ignored
 ```
+
+## Ped protection and flag setters
+
+`SetPedArmour`, `SetPedCanRagdoll`, `SetPedConfigFlag`, and `SetPedResetFlag`
+use the owning peer's reliable entity-context RPC route by Lua name and
+server hash. The armour amount and flag indices use signed 32-bit words.
+Each configuration, reset, and ragdoll flag carries the low eight bits of
+its native argument slot.
+
+Windows FXServer 38781 and Rust returned the same 20 Lua results and two
+completion markers. Both runtimes returned one boolean `false` by default
+for live and missing contexts. An explicit integer result produced numeric
+`0` when the armour amount was omitted.
+
+Each server delivered ten byte-for-byte matching RPC bodies to the owner.
+The observer received none. The calls covered amounts 175 and -7,
+omitted armour amount (0), signed flag indices, a `__data` entity table,
+an ignored extra argument, and flag words 2, 256, 257, and -1 serialized as
+2, 0, 1, and 255. Rust matched stock with both 13-bit and 16-bit clone IDs.
+GTA V client armour, ragdoll, and flag effects remain unverified.
+[Normalized stock results](../tests/fixtures/onesync-ped-protection/stock.log)
+
+Install the [ped protection fixture](../tests/fixtures/onesync-ped-protection/native_ped_protection/)
+on both servers and use the same OneSync, GTA V build, and LAN settings as
+the appearance comparison. The driver admits an owner and an observer,
+creates a player clone, then triggers the Lua calls from the observer.
+Compare the ordered suffixes starting at `PED-PROTECTION|` in the server
+logs. The final marker is `PED-PROTECTION|owned.complete`.
+
+```powershell
+$env:FX_PED_PROTECTION_ADDRESS = '127.0.0.1:46550'
+cargo test --locked drives_ped_protection_comparison_peers -- --ignored
+```

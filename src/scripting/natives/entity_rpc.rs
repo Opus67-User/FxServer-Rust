@@ -43,6 +43,10 @@ enum Binding {
     ClearPedTasks,
     ClearPedTasksImmediately,
     ClearPedSecondaryTask,
+    PedArmour,
+    PedCanRagdoll,
+    PedConfigFlag,
+    PedResetFlag,
     VehicleAlarm,
     VehicleBodyHealth,
     VehicleColourCombination,
@@ -102,6 +106,10 @@ impl Binding {
             Self::ClearPedTasks => EntityRpcOperation::ClearPedTasks,
             Self::ClearPedTasksImmediately => EntityRpcOperation::ClearPedTasksImmediately,
             Self::ClearPedSecondaryTask => EntityRpcOperation::ClearPedSecondaryTask,
+            Self::PedArmour => EntityRpcOperation::PedArmour(x),
+            Self::PedCanRagdoll => EntityRpcOperation::PedCanRagdoll(x as u8),
+            Self::PedConfigFlag => EntityRpcOperation::PedConfigFlag(x, y as u8),
+            Self::PedResetFlag => EntityRpcOperation::PedResetFlag(x, y as u8),
             Self::VehicleAlarm => EntityRpcOperation::VehicleAlarm(boolean(x)),
             Self::VehicleBodyHealth => {
                 EntityRpcOperation::VehicleBodyHealth(f32::from_bits(x as u32))
@@ -220,6 +228,10 @@ pub(super) fn register(
             Binding::ClearPedSecondaryTask,
             1,
         ),
+        ("SetPedArmour", 0x4e3a_0cc4, Binding::PedArmour, 2),
+        ("SetPedCanRagdoll", 0xcf13_84c4, Binding::PedCanRagdoll, 2),
+        ("SetPedConfigFlag", 0x9cfb_e10d, Binding::PedConfigFlag, 3),
+        ("SetPedResetFlag", 0xcff6_ff66, Binding::PedResetFlag, 3),
         ("SetVehicleAlarm", 0x2487_7d84, Binding::VehicleAlarm, 2),
         (
             "SetVehicleBodyHealth",
