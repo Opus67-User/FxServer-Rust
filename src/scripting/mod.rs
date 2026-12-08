@@ -45,6 +45,7 @@ struct StartedResource {
     active: Cell<bool>,
     name: String,
     _lua: Lua,
+    status: Rc<ResourceStatus>,
 }
 
 struct ScriptResources {
@@ -81,6 +82,7 @@ struct ScriptResource {
 
 struct ResourceStatus {
     state: Cell<ResourceState>,
+    tick_requested: Cell<bool>,
     own_lua_state: RefCell<Option<OwnLuaState>>,
 }
 
@@ -93,6 +95,7 @@ impl ResourceStatus {
     fn new() -> Self {
         Self {
             state: Cell::new(ResourceState::Stopped),
+            tick_requested: Cell::new(false),
             own_lua_state: RefCell::new(None),
         }
     }
@@ -123,6 +126,9 @@ impl ResourceStatus {
             own.slot.raw_set(1, &own.names[state as usize])?;
         }
         self.state.set(state);
+        if state == ResourceState::Stopped {
+            self.tick_requested.set(false);
+        }
         Ok(())
     }
 }
@@ -502,7 +508,7 @@ mod tests {
     use mlua::debug::DebugEvent;
 
     use super::*;
-    use crate::config::ServerConfig;
+    use crate::config::{ServerConfig, StartupState};
 
     fn write_manifest(path: PathBuf, declarations: &str) -> std::io::Result<()> {
         fs::write(
@@ -762,6 +768,59 @@ fixture_verified = true",
         lua.set_memory_limit(MAX_LUA_MEMORY)?;
         assert_eq!(slot.raw_get::<String>(1)?, "started");
         assert_eq!(status.state.get().as_str(), "started");
+        Ok(())
+    }
+
+    #[test]
+    fn queues_resource_ticks_and_matches_stock_null_arguments() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for name in ["caller", "target", "idle"] {
+            let resource = root.path().join(name);
+            fs::create_dir(&resource)?;
+            write_manifest(resource.join("fxmanifest.lua"), "")?;
+        }
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let mut config = ServerConfig::default();
+        config.start_resources = vec!["caller".into(), "target".into()];
+        let state = StartupState::new(&config);
+        let runtime =
+            ScriptRuntime::start_with_state(&catalog, &config, state.clone(), None, None, None)?;
+        let resources = runtime.lifecycle.resources.borrow().clone();
+        let caller = &resources[0];
+        let target = &resources[1];
+        caller._lua.load(
+            "assert(ScheduleResourceTick('missing') == false)\nassert(ScheduleResourceTick('idle') == false)"
+        ).exec()?;
+        assert!(!caller.status.tick_requested.get() && !target.status.tick_requested.get());
+        caller
+            ._lua
+            .load(
+                r#"
+assert(ScheduleResourceTick('target\0ignored') == false)
+assert(Citizen.InvokeNative(0xb88a73ad, 'target', Citizen.ResultAsInteger()) == 0)
+"#,
+            )
+            .exec()?;
+        assert!(target.status.tick_requested.get());
+        assert!(!caller.status.tick_requested.get());
+        target.status.set(ResourceState::Stopped)?;
+        assert!(!target.status.tick_requested.get());
+        for call in [
+            "ScheduleResourceTick(nil)",
+            "Citizen.InvokeNative(0xb88a73ad, nil)",
+        ] {
+            let error = caller._lua.load(call).exec().expect_err("missing name");
+            assert!(
+                error
+                    .to_string()
+                    .contains("native 00000000b88a73ad: Argument at index 0 was null.")
+            );
+        }
+        let _ = StartupState::write(&state).set_convar(b"monitorMode", b"1");
+        caller._lua.load(
+            "assert(ScheduleResourceTick('caller') == false)\nassert(ScheduleResourceTick(nil) == false)"
+        ).exec()?;
+        assert!(!caller.status.tick_requested.get());
         Ok(())
     }
 

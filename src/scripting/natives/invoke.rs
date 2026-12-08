@@ -503,6 +503,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x964b_ab1d, "GetResourceMetadata", "ssn", "string"),
     (0x61dc_f017, "GetResourcePath", "s", "string"),
     (0x4039_b485, "GetResourceState", "s", "string"),
+    (
+        super::resources::TICK_HASH,
+        "ScheduleResourceTick",
+        "s",
+        "void",
+    ),
     (0xaaeb_581a, "IsColshapeCircle", "n", "int32"),
     (0x7ebb_9929, "IsAceAllowed", "s", "int32"),
     (0xdeda_e23d, "IsPlayerAceAllowed", "ss", "int32"),

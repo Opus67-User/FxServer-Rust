@@ -62,9 +62,11 @@ pub(super) fn register(
         resource,
         &resources.events,
         resources.server_events.clone(),
-        state,
+        state.clone(),
     )?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
+    let resource_tick =
+        resources::register_schedule_tick(lua, &globals, Rc::clone(&resources), state)?;
     let polygon_raw = colshapes::register(lua, &globals, &resources.shapes, resource)?;
     players::register(lua, &globals, &resources.players)?;
     players::register_sync(lua, &globals, &resources.world)?;
@@ -156,6 +158,7 @@ pub(super) fn register(
         (resource_files::REGISTER_ASSET, register_asset),
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
+        (resources::TICK_HASH, resource_tick),
         (structured_trace::HASH, structured_trace_raw),
         (resource_scan::HASH, scan_raw),
         (convar_listeners::ADD_HASH, add_listener_raw),

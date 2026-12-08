@@ -382,6 +382,42 @@ fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str)
 }
 
 #[test]
+fn matches_stock_deferred_resource_tick() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "tick_target",
+        include_str!("fixtures/resource-tick/tick_target/probe.lua"),
+    )?;
+    resource(
+        &resources,
+        "tick_caller",
+        include_str!("fixtures/resource-tick/tick_caller/probe.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['tick_target', 'tick_caller']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains("SCHED-TICK|done")
+    })?;
+    writeln!(input, "quit")?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("SCHED-TICK|"))
+        .collect();
+    let stock: Vec<_> = include_str!("fixtures/resource-tick/stock.log")
+        .lines()
+        .filter(|line| !line.starts_with("SCHED-TICK|nil."))
+        .collect();
+    assert_eq!(actual, stock);
+    Ok(())
+}
+
+#[test]
 fn matches_stock_state_bag_callbacks_across_resource_stop_and_start() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
