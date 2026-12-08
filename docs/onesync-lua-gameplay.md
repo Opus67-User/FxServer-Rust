@@ -358,6 +358,74 @@ Compare `SEATS-LIVE` records with `live_expected.log`.
 
 [Startup and live vehicle seat fixtures](../tests/fixtures/onesync-vehicle-seats/)
 
+## Helicopter condition queries
+
+The named Lua bindings and hashes for helicopter body, engine, gas-tank and
+rotor health, rotor damage scales, and the engine and damage flags read
+the replicated helicopter health and control nodes. Body, engine, and gas
+tank return integers. Rotor health and damage scales return floats. The
+flag wrappers return Lua integer `1` or boolean `false`. A force-integer
+hash call returns `1` or `0`.
+
+A zero handle supplies zero or false. A valid entity without a helicopter
+node supplies 1000 for body, engine, and gas tank, with the other results
+zero or false. A newly server-spawned helicopter starts with zero helicopter
+health fields and reports its engine running until a control node marks it
+off. An update without custom health retains the last body, engine, and gas
+tank values. Rotor damage is signed and scaled to `[-100, 100]`.
+`GetHeliTailRotorHealth` returns the rear rotor health and issues one
+deprecation warning per server process. The tail rotor damage scale has a
+separate replicated value.
+[Pinned handlers](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp) · [Pinned sync nodes](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h)
+
+Rust matched 65 Lua query records, six markers, and one warning against
+Windows FXServer 38781. The [fixture and capture](../tests/fixtures/onesync-heli-health/)
+cover a zero handle, a server-spawned helicopter, an automobile, and a
+helicopter created and subsequently updated by an admitted ENet peer. The
+update preserves custom body, engine, and gas tank health while changing
+both rotors and all three scales, clearing both boom flags and the body
+explosion flag, and turning the engine off. The output includes both Lua
+entry points and their result counts and types.
+
+Run `cargo test --locked --test resource_lifecycle matches_stock_helicopter_health_defaults -- --exact`
+for the zero-handle comparison. To repeat the connected comparison, start
+the fixture resource in OneSync loopback LAN mode with TCP and UDP sharing
+one port. Use the pinned dictionary on Rust. After `HELI-HEALTH|ready`, set
+`FX_HELI_HEALTH_ADDRESS` to that loopback address and run
+`cargo test --locked drives_heli_health_comparison_peer -- --ignored`.
+Compare the `HELI-HEALTH|` records and the tail rotor deprecation warning
+with the stock capture after removing the stock console prefix and ANSI escapes.
+
+## Aircraft controls and landing gear
+
+The four helicopter control queries read the accepted helicopter control
+node. Pitch, roll, and yaw decode signed magnitudes on a scale from -1 to
+1. Throttle is unsigned on a scale from 0 to 2. `GetLandingGearState`
+reads the optional three-bit helicopter gear state or the three-bit plane
+game-state field. Helicopters without landing gear, other entity types, and
+zero handles return gear state zero. The four control queries return single
+Lua floats and the gear query returns a single Lua integer.
+
+The [fixture and stock capture](../tests/fixtures/onesync-aircraft-controls/)
+matched all 45 ordered query records and ten phase markers between Windows
+FXServer 38781 and Rust with both 13-bit and 16-bit clone IDs. Every query
+checks the named Lua binding and its `Citizen.InvokeNative` hash. The
+fixture covers a zero handle, server-created helicopter, plane, and
+automobile, and both aircraft created and updated by an admitted ENet peer
+with a player clone. The helicopter gear changes from 6 to 0 as the
+optional field disappears. The plane gear changes from 5 to 2. GTA client
+flight behavior is outside the comparison.
+
+Run `cargo test --locked --test resource_lifecycle matches_stock_aircraft_control_defaults -- --exact`
+for the zero-handle cases. For the connected comparison, stage the fixture
+as the `aircraft_controls` resource in an isolated OneSync loopback LAN
+server with matching TCP and UDP ports. Use the pinned dictionary on Rust.
+After `AIRCRAFT-CONTROL|ready`, set `FX_AIRCRAFT_CONTROLS_ADDRESS` to the
+loopback address and run
+`cargo test --locked drives_aircraft_controls_comparison_peer -- --ignored`.
+Compare the `AIRCRAFT-CONTROL|` lines after removing log prefixes and ANSI
+escapes.
+
 ## Vehicle ownership, repairs, steering, and neon
 
 `HasVehicleBeenOwnedByPlayer`, `GetVehicleTotalRepairs`,

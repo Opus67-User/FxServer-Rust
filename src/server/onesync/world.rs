@@ -253,11 +253,22 @@ pub(crate) struct EntityFlags {
     pub(crate) radio_station: u8,
     pub(crate) engine_running: bool,
     pub(crate) engine_starting: bool,
+    pub(crate) aircraft: AircraftControls,
     pub(crate) handbrake: bool,
     pub(crate) owned_by_player: bool,
     pub(crate) steering_angle: f32,
     pub(crate) doors: VehicleDoors,
     pub(crate) lights: [bool; 2],
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AircraftControls {
+    pub(crate) pitch: f32,
+    pub(crate) roll: f32,
+    pub(crate) throttle: f32,
+    pub(crate) yaw: f32,
+    pub(crate) engine_off: bool,
+    pub(crate) landing_gear: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -282,6 +293,22 @@ pub(crate) struct Health {
     pub(crate) tyres_fine: bool,
     pub(crate) tyres: [u8; 16],
     pub(crate) repairs: u8,
+    pub(crate) heli: HeliHealth,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HeliHealth {
+    pub(crate) body: i32,
+    pub(crate) gas_tank: i32,
+    pub(crate) engine: i32,
+    pub(crate) main_rotor: i32,
+    pub(crate) rear_rotor: i32,
+    pub(crate) main_damage: f32,
+    pub(crate) rear_damage: f32,
+    pub(crate) tail_damage: f32,
+    pub(crate) boom_breakable: bool,
+    pub(crate) boom_broken: bool,
+    pub(crate) disable_body_explosion: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

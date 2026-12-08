@@ -1,0 +1,14 @@
+HELI-HEALTH|zero|body|1|integer:0|1|integer:0
+HELI-HEALTH|zero|engine|1|integer:0|1|integer:0
+HELI-HEALTH|zero|gas_tank|1|integer:0|1|integer:0
+HELI-HEALTH|zero|main_rotor|1|float:0.000000|1|float:0.000000
+HELI-HEALTH|zero|rear_rotor|1|float:0.000000|1|float:0.000000
+HELI-HEALTH|zero|tail_rotor|1|float:0.000000|1|float:0.000000
+HELI-HEALTH|zero|main_damage|1|float:0.000000|1|float:0.000000
+HELI-HEALTH|zero|rear_damage|1|float:0.000000|1|float:0.000000
+HELI-HEALTH|zero|tail_damage|1|float:0.000000|1|float:0.000000
+HELI-HEALTH|zero|no_body_explosion|1|boolean:false|1|integer:0
+HELI-HEALTH|zero|engine_running|1|boolean:false|1|integer:0
+HELI-HEALTH|zero|boom_breakable|1|boolean:false|1|integer:0
+HELI-HEALTH|zero|boom_broken|1|boolean:false|1|integer:0
+HELI-HEALTH|zero|done
