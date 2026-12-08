@@ -1494,6 +1494,8 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 
 #[cfg(test)]
 mod tests {
+    mod ped_script_task;
+
     use super::*;
     use std::net::{Ipv4Addr, UdpSocket as StdUdpSocket};
 
