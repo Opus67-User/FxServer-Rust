@@ -182,6 +182,11 @@ A separate full-cost x86-64 bcrypt candidate reached 1.27× and 1.25×
 against stock in the two launch orders. The checked-in release retains
 the existing verifier. [Full server and kernel measurements](docs/benchmarks.md#bcrypt-x86-64-round-experiment)
 
+A follow-up reused precomputed key words within each full bcrypt
+verification and tested four S-box layouts. The selected cost-11 build
+measured 1.23× and 1.27× against stock in the two launch orders.
+[Key schedule and layout results](docs/benchmarks.md#bcrypt-key-words-and-s-box-layout)
+
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.
 
