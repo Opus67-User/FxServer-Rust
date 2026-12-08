@@ -266,6 +266,7 @@ impl OneSync {
     }
 
     pub(super) fn frame(&mut self, player: u16, now_millis: u64) -> Option<Vec<Vec<u8>>> {
-        self.replication.frame(player, now_millis)
+        self.replication
+            .frame_with_population(player, now_millis, self.population.as_ref())
     }
 }

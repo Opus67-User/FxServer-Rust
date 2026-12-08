@@ -57,6 +57,17 @@ impl Grid {
 }
 
 impl Population {
+    pub(super) fn owns_sector(&self, player: u16, bucket: i32, [x, y]: [f32; 2]) -> bool {
+        let tile = |position: f32| {
+            let sector = sector_coordinate(position);
+            (position.is_finite() && sector < 256.0).then_some(sector as u8)
+        };
+        let (Some(x), Some(y)) = (tile(x), tile(y)) else {
+            return false;
+        };
+        self.sectors.get(&(bucket, (x, y))) == Some(&player)
+    }
+
     pub(super) fn remove(&mut self, player: u16) {
         if let Some(mut grid) = self.players.remove(&player) {
             grid.clear(&mut self.sectors);
@@ -161,11 +172,15 @@ fn sector_range(position: f32) -> Option<RangeInclusive<u8>> {
     if !position.is_finite() {
         return None;
     }
-    let relative = |offset: f32| ((position + offset + 8192.0) / 150.0).max(0.0);
+    let relative = |offset: f32| sector_coordinate(position + offset);
     if relative(-299.0) >= 256.0 {
         return None;
     }
     Some(relative(-299.0) as u8..=relative(299.0) as u8)
+}
+
+fn sector_coordinate(position: f32) -> f32 {
+    ((position + 8192.0) / 150.0).max(0.0)
 }
 
 fn wire_entry(tile: Option<Tile>, player: u16) -> [u8; ENTRY_BYTES] {

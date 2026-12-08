@@ -10,6 +10,7 @@ use super::{
     RpcTarget, ScriptWorld,
     codec::{self, Ack, ClientClone, ClientPacket, ServerClone},
     control::{self, SERVER_OBJECT_SLOT},
+    population::Population,
     state_bags::{BagId, BagUpdate, SentBags, ingress::StateBagPacket},
     world::{ServerSpawn, SpawnKind, is_vehicle},
 };
@@ -765,7 +766,17 @@ impl Replication {
         })
     }
 
-    pub(super) fn frame(&mut self, net_id: u16, now_millis: u64) -> Option<Vec<Vec<u8>>> {
+    #[cfg(test)]
+    fn frame(&mut self, net_id: u16, now_millis: u64) -> Option<Vec<Vec<u8>>> {
+        self.frame_with_population(net_id, now_millis, None)
+    }
+
+    pub(super) fn frame_with_population(
+        &mut self,
+        net_id: u16,
+        now_millis: u64,
+        population: Option<&Population>,
+    ) -> Option<Vec<Vec<u8>>> {
         let world = self.script_world.as_ref().map(ScriptWorld::read);
         let bucket = world
             .as_ref()
@@ -808,12 +819,10 @@ impl Replication {
                 }
                 continue;
             }
-            let distance_squared =
-                focus
-                    .zip(entity.position())
-                    .map(|([x, y], [entity_x, entity_y])| {
-                        (x - entity_x).powi(2) + (y - entity_y).powi(2)
-                    });
+            let position = entity.position();
+            let distance_squared = focus.zip(position).map(|([x, y], [entity_x, entity_y])| {
+                (x - entity_x).powi(2) + (y - entity_y).powi(2)
+            });
             let distance_limit = if known.is_some() {
                 STREAM_OUT_DISTANCE
             } else {
@@ -829,6 +838,9 @@ impl Replication {
                 && distance_squared.is_some_and(|distance| match override_radius {
                     Some(radius) => distance.partial_cmp(&radius) != Some(Ordering::Less),
                     None => distance > distance_limit.powi(2),
+                })
+                && !population.is_some_and(|population| {
+                    position.is_some_and(|point| population.owns_sector(net_id, bucket, point))
                 })
             {
                 if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
@@ -3234,7 +3246,13 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
             world.read().culling_radius_squared(20, 25),
             Some(108.0 * 108.0)
         );
-        sync.frame(20, 2).unwrap();
+        let mut population = Population::default();
+        population.update(0, [(20, 0, [0.0; 2])].into_iter());
+        population.update(100, [(20, 0, [0.0; 2])].into_iter());
+        sync.frame_with_population(20, 2, Some(&population))
+            .unwrap();
+        assert!(sync.players[&20].visible.contains_key(&25));
+        sync.frame(20, 3).unwrap();
         assert!(!sync.players[&20].visible.contains_key(&25));
         assert!(sync.players[&20].pending_removals[&(25, 14)].still_alive);
         assert!(sync.players[&20].visible.contains_key(&24));
@@ -3250,10 +3268,11 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
             |_| false,
         );
         assert_eq!(world.set_player_bucket(20, 7), Some(0));
-        sync.frame(20, 3).unwrap();
+        sync.frame_with_population(20, 4, Some(&population))
+            .unwrap();
         assert!(!sync.players[&20].visible.contains_key(&25));
         assert_eq!(world.set_player_bucket(20, 0), Some(7));
-        sync.frame(20, 4).unwrap();
+        sync.frame(20, 5).unwrap();
         assert!(sync.players[&20].visible.contains_key(&25));
         Ok(())
     }
