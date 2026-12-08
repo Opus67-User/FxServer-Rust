@@ -2,9 +2,15 @@ use std::{cell::RefCell, rc::Rc};
 
 use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
-use super::arguments::{c_string, scalar_argument, string_argument};
-use crate::server::{PlayerSnapshot, Sessions};
+use super::{
+    arguments::{c_string, scalar_argument, string_argument},
+    vectors::Vector,
+};
+use crate::server::{PlayerSnapshot, ScriptWorld, Sessions};
 
+pub(super) const CAMERA_ROTATION_HASH: i64 = 0x433c_765d;
+pub(super) const FOCUS_POSITION_HASH: i64 = 0x586f_80ff;
+pub(super) const VOICE_PROXIMITY_HASH: i64 = 0xffee_f513;
 pub(super) const GUID_HASH: i64 = 0xe52d_9680;
 pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
 pub(super) const PING_HASH: i64 = 0xff12_90d4;
@@ -179,6 +185,40 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     })?;
     let name = "GetPlayerFromStateBagName";
     globals.raw_set(name, wrap_query(lua, lookup, name, PLAYER_FROM_BAG_HASH)?)
+}
+
+pub(super) fn register_sync(
+    lua: &Lua,
+    globals: &Table,
+    world: &Option<ScriptWorld>,
+) -> mlua::Result<()> {
+    for (name, hash, query) in [
+        (
+            "GetPlayerCameraRotation",
+            CAMERA_ROTATION_HASH,
+            ScriptWorld::player_camera_rotation as fn(&ScriptWorld, u16) -> Option<[f32; 3]>,
+        ),
+        (
+            "GetPlayerFocusPos",
+            FOCUS_POSITION_HASH,
+            ScriptWorld::player_focus_position,
+        ),
+        (
+            "NetworkGetVoiceProximityOverrideForPlayer",
+            VOICE_PROXIMITY_HASH,
+            ScriptWorld::player_voice_proximity_override,
+        ),
+    ] {
+        let world = world.clone();
+        let lookup = lua.create_function(move |_, id: LuaString| {
+            let value = player_id(&id.as_bytes())
+                .and_then(|player| query(world.as_ref()?, player))
+                .unwrap_or_default();
+            Ok(Vector::xyz(value))
+        })?;
+        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+    }
+    Ok(())
 }
 
 fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> mlua::Result<()> {
