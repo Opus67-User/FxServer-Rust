@@ -997,6 +997,28 @@ pub(super) fn register(
             Ok(())
         })?,
     )?;
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x9c9a_3be0)?;
+    globals.raw_set(
+        "HasEntityBeenMarkedAsNoLongerNeeded",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            let marked = match (read.as_ref(), handle) {
+                (Some(world), handle) if handle != 0 => world
+                    .entity_marked_as_no_longer_needed(handle)
+                    .ok_or_else(|| {
+                        Error::runtime(format!("Tried to access invalid entity: {handle}"))
+                    })?,
+                _ => false,
+            };
+            Ok(if marked {
+                int(1)
+            } else {
+                Value::Boolean(false)
+            })
+        })?,
+    )?;
+
     let write = world.clone();
     let handle_slot = scalar_argument(lua, 0xfaa3_d236)?;
     globals.raw_set(

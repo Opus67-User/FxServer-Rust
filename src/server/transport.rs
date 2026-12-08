@@ -1582,6 +1582,7 @@ mod tests {
 
     mod aircraft_controls;
     mod aircraft_lock_on;
+    mod entity_release;
     mod heli_health;
     mod vehicle_lights;
 

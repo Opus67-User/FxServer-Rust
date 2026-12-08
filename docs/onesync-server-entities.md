@@ -157,3 +157,29 @@ script in a resource on each runtime. Compare the ordered `RADIUS|` lines.
 The Cargo test exercises the startup queries using the same resource and
 a test OneSync registry. Connected or seated peds, objects, and ties
 between distances need separate stock comparisons.
+
+## Entity release-state query
+
+`HasEntityBeenMarkedAsNoLongerNeeded` is available by Lua name and hash
+`0x9c9a3be0`. It reads the replicated random-ambient population type
+or the entity's pending removal state. Zero returns false by name and
+with untyped hash dispatch, or 0 with `Citizen.ResultAsInteger()`.
+A removed handle is invalid once the entity leaves the registry.
+
+The [fixture](../tests/fixtures/onesync-entity-release/) covers an admitted
+ENet peer's mission, random-ambient, and parked vehicle clones, a zero
+handle, and a server-created mission vehicle. Fifteen query records and
+two markers matched with both Rust clone ID widths. Windows FXServer 38781
+returns numeric 1 for the ambient clone, and false for the other live
+clones. Three calls immediately after `DeleteEntity` observed a race with
+the stock removal queue: an initial run returned false for all three
+calls; the connected run switched from false to true between the name
+and hash calls. Rust marks the entity as pending removal synchronously.
+No fixed parity result is asserted for those three calls.
+
+Start the fixture as `release_probe` with OneSync on, LAN mode and game
+build 3889. Bind TCP and UDP to a shared loopback port and configure the
+pinned dictionary on Rust. After `ENTITY-RELEASE|ready`, set
+`FX_ENTITY_RELEASE_ADDRESS` to that endpoint and run
+`cargo test --locked drives_entity_release_comparison_peer -- --ignored`.
+Compare the `ENTITY-RELEASE|` lines after stripping stock console prefixes.

@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **322 of 385** canonical natives in
-the Lua runtime. The other 63 are pending.
+The Rust server has named Lua bindings for **323 of 385** canonical natives in
+the Lua runtime. The other 62 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -67,6 +67,7 @@ entry is marked.
 | Aircraft lock-on state and target | Two named and hash reads of the accepted plane game-state. [Stock lock-on comparison](onesync-lua-gameplay.md#aircraft-lock-on-queries) |
 | Player wanted-state queries | Five named and hash reads of wanted levels, pursuit durations, center position, and evasion. [Stock comparison](onesync-lua-gameplay.md#player-wanted-state-queries) |
 | `GetPedRelationshipGroupHash` | Reads the signed relationship-group hash from the accepted ped AI node. [Ped relationship group comparison](onesync-lua-gameplay.md#ped-relationship-group-query) |
+| `HasEntityBeenMarkedAsNoLongerNeeded` | Read the ambient population type and pending removal state. [Entity release comparison](onesync-server-entities.md#entity-release-state-query) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 

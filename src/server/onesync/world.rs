@@ -1149,6 +1149,12 @@ impl ScriptWorld {
             .collect()
     }
 
+    pub(crate) fn entity_marked_as_no_longer_needed(&self, handle: i32) -> Option<bool> {
+        let world = self.read();
+        let entity = world.entities.get(world.handles.get(&handle)?)?;
+        Some(entity.state == CloneState::Removed || entity.population == 5)
+    }
+
     pub(crate) fn entity_for_handle(&self, handle: i32) -> Option<Entity> {
         let world = self.read();
         let entity = world.entity(*world.handles.get(&handle)?)?;

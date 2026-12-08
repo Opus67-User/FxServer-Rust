@@ -51,6 +51,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xb7f7_0784, "GetEntityScript", "n", "string"),
     (0x5703_7960, "GetVehicleRadioStationIndex", "n", "int32"),
     (0x7dc6_d022, "GetIsVehicleEngineRunning", "n", "int32"),
+    (
+        0x9c9a_3be0,
+        "HasEntityBeenMarkedAsNoLongerNeeded",
+        "n",
+        "int32",
+    ),
     (0xbb34_0d04, "IsVehicleEngineStarting", "n", "int32"),
     (0x483b_013c, "GetVehicleHandbrake", "n", "int32"),
     (0x4047_94ca, "IsPedAPlayer", "n", "int32"),
