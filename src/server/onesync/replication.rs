@@ -310,6 +310,28 @@ impl Replication {
                 transferred.push((vehicle, target));
             }
         }
+        let owned_vehicles = self
+            .players
+            .get(&net_id)
+            .into_iter()
+            .flat_map(|player| player.owned.iter().copied())
+            .filter(|&id| {
+                self.entities
+                    .get(&id)
+                    .is_some_and(|entity| is_vehicle(entity.entity_type))
+                    && !self
+                        .script_world
+                        .as_ref()
+                        .is_some_and(|world| world.read().kept_entity(id))
+            })
+            .collect::<Vec<_>>();
+        for id in owned_vehicles {
+            if let Some(target) = self.vehicle_migration_target(net_id, id)
+                && self.transfer_vehicle(net_id, target, id)
+            {
+                transferred.push((id, target));
+            }
+        }
         if let Some(player) = self.players.remove(&net_id) {
             for object_id in player.owned {
                 let kept = self
@@ -336,6 +358,30 @@ impl Replication {
             world.remove_player(net_id);
         }
         transferred
+    }
+
+    fn vehicle_migration_target(&self, owner: u16, object: u16) -> Option<u16> {
+        let position = self.entities.get(&object)?.position();
+        self.players
+            .iter()
+            .filter(|&(&id, player)| {
+                id != owner
+                    && player.owned.len() < MAX_OWNED_ENTITIES
+                    && !player.has_pending_removal(object)
+                    && self.can_request_control(id, owner, object)
+            })
+            .map(|(&id, _)| {
+                let focus = self.focus_position(id, self.player_vehicle(id));
+                let distance = match (position, focus) {
+                    (Some([x, y]), Some([a, b])) => (x - a).powi(2) + (y - b).powi(2),
+                    _ => f32::INFINITY,
+                };
+                (id, distance)
+            })
+            .min_by(|(left_id, left), (right_id, right)| {
+                left.total_cmp(right).then_with(|| left_id.cmp(right_id))
+            })
+            .map(|(id, _)| id)
     }
 
     fn player_vehicle(&self, player: u16) -> Option<u16> {
@@ -2136,7 +2182,7 @@ mod tests {
     }
 
     #[test]
-    fn batches_vehicle_and_ped_clones_and_removes_them_with_the_owner() {
+    fn batches_vehicle_and_ped_clones_before_migrating_the_vehicle_on_disconnect() {
         let mut sync = Replication::default();
         sync.add_peer(10);
         sync.add_peer(20);
@@ -2157,9 +2203,10 @@ mod tests {
         for id in [24, 25, 26] {
             assert_eq!(sync.players[&20].visible[&id].create_frame, Some(1));
         }
-        assert!(sync.remove_peer(10).is_empty());
-        assert_eq!(sync.entities.keys().copied().collect::<Vec<_>>(), [27]);
-        assert_eq!(sync.players[&20].pending_removals.len(), 3);
+        assert_eq!(sync.remove_peer(10), [(25, 20)]);
+        assert_eq!(sync.entities.keys().copied().collect::<Vec<_>>(), [25, 27]);
+        assert_eq!(sync.entities[&25].owner, 20);
+        assert_eq!(sync.players[&20].pending_removals.len(), 2);
     }
 
     #[test]
@@ -2283,12 +2330,12 @@ mod tests {
             [(20, 0, [432.0, 0.0])]
         );
         sync.frame(20, 42).unwrap();
-        assert_eq!(sync.remove_peer(10), [(25, 20)]);
+        assert_eq!(sync.remove_peer(10), [(25, 20), (26, 20)]);
         assert_eq!(sync.entities[&25].owner, 20);
         assert!(sync.entities[&25].awaiting_owner);
-        assert!(!sync.entities.contains_key(&26));
+        assert_eq!(sync.entities[&26].owner, 20);
         assert!(!sync.id_is_pending(25));
-        assert!(sync.id_is_pending(26));
+        assert!(!sync.id_is_pending(26));
     }
 
     fn set_position(tree: &mut SyncTree, sector: usize, offset: usize, x: usize, player: bool) {
@@ -3095,6 +3142,10 @@ mod tests {
         assert!(world.entity_for_handle(rejected).is_none());
 
         sync.remove_peer(10);
+        assert_eq!(world.entity_for_handle(handle).unwrap().owner, 20);
+        assert!(world.state_bag_value(b"entity:3", b"key").is_some());
+        world.delete_entity(handle);
+        sync.process_world(80);
         assert!(world.entity_for_handle(handle).is_none());
         assert!(world.state_bag_value(b"entity:3", b"key").is_none());
         assert!(world.entity_from_state_bag_name(b"entity:3").is_none());
@@ -3477,11 +3528,15 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
         near_player(&mut sync, &world, 20, 2);
         sync.handle(
             10,
-            ClientPacket::Clones(vec![land_entity(25, 0, 2), land_entity(26, 0, 2)]),
+            ClientPacket::Clones(vec![
+                land_entity(25, 0, 2),
+                land_entity(26, 0, 2),
+                land_entity(27, 0, 2),
+            ]),
             |_| true,
         )
         .unwrap();
-        for object in [25, 26] {
+        for object in [25, 26, 27] {
             let entity = world.entity_for_object(object).unwrap();
             assert!(world.resolve_creation(entity.handle, true));
             set_position(
@@ -3499,8 +3554,9 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
         sync.frame(20, 25).unwrap();
         assert!(sync.transfer_vehicle(10, 20, 25));
         assert_eq!(world.entity_for_handle(first).unwrap().owner, 20);
-        assert_eq!(sync.remove_peer(10), [(26, SERVER_OBJECT_SLOT)]);
+        assert_eq!(sync.remove_peer(10), [(27, 20), (26, SERVER_OBJECT_SLOT)]);
         assert!(world.entity_for_handle(first).is_none());
+        assert_eq!(world.entity_for_object(27).unwrap().owner, 20);
         assert_eq!(world.entity_for_handle(kept).unwrap().owner, 0);
         sync.process_world(50);
         assert_eq!(world.entity_for_handle(kept).unwrap().owner, 20);
