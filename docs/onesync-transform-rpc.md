@@ -26,7 +26,7 @@ tracked separately.
 
 ## Evidence
 
-`cargo test --locked routes_lua_transform_and_alias_rpcs_over_enet`
+`cargo test --locked routes_lua_transform_alias_and_vehicle_rpcs_over_enet`
 starts the actual resource runtime and OneSync transport with two admitted
 local ENet peers. It submits player and vehicle clones using the network
 route, captures all five RPC packet layouts, checks that a second peer
@@ -76,3 +76,51 @@ blip arguments, the broadcast to two admitted peers, and replay to a third
 peer after ped creation. It checks ten alias-related RPC deliveries using
 local ENet peers. Windows FXServer 38781 and GTA V client effects remain
 to be verified live. This change covers the named Lua surface.
+
+## Vehicle setters
+
+The [native inventory](server-native-inventory.csv) names ten vehicle setters
+that dispatch through the entity-context RPC bridge. The named bindings and
+the canonical server hashes return one Lua boolean `false`. A resolved
+vehicle's current owner receives the packet on reliable channel 0. For a
+pending `CreateVehicle` handle, the packet carries the creation token with
+its high bit set. An unknown handle produces no packet.
+
+Alarm and door break flags occupy one byte. Colour indices, RGB components,
+door indices, and door lock state occupy signed 32-bit slots. Body health and
+dirt occupy 32-bit float slots and use the default Lua number marshalling
+described above. The plate packet carries a little-endian 16-bit byte length
+and bytes through the first embedded NUL. For strings beyond the wire length,
+Rust sends only the prefix the client would read with the truncated length.
+The named wrapper applies `tostring`, including `__tostring`, while the raw
+hash accepts a string or the usual `__data` conversion. A null plate argument
+raises the native error when the entity context resolves.
+
+Windows FXServer 38781 and the Rust server matched 47 ordered Lua result
+cases with missing and pending vehicle handles. Each server admitted two ENet
+peers and sent the same 23 ordered setter payloads for the pending vehicle
+exclusively to the selected owner. These cases include the ten named calls,
+the ten hash calls, embedded NUL truncation, named numeric coercion and
+`__tostring`, and raw `__data`. The two servers also produced the same
+null-string and non-pointer error messages in three related cases. The
+normal Rust test checks packets for a replicated vehicle and verifies delivery
+after a change of owner. Client-side GTA V effects remain open.
+
+To reproduce the packet comparison, install the
+[`native_vehicle_rpc` fixture](../tests/fixtures/onesync-vehicle-rpc/native_vehicle_rpc/) on
+each server, enable OneSync, and bind TCP and UDP to the same loopback port.
+Set the stock server to GTA V build 3889 and LAN mode. Configure Rust
+according to the [local OneSync instructions](local-onesync.md).
+Start the resource, point `FX_VEHICLE_RPC_ADDRESS` at each listener in
+turn, and run the paired driver. Its checks normalize the creation token
+against the vehicle creation packet. Compare the `VEHICLE-RPC|` lines
+in the two server logs after stripping the script and console prefixes.
+The stock error sample wrapped the named call with an omitted plate and the
+raw call with integer `125` in `pcall`, using pending and missing handles.
+The Rust test invokes the same error cases through the resource Lua VM.
+
+```powershell
+$env:FX_VEHICLE_RPC_ADDRESS = '127.0.0.1:41623'
+cargo test --locked drives_vehicle_rpc_comparison_peers -- --ignored
+cargo test --locked reports_stock_vehicle_plate_argument_errors
+```
