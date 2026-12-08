@@ -176,6 +176,33 @@ pub(crate) enum EntityRpcOperation {
     LeaveAnyVehicle([i32; 2]),
     LeaveVehicle(u32, i32),
     EveryoneLeaveVehicle,
+    GoStraightToCoord {
+        position: [f32; 3],
+        speed: f32,
+        timeout: i32,
+        heading: f32,
+        slide_distance: f32,
+    },
+    GoToCoordAnyMeans {
+        position: [f32; 3],
+        move_blend_ratio: f32,
+        vehicle: u32,
+        long_range_pathing: u8,
+        driving_flags: i32,
+        max_shooting_range: f32,
+    },
+    GoToEntity {
+        target: u32,
+        duration: i32,
+        movement: [f32; 3],
+        extra: i32,
+    },
+    HandsUp {
+        duration: i32,
+        facing_ped: u32,
+        turn_timeout: i32,
+        extra: u8,
+    },
     VehicleAlarm(bool),
     VehicleBodyHealth(f32),
     VehicleColourCombination(i32),
@@ -229,6 +256,10 @@ impl EntityRpcOperation {
             Self::LeaveAnyVehicle(..) => 0x504d_54df_3f6f_2247,
             Self::LeaveVehicle(..) => 0xd3db_ce61_a490_be02,
             Self::EveryoneLeaveVehicle => 0x7f93_691a_b4b9_2272,
+            Self::GoStraightToCoord { .. } => 0xd76b_57b4_4f1e_6f8b,
+            Self::GoToCoordAnyMeans { .. } => 0x5bc4_48cb_78fa_3e88,
+            Self::GoToEntity { .. } => 0x6a07_1245_eb0d_1882,
+            Self::HandsUp { .. } => 0xf2ea_b319_79a7_f910,
             Self::VehicleAlarm(_) => 0xcde5_e70c_1ddb_954c,
             Self::VehicleBodyHealth(_) => 0xb77d_05ac_8c78_aadb,
             Self::VehicleColourCombination(_) => 0x33e8_cd33_22e2_fe31,
@@ -340,6 +371,56 @@ impl EntityRpcOperation {
                 data.extend(speed.to_le_bytes());
                 data.extend(flags.to_le_bytes());
                 data.extend(extra.to_le_bytes());
+            }
+            Self::GoStraightToCoord {
+                position,
+                speed,
+                timeout,
+                heading,
+                slide_distance,
+            } => {
+                data.extend(position.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(speed.to_le_bytes());
+                data.extend(timeout.to_le_bytes());
+                data.extend(heading.to_le_bytes());
+                data.extend(slide_distance.to_le_bytes());
+            }
+            Self::GoToCoordAnyMeans {
+                position,
+                move_blend_ratio,
+                vehicle,
+                long_range_pathing,
+                driving_flags,
+                max_shooting_range,
+            } => {
+                data.extend(position.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(move_blend_ratio.to_le_bytes());
+                data.extend(vehicle.to_le_bytes());
+                data.push(long_range_pathing);
+                data.extend(driving_flags.to_le_bytes());
+                data.extend(max_shooting_range.to_le_bytes());
+            }
+            Self::GoToEntity {
+                target,
+                duration,
+                movement,
+                extra,
+            } => {
+                data.extend(target.to_le_bytes());
+                data.extend(duration.to_le_bytes());
+                data.extend(movement.into_iter().flat_map(f32::to_le_bytes));
+                data.extend(extra.to_le_bytes());
+            }
+            Self::HandsUp {
+                duration,
+                facing_ped,
+                turn_timeout,
+                extra,
+            } => {
+                data.extend(duration.to_le_bytes());
+                data.extend(facing_ped.to_le_bytes());
+                data.extend(turn_timeout.to_le_bytes());
+                data.push(extra);
             }
             Self::VehicleDoorBroken(door, detach) => {
                 data.extend(door.to_le_bytes());

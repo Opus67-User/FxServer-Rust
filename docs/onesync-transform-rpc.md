@@ -332,3 +332,36 @@ The final marker is `VEHICLE-ACCESS|owned.complete`.
 $env:FX_VEHICLE_ACCESS_ADDRESS = '127.0.0.1:46558'
 cargo test --locked drives_vehicle_access_comparison_peers -- --ignored
 ```
+
+## Ped movement tasks
+
+`TaskGoStraightToCoord`, `TaskGoToCoordAnyMeans`, `TaskGoToEntity`, and
+`TaskHandsUp` send entity-context RPCs to the ped owner. The named bindings
+and their server invocation hashes use the same routing and argument
+encoding. The additional vehicle or target handle can be a script entity
+handle or a connected player's server ID. The RPC carries its resolved
+network object ID. An unresolved handle prevents dispatch on both runtimes,
+including `TaskGoToCoordAnyMeans` with a zero vehicle and `TaskHandsUp` with
+a facing ped of zero or minus one.
+
+Windows FXServer 38781 and both Rust clone ID widths produced the same 22
+Lua return rows and two completion markers. Default calls returned boolean
+`false` and explicit integer result requests returned zero. Two admitted
+ENet peers owned separate player clones. The ped owner received nine
+byte-for-byte matching RPC bodies, and the other peer received none despite
+owning the target clone and triggering the calls. The bodies include signed
+durations and flags, fractional coordinates and speeds, omitted arguments
+serialized as zero, a numeric float slot carrying raw bits, and boolean
+words 258 and -1 serialized as bytes 2 and 255. GTA V client task execution
+remains unverified.
+[Normalized stock results](../tests/fixtures/onesync-ped-movement/stock.log)
+
+Install the [ped movement fixture](../tests/fixtures/onesync-ped-movement/native_ped_movement/)
+on both servers and use the same OneSync, GTA V build, and LAN settings as
+the vehicle access comparison. Compare ordered log suffixes beginning at
+`PED-MOVEMENT|`. The final marker is `PED-MOVEMENT|owned.complete`.
+
+```powershell
+$env:FX_PED_MOVEMENT_ADDRESS = '127.0.0.1:46573'
+cargo test --locked drives_ped_movement_comparison_peers -- --ignored
+```

@@ -545,6 +545,13 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `StopResource`
 - [x] `TaskEnterVehicle`
 - [x] `TaskEveryoneLeaveVehicle`
+
+[Ped movement task RPC comparison](docs/onesync-transform-rpc.md#ped-movement-tasks)
+
+- [x] `TaskGoStraightToCoord`
+- [x] `TaskGoToCoordAnyMeans`
+- [x] `TaskGoToEntity`
+- [x] `TaskHandsUp`
 - [x] `TaskLeaveAnyVehicle`
 - [x] `TaskLeaveVehicle`
 - [x] `TaskWarpPedIntoVehicle`
