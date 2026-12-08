@@ -11,27 +11,7 @@ async fn drives_vehicle_access_comparison_peers() -> Result<()> {
     vehicle_owner.create_player().await;
     let ped = ped_owner.first_object;
     let vehicle = vehicle_owner.first_object + 1;
-    let width = vehicle_owner.width;
-    vehicle_owner
-        .create(
-            vehicle,
-            0,
-            &[
-                (width, 110),
-                (32, rage_hash("adder".bytes()).into()),
-                (4, 7),
-                (16, 0),
-                (1, 0),
-                (19, 1000),
-                (3, 0),
-                (32, 0),
-                (3, 0),
-                (width, 1),
-                (1, 1),
-                (8, 0),
-            ],
-        )
-        .await;
+    vehicle_owner.create_automobile(vehicle).await;
     let name = b"vehicle_access:probe\0";
     let args = rmp_serde::to_vec(&(ped, vehicle))?;
     vehicle_owner.host.peer_mut(vehicle_owner.peer).send(

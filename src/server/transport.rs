@@ -1580,6 +1580,7 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 #[cfg(test)]
 mod tests {
     mod entity_attachment;
+    mod entity_physics;
     mod ped_equipment;
     mod ped_movement;
     mod ped_probe;
@@ -2444,6 +2445,29 @@ mod tests {
             fields.push((bytes * 8 - bits, 0));
             send_transform_test_clones(&mut self.host, self.peer, &fields);
             next_kind(&mut self.host, packet_type("msgPackedAcks")).await;
+        }
+
+        async fn create_automobile(&mut self, vehicle: u16) {
+            let width = self.width;
+            self.create(
+                vehicle,
+                0,
+                &[
+                    (width, 110),
+                    (32, rage_hash("adder".bytes()).into()),
+                    (4, 7),
+                    (16, 0),
+                    (1, 0),
+                    (19, 1000),
+                    (3, 0),
+                    (32, 0),
+                    (3, 0),
+                    (width, 1),
+                    (1, 1),
+                    (8, 0),
+                ],
+            )
+            .await
         }
 
         async fn create_player(&mut self) {

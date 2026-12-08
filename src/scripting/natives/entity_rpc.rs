@@ -11,7 +11,7 @@ pub(super) const PED_DECORATION_HASH: i64 = 0x7055_9ac7;
 pub(super) const VEHICLE_PLATE_HASH: i64 = 0x400f_9556;
 
 const FIRST_ENTITY_HANDLE: i32 = 0x2_0000;
-const MAX_RPC_WORDS: usize = 11;
+const MAX_RPC_WORDS: usize = 14;
 
 #[derive(Clone, Copy)]
 enum Binding {
@@ -20,6 +20,9 @@ enum Binding {
     Rotation,
     Velocity,
     Freeze,
+    ApplyForce,
+    Ragdoll,
+    RagdollWithFall,
     PedDecoration,
     PedHairTint,
     ClearPedProp,
@@ -75,7 +78,7 @@ impl Binding {
         words: [i32; MAX_RPC_WORDS],
     ) -> Option<EntityRpcOperation> {
         let entity_argument = |value| world.rpc_entity_argument(entity_handle(world, value)?);
-        let [_, x, y, z, a, b, c, d, e, f, g] = words;
+        let [_, x, y, z, a, b, c, d, e, f, g, h, i, j] = words;
         let float = |word| f32::from_bits(word as u32);
         let floats = |values: [i32; 3]| {
             let floats = values.map(float);
@@ -93,6 +96,23 @@ impl Binding {
             Self::Rotation => EntityRpcOperation::Rotation(floats([x, y, z])?, a, boolean(b)),
             Self::Velocity => EntityRpcOperation::Velocity(floats([x, y, z])?),
             Self::Freeze => EntityRpcOperation::Freeze(boolean(x)),
+            Self::ApplyForce => EntityRpcOperation::ApplyForce {
+                force_type: x,
+                force: [y, z, a].map(float),
+                offset: [b, c, d].map(float),
+                component: e,
+                flags: [f, g, h, i, j].map(|word| word as u8),
+            },
+            Self::Ragdoll => {
+                EntityRpcOperation::Ragdoll([x, y, z], [a, b, c].map(|word| word as u8))
+            }
+            Self::RagdollWithFall => EntityRpcOperation::RagdollWithFall {
+                times_and_type: [x, y, z],
+                direction: [a, b, c].map(float),
+                ground_height: float(d),
+                first_grab: [e, f, g].map(float),
+                second_grab: [h, i, j].map(float),
+            },
             Self::PedDecoration => EntityRpcOperation::PedDecoration([x, y]),
             Self::PedHairTint => EntityRpcOperation::PedHairTint([x, y]),
             Self::ClearPedProp => EntityRpcOperation::ClearPedProp(x),
@@ -197,6 +217,14 @@ pub(super) fn register(
         ("SetEntityRotation", 0x0a34_5efe, Binding::Rotation, 6),
         ("SetEntityVelocity", 0xff5a_1988, Binding::Velocity, 4),
         ("FreezeEntityPosition", 0x65c1_6d57, Binding::Freeze, 2),
+        ("ApplyForceToEntity", 0xc1c0_855a, Binding::ApplyForce, 14),
+        ("SetPedToRagdoll", 0x83cb_5052, Binding::Ragdoll, 7),
+        (
+            "SetPedToRagdollWithFall",
+            0xfa12_e286,
+            Binding::RagdollWithFall,
+            14,
+        ),
         (
             "AddPedDecorationFromHashes",
             PED_DECORATION_HASH as u32,
