@@ -172,14 +172,21 @@ Without an override, the Rust streaming path keeps its existing 424-unit
 entry and 480-unit exit distances. It still keeps remote player peds and
 the local occupied vehicle in scope within the same bucket. An occupied
 remote vehicle is exempt from the override in the supported non-big mode,
-consistent with stock's default vehicle setting. The stock world-grid
-exception remains open.
+consistent with stock's default vehicle setting. A player that owns an
+entity's world-grid sector can also receive the clone beyond its culling
+radius. The sector lookup uses the recipient's routing bucket.
 
 Run `cargo test --locked lua_culling_overrides_change_one_sync_clone_scope`
 to exercise a real Lua startup with two registered OneSync peer identities.
 The test checks override priority, a negative player radius, exact boundary
-removal, reset, and bucket isolation. Stock FXServer and retail GTA V
-clients still need a paired run for these bindings.
+removal, reset, bucket isolation, and the world-grid exception.
+
+An initial run with two GTA V Legacy 3889 clients per runtime matched all
+eight records on Windows FXServer 38781 and Rust `73caa49`. The client
+observed the remote vehicle with a five-unit radius in its world-grid area.
+Routing bucket isolation removed it, and returning to the same bucket
+restored it. The vehicle remained visible in both runtimes after attempting
+to cross the distance boundary with population enabled.
 
 ## Regular resource event limits
 
