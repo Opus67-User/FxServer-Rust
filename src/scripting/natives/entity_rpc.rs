@@ -47,6 +47,12 @@ enum Binding {
     PedCanRagdoll,
     PedConfigFlag,
     PedResetFlag,
+    PedIntoVehicle,
+    WarpPedIntoVehicle,
+    EnterVehicle,
+    LeaveAnyVehicle,
+    LeaveVehicle,
+    EveryoneLeaveVehicle,
     VehicleAlarm,
     VehicleBodyHealth,
     VehicleColourCombination,
@@ -59,7 +65,12 @@ enum Binding {
 }
 
 impl Binding {
-    fn operation(self, words: [i32; MAX_RPC_WORDS]) -> Option<EntityRpcOperation> {
+    fn operation(
+        self,
+        world: &ScriptWorld,
+        words: [i32; MAX_RPC_WORDS],
+    ) -> Option<EntityRpcOperation> {
+        let entity_argument = |value| world.rpc_entity_argument(entity_handle(world, value)?);
         let [_, x, y, z, a, b, c, d, e, f, g] = words;
         let float = |word| f32::from_bits(word as u32);
         let floats = |values: [i32; 3]| {
@@ -110,6 +121,16 @@ impl Binding {
             Self::PedCanRagdoll => EntityRpcOperation::PedCanRagdoll(x as u8),
             Self::PedConfigFlag => EntityRpcOperation::PedConfigFlag(x, y as u8),
             Self::PedResetFlag => EntityRpcOperation::PedResetFlag(x, y as u8),
+            Self::PedIntoVehicle => EntityRpcOperation::PedIntoVehicle(entity_argument(x)?, y),
+            Self::WarpPedIntoVehicle => {
+                EntityRpcOperation::WarpPedIntoVehicle(entity_argument(x)?, y)
+            }
+            Self::EnterVehicle => {
+                EntityRpcOperation::EnterVehicle(entity_argument(x)?, y, z, float(a), b, c)
+            }
+            Self::LeaveAnyVehicle => EntityRpcOperation::LeaveAnyVehicle([x, y]),
+            Self::LeaveVehicle => EntityRpcOperation::LeaveVehicle(entity_argument(x)?, y),
+            Self::EveryoneLeaveVehicle => EntityRpcOperation::EveryoneLeaveVehicle,
             Self::VehicleAlarm => EntityRpcOperation::VehicleAlarm(boolean(x)),
             Self::VehicleBodyHealth => {
                 EntityRpcOperation::VehicleBodyHealth(f32::from_bits(x as u32))
@@ -232,6 +253,27 @@ pub(super) fn register(
         ("SetPedCanRagdoll", 0xcf13_84c4, Binding::PedCanRagdoll, 2),
         ("SetPedConfigFlag", 0x9cfb_e10d, Binding::PedConfigFlag, 3),
         ("SetPedResetFlag", 0xcff6_ff66, Binding::PedResetFlag, 3),
+        ("SetPedIntoVehicle", 0x0750_0c79, Binding::PedIntoVehicle, 3),
+        (
+            "TaskWarpPedIntoVehicle",
+            0x65d4_a35d,
+            Binding::WarpPedIntoVehicle,
+            3,
+        ),
+        ("TaskEnterVehicle", 0xb868_9b4e, Binding::EnterVehicle, 7),
+        (
+            "TaskLeaveAnyVehicle",
+            0xdbdd_79fa,
+            Binding::LeaveAnyVehicle,
+            3,
+        ),
+        ("TaskLeaveVehicle", 0x7b11_41c6, Binding::LeaveVehicle, 3),
+        (
+            "TaskEveryoneLeaveVehicle",
+            0xc197_1f30,
+            Binding::EveryoneLeaveVehicle,
+            1,
+        ),
         ("SetVehicleAlarm", 0x2487_7d84, Binding::VehicleAlarm, 2),
         (
             "SetVehicleBodyHealth",
@@ -282,9 +324,9 @@ pub(super) fn register(
         let scalar = scalar_argument(lua, hash)?;
         let mut function = lua.create_function(move |_, args: MultiValue| {
             let words = words(args, &scalar, limit)?;
-            if let (Some(world), Some(send), Some(operation)) =
-                (&script_world, &send, binding.operation(words))
+            if let (Some(world), Some(send)) = (&script_world, &send)
                 && let Some(handle) = entity_handle(world, words[0])
+                && let Some(operation) = binding.operation(world, words)
             {
                 let _ = send.try_send(ServerEvent::EntityRpc(EntityRpc {
                     handle,

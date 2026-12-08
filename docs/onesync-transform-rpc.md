@@ -267,3 +267,37 @@ logs. The final marker is `PED-PROTECTION|owned.complete`.
 $env:FX_PED_PROTECTION_ADDRESS = '127.0.0.1:46550'
 cargo test --locked drives_ped_protection_comparison_peers -- --ignored
 ```
+
+## Vehicle entry and exit tasks
+
+`SetPedIntoVehicle`, `TaskWarpPedIntoVehicle`, `TaskEnterVehicle`,
+`TaskLeaveAnyVehicle`, and `TaskLeaveVehicle` send an entity-context RPC
+to the ped owner. `TaskEveryoneLeaveVehicle` instead uses the vehicle
+owner. Both entry points translate an auxiliary vehicle handle to its
+network object ID. An unresolved auxiliary handle suppresses dispatch.
+The `TaskEnterVehicle` timeout, seat, and flags are signed 32-bit words.
+Speed is a 32-bit float. Its final `Any` argument is a raw 32-bit word
+and is included in the RPC payload.
+
+Windows FXServer 38781 and Rust returned the same 28 Lua results and
+two completion markers. Return values were boolean `false`, or numeric `0`
+with an explicit integer result. Both Rust clone ID widths reproduced
+the exact 11 RPC bodies delivered to the ped owner and the two delivered
+to the vehicle owner. Each owner received the expected native hashes and
+payloads, and neither received additional RPCs. The driver checked
+invalid auxiliary entity suppression, a wrapped handle, signed integer
+arguments, fractional speeds, and the two final raw words 44 and -99.
+GTA V client task execution remains unverified.
+[Normalized stock results](../tests/fixtures/onesync-vehicle-access/stock.log)
+
+Install the [vehicle access fixture](../tests/fixtures/onesync-vehicle-access/native_vehicle_access/)
+on both servers and use the same OneSync, GTA V build, and LAN settings as
+the appearance comparison. The driver admits separate ped and vehicle
+owners, then triggers the Lua calls from the vehicle owner. Compare
+ordered `VEHICLE-ACCESS|` records after stripping stock console prefixes.
+The final marker is `VEHICLE-ACCESS|owned.complete`.
+
+```powershell
+$env:FX_VEHICLE_ACCESS_ADDRESS = '127.0.0.1:46558'
+cargo test --locked drives_vehicle_access_comparison_peers -- --ignored
+```

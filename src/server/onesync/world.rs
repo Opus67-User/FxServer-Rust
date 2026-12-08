@@ -369,6 +369,18 @@ impl World {
         self.players.get(&player).map(|state| state.bucket)
     }
 
+    fn rpc_entity(&self, handle: i32) -> Option<Entity> {
+        self.entity(*self.handles.get(&handle)?)
+            .filter(|entity| entity.state != CloneState::Removed)
+    }
+
+    fn rpc_pending_vehicle(&self, handle: i32) -> Option<(u32, &PendingVehicle)> {
+        self.pending_vehicles.iter().find_map(|(&token, pending)| {
+            (pending.handle == handle && pending.expires > Instant::now())
+                .then_some((token, pending))
+        })
+    }
+
     pub(super) fn entity(&self, object_id: u16) -> Option<Entity> {
         self.entities.get(&object_id).copied()
     }
@@ -967,12 +979,18 @@ impl ScriptWorld {
         self.rpc_target(handle).is_some()
     }
 
+    pub(crate) fn rpc_entity_argument(&self, handle: i32) -> Option<u32> {
+        let world = self.read();
+        if let Some(entity) = world.rpc_entity(handle) {
+            return Some(u32::from(entity.object_id));
+        }
+        let (token, _) = world.rpc_pending_vehicle(handle)?;
+        Some(token | 0x8000_0000)
+    }
+
     pub(super) fn rpc_target(&self, handle: i32) -> Option<RpcTarget> {
         let world = self.read();
-        if let Some(id) = world.handles.get(&handle)
-            && let Some(entity) = world.entity(*id)
-            && entity.state != CloneState::Removed
-        {
+        if let Some(entity) = world.rpc_entity(handle) {
             return Some(if entity.owner == 0 {
                 RpcTarget::Ownerless
             } else {
@@ -983,10 +1001,7 @@ impl ScriptWorld {
             });
         }
 
-        let (&token, pending) = world
-            .pending_vehicles
-            .iter()
-            .find(|(_, pending)| pending.handle == handle && pending.expires > Instant::now())?;
+        let (token, pending) = world.rpc_pending_vehicle(handle)?;
         Some(RpcTarget::Peer {
             owner: pending.owner,
             context: token | 0x8000_0000,

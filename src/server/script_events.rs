@@ -127,6 +127,12 @@ pub(crate) enum EntityRpcOperation {
     PedCanRagdoll(u8),
     PedConfigFlag(i32, u8),
     PedResetFlag(i32, u8),
+    PedIntoVehicle(u32, i32),
+    WarpPedIntoVehicle(u32, i32),
+    EnterVehicle(u32, i32, i32, f32, i32, i32),
+    LeaveAnyVehicle([i32; 2]),
+    LeaveVehicle(u32, i32),
+    EveryoneLeaveVehicle,
     VehicleAlarm(bool),
     VehicleBodyHealth(f32),
     VehicleColourCombination(i32),
@@ -174,6 +180,12 @@ impl EntityRpcOperation {
             Self::PedCanRagdoll(_) => 0xb128_3770_56a5_4e2a,
             Self::PedConfigFlag(..) => 0x1913_fe4c_bf41_c463,
             Self::PedResetFlag(..) => 0xc1e8_a365_bf3b_29f2,
+            Self::PedIntoVehicle(..) => 0xf75b_0d62_9e1c_063d,
+            Self::WarpPedIntoVehicle(..) => 0x9a7d_0914_11c5_f684,
+            Self::EnterVehicle(..) => 0xc20e_50aa_46d0_9ca8,
+            Self::LeaveAnyVehicle(..) => 0x504d_54df_3f6f_2247,
+            Self::LeaveVehicle(..) => 0xd3db_ce61_a490_be02,
+            Self::EveryoneLeaveVehicle => 0x7f93_691a_b4b9_2272,
             Self::VehicleAlarm(_) => 0xcde5_e70c_1ddb_954c,
             Self::VehicleBodyHealth(_) => 0xb77d_05ac_8c78_aadb,
             Self::VehicleColourCombination(_) => 0x33e8_cd33_22e2_fe31,
@@ -212,7 +224,8 @@ impl EntityRpcOperation {
             | Self::PedRandomProps
             | Self::ClearPedTasks
             | Self::ClearPedTasksImmediately
-            | Self::ClearPedSecondaryTask => {}
+            | Self::ClearPedSecondaryTask
+            | Self::EveryoneLeaveVehicle => {}
             Self::ClearPedProp(value)
             | Self::PedArmour(value)
             | Self::PedEyeColor(value)
@@ -250,7 +263,8 @@ impl EntityRpcOperation {
             | Self::GiveWeaponComponent(values)
             | Self::RemoveWeaponComponent(values)
             | Self::SetAmmo(values)
-            | Self::VehicleColours(values) => {
+            | Self::VehicleColours(values)
+            | Self::LeaveAnyVehicle(values) => {
                 data.extend(values.into_iter().flat_map(i32::to_le_bytes));
             }
             Self::GiveWeapon(values, flags) => {
@@ -269,6 +283,20 @@ impl EntityRpcOperation {
             | Self::SetCurrentWeapon(index, active) => {
                 data.extend(index.to_le_bytes());
                 data.push(active);
+            }
+            Self::PedIntoVehicle(vehicle, seat_or_flags)
+            | Self::WarpPedIntoVehicle(vehicle, seat_or_flags)
+            | Self::LeaveVehicle(vehicle, seat_or_flags) => {
+                data.extend(vehicle.to_le_bytes());
+                data.extend(seat_or_flags.to_le_bytes());
+            }
+            Self::EnterVehicle(vehicle, timeout, seat, speed, flags, extra) => {
+                data.extend(vehicle.to_le_bytes());
+                data.extend(timeout.to_le_bytes());
+                data.extend(seat.to_le_bytes());
+                data.extend(speed.to_le_bytes());
+                data.extend(flags.to_le_bytes());
+                data.extend(extra.to_le_bytes());
             }
             Self::VehicleDoorBroken(door, detach) => {
                 data.extend(door.to_le_bytes());
