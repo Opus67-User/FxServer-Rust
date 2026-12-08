@@ -240,6 +240,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x406b_4b20, "GetPlayerName", "s", "string"),
     (super::players::PING_HASH, "GetPlayerPing", "s", "int32"),
     (
+        super::players::PEER_STATISTICS_HASH,
+        "GetPlayerPeerStatistics",
+        "sn",
+        "int32",
+    ),
+    (
         super::players::TIME_ONLINE_HASH,
         "GetPlayerTimeOnline",
         "s",

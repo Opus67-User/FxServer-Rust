@@ -1,0 +1,67 @@
+PEER-STATS|missing_named|1|integer|0
+PEER-STATS|missing_hash|1|integer|0
+PEER-STATS|missing_hash_default|1|boolean|false
+PEER-STATS|missing_invalid|1|integer|0
+PEER-STATS|malformed_source|1|integer|0
+PEER-STATS|null_named|1|string|native 000000009a928294: Argument at index 0 was null.
+PEER-STATS|null_hash|1|string|native 000000009a928294: Argument at index 0 was null.
+PEER-STATS|ready
+PEER-STATS|pending_named|1|integer|0
+PEER-STATS|pending_hash|1|integer|0
+PEER-STATS|pending_invalid|1|string|native 000000009a928294: Argument 1 is out of range, max peer statistics is 7, got 8
+PEER-STATS|first_named_0|1|integer|0
+PEER-STATS|first_hash_0|1|integer|0
+PEER-STATS|first_named_1|1|integer|0
+PEER-STATS|first_hash_1|1|integer|0
+PEER-STATS|first_named_2|1|integer|70983
+PEER-STATS|first_hash_2|1|integer|70983
+PEER-STATS|first_named_3|1|integer|15
+PEER-STATS|first_hash_3|1|integer|15
+PEER-STATS|first_named_4|1|integer|1
+PEER-STATS|first_hash_4|1|integer|1
+PEER-STATS|first_named_5|1|integer|16
+PEER-STATS|first_hash_5|1|integer|16
+PEER-STATS|first_named_6|1|integer|8
+PEER-STATS|first_hash_6|1|integer|8
+PEER-STATS|first_named_7|1|integer|70999
+PEER-STATS|first_hash_7|1|integer|70999
+PEER-STATS|first_ping|1|integer|15
+PEER-STATS|first_omitted|1|integer|0
+PEER-STATS|first_wrapped|1|integer|15
+PEER-STATS|first_negative_wrap|1|integer|15
+PEER-STATS|first_float|1|integer|0
+PEER-STATS|first_boolean|1|integer|0
+PEER-STATS|first_raw_integer_zero|1|boolean|false
+PEER-STATS|first_prefix|1|integer|15
+PEER-STATS|first_source_nul|1|integer|15
+PEER-STATS|invalid_named|1|string|native 000000009a928294: Argument 1 is out of range, max peer statistics is 7, got 8
+PEER-STATS|invalid_hash|1|string|native 000000009a928294: Argument 1 is out of range, max peer statistics is 7, got 255
+PEER-STATS|string_index|1|string|native 000000009a928294: Argument 1 is out of range, max peer statistics is 7, got 254
+PEER-STATS|raw_index|1|string|native 000000009a928294: Argument 1 is out of range, max peer statistics is 7, got 254
+PEER-STATS|first_done|1|boolean|true
+PEER-STATS|later_named_0|1|integer|0
+PEER-STATS|later_hash_0|1|integer|0
+PEER-STATS|later_named_1|1|integer|0
+PEER-STATS|later_hash_1|1|integer|0
+PEER-STATS|later_named_2|1|integer|81006
+PEER-STATS|later_hash_2|1|integer|81006
+PEER-STATS|later_named_3|1|integer|15
+PEER-STATS|later_hash_3|1|integer|15
+PEER-STATS|later_named_4|1|integer|0
+PEER-STATS|later_hash_4|1|integer|0
+PEER-STATS|later_named_5|1|integer|15
+PEER-STATS|later_hash_5|1|integer|15
+PEER-STATS|later_named_6|1|integer|2
+PEER-STATS|later_hash_6|1|integer|2
+PEER-STATS|later_named_7|1|integer|82095
+PEER-STATS|later_hash_7|1|integer|82095
+PEER-STATS|later_ping|1|integer|15
+PEER-STATS|later_omitted|1|integer|0
+PEER-STATS|later_wrapped|1|integer|15
+PEER-STATS|later_negative_wrap|1|integer|15
+PEER-STATS|later_float|1|integer|0
+PEER-STATS|later_boolean|1|integer|0
+PEER-STATS|later_raw_integer_zero|1|boolean|false
+PEER-STATS|later_prefix|1|integer|15
+PEER-STATS|later_source_nul|1|integer|15
+PEER-STATS|later_done|1|boolean|true

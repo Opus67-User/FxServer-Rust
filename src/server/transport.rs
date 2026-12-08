@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use rusty_enet::{
-    Address, EventNoRef, Host, HostSettings, MTU_MAX, Packet, PacketReceived, PeerID, Socket,
+    Address, EventNoRef, Host, HostSettings, MTU_MAX, Packet, PacketReceived, Peer, PeerID, Socket,
 };
 use tokio::{
     net::UdpSocket,
@@ -30,7 +30,7 @@ use super::{
         ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay, GameEvents,
         IncomingEvent, ResourceEventDecision, ServerEvent, split_client_event,
     },
-    sessions::{PlayerSnapshot, Sessions},
+    sessions::{PeerStatistics, PlayerSnapshot, Sessions},
 };
 use crate::{
     SERVER_START,
@@ -54,6 +54,19 @@ const ENET_HEADER_PEER_MASK: u16 = 0x0fff;
 const ENET_INITIAL_HEADER: u16 = 0x8fff;
 const ENET_CONNECT_COMMAND: u8 = 0x82;
 const ENET_CONNECT_LENGTH: usize = 48;
+
+fn peer_statistics<S: Socket>(peer: &Peer<S>) -> PeerStatistics {
+    PeerStatistics([
+        peer.packet_loss(),
+        peer.packet_loss_variance(),
+        peer.packet_loss_epoch(),
+        peer.round_trip_time().as_millis() as u32,
+        peer.round_trip_time_variance().as_millis() as u32,
+        peer.last_round_trip_time(),
+        peer.last_round_trip_time_variance(),
+        peer.packet_throttle_epoch(),
+    ])
+}
 
 pub(super) struct Transport {
     sessions: Sessions,
@@ -321,6 +334,7 @@ impl GameHost {
             HostSettings {
                 peer_limit: 64,
                 channel_limit: 2,
+                time: Box::new(|| SERVER_START.elapsed()),
                 ..HostSettings::default()
             },
         )
@@ -984,9 +998,9 @@ impl GameHost {
         };
         state.player = Some(Player { id, name, slot });
         state.last_packet = Instant::now();
-        let ping = self.host.peer(peer).round_trip_time();
+        let statistics = peer_statistics(self.host.peer(peer));
         self.sessions
-            .update_player_pings([(id, state.address, ping)]);
+            .update_player_peer_statistics([(id, state.address, statistics)]);
         let response = match slot {
             Some(slot) => Packet::reliable(control::connect_ok(id, slot, control::clock_millis())),
             None => connect_ok(id, self.host_player.as_ref()),
@@ -1140,10 +1154,10 @@ impl GameHost {
             }
         }
         self.sessions
-            .update_player_pings(self.peers.iter().filter_map(|(&peer, state)| {
+            .update_player_peer_statistics(self.peers.iter().filter_map(|(&peer, state)| {
                 let player = state.player.as_ref()?;
-                let ping = self.host.peer(peer).round_trip_time();
-                Some((player.id, state.address, ping))
+                let statistics = peer_statistics(self.host.peer(peer));
+                Some((player.id, state.address, statistics))
             }));
         for peer in frames {
             self.send_frame(peer);
