@@ -269,6 +269,9 @@ pub(crate) struct AircraftControls {
     pub(crate) yaw: f32,
     pub(crate) engine_off: bool,
     pub(crate) landing_gear: u8,
+    pub(crate) side_rcs_throttle: f32,
+    pub(crate) thruster_throttle: f32,
+    pub(crate) flight_nozzle_position: f32,
 }
 
 #[derive(Clone, Copy, Default)]

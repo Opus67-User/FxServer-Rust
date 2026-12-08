@@ -440,6 +440,15 @@ pub(super) fn register(
         ("GetHeliYawControl", 0x8fdc_0768, |entity| {
             entity.flags.aircraft.yaw
         }),
+        ("GetThrusterSideRcsThrottle", 0x1c93_9e87, |entity| {
+            entity.flags.aircraft.side_rcs_throttle
+        }),
+        ("GetThrusterThrottle", 0x94e2_4c96, |entity| {
+            entity.flags.aircraft.thruster_throttle
+        }),
+        ("GetVehicleFlightNozzlePosition", 0xad40_ad55, |entity| {
+            entity.flags.aircraft.flight_nozzle_position
+        }),
         ("GetHeliMainRotorHealth", 0xf01e_2aab, |entity| {
             entity.health.heli.main_rotor as f32
         }),
