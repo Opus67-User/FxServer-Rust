@@ -1155,7 +1155,8 @@ end
         let valid = globals
             .get::<mlua::Function>("CreateVehicleServerSetter")?
             .call::<i32>((1, "automobile", 0, 0, 0, 0))?;
-        let lua = &runtime.resources[0]._lua;
+        let resource = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        let lua = &resource._lua;
         let verify_remote_scene = lua.load(
             r#"
 local handle = ...
