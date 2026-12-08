@@ -153,6 +153,24 @@ fixture, name the resource `flags_live`, and declare this fixture's
 records with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-flags/)
 
+### Ped vehicle occupancy queries
+
+`GetSeatPedIsUsing`, `IsPedInAnyVehicle`, and `IsPedInVehicle` read the
+current replicated seat. A live ped without a seat returns `-3` from the
+seat query, and the driver seat is `-1`. The two predicates return
+integer `1` or boolean `false`. The named and canonical hash bindings do
+not consult the ped's last vehicle.
+[Pinned OneSync handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
+
+Windows FXServer 38781 matched the eight records in
+`tests/fixtures/ped-vehicle-queries-stock.txt` for zero handles and Lua result
+types. Run the same resource from `tests/fixtures/ped-vehicle-queries/` on
+stock or pass `tests/ped-vehicle-queries.toml` to Rust. The Rust replication
+test `ped_vehicle_natives_follow_seat_updates` separately covers a driver,
+a passenger, leaving the vehicle, and an invalid target vehicle through
+the Lua entry points. Connected GTA V seat transitions still need a stock
+comparison.
+
 ## Ped and vehicle health
 
 The health natives read accepted GTA V 3889 clone snapshots. Ped and player

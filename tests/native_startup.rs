@@ -249,6 +249,16 @@ fn starts_the_live_state_bag_probe_and_compiles_its_client_script() -> Result<()
 }
 
 #[test]
+fn matches_stock_ped_vehicle_queries_without_an_entity() -> Result<()> {
+    check_reference_records(
+        "ped-vehicle-queries.toml",
+        "PED-VEHICLE-QUERY|",
+        include_str!("fixtures/ped-vehicle-queries-stock.txt"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_structured_trace_lua_results_without_a_listener() -> Result<()> {
     check_reference_records(
         "structured-trace.toml",

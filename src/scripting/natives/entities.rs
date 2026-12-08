@@ -293,6 +293,48 @@ pub(super) fn register(
         })?,
     )?;
 
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x57b7_8c17)?;
+    globals.raw_set(
+        "GetSeatPedIsUsing",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            Ok(entity(read.as_ref(), handle)?.map_or(0, |ped| ped.vehicle_seat().unwrap_or(-3)))
+        })?,
+    )?;
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x3b01_71ee)?;
+    globals.raw_set(
+        "IsPedInAnyVehicle",
+        lua.create_function(move |_, handle: Value| {
+            let handle = slot.call::<i32>(handle)?;
+            Ok(
+                match entity(read.as_ref(), handle)?.and_then(ScriptEntity::vehicle_seat) {
+                    Some(_) => Value::Integer(1),
+                    None => Value::Boolean(false),
+                },
+            )
+        })?,
+    )?;
+
+    let read = world.clone();
+    let slot = scalar_argument(lua, 0x7da6_bc83)?;
+    globals.raw_set(
+        "IsPedInVehicle",
+        lua.create_function(move |_, (handle, vehicle): (Value, Value)| {
+            let handle = slot.call::<i32>(handle)?;
+            let vehicle = slot.call::<i32>(vehicle)?;
+            let current = entity(read.as_ref(), handle)?
+                .and_then(|ped| read.as_ref()?.ped_vehicle(ped, false));
+            Ok(if current == Some(vehicle) {
+                Value::Integer(1)
+            } else {
+                Value::Boolean(false)
+            })
+        })?,
+    )?;
+
     for (name, hash, last) in [
         ("GetPedInVehicleSeat", 0x388f_de9a, false),
         ("GetLastPedInVehicleSeat", 0xf7c6_792d, true),
