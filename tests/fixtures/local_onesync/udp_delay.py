@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import random
+import sys
 
 
 HOST = "127.0.0.1"
@@ -29,6 +30,7 @@ class Proxy(asyncio.DatagramProtocol):
         self.forwarded = 0
         self.dropped = 0
         self.burst_dropped = 0
+        self.burst_ends = 0
 
     def connection_made(self, transport):
         self.front = transport
@@ -53,15 +55,17 @@ class Proxy(asyncio.DatagramProtocol):
             link.add_done_callback(lambda task: task.result()[0].sendto(data))
 
     def schedule(self, send, data, address):
+        bursting = self.loop.time() < self.burst_ends
         if self.settings.burst_every_ms:
             elapsed_ms = (self.loop.time() - self.started) * 1000
-            if (
+            bursting = bursting or (
                 elapsed_ms >= self.settings.burst_every_ms
                 and elapsed_ms % self.settings.burst_every_ms < self.settings.burst_duration_ms
-            ):
-                self.dropped += 1
-                self.burst_dropped += 1
-                return
+            )
+        if bursting:
+            self.dropped += 1
+            self.burst_dropped += 1
+            return
         if self.pending >= MAX_PENDING or self.random.random() * 100 < self.settings.loss:
             self.dropped += 1
             return
@@ -98,6 +102,17 @@ class Proxy(asyncio.DatagramProtocol):
         finally:
             client_writer.close()
 
+    async def command_bursts(self):
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            if line.strip() != "burst":
+                continue
+            duration = self.settings.burst_duration_ms / 1000
+            dropped_before = self.burst_dropped
+            self.burst_ends = self.loop.time() + duration
+            print("burst started", flush=True)
+            await asyncio.sleep(duration)
+            print(f"burst ended dropped={self.burst_dropped - dropped_before}", flush=True)
+
 
 async def run(settings):
     proxy = Proxy(settings)
@@ -106,6 +121,8 @@ async def run(settings):
     )
     server = await asyncio.start_server(proxy.http, HOST, settings.port)
     async with server:
+        if settings.burst_on_stdin:
+            asyncio.create_task(proxy.command_bursts())
         print(
             f"Ready on {HOST}:{settings.port}; per datagram "
             f"{settings.delay} ms +/- {settings.jitter} ms, loss {settings.loss}%",
@@ -128,11 +145,14 @@ parser.add_argument("--jitter", type=float, default=15)
 parser.add_argument("--loss", type=float, default=1)
 parser.add_argument("--burst-every-ms", type=int, default=0)
 parser.add_argument("--burst-duration-ms", type=int, default=0)
+parser.add_argument("--burst-on-stdin", action="store_true")
 parser.add_argument("--seed", type=int, default=3889)
 args = parser.parse_args()
 if not 0 <= args.jitter <= args.delay or not 0 <= args.loss <= 100:
     parser.error("delay, jitter, and loss are out of range")
-if (args.burst_every_ms or args.burst_duration_ms) and not (
+if args.burst_on_stdin and (args.burst_every_ms or args.burst_duration_ms <= 0):
+    parser.error("stdin bursts require a positive duration and no periodic interval")
+if not args.burst_on_stdin and (args.burst_every_ms or args.burst_duration_ms) and not (
     0 < args.burst_duration_ms < args.burst_every_ms
 ):
     parser.error("burst duration must be positive and shorter than the interval")

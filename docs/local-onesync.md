@@ -311,6 +311,36 @@ and the stock request-control path checks the bucket population setting.
 The stock and GTA V comparison
 of live population toggles and ownership migration remains open.
 
+## Occupied migration during packet loss
+
+On December 9, 2026, two GTA V Legacy 3889 clients ran the
+[orphan fixture](../tests/fixtures/onesync_orphan_live/) against Rust
+`d173fef` in fixed-slot OneSync with population disabled. They saw all
+three vehicles. The original owner drove the mode 0 vehicle, and the
+second client sat in the passenger seat. The server observed both
+players in that vehicle before the owner's disconnect.
+
+The original owner connected directly. The second client connected
+through the loopback proxy with an 800 ms triggered UDP blackout. The
+owner disconnected during the blackout, in which the proxy dropped 69
+datagrams. The remaining client retained the same network vehicle and
+its seat, received ownership of the mode 0 and mode 2 vehicles, and
+stopped resolving the removed mode 1 vehicle. The fixture produced
+[ten ordered lifecycle records](../tests/fixtures/onesync_orphan_live/live_burst_expected.log).
+
+Start the fixture with `orphan_probe_occupied = "1"` in the server
+`[convars]` table. Connect the owner directly and wait for spawn before
+connecting the observer through the proxy.
+
+```powershell
+python -B tests/fixtures/local_onesync/udp_delay.py --port 30127 --backend-port 30124 --delay 0 --jitter 0 --loss 0 --burst-on-stdin --burst-duration-ms 800
+```
+
+When the server prints `ORPHAN|disconnect-now`, send `burst` to the
+proxy's stdin. Wait for `burst started` and disconnect the owner during
+the blackout. Check the proxy's drop count and the ordered server
+records, including `ORPHAN|after-seat|true`.
+
 ## Pending live verification
 
 Vehicle and pedestrian streaming uses a 424-unit entry radius and a 480-unit
@@ -325,7 +355,7 @@ also take ownership. [Live orphan policy](onesync-server-entities.md#live-orphan
 
 Clone removals are retried in bounded batches until acknowledged or until
 the 1,800-frame retention window elapses. A missing-frame NAK can schedule
-an earlier retry. For a future burst-loss trial, the loopback proxy accepts
+an earlier retry. For periodic burst-loss trials, the loopback proxy accepts
 `--burst-every-ms 3000 --burst-duration-ms 500` and reports the number of
 datagrams dropped during the bursts.
 

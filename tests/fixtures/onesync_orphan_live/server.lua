@@ -2,6 +2,7 @@ local seen = {}
 local owner, observer
 local vehicles, ids
 local started, awaitingDrop
+local occupied = GetConvarInt('orphan_probe_occupied', 0) == 1
 
 local function waitUntil(check, milliseconds)
     local startedAt = GetGameTimer()
@@ -31,7 +32,7 @@ RegisterNetEvent('orphanProbe:ready', function()
     end
     owner, observer = math.min(owner, player), math.max(owner, player)
     started = true
-    TriggerClientEvent('orphanProbe:create', owner)
+    TriggerClientEvent('orphanProbe:create', owner, occupied)
 end)
 
 RegisterNetEvent('orphanProbe:created', function(id0, id1, id2)
@@ -56,20 +57,38 @@ RegisterNetEvent('orphanProbe:created', function(id0, id1, id2)
             modes[index] = GetEntityOrphanMode(vehicle)
         end
         marker('modes', modes)
-        TriggerClientEvent('orphanProbe:observe', observer, table.unpack(ids))
+        TriggerClientEvent('orphanProbe:observe', observer, occupied, table.unpack(ids))
     end)
 end)
 
 RegisterNetEvent('orphanProbe:before', function(first, second, third)
     if tonumber(source) ~= observer or awaitingDrop then return end
     marker('before', {first, second, third})
-    awaitingDrop = first == true and second == true and third == true
-    print(awaitingDrop and 'ORPHAN|disconnect-now' or 'ORPHAN|failure|initial-visibility')
+    if first ~= true or second ~= true or third ~= true then
+        print('ORPHAN|failure|initial-visibility')
+        return
+    end
+    CreateThread(function()
+        if occupied then
+            local function inVehicle(player)
+                local ped = GetPlayerPed(tostring(player))
+                return ped ~= 0 and GetVehiclePedIsIn(ped, false) == vehicles[1]
+            end
+            if not waitUntil(function() return inVehicle(owner) and inVehicle(observer) end, 15000) then
+                print('ORPHAN|failure|initial-occupancy')
+                return
+            end
+            print('ORPHAN|occupied|true')
+        end
+        awaitingDrop = true
+        print('ORPHAN|disconnect-now')
+    end)
 end)
 
 AddEventHandler('playerDropped', function()
     if tonumber(source) ~= owner or not awaitingDrop then return end
     awaitingDrop = false
+    if occupied then print('ORPHAN|owner-drop') end
     CreateThread(function()
         Wait(12000)
         local outcome = {}
@@ -88,9 +107,12 @@ AddEventHandler('playerDropped', function()
     end)
 end)
 
-RegisterNetEvent('orphanProbe:observed', function(first, second, third)
+RegisterNetEvent('orphanProbe:observed', function(first, second, third, seated)
     if tonumber(source) ~= observer or not vehicles then return end
     marker('after-client', {first, second, third})
+    if occupied then
+        print('ORPHAN|after-seat|' .. tostring(seated == true))
+    end
     print('ORPHAN|done')
 end)
 
