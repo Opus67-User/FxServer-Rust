@@ -1306,13 +1306,15 @@ impl SyncTree {
             {
                 self.player_sync.camera = camera;
             }
-            if let Some((voice, protection)) = self.nodes[7]
-                .as_ref()
-                .and_then(|node| player_sync::game_state(node.reader()))
-            {
-                self.player_sync.voice = voice;
-                if let Some(protection) = protection {
+            if let Some(state) = self.nodes[7].as_ref().and_then(|node| {
+                player_sync::game_state(node.reader(), codec::id_width(self.extended_ids))
+            }) {
+                self.player_sync.voice = state.voice;
+                if let Some(protection) = state.protection {
                     self.player_sync.protection = protection;
+                }
+                if let Some(modifiers) = state.modifiers {
+                    self.player_sync.modifiers = modifiers;
                 }
             }
         }

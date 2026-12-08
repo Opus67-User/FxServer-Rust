@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **323 of 385** canonical natives in
-the Lua runtime. The other 62 are pending.
+The Rust server has named Lua bindings for **330 of 385** canonical natives in
+the Lua runtime. The other 55 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -1443,6 +1443,28 @@ results are integers, while zero is boolean false through the untyped
 hash. The fixture compares all three entry forms with both Rust clone ID
 widths. Older game-build layouts and GTA client gameplay effects remain
 unverified.
+
+### Player gameplay modifiers and free camera
+
+The five modifier queries return a Lua float by name and with `Citizen.ResultAsFloat()`.
+Through an untyped hash call they return the float's 32-bit word, or boolean false
+when the word is zero. Super-jump and free-camera flags return integer 1 or
+boolean false by name. Their typed integer hashes return 1 or 0. Free-camera
+mode includes both an absolute camera and the relative offset mode.
+
+The expanded player sync probe matched 120 ordered records against Windows
+FXServer 38781 with one admitted ENet peer and both Rust clone ID widths.
+It adds 56 records for the seven new natives, including missing and pre-clone
+players, zero values before the first game-state node, custom modifier values,
+retention through camera and position updates, and reset. The defence scales
+and the two optional damage modifiers use their quantized wire values.
+The Lua fixture records exact float words. The decoded values follow the
+reference executable's scaled multiplication, including observed one-bit
+rounding differences from a divide-then-multiply calculation. GTA client
+gameplay effects and older build layouts remain unverified.
+
+Use the [player sync comparison](#player-camera-focus-and-voice-positions)
+with the [expanded fixture](../tests/fixtures/player-sync-positions/).
 
 ### Local Lua events
 
