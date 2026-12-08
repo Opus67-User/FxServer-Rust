@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **220 of 385** canonical natives in
-the Lua runtime. The other 165 are pending.
+The Rust server has named Lua bindings for **231 of 385** canonical natives in
+the Lua runtime. The other 154 are pending.
 
 The startup test checks that every canonical name marked in the TODO
 checklist resolves to a Lua function and that every registered canonical
@@ -53,6 +53,7 @@ entry is marked.
 | `AddStateBagChangeHandler`, `RemoveStateBagChangeHandler`, `GetEntityFromStateBagName` | Filtered callbacks for server-written state, callback cleanup, and lookup of an entity's script handle by bag name. [Stock callback comparison](onesync-lua-gameplay.md#state-bag-change-handlers) |
 | `GetAllPeds`, `GetAllVehicles`, `GetGamePool`, `GetNetTypeFromEntity`, `GetVehicleType` | Pool and type queries over the local OneSync registry. [Entity pool and type queries](onesync-lua-gameplay.md#entity-pool-and-type-queries) |
 | Vehicle property setters | Ten named and hash RPC calls with typed payloads sent to the owning client. [Vehicle setters](onesync-transform-rpc.md#vehicle-setters) |
+| Ped appearance setters | Eleven named and hash RPC calls for ped components, props, eyes, face, head blend, and overlays. [Ped appearance setters](onesync-transform-rpc.md#ped-appearance-setters) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 

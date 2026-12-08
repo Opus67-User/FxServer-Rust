@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 227 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 238 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -79,6 +79,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 - [x] Add eight canonical OneSync RPC hashes for entity transforms, freezing, ped decoration, hair tint, and area blips. Match 26 Lua result cases against FXServer 38781. [RPC hash dispatch](docs/native-compatibility.md#onesync-rpc-hash-dispatch)
 - [x] Add ten named and hash OneSync vehicle setters. Match 47 Lua results and 23 owner-targeted packets against FXServer 38781. [Vehicle setters](docs/onesync-transform-rpc.md#vehicle-setters)
+- [x] Add eleven named and hash OneSync ped appearance setters. Match 48 Lua results and 24 owner-targeted packets against FXServer 38781. [Ped appearance setters](docs/onesync-transform-rpc.md#ped-appearance-setters)
 
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
@@ -187,6 +188,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `AddPedDecorationFromHashes`
 - [x] `AddStateBagChangeHandler`
 - [x] `CancelEvent`
+- [x] `ClearPedProp`
 - [x] `CreateColshapeCircle`
 - [x] `CreateColshapeCuboid`
 - [x] `CreateColshapeCylinder`
@@ -395,7 +397,17 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `SetGameType`
 - [x] `SetHttpHandler`
 - [x] `SetMapName`
+- [x] `SetPedComponentVariation`
+- [x] `SetPedDefaultComponentVariation`
+- [x] `SetPedEyeColor`
+- [x] `SetPedFaceFeature`
 - [x] `SetPedHairTint`
+- [x] `SetPedHeadBlendData`
+- [x] `SetPedHeadOverlay`
+- [x] `SetPedHeadOverlayColor`
+- [x] `SetPedPropIndex`
+- [x] `SetPedRandomComponentVariation`
+- [x] `SetPedRandomProps`
 - [x] `SetPlayerCullingRadius`
 - [x] `SetPlayerName`
 - [x] `SetPlayerRoutingBucket`

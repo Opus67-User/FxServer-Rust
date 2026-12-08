@@ -124,3 +124,45 @@ $env:FX_VEHICLE_RPC_ADDRESS = '127.0.0.1:41623'
 cargo test --locked drives_vehicle_rpc_comparison_peers -- --ignored
 cargo test --locked reports_stock_vehicle_plate_argument_errors
 ```
+
+## Ped appearance setters
+
+The [native inventory](server-native-inventory.csv) maps eleven named ped
+appearance setters and their canonical server hashes to entity-context RPCs.
+The setters cover clearing and assigning props, selecting default and random
+components, setting eye colour and face features, and configuring head blend,
+overlays, and overlay colours. The transport sends the mutation to the
+current owner over reliable channel 0. The calling Lua VM receives one boolean
+`false` by default, including for unknown entities.
+
+Head blend uses eleven native argument slots. The context is followed by six
+signed 32-bit shape and skin indices, three 32-bit float words, and one
+parent flag byte. Face feature scale and overlay opacity also use 32-bit float
+words. Pass Lua floats for numeric values and integers to send raw words.
+The default component and random prop calls carry only the entity context.
+The random component setting's second parameter is a signed 32-bit slot
+according to the pinned `rpc_natives.json` in FXServer build 38781.
+
+Windows FXServer 38781 and Rust returned the same 48 ordered Lua results
+for missing and owned contexts. On each server the owner of the created
+player clone alone received the same 24 packets, including both invocation
+forms for each setter, head blend with a `__data` context and raw float
+words, and a face feature call with omitted scale and an explicit integer
+result marker. The probe request came from the other admitted peer. The
+normal Rust transport test verifies the same calls with 13-bit clone IDs.
+Effects on the ped in GTA V remain open.
+
+To run the paired packet comparison, install the
+[`native_ped_appearance` fixture](../tests/fixtures/onesync-ped-appearance/native_ped_appearance/)
+on each server. Use the same OneSync, game build, and LAN settings as the
+vehicle comparison and set `local_onesync_extended_ids = true` on Rust for
+the tested 16-bit layout. The driver admits two loopback ENet peers, encodes
+the object ID and creation leaf lengths using the advertised `onesync_lh`
+width, and creates a player clone using an object ID granted to its owner.
+It then triggers the probe from the other peer. Compare `PED-APPEARANCE|`
+records after stripping the script and console prefixes.
+
+```powershell
+$env:FX_PED_RPC_ADDRESS = '127.0.0.1:41625'
+cargo test --locked drives_ped_appearance_comparison_peers -- --ignored
+```
