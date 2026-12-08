@@ -28,6 +28,10 @@ impl Players {
         }
     }
 
+    pub(super) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
+        self.sessions.as_ref()?.connected_snapshot(id)
+    }
+
     fn ip_identifier(&self, id: &LuaString) -> Option<String> {
         self.sessions
             .as_ref()?
@@ -244,7 +248,12 @@ fn register_query<R: IntoLua>(
     globals.raw_set(name, wrapped)
 }
 
-fn wrap_query(lua: &Lua, lookup: Function, name: &str, hash: i64) -> mlua::Result<Function> {
+pub(super) fn wrap_query(
+    lua: &Lua,
+    lookup: Function,
+    name: &str,
+    hash: i64,
+) -> mlua::Result<Function> {
     lua.load(
         r#"
 local lookup, native_string, null_id = ...

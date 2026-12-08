@@ -466,7 +466,7 @@ impl Sessions {
             .or_else(|| self.connecting_player(id, |entry| format!("ip:{}", entry.ip)))
     }
 
-    pub(super) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
+    pub(crate) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
         self.connected_player(id, |session| PlayerSnapshot {
             id,
             lifetime: Arc::downgrade(&session.lifetime),

@@ -67,6 +67,11 @@ pub(crate) enum ServerEvent {
         bps: i32,
     },
     EntityRpc(EntityRpc),
+    PlayerRpc {
+        target: PlayerSnapshot,
+        resource: u32,
+        operation: PlayerRpcOperation,
+    },
     CreateAreaBlip {
         resource: u32,
         token: u32,
@@ -81,6 +86,44 @@ pub(crate) enum ServerEvent {
         networked: bool,
         mission: bool,
     },
+}
+
+pub(crate) enum PlayerRpcOperation {
+    Control(u8, i32),
+    Invincible(u8),
+    Model(i32),
+    WantedLevel(i32, u8),
+    ClearWantedLevel,
+}
+
+impl PlayerRpcOperation {
+    pub(super) fn encode(self, resource: u32, target: u16) -> Vec<u8> {
+        let hash: u64 = match self {
+            Self::Control(..) => 0x8d32_347d_6d4c_40a2,
+            Self::Invincible(_) => 0x2395_28ea_cdc3_e7de,
+            Self::Model(_) => 0x00a1_cadd_0010_8836,
+            Self::WantedLevel(..) => 0x39ff_19c6_4ef7_da5b,
+            Self::ClearWantedLevel => 0xb302_5405_9788_5499,
+        };
+        let mut data = Vec::with_capacity(19);
+        data.extend(hash.to_le_bytes());
+        data.extend(resource.to_le_bytes());
+        data.extend(target.to_le_bytes());
+        match self {
+            Self::Control(enabled, flags) => {
+                data.push(enabled);
+                data.extend(flags.to_le_bytes());
+            }
+            Self::Invincible(enabled) => data.push(enabled),
+            Self::Model(model) => data.extend(model.to_le_bytes()),
+            Self::WantedLevel(level, delayed) => {
+                data.extend(level.to_le_bytes());
+                data.push(delayed);
+            }
+            Self::ClearWantedLevel => {}
+        }
+        data
+    }
 }
 
 pub(crate) struct EntityRpc {
