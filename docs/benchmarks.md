@@ -1368,3 +1368,145 @@ run (212.8 to 140.2 req/s). Stock also changed between campaigns. The
 32-worker throughput increased for both executables in both orders.
 These runs leave all three 1.5× targets open. Repeat them with the
 [standard benchmark commands](../README.md#performance-benchmark).
+
+## Synchronous bcrypt retest on AMD Zen 3
+
+The December 8, 2026 Windows retest used an AMD Ryzen 5 5500, stock
+FXServer 38781, and the unchanged Rust release from `7c91195`. The
+standard runner used nine measured batches per runtime in each launch
+order. Each password batch made three synchronous cost-11 calls and
+returned checksum 3. All 13 Lua workload checksums matched the stock
+runtime in both runs.
+
+| Launch order | FXServer bcrypt | Rust bcrypt | Stock / Rust | Rust budget for 1.5× |
+| --- | ---: | ---: | ---: | ---: |
+| Stock first | 351.984 ms | 315.454 ms | 1.12× | 234.656 ms |
+| Rust first | 329.245 ms | 319.078 ms | 1.03× | 219.497 ms |
+
+The same runs measured the following median fresh TCP throughput and
+p50/p95 latencies.
+
+| Launch order | Workers | FXServer req/s | Rust req/s | FXServer p50/p95 | Rust p50/p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock first | 1 | 209.9 | 217.1 | 0.802/16.021 ms | 0.672/15.866 ms |
+| Rust first | 1 | 342.9 | 366.1 | 0.615/15.454 ms | 0.503/15.419 ms |
+| Stock first | 32 | 3,007.2 | 3,235.7 | 9.122/17.645 ms | 8.707/14.262 ms |
+| Rust first | 32 | 3,700.5 | 3,842.8 | 7.927/13.120 ms | 7.593/12.436 ms |
+
+A standalone release pilot unrolled all 16 Blowfish rounds and moved each
+round-key XOR onto the independent half before combining the round
+function's result. It kept the full bcrypt expansion. The candidate
+matched all 90 differential cases per run across five cost values, three
+salts and six synthetic inputs, including binary and 72-byte inputs.
+Ten alternating trials of three cost-11 calls gave these medians.
+
+| Compilation and CPU affinity | Reference kernel | Candidate kernel |
+| --- | ---: | ---: |
+| Default x86-64, unpinned | 308.206 ms | 288.607 ms |
+| Zen 3 target, logical CPU 2 | 295.487 ms | 271.209 ms |
+| Zen 3 target, logical CPU 6 | 288.556 ms | 265.531 ms |
+
+The standalone pilot excludes the Lua native and uses different vectors
+from the server benchmark. Its fastest median still exceeds both
+server-side budgets. The candidate was kept out of the production
+verifier and the 1.5× roadmap item remains open. Use the
+[standard benchmark commands](../README.md#performance-benchmark) to
+repeat the server baseline.
+
+## Bcrypt x86-64 round experiment
+
+A follow-up Windows run on the same Ryzen 5 5500 compared the original
+release verifier and a separate Rust release that replaced the Blowfish
+encryption round with an unrolled x86-64 BMI2 implementation. The candidate
+extracted S-box indices through byte registers, scheduled the four lookups
+and moved the round-key XOR ahead of the dependent chain. The bcrypt
+password and salt expansion counts were unchanged. The Lua wrapper and
+constant-time digest comparison were shared with the original build.
+
+A second instruction schedule was also measured in isolation. Both
+schedules matched 90 complete digests across five costs, three salts and
+six synthetic inputs, including binary and 72-byte inputs. In ten
+alternating three-call trials pinned to logical CPU 6, the two schedules
+took 263.076 and 264.165 ms at cost 11. Their paired RustCrypto reference
+medians were 288.827 and 287.093 ms. The faster schedule headed the
+end-to-end comparison and passed all three password native tests in
+release mode.
+
+The unchanged server benchmark ran the baseline and candidate in both
+launch orders. It used nine measured batches of three synchronous cost-11
+verifications per runtime per run. All 13 Lua checksums matched across
+all four runs, including the bcrypt checksum of 3.
+
+| Rust build | Launch order | FXServer bcrypt | Rust bcrypt | Stock / Rust |
+| --- | --- | ---: | ---: | ---: |
+| Baseline | Stock first | 339.353 ms | 308.012 ms | 1.10× |
+| BMI2 candidate | Stock first | 334.852 ms | 264.154 ms | 1.27× |
+| BMI2 candidate | Rust first | 330.786 ms | 265.614 ms | 1.25× |
+| Baseline | Rust first | 340.074 ms | 306.075 ms | 1.11× |
+
+Candidate fresh TCP medians from the same standard runs follow.
+
+| Launch order | Workers | FXServer req/s | Rust req/s | FXServer p50/p95 | Rust p50/p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock first | 1 | 266.9 | 319.3 | 0.630/15.787 ms | 0.464/15.536 ms |
+| Rust first | 1 | 314.0 | 269.2 | 0.587/15.869 ms | 0.498/15.701 ms |
+| Stock first | 32 | 3,427.0 | 3,705.9 | 8.370/14.266 ms | 7.810/13.759 ms |
+| Rust first | 32 | 3,802.8 | 3,935.5 | 7.682/12.906 ms | 7.443/12.509 ms |
+
+The 1.5× gate would have required 223.235 ms in the stock-first candidate
+run and 220.524 ms in the Rust-first candidate run. The production verifier
+continues to use RustCrypto. The [standard runner](../tools/server_benchmark.py)
+was used with the same options for the baseline and candidate and
+`--reverse-order` for the reversed measurements.
+
+## Bcrypt key words and S-box layout
+
+The next Windows experiment on the same Ryzen 5 5500 reused the BMI2
+round from the preceding experiment. It formed the 18 cyclic 32-bit
+words for the password and the salt once per verification, then reused
+those words for all 4,096 alternating key expansions at cost 11. The
+initial salted expansion and all Blowfish encryptions still ran. The
+candidate cleared its temporary key arrays after use. The Lua API, hash
+format, and digest comparison followed the existing verifier.
+
+Four 64-byte-aligned S-box layouts used strides of 256, 257, 272, and
+320 words between table starts. Each layout was rebuilt and verified as
+a distinct executable. All 90 complete digests matched per layout,
+including binary and 72-byte inputs. Ten alternating three-call trials
+on logical CPU 6 measured these cost-11 kernel medians.
+
+| S-box stride | RustCrypto reference | Key-word candidate |
+| ---: | ---: | ---: |
+| 256 words | 296.819 ms | 267.412 ms |
+| 257 words | 292.083 ms | 266.472 ms |
+| 272 words | 293.403 ms | 267.966 ms |
+| 320 words | 291.498 ms | 268.303 ms |
+
+The 257-word candidate passed all three release password native tests
+and advanced to the standard server benchmark. The table compares it
+with a same-session repeat of the preceding BMI2-only build. Each row
+uses nine batches of three synchronous cost-11 verifications per
+runtime. All 13 Lua checksums matched across all four runs.
+
+| Rust build | Launch order | FXServer 38781 | Rust | Stock / Rust |
+| --- | --- | ---: | ---: | ---: |
+| BMI2 only | Stock first | 373.630 ms | 287.285 ms | 1.30× |
+| Key words and 257-word stride | Stock first | 359.438 ms | 293.156 ms | 1.23× |
+| Key words and 257-word stride | Rust first | 360.941 ms | 283.695 ms | 1.27× |
+| BMI2 only | Rust first | 363.529 ms | 284.927 ms | 1.28× |
+
+Candidate fresh TCP medians from the same standard runs follow.
+
+| Launch order | Workers | FXServer req/s | Rust req/s | FXServer p50/p95 | Rust p50/p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock first | 1 | 352.0 | 265.2 | 0.610/16.065 ms | 0.505/15.848 ms |
+| Rust first | 1 | 221.3 | 255.0 | 0.676/15.930 ms | 0.489/16.030 ms |
+| Stock first | 32 | 3,386.6 | 3,488.0 | 8.192/16.224 ms | 7.758/13.209 ms |
+| Rust first | 32 | 3,213.6 | 3,442.7 | 8.158/18.794 ms | 7.995/16.377 ms |
+
+The candidate took 2.0% longer than the BMI2-only build in the
+stock-first run and 0.4% less time in the Rust-first run. The stock
+medians for the candidate require 239.625 ms and 240.628 ms to meet
+the 1.5× gate, respectively. The production verifier remains unchanged.
+Follow the [standard benchmark commands](../README.md#performance-benchmark)
+and reverse launch order for the paired comparison.
