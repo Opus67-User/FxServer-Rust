@@ -7,6 +7,9 @@ local queries = {
     {'throttle', GetHeliThrottleControl, 0x8E86238D, float},
     {'yaw', GetHeliYawControl, 0x8FDC0768, float},
     {'gear', GetLandingGearState, 0xA6F02670, integer},
+    {'thruster_side', GetThrusterSideRcsThrottle, 0x1C939E87, float},
+    {'thruster_throttle', GetThrusterThrottle, 0x94E24C96, float},
+    {'flight_nozzle', GetVehicleFlightNozzlePosition, 0xAD40AD55, float},
 }
 
 local function value(result)

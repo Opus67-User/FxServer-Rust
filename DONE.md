@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 300 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 303 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -335,6 +335,8 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `GetSelectedPedWeapon`
 - [x] `GetStateBagKeys`
 - [x] `GetStateBagValue`
+- [x] `GetThrusterSideRcsThrottle`
+- [x] `GetThrusterThrottle`
 - [x] `GetTrainBackwardCarriage`
 - [x] `GetTrainCarriageEngine`
 - [x] `GetTrainCarriageIndex`
@@ -354,6 +356,7 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `GetVehicleDoorsLockedForPlayer`
 - [x] `GetVehicleEngineHealth`
 - [x] `GetVehicleExtraColours`
+- [x] `GetVehicleFlightNozzlePosition`
 - [x] `GetVehicleHandbrake`
 - [x] `GetVehicleHeadlightsColour`
 - [x] `GetVehicleHornType`

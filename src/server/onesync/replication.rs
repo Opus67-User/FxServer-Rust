@@ -1385,14 +1385,18 @@ impl SyncTree {
             }
         }
         if net_type == 4
-            && let Some(controls) = reader(26).and_then(aircraft::helicopter_controls)
+            && let Some(controls) =
+                reader(26).and_then(|bits| aircraft::helicopter_controls(bits, self.flags.aircraft))
         {
             self.flags.aircraft = controls;
         }
-        if net_type == 9
-            && let Some(gear) = reader(25).and_then(|mut bits| bits.read(3))
-        {
-            self.flags.aircraft.landing_gear = gear as u8;
+        if net_type == 9 {
+            if let Some(gear) = reader(25).and_then(|mut bits| bits.read(3)) {
+                self.flags.aircraft.landing_gear = gear as u8;
+            }
+            if let Some(nozzle) = reader(26).and_then(aircraft::plane_flight_nozzle) {
+                self.flags.aircraft.flight_nozzle_position = nozzle;
+            }
         }
         if net_type == BOAT_TYPE
             && let Some(condition) = reader(24).and_then(vehicle_state::boat_condition)

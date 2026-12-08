@@ -64,14 +64,17 @@ async fn drives_aircraft_controls_comparison_peer() -> Result<()> {
         (1, 1),
         (3, 0),
         (1, 1),
-        (id_width, 40),
+        (id_width, 58),
         (8, 0x80 | 42),
         (8, 127),
         (8, 0xff),
         (8, 200),
         (2, 0b01),
         (3, 6),
-        (3, 0),
+        (1, 1),
+        (9, 0x100 | 73),
+        (9, 182),
+        (2, 0),
     ];
     let heli_without_gear = vec![
         (3, 0b001),
@@ -98,17 +101,31 @@ async fn drives_aircraft_controls_comparison_peer() -> Result<()> {
         (1, 1),
         (3, 0),
         (1, 1),
-        (id_width, 35),
+        (id_width, 51),
         (8, 10),
         (8, 20),
         (8, 30),
         (8, 128),
+        (2, 0b01),
+        (8, 0x80 | 20),
+        (1, 1),
+        (8, 150),
+    ];
+    let plane_nozzle_reset = vec![
+        (3, 0b001),
+        (5, 0),
+        (1, 1),
+        (3, 0),
+        (1, 1),
+        (id_width, 35),
+        (32, 0),
         (3, 0),
     ];
     for (id, phase, mut payload) in [
         (heli, "heli_with_gear", heli_with_gear),
         (heli, "heli_without_gear", heli_without_gear),
         (plane, "plane_updated", plane_updated),
+        (plane, "plane_nozzle_reset", plane_nozzle_reset),
     ] {
         let mut record = vec![(3, 2), (16, 14), (id_width, id.into())];
         append_clone_payload(&mut record, &mut payload);

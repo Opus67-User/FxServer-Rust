@@ -504,14 +504,25 @@ game-state field. Helicopters without landing gear, other entity types, and
 zero handles return gear state zero. The four control queries return single
 Lua floats and the gear query returns a single Lua integer.
 
+The two thruster throttle queries decode signed 9-bit magnitudes from the
+helicopter control node, with a scale from -1 to 1. The next node update
+retains these values if it omits the optional thruster fields.
+`GetVehicleFlightNozzlePosition` reads an unsigned 8-bit plane control
+field ranging from 0 to 1. A plane control update resets the nozzle to
+zero when the optional field is absent. Each query returns one Lua
+float, including zero for an absent entity or an unrelated entity type.
+
 The [fixture and stock capture](../tests/fixtures/onesync-aircraft-controls/)
-matched all 45 ordered query records and ten phase markers between Windows
+matched all 80 ordered query records and eleven markers between Windows
 FXServer 38781 and Rust with both 13-bit and 16-bit clone IDs. Every query
 checks the named Lua binding and its `Citizen.InvokeNative` hash. The
 fixture covers a zero handle, server-created helicopter, plane, and
 automobile, and both aircraft created and updated by an admitted ENet peer
 with a player clone. The helicopter gear changes from 6 to 0 as the
-optional field disappears. The plane gear changes from 5 to 2. GTA client
+optional field disappears. The plane gear changes from 5 to 2. The
+thruster probes cover signed values, retaining those values without an
+optional block, a modified nozzle with reversed throttle, and a nozzle
+reset. Those three queries account for 30 of the records. GTA client
 flight behavior is outside the comparison.
 
 Run `cargo test --locked --test resource_lifecycle matches_stock_aircraft_control_defaults -- --exact`
