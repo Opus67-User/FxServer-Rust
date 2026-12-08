@@ -173,6 +173,22 @@ fn matches_stock_player_bag_lookup_without_a_session() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_deprecated_commerce_bindings() -> Result<()> {
+    check_reference_records(
+        "deprecated-commerce.toml",
+        "LEGACY-COMMERCE|",
+        include_str!("fixtures/deprecated-commerce-native/stock.log"),
+        &[
+            "CAN_PLAYER_START_COMMERCE_SESSION is deprecated.",
+            "DOES_PLAYER_OWN_SKU is deprecated. Use DOES_PLAYER_OWN_SKU_EXT instead.",
+            "IS_PLAYER_COMMERCE_INFO_LOADED is deprecated. Use IS_PLAYER_COMMERCE_INFO_LOADED_EXT instead.",
+            "LOAD_PLAYER_COMMERCE_DATA is deprecated. Use LOAD_PLAYER_COMMERCE_DATA_EXT instead.",
+            "REQUEST_PLAYER_COMMERCE_SESSION is deprecated.",
+        ],
+    )
+}
+
 fn check_reference_records(
     config: &str,
     marker: &str,

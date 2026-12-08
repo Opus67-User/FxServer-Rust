@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 370 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 375 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -185,6 +185,8 @@ claiming an item.
 - [x] Audit the checked canonical names against the functions registered in a startup Lua VM.
 - [x] Exercise the 19 startup query and file bindings from the dev compatibility batch in the checked-in stock comparison.
 
+- [x] Match five deprecated commerce natives by Lua name and hash, including their return values and warnings. [Stock comparison](docs/native-compatibility.md#deprecated-commerce-natives)
+
 ## Native-by-native checklist
 
 Available named Lua bindings. The [release gates](TODO.md#release-gates) track behavioral compatibility.
@@ -199,6 +201,7 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `AddBlipForCoord`
 - [x] `AddBlipForEntity`
 - [x] `AddBlipForRadius`
+- [x] `CanPlayerStartCommerceSession`
 - [x] `ApplyForceToEntity`
 - [x] `AddConvarChangeListener`
 - [x] `AddPedDecorationFromHashes`
@@ -230,6 +233,7 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `DoesBoatSinkWhenWrecked`
 - [x] `DoesColshapeExist`
 - [x] `DoesEntityExist`
+- [x] `DoesPlayerOwnSku`
 - [x] `DoesPlayerExist`
 - [x] `DoesTrainStopAtStations`
 - [x] `DropPlayer`
@@ -449,6 +453,7 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `IsPedStrafing`
 - [x] `IsPedUsingActionMode`
 - [x] `IsPlayerAceAllowed`
+- [x] `IsPlayerCommerceInfoLoaded`
 - [x] `IsPlayerEvadingWantedLevel`
 - [x] `IsPlayerInFreeCamMode`
 - [x] `IsPlayerUsingSuperJump`
@@ -461,6 +466,7 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `IsVehicleTyreBurst`
 - [x] `IsVehicleWindowIntact`
 - [x] `LoadResourceFile`
+- [x] `LoadPlayerCommerceData`
 - [x] `MumbleCreateChannel`
 - [x] `MumbleIsPlayerMuted`
 - [x] `MumbleSetPlayerMuted`
@@ -484,6 +490,7 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 - [x] `RemoveConvarChangeListener`
 - [x] `RemoveAllPedWeapons`
 - [x] `RemoveStateBagChangeHandler`
+- [x] `RequestPlayerCommerceSession`
 - [x] `RemoveWeaponComponentFromPed`
 - [x] `RemoveWeaponFromPed`
 
