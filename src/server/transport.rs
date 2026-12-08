@@ -575,6 +575,17 @@ impl GameHost {
                 return;
             }
 
+            ServerEvent::PlayerRpc {
+                target,
+                resource,
+                operation,
+            } => {
+                let Some(target) = target.id() else {
+                    return;
+                };
+                let body = operation.encode(resource, target);
+                (Some(target), message("msgRpcNative", &[&body]))
+            }
             ServerEvent::Resource {
                 target,
                 mut name,
@@ -2614,6 +2625,54 @@ mod tests {
             drive_ped_probe(server, b"ped_protection:probe\0").await?;
         let resource = rage_hash(b"native_ped_protection".iter().copied());
         expect_ped_protection(&mut owner, resource, context).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust player control RPC fixture"]
+    async fn drives_player_control_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PLAYER_CONTROL_ADDRESS")?.parse()?;
+        let guid = u64::from(getrandom::u32()?) * 2;
+        let (mut owner, _, _) = connect_rpc_comparison_peer(server, guid).await?;
+        let (mut observer, peer, _) = connect_rpc_comparison_peer(server, guid + 1).await?;
+        let name = b"player_control:probe\0";
+        let args = rmp_serde::to_vec(&(0_u8,))?;
+        observer.peer_mut(peer).send(
+            GAME_CHANNEL,
+            &message(
+                pistol::SERVER_EVENT,
+                &[&(name.len() as u16).to_le_bytes(), name, &args],
+            ),
+        )?;
+        observer.flush();
+        let target = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let (_, receipt) = next_kind(&mut observer, packet_type("msgNetEvent")).await;
+                let (_, body) = read_message(receipt.data()).unwrap();
+                let (name, args) = split_client_event(&body[2..]).unwrap();
+                if name == b"player_control:target" {
+                    let (target,): (u16,) = rmp_serde::from_slice(args)?;
+                    break Ok::<_, anyhow::Error>(target);
+                }
+            }
+        })
+        .await??;
+        let stock = include_str!("../../tests/fixtures/onesync-player-control/stock-wire.log");
+        for expected in stock.lines() {
+            use std::fmt::Write as _;
+
+            let (channel, packet) = next_kind(&mut owner, packet_type("msgRpcNative")).await;
+            assert_eq!(channel, GAME_CHANNEL);
+            let (_, body) = read_message(packet.data()).unwrap();
+            assert_eq!(body[12..14], target.to_le_bytes());
+            let mut observed = String::new();
+            for byte in body[..12].iter().chain(&body[14..]) {
+                write!(observed, "{byte:02x}")?;
+            }
+            assert_eq!(observed, expected);
+        }
+        expect_no_observer_rpc(owner).await;
         expect_no_observer_rpc(observer).await;
         Ok(())
     }

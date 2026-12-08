@@ -267,3 +267,34 @@ logs. The final marker is `PED-PROTECTION|owned.complete`.
 $env:FX_PED_PROTECTION_ADDRESS = '127.0.0.1:46550'
 cargo test --locked drives_ped_protection_comparison_peers -- --ignored
 ```
+
+## Player control and wanted-level setters
+
+`SetPlayerControl`, `SetPlayerInvincible`, `SetPlayerModel`,
+`SetPlayerWantedLevel`, and `ClearPlayerWantedLevel` accept a player ID by
+Lua name and hash. The target session receives the RPC before a ped clone
+exists. The packet carries the native hash, resource hash, and 16-bit
+player ID ahead of the operation arguments. Control flags, model hashes,
+and wanted levels occupy 32-bit words. Boolean arguments carry the low
+byte of the native scalar word, including noncanonical values.
+The named model wrapper hashes a model string. The hash entry point takes
+the numeric model word. A disconnected target yields no packet.
+Default Lua calls return a single false value. An explicit integer hash
+result returns zero.
+
+The [fixture](../tests/fixtures/onesync-player-control/) matched 24 Lua
+return rows, two lifecycle markers, and all 12 target-only RPC bodies
+against Windows FXServer 38781 with two admitted ENet peers. Rust matched
+at both clone ID settings. The observer received no RPC, and the fixture
+compares the ID in the packet before comparing its remaining bytes. The
+cases include a missing player, a prefixed string ID, a named model string,
+signed values, and low-byte coercion. GTA V game-side behavior remains
+unverified.
+
+Start the fixture as `native_player_control` on loopback with two slots
+and OneSync enabled. Set `FX_PLAYER_CONTROL_ADDRESS` to the server's
+loopback address, then run
+`cargo test --locked --bin fxserver-rust drives_player_control_comparison_peers -- --ignored`.
+Use the OneSync dictionary on Rust and repeat for both values of
+`local_onesync_extended_ids`. Compare the normalized `PLAYER-CONTROL|`
+server log records with the checked-in capture.

@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **330 of 385** canonical natives in
-the Lua runtime. The other 55 are pending.
+The Rust server has named Lua bindings for **335 of 385** canonical natives in
+the Lua runtime. The other 50 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -55,6 +55,7 @@ entry is marked.
 | `GetEntitiesInRadius` | Read model-filtered OneSync handles in creation or distance order. [Entity radius comparison](onesync-server-entities.md#entity-radius-query) |
 | `GetPedStealthMovement`, `IsPedStrafing`, `IsPedUsingActionMode`, `IsPedHandcuffed`, `IsPedRagdoll` | Queries over accepted OneSync ped movement and game-state nodes. [Ped movement and restraint state](onesync-lua-gameplay.md#ped-movement-and-restraint-state) |
 | `GetCurrentPedWeapon`, `GetSelectedPedWeapon`, `IsFlashLightOn` | Current weapon hash and flashlight state from the accepted OneSync ped game-state node. [Ped equipment queries](onesync-lua-gameplay.md#ped-equipment-queries) |
+| Player control and wanted-level setters | Five named and hash RPCs target an admitted player session. [Stock comparison](onesync-transform-rpc.md#player-control-and-wanted-level-setters) |
 | Vehicle property setters | Ten named and hash RPC calls with typed payloads sent to the owning client. [Vehicle setters](onesync-transform-rpc.md#vehicle-setters) |
 | Ped appearance setters | Eleven named and hash RPC calls for ped components, props, eyes, face, head blend, and overlays. [Ped appearance setters](onesync-transform-rpc.md#ped-appearance-setters) |
 | Ped inventory RPCs | Seven named and hash RPC calls for giving, removing, selecting, and setting ammunition for GTA V inventory items. [Ped inventory RPCs](onesync-transform-rpc.md#ped-inventory-rpcs) |
