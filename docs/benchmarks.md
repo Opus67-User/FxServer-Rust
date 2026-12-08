@@ -1368,3 +1368,47 @@ run (212.8 to 140.2 req/s). Stock also changed between campaigns. The
 32-worker throughput increased for both executables in both orders.
 These runs leave all three 1.5× targets open. Repeat them with the
 [standard benchmark commands](../README.md#performance-benchmark).
+
+## Synchronous bcrypt retest on AMD Zen 3
+
+The December 8, 2026 Windows retest used an AMD Ryzen 5 5500, stock
+FXServer 38781, and the unchanged Rust release from `7c91195`. The
+standard runner used nine measured batches per runtime in each launch
+order. Each password batch made three synchronous cost-11 calls and
+returned checksum 3. All 13 Lua workload checksums matched the stock
+runtime in both runs.
+
+| Launch order | FXServer bcrypt | Rust bcrypt | Stock / Rust | Rust budget for 1.5× |
+| --- | ---: | ---: | ---: | ---: |
+| Stock first | 351.984 ms | 315.454 ms | 1.12× | 234.656 ms |
+| Rust first | 329.245 ms | 319.078 ms | 1.03× | 219.497 ms |
+
+The same runs measured the following median fresh TCP throughput and
+p50/p95 latencies.
+
+| Launch order | Workers | FXServer req/s | Rust req/s | FXServer p50/p95 | Rust p50/p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock first | 1 | 209.9 | 217.1 | 0.802/16.021 ms | 0.672/15.866 ms |
+| Rust first | 1 | 342.9 | 366.1 | 0.615/15.454 ms | 0.503/15.419 ms |
+| Stock first | 32 | 3,007.2 | 3,235.7 | 9.122/17.645 ms | 8.707/14.262 ms |
+| Rust first | 32 | 3,700.5 | 3,842.8 | 7.927/13.120 ms | 7.593/12.436 ms |
+
+A standalone release pilot unrolled all 16 Blowfish rounds and moved each
+round-key XOR onto the independent half before combining the round
+function's result. It kept the full bcrypt expansion. The candidate
+matched all 90 differential cases per run across five cost values, three
+salts and six synthetic inputs, including binary and 72-byte inputs.
+Ten alternating trials of three cost-11 calls gave these medians.
+
+| Compilation and CPU affinity | Reference kernel | Candidate kernel |
+| --- | ---: | ---: |
+| Default x86-64, unpinned | 308.206 ms | 288.607 ms |
+| Zen 3 target, logical CPU 2 | 295.487 ms | 271.209 ms |
+| Zen 3 target, logical CPU 6 | 288.556 ms | 265.531 ms |
+
+The standalone pilot excludes the Lua native and uses different vectors
+from the server benchmark. Its fastest median still exceeds both
+server-side budgets. The candidate was kept out of the production
+verifier and the 1.5× roadmap item remains open. Use the
+[standard benchmark commands](../README.md#performance-benchmark) to
+repeat the server baseline.
