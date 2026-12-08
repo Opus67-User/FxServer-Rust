@@ -178,6 +178,10 @@ cost-11 verifier at 1.12× and 1.03× in the two launch orders. A standalone
 full-cost kernel pilot improved on the current kernel but stayed above
 both elapsed-time budgets. [Bcrypt, HTTP, and latency measurements](docs/benchmarks.md#synchronous-bcrypt-retest-on-amd-zen-3)
 
+A separate full-cost x86-64 bcrypt candidate reached 1.27× and 1.25×
+against stock in the two launch orders. The checked-in release retains
+the existing verifier. [Full server and kernel measurements](docs/benchmarks.md#bcrypt-x86-64-round-experiment)
+
 Set `CFX_BENCH_LICENSE_KEY` in the process environment and run the Windows
 benchmark. Repeat each command with `--reverse-order` and a new output filename.
 
