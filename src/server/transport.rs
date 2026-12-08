@@ -1568,6 +1568,8 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 
 #[cfg(test)]
 mod tests {
+    mod ped_equipment;
+    mod ped_probe;
     mod ped_state;
     mod player_sync;
 
