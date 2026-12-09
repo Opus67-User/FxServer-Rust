@@ -27,7 +27,6 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [ ] Reproduce the stock warm stream index behavior for assets registered during Lua resource startup. [Lua stream registration](docs/native-compatibility.md#lua-stream-registration)
 - [ ] Run the native pistol damage probe against stationary, moving, and covered targets on direct and delayed connections. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Verify signed admission with a registered Cfx.re server and compare incompatible build or protocol responses and cleanup when a client cancels or loses the connection during setup. [Connection method][upstream-connect] · [Game server][upstream-game-server]
-- [ ] Maintain the player registry and its natives across join, normal exit, server drop, and reconnect. With two real clients, verify `playerJoining` and `playerDropped` ordering, player enumeration, identifiers, and cleanup. [Live roster and local regression](docs/native-compatibility.md#live-player-roster) · [Game server][upstream-game-server] · [Player natives][upstream-player-natives]
 
 ## Network events and OneSync
 

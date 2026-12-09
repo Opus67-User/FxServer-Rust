@@ -2076,8 +2076,7 @@ the Lua roster and the assigned network IDs.
 The CLI test sends a voluntary quit with a custom reason through two
 ENet peers. It also checks cleanup and code 7 callbacks during server
 shutdown. Separate registry tests verify immediate token revocation and
-ID wraparound. Account identifier parity and individual server-initiated
-removal with `DropPlayer` remain open.
+ID wraparound.
 
 Install [the roster fixture](../tests/fixtures/server-administration/roster.lua)
 as a server script on both runtimes. Use LAN mode with OneSync on, and start
@@ -2090,6 +2089,26 @@ lines with the [ordered records](../tests/fixtures/server-administration/roster_
 ```sh
 cargo test --locked --test server_administration hides_departing_player_from_enumeration_before_clearing_player_details
 ```
+
+#### Server-initiated removal with two GTA V clients
+
+On December 9, 2026, two GTA V Legacy 3889 clients ran the server-drop
+probe on Windows FXServer 38781 and Rust `4c21fd5`. Both runtimes used
+fixed-slot OneSync. All [seven ordered records](../tests/fixtures/server-administration/roster_server_drop_expected.log)
+matched. The target received the same reason in its FiveM log. During
+`playerDropped`, the target was absent from the roster and its name
+remained available. After the callback, the name and loopback IP
+identifier were gone. Both HTTP rosters went from two clients to one
+and back to two. The returning client received network ID 3.
+
+Use the same roster fixture and start both game clients. With the
+secondary client in the game, run `roster_identifiers ID`,
+`roster_remove ID`, `roster_after ID`, and `roster_identifiers ID`
+from the server console. Reconnect the removed client. The stock capture
+enumerated identifiers with the Lua convenience helper. The checked-in
+fixture directly uses the same indexed natives and records only whether
+the loopback identifier is present. Account identifiers are tracked
+with signed admission. [Pinned Lua helper](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua)
 
 ### Adaptive Card deferrals
 

@@ -28,4 +28,21 @@ RegisterCommand('roster_after', function(_, args)
         id, count, visible, tostring(GetPlayerName(id) ~= nil)))
 end, false)
 
+RegisterCommand('roster_remove', function(player, args)
+    if player == 0 then DropPlayer(args[1], 'Roster comparison removal.') end
+end, true)
+
+RegisterCommand('roster_identifiers', function(player, args)
+    if player ~= 0 then return end
+    local id = args[1]
+    local ip = GetPlayerIdentifierByType(id, 'ip')
+    local count = GetNumPlayerIdentifiers(id)
+    local hasIP = false
+    for index = 0, count - 1 do
+        if GetPlayerIdentifier(id, index) == 'ip:127.0.0.1' then hasIP = true end
+    end
+    print(('ROSTER|identifiers|%s|%s|%s|%s'):format(
+        id, ip == 'ip:127.0.0.1', hasIP, count > 0))
+end, true)
+
 print('ROSTER|ready')
