@@ -23,6 +23,19 @@ pub(crate) struct ResourceCatalog {
     discovery_names: Vec<String>,
 }
 
+pub(crate) struct ScanMessage {
+    pub(crate) kind: &'static str,
+    pub(crate) resource: String,
+    pub(crate) identifier: &'static str,
+    pub(crate) args: Vec<String>,
+    pub(crate) message: String,
+}
+
+pub(crate) struct ResourceScan {
+    pub(crate) resources: BTreeMap<String, ResourceDefinition>,
+    pub(crate) messages: Vec<ScanMessage>,
+}
+
 #[derive(Debug)]
 pub(crate) struct ResourceDefinition {
     pub(crate) root: PathBuf,
@@ -72,12 +85,42 @@ impl ResourceCatalog {
             registry_order: RegistryOrder::new(),
             discovery_names: Vec::new(),
         };
-        catalog.scan(&root, false, use_system_chat, &mut order)?;
+        catalog.scan(&root, false, use_system_chat, &mut order, None)?;
         if let Some(system_root) = system_root {
-            catalog.scan(&system_root, true, use_system_chat, &mut order)?;
+            catalog.scan(&system_root, true, use_system_chat, &mut order, None)?;
         }
         catalog.registry_order = order;
         Ok(catalog)
+    }
+
+    pub(crate) fn scan_subtree(root: &Path) -> Result<ResourceScan> {
+        let mut catalog = Self {
+            resources: BTreeMap::new(),
+            registry_order: RegistryOrder::new(),
+            discovery_names: Vec::new(),
+        };
+        let mut messages = Vec::new();
+        catalog.scan(
+            root,
+            false,
+            false,
+            &mut RegistryOrder::new(),
+            Some(&mut messages),
+        )?;
+        let resources = catalog
+            .resources
+            .into_iter()
+            .map(|(name, definition)| {
+                (
+                    name,
+                    Rc::into_inner(definition).expect("isolated resource catalog"),
+                )
+            })
+            .collect();
+        Ok(ResourceScan {
+            resources,
+            messages,
+        })
     }
 
     pub(crate) fn resource(&self, name: &str) -> Option<&Rc<ResourceDefinition>> {
@@ -103,9 +146,12 @@ impl ResourceCatalog {
         system_root: bool,
         use_system_chat: bool,
         order: &mut RegistryOrder,
+        mut messages: Option<&mut Vec<ScanMessage>>,
     ) -> Result<()> {
         let mut categories = VecDeque::from([root.to_path_buf()]);
         let mut seen = BTreeMap::<String, PathBuf>::new();
+        let mut inspected = 0usize;
+        let mut metadata_bytes = 0usize;
 
         while let Some(category) = categories.pop_front() {
             let entries = match fs::read_dir(&category) {
@@ -118,6 +164,10 @@ impl ResourceCatalog {
                 }
             };
             for entry in entries {
+                if messages.is_some() {
+                    inspected += 1;
+                    ensure!(inspected <= 1024, "resource scan entry limit exceeded");
+                }
                 let entry = entry.with_context(|| {
                     format!(
                         "could not read an entry in resource directory {}",
@@ -137,9 +187,21 @@ impl ResourceCatalog {
                 if name.starts_with('.') || name.eq_ignore_ascii_case("txadmin") {
                     continue;
                 }
+                if messages.is_some() && !path.canonicalize()?.starts_with(root) {
+                    continue;
+                }
                 if name.starts_with('[') && name.ends_with(']') {
                     if find_manifest(&path)?.is_some() {
                         eprintln!("resource category {name:?} contains a manifest");
+                        if let Some(messages) = &mut messages {
+                            messages.push(ScanMessage {
+                                kind: "warning",
+                                resource: name[1..name.len() - 1].to_owned(),
+                                identifier: "category_manifest",
+                                args: vec![name.clone()],
+                                message: format!("{name} is a category, but has a resource manifest (if this is meant to be a resource, don't use [] around the name)"),
+                            });
+                        }
                     }
                     categories.push_back(path);
                     continue;
@@ -160,6 +222,17 @@ impl ResourceCatalog {
                             entry.get().display(),
                             path.display()
                         );
+                        if let Some(messages) = &mut messages {
+                            let used = entry.get().display().to_string();
+                            let duplicate = path.display().to_string();
+                            messages.push(ScanMessage {
+                                kind: "warning",
+                                resource: name.clone(),
+                                identifier: "duplicate_resource",
+                                message: format!("{name} exists in more than one place ({used} is used, the duplicate is {duplicate})"),
+                                args: vec![duplicate, used],
+                            });
+                        }
                         continue;
                     }
                 }
@@ -175,12 +248,48 @@ impl ResourceCatalog {
                 };
                 match Self::load_resource(root, &path, &manifest, system_root) {
                     Ok(resource) => {
+                        if messages.is_some() {
+                            metadata_bytes += resource
+                                .metadata
+                                .all_entries()
+                                .map(|(key, values)| {
+                                    key.len() + values.iter().map(Vec::len).sum::<usize>()
+                                })
+                                .sum::<usize>();
+                            ensure!(
+                                metadata_bytes <= 4 * 1024 * 1024,
+                                "resource scan metadata limit exceeded"
+                            );
+                        }
+                        if let Some(messages) = &mut messages
+                            && manifest
+                                .file_name()
+                                .is_some_and(|name| name == "__resource.lua")
+                        {
+                            messages.push(ScanMessage {
+                                kind: "warning",
+                                resource: name.clone(),
+                                identifier: "outdated_manifest",
+                                args: Vec::new(),
+                                message: format!("{name} has an outdated manifest (__resource.lua instead of fxmanifest.lua)"),
+                            });
+                        }
                         self.discovery_names.push(name.clone());
                         self.resources.insert(name, Rc::new(resource));
                     }
                     Err(error) => {
                         order.remove(&name);
                         eprintln!("resource {name:?} failed to load: {error:#}");
+                        if let Some(messages) = &mut messages {
+                            let detail = format!("{error:#}");
+                            messages.push(ScanMessage {
+                                kind: "error",
+                                resource: name.clone(),
+                                identifier: "load_failed",
+                                message: format!("{name} failed to load: {detail}"),
+                                args: vec![detail],
+                            });
+                        }
                     }
                 }
             }

@@ -8,6 +8,10 @@ import sys
 
 MARKER = "[native-parity] "
 ANSI_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+OBJECT_POOL_RECORDS = (
+    "empty", "done", "empty", "created", "first-delete-immediate",
+    "one-deleted", "both-deleted", "done",
+)
 CASE_IDS = frozenset({
     "runtime.game_build",
     "runtime.game_build_count",
@@ -142,17 +146,50 @@ def compare(stock, rust):
             )
 
 
+def parse_object_pool(contents, label):
+    records = []
+    for line_number, line in enumerate(contents.splitlines(), 1):
+        _, marker, record = ANSI_CONTROL.sub("", line).partition("OBJECT-POOL|")
+        if not marker:
+            continue
+        record = re.sub(r"(?:\^[0-9])+$", "", record.rstrip())
+        fields = record.split("|")
+        if record != "done" and (
+            len(fields) != 2 or not re.fullmatch(r"0|[1-9][0-9]*", fields[1])
+        ):
+            raise ValueError(f"{label}:{line_number}: malformed object pool record")
+        records.append(tuple(fields))
+    stages = tuple(record[0] for record in records)
+    if stages != OBJECT_POOL_RECORDS:
+        raise ValueError(f"{label}: incomplete or out-of-order object pool records: {stages}")
+    return [record for record in records if record != ("done",)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stock_log", type=Path, help="log from the stock FXServer run")
     parser.add_argument("rust_log", type=Path, help="log from the FxServer-Rust run")
+    parser.add_argument("--object-pool", action="store_true", help="compare OneSync off/on object pool logs")
     args = parser.parse_args()
     try:
         if args.stock_log.samefile(args.rust_log):
             raise ValueError("supply separate capture files from the two servers")
-        stock = parse_trace(args.stock_log.read_text(encoding="utf-8-sig"), "Stock FXServer")
-        rust = parse_trace(args.rust_log.read_text(encoding="utf-8-sig"), "FxServer-Rust")
-        failures = list(compare(stock, rust))
+        stock_log = args.stock_log.read_text(encoding="utf-8-sig")
+        rust_log = args.rust_log.read_text(encoding="utf-8-sig")
+        if args.object_pool:
+            stock = parse_object_pool(stock_log, "Stock FXServer")
+            rust = parse_object_pool(rust_log, "FxServer-Rust")
+            failures = [
+                f"{stage}: stock {expected}, Rust {actual}"
+                for (stage, expected), (_, actual) in zip(stock, rust)
+                if expected != actual
+            ]
+            count = len(stock)
+        else:
+            stock = parse_trace(stock_log, "Stock FXServer")
+            rust = parse_trace(rust_log, "FxServer-Rust")
+            failures = list(compare(stock, rust))
+            count = len(CASE_IDS)
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
@@ -162,7 +199,7 @@ def main():
             print(failure, file=sys.stderr)
         return 1
 
-    print(f"Matched all {len(CASE_IDS)} recorded scenarios in the two logs.")
+    print(f"Matched all {count} recorded scenarios in the two logs.")
     return 0
 
 

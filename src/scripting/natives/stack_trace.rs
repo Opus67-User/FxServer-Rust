@@ -290,8 +290,11 @@ mod tests {
         let catalog = ResourceCatalog::discover(&config.resources_dir)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
         let resource = runtime
+            .lifecycle
             .resources
+            .borrow()
             .first()
+            .cloned()
             .context("stack trace probe resource")?;
         let actual: Vec<String> = resource._lua.globals().get("format_stack_observations")?;
         let expected = include_str!("../../../tests/fixtures/format-stack-stock.txt").lines();

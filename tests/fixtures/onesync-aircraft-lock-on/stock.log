@@ -1,0 +1,15 @@
+AIRCRAFT-LOCK-ON|zero|number=0|number=0|number=0|number=0
+AIRCRAFT-LOCK-ON|automobile|number=0|number=0|number=0|number=0
+AIRCRAFT-LOCK-ON|ready
+AIRCRAFT-LOCK-ON|created|number=0|number=0|number=0|number=0
+AIRCRAFT-LOCK-ON|present|number=2|number=2|player|player
+AIRCRAFT-LOCK-ON|first_list|number=3|number=3|player|player
+AIRCRAFT-LOCK-ON|second_list|number=3|number=3|player|player
+AIRCRAFT-LOCK-ON|damage|number=3|number=3|player|player
+AIRCRAFT-LOCK-ON|broken|number=3|number=3|player|player
+AIRCRAFT-LOCK-ON|broken_rotors|number=3|number=3|player|player
+AIRCRAFT-LOCK-ON|rotors|number=3|number=3|player|player
+AIRCRAFT-LOCK-ON|all|number=3|number=3|player|player
+AIRCRAFT-LOCK-ON|missing|number=1|number=1|number=0|number=0
+AIRCRAFT-LOCK-ON|cleared|number=0|number=0|number=0|number=0
+AIRCRAFT-LOCK-ON|done

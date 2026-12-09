@@ -1,0 +1,11 @@
+PED-ANIMATION|invalid.named|1|boolean|false
+PED-ANIMATION|invalid.hash|1|boolean|false
+PED-ANIMATION|ready
+PED-ANIMATION|basic.named|1|boolean|false
+PED-ANIMATION|basic.hash|1|boolean|false
+PED-ANIMATION|advanced.named|1|boolean|false
+PED-ANIMATION|advanced.hash|1|boolean|false
+PED-ANIMATION|empty.named|1|boolean|false
+PED-ANIMATION|dictionary.null|error|000000005ab552c6|1
+PED-ANIMATION|clip.null|error|000000003ddeb0e6|2
+PED-ANIMATION|done

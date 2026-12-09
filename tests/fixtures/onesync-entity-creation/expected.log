@@ -1,0 +1,7 @@
+ENTITY-CREATE|ped-named|true|true|1|true|-1|-1|7|entity_create_probe|45.0|12.5|-14.75|35.25|0|0
+ENTITY-CREATE|ped-hash|integer|true|true|true
+ENTITY-CREATE|object-no-client|0|false
+ENTITY-CREATE|inside-invalid|0|false
+ENTITY-CREATE|done|
+ENTITY-CREATE|pending|two-valid-unused-handles
+ENTITY-CREATE|resolved|matching-handles-and-owner

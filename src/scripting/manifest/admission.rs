@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
-use crate::config::{ServerConfig, SharedStartupState, StartupState, console_decimal};
+use crate::config::{SharedStartupState, StartupState, console_decimal};
 
 use super::Manifest;
 
@@ -15,12 +15,12 @@ pub(in crate::scripting) struct Admission {
 
 impl Admission {
     pub(in crate::scripting) fn new(
-        config: &ServerConfig,
+        onesync: bool,
         state: &SharedStartupState,
         native_supported: fn(u64) -> bool,
     ) -> Self {
         Self {
-            onesync: config.local_onesync,
+            onesync,
             state: state.clone(),
             native_supported,
         }
@@ -208,6 +208,26 @@ impl Dependencies {
         }
     }
 
+    pub(in crate::scripting) fn any_dependant(
+        &self,
+        provider: &str,
+        mut matches: impl FnMut(&str) -> bool,
+    ) -> bool {
+        let mut seen = std::collections::HashSet::from([provider]);
+        let mut pending = vec![provider];
+        while let Some(name) = pending.pop() {
+            for dependant in self.dependants.get(name).into_iter().flatten() {
+                if seen.insert(dependant.as_str()) {
+                    if matches(dependant) {
+                        return true;
+                    }
+                    pending.push(dependant);
+                }
+            }
+        }
+        false
+    }
+
     pub(in crate::scripting) fn take_dependants(&mut self, provider: &str) -> Vec<String> {
         self.dependants
             .remove(provider)
@@ -242,6 +262,7 @@ fn remove_dependant(index: &mut HashMap<String, BTreeSet<String>>, name: &str) {
 
 #[cfg(test)]
 mod tests {
+    use crate::config::ServerConfig;
     use std::fs;
 
     use anyhow::Result;
@@ -253,7 +274,11 @@ mod tests {
     fn validates_current_game_and_fxv2_version_without_filtering_discovery() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let config = ServerConfig::default();
-        let admission = Admission::new(&config, &StartupState::new(&config), supports_hash);
+        let admission = Admission::new(
+            config.local_onesync,
+            &StartupState::new(&config),
+            supports_hash,
+        );
         for (contents, expected) in [
             ("fx_version 'adamant'\ngame 'gta5'", vec![]),
             ("fx_version 'bodacious'\ngame 'common'", vec![]),
@@ -303,7 +328,7 @@ mod tests {
     fn checks_server_onesync_build_and_native_constraints() {
         let mut config = ServerConfig::default();
         let state = StartupState::new(&config);
-        let admission = Admission::new(&config, &state, supports_hash);
+        let admission = Admission::new(config.local_onesync, &state, supports_hash);
         for (entry, expected) in [
             ("provider_alias", Ok(Some("provider_alias"))),
             ("/server", Ok(None)),
@@ -343,7 +368,7 @@ mod tests {
 
         config.local_onesync = true;
         assert_eq!(
-            Admission::new(&config, &state, supports_hash).dependency(b"/onesync"),
+            Admission::new(config.local_onesync, &state, supports_hash).dependency(b"/onesync"),
             Ok(None)
         );
         StartupState::write(&state).set_convar(b"sv_enforceGameBuild", b"h4");

@@ -1,4 +1,5 @@
 use std::{
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     rc::Rc,
     sync::Arc,
@@ -30,19 +31,29 @@ const COLSHAPE_TICK: Duration = Duration::from_millis(50);
 const MAX_DEPENDENCY_DEPTH: usize = 128;
 
 pub(crate) struct ScriptRuntime {
-    pub(super) resources: Vec<StartedResource>,
+    pub(super) lifecycle: Rc<ResourceLifecycle>,
+    registry: Rc<ScriptResources>,
+    state: SharedStartupState,
+    outbound_replies: mpsc::UnboundedReceiver<natives::outbound_http::Completed>,
+    quit_reason: Option<String>,
+    next_colshape_tick: Instant,
+}
+
+pub(super) struct ResourceLifecycle {
+    pub(super) resources: RefCell<Vec<Rc<StartedResource>>>,
     registry: Rc<ScriptResources>,
     state: SharedStartupState,
     write_permissions: Rc<BTreeMap<String, Vec<String>>>,
     kvp_store: Rc<KvpStore>,
-    dependencies: Dependencies,
-    pending_builds: BTreeSet<String>,
-    notifications: VecDeque<(&'static [u8], String)>,
-    resource_revision: u64,
-    client_packages: CustomResources,
-    outbound_replies: mpsc::UnboundedReceiver<natives::outbound_http::Completed>,
-    quit_reason: Option<String>,
-    next_colshape_tick: Instant,
+    dependencies: RefCell<Dependencies>,
+    pending_builds: RefCell<BTreeSet<String>>,
+    notifications: RefCell<VecDeque<(&'static [u8], String)>>,
+    resource_revision: Cell<u64>,
+    local_game: bool,
+    local_onesync: bool,
+    shutting_down: Cell<bool>,
+    native_depth: Cell<usize>,
+    stopping: RefCell<HashSet<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +86,7 @@ impl ScriptRuntime {
         let (outbound_reply, outbound_replies) = mpsc::unbounded_channel();
         let registry = Rc::new(ScriptResources::new(
             catalog,
+            config,
             sessions,
             Arc::clone(&state),
             server_events,
@@ -92,24 +104,34 @@ impl ScriptRuntime {
                 "start_resources refers to unknown resource {name:?}"
             );
         }
-        let mut runtime = Self {
-            resources: Vec::new(),
-            registry,
+        let lifecycle = Rc::new(ResourceLifecycle {
+            resources: RefCell::default(),
+            registry: Rc::clone(&registry),
+            state: Arc::clone(&state),
             write_permissions: Rc::new(config.resource_write_permissions.clone()),
             kvp_store: Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state))),
+            dependencies: RefCell::default(),
+            pending_builds: RefCell::default(),
+            notifications: RefCell::default(),
+            resource_revision: Cell::default(),
+            local_game: config.local_game,
+            local_onesync: config.local_onesync,
+            shutting_down: Cell::default(),
+            native_depth: Cell::default(),
+            stopping: RefCell::default(),
+        });
+        registry.lifecycle.replace(Rc::downgrade(&lifecycle));
+        let mut runtime = Self {
+            lifecycle,
+            registry,
             state,
-            dependencies: Dependencies::default(),
-            pending_builds: BTreeSet::new(),
-            notifications: VecDeque::new(),
-            resource_revision: 0,
-            client_packages: CustomResources::default(),
             outbound_replies,
             quit_reason: None,
             next_colshape_tick: Instant::now(),
         };
 
         for name in &config.start_resources {
-            runtime.start_requested(config, name);
+            runtime.lifecycle.start_requested(name);
             runtime.apply_commands(config, false);
             if runtime.quit_reason.is_some() {
                 return Ok(runtime);
@@ -140,9 +162,9 @@ impl ScriptRuntime {
         Ok(runtime)
     }
 
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        let started: HashSet<_> = self
-            .resources
+    pub(crate) fn names(&self) -> impl Iterator<Item = String> {
+        let resources = self.lifecycle.resources.borrow();
+        let started: HashSet<_> = resources
             .iter()
             .map(|resource| resource.name.as_str())
             .collect();
@@ -151,32 +173,43 @@ impl ScriptRuntime {
             .borrow()
             .order
             .names()
-            .filter_map(|name| started.get(name).copied())
+            .filter(|name| started.contains(name))
+            .map(str::to_owned)
             .collect::<Vec<_>>()
             .into_iter()
     }
 
     pub(crate) fn stop_all(&mut self) {
-        while let Some(last) = self.resources.last() {
-            let name = last.name.clone();
-            if let Err(error) = self.stop_one(&name) {
+        self.lifecycle.shutting_down.set(true);
+        loop {
+            let name = self
+                .lifecycle
+                .resources
+                .borrow()
+                .last()
+                .map(|last| last.name.clone());
+            let Some(name) = name else {
+                break;
+            };
+            if let Err(error) = self.lifecycle.stop_one(&name) {
                 eprintln!("Couldn't stop resource {name}: {error:#}");
                 break;
             }
         }
     }
 
-    pub(crate) fn client_packages(&self) -> &CustomResources {
-        &self.client_packages
+    pub(crate) fn client_packages(&self) -> CustomResources {
+        self.registry.client_packages.borrow().clone()
     }
 
     pub(crate) fn player_dropped(&self, notice: PlayerDrop) {
-        self.reset_budgets();
+        self.lifecycle.reset_budgets();
         if let Some(source) = notice.source() {
-            self.registry.events.trigger_player_event(
-                b"playerDropped",
-                source,
-                (&notice.reason, notice.resource, notice.code),
+            self.registry.events.trigger_player_drop(
+                source.into(),
+                notice.reason.as_bytes(),
+                notice.resource,
+                notice.code,
             );
         }
     }
@@ -203,20 +236,29 @@ impl ScriptRuntime {
             if let Some(reason) = self.quit_reason.take() {
                 return reason;
             }
-            let revision = self.resource_revision;
+            let revision = self.lifecycle.resource_revision.get();
+            let stream_revision = self.registry.client_packages.borrow().stream_revision();
             let status_revision = crate::config::StartupState::read(&self.state).status_revision();
             let time = Instant::now();
             let deadline = self
+                .lifecycle
                 .resources
+                .borrow()
                 .iter()
                 .filter_map(|resource| scheduler::next_deadline(&resource._lua))
                 .chain(
                     (self.registry.world.is_some() && self.registry.shapes.borrow().has_shapes())
                         .then_some(self.next_colshape_tick),
                 )
-                .chain((!self.notifications.is_empty()).then_some(time))
-                .chain((!self.pending_builds.is_empty()).then_some(time + TICK))
+                .chain((!self.lifecycle.notifications.borrow().is_empty()).then_some(time))
+                .chain((!self.lifecycle.pending_builds.borrow().is_empty()).then_some(time + TICK))
                 .chain(self.registry.http.pending().then_some(next_tick))
+                .chain(
+                    self.registry
+                        .resource_scans
+                        .pending()
+                        .then_some(time + TICK),
+                )
                 .chain(std::iter::once(idle_tick))
                 .chain(
                     crate::config::StartupState::read(&self.state)
@@ -230,7 +272,7 @@ impl ScriptRuntime {
                 command = commands.recv(), if console_open => {
                     match command {
                         Some(CommandRequest::Terminal(line)) => {
-                            self.reset_budgets();
+                            self.lifecycle.reset_budgets();
                             for input in ConsoleInput::line(&line) {
                                 self.registry.admin.terminal(input);
                                 self.apply_commands(config, true);
@@ -240,7 +282,7 @@ impl ScriptRuntime {
                             }
                         }
                         Some(CommandRequest::Player(player, line)) => {
-                            self.reset_budgets();
+                            self.lifecycle.reset_budgets();
                             if let Some(output) = self.registry.admin.player(&player, &line) {
                                 let _ = command_output.try_send((player, output));
                             }
@@ -251,7 +293,7 @@ impl ScriptRuntime {
                 }
                 event = client_events.recv(), if network_open => {
                     if let Some(event) = event {
-                        self.reset_budgets();
+                        self.lifecycle.reset_budgets();
                         match event {
                             IncomingEvent::PlayerJoining { source, previous } => self.registry.events.trigger_joining(source, previous),
                             IncomingEvent::PlayerDropped(notice) => self.player_dropped(notice),
@@ -302,9 +344,21 @@ impl ScriptRuntime {
                     self.apply_commands(config, true);
                     tokio::task::yield_now().await;
                 }
+                () = std::future::ready(()), if self.lifecycle.resources.borrow().iter().any(|resource| resource.status.tick_requested.get()) => {
+                    let requested: Vec<_> = self.lifecycle.resources.borrow().iter()
+                        .filter(|resource| resource.status.tick_requested.replace(false))
+                        .cloned()
+                        .collect();
+                    let now = Instant::now();
+                    for resource in requested {
+                        self.lifecycle.tick_resource(&resource, now, &metrics);
+                    }
+                    self.apply_commands(config, true);
+                    tokio::task::yield_now().await;
+                }
                 () = wait_for_tick(deadline) => {
                     let started = Instant::now();
-                    self.tick(config, &metrics);
+                    self.tick(&metrics);
                     self.registry.http.poll(&self.registry.references, Instant::now());
                     self.apply_commands(config, true);
                     metrics.observe_loop(crate::metrics::Loop::Main, started.elapsed());
@@ -314,7 +368,11 @@ impl ScriptRuntime {
                     tokio::task::yield_now().await;
                 }
             }
-            if self.resource_revision != revision
+            if self.registry.events.dispatch_player_renames() {
+                self.apply_commands(config, true);
+            }
+            if self.lifecycle.resource_revision.get() != revision
+                || self.registry.client_packages.borrow().stream_revision() != stream_revision
                 || crate::config::StartupState::read(&self.state).status_revision()
                     != status_revision
             {
@@ -327,7 +385,7 @@ impl ScriptRuntime {
         let Some(world) = &self.registry.world else {
             return;
         };
-        self.reset_budgets();
+        self.lifecycle.reset_budgets();
         for event in world.events() {
             match event {
                 WorldEvent::Creating(handle) => {
@@ -391,7 +449,7 @@ impl ScriptRuntime {
         for _ in 0..1024 {
             match self.registry.admin.take_effect() {
                 Some(Effect::Resource(command)) => {
-                    if let Err(error) = self.command(config, &command, configured) {
+                    if let Err(error) = self.lifecycle.command(config, &command, configured) {
                         eprintln!("{error:#}");
                     }
                 }
@@ -440,9 +498,9 @@ impl ScriptRuntime {
         }
     }
 
-    fn tick(&mut self, config: &ServerConfig, metrics: &crate::metrics::Metrics) {
+    fn tick(&mut self, metrics: &crate::metrics::Metrics) {
         self.registry.events.reap_connections();
-        self.reset_budgets();
+        self.lifecycle.reset_budgets();
         let profiling = crate::config::StartupState::read(&self.state)
             .profiler
             .recording();
@@ -451,18 +509,18 @@ impl ScriptRuntime {
                 .profiler
                 .begin_frame();
         }
-        for (event, name) in std::mem::take(&mut self.notifications) {
-            self.notify(event, &name);
+        let notifications = self.lifecycle.notifications.take();
+        for (event, name) in notifications {
+            self.lifecycle.notify(event, &name);
         }
         let now = Instant::now();
         self.dispatch_colshape_events(now);
-        for resource in &self.resources {
-            let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
-            let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
-            let started = Instant::now();
-            if scheduler::tick(&resource._lua, &resource.name, now) {
-                metrics.observe_resource(&resource.name, started.elapsed());
-            }
+        self.registry
+            .resource_scans
+            .deliver(&self.registry.references);
+        let resources = self.lifecycle.resources.borrow().clone();
+        for resource in resources {
+            self.lifecycle.tick_resource(&resource, now, metrics);
         }
         if profiling
             && crate::config::StartupState::write(&self.state)
@@ -471,26 +529,102 @@ impl ScriptRuntime {
         {
             println!("Stopped the recording");
         }
-        let pending: Vec<_> = self.pending_builds.iter().cloned().collect();
+        let pending: Vec<_> = self
+            .lifecycle
+            .pending_builds
+            .borrow()
+            .iter()
+            .cloned()
+            .collect();
         for name in pending {
             match self.registry.references.build_tasks().poll(&name) {
                 Ok(BuildState::Pending) => {}
                 Ok(BuildState::Ready) => {
-                    self.pending_builds.remove(&name);
-                    if let Err(error) = self.start_one(config, &name, 0) {
+                    self.lifecycle.pending_builds.borrow_mut().remove(&name);
+                    if let Err(error) = self.lifecycle.start_one(&name, 0) {
                         eprintln!("Couldn't start resource {name}: {error:#}");
                     }
                 }
                 Err(error) => {
-                    self.pending_builds.remove(&name);
+                    self.lifecycle.pending_builds.borrow_mut().remove(&name);
                     eprintln!("Couldn't start resource {name}: {error:#}");
                 }
             }
         }
     }
+}
+
+impl ResourceLifecycle {
+    pub(super) fn set_running(&self, caller: &str, target: &str, running: bool) -> bool {
+        let Some((name, resource)) = self.registry.find(target) else {
+            return false;
+        };
+        let depth = self.native_depth.get();
+        if depth >= 32 || (running && self.shutting_down.get()) {
+            return false;
+        }
+        let current = resource.status.state.get();
+        if !running
+            && (matches!(
+                name.as_ref(),
+                "spawnmanager"
+                    | "mapmanager"
+                    | "baseevents"
+                    | "chat"
+                    | "sessionmanager"
+                    | "monitor"
+            ) || name.as_ref() == caller
+                || current == ResourceState::Starting
+                || self.stopping.borrow().contains(name.as_ref())
+                || self
+                    .dependencies
+                    .borrow()
+                    .any_dependant(&name, |dependant| {
+                        dependant == caller
+                            || self.registry.exact(dependant).is_some_and(|entry| {
+                                entry.status.state.get() == ResourceState::Starting
+                            })
+                    }))
+        {
+            return false;
+        }
+        self.native_depth.set(depth + 1);
+        let result = if running {
+            self.start_one(&name, 0)
+                .map(|result| result == StartOutcome::Started)
+        } else {
+            self.stop_one(&name).map(|()| true)
+        };
+        self.native_depth.set(depth);
+        match result {
+            Ok(success) => success,
+            Err(error) => {
+                let action = if running { "start" } else { "stop" };
+                eprintln!("Couldn't {action} resource {name}: {error:#}");
+                false
+            }
+        }
+    }
+
+    fn tick_resource(
+        &self,
+        resource: &StartedResource,
+        now: Instant,
+        metrics: &crate::metrics::Metrics,
+    ) {
+        if !resource.active.get() {
+            return;
+        }
+        let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
+        let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
+        let started = Instant::now();
+        if scheduler::tick(&resource._lua, &resource.name, now) {
+            metrics.observe_resource(&resource.name, started.elapsed());
+        }
+    }
 
     fn command(
-        &mut self,
+        &self,
         config: &ServerConfig,
         command: &ResourceCommand,
         configured: bool,
@@ -532,18 +666,17 @@ impl ScriptRuntime {
                 "Couldn't find resource category {name}."
             );
             for resource in resources {
-                if let Err(error) = self.command_resource(config, command, &resource, configured) {
+                if let Err(error) = self.command_resource(command, &resource, configured) {
                     eprintln!("{error:#}");
                 }
             }
             return Ok(());
         }
-        self.command_resource(config, command, name, configured)
+        self.command_resource(command, name, configured)
     }
 
     fn command_resource(
-        &mut self,
-        config: &ServerConfig,
+        &self,
         command: &ResourceCommand,
         requested: &str,
         configured: bool,
@@ -558,34 +691,29 @@ impl ScriptRuntime {
             ResourceCommand::Restart(_) => {
                 ensure!(running, "Can't restart a stopped resource.");
                 self.stop_one(&name)?;
-                self.start_requested(config, requested);
+                self.start_requested(requested);
                 Ok(())
             }
             ResourceCommand::Ensure(_) if configured && running => {
                 self.stop_one(&name)?;
-                self.start_requested(config, requested);
+                self.start_requested(requested);
                 Ok(())
             }
             ResourceCommand::Start(_) | ResourceCommand::Ensure(_) => {
-                self.start_requested(config, requested);
+                self.start_requested(requested);
                 Ok(())
             }
             ResourceCommand::Refresh => unreachable!("refresh has no resource"),
         }
     }
 
-    fn start_requested(&mut self, config: &ServerConfig, requested: &str) {
-        if let Err(error) = self.start_one(config, requested, 0) {
+    fn start_requested(&self, requested: &str) {
+        if let Err(error) = self.start_one(requested, 0) {
             eprintln!("Couldn't start resource {requested}: {error:#}");
         }
     }
 
-    fn start_one(
-        &mut self,
-        config: &ServerConfig,
-        requested: &str,
-        depth: usize,
-    ) -> Result<StartOutcome> {
+    fn start_one(&self, requested: &str, depth: usize) -> Result<StartOutcome> {
         ensure!(
             depth < MAX_DEPENDENCY_DEPTH,
             "resource dependency depth exceeds {MAX_DEPENDENCY_DEPTH}"
@@ -597,35 +725,27 @@ impl ScriptRuntime {
         if resource.status.state.get() != ResourceState::Stopped {
             return Ok(StartOutcome::Started);
         }
-        if self.pending_builds.contains(name.as_ref()) {
+        if self.pending_builds.borrow().contains(name.as_ref()) {
             return Ok(StartOutcome::Deferred);
         }
 
-        self.dependencies.remove_pending(&name);
+        self.dependencies.borrow_mut().remove_pending(&name);
         resource.status.set(ResourceState::Starting)?;
-        let result = self.prepare_start(config, &name, &resource, depth);
+        let result = self.prepare_start(&name, &resource, depth);
         if !matches!(result, Ok(StartOutcome::Started)) {
             resource.status.set(ResourceState::Stopped)?;
             resource.status.own_lua_state.borrow_mut().take();
-            self.dependencies.remove_dependant(&name);
+            self.dependencies.borrow_mut().remove_dependant(&name);
             if result.is_err() {
-                self.client_packages.stop(&name);
-                self.registry.events.unregister(&name);
-                self.registry.state_bags.unregister(&name);
-                self.registry.convar_listeners.remove_resource(&name);
-                self.registry.http.remove_resource(&name);
-                self.registry.shapes.borrow_mut().remove_resource(&name);
-                self.registry.outbound_http.remove_resource(&name);
-                self.registry.admin.unregister(&name);
-                self.registry.references.remove_resource(&name);
+                self.registry.client_packages.borrow_mut().stop(&name);
+                self.unregister(&name);
             }
         }
         result
     }
 
     fn prepare_start(
-        &mut self,
-        config: &ServerConfig,
+        &self,
         name: &str,
         resource: &super::ScriptResource,
         depth: usize,
@@ -650,7 +770,7 @@ impl ScriptRuntime {
             );
         }
         let state = Arc::clone(&self.state);
-        let admission = Admission::new(config, &state, natives::supports_hash);
+        let admission = Admission::new(self.local_onesync, &state, natives::supports_hash);
         for dependency in metadata.dependencies() {
             let Some(dependency) = admission
                 .dependency(dependency)
@@ -661,10 +781,12 @@ impl ScriptRuntime {
             let (provider, _) = self.registry.find(dependency).with_context(|| {
                 format!("Could not find dependency {dependency} for resource {name}.")
             })?;
-            match self.start_one(config, dependency, depth + 1) {
-                Ok(StartOutcome::Started) => self.dependencies.record(&provider, name),
+            match self.start_one(dependency, depth + 1) {
+                Ok(StartOutcome::Started) => self.dependencies.borrow_mut().record(&provider, name),
                 outcome => {
-                    self.dependencies.record_pending(&provider, name);
+                    self.dependencies
+                        .borrow_mut()
+                        .record_pending(&provider, name);
                     return outcome.with_context(|| {
                         format!("Could not start dependency {dependency} for resource {name}.")
                     });
@@ -677,13 +799,10 @@ impl ScriptRuntime {
             self.registry.references.build_tasks().poll(name)?,
             BuildState::Pending
         ) {
-            self.pending_builds.insert(name.to_owned());
+            self.pending_builds.borrow_mut().insert(name.to_owned());
             return Ok(StartOutcome::Deferred);
         }
 
-        if config.local_game {
-            self.client_packages.start(name, &resource.definition)?;
-        }
         let lua = start_resource(
             name,
             &resource.definition,
@@ -692,16 +811,27 @@ impl ScriptRuntime {
             Rc::clone(&self.write_permissions),
             Rc::clone(&self.kvp_store),
         )?;
-        self.resources.push(StartedResource {
+        if self.local_game {
+            self.registry
+                .client_packages
+                .borrow_mut()
+                .start(name, &resource.definition)?;
+        }
+        self.resources.borrow_mut().push(Rc::new(StartedResource {
+            active: Cell::new(true),
             name: name.to_owned(),
             _lua: lua,
-        });
-        self.resource_revision = self.resource_revision.wrapping_add(1);
+            status: Rc::clone(&resource.status),
+        }));
+        self.resource_revision
+            .set(self.resource_revision.get().wrapping_add(1));
         self.notifications
+            .borrow_mut()
             .push_back((b"onServerResourceStart", name.to_owned()));
         self.notify(b"onResourceStart", name);
-        for dependant in self.dependencies.take_pending(name) {
-            if let Err(error) = self.start_one(config, &dependant, depth + 1) {
+        let dependants = self.dependencies.borrow_mut().take_pending(name);
+        for dependant in dependants {
+            if let Err(error) = self.start_one(&dependant, depth + 1) {
                 eprintln!("Couldn't start resource {dependant}: {error:#}");
             }
         }
@@ -709,7 +839,7 @@ impl ScriptRuntime {
         Ok(StartOutcome::Started)
     }
 
-    fn stop_one(&mut self, name: &str) -> Result<()> {
+    fn stop_one(&self, name: &str) -> Result<()> {
         let mut seen = HashSet::new();
         let mut stack = vec![(name.to_owned(), false)];
         while let Some((name, stopping)) = stack.pop() {
@@ -717,56 +847,76 @@ impl ScriptRuntime {
                 continue;
             };
             if !stopping {
-                if !seen.insert(name.clone()) {
+                if self.stopping.borrow().contains(&name) || !seen.insert(name.clone()) {
                     continue;
                 }
-                self.dependencies.remove_pending(&name);
-                if self.pending_builds.remove(&name) {
+                self.dependencies.borrow_mut().remove_pending(&name);
+                if self.pending_builds.borrow_mut().remove(&name) {
                     self.registry.references.remove_resource(&name);
                 }
                 if resource.status.state.get() == ResourceState::Stopped {
                     continue;
                 }
-                let dependants = self.dependencies.take_dependants(&name);
+                let dependants = self.dependencies.borrow_mut().take_dependants(&name);
                 stack.push((name, true));
                 stack.extend(dependants.into_iter().rev().map(|name| (name, false)));
                 continue;
             }
 
-            self.notify(b"onResourceStop", &name);
-            if let Some(index) = self
-                .resources
-                .iter()
-                .position(|resource| resource.name == name)
-            {
-                scheduler::cancel_all(&self.resources[index]._lua);
-                self.registry.events.unregister(&name);
-                self.registry.state_bags.unregister(&name);
-                self.registry.convar_listeners.remove_resource(&name);
-                self.registry.http.remove_resource(&name);
-                self.registry.shapes.borrow_mut().remove_resource(&name);
-                self.registry.outbound_http.remove_resource(&name);
-                self.registry.admin.unregister(&name);
-                self.registry.references.remove_resource(&name);
-                resource.status.set(ResourceState::Stopped)?;
-                resource.status.own_lua_state.borrow_mut().take();
-                self.resources.remove(index);
-                crate::config::StartupState::read(&self.state)
-                    .metrics
-                    .remove_resource(&name);
-                self.client_packages.stop(&name);
-                self.resource_revision = self.resource_revision.wrapping_add(1);
-            } else {
-                resource.status.set(ResourceState::Stopped)?;
+            if resource.status.state.get() == ResourceState::Stopped {
+                continue;
             }
-            self.dependencies.remove_dependant(&name);
+            self.stopping.borrow_mut().insert(name.clone());
+            let result = self.finish_stop(&name, &resource);
+            self.stopping.borrow_mut().remove(&name);
+            result?;
+            self.dependencies.borrow_mut().remove_dependant(&name);
             self.notifications
+                .borrow_mut()
                 .push_back((b"onServerResourceStop", name));
         }
         Ok(())
     }
 
-    fn refresh(&mut self, config: &ServerConfig) -> Result<()> {
+    fn finish_stop(&self, name: &str, resource: &super::ScriptResource) -> Result<()> {
+        self.notify(b"onResourceStop", name);
+        let stopped = {
+            let mut resources = self.resources.borrow_mut();
+            resources
+                .iter()
+                .position(|resource| resource.name == name)
+                .map(|index| resources.remove(index))
+        };
+        if let Some(stopped) = stopped {
+            stopped.active.set(false);
+            scheduler::cancel_all(&stopped._lua);
+            self.unregister(name);
+            resource.status.set(ResourceState::Stopped)?;
+            resource.status.own_lua_state.borrow_mut().take();
+            crate::config::StartupState::read(&self.state)
+                .metrics
+                .remove_resource(name);
+            self.resource_revision
+                .set(self.resource_revision.get().wrapping_add(1));
+        } else {
+            resource.status.set(ResourceState::Stopped)?;
+        }
+        self.registry.client_packages.borrow_mut().stop(name);
+        Ok(())
+    }
+
+    fn unregister(&self, name: &str) {
+        self.registry.events.unregister(name);
+        self.registry.state_bags.unregister(name);
+        self.registry.convar_listeners.remove_resource(name);
+        self.registry.http.remove_resource(name);
+        self.registry.shapes.borrow_mut().remove_resource(name);
+        self.registry.outbound_http.remove_resource(name);
+        self.registry.admin.unregister(name);
+        self.registry.references.remove_resource(name);
+    }
+
+    fn refresh(&self, config: &ServerConfig) -> Result<()> {
         let catalog = ResourceCatalog::from_config(config)?;
         let moved: Vec<_> = catalog
             .discovery_names()
@@ -783,6 +933,7 @@ impl ScriptRuntime {
             .collect();
         for name in moved {
             self.stop_one(&name)?;
+            self.registry.client_packages.borrow_mut().stop(&name);
         }
         self.registry.registry.borrow_mut().refresh(&catalog);
         self.registry
@@ -799,7 +950,7 @@ impl ScriptRuntime {
     }
 
     fn reset_budgets(&self) {
-        for resource in &self.resources {
+        for resource in self.resources.borrow().iter() {
             scheduler::reset_budget(&resource._lua);
         }
     }
@@ -869,18 +1020,34 @@ mod tests {
             None,
         )?;
         assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
-        assert_eq!(runtime.resources[0]._lua.globals().get::<u32>("runs")?, 1);
-        runtime.resources[0]._lua.globals().set("runs", 9)?;
+        assert_eq!(
+            runtime.lifecycle.resources.borrow()[0]
+                ._lua
+                .globals()
+                .get::<u32>("runs")?,
+            1
+        );
+        runtime.lifecycle.resources.borrow()[0]
+            ._lua
+            .globals()
+            .set("runs", 9)?;
         for input in ConsoleInput::line("refresh; restart chat") {
             runtime.registry.admin.terminal(input);
         }
         runtime.apply_commands(&config, false);
         assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
-        assert_eq!(runtime.resources[0]._lua.globals().get::<u32>("runs")?, 1);
+        assert_eq!(
+            runtime.lifecycle.resources.borrow()[0]
+                ._lua
+                .globals()
+                .get::<u32>("runs")?,
+            1
+        );
 
         for name in ["monitor", "yarn", "webpack"] {
             let error = runtime
-                .start_one(&config, name, 0)
+                .lifecycle
+                .start_one(name, 0)
                 .err()
                 .context("unexpected start")?;
             assert!(
@@ -896,7 +1063,7 @@ mod tests {
             runtime.registry.admin.terminal(input);
         }
         runtime.apply_commands(&config, false);
-        assert!(runtime.resources.is_empty());
+        assert!(runtime.lifecycle.resources.borrow().is_empty());
         assert_eq!(
             runtime
                 .registry
@@ -969,6 +1136,11 @@ function finish_spawn_test()
     assert(observed == 9)
     local id = NetworkGetNetworkIdFromEntity(bike)
     assert(DeleteEntity(bike) == nil)
+    assert(DoesEntityExist(bike))
+    return id
+end
+
+function verify_vehicle_removed(id)
     assert(not DoesEntityExist(bike))
     assert(NetworkGetEntityFromNetworkId(id) == 0)
     assert(DoesEntityExist(car))
@@ -979,16 +1151,17 @@ end
         let mut config = ServerConfig::default();
         config.server_root = root.to_path_buf();
         config.start_resources.push("spawn_test".to_owned());
+        let (world, mut process_world) = crate::server::test_onesync_world();
         let runtime = ScriptRuntime::start_with_state(
             &catalog,
             &config,
             crate::config::StartupState::new(&config),
             None,
             None,
-            Some(ScriptWorld::default()),
+            Some(world),
         )?;
         runtime.dispatch_world_events();
-        let globals = runtime.resources[0]._lua.globals();
+        let globals = runtime.lifecycle.resources.borrow()[0]._lua.globals();
         let invalid_type = globals
             .get::<mlua::Function>("CreateVehicleServerSetter")?
             .call::<i32>((1, "spaceship", 0, 0, 0, 0))
@@ -1001,6 +1174,51 @@ end
         let valid = globals
             .get::<mlua::Function>("CreateVehicleServerSetter")?
             .call::<i32>((1, "automobile", 0, 0, 0, 0))?;
+        let resource = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        let lua = &resource._lua;
+        let verify_remote_scene = lua.load(
+            r#"
+local handle = ...
+local get = GetEntityRemoteSyncedScenesAllowed
+local set = SetEntityRemoteSyncedScenesAllowed
+assert(get(handle) == false)
+assert(set(handle, true) == 0x7fedcafe)
+assert(get(handle) == 1)
+assert(set(handle, 'true') == 0x7fedcafe)
+assert(get(handle) == 254)
+assert(Citizen.InvokeNative(0xd3fc9d88, handle, 256, Citizen.ResultAsInteger()) == 0x7fedcafe)
+assert(Citizen.InvokeNative(0x91b38fb6, handle, Citizen.ResultAsInteger()) == 0)
+assert(set(handle, {__data = 2}) == 0x7fedcafe)
+assert(Citizen.InvokeNative(0x91b38fb6, handle) == 2)
+assert(set(handle, 1.0) == 0x7fedcafe)
+assert(get(handle) == false)
+"#,
+        );
+        verify_remote_scene.call::<()>(valid)?;
+        for call in [
+            "GetEntityRemoteSyncedScenesAllowed(111)",
+            "SetEntityRemoteSyncedScenesAllowed(111, true)",
+            "Citizen.InvokeNative(0x91b38fb6, 111)",
+            "Citizen.InvokeNative(0xd3fc9d88, 111, true)",
+        ] {
+            let error = lua.load(call).exec().unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Tried to access invalid entity: 111")
+            );
+        }
+        for call in [
+            "SetEntityIgnoreRequestControlFilter(111, true)",
+            "Citizen.InvokeNative(0x9f7f8d36, 111, true)",
+        ] {
+            let error = lua.load(call).exec().unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("native 000000009f7f8d36: Tried to access invalid entity: 111")
+            );
+        }
         let invalid_mode = globals
             .get::<mlua::Function>("SetEntityOrphanMode")?
             .call::<()>((valid, 3))
@@ -1010,9 +1228,13 @@ end
                 .to_string()
                 .contains("to an invalid orphan mode: 3")
         );
-        globals
+        let id = globals
             .get::<mlua::Function>("finish_spawn_test")?
-            .call::<()>(())?;
+            .call::<i32>(())?;
+        process_world();
+        globals
+            .get::<mlua::Function>("verify_vehicle_removed")?
+            .call::<()>(id)?;
         Ok(())
     }
 }

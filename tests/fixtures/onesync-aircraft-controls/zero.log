@@ -1,0 +1,9 @@
+AIRCRAFT-CONTROL|zero|pitch|1|float:0.00000000|1|float:0.00000000
+AIRCRAFT-CONTROL|zero|roll|1|float:0.00000000|1|float:0.00000000
+AIRCRAFT-CONTROL|zero|throttle|1|float:0.00000000|1|float:0.00000000
+AIRCRAFT-CONTROL|zero|yaw|1|float:0.00000000|1|float:0.00000000
+AIRCRAFT-CONTROL|zero|gear|1|integer:0|1|integer:0
+AIRCRAFT-CONTROL|zero|thruster_side|1|float:0.00000000|1|float:0.00000000
+AIRCRAFT-CONTROL|zero|thruster_throttle|1|float:0.00000000|1|float:0.00000000
+AIRCRAFT-CONTROL|zero|flight_nozzle|1|float:0.00000000|1|float:0.00000000
+AIRCRAFT-CONTROL|zero|done

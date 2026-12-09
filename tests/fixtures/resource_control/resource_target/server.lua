@@ -1,0 +1,5 @@
+print("RESOURCE-CONTROL|target-loaded|" .. GetResourceState(GetCurrentResourceName()))
+local started = StartResource("resource_nested")
+print("RESOURCE-CONTROL|target-nested|" .. tostring(started) .. "|" .. GetResourceState("resource_nested"))
+local stopped = StopResource("resource_nested")
+print("RESOURCE-CONTROL|target-stopped-nested|" .. tostring(stopped) .. "|" .. GetResourceState("resource_nested"))

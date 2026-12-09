@@ -16,14 +16,15 @@ use std::{
 
 use anyhow::Result;
 
-use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
+use crate::config::{OneSyncSettings, SharedStartupState};
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
 pub(crate) use world::{
-    ClientStateBagWrite, Entity as ScriptEntity, OrphanMode, ScriptWorld, SpawnKind, WorldEvent,
+    ClientStateBagWrite, Entity as ScriptEntity, OrphanMode, PlayerModifiers, PlayerProtection,
+    PlayerWanted, ScriptWorld, SpawnKind, WorldEvent,
 };
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
@@ -41,6 +42,8 @@ pub(super) struct OneSync {
     player_capacity: u16,
     state_bag_ingress: StateBagIngress,
     extended_ids: bool,
+    game_build: u16,
+    last_scene_denial: Option<std::time::Instant>,
 }
 
 impl OneSync {
@@ -50,6 +53,10 @@ impl OneSync {
         player_capacity: u16,
         state: SharedStartupState,
     ) -> Result<Self> {
+        let game_build = crate::config::StartupState::read(&state)
+            .convar(b"sv_enforceGameBuild")
+            .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
+            .unwrap_or(3889);
         let mut replication = Replication::new(settings.extended_ids);
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
@@ -63,6 +70,8 @@ impl OneSync {
             player_capacity,
             state_bag_ingress: StateBagIngress::new(state),
             extended_ids: settings.extended_ids,
+            game_build,
+            last_scene_denial: None,
         })
     }
 
@@ -87,6 +96,8 @@ impl OneSync {
                 &crate::config::ServerConfig::default(),
             )),
             extended_ids,
+            game_build: 3889,
+            last_scene_denial: None,
         }
     }
 
@@ -199,22 +210,29 @@ impl OneSync {
     }
 
     pub(super) fn read_game_event<'a>(&self, body: &'a [u8]) -> Option<GameEvent<'a>> {
-        GameEvent::read(body, codec::id_width(self.extended_ids))
+        GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)
     }
 
-    pub(super) fn allows_control_request(
-        &self,
-        sender: u16,
-        event: &GameEvent<'_>,
-        state: Option<&StartupState>,
-    ) -> bool {
-        let filter_enabled = event.vehicle.is_some()
-            && state
-                .and_then(|state| state.convar(b"sv_filterrequestcontrol"))
-                .and_then(|value| std::str::from_utf8(value).ok())
-                .and_then(|value| value.trim().parse::<i32>().ok())
-                .is_some_and(|mode| matches!(mode, -1 | 1..=4));
-        !filter_enabled || !self.replication.control_requests_locked(sender)
+    pub(super) fn allows_scene_event(&mut self, sender: u16, event: &GameEvent<'_>) -> bool {
+        let Some(participants) = event.scene_participants() else {
+            return true;
+        };
+        if self.replication.allows_scene_entities(sender, participants) {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if self
+            .last_scene_denial
+            .is_none_or(|last| now.duration_since(last) > std::time::Duration::from_secs(120))
+        {
+            self.last_scene_denial = Some(now);
+            eprintln!(
+                "A client (netID {sender}) tried to use NetworkStartSynchronisedScene, but it was rejected.\n\
+                 Synchronized Scenes that include remotely owned entities need to be allowlisted. \
+                 To fix this, use \"SetEntityRemoteSyncedScenesAllowed(entityId, true)\"."
+            );
+        }
+        false
     }
 
     pub(super) fn can_route_game_event(
@@ -222,12 +240,27 @@ impl OneSync {
         sender: u16,
         target: u16,
         event: &GameEvent<'_>,
+        config: Option<&crate::config::StartupState>,
     ) -> bool {
         event.targets(target)
             && self.game_event_in_scope(sender, target)
-            && event
-                .vehicle
-                .is_none_or(|id| self.replication.can_request_control(sender, target, id))
+            && event.vehicle.is_none_or(|id| {
+                let setting = |name| {
+                    config.and_then(|config| {
+                        std::str::from_utf8(config.convar(name)?).ok()?.parse().ok()
+                    })
+                };
+                let filter = world::RequestControlFilter::from_convar(
+                    setting(b"sv_filterRequestControl").unwrap_or(0),
+                );
+                self.replication.can_forward_control_request(
+                    sender,
+                    target,
+                    id,
+                    filter,
+                    setting(b"sv_filterRequestControlSettleTimer").unwrap_or(30000),
+                )
+            })
     }
 
     pub(super) fn game_event_in_scope(&self, sender: u16, target: u16) -> bool {

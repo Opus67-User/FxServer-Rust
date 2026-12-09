@@ -81,13 +81,12 @@ remain pending.
 
 ## Entity pool and type queries
 
-The Lua runtime exposes `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
+The Lua runtime exposes `GetAllObjects`, `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
 `GetNetTypeFromEntity`, and `GetVehicleType`. Pools return script handles
 in creation order and exclude removed entities. The ped pool includes
 player peds. Vehicle type results cover the eight supported vehicle classes
 currently decoded by the local server. The two type queries also accept
-their pinned hashes. Object clone decoding and populated object pools
-remain pending.
+their pinned hashes.
 
 Windows FXServer 38781 with OneSync off and Rust returned the same **two
 ordered records** for empty pools, the case-sensitive pool name, and
@@ -98,6 +97,164 @@ and raw entity types, and positive state bag lookup. It verified that both
 of a peer's entries were gone after its removal. A populated comparison
 against the stock executable with real FiveM clients remains open.
 [Fixture and stock records](../tests/fixtures/onesync-entity-pools/)
+
+### `GetAllObjects`
+
+`GetAllObjects()` and `Citizen.InvokeNative(0x6886C3FE, Citizen.ResultAsObject2(...))`
+use the same registry query as `GetGamePool('CObject')` and
+`GetGamePool('CNetObject')`. The pinned handler enumerates valid object-class
+entities, including doors and pickups. Rust returns the handles for objects
+in its local registry, including decoded doors and type-7 pickup clones.
+[Pinned handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1152-L1173)
+
+Windows FXServer 38781 and Rust matched all six observations without
+connected clients. Both entry points returned one Lua table. The populated
+case checked the exact handles in creation order across two routing buckets,
+compared the two `GetGamePool` selectors, and excluded a server-created vehicle.
+
+| Observation | FXServer 38781 | Rust |
+| --- | ---: | ---: |
+| Empty pool with OneSync off | 0 | 0 |
+| Empty pool with OneSync on | 0 | 0 |
+| Two server-created objects | 2 | 2 |
+| Immediately after requesting the first deletion | 2 | 2 |
+| After the first deletion took effect | 1 | 1 |
+| After both deletions took effect | 0 | 0 |
+
+The immediate observation runs in the same startup Lua invocation as
+`DeleteEntity`. Rust now queues script deletion requests for the OneSync
+worker. The handle remains in all four queried pools until the worker processes
+the request. The fixture repeats the first deletion request before yielding
+and verifies that the other object remains.
+[Pinned deletion handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/ServerGameState.h#L1485-L1527)
+
+Copy the [same Lua fixture](../tests/fixtures/onesync-object-pool/) to
+`resources/object_pool` in isolated instances with the bundled 38781 system
+resources. On FXServer, start with `+set onesync off` and `ensure object_pool`.
+Then start a fresh instance with `+set onesync on` and run
+`set object_pool_spawn true` before `ensure object_pool`. On Rust, start
+`object_pool` alone in both runs. For the second run set `local_game = true`,
+`local_onesync = true`, and the convar `object_pool_spawn = "true"`. Use the
+[pinned OneSync dictionary](local-onesync.md#start-the-server).
+
+Combine the OneSync-off and OneSync-on log sections in that order for each
+runtime. Keep the two runtime captures separate and compare them with
+`python -B tools/native_parity.py --object-pool stock.log rust.log`.
+For a local regression check without the executables, run
+`cargo test --locked get_all_objects_lists_live_objects_in_creation_order -- --nocapture`.
+
+#### Client-created object deletion
+
+On 2026-12-07, two GTA V Legacy 3889 clients connected to Windows FXServer
+38781 and to Rust. Both runs used fixed slots 128 and 127, confirmed mutual
+player visibility, and validated the original owners of both client-created
+road cones. All 13 ordered records matched. The named binding, hash binding,
+and both `GetGamePool` selectors returned both objects in order, then object
+2 after the first deletion, then an empty table. Both clients saw the removals.
+[Stock capture](../tests/fixtures/onesync-live-object-pool/stock.log) · [Rust capture](../tests/fixtures/onesync-live-object-pool/rust.log)
+
+In the earlier comparison, FXServer applied the second deletion between two
+pool queries inside the same Lua callback. Rust ran Lua and transport on the
+same async task, which prevented the transport from advancing during that
+callback. The previous Rust executable also failed the revised fixture while
+both clients were connected. Game transport now runs on an independently
+scheduled Tokio task, which lets the OneSync worker process a deletion while
+Lua is running. The revised fixture checks the pool before requesting each
+deletion and polls for the new state within the same callback, without
+yielding to the Lua scheduler. It then verifies all four query paths. The
+number of individual queries that see the old list depends on when the sync
+worker processes the request. [Earlier capture and follow-up scope](https://github.com/Pandatean/FxServer-Rust/commit/c2c9ccc70befd5b0abbe315887ec204abba8b6e4)
+
+Run the [live object pool fixture](../tests/fixtures/onesync-live-object-pool/)
+on both servers with two GTA V Legacy 3889 clients, fixed slots and ambient
+population disabled. Copy the fixture into an isolated resource directory
+as `object_pool_live`. On stock, start a separate client resource containing
+the repository's [spawn script](../src/server/client_resources/spawn.lua)
+before `ensure object_pool_live`. Use `onesync legacy` with Infinity and
+Beyond disabled. On Rust, set `local_game = true`, `local_onesync = true`,
+`local_onesync_population = false`, and start `object_pool_live`.
+Run `tools/live_fivem_pair.ps1` with `-ExpectedGameBuild 3889` and
+`-ExpectedSlotMode Fixed` for each loopback server.
+
+Each client creates a networked road cone. The server verifies both initial
+owners, and both clients confirm that the objects replicated. The server
+calls `DeleteEntity` for each object and checks that the result becomes
+visible within the same callback. Each record maps handles to the identities
+of the two test objects and shows the count and list order from the named
+binding, the hash binding, `CObject`, and `CNetObject`. Capture the ordered
+`OBJECT-LIVE` records through `complete|true`, remove the console prefixes,
+and compare the resulting 13 lines for each runtime.
+
+#### Client-created door and pickup deletion
+
+On 2026-12-08, Windows FXServer 38781 and Rust returned the same 38 ordered
+records from an identical probe with two GTA V Legacy 3889 sessions on each
+server. Both runs confirmed slots 128 and 127 and mutual player visibility.
+The probe used legacy OneSync with Infinity, Beyond, and ambient population
+disabled. Both runtimes set `game_enableDynamicDoorCreation` to `true`.
+
+For each registered clone, the probe checked the creating client as owner,
+recorded pool membership, called `DeleteEntity` on the server, and checked
+the pool again after the handle disappeared. The named binding, hash binding,
+`GetGamePool('CObject')`, and `GetGamePool('CNetObject')` each returned these
+counts and agreed on the presence of the target handle.
+
+| Registered client clone | Before deletion | After deletion |
+| --- | ---: | ---: |
+| Dynamic door (type 3) | 1 | 0 |
+| Map script door (type 3) | 1 | 0 |
+| Ambient health pickup (type 7) | 1 | 0 |
+
+Portable pickup, the `CreatePickupRotate` placement, and persistent map door
+attempts produced zero server candidates on both runtimes. The
+[`CreatePickup` follow-up](#type-8-pickup-placement) found a placement on stock.
+This probe covered server pool membership and deletion. The other client's
+entity visibility result was unavailable for the three registered clones.
+
+Rust now admits type-7 clones using the pickup sync tree and assigns them
+to the existing object class. The server position uses the coarse sector
+origin, and the pickup-specific offset payload is preserved for peers.
+[Pinned pickup tree](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h#L4368-L4408)
+
+Run the local clone and pool regression with
+`cargo test --locked client_pickup_enters_the_object_pool_and_is_removed_by_script_deletion`.
+
+#### Type-8 pickup placement
+
+Use the same two-client GTA V Legacy 3889 setup with Windows FXServer 38781.
+Load `prop_ld_health_pack` on the creating client and call the non-rotating
+native near the two spawned players with flags `0`, value `1`, and
+`scriptHostObject = true`.
+
+```lua
+local placement = CreatePickup(GetHashKey('PICKUP_HEALTH_STANDARD'),
+    204.0, -938.0, 31.0, 0, 1, true, GetHashKey('prop_ld_health_pack'))
+```
+
+Use the server's `entityCreated` event to find the placement independently of
+the pool query. The pickup object returned by `GetPickupObject(placement)`
+had no network ID in this trial. Both servers found a live placement with
+`GetNetTypeFromEntity = 8` and `GetEntityType = 0`, and confirmed the creating
+client as first owner. The named binding, hash binding, `CObject`, and
+`CNetObject` all returned an empty table with the placement present. Calling
+server `DeleteEntity` removed its handle on both servers, and all four
+queries stayed empty.
+[Pinned class mapping](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L81-L112)
+
+On 2026-12-08, the same Lua fixture ran on Windows FXServer 38781 and Rust
+with two GTA V Legacy 3889 sessions and mutual player visibility on each
+runtime. Nine of ten ordered records matched exactly. For the live placement,
+`DoesEntityExist` returned `1` on stock and `true` on Rust.
+
+Rust now admits the 49-byte type-8 clone that revision `6a85507` rejected.
+The placement is registered for network and script handle lookup and uses
+the normal deletion path. Its type classification excludes it from both
+the vehicle and object pools. The placement's own creation node supplies
+the coordinates used for scope.
+[Pinned placement tree](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h#L4409-L4417)
+
+Run the local clone and pool regression with
+`cargo test --locked client_pickup_placement_can_be_deleted_without_entering_the_pools`.
 
 ## Entity coordinates
 
@@ -153,6 +310,74 @@ fixture, name the resource `flags_live`, and declare this fixture's
 records with `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-flags/)
 
+## Server-created blips
+
+The six named bindings and their canonical server hashes create coordinate,
+radius, or entity blips, get and set sprites, and remove blips. Area blips
+use the same handle space. Entity creation accepts an entity handle, a
+player source with an existing ped, or a pending `CreateVehicle` handle.
+Creation returns an opaque integer handle. Invalid entities return zero
+through the named function and `false` through the raw hash without a result
+marker. A sprite query starts at zero and retains the most recent signed
+integer sprite, including for an unknown handle or after a removal.
+
+The Windows FXServer 38781 fixture used three admitted loopback ENet peers
+and real cloned player peds. Stock negotiated 16-bit object IDs. Rust ran
+separately with 13-bit and 16-bit IDs. All three runs passed 19 Lua checks.
+Both existing peers received 11 reliable RPCs in each run. After normalizing
+opaque handles, nine packets matched per peer, including all five creates and
+four sprite writes. The entity-handle and player-source forms sent the
+same cloned player's network ID. The late peer received five shared replay
+packets: the radius blip and its latest sprite, two entity blips, and the
+sprite write for an unknown handle. The radius create preceded its sprite.
+
+The two `RemoveBlip` calls returned the original initialized integer
+pointer values on both servers. Directly supplying a nonzero integer to the
+hash produced `native 00000000d8c3c1cd: arg[0]: expected pointer, got non-zero integer`
+in the stock Lua probe. The stock remove packets encoded pointer-derived
+tokens and left the coordinate and area blips in the replay list. Stock
+therefore sent three extra replay packets to the late peer. Rust encodes
+the handle's token and removes both blips from replay. Rust assigns
+sequential opaque handles and caps creation at 8,192 tokens per server
+lifetime. Rust bounds the retained entries for sprites written to arbitrary
+handles. The comparison observes Lua and the network; GTA V HUD effects
+remain open.
+
+To reproduce, install [the fixture](../tests/fixtures/onesync-blips/) as the
+`blip_probe` resource and ensure it on an isolated stock server. On Rust,
+start `blip_probe` with local game and OneSync enabled, the 3889 compression
+dictionary, and space for three clients. Use a fresh server for each run.
+Set `FX_BLIP_ADDRESS` to the loopback address and port and run:
+
+```powershell
+$env:FX_BLIP_STOCK = '1'
+cargo test --locked drives_blip_comparison_peer -- --ignored --nocapture
+```
+
+Set `FX_BLIP_STOCK` to `0` for Rust and run once for each value of
+`local_onesync_extended_ids`. Check the server's `BLIP-LIVE` line and the
+test's `BLIP-WIRE` summary. The Rust probe expects the two removed blips
+to be absent for the late peer. It keeps pointer-derived values out of the
+comparison output.
+
+### Ped vehicle occupancy queries
+
+`GetSeatPedIsUsing`, `IsPedInAnyVehicle`, and `IsPedInVehicle` read the
+current replicated seat. A live ped without a seat returns `-3` from the
+seat query, and the driver seat is `-1`. The two predicates return
+integer `1` or boolean `false`. The named and canonical hash bindings do
+not consult the ped's last vehicle.
+[Pinned OneSync handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
+
+Windows FXServer 38781 matched the eight records in
+`tests/fixtures/ped-vehicle-queries-stock.txt` for zero handles and Lua result
+types. Run the same resource from `tests/fixtures/ped-vehicle-queries/` on
+stock or pass `tests/ped-vehicle-queries.toml` to Rust. The Rust replication
+test `ped_vehicle_natives_follow_seat_updates` separately covers a driver,
+a passenger, leaving the vehicle, and an invalid target vehicle through
+the Lua entry points. Connected GTA V seat transitions still need a stock
+comparison.
+
 ## Ped and vehicle health
 
 The health natives read accepted GTA V 3889 clone snapshots. Ped and player
@@ -185,6 +410,58 @@ To reproduce, use the loopback configuration from the live coordinate
 fixture with `live_server.lua` and `live_client.lua` in the health fixture.
 Compare the `HEALTH-LIVE` records to `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-entity-health/)
+
+## Ped movement and restraint state
+
+`GetPedStealthMovement`, `IsPedStrafing`, and `IsPedRagdoll` read the ped
+movement group. `IsPedUsingActionMode` and `IsPedHandcuffed` read the ped
+game-state node. The default movement group clears its three flags. A
+movement update that omits the game-state node preserves the last accepted
+action-mode and restraint state. The named wrapper and untyped hash call
+return `false` or integer `1`. `Citizen.ResultAsInteger()` returns `0` or `1`.
+
+Windows FXServer 38781 and Rust matched 35 ordered records from one admitted
+ENet peer with a live player clone. The cases covered the zero handle before
+creation, clone defaults, nonzero values for all five natives, persistence,
+and reset. Rust matched those cases with both clone ID widths. The stock
+capture also records five invalid-handle diagnostics. The Rust fixture uses
+direct calls because resource VMs disable protected calls, so those five
+diagnostic records were compared only on stock. Native behavior with ordinary
+ped clones, older game-build layouts, and an actual GTA client remains outside
+this comparison.
+
+Run `cargo test --locked exposes_ped_state_flags_through_clone_updates` for
+the Rust replay. To repeat the stock run, start `ped_state_probe` on an isolated
+loopback server using LAN admission, OneSync, and GTA V build 3889. Set
+`FX_PED_STATE_ADDRESS` to the server's loopback address and run
+`cargo test --locked drives_stock_ped_state_flags -- --ignored --nocapture`.
+[Fixture and stock records](../tests/fixtures/ped-state-flags/)
+
+## Ped equipment queries
+
+`GetCurrentPedWeapon` and `GetSelectedPedWeapon` return the same current
+weapon hash from the ped game-state node. The server wrappers take one ped
+handle and return one signed integer. `IsFlashLightOn` reads the node's
+flashlight bit and returns `false` or integer `1`. A missing weapon clears
+the hash. When a clone update omits the game-state node, both fields retain
+the last accepted values.
+
+Windows FXServer 38781 and Rust matched 60 ordered Lua records from an
+admitted ENet peer with a live player clone. The cases covered the zero
+handle, clone defaults, a hash with the sign bit set, a weapon switch,
+flashlight changes, persistence through a movement-only update, and reset.
+The named and hash calls also covered absent output pointers, an explicit
+`nil` slot, and an initialized extra pointer. Stock returned the untouched
+pointer value when requested alongside the native result. Rust replayed both
+clone ID widths. Ordinary ped clones and weapon or flashlight behavior in
+the GTA client remain unverified.
+
+Run `cargo test --locked exposes_ped_equipment_through_clone_updates` for
+the Rust replay. To repeat the stock run, start `ped_equipment_probe` on an
+isolated loopback server using LAN admission, OneSync, and GTA V build 3889.
+Set `FX_PED_EQUIPMENT_ADDRESS` to that server's loopback address and run
+`cargo test --locked drives_stock_ped_equipment_queries -- --ignored --nocapture`.
+[Fixture and stock records](../tests/fixtures/ped-equipment-queries/)
 
 ## Entity model, population type, and first owner
 
@@ -314,6 +591,34 @@ fixture with `live_server.lua` and `live_client.lua` in the vehicle door
 fixture. Compare the `DOORS-LIVE` records to `live_expected.log`.
 [Fixture and stock records](../tests/fixtures/onesync-vehicle-doors/)
 
+## Vehicle damage queries
+
+`HasVehicleBeenDamagedByBullets` and `IsVehicleWindowIntact` read the OneSync
+vehicle damage node through both their Lua names and hashes. An existing
+vehicle with no damage update has eight intact windows and no bullet damage.
+Window indices outside 0 through 7 return false. A true result is the integer
+`1`. A false result is Lua `false` or integer `0` when the caller requests
+`Citizen.ResultAsInteger()`.
+
+Windows FXServer 38781 matched all 80 ordered Lua records with Rust in both
+the 13-bit and 16-bit clone ID modes. An admitted ENet peer created a
+player clone and a vehicle clone. The records cover a zero handle, initial
+vehicle defaults, a damage update, an update that omits the damage node,
+and explicit clearing. The damaged update includes optional deformation
+and light and bumper fields before the window mask. Windows 0, 3, and 7
+were broken. The probe also covers nil and omitted selectors, a boolean,
+a float, and a wide integer. GTA V game-side damage effects and other
+vehicle types remain unverified.
+
+To reproduce, load the fixture resource on loopback. On stock, use
+`+set onesync on +set sv_enforceGameBuild 3889`. On Rust, use `local_game`
+and `local_onesync` with a OneSync dictionary, and run once for each value
+of `local_onesync_extended_ids`. Set `FX_VEHICLE_DAMAGE_ADDRESS` to the
+listener and run
+`cargo test --locked --bin fxserver-rust drives_vehicle_damage_comparison_peer -- --ignored --nocapture`.
+The driver compares all Lua receipts against the checked-in reference.
+[Fixture and stock records](../tests/fixtures/vehicle-damage-queries/)
+
 ## Vehicle appearance
 
 The 17 Lua appearance queries read the accepted automobile and bike
@@ -358,6 +663,227 @@ Compare `SEATS-LIVE` records with `live_expected.log`.
 
 [Startup and live vehicle seat fixtures](../tests/fixtures/onesync-vehicle-seats/)
 
+## Helicopter condition queries
+
+The named Lua bindings and hashes for helicopter body, engine, gas-tank and
+rotor health, rotor damage scales, and the engine and damage flags read
+the replicated helicopter health and control nodes. Body, engine, and gas
+tank return integers. Rotor health and damage scales return floats. The
+flag wrappers return Lua integer `1` or boolean `false`. A force-integer
+hash call returns `1` or `0`.
+
+A zero handle supplies zero or false. A valid entity without a helicopter
+node supplies 1000 for body, engine, and gas tank, with the other results
+zero or false. A newly server-spawned helicopter starts with zero helicopter
+health fields and reports its engine running until a control node marks it
+off. An update without custom health retains the last body, engine, and gas
+tank values. Rotor damage is signed and scaled to `[-100, 100]`.
+`GetHeliTailRotorHealth` returns the rear rotor health and issues one
+deprecation warning per server process. The tail rotor damage scale has a
+separate replicated value.
+[Pinned handlers](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp) and [Pinned sync nodes](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h)
+
+Rust matched 65 Lua query records, six markers, and one warning against
+Windows FXServer 38781. The [fixture and capture](../tests/fixtures/onesync-heli-health/)
+cover a zero handle, a server-spawned helicopter, an automobile, and a
+helicopter created and subsequently updated by an admitted ENet peer. The
+update preserves custom body, engine, and gas tank health while changing
+both rotors and all three scales, clearing both boom flags and the body
+explosion flag, and turning the engine off. The output includes both Lua
+entry points and their result counts and types.
+
+Run `cargo test --locked --test resource_lifecycle matches_stock_helicopter_health_defaults -- --exact`
+for the zero-handle comparison. To repeat the connected comparison, start
+the fixture resource in OneSync loopback LAN mode with TCP and UDP sharing
+one port. Use the pinned dictionary on Rust. After `HELI-HEALTH|ready`, set
+`FX_HELI_HEALTH_ADDRESS` to that loopback address and run
+`cargo test --locked drives_heli_health_comparison_peer -- --ignored`.
+Compare the `HELI-HEALTH|` records and the tail rotor deprecation warning
+with the stock capture after removing the stock console prefix and ANSI escapes.
+
+## Aircraft controls and landing gear
+
+The four helicopter control queries read the accepted helicopter control
+node. Pitch, roll, and yaw decode signed magnitudes on a scale from -1 to
+1. Throttle is unsigned on a scale from 0 to 2. `GetLandingGearState`
+reads the optional three-bit helicopter gear state or the three-bit plane
+game-state field. Helicopters without landing gear, other entity types, and
+zero handles return gear state zero. The four control queries return single
+Lua floats and the gear query returns a single Lua integer.
+
+The two thruster throttle queries decode signed 9-bit magnitudes from the
+helicopter control node, with a scale from -1 to 1. The next node update
+retains these values if it omits the optional thruster fields.
+`GetVehicleFlightNozzlePosition` reads an unsigned 8-bit plane control
+field ranging from 0 to 1. A plane control update resets the nozzle to
+zero when the optional field is absent. Each query returns one Lua
+float, including zero for an absent entity or an unrelated entity type.
+
+The [fixture and stock capture](../tests/fixtures/onesync-aircraft-controls/)
+matched all 80 ordered query records and eleven markers between Windows
+FXServer 38781 and Rust with both 13-bit and 16-bit clone IDs. Every query
+checks the named Lua binding and its `Citizen.InvokeNative` hash. The
+fixture covers a zero handle, server-created helicopter, plane, and
+automobile, and both aircraft created and updated by an admitted ENet peer
+with a player clone. The helicopter gear changes from 6 to 0 as the
+optional field disappears. The plane gear changes from 5 to 2. The
+thruster probes cover signed values, retaining those values without an
+optional block, a modified nozzle with reversed throttle, and a nozzle
+reset. Those three queries account for 30 of the records. GTA client
+flight behavior is outside the comparison.
+
+Run `cargo test --locked --test resource_lifecycle matches_stock_aircraft_control_defaults -- --exact`
+for the zero-handle cases. For the connected comparison, stage the fixture
+as the `aircraft_controls` resource in an isolated OneSync loopback LAN
+server with matching TCP and UDP ports. Use the pinned dictionary on Rust.
+After `AIRCRAFT-CONTROL|ready`, set `FX_AIRCRAFT_CONTROLS_ADDRESS` to the
+loopback address and run
+`cargo test --locked drives_aircraft_controls_comparison_peer -- --ignored`.
+Compare the `AIRCRAFT-CONTROL|` lines after removing log prefixes and ANSI
+escapes.
+
+## Aircraft lock-on queries
+
+`GetVehicleHomingLockonState` and `GetVehicleLockOnTarget` read the accepted
+plane game-state node. The target resolves to the current script handle
+for the replicated object ID. A missing target yields zero while the
+mode can remain nonzero. Clearing lock-on resets both fields. The
+decoder follows the negotiated width for the damaged-section mask, the
+broken-section mask, and the target field. Only the low 13 damaged
+section bits index the optional section health values.
+
+Windows FXServer 38781 and Rust matched 13 Lua rows containing 52 named
+and hash results, plus two markers, with one admitted ENet peer each.
+The [fixture and stock capture](../tests/fixtures/onesync-aircraft-lock-on/)
+cover zero, unrelated automobiles, the admitted player's live ped as
+the target, an unallocated ID, resets, and the optional preceding damage
+and rotor fields. Rust matched with 13-bit and 16-bit clone IDs. An
+initial stock driver attempt timed out after the plane creation record.
+The successful replay repeated that identical creation record once.
+GTA V client targeting behavior and older game builds remain unverified.
+
+Start the fixture in OneSync loopback LAN mode as `aircraft_lock_on` on
+both runtimes. Use the pinned dictionary on Rust. After
+`AIRCRAFT-LOCK-ON|ready`, set `FX_AIRCRAFT_LOCK_ON_ADDRESS` to the server's
+loopback address and run
+`cargo test --locked drives_aircraft_lock_on_comparison_peer -- --ignored`.
+Compare the ordered `AIRCRAFT-LOCK-ON|` rows after stripping console
+prefixes and ANSI escapes.
+
+## Ped script task queries
+
+`GetPedScriptTaskCommand`, `GetPedScriptTaskStage`, and
+`GetPedSpecificTaskType` expose the accepted task state of a player or
+ordinary ped by Lua name and hash. Specific task indices range from 0 to 7.
+Before a task node arrives, the valid indices, command, and stage read as
+zero. An accepted task node can clear the command to `0x811e343c`, the stage
+to 3, and the task type to 531. Existing non-ped entities use those same
+no-task values. An out-of-range index returns 531 for an existing entity
+on the tested game build. A zero handle returns zero with the named or
+explicit integer result and `false` with untyped hash dispatch.
+
+Windows FXServer 38781 matched all 153 ordered Lua records with Rust in
+both clone ID widths. An admitted ENet peer created a player clone and an
+ordinary ped clone. The records cover a zero handle, a server-created
+automobile, initial clone defaults, a signed script command and stage 6,
+populated indices 0, 2, and 7, a player update without a task node, and
+explicit clearing for both clone types. The selectors include nil, omitted,
+boolean, float, and a wide integer. GTA V game-side behavior and older
+game builds remain unverified.
+
+Load the fixture resource on loopback. On stock, use
+`+set onesync on +set sv_enforceGameBuild 3889`. On Rust, use `local_game`
+and `local_onesync` with a OneSync dictionary, and run once for each value
+of `local_onesync_extended_ids`. Set `FX_PED_SCRIPT_TASK_ADDRESS` to the
+listener and run
+`cargo test --locked --bin fxserver-rust drives_ped_script_task_comparison_peer -- --ignored --nocapture`.
+The driver compares all Lua receipts against the checked-in reference.
+[Fixture and stock records](../tests/fixtures/ped-script-task-queries/)
+
+## Player wanted-state queries
+
+`GetPlayerFakeWantedLevel`, `GetPlayerWantedLevel`,
+`GetPlayerWantedCentrePosition`, `GetPlayerTimeInPursuit`, and
+`IsPlayerEvadingWantedLevel` read the accepted player wanted-state node
+by Lua name and hash. Missing player clones use zero levels, a zero
+vector, pursuit durations of `-1`, and a false evasion flag. The
+pursuit timer uses the reported difference between current and start
+times, with a zero start yielding zero and a 32-bit wrapped difference
+preserving the signed duration. When a pursuit ends, its duration
+moves to the previous slot and survives later inactive updates.
+The optional selector reads the low byte of a native scalar word.
+The evasion flag can be set independently of the current level.
+`Citizen.ResultAsVector()` returns all three center components.
+
+Windows FXServer 38781 matched all 99 ordered Lua records with Rust in
+both clone ID widths. An admitted ENet peer exercised the pre-clone and
+initial-clone defaults, both levels, signed center coordinates, pursuit
+transitions, wraparound, and nil, Boolean, integer, and floating-point
+selectors. Each row covers the named, untyped hash, and explicit result
+hash forms. The untyped center hash returned false when X was zero even
+with nonzero Y and Z. Older game builds and actual gameplay that
+generates these updates remain unverified.
+
+Load the [fixture resource](../tests/fixtures/player-wanted-queries/)
+on stock in loopback LAN mode with OneSync enabled and build 3889. On
+Rust use `local_game` and `local_onesync` with the OneSync dictionary,
+and repeat with and without `local_onesync_extended_ids`. Set
+`FX_PLAYER_WANTED_ADDRESS` to the active listener after
+`PLAYER-WANTED|ready`, then run
+`cargo test --locked --bin fxserver-rust drives_player_wanted_comparison_peer -- --ignored`.
+The driver compares all receipts against the checked-in reference.
+
+## Entity attachment query
+
+`GetEntityAttachedTo` and hash `0xfe1589f9` return the script handle for
+the current attachment target. Player and NPC peds use the replicated ped
+attachment node. Vehicles and objects use the physical attachment node.
+The accepted attachment survives clone updates that omit its node, and an
+explicit detach clears it. A zero source handle or missing target returns
+zero by name and with `Citizen.ResultAsInteger()`, or boolean false through
+untyped hash dispatch.
+
+The [fixture and stock capture](../tests/fixtures/entity-attachment-query/)
+contain 21 ordered queries and two markers that matched Windows FXServer
+38781 with both Rust clone ID widths. One admitted ENet peer created a
+player, ordinary ped, automobile, and object. The fixture checks each
+entity before attachment, with a live target, after an omitted update,
+with an unallocated target ID, and after detaching. It normalizes the
+runtime's script handle only after checking that it matches the target's
+network ID. Other clone families, older game builds, and GTA V client
+attachment behavior remain unverified.
+
+Start the probe resource on an isolated loopback OneSync LAN server with
+GTA V build 3889. Bind TCP and UDP to the same port and configure the
+pinned dictionary on Rust. After `ENTITY-ATTACHMENT|ready`, set
+`FX_ENTITY_ATTACHMENT_ADDRESS` to the listener and run
+`cargo test --locked drives_entity_attachment_comparison_peer -- --ignored`.
+The driver asserts the ordered query results against the checked-in capture.
+
+## Ped relationship group query
+
+`GetPedRelationshipGroupHash` reads the signed 32-bit relationship-group
+hash from the accepted ped AI node. The following decision-maker hash does
+not affect the query. A node update can set or clear the group, while an
+omitted node keeps the previous value. Before the first AI update, or
+for an unrelated entity or a zero handle, the named binding and typed
+hash call return zero. Untyped hash dispatch returns `false` for zero.
+
+Windows FXServer 38781 and Rust returned the same ten Lua records, with
+three return values per record, and two markers. One admitted ENet peer
+created a player and an ordinary ped. The positive and negative group
+hashes, omitted updates, and explicit clears matched with 13-bit and
+16-bit Rust clone IDs. GTA V client behavior and older game builds
+remain unverified.
+
+Start the [fixture](../tests/fixtures/ped-relationship-group/) in OneSync
+loopback LAN mode as `ped_relationship_probe` with GTA V build 3889. Use
+the pinned dictionary on Rust. Set `FX_PED_RELATIONSHIP_ADDRESS` to the
+listener and run
+`cargo test --locked drives_ped_relationship_comparison_peer -- --ignored`.
+Compare the ordered `PED-RELATIONSHIP|` lines in the separate server
+logs after stripping console prefixes and ANSI codes.
+
 ## Vehicle ownership, repairs, steering, and neon
 
 `HasVehicleBeenOwnedByPlayer`, `GetVehicleTotalRepairs`,
@@ -373,11 +899,51 @@ and neon RGB values 151, 5, and 37. The server polls the accepted clone state
 after the client identifies its vehicle, since steering updates and network
 events can arrive on different ticks. The stock run returned false for all
 four `GetVehicleNeonEnabled` selectors after the client enabled selector 0.
-The selector native remains open.
 
 Run the live client and server resources in the same loopback configuration as
 the vehicle appearance probe, then compare `DETAIL-LIVE` records.
 [Startup and live vehicle detail fixtures](../tests/fixtures/onesync-vehicle-detail/)
+
+## Vehicle headlights, neon selectors, and extras
+
+The Lua bindings and hashes for `GetVehicleHeadlightsColour` (`0xD7147656`),
+`GetVehicleNeonEnabled` (`0x684BDBF2`), and `IsVehicleExtraTurnedOn`
+(`0x042098B5`) follow the Windows FXServer 38781 handlers.
+
+- The headlights handler reads the colour only when the game-state node
+  contains the standard-headlights flag. That branch resets the colour to
+  zero, so both standard and custom headlights return integer zero.
+- The neon handler reads the entity handle in the selector slot. Valid
+  script handles are above the selector range, so all four queries return
+  Lua `false`. The admitted-clone fixture checks that the neon RGB was
+  received before it checks the selectors.
+- The extras query reads the 16-bit disabled-extras mask from the vehicle
+  appearance node. A clear bit at `extraId + 1` returns Lua integer `1`. A
+  set bit returns `false`. The shift wraps at 32 bits on the pinned build.
+  Omission supplies index zero through both Lua entry points. A vehicle
+  without an appearance update starts with a zero mask. The handler
+  reports a clear bit even for extra IDs the vehicle model may lack.
+
+[Stock handlers](https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
+
+Stock and Rust matched 36 Lua query records and four markers across the
+[zero-handle, server-spawn, and admitted-clone fixtures](../tests/fixtures/onesync-vehicle-lights/).
+The clone fixture admitted one loopback ENet peer on each runtime and
+submitted the same automobile with custom headlights colour 5, active
+left and front neon fields, neon RGB 151/5/37, and disabled mask `0x800a`.
+The query covered extras on both sides of the mask and shift boundaries.
+
+To repeat the zero-handle comparison, run
+`cargo test --locked --test resource_lifecycle matches_stock_vehicle_light_defaults -- --exact`.
+For the spawn and clone comparisons, install the chosen fixture as `probe.lua`
+in an ordinary resource with `server_script 'probe.lua'`. Use OneSync in
+loopback LAN mode and the same TCP and UDP port. The Rust server also needs
+the pinned OneSync dictionary. For the clone fixture, wait for
+`LIGHT-CLONE|ready`, set `FX_VEHICLE_LIGHT_ADDRESS` to the server's loopback
+endpoint, and run
+`cargo test --locked drives_vehicle_light_comparison_peer -- --ignored`.
+Compare the records beginning with `LIGHT-SPAWN|` or `LIGHT-CLONE|` against
+the corresponding captures.
 
 ## Client state bag writes
 
@@ -543,3 +1109,69 @@ disconnected. Both runs ended the 12-second observation window without
 a removal event. The fixture measured the notification. Subsequent
 stock vehicle ownership and persistence are outside that measurement.
 [Live mode and loss settings](onesync-wire.md#live-protocol-and-acknowledgment-comparison)
+
+## Request-control filtering per entity
+
+`SetEntityIgnoreRequestControlFilter` and hash `0x9f7f8d36` set an
+entity's exception to `sv_filterRequestControl`. New entities start with
+the exception disabled. The low byte of the second argument determines
+the flag. An omitted or nil value clears it. The zero handle returns Lua
+`false`. A successful call returns the stock integer `0x7fedcafe`.
+Separate named and hash calls with a missing nonzero handle matched
+the stock invalid-entity diagnostic.
+
+An exception bypasses the selected filtering mode and strict bucket
+lockdown for that entity's control requests. It still requires a live
+non-player subject and a matching routing bucket when filtering is
+enabled. Rust also retains its existing recipient ownership and scope
+checks. V2 request forwarding never transfers ownership by itself.
+Filtering mode 1 uses the existing player seat index and the configurable
+settle timer. Modes 2 and 3 include player occupancy checks. Mode 4
+denies requests without the per-entity exception.
+[Pinned setter](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1609-L1618) · [Pinned filter](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L7397-L7541)
+
+Run the same [probe and capture](../tests/fixtures/entity-control-override/)
+with loopback OneSync and the 3889 game build on both servers. Set
+`FX_CONTROL_OVERRIDE_ADDRESS` to the server's loopback address and run
+`cargo test --locked drives_control_override_comparison -- --ignored --nocapture`.
+With two admitted peers, two player clones, and two automobile clones,
+Windows FXServer 38781 and both Rust ID widths matched all 40 rows.
+The rows contain 11 native result records, eight setup acknowledgments,
+and 21 request decisions. The driver verified all 11 relayed packets
+against the original bytes. The decisions cover modes 0, 2, 3, and 4,
+strict lockdown, entity isolation, clearing the exception, player
+clones, and routing buckets. Rust also tests player occupancy, settlement,
+and removal and replacement of a clone. GTA client ownership behavior
+and legacy game-event packets remain unverified.
+
+## Remote synchronized scene permissions
+
+`GetEntityRemoteSyncedScenesAllowed` and `SetEntityRemoteSyncedScenesAllowed`
+use the entity's server-side allowlist value. It starts at zero. The setter
+stores the low byte of the native argument. The getter returns one Lua
+`false` for zero and one integer for a nonzero value. The setter returns one
+`false` for the zero handle and one integer `0x7fedcafe` for a successful
+mutation. The hash handlers preserve requested numeric results. Stock also
+reported an invalid entity error for both named bindings with a nonzero
+missing handle.
+
+A V2 scene start checks every ped and non-ped participant before invoking
+Lua or forwarding. An entity's owner may include it with permission zero.
+An entity owned by another client needs nonzero permission. Unowned and
+missing entities do not require permission. The attachment point and map
+entries are outside the participant check. The four V2 scene events have
+their stock Lua callback payloads, and `CancelEvent()` suppresses forwarding.
+The transport keeps the existing routing-bucket and peer-scope checks.
+[Pinned native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L307-L322) · [Pinned scene event](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L5987-L6220)
+
+Run the same [probe resource and capture](../tests/fixtures/entity-remote-scenes/)
+with loopback OneSync and the 3889 game build on both servers. Set
+`FX_REMOTE_SCENE_ADDRESS` to the server's loopback address and run
+`cargo test --locked drives_remote_scene_comparison -- --ignored --nocapture`.
+The driver admits two ENet peers, creates two player clones and an
+automobile, and compares 24 ordered records from Windows FXServer 38781.
+They cover eight Lua native records, six event callbacks, and ten
+forwarding decisions. The driver also compares five forwarded event bodies
+byte for byte with the original sends. Rust uses the same fixture with
+13- and 16-bit object IDs. GTA animation playback, older game builds, and
+legacy game-event packet handling remain unverified.

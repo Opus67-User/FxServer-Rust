@@ -7,6 +7,30 @@ unsafe extern "C-unwind" {
 use super::{arguments::data_metafield, convars::FloatWordBindings};
 
 const BINDINGS: &[(i64, &str, &str, &str)] = &[
+    (super::resource_scan::HASH, "ScanResourceRoot", "ss", "void"),
+    (
+        super::resources::START_RESOURCE,
+        "StartResource",
+        "s",
+        "int32",
+    ),
+    (
+        super::resources::STOP_RESOURCE,
+        "StopResource",
+        "s",
+        "int32",
+    ),
+    (0x523b_a3da, "DeleteTrain", "n", "void"),
+    (0x0456_e34a, "GetTrainBackwardCarriage", "n", "int32"),
+    (0x0950_70fa, "GetTrainCarriageEngine", "n", "int32"),
+    (0x4b82_85cf, "GetTrainCarriageIndex", "n", "int32"),
+    (0xa492_1ef5, "GetTrainCruiseSpeed", "n", "float"),
+    (0x8daf_79b6, "GetTrainDirection", "n", "int32"),
+    (0x24dc_88d9, "GetTrainForwardCarriage", "n", "int32"),
+    (0x81b5_0033, "GetTrainState", "n", "int32"),
+    (0x09aa_339d, "GetTrainTrackIndex", "n", "int32"),
+    (0xfa93_36e5, "IsTrainCaboose", "n", "int32"),
+    (0x77cc_80dc, "DoesTrainStopAtStations", "n", "int32"),
     (
         super::convar_listeners::ADD_HASH,
         "AddConvarChangeListener",
@@ -14,6 +38,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "int32",
     ),
     (0x3ac9_0869, "DoesEntityExist", "n", "int32"),
+    (0x43f1_5989, "DoesBoatSinkWhenWrecked", "n", "int32"),
+    (0xd5c3_9ee6, "IsBoatAnchoredAndFrozen", "n", "int32"),
+    (0x9049_db44, "IsBoatWrecked", "n", "int32"),
     (0x0b1b_d08d, "GetEntityType", "n", "int32"),
     (0x1647_f1cb, "GetEntityCoords", "n", "vector"),
     (0x8ff4_5b04, "GetEntityRotation", "n", "vector"),
@@ -25,10 +52,27 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xb7f7_0784, "GetEntityScript", "n", "string"),
     (0x5703_7960, "GetVehicleRadioStationIndex", "n", "int32"),
     (0x7dc6_d022, "GetIsVehicleEngineRunning", "n", "int32"),
+    (
+        0x9c9a_3be0,
+        "HasEntityBeenMarkedAsNoLongerNeeded",
+        "n",
+        "int32",
+    ),
     (0xbb34_0d04, "IsVehicleEngineStarting", "n", "int32"),
     (0x483b_013c, "GetVehicleHandbrake", "n", "int32"),
     (0x4047_94ca, "IsPedAPlayer", "n", "int32"),
+    (0x4032_1b83, "GetPedStealthMovement", "n", "int32"),
+    (0xefee_d13c, "IsPedStrafing", "n", "int32"),
+    (0x5ae7_eda2, "IsPedUsingActionMode", "n", "int32"),
+    (0x2586_5633, "IsPedHandcuffed", "n", "int32"),
+    (0xc833_bbe1, "IsPedRagdoll", "n", "int32"),
+    (0xb023_7302, "GetCurrentPedWeapon", "n", "int32"),
+    (0xd240_123e, "GetSelectedPedWeapon", "n", "int32"),
+    (0x7687_6154, "IsFlashLightOn", "n", "int32"),
     (0xafe9_2319, "GetVehiclePedIsIn", "nn", "int32"),
+    (0x57b7_8c17, "GetSeatPedIsUsing", "n", "int32"),
+    (0x3b01_71ee, "IsPedInAnyVehicle", "n", "int32"),
+    (0x7da6_bc83, "IsPedInVehicle", "nn", "int32"),
     (0x388f_de9a, "GetPedInVehicleSeat", "nn", "int32"),
     (0xf7c6_792d, "GetLastPedInVehicleSeat", "nn", "int32"),
     (0x0d72_cef2, "GetVehicleDoorLockStatus", "n", "int32"),
@@ -42,6 +86,19 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x4997_47b6, "GetVehicleNumberPlateTextIndex", "n", "int32"),
     (0xdea4_9773, "GetVehicleHornType", "n", "int32"),
     (0x9963_d5f9, "GetVehicleTotalRepairs", "n", "int32"),
+    (0xd714_7656, "GetVehicleHeadlightsColour", "n", "int32"),
+    (
+        super::entities::VEHICLE_NEON as i64,
+        "GetVehicleNeonEnabled",
+        "nn",
+        "int32",
+    ),
+    (
+        super::entities::VEHICLE_EXTRA as i64,
+        "IsVehicleExtraTurnedOn",
+        "nn",
+        "int32",
+    ),
     (0xe4e8_3a5b, "HasVehicleBeenOwnedByPlayer", "n", "int32"),
     (0x1382_fcea, "GetVehicleSteeringAngle", "n", "float"),
     (0xd7ec_8760, "GetIsVehiclePrimaryColourCustom", "n", "int32"),
@@ -59,17 +116,52 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "nPP",
         "int32",
     ),
+    (0x1944_ac95, "GetHeliPitchControl", "n", "float"),
+    (0x1294_8de9, "GetHeliRollControl", "n", "float"),
+    (0x8e86_238d, "GetHeliThrottleControl", "n", "float"),
+    (0x8fdc_0768, "GetHeliYawControl", "n", "float"),
+    (0x1c93_9e87, "GetThrusterSideRcsThrottle", "n", "float"),
+    (0x94e2_4c96, "GetThrusterThrottle", "n", "float"),
+    (0xad40_ad55, "GetVehicleFlightNozzlePosition", "n", "float"),
+    (0xfbde_9fd8, "GetVehicleHomingLockonState", "n", "int32"),
+    (0x4a55_7117, "GetVehicleLockOnTarget", "n", "int32"),
+    (0xa6f0_2670, "GetLandingGearState", "n", "int32"),
+    (0xfe15_89f9, "GetEntityAttachedTo", "n", "int32"),
     (0x8e32_22b7, "GetEntityHealth", "n", "int32"),
     (0xc7ae_6aa1, "GetEntityMaxHealth", "n", "int32"),
+    (0x354f_283c, "GetPedRelationshipGroupHash", "n", "int32"),
     (0xa45b_6c8d, "GetPedMaxHealth", "n", "int32"),
     (0x2ce3_11a7, "GetPedArmour", "n", "int32"),
+    (0x084f_e084, "GetPedScriptTaskCommand", "n", "int32"),
+    (0x44b0_e5e2, "GetPedScriptTaskStage", "n", "int32"),
+    (0x7f45_63d3, "GetPedSpecificTaskType", "nn", "int32"),
     (0x6345_8c27, "GetPedCauseOfDeath", "n", "int32"),
     (0x535d_b43f, "GetPedSourceOfDamage", "n", "int32"),
     (0x84ad_f9eb, "GetPedSourceOfDeath", "n", "int32"),
     (0x8880_038a, "GetVehicleEngineHealth", "n", "float"),
     (0xe415_95ce, "GetVehiclePetrolTankHealth", "n", "float"),
     (0x2b2f_cc28, "GetVehicleBodyHealth", "n", "float"),
+    (0xa886_495d, "GetHeliBodyHealth", "n", "int32"),
+    (0xa0fa_0354, "GetHeliEngineHealth", "n", "int32"),
+    (0xd4ec_7858, "GetHeliGasTankHealth", "n", "int32"),
+    (0xf01e_2aab, "GetHeliMainRotorHealth", "n", "float"),
+    (0x33ee_6e2b, "GetHeliRearRotorHealth", "n", "float"),
+    (0xa41b_c13d, "GetHeliTailRotorHealth", "n", "float"),
+    (0x0c37_d668, "GetHeliMainRotorDamageScale", "n", "float"),
+    (0xc401_61e2, "GetHeliRearRotorDamageScale", "n", "float"),
+    (0x2223_9130, "GetHeliTailRotorDamageScale", "n", "float"),
+    (
+        0x82af_c0a3,
+        "GetHeliDisableExplodeFromBodyDamage",
+        "n",
+        "int32",
+    ),
+    (0x3efe_38d1, "GetIsHeliEngineRunning", "n", "int32"),
+    (0x23e4_6bd7, "IsHeliTailBoomBreakable", "n", "int32"),
+    (0x2c59_f987, "IsHeliTailBoomBroken", "n", "int32"),
     (0x48c8_0210, "IsVehicleTyreBurst", "nnn", "int32"),
+    (0xb8af_3137, "HasVehicleBeenDamagedByBullets", "n", "int32"),
+    (0xac4e_f23d, "IsVehicleWindowIntact", "nn", "int32"),
     (0xc14c_9b6b, "GetEntityVelocity", "n", "vector"),
     (0x9bf8_a73f, "GetEntityRotationVelocity", "n", "vector"),
     (0x9e1e_4798, "GetEntitySpeed", "n", "float"),
@@ -79,13 +171,127 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xa273_060e, "GetVehicleType", "n", "string"),
     (0xb858_4fef, "GetAllPeds", "", "object"),
     (0x3321_69f5, "GetAllVehicles", "", "object"),
+    (
+        super::entities::ENTITIES_IN_RADIUS as i64,
+        "GetEntitiesInRadius",
+        "nnnnnnsn",
+        "object",
+    ),
+    (0x6886_c3fe, "GetAllObjects", "", "object"),
     (0x2b9d_4f50, "GetGamePool", "s", "object"),
     (0xd4be_f069, "GetRegisteredCommands", "", "object"),
     (0x9762_8584, "GetResourceCommands", "s", "object"),
     (0x78d8_64c7, "GetStateBagKeys", "s", "object"),
     (0x637f_4c75, "GetStateBagValue", "ss", "object"),
     (0xed4b_0486, "GetEntityRoutingBucket", "n", "int32"),
+    (
+        0x9f7f_8d36,
+        "SetEntityIgnoreRequestControlFilter",
+        "nn",
+        "void",
+    ),
+    (
+        0x91b3_8fb6,
+        "GetEntityRemoteSyncedScenesAllowed",
+        "n",
+        "int32",
+    ),
+    (
+        0xd3fc_9d88,
+        "SetEntityRemoteSyncedScenesAllowed",
+        "nn",
+        "void",
+    ),
     (0x6e31_e993, "GetPlayerPed", "s", "int32"),
+    (
+        super::players::CAMERA_ROTATION_HASH,
+        "GetPlayerCameraRotation",
+        "s",
+        "vector",
+    ),
+    (
+        super::players::FOCUS_POSITION_HASH,
+        "GetPlayerFocusPos",
+        "s",
+        "vector",
+    ),
+    (
+        super::players::VOICE_PROXIMITY_HASH,
+        "NetworkGetVoiceProximityOverrideForPlayer",
+        "s",
+        "vector",
+    ),
+    (
+        super::players::INVINCIBLE_HASH,
+        "GetPlayerInvincible",
+        "s",
+        "int32",
+    ),
+    (
+        super::players::MAX_ARMOUR_HASH,
+        "GetPlayerMaxArmour",
+        "s",
+        "int32",
+    ),
+    (
+        super::players::MAX_HEALTH_HASH,
+        "GetPlayerMaxHealth",
+        "s",
+        "int32",
+    ),
+    (
+        super::players::AIR_DRAG_HASH,
+        "GetAirDragMultiplierForPlayersVehicle",
+        "s",
+        "float",
+    ),
+    (
+        super::players::MELEE_DAMAGE_HASH,
+        "GetPlayerMeleeWeaponDamageModifier",
+        "s",
+        "float",
+    ),
+    (
+        super::players::WEAPON_DAMAGE_HASH,
+        "GetPlayerWeaponDamageModifier",
+        "s",
+        "float",
+    ),
+    (
+        super::players::WEAPON_DEFENSE_HASH,
+        "GetPlayerWeaponDefenseModifier",
+        "s",
+        "float",
+    ),
+    (
+        super::players::WEAPON_DEFENSE_SECONDARY_HASH,
+        "GetPlayerWeaponDefenseModifier_2",
+        "s",
+        "float",
+    ),
+    (
+        super::players::SUPER_JUMP_HASH,
+        "IsPlayerUsingSuperJump",
+        "s",
+        "int32",
+    ),
+    (
+        super::players::FREE_CAMERA_HASH,
+        "IsPlayerInFreeCamMode",
+        "s",
+        "int32",
+    ),
+    (super::players::TEAM_HASH, "GetPlayerTeam", "s", "int32"),
+    (0x0098_d244, "GetPlayerFakeWantedLevel", "s", "int32"),
+    (0xbdcd_d163, "GetPlayerWantedLevel", "s", "int32"),
+    (0x7ade_63e1, "GetPlayerTimeInPursuit", "sn", "int32"),
+    (0x89a3_881a, "IsPlayerEvadingWantedLevel", "s", "int32"),
+    (0x821f_2d2c, "GetPlayerWantedCentrePosition", "s", "vector"),
+    (0xd17a_fcd8, "SetPlayerControl", "snn", "void"),
+    (0xdfb9_a2a2, "SetPlayerInvincible", "sn", "void"),
+    (0x774a_4c54, "SetPlayerModel", "sn", "void"),
+    (0xb7a0_914b, "SetPlayerWantedLevel", "snn", "void"),
+    (0x54ea_5bcc, "ClearPlayerWantedLevel", "s", "void"),
     (0x5244_1c34, "GetPlayerRoutingBucket", "s", "int32"),
     (0x526f_ee31, "NetworkGetEntityOwner", "n", "int32"),
     (0x1e54_6224, "NetworkGetFirstEntityOwner", "n", "int32"),
@@ -117,7 +323,96 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "void",
     ),
     (0xa23f_e32c, "SetPedHairTint", "nnn", "void"),
+    (0x2d23_d743, "ClearPedProp", "nn", "void"),
+    (0xd4f7_b05c, "SetPedComponentVariation", "nnnnn", "void"),
+    (0xc866_a984, "SetPedDefaultComponentVariation", "n", "void"),
+    (0xec09_db1b, "SetPedEyeColor", "nn", "void"),
+    (0x6c8d_4458, "SetPedFaceFeature", "nnn", "void"),
+    (0x6074_6b88, "SetPedHeadBlendData", "nnnnnnnnnnn", "void"),
+    (0xd28d_ba90, "SetPedHeadOverlay", "nnnn", "void"),
+    (0x7893_5a27, "SetPedHeadOverlayColor", "nnnnn", "void"),
+    (0x0829_f2e2, "SetPedPropIndex", "nnnnn", "void"),
+    (0x4111_ba46, "SetPedRandomComponentVariation", "nn", "void"),
+    (0xe331_8e0e, "SetPedRandomProps", "n", "void"),
+    (0x3e1e_286d, "GiveWeaponComponentToPed", "nnn", "void"),
+    (0xc4d8_8a85, "GiveWeaponToPed", "nnnnn", "void"),
+    (0xa44c_e817, "RemoveAllPedWeapons", "nn", "void"),
+    (0x412a_a00d, "RemoveWeaponComponentFromPed", "nnn", "void"),
+    (0x9c37_f220, "RemoveWeaponFromPed", "nn", "void"),
+    (0xb827_8882, "SetCurrentPedWeapon", "nnn", "void"),
+    (0xbf90_df1a, "SetPedAmmo", "nnn", "void"),
+    (0xde33_16ab, "ClearPedTasks", "n", "void"),
+    (0xbc04_5625, "ClearPedTasksImmediately", "n", "void"),
+    (0xa635_f451, "ClearPedSecondaryTask", "n", "void"),
+    (0x4e3a_0cc4, "SetPedArmour", "nn", "void"),
+    (0xcf13_84c4, "SetPedCanRagdoll", "nn", "void"),
+    (0x9cfb_e10d, "SetPedConfigFlag", "nnn", "void"),
+    (0xcff6_ff66, "SetPedResetFlag", "nnn", "void"),
+    (0x0750_0c79, "SetPedIntoVehicle", "nnn", "void"),
+    (0x65d4_a35d, "TaskWarpPedIntoVehicle", "nnn", "void"),
+    (0xb868_9b4e, "TaskEnterVehicle", "nnnnnnn", "void"),
+    (0xdbdd_79fa, "TaskLeaveAnyVehicle", "nnn", "void"),
+    (0x7b11_41c6, "TaskLeaveVehicle", "nnn", "void"),
+    (0xc197_1f30, "TaskEveryoneLeaveVehicle", "n", "void"),
+    (0xc1c0_855a, "ApplyForceToEntity", "nnnnnnnnnnnnnn", "void"),
+    (0x83cb_5052, "SetPedToRagdoll", "nnnnnnn", "void"),
+    (
+        0xfa12_e286,
+        "SetPedToRagdollWithFall",
+        "nnnnnnnnnnnnnn",
+        "void",
+    ),
+    (0x80a9_e7a7, "TaskGoStraightToCoord", "nnnnnnnn", "void"),
+    (0xf91d_f93b, "TaskGoToCoordAnyMeans", "nnnnnnnnn", "void"),
+    (0x3748_27c2, "TaskGoToEntity", "nnnnnnn", "void"),
+    (0x8dcc_19c5, "TaskHandsUp", "nnnnn", "void"),
+    (0xcb0d_8932, "TaskCombatPed", "nnnn", "void"),
+    (0x2b84_d1c4, "TaskDriveBy", "nnnnnnnnnn", "void"),
+    (0x8a63_2bd8, "TaskReactAndFleePed", "nn", "void"),
+    (0x601c_22e3, "TaskShootAtCoord", "nnnnnn", "void"),
+    (0xac06_31c9, "TaskShootAtEntity", "nnnn", "void"),
+    (0x2487_7d84, "SetVehicleAlarm", "nn", "void"),
+    (0x920c_2517, "SetVehicleBodyHealth", "nn", "void"),
+    (0xa557_aead, "SetVehicleColourCombination", "nn", "void"),
+    (0x57f2_4253, "SetVehicleColours", "nnn", "void"),
+    (0x8df9_f9bc, "SetVehicleCustomPrimaryColour", "nnnn", "void"),
+    (
+        0x9d77_259e,
+        "SetVehicleCustomSecondaryColour",
+        "nnnn",
+        "void",
+    ),
+    (0x2b39_128b, "SetVehicleDirtLevel", "nn", "void"),
+    (0x8147_fea7, "SetVehicleDoorBroken", "nnn", "void"),
+    (0x4cdd_35d0, "SetVehicleDoorsLocked", "nn", "void"),
+    (
+        super::entity_rpc::VEHICLE_PLATE_HASH,
+        "SetVehicleNumberPlateText",
+        "ns",
+        "void",
+    ),
+    (
+        super::entity_rpc::PLAY_ANIMATION_HASH,
+        "TaskPlayAnim",
+        "nssnnnnnnnn",
+        "void",
+    ),
+    (
+        super::entity_rpc::PLAY_ADVANCED_ANIMATION_HASH,
+        "TaskPlayAnimAdvanced",
+        "nssnnnnnnnnnnnnn",
+        "void",
+    ),
     (0x6228_f159, "AddBlipForArea", "nnnnn", "int32"),
+    (0xc6f4_3d0e, "AddBlipForCoord", "nnn", "int32"),
+    (0x3082_2554, "AddBlipForEntity", "n", "int32"),
+    (0x4626_756c, "AddBlipForRadius", "nnnn", "int32"),
+    (0x72ff_2e73, "GetBlipSprite", "n", "int32"),
+    (0x8dbb_b0b9, "SetBlipSprite", "nn", "void"),
+    (0xd8c3_c1cd, "RemoveBlip", "P", "void"),
+    (0x2f7a_a05c, "CreateObject", "nnnnnnn", "int32"),
+    (0x0389_ef71, "CreatePed", "nnnnnnnn", "int32"),
+    (0x3000_f092, "CreatePedInsideVehicle", "nnnnnn", "int32"),
     (0xdd75_460a, "CreateVehicle", "nnnnnnn", "int32"),
     (
         super::state_bags::ADD_HANDLER,
@@ -172,6 +467,7 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0xe8ea_a18b, "GetGameName", "", "string"),
     (0xa4ea_0691, "GetGameTimer", "", "int64"),
     (0x98ef_f6f1, "GetHashKey", "s", "int32"),
+    (super::players::HOST_ID_HASH, "GetHostId", "", "string"),
     (0x9f1c_4383, "GetInstanceId", "", "int32"),
     (0x4d52_fe5b, "GetInvokingResource", "", "string"),
     (
@@ -238,7 +534,20 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "int32",
     ),
     (0x406b_4b20, "GetPlayerName", "s", "string"),
+    (super::players::DROP_PLAYER_HASH, "DropPlayer", "ss", "void"),
+    (
+        super::players::SET_PLAYER_NAME_HASH,
+        "SetPlayerName",
+        "ss",
+        "int32",
+    ),
     (super::players::PING_HASH, "GetPlayerPing", "s", "int32"),
+    (
+        super::players::PEER_STATISTICS_HASH,
+        "GetPlayerPeerStatistics",
+        "sn",
+        "int32",
+    ),
     (
         super::players::TIME_ONLINE_HASH,
         "GetPlayerTimeOnline",
@@ -252,6 +561,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x964b_ab1d, "GetResourceMetadata", "ssn", "string"),
     (0x61dc_f017, "GetResourcePath", "s", "string"),
     (0x4039_b485, "GetResourceState", "s", "string"),
+    (
+        super::resources::TICK_HASH,
+        "ScheduleResourceTick",
+        "s",
+        "void",
+    ),
     (0xaaeb_581a, "IsColshapeCircle", "n", "int32"),
     (0x7ebb_9929, "IsAceAllowed", "s", "int32"),
     (0xdeda_e23d, "IsPlayerAceAllowed", "ss", "int32"),
@@ -268,6 +583,12 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x1d5d_50c2, "MumbleIsPlayerMuted", "n", "int32"),
     (0xcc6c_2eb1, "MumbleSetPlayerMuted", "nn", "void"),
     (0x76a9_ee1f, "LoadResourceFile", "ss", "string"),
+    (
+        super::resource_files::REGISTER_ASSET,
+        "RegisterResourceAsset",
+        "ss",
+        "string",
+    ),
     (0xd233_a168, "RegisterResourceAsEventHandler", "s", "void"),
     (
         super::administration::REGISTER,
@@ -312,6 +633,9 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
 pub(in crate::scripting) fn supports_hash(hash: u64) -> bool {
     i64::try_from(hash).is_ok_and(|hash| {
         BINDINGS.iter().any(|binding| binding.0 == hash)
+            || super::deprecated_commerce::BINDINGS
+                .iter()
+                .any(|binding| binding.0 == hash)
             || super::entities::VEHICLE_COLOURS
                 .iter()
                 .any(|binding| i64::from(binding.0) == hash)
@@ -339,7 +663,12 @@ pub(super) fn register(
     let colour_bindings = super::entities::VEHICLE_COLOURS
         .iter()
         .map(|&(hash, name, args, _)| (i64::from(hash), name, args, "void"));
-    for (hash, name, argument_types, result_type) in BINDINGS.iter().copied().chain(colour_bindings)
+    for (hash, name, argument_types, result_type) in
+        BINDINGS.iter().copied().chain(colour_bindings).chain(
+            super::deprecated_commerce::BINDINGS
+                .iter()
+                .map(|(hash, name, args, _)| (*hash, *name, *args, "int32")),
+        )
     {
         let binding = if result_type == "float_bits" {
             float_word.wrapped.clone()
@@ -431,8 +760,11 @@ mod tests {
         let catalog = ResourceCatalog::discover(&config.resources_dir)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
         let resource = runtime
+            .lifecycle
             .resources
+            .borrow()
             .first()
+            .cloned()
             .context("hash probe did not start")?;
         let lua = &resource._lua;
         ensure!(
@@ -492,8 +824,11 @@ mod tests {
         let catalog = ResourceCatalog::discover(&config.resources_dir)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
         let resource = runtime
+            .lifecycle
             .resources
+            .borrow()
             .first()
+            .cloned()
             .context("extended hash probe did not start")?;
         ensure!(
             resource

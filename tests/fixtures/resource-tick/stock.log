@@ -1,0 +1,11 @@
+SCHED-TICK|missing.name|1|boolean=false
+SCHED-TICK|missing.hash|1|boolean=false
+SCHED-TICK|nil.name|1|native 00000000b88a73ad: Argument at index 0 was null.
+SCHED-TICK|nil.hash|1|native 00000000b88a73ad: Argument at index 0 was null.
+SCHED-TICK|self.name|1|boolean=false
+SCHED-TICK|self.immediate|false
+SCHED-TICK|other.hash|1|boolean=false
+SCHED-TICK|target.immediate|waiting
+SCHED-TICK|self.later|true
+SCHED-TICK|target.later|done
+SCHED-TICK|done

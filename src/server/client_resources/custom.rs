@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
@@ -20,13 +21,36 @@ const MAX_FILES: usize = 4096;
 const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Default)]
-pub(crate) struct CustomResources(Vec<(String, Arc<Resource>)>);
+pub(crate) struct CustomResources {
+    packages: Vec<(String, Arc<Resource>)>,
+    streams: BTreeMap<String, Arc<Streams>>,
+    stream_revision: u64,
+}
 
 struct Resource {
     archive: Bytes,
-    streams: BTreeMap<String, Bytes>,
     configuration: Value,
     file_bytes: usize,
+}
+
+#[derive(Clone, Default)]
+struct Streams {
+    entries: BTreeMap<String, StreamFile>,
+    file_bytes: usize,
+}
+
+#[derive(Clone)]
+struct StreamFile {
+    bytes: Bytes,
+    hash: String,
+    header: Option<ResourceHeader>,
+}
+
+#[derive(Clone, Copy)]
+struct ResourceHeader {
+    version: u32,
+    virtual_pages: u32,
+    physical_pages: u32,
 }
 
 impl CustomResources {
@@ -38,41 +62,95 @@ impl CustomResources {
         {
             return Ok(());
         }
-        let used = self
-            .0
-            .iter()
-            .map(|(_, resource)| resource.file_bytes)
-            .sum::<usize>();
-        let resource = build(name, definition, MAX_RESOURCE_BYTES - used)
+        let streams = self
+            .streams
+            .get(name)
+            .map_or_else(Streams::default, |files| files.as_ref().clone());
+        let (resource, streams) = build(name, definition, streams, self.remaining())
             .with_context(|| format!("could not package client resource {name:?}"))?;
-        self.0.push((name.to_owned(), Arc::new(resource)));
+        self.packages.push((name.to_owned(), Arc::new(resource)));
+        if !streams.entries.is_empty() {
+            self.streams.insert(name.to_owned(), Arc::new(streams));
+        }
         Ok(())
     }
 
     pub(crate) fn stop(&mut self, name: &str) {
-        self.0.retain(|(active, _)| active != name);
+        self.packages.retain(|(active, _)| active != name);
+        if self.streams.remove(name).is_some() {
+            self.stream_revision = self.stream_revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn stream_revision(&self) -> u64 {
+        self.stream_revision
+    }
+
+    pub(crate) fn register_asset(&mut self, name: &str, root: &Path, path: &Path) -> Result<Value> {
+        ensure!(
+            !path.to_string_lossy().contains(".stream_raw"),
+            "stream header sidecars cannot be registered"
+        );
+        let file_name = stream_name(path)?;
+        let existing = self.streams.get(name);
+        let duplicate = existing.and_then(|files| files.entries.get(file_name));
+        let mut budget = if duplicate.is_some() {
+            MAX_FILE_BYTES
+        } else {
+            ensure!(
+                existing.is_none_or(|files| files.entries.len() < MAX_FILES),
+                "too many stream files"
+            );
+            self.remaining()
+        };
+        let file = StreamFile::read(root, path, &mut budget)?;
+        if let Some(duplicate) = duplicate {
+            return Ok(duplicate.cache());
+        }
+        let cache = file.cache();
+        let streams = Arc::make_mut(self.streams.entry(name.to_owned()).or_default());
+        streams.file_bytes += file.bytes.len();
+        streams.entries.insert(file_name.to_owned(), file);
+        self.stream_revision = self.stream_revision.wrapping_add(1);
+        Ok(cache)
     }
 
     pub(super) fn configuration<'a>(
         &'a self,
         requested: &'a [&str],
     ) -> impl Iterator<Item = Value> + 'a {
-        self.0
+        self.packages
             .iter()
             .filter(move |(name, _)| requested.is_empty() || requested.contains(&name.as_str()))
             .map(|(_, resource)| resource.configuration.clone())
     }
 
     pub(super) fn download(&self, name: &str, file: &str) -> Option<Bytes> {
-        let (_, resource) = self.0.iter().find(|(active, _)| active == name)?;
-        if file == ARCHIVE_NAME {
+        if file == ARCHIVE_NAME
+            && let Some((_, resource)) = self.packages.iter().find(|(active, _)| active == name)
+        {
             return Some(resource.archive.clone());
         }
-        resource.streams.get(file).cloned()
+        let entry = self.streams.get(name)?.entries.get(file)?;
+        Some(entry.bytes.clone())
+    }
+
+    fn remaining(&self) -> usize {
+        let archives = self
+            .packages
+            .iter()
+            .map(|(_, resource)| resource.file_bytes);
+        let streams = self.streams.values().map(|streams| streams.file_bytes);
+        MAX_RESOURCE_BYTES - archives.chain(streams).sum::<usize>()
     }
 }
 
-fn build(name: &str, definition: &ResourceDefinition, budget: usize) -> Result<Resource> {
+fn build(
+    name: &str,
+    definition: &ResourceDefinition,
+    mut streams: Streams,
+    budget: usize,
+) -> Result<(Resource, Streams)> {
     let root = &definition.root;
     let mut remaining = budget;
     let mut candidates = Vec::new();
@@ -84,22 +162,23 @@ fn build(name: &str, definition: &ResourceDefinition, budget: usize) -> Result<R
         b"map",
     ];
     candidates.sort();
-    let mut streams = BTreeMap::new();
-    let mut stream_configuration = BTreeMap::new();
     let mut stream_names = BTreeSet::new();
+    let mut stream_configuration = BTreeMap::new();
     for path in candidates {
-        let file = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("invalid stream file name")?;
+        let file = stream_name(&path)?;
         ensure!(
             stream_names.insert(file.to_ascii_lowercase()),
             "duplicate stream file {file:?}"
         );
-        let bytes = checked_read(root, &path, &mut remaining)?;
-        stream_configuration.insert(file.to_owned(), stream_entry(&bytes)?);
-        streams.insert(file.to_owned(), Bytes::from(bytes));
+        if !streams.entries.contains_key(file) {
+            ensure!(streams.entries.len() < MAX_FILES, "too many stream files");
+            let entry = StreamFile::read(root, &path, &mut remaining)?;
+            streams.file_bytes += entry.bytes.len();
+            streams.entries.insert(file.to_owned(), entry);
+        }
+        stream_configuration.insert(file.to_owned(), streams.entries[file].configuration());
     }
+    let archive_budget = remaining;
 
     let manifest = if definition.metadata.entries(b"is_cfxv2").is_empty() {
         "__resource.lua"
@@ -134,21 +213,23 @@ fn build(name: &str, definition: &ResourceDefinition, budget: usize) -> Result<R
             checked_read(root, &root.join(path), &mut remaining)?,
         );
     }
-    let (archive, hash) = package(
+    let (archive, archive_hash) = package(
         files
             .iter()
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
     );
-    Ok(Resource {
-        archive,
+    Ok((
+        Resource {
+            archive,
+            configuration: json!({
+                "name": name,
+                "files": { (ARCHIVE_NAME): archive_hash },
+                "streamFiles": stream_configuration,
+            }),
+            file_bytes: archive_budget - remaining,
+        },
         streams,
-        configuration: json!({
-            "name": name,
-            "files": { (ARCHIVE_NAME): hash },
-            "streamFiles": stream_configuration,
-        }),
-        file_bytes: budget - remaining,
-    })
+    ))
 }
 
 fn find_streams(
@@ -197,13 +278,27 @@ fn stream_extension(path: &Path) -> bool {
         })
 }
 
-fn checked_read(root: &Path, path: &Path, remaining: &mut usize) -> Result<Vec<u8>> {
+fn stream_name(path: &Path) -> Result<&str> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .context("invalid stream file name")
+}
+
+fn checked_open(root: &Path, path: &Path) -> Result<fs::File> {
     let resolved = path
         .canonicalize()
         .with_context(|| format!("could not resolve {}", path.display()))?;
     ensure!(resolved.starts_with(root), "file is outside its resource");
+    ensure!(
+        resolved.metadata()?.is_file(),
+        "not a regular resource file"
+    );
+    Ok(fs::File::open(resolved)?)
+}
+
+fn checked_read(root: &Path, path: &Path, remaining: &mut usize) -> Result<Vec<u8>> {
     let limit = MAX_FILE_BYTES.min(*remaining);
-    let file = fs::File::open(&resolved)?;
+    let file = checked_open(root, path)?;
     let metadata = file.metadata()?;
     ensure!(
         metadata.is_file() && metadata.len() <= limit as u64,
@@ -220,26 +315,98 @@ fn checked_read(root: &Path, path: &Path, remaining: &mut usize) -> Result<Vec<u
     Ok(bytes)
 }
 
-fn stream_entry(bytes: &[u8]) -> Result<Value> {
-    let hash = sha1_hex(bytes);
-    let mut entry =
-        json!({ "size": bytes.len(), "hash": hash, "rscFlags": bytes.len(), "rscVersion": 0 });
-    if bytes.starts_with(b"RSC7") {
-        let header = bytes.get(..16).context("truncated RSC7 header")?;
-        let value =
-            |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
-        entry["rscVersion"] = value(4).into();
-        entry["e"] = false.into();
-        entry["rscPagesVirtual"] = value(8).into();
-        entry["rscPagesPhysical"] = value(12).into();
+impl StreamFile {
+    fn read(root: &Path, path: &Path, budget: &mut usize) -> Result<Self> {
+        let bytes = checked_read(root, path, budget)?;
+        let mut raw_path = OsString::from(path.as_os_str());
+        raw_path.push(".stream_raw");
+        let raw_path = Path::new(&raw_path);
+        let header = match fs::symlink_metadata(raw_path) {
+            Ok(_) => {
+                let mut header = Vec::new();
+                checked_open(root, raw_path)?
+                    .take(16)
+                    .read_to_end(&mut header)?;
+                ResourceHeader::parse(&header)?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => ResourceHeader::parse(&bytes)?,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self {
+            hash: sha1_hex(&bytes),
+            bytes: Bytes::from(bytes),
+            header,
+        })
     }
-    Ok(entry)
+
+    fn cache(&self) -> Value {
+        json!({
+            "hash": &self.hash,
+            "isResource": self.header.is_some(),
+            "rscPagesPhysical": self.header.map_or(0, |header| header.physical_pages),
+            "rscPagesVirtual": self.header.map_or(0, |header| header.virtual_pages),
+            "rscVersion": self.header.map_or(0, |header| header.version),
+            "size": self.bytes.len(),
+        })
+    }
+
+    fn configuration(&self) -> Value {
+        let size = self.bytes.len();
+        let mut entry =
+            json!({ "size": size, "hash": &self.hash, "rscFlags": size, "rscVersion": 0 });
+        if let Some(header) = self.header {
+            entry["rscVersion"] = header.version.into();
+            entry["e"] = false.into();
+            entry["rscPagesVirtual"] = header.virtual_pages.into();
+            entry["rscPagesPhysical"] = header.physical_pages.into();
+        }
+        entry
+    }
+}
+
+impl ResourceHeader {
+    fn parse(bytes: &[u8]) -> Result<Option<Self>> {
+        let Some(magic @ (b"RSC7" | b"RSC8" | b"RSC\x05")) = bytes.first_chunk::<4>() else {
+            return Ok(None);
+        };
+        let data = bytes.get(..16).context("truncated resource header")?;
+        let fields = data.as_chunks::<4>().0;
+        let version = u32::from_le_bytes(fields[1]);
+        Ok(Some(Self {
+            version,
+            virtual_pages: u32::from_le_bytes(fields[2]),
+            physical_pages: if magic == b"RSC\x05" {
+                version
+            } else {
+                u32::from_le_bytes(fields[3])
+            },
+        }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::resources::ResourceCatalog;
+
+    #[test]
+    fn refuses_outside_paths_and_oversized_registrations() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("assets");
+        fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
+        let outside = root.join("../outside.data");
+        fs::write(&outside, b"outside")?;
+        let oversized = root.join("large.data");
+        fs::File::create(&oversized)?.set_len(MAX_FILE_BYTES as u64 + 1)?;
+        let mut custom = CustomResources::default();
+        assert!(custom.register_asset("assets", &root, &outside).is_err());
+        assert!(custom.register_asset("assets", &root, &oversized).is_err());
+        assert_eq!(custom.stream_revision(), 0);
+        assert!(custom.download("assets", "outside.data").is_none());
+        assert!(custom.download("assets", "large.data").is_none());
+        Ok(())
+    }
 
     #[test]
     fn packages_client_scripts_without_streamed_assets() -> Result<()> {

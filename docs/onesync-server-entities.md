@@ -105,3 +105,199 @@ Pinned references are [vehicle setters](https://github.com/citizenfx/fivem/blob/
 [vehicle tree definitions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h),
 [entity setters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp),
 and [server clone management](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp).
+
+## Object and ped creation
+
+Windows FXServer 38781 creates `CreatePed` peds on the server even when
+no clients are connected. The ped is immediately available by handle
+with the supplied model, position, heading, and resource, mission
+population type, and no owner. The Windows handler ignores ped type and
+network flags. Rust uses the ped clone schema for creation, sector
+position, orientation, and script information.
+
+`CreateObject` dispatches a reliable creation RPC to the client whose
+focus is closest in three dimensions. `CreatePedInsideVehicle` uses an
+admitted client with a player ped and translates the supplied vehicle
+handle to its network ID or to its pending creation token. Rust selects
+the lowest player source when equivalent candidates exist. Both
+client-assisted calls return a temporary script handle before the
+corresponding clone arrives. The clone's token resolves that handle
+when the clone type and selected peer match. Rust shares the 15-second
+pending reservation limit with `CreateVehicle`. When there is no
+eligible client for `CreateObject` or the vehicle argument to
+`CreatePedInsideVehicle` is invalid, the named function returns integer
+zero and the untyped hash call returns `false`.
+
+The [loopback fixture](../tests/fixtures/onesync-entity-creation/) matched
+six normalized Lua records and the startup marker on stock FXServer
+38781 and Rust. It compares immediate ped state through the named and
+hash paths, failure results, pending handle existence, and final network
+IDs, types, and owners. The existing `DoesEntityExist` result is
+normalized from stock integer `1` and Rust boolean `true`. Before clone
+creation the two servers both rejected a network-ID lookup of a pending
+handle. Both creation RPC payloads matched after ignoring opaque
+creation token values. The client with the player ped received both RPCs,
+and the second admitted peer without a ped received neither.
+Stock used 16-bit clone IDs. Rust passed at both 13 and 16 bits.
+Separate Rust tests cover focus altitude, wrong-owner and wrong-type
+clones, and server-generated ped creation and update data. GTA V
+rendering, object model Z adjustment, and seating behavior remain open.
+
+Install the fixture as the `entity_create_probe` resource, ensure it at
+startup, and allow two loopback connections in GTA V build 3889 mode.
+For Rust, enable local game and OneSync with its compression dictionary
+and run once with each `local_onesync_extended_ids` setting.
+
+```powershell
+$env:FX_ENTITY_CREATION_ADDRESS = '127.0.0.1:46588'
+cargo test --locked drives_entity_creation_comparison_peer -- --ignored --nocapture
+```
+
+Compare the captured `ENTITY-CREATE` lines with the fixture's
+`expected.log` and confirm the test's `ENTITY-CREATION-WIRE` summary.
+
+## Train state queries
+
+The ten train queries read the GTA V build 3889 train state node from
+type-13 clones. `GetTrainCarriageEngine`, `GetTrainBackwardCarriage`, and
+`GetTrainForwardCarriage` resolve network IDs to current script handles.
+The engine has no forward result and the caboose has no backward result,
+even when those links are present in its node. Missing links return zero
+through the named wrappers. Before a train receives its first state node,
+its scalar fields use their default values. Named cruise speed returns a
+float and untyped hash calls return its native integer word. Truthy flag
+results return the Lua integer `1`.
+
+Windows FXServer 38781 and Rust returned the same 100 ordered Lua results
+with one admitted ENet peer each. The fixture covered a missing handle,
+engine, caboose, a train without its state node, and a replicated update.
+It compared both named and hash calls, including link resolution, positive
+and negative cruise speed, and changes to direction and station stopping.
+The fixture logs link results as network IDs to compare script handles
+allocated independently by each server. Rust matched with both 13-bit and
+16-bit clone IDs. GTA V client behavior and train chain migration remain open.
+
+Install the [`native_train_state` fixture](../tests/fixtures/onesync-train-state/native_train_state/)
+on both servers and use GTA V build 3889 with OneSync enabled. Use LAN mode
+on stock. Bind TCP and UDP to the same loopback port on each runtime. The
+driver uses the clone ID width advertised during admission. Compare the
+`TRAIN-STATE|` lines in the two server logs after stripping console prefixes.
+
+```powershell
+$env:FX_TRAIN_STATE_ADDRESS = '127.0.0.1:41633'
+cargo test --locked drives_train_state_comparison_peer -- --ignored
+```
+
+## Linked train deletion
+
+`DeleteTrain` is available by Lua name and hash `0x523ba3da`. The
+server marks the supplied entity for removal. A linked train resolves
+its engine and follows the backward carriage chain. It stops at a
+missing link or an already visited object ID. A train without a usable
+engine link still removes the starting carriage. Both entry points
+return boolean false under the default Lua result mode.
+
+The [fixture and stock capture](../tests/fixtures/onesync-train-deletion/)
+matched eight Lua rows and two markers on Windows FXServer 38781 and
+Rust with both clone ID widths. An admitted ENet peer created a
+linked engine and caboose and a separate train without its state node.
+Deleting via the caboose removed both linked members. Deleting the
+separate train by hash removed that train as well. The checks observe
+server registry removal. GTA V rendering, chain migration, and the
+train-specific rules of `DeleteEntity` remain separate.
+
+Run the fixture as `train_deletion_probe` with the same loopback and
+build settings as the train query comparison. Set
+`onesync_distanceCulling false` on stock, then point
+`FX_TRAIN_STATE_ADDRESS` at each listener and run
+`cargo test --locked drives_train_deletion_comparison_peer -- --ignored`.
+Compare the ordered `TRAIN-DELETE|` rows.
+
+## Boat condition queries
+
+`DoesBoatSinkWhenWrecked`, `IsBoatAnchoredAndFrozen`, and `IsBoatWrecked`
+are available by Lua name and through `Citizen.InvokeNative` by hash.
+For an invalid handle each returns `false`. A valid automobile returns
+numeric `1` for `DoesBoatSinkWhenWrecked` and `false` for the other two.
+For a boat, sinking corresponds to wreck action 2 and anchoring corresponds
+to the replicated locked-to-XY flag.
+
+The pinned source checks whether the sink timer is zero for
+`IsBoatWrecked`. Windows FXServer 38781 also returns `false` when the
+movement-resistance flag is enabled, whether the node carries a resistance
+value or omits it. With that flag clear, both raw timer encodings
+`0x0000` and `0x2000` yield numeric `1`. The no-update boat starts
+with the same numeric `1`. Rust follows the executable results.
+
+All 96 ordered Lua query records and 16 completion markers matched stock
+with an admitted ENet peer and both Rust clone ID widths. The probes covered
+a zero handle, a server-spawned automobile, a live boat before any condition
+update, and 13 owner updates with different timers, wreck actions, anchoring,
+and resistance encodings. See the [normalized stock capture](../tests/fixtures/onesync-boat-condition/stock.log).
+GTA client rendering and sinking physics remain unverified.
+
+To reproduce, copy the [fixture resource](../tests/fixtures/onesync-boat-condition/native_boat_condition)
+into both resource directories, include the stock system resources, and
+start both fixtures on isolated loopback ports. Set `onesync on`,
+`onesync_distanceCulling false`, and `sv_enforceGameBuild 3889` on stock.
+The culling setting keeps the boat relevant because the local driver does
+not create a player clone. Enable `local_game` and `local_onesync` in the
+Rust configuration, configure the [OneSync dictionary](local-onesync.md#start-the-server),
+and run once for each value of `local_onesync_extended_ids`.
+
+```powershell
+$env:FX_BOAT_CONDITION_ADDRESS='127.0.0.1:46536'
+cargo test --locked drives_boat_condition_comparison_peer -- --ignored --nocapture
+```
+
+Use the active listener port for each run. Compare the ordered suffixes
+starting at `BOAT-CONDITION|` in the separate server logs with the stock
+capture. The final marker is `BOAT-CONDITION|timer-and-resistance.complete`.
+
+## Entity radius query
+
+`GetEntitiesInRadius` and hash `0xdffba12f` query the OneSync registry.
+The last named argument is a dense sequence of signed 32-bit model hashes.
+The hash entry point takes its MessagePack array and byte count, followed
+by `Citizen.ResultAsObject2()`. An omitted or undecodable filter matches
+all models. Entity type 1, 2, or 3 selects peds, vehicles, or objects.
+Other types return an empty Lua sequence. An entity's squared distance
+must be strictly below the squared radius. The optional ordering uses
+distance or the registry's creation order.
+
+The [fixture](../tests/fixtures/entity-radius-query/probe.lua) creates
+four server-owned automobiles across two models, including a vehicle on
+the radius boundary and another above the center. The [stock capture](../tests/fixtures/entity-radius-query/stock.log)
+records 17 Windows FXServer 38781 queries and the completion marker that
+matched Rust, including a query after deletion. Set OneSync on, use GTA V build
+3889, include the stock system resources, and start this file as a server
+script in a resource on each runtime. Compare the ordered `RADIUS|` lines.
+The Cargo test exercises the startup queries using the same resource and
+a test OneSync registry. Connected or seated peds, objects, and ties
+between distances need separate stock comparisons.
+
+## Entity release-state query
+
+`HasEntityBeenMarkedAsNoLongerNeeded` is available by Lua name and hash
+`0x9c9a3be0`. It reads the replicated random-ambient population type
+or the entity's pending removal state. Zero returns false by name and
+with untyped hash dispatch, or 0 with `Citizen.ResultAsInteger()`.
+A removed handle is invalid once the entity leaves the registry.
+
+The [fixture](../tests/fixtures/onesync-entity-release/) covers an admitted
+ENet peer's mission, random-ambient, and parked vehicle clones, a zero
+handle, and a server-created mission vehicle. Fifteen query records and
+two markers matched with both Rust clone ID widths. Windows FXServer 38781
+returns numeric 1 for the ambient clone, and false for the other live
+clones. Three calls immediately after `DeleteEntity` observed a race with
+the stock removal queue: an initial run returned false for all three
+calls; the connected run switched from false to true between the name
+and hash calls. Rust marks the entity as pending removal synchronously.
+No fixed parity result is asserted for those three calls.
+
+Start the fixture as `release_probe` with OneSync on, LAN mode and game
+build 3889. Bind TCP and UDP to a shared loopback port and configure the
+pinned dictionary on Rust. After `ENTITY-RELEASE|ready`, set
+`FX_ENTITY_RELEASE_ADDRESS` to that endpoint and run
+`cargo test --locked drives_entity_release_comparison_peer -- --ignored`.
+Compare the `ENTITY-RELEASE|` lines after stripping stock console prefixes.

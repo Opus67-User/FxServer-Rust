@@ -48,3 +48,4 @@ cc = "1"
 
 [patch.crates-io]
 lua-src = { path = "vendor/lua-src" }
+rusty_enet = { path = "vendor/rusty_enet" }

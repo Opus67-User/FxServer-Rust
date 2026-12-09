@@ -418,30 +418,215 @@ impl PlayerPeer {
         }
     }
 
+    fn wait_player_event<R: serde::de::DeserializeOwned>(
+        &mut self,
+        event: &[u8],
+        matching: impl Fn(&R) -> bool,
+    ) -> Result<R> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(EventNoRef::Receive { packet, .. }) =
+                self.host.service()?.map(rusty_enet::Event::no_ref)
+                && packet
+                    .data()
+                    .starts_with(&rage_hash("msgNetEvent").to_le_bytes())
+                && packet.data().get(8..8 + event.len()) == Some(event)
+            {
+                let value = rmp_serde::from_slice(&packet.data()[8 + event.len()..])?;
+                if matching(&value) {
+                    return Ok(value);
+                }
+            }
+            ensure!(Instant::now() < deadline, "missing player event: {event:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn wait_shutdown(&mut self, reason: &str) -> Result<()> {
-        let expected = [
-            b"\xff\xff\xff\xfferror Server shutting down: ",
-            reason.as_bytes(),
-        ]
-        .concat();
+        self.wait_error(&format!("Server shutting down: {reason}"))
+    }
+
+    fn wait_error(&mut self, reason: &str) -> Result<()> {
         let deadline = Instant::now() + TIMEOUT;
         let mut bytes = [0; 2048];
         loop {
-            match self.host.socket().peek_from(&mut bytes) {
-                Ok((length, _)) if bytes[..length] == expected => return Ok(()),
-                Ok(_) => {
-                    self.host.service()?;
+            match self.host.socket().recv_from(&mut bytes) {
+                Ok((length, _)) => {
+                    if let Some(message) = bytes[..length].strip_prefix(b"\xff\xff\xff\xfferror ") {
+                        assert_eq!(message, reason.as_bytes(), "unexpected error packet");
+                        return Ok(());
+                    }
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error.into()),
             }
             ensure!(
                 Instant::now() < deadline,
-                "player did not receive shutdown reason"
+                "player did not receive error {reason:?}"
             );
             thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+fn wait_player_status(address: SocketAddr, matching: impl Fn(&[Value]) -> bool) -> Result<()> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let status = http_json(
+            address,
+            "/players.json",
+            "",
+            "X-Players-Token: player-admin-fixture\r\n",
+        )?;
+        if matching(status.as_array().context("missing player list")?) {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "unexpected player list: {status}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn drive_player_administration(tcp: SocketAddr, udp: SocketAddr) -> Result<()> {
+    ensure!(
+        tcp.ip().is_loopback() && udp.ip().is_loopback(),
+        "fixture is loopback-only"
+    );
+    let first_guid = 500_000 + u64::from(std::process::id()) * 2;
+    let mut observer = PlayerPeer::connect(tcp, udp, first_guid)?;
+    observer.claim_legacy_host()?;
+    let mut player = PlayerPeer::connect(tcp, udp, first_guid + 1)?;
+    let id = player.id;
+    wait_player_status(tcp, |players| {
+        players
+            .iter()
+            .any(|entry| entry["id"] == id && entry["name"] == "Pending Probe")
+    })?;
+
+    observer.send(&format!("player_admin_rename {id}"))?;
+    let renamed: (u16, String, String, String) = observer.wait_player_event(
+        b"onPlayerNameChanged\0",
+        |record: &(u16, String, String, String)| record.0 == id && record.2 == "Hash Probe",
+    )?;
+    assert_eq!(renamed.1, "Named Probe");
+    assert_eq!(renamed.3, "player_admin_probe");
+    wait_player_status(tcp, |players| {
+        players
+            .iter()
+            .any(|entry| entry["id"] == id && entry["name"] == "Hash Probe")
+    })?;
+
+    observer.send(&format!("player_admin_drop {id}"))?;
+    player.wait_error("Named reason")?;
+    let dropped: (u16, String, u32) = observer
+        .wait_player_event(b"onPlayerDropped\0", |record: &(u16, String, u32)| {
+            record.0 == id
+        })?;
+    assert_eq!(dropped.1, "Hash Probe");
+    wait_player_status(tcp, |players| {
+        players.len() == 1 && players[0]["id"] == observer.id
+    })?;
+    observer.send("player_admin_drop_self")?;
+    observer.wait_error("Dropped.")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated stock FXServer with the temporary ban fixture"]
+fn drives_stock_lan_temporary_ban() -> Result<()> {
+    let endpoint: SocketAddr = std::env::var("FX_TEMP_BAN_ADDRESS")?.parse()?;
+    ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
+    let guid = 600_000 + u64::from(std::process::id()) * 2;
+    let mut observer = PlayerPeer::connect(endpoint, endpoint, guid)?;
+    observer.claim_legacy_host()?;
+    let player = PlayerPeer::connect(endpoint, endpoint, guid + 1)?;
+    observer.send(&format!("observe_temp_ban {}", player.id))?;
+    let result: (bool, bool, i32, i32, i32) =
+        observer.wait_player_event(b"temporary_ban:observed\0", |_| true)?;
+    assert_eq!(result, (false, false, 1, 1, 1));
+    wait_player_status(endpoint, |players| {
+        players.iter().any(|entry| entry["id"] == player.id)
+    })?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated stock FXServer with the extended commerce fixture"]
+fn drives_stock_lan_extended_commerce() -> Result<()> {
+    let endpoint: SocketAddr = std::env::var("FX_EXT_COMMERCE_ADDRESS")?.parse()?;
+    ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
+    let guid = 650_000 + u64::from(std::process::id()) * 2;
+    let mut player = PlayerPeer::connect(endpoint, endpoint, guid)?;
+    player.claim_legacy_host()?;
+    player.send("probe_extended_commerce")?;
+    let (observed,): (bool,) =
+        player.wait_player_event(b"extended_commerce:completed\0", |_| true)?;
+    assert!(observed);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated stock FXServer with the player token fixture"]
+fn drives_stock_lan_player_token_queries() -> Result<()> {
+    let endpoint: SocketAddr = std::env::var("FX_PLAYER_TOKEN_ADDRESS")?.parse()?;
+    ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
+    let guid = 650_000 + u64::from(std::process::id()) * 2;
+    let mut host = PlayerPeer::connect(endpoint, endpoint, guid)?;
+    host.claim_legacy_host()?;
+    let mut player = PlayerPeer::connect(endpoint, endpoint, guid + 1)?;
+    player.send("observe_player_tokens")?;
+    let complete: (bool,) = player.wait_player_event(b"player_tokens:complete\0", |_| true)?;
+    assert_eq!(complete, (true,));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated FXServer instance with the player administration fixture"]
+fn drives_stock_player_administration() -> Result<()> {
+    drive_player_administration(
+        std::env::var("FX_ADMIN_TCP")?.parse()?,
+        std::env::var("FX_ADMIN_UDP")?.parse()?,
+    )
+}
+
+#[test]
+fn renames_and_drops_admitted_players_through_lua() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player-administration");
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 8\nresources_dir = '{}'\nstart_resources = ['player_admin_probe']\n",
+            fixtures.display()
+        ),
+    )?;
+    fs::write(
+        root.join("player-admin.cfg"),
+        "set sv_playersToken player-admin-fixture\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml", "+exec", "player-admin.cfg"])?;
+    server.wait_for(root, "PLAYER-ADMIN|ready|")?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    drive_player_administration(tcp, udp)
+        .with_context(|| fs::read_to_string(root.join("server.log")).unwrap_or_default())?;
+    let log = server.wait_for(root, "PLAYER-ADMIN|done|")?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.find("PLAYER-ADMIN|").map(|index| &line[index..]))
+        .collect();
+    let expected: Vec<_> = include_str!("fixtures/player-administration/expected.log")
+        .lines()
+        .collect();
+    assert_eq!(actual, expected);
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    Ok(())
 }
 
 #[test]
@@ -562,6 +747,41 @@ fn publishes_live_status_and_protects_connected_player_details() -> Result<()> {
     );
     server.send("quit status-fixture")?;
     assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated legacy FXServer or Rust instance"]
+fn drives_host_id_comparison_peers() -> Result<()> {
+    let tcp: SocketAddr = std::env::var("FX_ADMIN_TCP")?.parse()?;
+    let udp: SocketAddr = std::env::var("FX_ADMIN_UDP")?.parse()?;
+    ensure!(
+        tcp.ip().is_loopback() && udp.ip().is_loopback(),
+        "fixture is loopback-only"
+    );
+    let mut first = PlayerPeer::connect(tcp, udp, 424242)?;
+    first.claim_legacy_host()?;
+    let until = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < until {
+        first.host.service()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut second = PlayerPeer::connect(tcp, udp, 424243)?;
+    first.host.peer_mut(first.peer).disconnect_now(0);
+    first.host.flush();
+    let until = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < until {
+        second.host.service()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    second.claim_legacy_host()?;
+    let until = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < until {
+        second.host.service()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    second.host.peer_mut(second.peer).disconnect_now(0);
+    second.host.flush();
     Ok(())
 }
 
@@ -887,6 +1107,117 @@ fn gates_commands_from_an_admitted_peer_on_the_secondary_udp_endpoint() -> Resul
     player.wait_shutdown("player-fixture")?;
     assert!(server.exit()?.success());
     Ok(())
+}
+
+#[test]
+fn snapshots_peer_statistics_for_lua_over_an_admitted_enet_peer() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resource = root.join("resources/peer_stats_probe");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        include_str!("fixtures/peer-statistics/manifest.lua"),
+    )?;
+    fs::write(
+        resource.join("server.lua"),
+        include_str!("fixtures/peer-statistics/server.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\nstart_resources = ['peer_stats_probe']\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "FxServer-Rust UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut player = PlayerPeer::connect(tcp, udp, 41626)?;
+    service_peer_statistics(&mut player)?;
+    let log = server.wait_for(root, "PEER-STATS|later_done|1|boolean|true")?;
+    let stock = include_str!("fixtures/peer-statistics/stock.log");
+    assert_eq!(
+        verify_peer_statistics_records(&log)?,
+        verify_peer_statistics_records(stock)?
+    );
+    for (label, error) in peer_statistics_records(stock) {
+        let Some(error) = error.strip_prefix("1|string|native ") else {
+            continue;
+        };
+        let reporter = if label == "pending_invalid" {
+            "resource \"peer_stats_probe\" local event handler failed"
+        } else {
+            server.send(&format!("peer_stats_err_{label}"))?;
+            "Console command callback failed"
+        };
+        let expected = format!("PEER-STATS-ERR|{label}\n{reporter}: runtime error: native {error}");
+        server.wait_for(root, &expected)?;
+    }
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+fn peer_statistics_records(log: &str) -> BTreeMap<&str, &str> {
+    log.lines()
+        .filter_map(|line| line.strip_prefix("PEER-STATS|")?.split_once('|'))
+        .collect()
+}
+
+fn verify_peer_statistics_records(log: &str) -> Result<BTreeMap<&str, &str>> {
+    let mut records = peer_statistics_records(log);
+    let mut epochs = Vec::new();
+    for phase in ["first", "later"] {
+        let mut sample = |field: &str| -> Result<i32> {
+            let label = format!("{phase}_{field}");
+            let value = records
+                .remove(label.as_str())
+                .with_context(|| format!("missing {label}"))?;
+            let value = value
+                .strip_prefix("1|integer|")
+                .with_context(|| format!("expected one integer for {label}, got {value}"))?;
+            Ok(value.parse()?)
+        };
+        let mut fields = [0; 8];
+        for (index, field) in fields.iter_mut().enumerate() {
+            *field = sample(&format!("named_{index}"))?;
+            assert_eq!(*field, sample(&format!("hash_{index}"))?);
+        }
+        let loss_scale = rusty_enet::consts::PEER_PACKET_LOSS_SCALE as i32;
+        assert!((0..=loss_scale).contains(&fields[0]));
+        assert!((0..=loss_scale).contains(&fields[1]));
+        assert!(fields[3] > 0 && fields[4] >= 0);
+        assert!(fields[5] > 0 && fields[6] >= 0);
+        assert!(fields[2] > 0 && fields[7] > 0);
+        epochs.push((fields[2], fields[7]));
+        for field in ["ping", "wrapped", "negative_wrap", "prefix", "source_nul"] {
+            assert_eq!(sample(field)?, fields[3]);
+        }
+        for (field, index) in [("omitted", 0), ("float", 0), ("boolean", 1)] {
+            assert_eq!(sample(field)?, fields[index]);
+        }
+    }
+    assert!(epochs[1].0 - epochs[0].0 >= 10_000);
+    assert!(epochs[1].1 - epochs[0].1 >= 1_000);
+    records.retain(|_, record| !record.starts_with("1|string|native "));
+    Ok(records)
+}
+
+fn service_peer_statistics(player: &mut PlayerPeer) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < deadline {
+        player.command_print()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated FXServer instance with the peer statistics fixture"]
+fn drives_peer_statistics_comparison_peer() -> Result<()> {
+    let address: SocketAddr = std::env::var("FX_PEER_STATS_ADDRESS")?.parse()?;
+    ensure!(address.ip().is_loopback(), "fixture is loopback-only");
+    let mut player = PlayerPeer::connect(address, address, 41626)?;
+    service_peer_statistics(&mut player)
 }
 
 #[test]

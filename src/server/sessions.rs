@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
@@ -23,9 +23,12 @@ struct Registry {
     slots: Vec<Option<Session>>,
     by_id: HashMap<u16, usize>,
     next_net_id: u16,
+    legacy_host: Option<PlayerSnapshot>,
     order: RegistryOrder,
     connecting: HashMap<u32, ConnectingPlayer>,
     next_temporary_id: u32,
+    dropping_slots: HashSet<usize>,
+    player_updates: VecDeque<PlayerUpdate>,
 }
 
 impl Registry {
@@ -84,26 +87,62 @@ struct Session {
     temporary_id: Option<u32>,
     first_seen: Instant,
     last_seen: Instant,
-    ping_ms: i32,
+    peer_statistics: Option<PeerStatistics>,
     expires: Instant,
     lifetime: Arc<()>,
 }
 
+pub(super) enum PlayerUpdate {
+    Renamed {
+        player: PlayerSnapshot,
+        old_name: String,
+        name: String,
+        resource: String,
+    },
+    Dropped {
+        player: PlayerSnapshot,
+        reason: Vec<u8>,
+        slot_index: usize,
+    },
+}
+
+#[derive(Clone)]
 pub(crate) struct PlayerSnapshot {
     id: u16,
     lifetime: Weak<()>,
 }
 
 pub(super) struct ConnectedPlayer {
-    pub(super) id: u16,
+    pub(super) identity: PlayerSnapshot,
     pub(super) slot_index: u16,
     pub(super) name: String,
     pub(super) previous: Option<u32>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PeerStatistics(pub(super) [u32; 8]);
+
+impl PeerStatistics {
+    pub(crate) fn value(self, index: u8) -> Option<i32> {
+        self.0.get(usize::from(index)).map(|&word| word as i32)
+    }
+
+    fn ping(self) -> i32 {
+        self.0[3] as i32
+    }
+}
+
 impl PlayerSnapshot {
     pub(crate) fn id(&self) -> Option<u16> {
         self.lifetime.upgrade().map(|_| self.id)
+    }
+
+    pub(super) fn net_id(&self) -> u16 {
+        self.id
+    }
+
+    pub(super) fn same_session(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.lifetime, &other.lifetime)
     }
 }
 
@@ -123,9 +162,12 @@ impl Sessions {
                     .collect(),
                 by_id: HashMap::new(),
                 next_net_id: 1,
+                legacy_host: None,
                 order: RegistryOrder::new(),
                 connecting: HashMap::new(),
                 next_temporary_id: 0x1_0000,
+                dropping_slots: HashSet::new(),
+                player_updates: VecDeque::new(),
             })),
             voice: None,
         }
@@ -134,6 +176,24 @@ impl Sessions {
     pub(super) fn with_voice(mut self, voice: Option<Voice>) -> Self {
         self.voice = voice;
         self
+    }
+
+    pub(super) fn set_legacy_host(&self, id: u16) {
+        let mut entries = self.live_entries();
+        entries.legacy_host = entries
+            .by_id
+            .get(&id)
+            .and_then(|&index| entries.slots.get(index))
+            .and_then(Option::as_ref)
+            .filter(|session| session.peer.is_some())
+            .map(|session| session.snapshot(id));
+    }
+
+    pub(crate) fn legacy_host_id(&self) -> Option<u16> {
+        self.live_entries()
+            .legacy_host
+            .as_ref()
+            .and_then(PlayerSnapshot::id)
     }
 
     pub(crate) fn voice(&self) -> Option<&Voice> {
@@ -230,7 +290,10 @@ impl Sessions {
             entries
                 .slots
                 .iter()
-                .position(Option::is_none)
+                .enumerate()
+                .find_map(|(index, slot)| {
+                    (slot.is_none() && !entries.dropping_slots.contains(&index)).then_some(index)
+                })
                 .ok_or("The local game server is full.")?
         };
 
@@ -253,6 +316,9 @@ impl Sessions {
                 entries.order.insert(guid.to_string());
             }
             let now = Instant::now();
+            let name = reservation
+                .and_then(|entry| entries.connecting.get(&entry.id))
+                .map_or(name, |entry| entry.name.clone());
             entries.slots[index] = Some(Session {
                 id: None,
                 ip,
@@ -265,7 +331,7 @@ impl Sessions {
                 temporary_id: reservation.map(|entry| entry.id),
                 first_seen: now,
                 last_seen: now,
-                ping_ms: -1,
+                peer_statistics: None,
                 expires: now + JOIN_TIMEOUT,
                 lifetime: Arc::new(()),
             });
@@ -304,7 +370,7 @@ impl Sessions {
         token: &str,
     ) -> Option<(u16, String)> {
         self.connect_session(peer, guid, token, false)
-            .map(|player| (player.id, player.name))
+            .map(|player| (player.identity.net_id(), player.name))
     }
 
     pub(super) fn connect_session(
@@ -330,7 +396,7 @@ impl Sessions {
         session.last_seen = now;
         session.expires = now + CONNECTED_TIMEOUT;
         Some(ConnectedPlayer {
-            id,
+            identity: session.snapshot(id),
             slot_index,
             name: session.name.clone(),
             previous: session.temporary_id.take(),
@@ -367,7 +433,7 @@ impl Sessions {
             .slots
             .get(index)
             .and_then(Option::as_ref)
-            .is_some_and(|session| session.peer == Some(peer))
+            .is_some_and(|session| session.peer == Some(peer) && !session.dropping)
         {
             entries.remove(index);
         }
@@ -390,7 +456,7 @@ impl Sessions {
         }
     }
 
-    pub(super) fn begin_drop(&self, id: u16, peer: SocketAddr) -> Option<PlayerSnapshot> {
+    pub(super) fn begin_transport_drop(&self, id: u16, peer: SocketAddr) -> Option<PlayerSnapshot> {
         let mut entries = self.live_entries();
         let index = *entries.by_id.get(&id)?;
         let session = entries.slots.get_mut(index)?.as_mut()?;
@@ -422,21 +488,21 @@ impl Sessions {
         true
     }
 
-    pub(super) fn update_player_pings(
+    pub(super) fn update_player_peer_statistics(
         &self,
-        pings: impl IntoIterator<Item = (u16, SocketAddr, Duration)>,
+        statistics: impl IntoIterator<Item = (u16, SocketAddr, PeerStatistics)>,
     ) {
-        let mut pings = pings.into_iter().peekable();
-        if pings.peek().is_none() {
+        let mut statistics = statistics.into_iter().peekable();
+        if statistics.peek().is_none() {
             return;
         }
         let mut entries = self.live_entries();
-        for (id, address, ping) in pings {
+        for (id, address, statistics) in statistics {
             if let Some(&index) = entries.by_id.get(&id)
                 && let Some(Some(session)) = entries.slots.get_mut(index)
                 && session.peer == Some(address)
             {
-                session.ping_ms = ping.as_millis() as i32;
+                session.peer_statistics = Some(statistics);
             }
         }
     }
@@ -473,7 +539,7 @@ impl Sessions {
                         id,
                         session.name.clone(),
                         format!("ip:{}", session.ip),
-                        session.ping_ms,
+                        session.peer_statistics.map_or(-1, PeerStatistics::ping),
                     )
                 })
             })
@@ -504,10 +570,22 @@ impl Sessions {
     }
 
     pub(crate) fn player_name(&self, id: u32) -> Option<String> {
-        u16::try_from(id)
-            .ok()
-            .and_then(|id| self.connected_player(id, |session| session.name.clone()))
-            .or_else(|| self.connecting_player(id, |entry| entry.name.clone()))
+        if let Ok(id) = u16::try_from(id) {
+            return self.connected_player(id, |session| session.name.clone());
+        }
+        let entries = self.live_entries();
+        entries
+            .connecting
+            .get(&id)
+            .map(|entry| entry.name.clone())
+            .or_else(|| {
+                entries
+                    .slots
+                    .iter()
+                    .flatten()
+                    .find(|session| session.temporary_id == Some(id))
+                    .map(|session| session.name.clone())
+            })
     }
 
     pub(crate) fn has_player(&self, id: u16) -> bool {
@@ -535,11 +613,85 @@ impl Sessions {
             .or_else(|| self.connecting_player(id, |entry| format!("ip:{}", entry.ip)))
     }
 
-    pub(super) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
-        self.connected_player(id, |session| PlayerSnapshot {
-            id,
-            lifetime: Arc::downgrade(&session.lifetime),
-        })
+    pub(crate) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
+        self.connected_player(id, |session| session.snapshot(id))
+    }
+
+    pub(crate) fn begin_drop(&self, player: &PlayerSnapshot) -> bool {
+        let mut entries = self.live_entries();
+        let Some((_, session)) = matching_player(&mut entries, player) else {
+            return false;
+        };
+        !std::mem::replace(&mut session.dropping, true)
+    }
+
+    pub(crate) fn finish_drop(&self, player: PlayerSnapshot, reason: Vec<u8>) {
+        let mut entries = self.live_entries();
+        if let Some((index, _)) = matching_player(&mut entries, &player) {
+            entries.player_updates.push_back(PlayerUpdate::Dropped {
+                player,
+                reason,
+                slot_index: index,
+            });
+            entries.dropping_slots.insert(index);
+            entries.remove(index);
+        }
+    }
+
+    pub(super) fn release_dropped_slot(&self, slot_index: usize) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.dropping_slots.remove(&slot_index);
+    }
+
+    pub(crate) fn rename_player(&self, id: u32, name: String, resource: &str) -> Option<String> {
+        let mut entries = self.live_entries();
+        if let Ok(id) = u16::try_from(id) {
+            let index = *entries.by_id.get(&id)?;
+            let session = entries.slots.get_mut(index)?.as_mut()?;
+            session.peer?;
+            if session.name == name {
+                return None;
+            }
+            let old_name = std::mem::replace(&mut session.name, name.clone());
+            let player = session.snapshot(id);
+            entries.player_updates.push_back(PlayerUpdate::Renamed {
+                player,
+                old_name: old_name.clone(),
+                name,
+                resource: resource.to_owned(),
+            });
+            return Some(old_name);
+        }
+
+        let old_name = if let Some(player) = entries.connecting.get_mut(&id) {
+            if player.name == name {
+                return None;
+            }
+            Some(std::mem::replace(&mut player.name, name.clone()))
+        } else {
+            None
+        };
+        if let Some(player) = entries
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|session| session.temporary_id == Some(id))
+            && player.name != name
+        {
+            return Some(std::mem::replace(&mut player.name, name));
+        }
+        old_name
+    }
+
+    pub(super) fn take_player_updates(&self) -> VecDeque<PlayerUpdate> {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut entries.player_updates)
     }
 
     pub(crate) fn command_principals(&self, player: &PlayerSnapshot) -> Option<(u16, String)> {
@@ -550,7 +702,24 @@ impl Sessions {
     }
 
     pub(crate) fn player_ping(&self, id: u16) -> Option<i32> {
-        self.connected_player(id, |session| session.ping_ms)
+        self.connected_player(id, |session| {
+            session.peer_statistics.map_or(-1, PeerStatistics::ping)
+        })
+    }
+
+    pub(crate) fn player_peer_statistics(&self, id: u32) -> Option<PeerStatistics> {
+        if let Ok(id) = u16::try_from(id) {
+            return self
+                .connected_player(id, |session| session.peer_statistics.unwrap_or_default());
+        }
+        let entries = self.live_entries();
+        (entries.connecting.contains_key(&id)
+            || entries
+                .slots
+                .iter()
+                .flatten()
+                .any(|session| session.peer.is_none() && session.temporary_id == Some(id)))
+        .then(PeerStatistics::default)
     }
 
     pub(crate) fn player_last_message(&self, id: u16) -> Option<i32> {
@@ -604,6 +773,27 @@ impl Sessions {
         }
         entries
     }
+}
+
+impl Session {
+    fn snapshot(&self, id: u16) -> PlayerSnapshot {
+        PlayerSnapshot {
+            id,
+            lifetime: Arc::downgrade(&self.lifetime),
+        }
+    }
+}
+
+fn matching_player<'a>(
+    entries: &'a mut Registry,
+    player: &PlayerSnapshot,
+) -> Option<(usize, &'a mut Session)> {
+    let index = *entries.by_id.get(&player.id)?;
+    let session = entries.slots.get_mut(index)?.as_mut()?;
+    session
+        .snapshot(player.id)
+        .same_session(player)
+        .then_some((index, session))
 }
 
 fn match_session<'a>(
@@ -662,6 +852,41 @@ mod tests {
     use std::net::Ipv4Addr;
 
     #[test]
+    fn keeps_a_dropped_network_id_reserved_until_transport_cleanup() {
+        let sessions = Sessions::default();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let first = SocketAddr::new(ip, 30121);
+        let token = sessions.admit(ip, 42, "First".into()).unwrap();
+        assert_eq!(sessions.connect(first, "42", &token).unwrap().0, 1);
+        let original = sessions.connected_snapshot(1).unwrap();
+
+        assert!(sessions.begin_drop(&original));
+        assert!(!sessions.begin_drop(&original));
+        sessions.disconnect(first, 1);
+        assert!(sessions.has_player(1));
+        sessions.finish_drop(original.clone(), b"Dropped.".to_vec());
+        assert_eq!(original.id(), None);
+        assert!(sessions.admit(ip, 43, "Second".into()).is_err());
+        let Some(PlayerUpdate::Dropped {
+            player,
+            reason,
+            slot_index,
+        }) = sessions.take_player_updates().pop_front()
+        else {
+            panic!("missing pending drop");
+        };
+        assert_eq!(reason, b"Dropped.");
+        assert!(player.same_session(&original));
+
+        sessions.release_dropped_slot(slot_index);
+        let second = SocketAddr::new(ip, 30122);
+        let token = sessions.admit(ip, 43, "Second".into()).unwrap();
+        assert_eq!(sessions.connect(second, "43", &token).unwrap().0, 1);
+        assert!(!sessions.begin_drop(&original));
+        assert_eq!(sessions.player_name(1).as_deref(), Some("Second"));
+    }
+
+    #[test]
     fn tracks_last_message_online_time_and_peer_ping_independently() {
         let sessions = Sessions::default();
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -680,9 +905,14 @@ mod tests {
             session.first_seen = now - Duration::from_secs(8);
             session.last_seen = now - Duration::from_secs(3);
         }
-        sessions.update_player_pings([(1, peer, Duration::from_millis(32))]);
-        sessions.update_player_pings([(1, other_port, Duration::from_millis(400))]);
+        let statistics = PeerStatistics([32_768, 4_096, u32::MAX, 32, 3, 31, 4, 150]);
+        sessions.update_player_peer_statistics([(1, peer, statistics)]);
+        sessions.update_player_peer_statistics([(1, other_port, PeerStatistics::default())]);
         assert_eq!(sessions.player_ping(1), Some(32));
+        let snapshot = sessions.player_peer_statistics(1).unwrap();
+        for (index, expected) in statistics.0.into_iter().enumerate() {
+            assert_eq!(snapshot.value(index as u8), Some(expected as i32));
+        }
         assert!(sessions.player_last_message(1).unwrap() >= 3000);
         assert_eq!(sessions.player_time_online(1), Some(5));
 
@@ -754,7 +984,7 @@ mod tests {
 
         assert!(sessions.authorizes_http(ip, &token));
         assert!(sessions.allows_token_hash(hash, peer));
-        let dropping = sessions.begin_drop(1, peer).unwrap();
+        let dropping = sessions.begin_transport_drop(1, peer).unwrap();
         assert!(sessions.player_snapshot().is_empty());
         assert_eq!(sessions.connected_count(), 0);
         assert_eq!(sessions.player_name(1).as_deref(), Some("Alpha"));
@@ -787,28 +1017,42 @@ mod tests {
         };
         let alpha = connect(first, 101);
         let beta = connect(second, 102);
-        assert_eq!((alpha.id, alpha.slot_index), (1, 1));
-        assert_eq!((beta.id, beta.slot_index), (2, 2));
-        sessions.disconnect(second, beta.id);
+        assert_eq!((alpha.identity.net_id(), alpha.slot_index), (1, 1));
+        assert_eq!((beta.identity.net_id(), beta.slot_index), (2, 2));
+        sessions.disconnect(second, beta.identity.net_id());
         let rejoined = connect(second, 102);
-        assert_eq!((rejoined.id, rejoined.slot_index), (3, 2));
-        assert_eq!(sessions.player_name(u32::from(beta.id)), None);
+        assert_eq!((rejoined.identity.net_id(), rejoined.slot_index), (3, 2));
+        assert_eq!(sessions.player_name(2), None);
+        assert_eq!(sessions.player_name(3).as_deref(), Some("Player 102"));
+        sessions.update_player_peer_statistics([(
+            3,
+            second,
+            PeerStatistics([0, 0, 0, 35, 0, 0, 0, 0]),
+        )]);
+        assert_eq!(sessions.player_ping(3), Some(35));
         assert_eq!(
-            sessions.player_name(u32::from(rejoined.id)).as_deref(),
+            sessions
+                .rename_player(3, "Rejoined".into(), "fixture")
+                .as_deref(),
             Some("Player 102")
         );
-
-        sessions.disconnect(second, rejoined.id);
+        assert!(sessions.begin_drop(&rejoined.identity));
+        sessions.finish_drop(rejoined.identity, b"Stopped.".to_vec());
+        assert!(sessions.admit(ip, 103, "Player 103".into()).is_err());
+        let Some(PlayerUpdate::Dropped { slot_index, .. }) =
+            sessions.take_player_updates().pop_back()
+        else {
+            panic!("missing pending drop");
+        };
+        assert_eq!(slot_index, 1);
+        sessions.release_dropped_slot(slot_index);
         sessions.live_entries().next_net_id = u16::MAX - 1;
         let last = connect(second, 103);
-        assert_eq!((last.id, last.slot_index), (u16::MAX - 1, 2));
-        sessions.disconnect(second, last.id);
+        assert_eq!((last.identity.net_id(), last.slot_index), (u16::MAX - 1, 2));
+        sessions.disconnect(second, last.identity.net_id());
         let wrapped = connect(second, 104);
-        assert_eq!((wrapped.id, wrapped.slot_index), (2, 2));
-        assert_eq!(
-            sessions.player_name(u32::from(alpha.id)).as_deref(),
-            Some("Player 101")
-        );
+        assert_eq!((wrapped.identity.net_id(), wrapped.slot_index), (2, 2));
+        assert_eq!(sessions.player_name(1).as_deref(), Some("Player 101"));
     }
 
     #[test]

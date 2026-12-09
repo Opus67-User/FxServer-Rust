@@ -1186,7 +1186,7 @@ kvp_startup_verified = true
         let catalog = ResourceCatalog::discover(&resources)?;
         let first = ScriptRuntime::start(&catalog, &config)?;
         assert!(
-            first.resources[0]
+            first.lifecycle.resources.borrow()[0]
                 ._lua
                 .globals()
                 .get::<bool>("kvp_startup_verified")?
@@ -1207,7 +1207,7 @@ kvp_restart_verified = true
         let catalog = ResourceCatalog::discover(&resources)?;
         let second = ScriptRuntime::start(&catalog, &config)?;
         assert!(
-            second.resources[0]
+            second.lifecycle.resources.borrow()[0]
                 ._lua
                 .globals()
                 .get::<bool>("kvp_restart_verified")?

@@ -11,7 +11,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -23,7 +23,7 @@ use mlua::{
 use crate::{
     config::SharedStartupState,
     resources::{RegistryOrder, ResourceCatalog, ResourceDefinition},
-    server::Sessions,
+    server::{CustomResources, Sessions},
 };
 
 use self::natives::{
@@ -42,12 +42,16 @@ pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
 
 struct StartedResource {
+    active: Cell<bool>,
     name: String,
     _lua: Lua,
+    status: Rc<ResourceStatus>,
 }
 
 struct ScriptResources {
+    lifecycle: RefCell<Weak<lifecycle::ResourceLifecycle>>,
     registry: RefCell<ResourceRegistry>,
+    client_packages: RefCell<CustomResources>,
     snapshot: RefCell<Vec<Rc<str>>>,
     shapes: Rc<RefCell<Shapes>>,
     players: Rc<Players>,
@@ -59,6 +63,7 @@ struct ScriptResources {
     convar_listeners: Rc<Listeners>,
     http: Rc<natives::http::Handlers>,
     outbound_http: Rc<natives::outbound_http::Requests>,
+    resource_scans: Rc<natives::resource_scan::ResourceScans>,
     outbound_reply: tokio::sync::mpsc::UnboundedSender<natives::outbound_http::Completed>,
     admin: Rc<administration::Administration>,
 }
@@ -77,6 +82,7 @@ struct ScriptResource {
 
 struct ResourceStatus {
     state: Cell<ResourceState>,
+    tick_requested: Cell<bool>,
     own_lua_state: RefCell<Option<OwnLuaState>>,
 }
 
@@ -89,6 +95,7 @@ impl ResourceStatus {
     fn new() -> Self {
         Self {
             state: Cell::new(ResourceState::Stopped),
+            tick_requested: Cell::new(false),
             own_lua_state: RefCell::new(None),
         }
     }
@@ -119,6 +126,9 @@ impl ResourceStatus {
             own.slot.raw_set(1, &own.names[state as usize])?;
         }
         self.state.set(state);
+        if state == ResourceState::Stopped {
+            self.tick_requested.set(false);
+        }
         Ok(())
     }
 }
@@ -205,6 +215,7 @@ impl ResourceRegistry {
 impl ScriptResources {
     fn new(
         catalog: &ResourceCatalog,
+        config: &crate::config::ServerConfig,
         sessions: Option<Sessions>,
         state: SharedStartupState,
         server_events: Option<tokio::sync::mpsc::Sender<crate::server::ServerEvent>>,
@@ -224,7 +235,9 @@ impl ScriptResources {
             Rc::clone(&convar_listeners),
         ));
         Self {
+            lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
+            client_packages: RefCell::default(),
             snapshot: RefCell::default(),
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),
@@ -236,6 +249,10 @@ impl ScriptResources {
             convar_listeners,
             http: Rc::new(natives::http::Handlers::default()),
             outbound_http: Rc::default(),
+            resource_scans: Rc::new(natives::resource_scan::ResourceScans::new(
+                config.server_root.clone(),
+                config.resources_dir.clone(),
+            )),
             outbound_reply,
             admin,
         }
@@ -491,7 +508,7 @@ mod tests {
     use mlua::debug::DebugEvent;
 
     use super::*;
-    use crate::config::ServerConfig;
+    use crate::config::{ServerConfig, StartupState};
 
     fn write_manifest(path: PathBuf, declarations: &str) -> std::io::Result<()> {
         fs::write(
@@ -509,7 +526,7 @@ mod tests {
     }
 
     fn verify_resource_assertions(runtime: &ScriptRuntime) -> Result<()> {
-        for resource in &runtime.resources {
+        for resource in runtime.lifecycle.resources.borrow().iter() {
             ensure!(
                 resource
                     ._lua
@@ -521,6 +538,38 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn get_all_objects_lists_live_objects_in_creation_order() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("object_pool");
+        fs::create_dir(&directory)?;
+        fs::write(
+            directory.join("fxmanifest.lua"),
+            include_str!("../../tests/fixtures/onesync-object-pool/fxmanifest.lua"),
+        )?;
+        fs::write(
+            directory.join("server.lua"),
+            include_str!("../../tests/fixtures/onesync-object-pool/server.lua"),
+        )?;
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let mut config = ServerConfig::default();
+        config.server_root = root.path().to_owned();
+        config.start_resources.push("object_pool".to_owned());
+        verify_resource_assertions(&ScriptRuntime::start(&catalog, &config)?)?;
+
+        let state = StartupState::new(&config);
+        StartupState::write(&state).set_convar(b"object_pool_spawn", b"true");
+        let (world, mut process_world) = crate::server::test_onesync_world();
+        let runtime =
+            ScriptRuntime::start_with_state(&catalog, &config, state, None, None, Some(world))?;
+        let resource = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        for _ in 0..2 {
+            process_world();
+            scheduler::tick(&resource._lua, &resource.name, std::time::Instant::now());
+        }
+        verify_resource_assertions(&runtime)
     }
 
     #[test]
@@ -755,6 +804,59 @@ fixture_verified = true",
     }
 
     #[test]
+    fn queues_resource_ticks_and_matches_stock_null_arguments() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for name in ["caller", "target", "idle"] {
+            let resource = root.path().join(name);
+            fs::create_dir(&resource)?;
+            write_manifest(resource.join("fxmanifest.lua"), "")?;
+        }
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let mut config = ServerConfig::default();
+        config.start_resources = vec!["caller".into(), "target".into()];
+        let state = StartupState::new(&config);
+        let runtime =
+            ScriptRuntime::start_with_state(&catalog, &config, state.clone(), None, None, None)?;
+        let resources = runtime.lifecycle.resources.borrow().clone();
+        let caller = &resources[0];
+        let target = &resources[1];
+        caller._lua.load(
+            "assert(ScheduleResourceTick('missing') == false)\nassert(ScheduleResourceTick('idle') == false)"
+        ).exec()?;
+        assert!(!caller.status.tick_requested.get() && !target.status.tick_requested.get());
+        caller
+            ._lua
+            .load(
+                r#"
+assert(ScheduleResourceTick('target\0ignored') == false)
+assert(Citizen.InvokeNative(0xb88a73ad, 'target', Citizen.ResultAsInteger()) == 0)
+"#,
+            )
+            .exec()?;
+        assert!(target.status.tick_requested.get());
+        assert!(!caller.status.tick_requested.get());
+        target.status.set(ResourceState::Stopped)?;
+        assert!(!target.status.tick_requested.get());
+        for call in [
+            "ScheduleResourceTick(nil)",
+            "Citizen.InvokeNative(0xb88a73ad, nil)",
+        ] {
+            let error = caller._lua.load(call).exec().expect_err("missing name");
+            assert!(
+                error
+                    .to_string()
+                    .contains("native 00000000b88a73ad: Argument at index 0 was null.")
+            );
+        }
+        let _ = StartupState::write(&state).set_convar(b"monitorMode", b"1");
+        caller._lua.load(
+            "assert(ScheduleResourceTick('caller') == false)\nassert(ScheduleResourceTick(nil) == false)"
+        ).exec()?;
+        assert!(!caller.status.tick_requested.get());
+        Ok(())
+    }
+
+    #[test]
     fn resource_state_native_tracks_startup_and_keeps_the_final_state() -> Result<()> {
         let root = tempfile::tempdir()?;
         for (name, script) in [
@@ -822,9 +924,12 @@ fixture_verified = true
         let runtime = start_scripts(&catalog, &["first", "second"])?;
         verify_resource_assertions(&runtime)?;
         let first = runtime
+            .lifecycle
             .resources
+            .borrow()
             .iter()
             .find(|resource| resource.name == "first")
+            .cloned()
             .context("first resource did not start")?;
         first
             ._lua
@@ -937,7 +1042,8 @@ fixture_verified = true
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["alias"])?;
         verify_resource_assertions(&runtime)?;
-        let lua = &runtime.resources[0]._lua;
+        let started = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        let lua = &started._lua;
         lua.load("assert(GetResourceState('replaced') == 'started')")
             .exec()?;
         let error = lua
@@ -1279,7 +1385,7 @@ fixture_verified = true
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["broken"])?;
         assert!(
-            runtime.resources[0]
+            runtime.lifecycle.resources.borrow()[0]
                 ._lua
                 .globals()
                 .get::<bool>("second_ran")?

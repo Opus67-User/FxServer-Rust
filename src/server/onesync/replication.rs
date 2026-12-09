@@ -15,18 +15,24 @@ use super::{
     world::{ServerSpawn, SpawnKind, is_vehicle},
 };
 
+mod aircraft;
 mod appearance;
 mod health;
+mod ped_state;
+mod ped_tasks;
+mod player_sync;
+mod player_wanted;
 mod schemas;
 mod vehicle_state;
 use super::world::{
-    Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, VehicleAppearance,
-    VehicleSeat,
+    BOAT_TYPE, Coordinates, EntityAdmissionError, EntityData, EntityFlags, Health, PlayerSync,
+    TRAIN_TYPE, TrainState, VehicleAppearance, VehicleSeat,
 };
 mod server_spawns;
+mod train_state;
 use schemas::{
     AUTOMOBILE_TREE, BIKE_TREE, BOAT_TREE, DOOR_TREE, HELICOPTER_TREE, OBJECT_TREE, PED_TREE,
-    PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
+    PICKUP_PLACEMENT_TREE, PICKUP_TREE, PLANE_TREE, SUBMARINE_TREE, TRAIN_TREE,
 };
 
 const PLAYER_TYPE: u8 = 11;
@@ -85,6 +91,14 @@ impl Entity {
         match self.entity_type {
             3 => self.tree.door_position(),
             5 => self.tree.object_position(),
+            7 => {
+                let [x, y, _] = self.tree.coordinates(7, 512.0);
+                Some([x, y])
+            }
+            8 => self
+                .tree
+                .pickup_placement_position()
+                .map(|[x, y, _]| [x, y]),
             vehicle if is_vehicle(vehicle) => self.tree.position(16, 17, false),
             6 => self.tree.position(27, 28, false),
             PLAYER_TYPE => self.tree.position(28, 29, true),
@@ -236,13 +250,54 @@ impl Replication {
             self.peers_share_bucket(sender, owner)
                 && entity.owner == owner
                 && is_vehicle(entity.entity_type)
-                && self.players.get(&sender).is_some_and(|player| {
-                    player
-                        .visible
-                        .get(&id)
-                        .is_some_and(|visibility| visibility.create_frame.is_some())
-                })
+                && self.has_seen_entity(sender, id)
         })
+    }
+
+    fn has_seen_entity(&self, player: u16, id: u16) -> bool {
+        self.players.get(&player).is_some_and(|player| {
+            player
+                .visible
+                .get(&id)
+                .is_some_and(|visibility| visibility.create_frame.is_some())
+        })
+    }
+
+    pub(super) fn can_forward_control_request(
+        &self,
+        sender: u16,
+        recipient: u16,
+        id: u16,
+        filter: super::world::RequestControlFilter,
+        settle_ms: i32,
+    ) -> bool {
+        if filter == super::world::RequestControlFilter::Off {
+            return self.can_request_control(sender, recipient, id);
+        }
+        self.entities
+            .get(&id)
+            .is_some_and(|entity| entity.owner == recipient)
+            && self.has_seen_entity(sender, id)
+            && self
+                .script_world
+                .as_ref()
+                .is_some_and(|world| world.allows_control_request(sender, id, filter, settle_ms))
+    }
+
+    pub(super) fn allows_scene_entities(
+        &self,
+        sender: u16,
+        mut participants: impl Iterator<Item = u16>,
+    ) -> bool {
+        if let Some(world) = &self.script_world {
+            world.allows_scene_entities(sender, participants)
+        } else {
+            participants.all(|id| {
+                self.entities
+                    .get(&id)
+                    .is_none_or(|entity| entity.owner == 0 || entity.owner == sender)
+            })
+        }
     }
 
     pub(super) fn player_position(&self, player: u16) -> Option<[f32; 2]> {
@@ -257,15 +312,6 @@ impl Replication {
                 self.player_bucket(id)?,
                 self.focus_position(id, self.player_vehicle(id))?,
             ))
-        })
-    }
-
-    pub(super) fn control_requests_locked(&self, player: u16) -> bool {
-        self.script_world.as_ref().is_some_and(|world| {
-            let world = world.read();
-            world
-                .player_bucket(player)
-                .is_some_and(|bucket| world.control_requests_locked(bucket))
         })
     }
 
@@ -1056,7 +1102,7 @@ impl Replication {
         let Some(world) = self.script_world.clone() else {
             return;
         };
-        for id in world.rejected_entities() {
+        for id in world.take_script_removals() {
             if let Some(entity) = self.entities.get(&id) {
                 if let Some(owner) = self.players.get_mut(&entity.owner) {
                     owner.queue_removal(id, entity.uniqifier, false);
@@ -1249,6 +1295,8 @@ struct SyncTree {
     health: Health,
     flags: EntityFlags,
     appearance: VehicleAppearance,
+    player_sync: PlayerSync,
+    train: TrainState,
     extended_ids: bool,
 }
 
@@ -1268,6 +1316,13 @@ impl SyncTree {
                 .and_then(|node| appearance::vehicle(node.reader()))
         {
             self.appearance = decoded;
+        }
+        if net_type == TRAIN_TYPE
+            && let Some(decoded) = self.nodes[24].as_ref().and_then(|node| {
+                train_state::decode(node.reader(), codec::id_width(self.extended_ids))
+            })
+        {
+            self.train = decoded;
         }
         let health_index = match net_type {
             vehicle if is_vehicle(vehicle) => Some(14),
@@ -1294,6 +1349,13 @@ impl SyncTree {
             });
         if let Some(value) = decoded {
             self.health = value;
+        }
+        if net_type == 4
+            && let Some(decoded) = self.nodes[25]
+                .as_ref()
+                .and_then(|node| health::heli(node.reader(), self.health.heli))
+        {
+            self.health.heli = decoded;
         }
         let (model, population) = self.model_and_population(net_type);
         let (rotation, desired_heading) = match net_type {
@@ -1335,10 +1397,31 @@ impl SyncTree {
         let exiting_vehicle =
             ped_vehicle.and_then(|(vehicle, index)| index.is_none().then_some(vehicle));
         let position = self.decoded_position(net_type);
+        if net_type == PLAYER_TYPE {
+            self.player_sync.position = self.coordinates(net_type, 0.0);
+            self.player_sync.vehicle = ped_vehicle.map(|(vehicle, _)| vehicle);
+            if let Some(camera) = self.nodes[30]
+                .as_ref()
+                .and_then(|node| player_sync::camera(node.reader()))
+            {
+                self.player_sync.camera = camera;
+            }
+            if let Some(state) = self.nodes[7].as_ref().and_then(|node| {
+                player_sync::game_state(node.reader(), codec::id_width(self.extended_ids))
+            }) {
+                self.player_sync.voice = state.voice;
+                if let Some(protection) = state.protection {
+                    self.player_sync.protection = protection;
+                }
+                if let Some(modifiers) = state.modifiers {
+                    self.player_sync.modifiers = modifiers;
+                }
+            }
+        }
         EntityData {
             coordinates: Coordinates {
                 has_position: position.is_some(),
-                position: position.unwrap_or_else(|| self.coordinates(net_type)),
+                position: position.unwrap_or_else(|| self.coordinates(net_type, 512.0)),
                 seat,
             },
             exiting_vehicle,
@@ -1351,6 +1434,8 @@ impl SyncTree {
             health: self.health,
             flags: self.flags,
             appearance: self.appearance,
+            player_sync: self.player_sync,
+            train: (net_type == TRAIN_TYPE).then_some(self.train),
         }
     }
 
@@ -1359,10 +1444,27 @@ impl SyncTree {
             vehicle if is_vehicle(vehicle) => (4, 6, Some(9), Some(5)),
             6 => (4, 7, Some(10), None),
             PLAYER_TYPE => (3, 6, None, None),
-            5 => (4, 6, Some(9), None),
+            5 | 7 => (4, 6, Some(9), None),
             _ => return,
         };
         let reader = |index: usize| self.nodes[index].as_ref().map(NodeData::reader);
+        let attachment_node = match net_type {
+            PLAYER_TYPE => 8,
+            6 => 11,
+            _ => 10,
+        };
+        let attachment = reader(attachment_node).and_then(|mut bits| {
+            let target = if bits.read(1)? != 0 {
+                let target = bits.read(codec::id_width(self.extended_ids))? as u16;
+                (target != 0).then_some(target)
+            } else {
+                None
+            };
+            Some(target)
+        });
+        if let Some(target) = attachment {
+            self.flags.attachment_target = target;
+        }
         if let Some(visible) = reader(physical).and_then(|mut bits| bits.read(1)) {
             self.flags.visible = visible != 0;
         }
@@ -1383,6 +1485,84 @@ impl SyncTree {
         }
         if let Some(bits) = vehicle.and_then(reader) {
             vehicle_state::update(bits, &mut self.flags, codec::id_width(self.extended_ids));
+        }
+        if let Some((game_state, movement)) = match net_type {
+            PLAYER_TYPE => Some((4, 10)),
+            6 => Some((5, 13)),
+            _ => None,
+        } {
+            let id_width = codec::id_width(self.extended_ids);
+            if let Some(state) =
+                reader(game_state).and_then(|bits| ped_state::game_state(bits, id_width))
+            {
+                self.flags.action_mode = state.action_mode;
+                self.flags.handcuffed = state.handcuffed;
+                self.flags.current_weapon = state.weapon;
+                self.flags.flashlight = state.flashlight;
+            }
+            if let Some([stealth, strafing, ragdoll]) =
+                reader(movement).and_then(ped_state::movement)
+            {
+                self.flags.stealth_movement = stealth;
+                self.flags.strafing = strafing;
+                self.flags.ragdoll = ragdoll;
+            }
+        }
+        if net_type == 4
+            && let Some(controls) =
+                reader(26).and_then(|bits| aircraft::helicopter_controls(bits, self.flags.aircraft))
+        {
+            self.flags.aircraft = controls;
+        }
+        if net_type == 9 {
+            if let Some(gear) = reader(25).and_then(|mut bits| bits.read(3)) {
+                self.flags.aircraft.landing_gear = gear as u8;
+            }
+            if let Some(nozzle) = reader(26).and_then(aircraft::plane_flight_nozzle) {
+                self.flags.aircraft.flight_nozzle_position = nozzle;
+            }
+        }
+        if net_type == BOAT_TYPE
+            && let Some(condition) = reader(24).and_then(vehicle_state::boat_condition)
+        {
+            self.flags.boat = condition;
+        }
+        if vehicle.is_some()
+            && let Some(damage) = reader(12).and_then(vehicle_state::damage)
+        {
+            self.flags.vehicle_damage = damage;
+        }
+        let ai_node = match net_type {
+            6 => Some(14),
+            PLAYER_TYPE => Some(11),
+            _ => None,
+        };
+        if let Some(relationship_group) = ai_node.and_then(reader).and_then(|mut bits| {
+            let hash = bits.read(32)?;
+            bits.skip(32)?;
+            Some(hash as i32)
+        }) {
+            self.flags.ped_relationship_group = relationship_group;
+        }
+        let task_node = match net_type {
+            6 => Some(18),
+            PLAYER_TYPE => Some(19),
+            _ => None,
+        };
+        if let Some(task) = task_node.and_then(reader).and_then(ped_tasks::read) {
+            self.flags.ped_script_task = task;
+        }
+        if net_type == 9
+            && let Some(lock_on) = reader(25)
+                .and_then(|bits| aircraft::plane_lock_on(bits, codec::id_width(self.extended_ids)))
+        {
+            self.flags.aircraft_lock_on = lock_on;
+        }
+        if net_type == PLAYER_TYPE
+            && let Some(wanted) =
+                reader(31).and_then(|bits| player_wanted::read(bits, self.flags.wanted))
+        {
+            self.flags.wanted = wanted;
         }
         if is_vehicle(net_type)
             && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
@@ -1500,15 +1680,16 @@ impl SyncTree {
         }
     }
 
-    fn coordinates(&self, net_type: u8) -> [f32; 3] {
+    fn coordinates(&self, net_type: u8, horizontal_origin: f32) -> [f32; 3] {
         let (sector_node, offset_node, player) = match net_type {
-            vehicle if is_vehicle(vehicle) => (16, 17, false),
-            6 => (27, 28, false),
-            PLAYER_TYPE => (28, 29, true),
+            vehicle if is_vehicle(vehicle) => (16, Some(17), false),
+            6 => (27, Some(28), false),
+            7 => (16, None, false),
+            PLAYER_TYPE => (28, Some(29), true),
             _ => return [0.0; 3],
         };
         let mut sector = self.nodes[sector_node].as_ref().map(NodeData::reader);
-        let mut offset = self.sector_offset(offset_node, player);
+        let mut offset = offset_node.and_then(|index| self.sector_offset(index, player));
         let mut sector = |width, default| {
             sector
                 .as_mut()
@@ -1522,8 +1703,8 @@ impl SyncTree {
                 .map_or(0.0, |value| (value as f32 / 4095.0) * divisor)
         };
         [
-            (sector(10, 512.0) - 512.0) * 54.0 + offset(54.0),
-            (sector(10, 512.0) - 512.0) * 54.0 + offset(54.0),
+            (sector(10, horizontal_origin) - 512.0) * 54.0 + offset(54.0),
+            (sector(10, horizontal_origin) - 512.0) * 54.0 + offset(54.0),
             sector(6, 0.0) * 69.0 + offset(69.0) - 1700.0,
         ]
     }
@@ -1538,6 +1719,8 @@ impl SyncTree {
             5 => (16, 17, false),
             vehicle if is_vehicle(vehicle) => (16, 17, false),
             6 => (27, 28, false),
+            7 => return Some(self.coordinates(net_type, 512.0)),
+            8 => return self.pickup_placement_position(),
             PLAYER_TYPE => (28, 29, true),
             _ => return None,
         };
@@ -1598,13 +1781,27 @@ impl SyncTree {
     fn door_position_bits(&self) -> Option<(Bits<'_>, [f32; 2])> {
         let mut raw = self.nodes[0].as_ref()?.reader();
         raw.read(32)?;
+        let horizontal = Self::absolute_xy(&mut raw)?;
+        Some((raw, horizontal))
+    }
+
+    fn pickup_placement_position(&self) -> Option<[f32; 3]> {
+        let mut raw = self.nodes[0].as_ref()?.reader();
+        if raw.read(1)? != 0 {
+            return Some([0.0; 3]);
+        }
+        let [x, y] = Self::absolute_xy(&mut raw)?;
+        let z = raw.read(19)? as f32 * (4416.0 / 524287.0) - 1700.0;
+        Some([x, y, z])
+    }
+
+    fn absolute_xy(raw: &mut Bits<'_>) -> Option<[f32; 2]> {
         let mut axis = || {
             let negative = raw.read(1)? != 0;
             let magnitude = raw.read(18)? as f32 * (27648.0 / 262143.0);
             Some(if negative { -magnitude } else { magnitude })
         };
-        let horizontal = [axis()?, axis()?];
-        Some((raw, horizontal))
+        Some([axis()?, axis()?])
     }
 
     fn sector_offset(&self, node: usize, player: bool) -> Option<Bits<'_>> {
@@ -1625,33 +1822,7 @@ impl SyncTree {
 
     fn ped_vehicle(&self, node: usize) -> Option<(u16, Option<u8>)> {
         let mut state = self.nodes[node].as_ref()?.reader();
-        state.read(15)?;
-        if state.read(1)? != 0 {
-            state.read(35)?;
-        }
-        state.read(6)?;
-        if state.read(1)? != 0 {
-            state.read(5)?;
-        }
-        for _ in 0..state.read(4)? {
-            state.read(32)?;
-            if state.read(1)? != 0 {
-                state.read(5)?;
-            }
-        }
-        for _ in 0..state.read(2)? {
-            state.read(32)?;
-        }
-        if state.read(1)? == 0 {
-            return None;
-        }
-        let vehicle = state.read(codec::id_width(self.extended_ids))? as u16;
-        let seat = if state.read(1)? != 0 {
-            Some(state.read(5)? as u8)
-        } else {
-            None
-        };
-        (vehicle != 0).then_some((vehicle, seat))
+        ped_state::vehicle(&mut state, codec::id_width(self.extended_ids))?
     }
 
     fn new(schema: &'static Node, payload: &[u8], extended_ids: bool) -> Option<Self> {
@@ -1672,6 +1843,8 @@ impl SyncTree {
             health: Health::default(),
             flags: EntityFlags::default(),
             appearance: VehicleAppearance::default(),
+            player_sync: PlayerSync::default(),
+            train: TrainState::default(),
         }
     }
 
@@ -1749,15 +1922,17 @@ fn entity_schema(entity_type: u8) -> Option<&'static Node> {
     match entity_type {
         0 | 12 => Some(&AUTOMOBILE_TREE),
         1 => Some(&BIKE_TREE),
-        2 => Some(&BOAT_TREE),
+        BOAT_TYPE => Some(&BOAT_TREE),
         3 => Some(&DOOR_TREE),
         4 => Some(&HELICOPTER_TREE),
         5 => Some(&OBJECT_TREE),
         6 => Some(&PED_TREE),
+        7 => Some(&PICKUP_TREE),
+        8 => Some(&PICKUP_PLACEMENT_TREE),
         9 => Some(&PLANE_TREE),
         10 => Some(&SUBMARINE_TREE),
         PLAYER_TYPE => Some(&PLAYER_TREE),
-        13 => Some(&TRAIN_TREE),
+        TRAIN_TYPE => Some(&TRAIN_TREE),
         _ => None,
     }
 }
@@ -2501,6 +2676,149 @@ mod tests {
     }
 
     #[test]
+    fn matches_stock_entity_radius_queries_through_lua() -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("resources");
+        let probe = root.join("radius_probe");
+        fs::create_dir_all(&probe)?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            probe.join("probe.lua"),
+            include_str!("../../../tests/fixtures/entity-radius-query/probe.lua"),
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_path_buf();
+        config.start_resources.push("radius_probe".to_owned());
+        let state = StartupState::new(&config);
+        let world = OneSync::for_test(1).create_script_world();
+        let _scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&root)?,
+            &config,
+            state.clone(),
+            None,
+            None,
+            Some(world),
+        )?;
+        let stock = include_str!("../../../tests/fixtures/entity-radius-query/stock.log");
+        let expected: Vec<_> = stock
+            .lines()
+            .take_while(|row| !row.starts_with("RADIUS|deleted|"))
+            .collect();
+        let startup = StartupState::read(&state).text_convar("entity_radius_rows");
+        assert_eq!(startup.lines().collect::<Vec<_>>(), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn ped_vehicle_natives_follow_seat_updates() -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        sync.add_peer(10);
+        sync.add_peer(20);
+        for (player, clone) in [(20, create(2)), (10, automobile(11, 0x1234, 5, 0))] {
+            sync.handle(player, ClientPacket::Clones(vec![clone]), |_| true)
+                .unwrap();
+            let events = world.events();
+            let [crate::server::WorldEvent::Creating(handle)] = events.as_slice() else {
+                panic!("expected entity creation");
+            };
+            assert!(world.resolve_creation(*handle, true));
+        }
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("seat_probe");
+        fs::create_dir(&root)?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
+        let ped = world.entity_for_object(2).unwrap().handle;
+        let vehicle = world.entity_for_object(11).unwrap().handle;
+        let mut config = ServerConfig::default();
+        config.server_root = temp.path().to_owned();
+        config.start_resources.push("seat_probe".to_owned());
+
+        for (seat, result, occupied) in [(Some(1), -1, "1"), (Some(5), 3, "1"), (None, -3, "false")]
+        {
+            let mut state = BitOutput::default();
+            state.write(29, 0);
+            state.write(1, usize::from(seat.is_some()));
+            if let Some(seat) = seat {
+                state.write(13, 11);
+                state.write(1, 1);
+                state.write(5, seat);
+            }
+            let mut tree = SyncTree::empty(&PLAYER_TREE);
+            tree.nodes[4] = Some(NodeData {
+                bits: state.bytes,
+                len: state.offset,
+            });
+            let mut payload = BitOutput::default();
+            payload.write(1, 0);
+            emit_client_update(tree.schema, &mut payload, &tree.nodes, false);
+            sync.handle(
+                20,
+                ClientPacket::Clones(vec![ClientClone::Sync {
+                    object_id: 2,
+                    uniqifier: 14,
+                    payload: payload.bytes,
+                }]),
+                |_| true,
+            )
+            .unwrap();
+
+            fs::write(
+                root.join("probe.lua"),
+                format!(
+                    r#"
+assert(GetSeatPedIsUsing({ped}) == {result})
+assert(Citizen.InvokeNative(0x57b78c17, {ped}) == {result})
+assert(IsPedInAnyVehicle({ped}) == {occupied})
+assert(Citizen.InvokeNative(0x3b0171ee, {ped}) == {occupied})
+assert(IsPedInVehicle({ped}, {vehicle}) == {occupied})
+assert(Citizen.InvokeNative(0x7da6bc83, {ped}, {vehicle}) == {occupied})
+assert(IsPedInVehicle({ped}, 0) == false)
+assert(IsPedInVehicle({ped}, 2000000111) == false)
+SetConvar("seat_result", "verified")
+"#
+                ),
+            )?;
+            let state = StartupState::new(&config);
+            let _scripts = ScriptRuntime::start_with_state(
+                &ResourceCatalog::discover(temp.path())?,
+                &config,
+                state.clone(),
+                None,
+                None,
+                Some(world.clone()),
+            )?;
+            assert_eq!(
+                StartupState::read(&state).text_convar("seat_result"),
+                "verified"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exposes_replicated_peds_and_vehicles_through_lua_entity_pools() -> anyhow::Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},
@@ -2963,7 +3281,7 @@ mod tests {
     }
 
     #[test]
-    fn population_toggles_lock_control_requests_without_clearing_the_grid() {
+    fn population_toggles_preserve_grid_assignments() {
         let world = ScriptWorld::default();
         let mut sync = Replication::default();
         sync.set_script_world(world.clone());
@@ -2994,15 +3312,12 @@ mod tests {
             50
         );
         world.set_population(7, false);
-        assert!(sync.control_requests_locked(20));
-        assert!(!sync.control_requests_locked(10));
         assert!(
             population
                 .update(101, sync.population_positions())
                 .is_empty()
         );
         world.set_population(7, true);
-        assert!(!sync.control_requests_locked(20));
         assert!(
             population
                 .update(102, sync.population_positions())
@@ -3086,6 +3401,8 @@ mod tests {
                         health: Health::default(),
                         flags: EntityFlags::default(),
                         appearance: VehicleAppearance::default(),
+                        player_sync: PlayerSync::default(),
+                        train: None,
                     }
                 )
                 .is_err()
@@ -3150,7 +3467,7 @@ mod tests {
         sync.remove_peer(10);
         assert_eq!(world.entity_for_handle(handle).unwrap().owner, 20);
         assert!(world.state_bag_value(b"entity:3", b"key").is_some());
-        world.delete_entity(handle);
+        world.request_entity_deletion(handle);
         sync.process_world(80);
         assert!(world.entity_for_handle(handle).is_none());
         assert!(world.state_bag_value(b"entity:3", b"key").is_none());
@@ -3373,7 +3690,7 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
         sync.frame(10, 70).unwrap();
         assert!(sync.players[&10].visible.contains_key(&id));
 
-        world.delete_entity(handle);
+        world.request_entity_deletion(handle);
         sync.process_world(80);
         assert!(world.entity_for_handle(handle).is_none());
         assert!(!sync.entities.contains_key(&id));
@@ -3397,6 +3714,50 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
         assert!(!pool.lock().unwrap().owns(SERVER_OBJECT_SLOT, id));
         let next = world.spawn(1, SpawnKind::Bike, [0.0; 4], 0).unwrap();
         assert_eq!(world.entity_for_handle(next).unwrap().object_id, id);
+    }
+
+    #[test]
+    fn server_created_ped_uses_ped_clone_nodes_at_both_object_id_widths() {
+        let model = 0x7b68_8600;
+        let resource = 0x1234_5678;
+        let position = [12.5, -14.75, 35.25];
+        let heading = -45.0;
+        for extended_ids in [false, true] {
+            let world = ScriptWorld::default();
+            let mut sync = Replication::new(extended_ids);
+            sync.set_script_world(world.clone());
+            let handle = world
+                .spawn(
+                    model,
+                    SpawnKind::Ped,
+                    [position[0], position[1], position[2], heading],
+                    resource,
+                )
+                .unwrap();
+            let entity = world.entity_for_handle(handle).unwrap();
+            assert_eq!(entity.kind, 1);
+            assert_eq!(entity.owner, 0);
+            assert_eq!(entity.rotation[2], heading);
+            assert_eq!(entity.desired_heading, heading);
+            sync.process_world(100);
+            let clone = sync.entities.get_mut(&entity.object_id).unwrap();
+            assert_eq!(clone.entity_type, 6);
+            let payload = clone.tree.encode(CREATE, false).unwrap();
+            let mut bits = Bits::new(&payload);
+            assert_eq!(bits.read(2), Some(0));
+            assert_eq!(bits.read(4), Some(7));
+            assert_eq!(bits.read(32), Some(model as usize));
+            assert!(clone.tree.encode(UPDATE, true).is_some());
+            assert!(clone.tree.encode(UPDATE, false).is_some());
+            let data = clone.tree.entity_data(6);
+            assert_eq!((data.model, data.population), (model, 7));
+            assert_eq!(data.flags.script_hash, Some(resource));
+            assert!(data.coordinates.has_position);
+            for (actual, expected) in data.coordinates.position.into_iter().zip(position) {
+                assert!((actual - expected).abs() < 0.02);
+            }
+            assert!((data.desired_heading - heading).abs() < 3.0);
+        }
     }
 
     #[test]
@@ -3525,11 +3886,134 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
         assert!(sync.players[&20].visible.contains_key(&3));
         assert!(sync.players[&20].visible.contains_key(&object_id));
 
-        world.delete_entity(door_entity.handle);
-        world.delete_entity(object_handle);
+        world.request_entity_deletion(door_entity.handle);
+        world.request_entity_deletion(object_handle);
         sync.process_world(103);
         assert!(!sync.entities.contains_key(&3));
         assert!(!sync.entities.contains_key(&object_id));
+    }
+
+    #[test]
+    fn client_pickup_enters_the_object_pool_and_is_removed_by_script_deletion() {
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        near_player(&mut sync, &world, 10, 1);
+        near_player(&mut sync, &world, 20, 2);
+
+        let mut pickup = BitOutput::default();
+        pickup.write(13, 32);
+        pickup.write(32, 0x8f707c18);
+        pickup.write(1, 0);
+        pickup.write(1, 1);
+        pickup.write(1, 1);
+        pickup.write(13, 26);
+        pickup.write(10, 513);
+        pickup.write(10, 511);
+        pickup.write(6, 25);
+        pickup.write(1, 1);
+        pickup.write(13, 36);
+        pickup.write(18, 123);
+        pickup.write(18, 456);
+        pickup.write(3, 0);
+
+        assert!(world.entity_pool(3).is_empty());
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![ClientClone::Create {
+                object_id: 3,
+                uniqifier: 4,
+                entity_type: 7,
+                creation_token: 1,
+                payload: pickup.bytes,
+            }]),
+            |_| true,
+        )
+        .unwrap();
+
+        let handle = world.entity_for_object(3).unwrap().handle;
+        assert!(world.resolve_creation(handle, true));
+        assert_eq!(world.entity_pool(3), [handle]);
+        assert_eq!(world.entity_coordinates(handle), Some([54.0, -54.0, 25.0]));
+        sync.frame(20, 100).unwrap();
+        assert!(sync.players[&20].visible.contains_key(&3));
+
+        world.request_entity_deletion(handle);
+        sync.process_world(101);
+        assert!(world.entity_pool(3).is_empty());
+        assert!(world.entity_for_handle(handle).is_none());
+        assert!(sync.players[&20].pending_removals.contains_key(&(3, 4)));
+    }
+
+    #[test]
+    fn client_pickup_placement_can_be_deleted_without_entering_the_pools() {
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        near_player(&mut sync, &world, 10, 1);
+        near_player(&mut sync, &world, 20, 2);
+
+        let object = world
+            .spawn(
+                0xb7d06f24,
+                SpawnKind::Object { dynamic: true },
+                [0.0, 0.0, 25.0, 0.0],
+                1,
+            )
+            .unwrap();
+        sync.process_world(100);
+
+        let mut placement = BitOutput::default();
+        placement.write(13, 58);
+        placement.write(1, 0);
+        placement.write(1, 0);
+        placement.write(18, 200);
+        placement.write(1, 1);
+        placement.write(18, 100);
+        placement.write(19, 262144);
+        placement.write(1, 1);
+        placement.write(13, 2);
+        placement.write(2, 2);
+        placement.write(1, 1);
+        placement.write(13, 3);
+        placement.write(3, 5);
+
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![ClientClone::Create {
+                object_id: 3,
+                uniqifier: 4,
+                entity_type: 8,
+                creation_token: 1,
+                payload: placement.bytes,
+            }]),
+            |_| true,
+        )
+        .unwrap();
+
+        let entity = world.entity_for_object(3).unwrap();
+        assert!(world.resolve_creation(entity.handle, true));
+        assert_eq!(
+            (entity.net_type, entity.kind, entity.first_owner),
+            (8, 0, Some(10))
+        );
+        assert_eq!(
+            world
+                .entity_coordinates(entity.handle)
+                .map(|pos| pos.map(f32::round)),
+            Some([21.0, -11.0, 508.0])
+        );
+        assert_eq!(world.entity_pool(3), [object]);
+        assert!(world.entity_pool(2).is_empty());
+        sync.frame(20, 101).unwrap();
+        assert!(sync.players[&20].visible.contains_key(&3));
+
+        world.request_entity_deletion(entity.handle);
+        sync.process_world(102);
+        assert!(world.entity_for_handle(entity.handle).is_none());
+        assert_eq!(world.entity_pool(3), [object]);
+        assert!(sync.players[&10].pending_removals.contains_key(&(3, 4)));
+        assert!(sync.players[&20].pending_removals.contains_key(&(3, 4)));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use rusty_enet::{
-    Address, EventNoRef, Host, HostSettings, MTU_MAX, Packet, PacketReceived, PeerID, Socket,
+    Address, EventNoRef, Host, HostSettings, MTU_MAX, Packet, PacketReceived, Peer, PeerID, Socket,
 };
 use tokio::{
     net::UdpSocket,
@@ -27,10 +27,11 @@ use super::{
         state_bags::{SentBags, ingress as state_bag_ingress},
     },
     script_events::{
-        ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay, GameEvents,
-        IncomingEvent, PlayerDrop, ResourceEventDecision, ServerEvent, split_client_event,
+        BlipOperation, ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay,
+        GameEvents, IncomingEvent, MAX_BLIP_ENTRIES, PlayerDrop, ResourceEventDecision,
+        ServerEvent, split_client_event,
     },
-    sessions::{ConnectedPlayer, PlayerSnapshot, Sessions},
+    sessions::{ConnectedPlayer, PeerStatistics, PlayerSnapshot, PlayerUpdate, Sessions},
 };
 use crate::{
     SERVER_START,
@@ -56,6 +57,19 @@ const ENET_HEADER_PEER_MASK: u16 = 0x0fff;
 const ENET_INITIAL_HEADER: u16 = 0x8fff;
 const ENET_CONNECT_COMMAND: u8 = 0x82;
 const ENET_CONNECT_LENGTH: usize = 48;
+
+fn peer_statistics<S: Socket>(peer: &Peer<S>) -> PeerStatistics {
+    PeerStatistics([
+        peer.packet_loss(),
+        peer.packet_loss_variance(),
+        peer.packet_loss_epoch(),
+        peer.round_trip_time().as_millis() as u32,
+        peer.round_trip_time_variance().as_millis() as u32,
+        peer.last_round_trip_time(),
+        peer.last_round_trip_time_variance(),
+        peer.packet_throttle_epoch(),
+    ])
+}
 
 pub(super) struct Transport {
     sessions: Sessions,
@@ -141,6 +155,7 @@ impl Transport {
                 _ = tick.tick() => game.update_peers(metrics.as_ref()),
                 event = game.next_server_event() => {
                     if let Some(event) = event {
+                        game.update_player_administration();
                         game.send_server_event(event);
                     } else {
                         game.script_events = None;
@@ -157,6 +172,7 @@ impl Transport {
                 _ = shutdown.changed() => {
                     let reason = shutdown.borrow().clone();
                     if let Some(reason) = reason {
+                        game.update_player_administration();
                         game.shutdown(&reason).await;
                     }
                     return Ok(());
@@ -186,11 +202,17 @@ struct GameHost {
     waiting_order: VecDeque<PeerID>,
     pending_drops: VecDeque<PlayerDrop>,
     deferred_entity_rpcs: VecDeque<EntityRpc>,
-    area_blips: Vec<Packet>,
+    blip_replays: BTreeMap<u32, BlipReplay>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     convars: Option<ReplicatedConvars>,
     trace_enabled: bool,
     next_latent_event: u64,
+}
+
+#[derive(Default)]
+struct BlipReplay {
+    creation: Option<Packet>,
+    sprite: Option<Packet>,
 }
 
 struct ReplicatedConvars {
@@ -276,6 +298,7 @@ struct WaitingConnection {
 
 struct Player {
     id: u16,
+    identity: PlayerSnapshot,
     name: String,
     slot: Option<u8>,
 }
@@ -325,6 +348,7 @@ impl GameHost {
             HostSettings {
                 peer_limit: 64,
                 channel_limit: 2,
+                time: Box::new(|| SERVER_START.elapsed()),
                 ..HostSettings::default()
             },
         )
@@ -339,7 +363,7 @@ impl GameHost {
             waiting_order: VecDeque::new(),
             pending_drops: VecDeque::new(),
             deferred_entity_rpcs: VecDeque::new(),
-            area_blips: Vec::new(),
+            blip_replays: BTreeMap::new(),
             commands,
             convars,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
@@ -349,6 +373,7 @@ impl GameHost {
 
     fn service(&mut self) -> Result<()> {
         self.host.socket_mut().receive_budget = SERVICE_BUDGET;
+        self.update_player_administration();
         for _ in 0..SERVICE_BUDGET {
             let Some(event) = self.host.service().context("ENet game transport failed")? else {
                 break;
@@ -420,6 +445,7 @@ impl GameHost {
             return;
         };
         if !self.sessions.touch(state.address, player.id) {
+            self.update_player_administration();
             self.disconnect(peer);
             return;
         }
@@ -516,7 +542,7 @@ impl GameHost {
                     return;
                 };
                 let previous_ped =
-                    (!self.area_blips.is_empty()).then(|| onesync.player_ped(source));
+                    (!self.blip_replays.is_empty()).then(|| onesync.player_ped(source));
                 if let Some(data) = onesync.route(source, payload) {
                     let _ = self
                         .host
@@ -527,8 +553,10 @@ impl GameHost {
                     && let Some(ped) = onesync.player_ped(source)
                     && previous_ped != Some(ped)
                 {
-                    for packet in &self.area_blips {
-                        let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, packet);
+                    for replay in self.blip_replays.values() {
+                        for packet in replay.creation.iter().chain(&replay.sprite) {
+                            let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, packet);
+                        }
                     }
                 }
             } else if kind == packet_type("gameStateNAck") {
@@ -572,6 +600,17 @@ impl GameHost {
                 return;
             }
 
+            ServerEvent::PlayerRpc {
+                target,
+                resource,
+                operation,
+            } => {
+                let Some(target) = target.id() else {
+                    return;
+                };
+                let body = operation.encode(resource, target);
+                (Some(target), message("msgRpcNative", &[&body]))
+            }
             ServerEvent::Resource {
                 target,
                 mut name,
@@ -589,39 +628,30 @@ impl GameHost {
                 self.queue_latent_event(target, &name, &payload, bps);
                 return;
             }
-            ServerEvent::CreateAreaBlip {
-                resource,
-                token,
-                dimensions,
-            } => {
-                let mut fields = Vec::with_capacity(36);
-                fields.extend(0xce5d_0e5e_315d_b238_u64.to_le_bytes());
-                fields.extend(resource.to_le_bytes());
-                fields.extend(token.to_le_bytes());
-                fields.extend(dimensions.into_iter().flat_map(i32::to_le_bytes));
-                let packet = message("msgRpcNative", &[&fields]);
-                self.area_blips.push(packet.clone());
+            ServerEvent::Blip(rpc) => {
+                let packet = message("msgRpcNative", &[&rpc.encode()]);
+                let token = rpc.token;
+                match rpc.operation {
+                    BlipOperation::Sprite(_) => {
+                        if self.blip_replays.len() < MAX_BLIP_ENTRIES
+                            || (1..=MAX_BLIP_ENTRIES as u32).contains(&token)
+                            || self.blip_replays.contains_key(&token)
+                        {
+                            self.blip_replays.entry(token).or_default().sprite =
+                                Some(packet.clone());
+                        }
+                    }
+                    BlipOperation::Remove => {
+                        self.blip_replays.remove(&token);
+                    }
+                    _ => {
+                        self.blip_replays.entry(token).or_default().creation = Some(packet.clone())
+                    }
+                }
                 (None, packet)
             }
-            ServerEvent::CreateVehicle {
-                target,
-                resource,
-                token,
-                model,
-                transform,
-                networked,
-                mission,
-            } => {
-                let mut fields = Vec::with_capacity(38);
-                fields.extend_from_slice(&0xaf35_d0d2_5830_51b0_u64.to_le_bytes());
-                fields.extend_from_slice(&resource.to_le_bytes());
-                fields.extend_from_slice(&token.to_le_bytes());
-                fields.extend_from_slice(&model.to_le_bytes());
-                for value in transform {
-                    fields.extend_from_slice(&value.to_le_bytes());
-                }
-                fields.extend_from_slice(&[u8::from(networked), u8::from(mission)]);
-                (Some(target), message("msgRpcNative", &[&fields]))
+            ServerEvent::CreateEntity(rpc) => {
+                (rpc.target, message("msgRpcNative", &[&rpc.encode()]))
             }
         };
         for (&peer, state) in &self.peers {
@@ -811,7 +841,9 @@ impl GameHost {
     }
 
     fn route_game_event(&mut self, source: u16, body: &[u8]) {
-        let Some(onesync) = &self.onesync else { return };
+        let Some(onesync) = &mut self.onesync else {
+            return;
+        };
         let Some(event) = onesync.read_game_event(body) else {
             return;
         };
@@ -819,12 +851,9 @@ impl GameHost {
             .script_events
             .as_ref()
             .map(|events| StartupState::read(&events.state));
-        if !event.enabled(config.as_deref())
-            || !onesync.allows_control_request(source, &event, config.as_deref())
-        {
+        if !event.enabled(config.as_deref()) || !onesync.allows_scene_event(source, &event) {
             return;
         }
-        drop(config);
         let Some(sender) = self.sessions.connected_snapshot(source) else {
             return;
         };
@@ -833,12 +862,13 @@ impl GameHost {
             .values()
             .filter_map(|state| {
                 let recipient = state.player.as_ref()?.id;
-                if !onesync.can_route_game_event(source, recipient, &event) {
+                if !onesync.can_route_game_event(source, recipient, &event, config.as_deref()) {
                     return None;
                 }
                 self.sessions.connected_snapshot(recipient)
             })
             .collect();
+        drop(config);
         let relay = GameEventRelay {
             source: sender,
             targets,
@@ -983,7 +1013,7 @@ impl GameHost {
             return;
         };
         let Some(ConnectedPlayer {
-            id,
+            identity,
             slot_index,
             name,
             previous,
@@ -998,6 +1028,7 @@ impl GameHost {
             return;
         };
 
+        let id = identity.net_id();
         let slot = if self.onesync.is_some() {
             let Some(slot) = control::slot_id(slot_index) else {
                 self.sessions.disconnect(state.address, id);
@@ -1008,11 +1039,16 @@ impl GameHost {
         } else {
             None
         };
-        state.player = Some(Player { id, name, slot });
+        state.player = Some(Player {
+            id,
+            identity,
+            name,
+            slot,
+        });
         state.last_packet = Instant::now();
-        let ping = self.host.peer(peer).round_trip_time();
+        let statistics = peer_statistics(self.host.peer(peer));
         self.sessions
-            .update_player_pings([(id, state.address, ping)]);
+            .update_player_peer_statistics([(id, state.address, statistics)]);
         let response = match slot {
             Some(slot) => Packet::reliable(control::connect_ok(id, slot, control::clock_millis())),
             None => connect_ok(id, self.host_player.as_ref()),
@@ -1056,10 +1092,16 @@ impl GameHost {
     }
 
     fn reject_with_reason(&mut self, peer: PeerID, reason: &str, code: u32) {
+        self.send_error(peer, reason.as_bytes());
+        self.host.peer_mut(peer).disconnect_now(0);
+        self.remove(peer, reason, SERVER_DROP_RESOURCE, code);
+    }
+
+    fn send_error(&self, peer: PeerID, reason: &[u8]) {
         if let Some(state) = self.peers.get(&peer) {
             let mut error = OOB_PREFIX.to_vec();
             error.extend_from_slice(b"error ");
-            error.extend_from_slice(reason.as_bytes());
+            error.extend_from_slice(reason);
             self.host.socket().send_datagram(
                 EndpointPeer {
                     remote: state.address,
@@ -1068,8 +1110,54 @@ impl GameHost {
                 &error,
             );
         }
-        self.host.peer_mut(peer).disconnect_now(0);
-        self.remove(peer, reason, SERVER_DROP_RESOURCE, code);
+    }
+
+    fn update_player_administration(&mut self) {
+        let updates = self.sessions.take_player_updates();
+        if updates.is_empty() {
+            return;
+        }
+        for update in updates {
+            match update {
+                PlayerUpdate::Renamed {
+                    player,
+                    old_name,
+                    name,
+                    resource,
+                } => {
+                    let Some(current) = self.peers.values_mut().find_map(|peer| {
+                        peer.player
+                            .as_mut()
+                            .filter(|current| current.identity.same_session(&player))
+                    }) else {
+                        continue;
+                    };
+                    let args = rmp_serde::to_vec(&(current.id, old_name, &name, resource))
+                        .expect("player fields serialize to MessagePack");
+                    current.name = name;
+                    self.broadcast(&client_event(b"onPlayerNameChanged\0", &args));
+                }
+                PlayerUpdate::Dropped {
+                    player,
+                    reason,
+                    slot_index,
+                } => {
+                    let peer = self.peers.iter().find_map(|(&peer, state)| {
+                        state
+                            .player
+                            .as_ref()
+                            .is_some_and(|current| current.identity.same_session(&player))
+                            .then_some(peer)
+                    });
+                    if let Some(peer) = peer {
+                        self.send_error(peer, &reason);
+                        self.disconnect(peer);
+                    }
+                    self.sessions.release_dropped_slot(slot_index);
+                }
+            }
+        }
+        self.host.flush();
     }
 
     async fn shutdown(&mut self, reason: &str) {
@@ -1139,6 +1227,7 @@ impl GameHost {
             net_id: player.id,
             net_base,
         });
+        self.sessions.set_legacy_host(player.id);
         if self.trace_enabled {
             eprintln!("FiveM legacy host elected: player={}", player.id);
         }
@@ -1188,10 +1277,10 @@ impl GameHost {
             }
         }
         self.sessions
-            .update_player_pings(self.peers.iter().filter_map(|(&peer, state)| {
+            .update_player_peer_statistics(self.peers.iter().filter_map(|(&peer, state)| {
                 let player = state.player.as_ref()?;
-                let ping = self.host.peer(peer).round_trip_time();
-                Some((player.id, state.address, ping))
+                let statistics = peer_statistics(self.host.peer(peer));
+                Some((player.id, state.address, statistics))
             }));
         for peer in frames {
             self.send_frame(peer);
@@ -1286,7 +1375,7 @@ impl GameHost {
             return;
         };
         if self.script_events.is_some()
-            && let Some(snapshot) = self.sessions.begin_drop(player.id, state.address)
+            && let Some(snapshot) = self.sessions.begin_transport_drop(player.id, state.address)
         {
             self.pending_drops.push_back(PlayerDrop::new(
                 self.sessions.clone(),
@@ -1574,8 +1663,33 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 
 #[cfg(test)]
 mod tests {
+    mod blips;
+    mod control_override;
+    mod entity_attachment;
+    mod entity_creation;
+    mod entity_physics;
+    mod ped_animation;
+    mod ped_combat;
+    mod ped_equipment;
+    mod ped_movement;
+    mod ped_probe;
+    mod ped_relationship;
+    mod ped_script_task;
+    mod ped_state;
+    mod player_sync;
+    mod player_wanted;
+    mod vehicle_access;
+    mod vehicle_damage;
+
     use super::*;
     use std::net::{Ipv4Addr, UdpSocket as StdUdpSocket};
+
+    mod aircraft_controls;
+    mod aircraft_lock_on;
+    mod entity_release;
+    mod heli_health;
+    mod remote_scene;
+    mod vehicle_lights;
 
     #[test]
     fn route_statistics_distinguish_rejected_and_forwarded_packets() {
@@ -1871,9 +1985,408 @@ mod tests {
         fields: &[(usize, u64)],
     ) {
         let wire = super::super::onesync::encode_test_clone_bits(fields);
-        let packet = message("msgRoute", &[&u16::MAX.to_le_bytes(), &[0, 0], &wire]);
+        let length = u16::try_from(wire.len()).unwrap().to_le_bytes();
+        let packet = message("msgRoute", &[&u16::MAX.to_le_bytes(), &length, &wire]);
         client.peer_mut(peer).send(DATA_CHANNEL, &packet).unwrap();
         client.flush();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust boat fixture"]
+    async fn drives_boat_condition_comparison_peer() -> Result<()> {
+        use anyhow::{Context, ensure};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server: SocketAddr = std::env::var("FX_BOAT_CONDITION_ADDRESS")?.parse()?;
+        ensure!(server.ip().is_loopback(), "fixture is loopback-only");
+        let guid = u64::from(getrandom::u32()?);
+        let form = format!(
+            "method=initConnect&name=Boat+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
+        );
+        let request = format!(
+            "POST /client HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+            form.len()
+        );
+        let mut connection = tokio::net::TcpStream::connect(server).await?;
+        connection.write_all(request.as_bytes()).await?;
+        let mut response = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            connection.read_to_end(&mut response),
+        )
+        .await??;
+        let body = response
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .context("missing HTTP response body")?;
+        let session: serde_json::Value = serde_json::from_slice(&response[body + 4..])?;
+        let token = session["token"].as_str().context("missing local token")?;
+        let width = if session["onesync_lh"].as_bool().unwrap_or_default() {
+            16
+        } else {
+            13
+        };
+        let (mut client, peer) = connect_client(server, token, guid).await;
+        next_kind(&mut client, HANDSHAKE).await;
+        client
+            .peer_mut(peer)
+            .send(DATA_CHANNEL, &message("msgRequestObjectIds", &[]))?;
+        client.flush();
+        let (_, grant) = next_kind(&mut client, packet_type("msgObjectIds")).await;
+        let (_, ranges) = read_message(grant.data()).context("object ID grant")?;
+        let object_id = u16::from_le_bytes(ranges[2..4].try_into()?) + 1;
+
+        let cases: [(&str, &[(usize, u64)]); 14] = [
+            ("blank", &[]),
+            ("set", &[(1, 1), (2, 2), (3, 0), (14, 0), (1, 0)]),
+            ("clear", &[(1, 0), (2, 3), (3, 0), (14, 17), (1, 0)]),
+            ("negative", &[(1, 0), (2, 2), (3, 0), (14, 0x200f), (2, 3)]),
+            (
+                "high-bit-with-resistance",
+                &[(1, 1), (2, 0), (3, 0), (14, 0x2000), (2, 2), (16, 123)],
+            ),
+            ("high-bit", &[(1, 1), (2, 0), (3, 0), (14, 0x2000), (1, 0)]),
+            (
+                "zero-with-resistance",
+                &[(1, 1), (2, 0), (3, 0), (14, 0), (2, 2), (16, 123)],
+            ),
+            (
+                "both-zero",
+                &[(1, 0), (2, 0), (3, 0), (14, 0), (2, 2), (16, 0)],
+            ),
+            (
+                "timer-only",
+                &[(1, 0), (2, 0), (3, 0), (14, 17), (2, 2), (16, 0)],
+            ),
+            (
+                "resistance-high-bit",
+                &[(1, 0), (2, 0), (3, 0), (14, 0), (2, 2), (16, 0x8000)],
+            ),
+            (
+                "resistance-lsb",
+                &[(1, 0), (2, 0), (3, 0), (14, 0), (2, 2), (16, 1)],
+            ),
+            (
+                "resistance-high-value",
+                &[(1, 0), (2, 0), (3, 0), (14, 0), (2, 2), (16, 0x4000)],
+            ),
+            (
+                "no-resistance-value",
+                &[(1, 0), (2, 0), (3, 0), (14, 0), (2, 3)],
+            ),
+            (
+                "timer-and-resistance",
+                &[(1, 0), (2, 0), (3, 0), (14, 13), (2, 2), (16, 123)],
+            ),
+        ];
+        for (index, (phase, condition)) in cases.into_iter().enumerate() {
+            let creating = index == 0;
+            let mut clone = vec![(3, 5), (32, (index as u64 + 1) * 7)];
+            clone.extend([
+                (3, if creating { 1 } else { 2 }),
+                (16, 14),
+                (width, u64::from(object_id)),
+            ]);
+            if creating {
+                clone.extend([(32, 0), (4, 2)]);
+            }
+            let mut tree = Vec::new();
+            if creating {
+                let model = rage_hash(b"dinghy".iter().copied());
+                tree.extend([
+                    (width, 110),
+                    (32, u64::from(model)),
+                    (4, 7),
+                    (16, 5),
+                    (1, 0),
+                    (19, 1000),
+                    (3, 2),
+                    (32, 7),
+                    (3, 0),
+                    (1, 0),
+                    (7, 0),
+                ]);
+            } else {
+                let condition_length = condition.iter().map(|(width, _)| width).sum::<usize>();
+                tree.extend([
+                    (1, 0),
+                    (3, 0b111),
+                    (4, 0),
+                    (1, 1),
+                    (width, condition_length as u64),
+                ]);
+                tree.extend_from_slice(condition);
+                tree.push((7, 0));
+            }
+            let tree_size = tree.iter().map(|(width, _)| width).sum::<usize>();
+            let tree_bytes = tree_size.div_ceil(8);
+            clone.push((12, tree_bytes as u64));
+            clone.extend(tree);
+            clone.push((tree_bytes * 8 - tree_size, 0));
+            let wire = super::super::onesync::encode_test_clone_bits(&clone);
+            let size = u16::try_from(wire.len())?.to_le_bytes();
+            client.peer_mut(peer).send(
+                DATA_CHANNEL,
+                &message("msgRoute", &[&u16::MAX.to_le_bytes(), &size, &wire]),
+            )?;
+            client.flush();
+            next_kind(&mut client, packet_type("msgPackedAcks")).await;
+
+            let name = b"boat_condition:probe\0";
+            let payload = rmp_serde::to_vec(&(phase, object_id))?;
+            client.peer_mut(peer).send(
+                GAME_CHANNEL,
+                &message(
+                    pistol::SERVER_EVENT,
+                    &[&(name.len() as u16).to_le_bytes(), name, &payload],
+                ),
+            )?;
+            client.flush();
+            let recorded = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let (_, packet) = next_kind(&mut client, packet_type("msgNetEvent")).await;
+                    let (_, body) = read_message(packet.data()).unwrap();
+                    let event = b"boat_condition:recorded\0";
+                    if body.get(4..4 + event.len()) == Some(event) {
+                        break rmp_serde::from_slice::<(String,)>(&body[4 + event.len()..]);
+                    }
+                }
+            })
+            .await??;
+            ensure!(
+                recorded.0 == phase,
+                "unexpected boat probe phase {}",
+                recorded.0
+            );
+        }
+        Ok(())
+    }
+
+    fn train_clone_payload(width: usize, creating: bool, state: &[(usize, u64)]) -> Vec<u8> {
+        let mut fields = Vec::new();
+        if creating {
+            let model = rage_hash(b"freight".iter().copied());
+            fields.extend([
+                (width, 110),
+                (32, u64::from(model)),
+                (4, 7),
+                (16, 5),
+                (1, 0),
+                (19, 1000),
+                (3, 2),
+                (32, 7),
+                (3, 0),
+            ]);
+        } else {
+            fields.push((1, 0));
+        }
+        if state.is_empty() {
+            fields.push((1, 0));
+        } else {
+            let length = state.iter().map(|(width, _)| width).sum::<usize>();
+            fields.extend([(3, 0b111), (4, 0), (1, 1), (width, length as u64)]);
+            fields.extend_from_slice(state);
+            fields.push((6, 0));
+        }
+        fields.push((if creating { 7 } else { 1 }, 0));
+        encode_train_bits(&fields)
+    }
+
+    fn encode_train_bits(fields: &[(usize, u64)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut offset = 0_usize;
+        for &(width, value) in fields {
+            assert!(width <= 64);
+            for shift in (0..width).rev() {
+                if offset.is_multiple_of(8) {
+                    bytes.push(0);
+                }
+                bytes[offset / 8] |= (((value >> shift) & 1) as u8) << (7 - offset % 8);
+                offset += 1;
+            }
+        }
+        bytes
+    }
+
+    async fn send_train_clone(
+        client: &mut Host<StdUdpSocket>,
+        peer: PeerID,
+        width: usize,
+        object_id: u16,
+        creating: bool,
+        state: &[(usize, u64)],
+    ) -> Result<()> {
+        let tree = train_clone_payload(width, creating, state);
+        let mut fields = vec![(3, 5), (32, if creating { 7 } else { 14 })];
+        fields.extend([
+            (3, if creating { 1 } else { 2 }),
+            (16, 14),
+            (width, u64::from(object_id)),
+        ]);
+        if creating {
+            fields.extend([(32, 0), (4, 13)]);
+        }
+        fields.push((12, tree.len() as u64));
+        fields.extend(tree.into_iter().map(|byte| (8, u64::from(byte))));
+        let wire = super::super::onesync::encode_test_clone_bits(&fields);
+        let size = u16::try_from(wire.len())?.to_le_bytes();
+        client.peer_mut(peer).send(
+            DATA_CHANNEL,
+            &message("msgRoute", &[&u16::MAX.to_le_bytes(), &size, &wire]),
+        )?;
+        client.flush();
+        next_kind(client, packet_type("msgPackedAcks")).await;
+        Ok(())
+    }
+
+    async fn query_train_clone(
+        client: &mut Host<StdUdpSocket>,
+        peer: PeerID,
+        phase: &str,
+        object_id: u16,
+    ) -> Result<()> {
+        let name = b"train_state:probe\0";
+        let payload = rmp_serde::to_vec(&(phase, object_id))?;
+        client.peer_mut(peer).send(
+            GAME_CHANNEL,
+            &message(
+                pistol::SERVER_EVENT,
+                &[&(name.len() as u16).to_le_bytes(), name, &payload],
+            ),
+        )?;
+        client.flush();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let (_, packet) = next_kind(client, packet_type("msgNetEvent")).await;
+                let (_, body) = read_message(packet.data()).unwrap();
+                let event = b"train_state:recorded\0";
+                if body.get(4..4 + event.len()) == Some(event) {
+                    let (recorded,): (String,) = rmp_serde::from_slice(&body[4 + event.len()..])?;
+                    anyhow::ensure!(recorded == phase, "unexpected train probe phase {recorded}");
+                    return Ok(());
+                }
+            }
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust train state fixture"]
+    async fn drives_train_state_comparison_peer() -> Result<()> {
+        drive_train_comparison(false).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust train deletion fixture"]
+    async fn drives_train_deletion_comparison_peer() -> Result<()> {
+        drive_train_comparison(true).await
+    }
+
+    async fn drive_train_comparison(deletion: bool) -> Result<()> {
+        use anyhow::{Context, ensure};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server: SocketAddr = std::env::var("FX_TRAIN_STATE_ADDRESS")?.parse()?;
+        ensure!(server.ip().is_loopback(), "fixture is loopback-only");
+        let guid = u64::from(getrandom::u32()?);
+        let form = format!(
+            "method=initConnect&name=Train+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
+        );
+        let request = format!(
+            "POST /client HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+            form.len()
+        );
+        let mut connection = tokio::net::TcpStream::connect(server).await?;
+        connection.write_all(request.as_bytes()).await?;
+        let mut response = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            connection.read_to_end(&mut response),
+        )
+        .await??;
+        let body = response
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .context("missing HTTP response body")?;
+        let session: serde_json::Value = serde_json::from_slice(&response[body + 4..])?;
+        let token = session["token"].as_str().context("missing local token")?;
+        let width = if session["onesync_lh"].as_bool().unwrap_or_default() {
+            16
+        } else {
+            13
+        };
+        let (mut client, peer) = connect_client(server, token, guid).await;
+        next_kind(&mut client, HANDSHAKE).await;
+        client
+            .peer_mut(peer)
+            .send(DATA_CHANNEL, &message("msgRequestObjectIds", &[]))?;
+        client.flush();
+        let (_, grant) = next_kind(&mut client, packet_type("msgObjectIds")).await;
+        let (_, ranges) = read_message(grant.data()).context("object ID grant")?;
+        let engine = u16::from_le_bytes(ranges[2..4].try_into()?) + 1;
+        let caboose = engine + 1;
+        let blank = engine + 2;
+        let common = [
+            (width, u64::from(engine)),
+            (width, u64::from(caboose)),
+            (width, u64::from(engine)),
+            (32, 0),
+            (8, 41),
+        ];
+        let train_state = |index, track, speed, state, flags| {
+            let mut fields = common.to_vec();
+            fields.extend([
+                (8, index),
+                (8, track),
+                (8, 102),
+                (8, speed),
+                (3, state),
+                (11, flags),
+            ]);
+            fields
+        };
+
+        send_train_clone(
+            &mut client,
+            peer,
+            width,
+            engine,
+            true,
+            &train_state(0, 3, 127, 3, 0b10001000100),
+        )
+        .await?;
+        send_train_clone(
+            &mut client,
+            peer,
+            width,
+            caboose,
+            true,
+            &train_state(7, 3, 0xaf, 5, 0b00100000100),
+        )
+        .await?;
+        send_train_clone(&mut client, peer, width, blank, true, &[]).await?;
+        query_train_clone(&mut client, peer, "engine", engine).await?;
+        query_train_clone(&mut client, peer, "caboose", caboose).await?;
+        query_train_clone(&mut client, peer, "blank", blank).await?;
+        send_train_clone(
+            &mut client,
+            peer,
+            width,
+            caboose,
+            false,
+            &train_state(8, 6, 0xc0, 2, 0b00001000000),
+        )
+        .await?;
+        query_train_clone(&mut client, peer, "updated", caboose).await?;
+        if deletion {
+            query_train_clone(&mut client, peer, "delete_caboose", caboose).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            query_train_clone(&mut client, peer, "after_caboose", engine).await?;
+            query_train_clone(&mut client, peer, "delete_blank", blank).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            query_train_clone(&mut client, peer, "after_blank", blank).await?;
+        }
+        Ok(())
     }
 
     async fn expect_rpc(
@@ -1900,8 +2413,470 @@ mod tests {
         assert_eq!(body, expected);
     }
 
+    async fn expect_vehicle_setters(client: &mut Host<StdUdpSocket>, resource: u32, context: u32) {
+        let body_health = 725.5_f32.to_le_bytes();
+        let dirt = 8.5_f32.to_le_bytes();
+        let colour_combinations = 7_i32.to_le_bytes();
+        let primary = [18, 52, 86].map(i32::to_le_bytes);
+        let secondary = [101, 67, 33].map(i32::to_le_bytes);
+        let colours = [12, 34].map(i32::to_le_bytes);
+        let door = 2_i32.to_le_bytes();
+        let lock = 3_i32.to_le_bytes();
+        let cases: [(u64, &[&[u8]]); 10] = [
+            (0xcde5_e70c_1ddb_954c, &[&[1]]),
+            (0xb77d_05ac_8c78_aadb, &[&body_health]),
+            (0x33e8_cd33_22e2_fe31, &[&colour_combinations]),
+            (0x4f1d_4be3_a7f2_4601, &[&colours[0], &colours[1]]),
+            (
+                0x7141_766f_91d1_5bea,
+                &[&primary[0], &primary[1], &primary[2]],
+            ),
+            (
+                0x36ce_d73b_fed8_9754,
+                &[&secondary[0], &secondary[1], &secondary[2]],
+            ),
+            (0x79d3_b596_fe44_ee8b, &[&dirt]),
+            (0xd4d4_f6a4_ab57_5a33, &[&door, &[0]]),
+            (0xb664_292e_aecf_7fa6, &[&lock]),
+            (0x95a8_8f0b_409c_da47, &[&[7, 0], b"FX38781"]),
+        ];
+        for (hash, fields) in cases {
+            for _ in 0..2 {
+                expect_rpc(client, hash, resource, context, fields).await;
+            }
+        }
+        for text in [b"125".as_slice(), b"METAMETH", b"TABLE"] {
+            let size = (text.len() as u16).to_le_bytes();
+            expect_rpc(
+                client,
+                0x95a8_8f0b_409c_da47,
+                resource,
+                context,
+                &[&size, text],
+            )
+            .await;
+        }
+    }
+
+    async fn connect_rpc_comparison_peer(
+        server: SocketAddr,
+        guid: u64,
+    ) -> Result<(Host<StdUdpSocket>, PeerID, bool)> {
+        use anyhow::{Context, ensure};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        ensure!(server.ip().is_loopback(), "fixture is loopback-only");
+        let form = format!(
+            "method=initConnect&name=RPC+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
+        );
+        let request = format!(
+            "POST /client HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+            form.len()
+        );
+        let mut connection = tokio::net::TcpStream::connect(server).await?;
+        connection.write_all(request.as_bytes()).await?;
+        let mut response = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            connection.read_to_end(&mut response),
+        )
+        .await??;
+        let body = response
+            .windows(4)
+            .position(|field| field == b"\r\n\r\n")
+            .context("invalid initConnect response")?;
+        let session: serde_json::Value = serde_json::from_slice(&response[body + 4..])?;
+        let token = session["token"]
+            .as_str()
+            .with_context(|| format!("missing local session token: {}", session["error"]))?;
+        let (mut client, peer) = connect_client(server, token, guid).await;
+        next_kind(&mut client, HANDSHAKE).await;
+        let extended_ids = session["onesync_lh"].as_bool().unwrap_or_default();
+        Ok((client, peer, extended_ids))
+    }
+
+    struct RpcComparisonPeer {
+        host: Host<StdUdpSocket>,
+        peer: PeerID,
+        width: usize,
+        first_object: u16,
+    }
+
+    impl RpcComparisonPeer {
+        async fn connect(server: SocketAddr, guid: u64) -> Result<Self> {
+            let (mut host, peer, extended) = connect_rpc_comparison_peer(server, guid).await?;
+            host.peer_mut(peer)
+                .send(DATA_CHANNEL, &message("msgRequestObjectIds", &[]))?;
+            host.flush();
+            let (_, grant) = next_kind(&mut host, packet_type("msgObjectIds")).await;
+            let (_, ranges) = read_message(grant.data()).unwrap();
+            Ok(Self {
+                host,
+                peer,
+                width: if extended { 16 } else { 13 },
+                first_object: u16::from_le_bytes(ranges[2..4].try_into()?) + 1,
+            })
+        }
+
+        async fn create(&mut self, object: u16, net_type: u64, tree: &[(usize, u64)]) {
+            let bits = tree.iter().map(|(width, _)| width).sum::<usize>();
+            let bytes = bits.div_ceil(8);
+            let mut fields = vec![
+                (3, 5),
+                (32, 7),
+                (3, 1),
+                (16, 14),
+                (self.width, object.into()),
+                (32, 0),
+                (4, net_type),
+                (12, bytes as u64),
+            ];
+            fields.extend_from_slice(tree);
+            fields.push((bytes * 8 - bits, 0));
+            send_transform_test_clones(&mut self.host, self.peer, &fields);
+            next_kind(&mut self.host, packet_type("msgPackedAcks")).await;
+        }
+
+        async fn create_automobile(&mut self, vehicle: u16) {
+            let width = self.width;
+            self.create(
+                vehicle,
+                0,
+                &[
+                    (width, 110),
+                    (32, rage_hash("adder".bytes()).into()),
+                    (4, 7),
+                    (16, 0),
+                    (1, 0),
+                    (19, 1000),
+                    (3, 0),
+                    (32, 0),
+                    (3, 0),
+                    (width, 1),
+                    (1, 1),
+                    (8, 0),
+                ],
+            )
+            .await
+        }
+
+        async fn create_player(&mut self) {
+            self.create(
+                self.first_object,
+                11,
+                &[(self.width, 5), (5, 0b11001), (14, 0)],
+            )
+            .await;
+        }
+    }
+
     #[tokio::test]
-    async fn routes_lua_transform_and_alias_rpcs_over_enet() -> Result<()> {
+    #[ignore = "requires an isolated loopback stock or Rust vehicle RPC fixture"]
+    async fn drives_vehicle_rpc_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_VEHICLE_RPC_ADDRESS")?.parse()?;
+        let (mut first, first_peer, _) = connect_rpc_comparison_peer(server, 424_251).await?;
+        let (mut second, _, _) = connect_rpc_comparison_peer(server, 424_252).await?;
+        let name = b"vehicle_rpc:probe\0";
+        first.peer_mut(first_peer).send(
+            GAME_CHANNEL,
+            &message(
+                pistol::SERVER_EVENT,
+                &[&(name.len() as u16).to_le_bytes(), name, &[0x90]],
+            ),
+        )?;
+        first.flush();
+
+        let (owner, observer, (channel, create)) = tokio::select! {
+            packet = next_kind(&mut first, packet_type("msgRpcNative")) => (&mut first, &mut second, packet),
+            packet = next_kind(&mut second, packet_type("msgRpcNative")) => (&mut second, &mut first, packet),
+        };
+        assert_eq!(channel, GAME_CHANNEL);
+        let resource = rage_hash(b"native_vehicle_rpc".iter().copied());
+        let (_, body) = read_message(create.data()).unwrap();
+        assert_eq!(&body[..8], &0xaf35_d0d2_5830_51b0_u64.to_le_bytes());
+        assert_eq!(&body[8..12], &resource.to_le_bytes());
+        let token = u32::from_le_bytes(body[12..16].try_into().unwrap());
+        expect_vehicle_setters(owner, resource, token | 0x8000_0000).await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                next_kind(observer, packet_type("msgRpcNative"))
+            )
+            .await
+            .is_err()
+        );
+        Ok(())
+    }
+
+    async fn expect_ped_setters(client: &mut Host<StdUdpSocket>, resource: u32, context: u32) {
+        let component = [11, 18, 3, 1].map(i32::to_le_bytes).concat();
+        let face = [3_i32.to_le_bytes(), (-0.5_f32).to_le_bytes()].concat();
+        let blend = [21, 22, 23, 31, 32, 33].map(i32::to_le_bytes).concat();
+        let mixes = [0.25, 0.5, 0.75].map(f32::to_le_bytes).concat();
+        let overlay = [5, 7].map(i32::to_le_bytes).concat();
+        let overlay_color = [5, 2, 13, 14].map(i32::to_le_bytes).concat();
+        let prop = [1, 16, 5].map(i32::to_le_bytes).concat();
+        let cases: [(u64, &[&[u8]]); 11] = [
+            (0x0943_e5b8_e078_e76e, &[&2_i32.to_le_bytes()]),
+            (0x262b_14f4_8d29_de80, &[&component]),
+            (0x45ee_e615_8080_6d63, &[]),
+            (0x50b5_6988_b170_afdf, &[&12_i32.to_le_bytes()]),
+            (0x71a5_c1db_a060_049e, &[&face]),
+            (0x9414_e18b_9434_c2fe, &[&blend, &mixes, &[1]]),
+            (0x48f4_4967_fa05_cc1e, &[&overlay, &0.625_f32.to_le_bytes()]),
+            (0x497b_f74a_7b9c_b952, &[&overlay_color]),
+            (0x9337_6b65_a266_eb5f, &[&prop, &[1]]),
+            (0xc8a9_481a_01e6_3c28, &[&1_i32.to_le_bytes()]),
+            (0xc44a_a053_45c9_92c6, &[]),
+        ];
+        for (hash, fields) in cases {
+            for _ in 0..2 {
+                expect_rpc(client, hash, resource, context, fields).await;
+            }
+        }
+        let blend = [41, 42, 43, 51, 52, 53].map(i32::to_le_bytes).concat();
+        expect_rpc(
+            client,
+            0x9414_e18b_9434_c2fe,
+            resource,
+            context,
+            &[&blend, &mixes, &[0]],
+        )
+        .await;
+        expect_rpc(
+            client,
+            0x71a5_c1db_a060_049e,
+            resource,
+            context,
+            &[&2_i32.to_le_bytes(), &0_f32.to_le_bytes()],
+        )
+        .await;
+    }
+
+    async fn expect_ped_inventory(client: &mut Host<StdUdpSocket>, resource: u32, context: u32) {
+        let pistol = 0x1b06_d571_u32.to_le_bytes();
+        let clip = 0xfed0_fd71_u32.to_le_bytes();
+        let ammo = 42_i32.to_le_bytes();
+        let negative_ammo = (-7_i32).to_le_bytes();
+        let cases: [(u64, &[&[u8]]); 7] = [
+            (0xd966_d51a_a5b2_8bb9, &[&pistol, &clip]),
+            (0xbf0f_d6e5_6c96_4fcb, &[&pistol, &ammo, &[1, 0]]),
+            (0xf25d_f915_fa38_c5f3, &[&[1]]),
+            (0x1e8b_e90c_74fb_4c09, &[&pistol, &clip]),
+            (0x4899_cb08_8edf_59b8, &[&pistol]),
+            (0xadf6_92b2_5497_7c0c, &[&pistol, &[1]]),
+            (0x14e5_6bc5_b5db_6a19, &[&pistol, &negative_ammo]),
+        ];
+        for (hash, fields) in cases {
+            for _ in 0..2 {
+                expect_rpc(client, hash, resource, context, fields).await;
+            }
+        }
+        let no_ammo = 0_i32.to_le_bytes();
+        expect_rpc(
+            client,
+            0xbf0f_d6e5_6c96_4fcb,
+            resource,
+            context,
+            &[&pistol, &no_ammo, &[0, 2]],
+        )
+        .await;
+        expect_rpc(
+            client,
+            0x14e5_6bc5_b5db_6a19,
+            resource,
+            context,
+            &[&pistol, &no_ammo],
+        )
+        .await;
+    }
+
+    async fn expect_ped_task_resets(client: &mut Host<StdUdpSocket>, resource: u32, context: u32) {
+        for hash in [
+            0xe1ef_3c12_16af_f2cd,
+            0xaaa3_4f8a_7cb3_2098,
+            0x176c_ecf6_f920_d707,
+            0xe1ef_3c12_16af_f2cd,
+        ] {
+            for _ in 0..2 {
+                expect_rpc(client, hash, resource, context, &[]).await;
+            }
+        }
+    }
+
+    async fn expect_ped_protection(client: &mut Host<StdUdpSocket>, resource: u32, context: u32) {
+        let cases: [(u64, &[&[u8]]); 10] = [
+            (0xcea0_4d83_1352_64cc, &[&175_i32.to_le_bytes()]),
+            (0xcea0_4d83_1352_64cc, &[&(-7_i32).to_le_bytes()]),
+            (0xb128_3770_56a5_4e2a, &[&[1]]),
+            (0xb128_3770_56a5_4e2a, &[&[2]]),
+            (0x1913_fe4c_bf41_c463, &[&42_i32.to_le_bytes(), &[1]]),
+            (0x1913_fe4c_bf41_c463, &[&43_i32.to_le_bytes(), &[0]]),
+            (0xc1e8_a365_bf3b_29f2, &[&55_i32.to_le_bytes(), &[0]]),
+            (0xc1e8_a365_bf3b_29f2, &[&56_i32.to_le_bytes(), &[255]]),
+            (0x1913_fe4c_bf41_c463, &[&(-33_i32).to_le_bytes(), &[1]]),
+            (0xcea0_4d83_1352_64cc, &[&0_i32.to_le_bytes()]),
+        ];
+        for (hash, fields) in cases {
+            expect_rpc(client, hash, resource, context, fields).await;
+        }
+    }
+
+    async fn drive_ped_probe(
+        server: SocketAddr,
+        name: &[u8],
+    ) -> Result<(Host<StdUdpSocket>, Host<StdUdpSocket>, u32)> {
+        let guid = u64::from(getrandom::u32()?) * 2;
+        let (mut owner, owner_peer, extended_ids) =
+            connect_rpc_comparison_peer(server, guid).await?;
+        owner
+            .peer_mut(owner_peer)
+            .send(DATA_CHANNEL, &message("msgRequestObjectIds", &[]))?;
+        owner.flush();
+        let (_, grant) = next_kind(&mut owner, packet_type("msgObjectIds")).await;
+        let (_, ranges) = read_message(grant.data()).unwrap();
+        let object_id = u16::from_le_bytes(ranges[2..4].try_into().unwrap()) + 1;
+        let (mut observer, observer_peer, _) =
+            connect_rpc_comparison_peer(server, guid + 1).await?;
+        let id_width: usize = if extended_ids { 16 } else { 13 };
+        let tree_bytes = (id_width + 19).div_ceil(8);
+        send_transform_test_clones(
+            &mut owner,
+            owner_peer,
+            &[
+                (3, 1),
+                (16, 14),
+                (id_width, u64::from(object_id)),
+                (32, 0),
+                (4, 11),
+                (12, tree_bytes as u64),
+                (id_width, 5),
+                (5, 0b11001),
+                (tree_bytes * 8 - id_width - 5, 0),
+            ],
+        );
+        next_kind(&mut owner, packet_type("msgPackedAcks")).await;
+
+        let payload = rmp_serde::to_vec(&(object_id,))?;
+        observer.peer_mut(observer_peer).send(
+            GAME_CHANNEL,
+            &message(
+                pistol::SERVER_EVENT,
+                &[&(name.len() as u16).to_le_bytes(), name, &payload],
+            ),
+        )?;
+        observer.flush();
+        Ok((owner, observer, u32::from(object_id)))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust ped appearance fixture"]
+    async fn drives_ped_appearance_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PED_RPC_ADDRESS")?.parse()?;
+        let (mut owner, observer, context) =
+            drive_ped_probe(server, b"ped_appearance:probe\0").await?;
+        let resource = rage_hash(b"native_ped_appearance".iter().copied());
+        expect_ped_setters(&mut owner, resource, context).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust ped inventory fixture"]
+    async fn drives_ped_inventory_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PED_INVENTORY_ADDRESS")?.parse()?;
+        let (mut owner, observer, context) = drive_ped_probe(server, b"ped_weapon:probe\0").await?;
+        let resource = rage_hash(b"native_ped_weapon".iter().copied());
+        expect_ped_inventory(&mut owner, resource, context).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust ped task reset fixture"]
+    async fn drives_ped_task_reset_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PED_TASK_RESET_ADDRESS")?.parse()?;
+        let (mut owner, observer, context) =
+            drive_ped_probe(server, b"ped_task_reset:probe\0").await?;
+        let resource = rage_hash(b"native_ped_task_reset".iter().copied());
+        expect_ped_task_resets(&mut owner, resource, context).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust ped protection fixture"]
+    async fn drives_ped_protection_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PED_PROTECTION_ADDRESS")?.parse()?;
+        let (mut owner, observer, context) =
+            drive_ped_probe(server, b"ped_protection:probe\0").await?;
+        let resource = rage_hash(b"native_ped_protection".iter().copied());
+        expect_ped_protection(&mut owner, resource, context).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback stock or Rust player control RPC fixture"]
+    async fn drives_player_control_comparison_peers() -> Result<()> {
+        let server = std::env::var("FX_PLAYER_CONTROL_ADDRESS")?.parse()?;
+        let guid = u64::from(getrandom::u32()?) * 2;
+        let (mut owner, _, _) = connect_rpc_comparison_peer(server, guid).await?;
+        let (mut observer, peer, _) = connect_rpc_comparison_peer(server, guid + 1).await?;
+        let name = b"player_control:probe\0";
+        let args = rmp_serde::to_vec(&(0_u8,))?;
+        observer.peer_mut(peer).send(
+            GAME_CHANNEL,
+            &message(
+                pistol::SERVER_EVENT,
+                &[&(name.len() as u16).to_le_bytes(), name, &args],
+            ),
+        )?;
+        observer.flush();
+        let target = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let (_, receipt) = next_kind(&mut observer, packet_type("msgNetEvent")).await;
+                let (_, body) = read_message(receipt.data()).unwrap();
+                let (name, args) = split_client_event(&body[2..]).unwrap();
+                if name == b"player_control:target" {
+                    let (target,): (u16,) = rmp_serde::from_slice(args)?;
+                    break Ok::<_, anyhow::Error>(target);
+                }
+            }
+        })
+        .await??;
+        let stock = include_str!("../../tests/fixtures/onesync-player-control/stock-wire.log");
+        for expected in stock.lines() {
+            use std::fmt::Write as _;
+
+            let (channel, packet) = next_kind(&mut owner, packet_type("msgRpcNative")).await;
+            assert_eq!(channel, GAME_CHANNEL);
+            let (_, body) = read_message(packet.data()).unwrap();
+            assert_eq!(body[12..14], target.to_le_bytes());
+            let mut observed = String::new();
+            for byte in body[..12].iter().chain(&body[14..]) {
+                write!(observed, "{byte:02x}")?;
+            }
+            assert_eq!(observed, expected);
+        }
+        expect_no_observer_rpc(owner).await;
+        expect_no_observer_rpc(observer).await;
+        Ok(())
+    }
+
+    async fn expect_no_observer_rpc(mut observer: Host<StdUdpSocket>) {
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                next_kind(&mut observer, packet_type("msgRpcNative"))
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn routes_lua_transform_alias_and_vehicle_rpcs_over_enet() -> Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},
             resources::ResourceCatalog,
@@ -1921,7 +2896,7 @@ mod tests {
             .admit(local.into(), 43, "Second".into())
             .map_err(anyhow::Error::msg)?;
         let (incoming, _client_events) = mpsc::channel(16);
-        let (server_events, outgoing) = mpsc::channel(16);
+        let (server_events, outgoing) = mpsc::channel(128);
         let world = ScriptWorld::default();
         let mut onesync = OneSync::for_test(3);
         onesync.set_script_world(world.clone());
@@ -1997,7 +2972,13 @@ mod tests {
         let script = probe.join("probe.lua");
         fs::write(
             &script,
-            r#"
+            [
+                include_str!("../../tests/fixtures/onesync-vehicle-rpc/native_vehicle_rpc/server.lua"),
+                include_str!("../../tests/fixtures/onesync-ped-appearance/native_ped_appearance/server.lua"),
+                include_str!("../../tests/fixtures/onesync-ped-weapon/native_ped_weapon/server.lua"),
+                include_str!("../../tests/fixtures/onesync-ped-task-reset/native_ped_task_reset/server.lua"),
+                include_str!("../../tests/fixtures/onesync-ped-protection/native_ped_protection/server.lua"),
+                r#"
 local player = 1
 local vehicle = NetworkGetEntityFromNetworkId(2)
 assert(vehicle ~= 0)
@@ -2008,10 +2989,17 @@ assert(FreezeEntityPosition(vehicle, true) == false)
 assert(SetEntityHeading(vehicle, 32) == false)
 assert(SetEntityHeading(-1, 180.0) == false)
 assert(SetEntityHeading(0x2ffff, 180.0) == false)
+run_cases("live", vehicle)
+run_ped_cases("live", NetworkGetEntityFromNetworkId(1))
+run_ped_inventory("live", NetworkGetEntityFromNetworkId(1))
+run_ped_task_resets("live", NetworkGetEntityFromNetworkId(1))
+run_ped_protection("live", NetworkGetEntityFromNetworkId(1))
 local pending = CreateVehicle('blista', 0.0, 0.0, 0.0, 0.0, true, true)
 assert(pending ~= 0)
 assert(SetEntityHeading(pending, 125.5) == false)
 "#,
+            ]
+            .concat(),
         )?;
         let catalog = ResourceCatalog::discover(directory.path())?;
         let mut config = ServerConfig::default();
@@ -2078,6 +3066,11 @@ assert(SetEntityHeading(pending, 125.5) == false)
             &[&32_u32.to_le_bytes()],
         )
         .await;
+        expect_vehicle_setters(&mut owner, resource, 2).await;
+        expect_ped_setters(&mut owner, resource, 1).await;
+        expect_ped_inventory(&mut owner, resource, 1).await;
+        expect_ped_task_resets(&mut owner, resource, 1).await;
+        expect_ped_protection(&mut owner, resource, 1).await;
         let (channel, create) = next_kind(&mut owner, packet_type("msgRpcNative")).await;
         assert_eq!(channel, GAME_CHANNEL);
         let (_, body) = read_message(create.data()).unwrap();
@@ -2113,6 +3106,7 @@ assert(SetEntityHeading(pending, 125.5) == false)
 local vehicle = NetworkGetEntityFromNetworkId(2)
 local wrapper = setmetatable({}, {__data = function() return vehicle end})
 assert(SetEntityHeading(wrapper, {__data = 135.5}) == false)
+assert(SetVehicleAlarm(wrapper, {__data = true}) == false)
 "#,
         )?;
         let _scripts = start()?;
@@ -2137,6 +3131,7 @@ assert(SetEntityHeading(wrapper, {__data = 135.5}) == false)
             &[&135.5_f32.to_le_bytes()],
         )
         .await;
+        expect_rpc(&mut observer, 0xcde5_e70c_1ddb_954c, resource, 2, &[&[1]]).await;
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(100),
@@ -3306,9 +4301,11 @@ end)
             .unwrap();
         assert_waiting(&mut second).await;
         assert_eq!(sessions.connected_players(), [(1, "First".into())]);
+        assert_eq!(sessions.legacy_host_id(), None);
 
         claim_host(&mut first, first_peer, 123);
         assert_host_change(&mut first, 1, 123).await;
+        assert_eq!(sessions.legacy_host_id(), Some(1));
         let (channel, second_handshake) = next_kind(&mut second, HANDSHAKE).await;
         assert_eq!(channel, GAME_CHANNEL);
         assert_eq!(second_handshake.data(), b"\x01\0\0\0 2 1 123 -1 -1");
@@ -3367,6 +4364,7 @@ end)
             .unwrap();
         first.flush();
         assert_host_change(&mut second, u16::MAX, u32::from(u16::MAX)).await;
+        assert_eq!(sessions.legacy_host_id(), None);
         let (channel, event) = next_kind(&mut second, packet_type("msgNetEvent")).await;
         assert_eq!(channel, GAME_CHANNEL);
         assert_player_event(&event, b"onPlayerDropped\0", 1, "First");
@@ -3375,9 +4373,11 @@ end)
 
         claim_host(&mut second, second_peer, 456);
         assert_host_change(&mut second, 2, 456).await;
+        assert_eq!(sessions.legacy_host_id(), Some(2));
 
         server_task.abort();
         assert!(server_task.await.unwrap_err().is_cancelled());
+        assert_eq!(sessions.legacy_host_id(), None);
     }
 
     #[tokio::test]

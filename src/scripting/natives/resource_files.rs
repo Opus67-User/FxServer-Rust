@@ -16,13 +16,15 @@ use crate::{
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 
+pub(super) const REGISTER_ASSET: i64 = 0x9862_b266;
+
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
     resource: &str,
     resources: Rc<ScriptResources>,
     write_permissions: Rc<BTreeMap<String, Vec<String>>>,
-) -> mlua::Result<()> {
+) -> mlua::Result<Function> {
     let resource_exists = Rc::clone(&resources);
     let exists = lua.create_function(move |_, name: LuaString| {
         Ok(find_resource(&resource_exists, &name).is_some())
@@ -67,6 +69,63 @@ pub(super) fn register(
             .and_then(|((_, resource), path)| read_file(&resource.root, path));
         data.map(|data| lua.create_string(data)).transpose()
     })?;
+    let asset_resources = Rc::clone(&resources);
+    let register_asset = lua.create_function(
+        move |_, (name, path): (Option<LuaString>, Option<LuaString>)| {
+            let Some(name) = name else {
+                return Ok((None, Some("Argument at index 0 was null.")));
+            };
+            let Some((name, resource)) = find_resource(&asset_resources, &name) else {
+                return Ok((
+                    None,
+                    Some("Invalid resource name passed to REGISTER_RESOURCE_ASSET."),
+                ));
+            };
+            let Some(path) = path else {
+                return Ok((None, Some("Argument at index 1 was null.")));
+            };
+            let bytes = path.as_bytes();
+            let cache = str::from_utf8(c_string(&bytes))
+                .ok()
+                .and_then(|path| resource_path(&resource.root, path))
+                .and_then(|path| {
+                    asset_resources
+                        .client_packages
+                        .borrow_mut()
+                        .register_asset(&name, &resource.root, &path)
+                        .ok()
+                });
+            Ok(match cache {
+                Some(cache) => (Some(cache.to_string()), None),
+                None => (
+                    None,
+                    Some("Failed to register streaming file in REGISTER_RESOURCE_ASSET."),
+                ),
+            })
+        },
+    )?;
+    let asset_bindings = lua
+        .load(
+            r#"
+local register_asset, str = ...
+local fail = error
+
+local function raw(name, path)
+    local cache, message = register_asset(name, path)
+    if message then fail("native 000000009862b266: " .. message, 0) end
+    return cache
+end
+
+local function named(name, path)
+    return raw(str(name), str(path))
+end
+
+return named, raw
+"#,
+        )
+        .set_name("Resource asset registration")
+        .call::<(Function, Function)>((register_asset, string_argument(lua)?))?;
+    globals.raw_set("RegisterResourceAsset", asset_bindings.0)?;
     let caller = resource.to_owned();
     let save_file = lua.create_function(
         move |_, (name, path, data, length): (LuaString, LuaString, Option<LuaString>, i32)| {
@@ -184,7 +243,7 @@ return {
         let (name, function) = entry?;
         globals.raw_set(name, function)?;
     }
-    Ok(())
+    Ok(asset_bindings.1)
 }
 
 fn find_resource(
@@ -337,7 +396,7 @@ file_tests_done = true
             .insert("probe".into(), vec!["peer".into()]);
         let catalog = ResourceCatalog::discover(resources)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
-        let globals = runtime.resources[0]._lua.globals();
+        let globals = runtime.lifecycle.resources.borrow()[0]._lua.globals();
         assert!(globals.get::<bool>("file_tests_done")?);
         assert_eq!(fs::read(resources.join("probe/payload.bin"))?, b"");
         assert_eq!(fs::read(resources.join("peer/granted.bin"))?, b"x\0y");

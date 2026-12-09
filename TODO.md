@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 210 of 385 named bindings. The other 175 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 376 of 385 named bindings. The other 9 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
@@ -24,6 +24,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Client sessions and resource delivery
 
+- [ ] Reproduce the stock warm stream index behavior for assets registered during Lua resource startup. [Lua stream registration](docs/native-compatibility.md#lua-stream-registration)
 - [ ] Run the native pistol damage probe against stationary, moving, and covered targets on direct and delayed connections. [Pending live verification](docs/local-onesync.md#pending-live-verification)
 - [ ] Verify signed admission with a registered Cfx.re server and compare incompatible build or protocol responses and cleanup when a client cancels or loses the connection during setup. [Connection method][upstream-connect] · [Game server][upstream-game-server]
 - [ ] Maintain the player registry and its natives across join, normal exit, server drop, and reconnect. With two real clients, verify `playerJoining` and `playerDropped` ordering, player enumeration, identifiers, and cleanup. [Live roster and local regression](docs/native-compatibility.md#live-player-roster) · [Game server][upstream-game-server] · [Player natives][upstream-player-natives]
@@ -37,10 +38,12 @@ claiming an item.
 
 ### Entity creation, ownership, and scope
 
+- [ ] Verify server-created ped streaming, client-created object placement, and seat occupancy after `CreatePedInsideVehicle` with GTA V clients. [Loopback creation comparison](docs/onesync-server-entities.md#object-and-ped-creation)
 - [ ] Compare boat, aircraft, trailer, train, object and door clones with stock clients. Check linked train carriages, controller changes and removal. [Implemented clone schemas](docs/onesync-server-entities.md)
 - [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
 - [ ] Compare GTA V network array updates with stock clients. Local ENet tests covered late join, binary payloads, bucket isolation and release on disconnect. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Expand the OneSync RPC bridge beyond entity transforms and `CreateVehicle`. [Transform payload and owner tests](docs/onesync-transform-rpc.md) Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
+- [ ] Verify blip creation, sprite changes, and removal on the GTA V HUD with two real clients. The loopback fixture compares Lua results and reliable wire messages in FXServer 38781 and Rust. [Blip comparison](docs/onesync-lua-gameplay.md#server-created-blips)
 
 ### Network events and voice
 
@@ -71,31 +74,38 @@ python -B tools/native_inventory.py
 
 ## Native-by-native checklist
 
+The mount, commerce, player token, listing privacy, and temporary ban
+follow-ups require an internet-connected production server for final
+validation with authorized test accounts.
+
+`GetMount` and `IsPedOnMount` require RedM admission and replicated
+mount state. [Stock mode comparison](docs/native-compatibility.md#ped-mount-queries)
+
+`LoadPlayerCommerceDataExt`, `IsPlayerCommerceInfoLoadedExt`, and
+`DoesPlayerOwnSkuExt` require authenticated Cfx.re admission and a
+private Tebex FiveM test store to verify package loading and ownership.
+[Stock no-store behavior and prerequisites](docs/native-compatibility.md#tebex-backed-commerce-natives)
+
+`GetNumPlayerTokens` and `GetPlayerToken` require authenticated Cfx.re
+entitlement tokens and session-scoped storage in Rust. The stock signed
+localhost probe observed a nonempty token list.
+[Stock observations](docs/native-compatibility.md#authenticated-player-tokens)
+
+`FlagServerAsPrivate` requires a stock comparison of the heartbeat privacy field and local status. Use an authorized listing session or a loopback receiver with default-ingress egress blocked. [Stock heartbeat prerequisite](docs/native-compatibility.md#server-listing-privacy)
+
+`TempBanPlayer` requires a signed test client to verify the ban and subsequent admission. [Stock LAN observation](docs/native-compatibility.md#unverified-listing-and-ban-effects)
+
+- [ ] Compare the live type-8 pickup placement `DoesEntityExist` return
+  type against Windows FXServer 38781. The observed value was numeric 1 on
+  stock and boolean true on Rust. [Placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
+
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
 
 <details>
 <summary>A–F</summary>
 
-- [ ] `AddBlipForCoord`
-- [ ] `AddBlipForEntity`
-- [ ] `AddBlipForRadius`
-- [ ] `ApplyForceToEntity`
-- [ ] `CanPlayerStartCommerceSession`
-- [ ] `ClearPedProp`
-- [ ] `ClearPedSecondaryTask`
-- [ ] `ClearPedTasks`
-- [ ] `ClearPedTasksImmediately`
-- [ ] `ClearPlayerWantedLevel`
-- [ ] `CreateObject`
-- [ ] `CreatePed`
-- [ ] `CreatePedInsideVehicle`
-- [ ] `DeleteTrain`
-- [ ] `DoesBoatSinkWhenWrecked`
-- [ ] `DoesPlayerOwnSku`
 - [ ] `DoesPlayerOwnSkuExt`
-- [ ] `DoesTrainStopAtStations`
-- [ ] `DropPlayer`
 - [ ] `FlagServerAsPrivate`
 
 </details>
@@ -103,172 +113,24 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <details>
 <summary>G</summary>
 
-- [ ] `GetAirDragMultiplierForPlayersVehicle`
-- [ ] `GetAllObjects`
-- [ ] `GetBlipSprite`
-- [ ] `GetCurrentPedWeapon`
-- [ ] `GetEntitiesInRadius`
-- [ ] `GetEntityAttachedTo`
-- [ ] `GetEntityRemoteSyncedScenesAllowed`
-- [ ] `GetHeliBodyHealth`
-- [ ] `GetHeliDisableExplodeFromBodyDamage`
-- [ ] `GetHeliEngineHealth`
-- [ ] `GetHeliGasTankHealth`
-- [ ] `GetHeliMainRotorDamageScale`
-- [ ] `GetHeliMainRotorHealth`
-- [ ] `GetHeliPitchControl`
-- [ ] `GetHeliRearRotorDamageScale`
-- [ ] `GetHeliRearRotorHealth`
-- [ ] `GetHeliRollControl`
-- [ ] `GetHeliTailRotorDamageScale`
-- [ ] `GetHeliTailRotorHealth`
-- [ ] `GetHeliThrottleControl`
-- [ ] `GetHeliYawControl`
-- [ ] `GetHostId`
-- [ ] `GetIsHeliEngineRunning`
-- [ ] `GetLandingGearState`
 - [ ] `GetMount`
 - [ ] `GetNumPlayerTokens`
-- [ ] `GetPedRelationshipGroupHash`
-- [ ] `GetPedScriptTaskCommand`
-- [ ] `GetPedScriptTaskStage`
-- [ ] `GetPedSpecificTaskType`
-- [ ] `GetPedStealthMovement`
-- [ ] `GetPlayerCameraRotation`
-- [ ] `GetPlayerFakeWantedLevel`
-- [ ] `GetPlayerFocusPos`
-- [ ] `GetPlayerInvincible`
-- [ ] `GetPlayerMaxArmour`
-- [ ] `GetPlayerMaxHealth`
-- [ ] `GetPlayerMeleeWeaponDamageModifier`
-- [ ] `GetPlayerPeerStatistics`
-- [ ] `GetPlayerTeam`
-- [ ] `GetPlayerTimeInPursuit`
 - [ ] `GetPlayerToken`
-- [ ] `GetPlayerWantedCentrePosition`
-- [ ] `GetPlayerWantedLevel`
-- [ ] `GetPlayerWeaponDamageModifier`
-- [ ] `GetPlayerWeaponDefenseModifier`
-- [ ] `GetPlayerWeaponDefenseModifier_2`
-- [ ] `GetSeatPedIsUsing`
-- [ ] `GetSelectedPedWeapon`
-- [ ] `GetThrusterSideRcsThrottle`
-- [ ] `GetThrusterThrottle`
-- [ ] `GetTrainBackwardCarriage`
-- [ ] `GetTrainCarriageEngine`
-- [ ] `GetTrainCarriageIndex`
-- [ ] `GetTrainCruiseSpeed`
-- [ ] `GetTrainDirection`
-- [ ] `GetTrainForwardCarriage`
-- [ ] `GetTrainState`
-- [ ] `GetTrainTrackIndex`
-- [ ] `GetVehicleFlightNozzlePosition`
-- [ ] `GetVehicleHeadlightsColour`
-- [ ] `GetVehicleHomingLockonState`
-- [ ] `GetVehicleLockOnTarget`
-- [ ] `GetVehicleNeonEnabled`
-- [ ] `GiveWeaponComponentToPed`
-- [ ] `GiveWeaponToPed`
 
 </details>
 
 <details>
 <summary>H–R</summary>
 
-- [ ] `HasEntityBeenMarkedAsNoLongerNeeded`
-- [ ] `HasVehicleBeenDamagedByBullets`
-- [ ] `IsBoatAnchoredAndFrozen`
-- [ ] `IsBoatWrecked`
-- [ ] `IsFlashLightOn`
-- [ ] `IsHeliTailBoomBreakable`
-- [ ] `IsHeliTailBoomBroken`
-- [ ] `IsPedHandcuffed`
-- [ ] `IsPedInAnyVehicle`
-- [ ] `IsPedInVehicle`
 - [ ] `IsPedOnMount`
-- [ ] `IsPedRagdoll`
-- [ ] `IsPedStrafing`
-- [ ] `IsPedUsingActionMode`
-- [ ] `IsPlayerCommerceInfoLoaded`
 - [ ] `IsPlayerCommerceInfoLoadedExt`
-- [ ] `IsPlayerEvadingWantedLevel`
-- [ ] `IsPlayerInFreeCamMode`
-- [ ] `IsPlayerUsingSuperJump`
-- [ ] `IsTrainCaboose`
-- [ ] `IsVehicleExtraTurnedOn`
-- [ ] `IsVehicleWindowIntact`
-- [ ] `LoadPlayerCommerceData`
 - [ ] `LoadPlayerCommerceDataExt`
-- [ ] `NetworkGetVoiceProximityOverrideForPlayer`
-- [ ] `RegisterResourceAsset`
-- [ ] `RemoveAllPedWeapons`
-- [ ] `RemoveBlip`
-- [ ] `RemoveWeaponComponentFromPed`
-- [ ] `RemoveWeaponFromPed`
-- [ ] `RequestPlayerCommerceSession`
 
 </details>
 
 <details>
 <summary>S–Z</summary>
 
-- [ ] `ScanResourceRoot`
-- [ ] `ScheduleResourceTick`
-- [ ] `SetBlipSprite`
-- [ ] `SetCurrentPedWeapon`
-- [ ] `SetEntityIgnoreRequestControlFilter`
-- [ ] `SetEntityRemoteSyncedScenesAllowed`
-- [ ] `SetPedAmmo`
-- [ ] `SetPedArmour`
-- [ ] `SetPedCanRagdoll`
-- [ ] `SetPedComponentVariation`
-- [ ] `SetPedConfigFlag`
-- [ ] `SetPedDefaultComponentVariation`
-- [ ] `SetPedEyeColor`
-- [ ] `SetPedFaceFeature`
-- [ ] `SetPedHeadBlendData`
-- [ ] `SetPedHeadOverlay`
-- [ ] `SetPedHeadOverlayColor`
-- [ ] `SetPedIntoVehicle`
-- [ ] `SetPedPropIndex`
-- [ ] `SetPedRandomComponentVariation`
-- [ ] `SetPedRandomProps`
-- [ ] `SetPedResetFlag`
-- [ ] `SetPedToRagdoll`
-- [ ] `SetPedToRagdollWithFall`
-- [ ] `SetPlayerControl`
-- [ ] `SetPlayerInvincible`
-- [ ] `SetPlayerModel`
-- [ ] `SetPlayerName`
-- [ ] `SetPlayerWantedLevel`
-- [ ] `SetVehicleAlarm`
-- [ ] `SetVehicleBodyHealth`
-- [ ] `SetVehicleColourCombination`
-- [ ] `SetVehicleColours`
-- [ ] `SetVehicleCustomPrimaryColour`
-- [ ] `SetVehicleCustomSecondaryColour`
-- [ ] `SetVehicleDirtLevel`
-- [ ] `SetVehicleDoorBroken`
-- [ ] `SetVehicleDoorsLocked`
-- [ ] `SetVehicleNumberPlateText`
-- [ ] `StartResource`
-- [ ] `StopResource`
-- [ ] `TaskCombatPed`
-- [ ] `TaskDriveBy`
-- [ ] `TaskEnterVehicle`
-- [ ] `TaskEveryoneLeaveVehicle`
-- [ ] `TaskGoStraightToCoord`
-- [ ] `TaskGoToCoordAnyMeans`
-- [ ] `TaskGoToEntity`
-- [ ] `TaskHandsUp`
-- [ ] `TaskLeaveAnyVehicle`
-- [ ] `TaskLeaveVehicle`
-- [ ] `TaskPlayAnim`
-- [ ] `TaskPlayAnimAdvanced`
-- [ ] `TaskReactAndFleePed`
-- [ ] `TaskShootAtCoord`
-- [ ] `TaskShootAtEntity`
-- [ ] `TaskWarpPedIntoVehicle`
 - [ ] `TempBanPlayer`
 
 </details>

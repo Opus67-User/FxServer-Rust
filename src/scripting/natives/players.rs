@@ -2,12 +2,38 @@ use std::{cell::RefCell, rc::Rc};
 
 use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
-use super::arguments::{c_string, scalar_argument, string_argument};
-use crate::server::{PlayerSnapshot, Sessions};
+use super::{
+    arguments::{c_string, scalar_argument, string_argument},
+    vectors::Vector,
+};
+use crate::{
+    scripting::ScriptResources,
+    server::{
+        PlayerModifiers, PlayerProtection, PlayerSnapshot, PlayerWanted, ScriptWorld, Sessions,
+    },
+};
 
+pub(super) const CAMERA_ROTATION_HASH: i64 = 0x433c_765d;
+pub(super) const FOCUS_POSITION_HASH: i64 = 0x586f_80ff;
+pub(super) const VOICE_PROXIMITY_HASH: i64 = 0xffee_f513;
+pub(super) const HOST_ID_HASH: i64 = 0x5f70_f5a3;
+pub(super) const DROP_PLAYER_HASH: i64 = 0xba06_13e1;
+pub(super) const SET_PLAYER_NAME_HASH: i64 = 0xd985_7112;
+pub(super) const INVINCIBLE_HASH: i64 = 0x680c_90ee;
+pub(super) const MAX_ARMOUR_HASH: i64 = 0x02a5_0657;
+pub(super) const MAX_HEALTH_HASH: i64 = 0x8154_e470;
+pub(super) const TEAM_HASH: i64 = 0x9873_e404;
+pub(super) const AIR_DRAG_HASH: i64 = 0x62fc_38d0;
+pub(super) const MELEE_DAMAGE_HASH: i64 = 0x8689_a825;
+pub(super) const WEAPON_DAMAGE_HASH: i64 = 0x2a3d_7cda;
+pub(super) const WEAPON_DEFENSE_HASH: i64 = 0xf154_3251;
+pub(super) const WEAPON_DEFENSE_SECONDARY_HASH: i64 = 0x986b_65ff;
+pub(super) const SUPER_JUMP_HASH: i64 = 0xc7d2_c20c;
+pub(super) const FREE_CAMERA_HASH: i64 = 0x1f14_f2ac;
 pub(super) const GUID_HASH: i64 = 0xe52d_9680;
 pub(super) const ENDPOINT_HASH: i64 = 0xfee4_04f9;
 pub(super) const PING_HASH: i64 = 0xff12_90d4;
+pub(super) const PEER_STATISTICS_HASH: i64 = 0x9a92_8294;
 pub(super) const LAST_MESSAGE_HASH: i64 = 0x427e_8e6a;
 pub(super) const TIME_ONLINE_HASH: i64 = 0x67d2_e605;
 pub(super) const NUM_IDENTIFIERS_HASH: i64 = 0xff7f_66ab;
@@ -26,6 +52,10 @@ impl Players {
             sessions,
             snapshot: RefCell::default(),
         }
+    }
+
+    pub(super) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
+        self.sessions.as_ref()?.connected_snapshot(id)
     }
 
     fn ip_identifier(&self, id: &LuaString) -> Option<String> {
@@ -53,6 +83,18 @@ fn script_player_id(bytes: &[u8]) -> Option<u32> {
 }
 
 pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua::Result<()> {
+    let roster = Rc::clone(players);
+    globals.raw_set(
+        "GetHostId",
+        lua.create_function(move |_, ()| {
+            Ok(roster
+                .sessions
+                .as_ref()
+                .and_then(Sessions::legacy_host_id)
+                .map(|id| id.to_string()))
+        })?,
+    )?;
+
     let roster = Rc::clone(players);
     globals.raw_set(
         "GetNumPlayerIndices",
@@ -160,6 +202,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
                 .unwrap_or(missing)
         })?;
     }
+    register_peer_statistics(lua, globals, players)?;
     register_identifiers(lua, globals, players)?;
     register_voice(lua, globals, players.sessions.as_ref())?;
 
@@ -179,6 +222,398 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     })?;
     let name = "GetPlayerFromStateBagName";
     globals.raw_set(name, wrap_query(lua, lookup, name, PLAYER_FROM_BAG_HASH)?)
+}
+
+pub(super) fn register_administration(
+    lua: &Lua,
+    globals: &Table,
+    resources: &ScriptResources,
+    resource: &str,
+) -> mlua::Result<[(i64, Function); 2]> {
+    let owner = resource.to_owned();
+    let sessions = resources.players.sessions.clone();
+    let events = Rc::clone(&resources.events);
+    let rename = lua.create_function(move |_, (id, name): (LuaString, Option<LuaString>)| {
+        let Some(sessions) = &sessions else {
+            return Ok((0, false));
+        };
+        let Some(id) = script_player_id(&id.as_bytes()) else {
+            return Ok((0, false));
+        };
+        let Some(name) = name else {
+            return Ok((0, sessions.player_name(id).is_some()));
+        };
+        let name = normalize_name(c_string(&name.as_bytes()));
+        if name.is_empty() {
+            return Ok((0, false));
+        }
+        let Some(old) = sessions.rename_player(id, name.clone(), &owner) else {
+            return Ok((0, false));
+        };
+        events.queue_player_rename(id, &old, &name, &owner);
+        Ok((1, false))
+    })?;
+
+    let owner = resource.to_owned();
+    let sessions = resources.players.sessions.clone();
+    let events = Rc::clone(&resources.events);
+    let drop = lua.create_function(move |_, (id, reason): (LuaString, Option<LuaString>)| {
+        let Some(sessions) = &sessions else {
+            return Ok((0, false));
+        };
+        let Some((id, player)) =
+            player_id(&id.as_bytes()).and_then(|id| Some((id, sessions.connected_snapshot(id)?)))
+        else {
+            return Ok((0, false));
+        };
+        let Some(reason) = reason else {
+            return Ok((0, true));
+        };
+        if sessions.begin_drop(&player) {
+            let bytes = reason.as_bytes();
+            let reason = match c_string(&bytes) {
+                [] => b"Dropped.".to_vec(),
+                reason => reason.to_vec(),
+            };
+            events.trigger_player_drop(u32::from(id), &reason, &owner, 1);
+            sessions.finish_drop(player, reason);
+        }
+        Ok((1, false))
+    })?;
+
+    Ok([
+        (
+            SET_PLAYER_NAME_HASH,
+            wrap_administration(
+                lua,
+                globals,
+                "SetPlayerName",
+                SET_PLAYER_NAME_HASH,
+                rename,
+                1,
+            )?,
+        ),
+        (
+            DROP_PLAYER_HASH,
+            wrap_administration(
+                lua,
+                globals,
+                "DropPlayer",
+                DROP_PLAYER_HASH,
+                drop,
+                0x7fed_cafe,
+            )?,
+        ),
+    ])
+}
+
+fn wrap_administration(
+    lua: &Lua,
+    globals: &Table,
+    name: &str,
+    hash: i64,
+    run: Function,
+    success: i64,
+) -> mlua::Result<Function> {
+    let (named, raw) = lua
+        .load(
+            r#"
+local run, convert, prefix, success = ...
+local fail = error
+
+local function raw(id, text)
+    if id == nil then fail(prefix .. "Argument at index 0 was null.", 0) end
+    local result, missing_text = run(id, text)
+    if missing_text then fail(prefix .. "Argument at index 1 was null.", 0) end
+    return result
+end
+
+local function named(id, text)
+    if raw(convert(id), convert(text)) == 0 then return false end
+    return success
+end
+
+return named, raw
+"#,
+        )
+        .set_name(name)
+        .call::<(Function, Function)>((
+            run,
+            string_argument(lua)?,
+            format!("native {hash:016x}: "),
+            success,
+        ))?;
+    globals.raw_set(name, named)?;
+    Ok(raw)
+}
+
+fn normalize_name(bytes: &[u8]) -> String {
+    let mut remaining = &bytes[..bytes.len().min(200)];
+    let mut name = String::new();
+    loop {
+        match std::str::from_utf8(remaining) {
+            Ok(valid) => {
+                name.push_str(valid);
+                return name;
+            }
+            Err(error) => {
+                let (prefix, invalid) = remaining.split_at(error.valid_up_to());
+                name.push_str(std::str::from_utf8(prefix).expect("valid UTF-8 prefix"));
+                name.push('�');
+                let replacement_len = if matches!(invalid[0], 0xc0..=0xf7) {
+                    1 + invalid[1..]
+                        .iter()
+                        .take_while(|&&byte| matches!(byte, 0x80..=0xbf))
+                        .count()
+                } else {
+                    1
+                };
+                remaining = &invalid[replacement_len..];
+            }
+        }
+    }
+}
+
+fn register_peer_statistics(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua::Result<()> {
+    let roster = Rc::clone(players);
+    let lookup = lua.create_function(move |_, (id, index): (LuaString, u8)| {
+        let statistics = script_player_id(&id.as_bytes())
+            .and_then(|id| roster.sessions.as_ref()?.player_peer_statistics(id));
+        Ok(statistics.map_or(Some(0), |statistics| statistics.value(index)))
+    })?;
+    let wrapped = lua
+        .load(
+            r#"
+local lookup, str, scalar = ...
+local fail = error
+
+return function(id, index)
+    id, index = str(id), scalar(index) & 0xff
+    if id == nil then
+        fail("native 000000009a928294: Argument at index 0 was null.", 0)
+    end
+    local statistic = lookup(id, index)
+    if statistic == nil then
+        fail("native 000000009a928294: Argument 1 is out of range, max peer statistics is 7, got " .. index, 0)
+    end
+    return statistic
+end
+"#,
+        )
+        .set_name("GetPlayerPeerStatistics")
+        .call::<Function>((
+            lookup,
+            string_argument(lua)?,
+            scalar_argument(lua, PEER_STATISTICS_HASH as u32)?,
+        ))?;
+    globals.raw_set("GetPlayerPeerStatistics", wrapped)
+}
+
+pub(super) fn register_sync(
+    lua: &Lua,
+    globals: &Table,
+    world: &Option<ScriptWorld>,
+) -> mlua::Result<()> {
+    for (name, hash, query) in [
+        (
+            "GetPlayerCameraRotation",
+            CAMERA_ROTATION_HASH,
+            ScriptWorld::player_camera_rotation as fn(&ScriptWorld, u16) -> Option<[f32; 3]>,
+        ),
+        (
+            "GetPlayerFocusPos",
+            FOCUS_POSITION_HASH,
+            ScriptWorld::player_focus_position,
+        ),
+        (
+            "NetworkGetVoiceProximityOverrideForPlayer",
+            VOICE_PROXIMITY_HASH,
+            ScriptWorld::player_voice_proximity_override,
+        ),
+    ] {
+        let world = world.clone();
+        let lookup = lua.create_function(move |_, id: LuaString| {
+            let value = player_id(&id.as_bytes())
+                .and_then(|player| query(world.as_ref()?, player))
+                .unwrap_or_default();
+            Ok(Vector::xyz(value))
+        })?;
+        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+    }
+    for (name, hash, query) in [
+        (
+            "GetPlayerMaxArmour",
+            MAX_ARMOUR_HASH,
+            (|protection: PlayerProtection| protection.max_armour) as fn(PlayerProtection) -> i32,
+        ),
+        ("GetPlayerMaxHealth", MAX_HEALTH_HASH, |protection| {
+            protection.max_health
+        }),
+        ("GetPlayerTeam", TEAM_HASH, |protection| protection.team),
+    ] {
+        let world = world.clone();
+        let lookup = lua.create_function(move |_, id: LuaString| {
+            Ok(player_id(&id.as_bytes())
+                .and_then(|id| world.as_ref()?.player_protection(id))
+                .map_or(0, query))
+        })?;
+        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+    }
+    for (name, hash, query) in [
+        (
+            "GetAirDragMultiplierForPlayersVehicle",
+            AIR_DRAG_HASH,
+            (|state: PlayerModifiers| state.air_drag) as fn(PlayerModifiers) -> f32,
+        ),
+        (
+            "GetPlayerMeleeWeaponDamageModifier",
+            MELEE_DAMAGE_HASH,
+            |state: PlayerModifiers| state.melee_damage,
+        ),
+        (
+            "GetPlayerWeaponDamageModifier",
+            WEAPON_DAMAGE_HASH,
+            |state: PlayerModifiers| state.weapon_damage,
+        ),
+        (
+            "GetPlayerWeaponDefenseModifier",
+            WEAPON_DEFENSE_HASH,
+            |state: PlayerModifiers| state.weapon_defense,
+        ),
+        (
+            "GetPlayerWeaponDefenseModifier_2",
+            WEAPON_DEFENSE_SECONDARY_HASH,
+            |state: PlayerModifiers| state.weapon_defense_secondary,
+        ),
+    ] {
+        let world = world.clone();
+        let lookup = lua.create_function(move |_, id: LuaString| {
+            Ok(player_id(&id.as_bytes())
+                .and_then(|id| world.as_ref()?.player_modifiers(id))
+                .map_or(0.0, query))
+        })?;
+        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+    }
+    for (name, hash, query) in [
+        (
+            "IsPlayerUsingSuperJump",
+            SUPER_JUMP_HASH,
+            (|world: &ScriptWorld, player| {
+                world
+                    .player_modifiers(player)
+                    .is_some_and(|state| state.super_jump)
+            }) as fn(&ScriptWorld, u16) -> bool,
+        ),
+        (
+            "IsPlayerInFreeCamMode",
+            FREE_CAMERA_HASH,
+            ScriptWorld::player_uses_free_camera,
+        ),
+    ] {
+        let world = world.clone();
+        let lookup = lua.create_function(move |_, id: LuaString| {
+            let enabled = player_id(&id.as_bytes())
+                .is_some_and(|id| world.as_ref().is_some_and(|world| query(world, id)));
+            Ok(if enabled {
+                Value::Integer(1)
+            } else {
+                Value::Boolean(false)
+            })
+        })?;
+        globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)?;
+    }
+    let world = world.clone();
+    let lookup = lua.create_function(move |_, id: LuaString| {
+        let invincible = player_id(&id.as_bytes())
+            .and_then(|id| world.as_ref()?.player_protection(id))
+            .is_some_and(|protection| protection.invincible);
+        Ok(if invincible {
+            Value::Integer(1)
+        } else {
+            Value::Boolean(false)
+        })
+    })?;
+    let name = "GetPlayerInvincible";
+    globals.raw_set(name, wrap_query(lua, lookup, name, INVINCIBLE_HASH)?)
+}
+
+pub(super) fn register_wanted(
+    lua: &Lua,
+    globals: &Table,
+    world: &Option<ScriptWorld>,
+) -> mlua::Result<()> {
+    register_wanted_query(
+        lua,
+        globals,
+        world,
+        "GetPlayerFakeWantedLevel",
+        0x0098_d244,
+        |wanted| wanted.fake_level,
+    )?;
+    register_wanted_query(
+        lua,
+        globals,
+        world,
+        "GetPlayerWantedLevel",
+        0xbdcd_d163,
+        |wanted| wanted.level,
+    )?;
+    register_wanted_query(
+        lua,
+        globals,
+        world,
+        "GetPlayerWantedCentrePosition",
+        0x821f_2d2c,
+        |wanted| Vector::xyz(wanted.centre),
+    )?;
+    register_wanted_query(
+        lua,
+        globals,
+        world,
+        "IsPlayerEvadingWantedLevel",
+        0x89a3_881a,
+        |wanted| {
+            if wanted.evading {
+                Value::Integer(1)
+            } else {
+                Value::Boolean(false)
+            }
+        },
+    )?;
+
+    let world = world.clone();
+    let selector = scalar_argument(lua, 0x7ade_63e1)?;
+    let lookup = lua.create_function(move |_, (id, last): (LuaString, Value)| {
+        let last = selector.call::<i32>(last)? as u8 != 0;
+        let wanted = wanted_state(world.as_ref(), &id);
+        Ok(if last {
+            wanted.last_duration
+        } else {
+            wanted.duration
+        })
+    })?;
+    let name = "GetPlayerTimeInPursuit";
+    globals.raw_set(name, wrap_query(lua, lookup, name, 0x7ade_63e1)?)
+}
+
+fn register_wanted_query<R: IntoLua>(
+    lua: &Lua,
+    globals: &Table,
+    world: &Option<ScriptWorld>,
+    name: &str,
+    hash: i64,
+    query: impl Fn(PlayerWanted) -> R + 'static,
+) -> mlua::Result<()> {
+    let world = world.clone();
+    let lookup =
+        lua.create_function(move |_, id: LuaString| Ok(query(wanted_state(world.as_ref(), &id))))?;
+    globals.raw_set(name, wrap_query(lua, lookup, name, hash)?)
+}
+
+fn wanted_state(world: Option<&ScriptWorld>, id: &LuaString) -> PlayerWanted {
+    player_id(&id.as_bytes())
+        .and_then(|id| world?.player_wanted(id))
+        .unwrap_or_default()
 }
 
 fn register_voice(lua: &Lua, globals: &Table, sessions: Option<&Sessions>) -> mlua::Result<()> {
@@ -244,7 +679,12 @@ fn register_query<R: IntoLua>(
     globals.raw_set(name, wrapped)
 }
 
-fn wrap_query(lua: &Lua, lookup: Function, name: &str, hash: i64) -> mlua::Result<Function> {
+pub(super) fn wrap_query(
+    lua: &Lua,
+    lookup: Function,
+    name: &str,
+    hash: i64,
+) -> mlua::Result<Function> {
     lua.load(
         r#"
 local lookup, native_string, null_id = ...

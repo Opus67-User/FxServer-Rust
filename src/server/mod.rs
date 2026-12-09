@@ -22,11 +22,14 @@ use std::{
 
 pub(crate) use client_resources::CustomResources;
 pub(crate) use onesync::{
-    ClientStateBagWrite, OrphanMode, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent,
+    ClientStateBagWrite, OrphanMode, PlayerModifiers, PlayerProtection, PlayerWanted, ScriptEntity,
+    ScriptWorld, SpawnKind, WorldEvent,
 };
 pub(crate) use script_events::{
-    ClientEvent, ConnectionNotice, ConnectionRequest, EntityRpc, EntityRpcOperation, IncomingEvent,
-    MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, PlayerDrop, ServerEvent,
+    BLIP_HANDLE_BASE, BlipOperation, BlipRpc, ClientEvent, ConnectionNotice, ConnectionRequest,
+    EntityCreation, EntityCreationRpc, EntityRpc, EntityRpcOperation, IncomingEvent,
+    MAX_EVENT_NAME, MAX_EVENT_PAYLOAD, MAX_LATENT_EVENT_PAYLOAD, PlayerDrop, PlayerRpcOperation,
+    ServerEvent,
 };
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
@@ -44,6 +47,13 @@ use crate::{
     scripting::{CommandRequest, ScriptRuntime},
     watchdog::{Lane, Monitor},
 };
+
+#[cfg(test)]
+pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
+    let mut onesync = onesync::OneSync::for_test(8);
+    let world = onesync.create_script_world();
+    (world, move || onesync.process_world(0))
+}
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let state = StartupState::new(config);
@@ -84,7 +94,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         outgoing,
         state: state.clone(),
     });
-    let watchdog = Monitor::start(config.watchdog)?;
+    let watchdog = Arc::new(Monitor::start(config.watchdog)?);
     let mut scripts = watchdog.run(Lane::Main, || {
         ScriptRuntime::start_with_state(
             &catalog,
@@ -96,9 +106,15 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         )
     })?;
     let started_resources: Vec<_> = scripts.names().collect();
-    let (package_sender, packages) = watch::channel(scripts.client_packages().clone());
-    let (status, discovery, mut resource_status) =
-        status::router(state.clone(), &started_resources, sessions.clone());
+    let (package_sender, packages) = watch::channel(scripts.client_packages());
+    let (status, discovery, mut resource_status) = status::router(
+        state.clone(),
+        &started_resources
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        sessions.clone(),
+    );
     let (shutdown, _) = watch::channel::<Option<String>>(None);
     let (resource_http_tx, resource_http_rx) = mpsc::channel(64);
     let mut listeners = JoinSet::new();
@@ -175,33 +191,39 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let (command_tx, commands) = read_resource_console()?;
     let (output_tx, output_rx) = mpsc::channel(32);
     let game_shutdown = shutdown.subscribe();
-    let game = async {
-        if let Some(sessions) = sessions {
-            transport::Transport::new(sessions)
-                .with_onesync(onesync)
-                .with_script_events(game_events)
-                .with_convars(state)
-                .with_commands(command_tx, output_rx)
-                .run_many(endpoints.udp, discovery, game_shutdown)
-                .await
-        } else {
-            run_discovery(endpoints.udp, discovery, game_shutdown).await
-        }
-    };
-    let mut game = std::pin::pin!(watchdog.watch(Lane::Network, game));
+    let network_watchdog = Arc::clone(&watchdog);
+    let mut game = JoinSet::new();
+    game.spawn(async move {
+        network_watchdog
+            .watch(Lane::Network, async move {
+                if let Some(sessions) = sessions {
+                    transport::Transport::new(sessions)
+                        .with_onesync(onesync)
+                        .with_script_events(game_events)
+                        .with_convars(state)
+                        .with_commands(command_tx, output_rx)
+                        .run_many(endpoints.udp, discovery, game_shutdown)
+                        .await
+                } else {
+                    run_discovery(endpoints.udp, discovery, game_shutdown).await
+                }
+            })
+            .await
+    });
 
     let reason = tokio::select! {
         result = listeners.join_next(), if !listeners.is_empty() => {
             result.context("HTTP listener set ended")?.context("HTTP listener task failed")??;
             None
         }
-        result = &mut game => {
-            result?;
+        result = game.join_next() => {
+            result.context("game transport task ended")?.context("game transport task failed")??;
             None
         }
         reason = watchdog.watch(Lane::Main, scripts.run(config, commands, output_tx, &mut client_events, resource_http_rx, |scripts| {
-            resource_status.publish(&scripts.names().collect::<Vec<_>>());
-            package_sender.send_replace(scripts.client_packages().clone());
+            let names = scripts.names().collect::<Vec<_>>();
+            resource_status.publish(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            package_sender.send_replace(scripts.client_packages());
         })) => Some(reason),
         result = tokio::signal::ctrl_c() => {
             result.context("could not listen for Ctrl+C")?;
@@ -213,7 +235,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         shutdown.send_replace(Some(reason));
         let transport_result = loop {
             tokio::select! {
-                result = &mut game => break result,
+                result = game.join_next() => break result,
                 Some(event) = client_events.recv() => {
                     if let IncomingEvent::PlayerDropped(notice) = event {
                         watchdog.run(Lane::Main, || scripts.player_dropped(notice));
@@ -228,7 +250,9 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             }
         }
         watchdog.run(Lane::Main, || scripts.stop_all());
-        transport_result?;
+        transport_result
+            .context("game transport task ended during shutdown")?
+            .context("game transport task failed during shutdown")??;
         match tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(result) = listeners.join_next().await {
                 result.context("HTTP listener task failed")??;

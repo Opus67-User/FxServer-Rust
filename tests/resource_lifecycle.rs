@@ -329,6 +329,36 @@ fn matches_stock_vehicle_detail_defaults() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_stock_vehicle_light_defaults() -> Result<()> {
+    check_startup_records(
+        "vehicle_lights",
+        "LIGHT-PROBE|",
+        include_str!("fixtures/onesync-vehicle-lights/probe.lua"),
+        include_str!("fixtures/onesync-vehicle-lights/expected.log"),
+    )
+}
+
+#[test]
+fn matches_stock_helicopter_health_defaults() -> Result<()> {
+    check_startup_records(
+        "heli_health",
+        "HELI-HEALTH|zero|",
+        include_str!("fixtures/onesync-heli-health/probe.lua"),
+        include_str!("fixtures/onesync-heli-health/zero.log"),
+    )
+}
+
+#[test]
+fn matches_stock_aircraft_control_defaults() -> Result<()> {
+    check_startup_records(
+        "aircraft_controls",
+        "AIRCRAFT-CONTROL|zero|",
+        include_str!("fixtures/onesync-aircraft-controls/probe.lua"),
+        include_str!("fixtures/onesync-aircraft-controls/zero.log"),
+    )
+}
+
 fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
@@ -347,6 +377,42 @@ fn check_startup_records(name: &str, prefix: &str, script: &str, expected: &str)
         .filter(|line| line.starts_with(prefix))
         .collect();
     let stock: Vec<_> = expected.lines().collect();
+    assert_eq!(actual, stock);
+    Ok(())
+}
+
+#[test]
+fn matches_stock_deferred_resource_tick() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "tick_target",
+        include_str!("fixtures/resource-tick/tick_target/probe.lua"),
+    )?;
+    resource(
+        &resources,
+        "tick_caller",
+        include_str!("fixtures/resource-tick/tick_caller/probe.lua"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['tick_target', 'tick_caller']\n",
+    )?;
+    let (mut server, mut input) = launch(root)?;
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains("SCHED-TICK|done")
+    })?;
+    writeln!(input, "quit")?;
+    let actual: Vec<_> = log
+        .lines()
+        .filter(|line| line.starts_with("SCHED-TICK|"))
+        .collect();
+    let stock: Vec<_> = include_str!("fixtures/resource-tick/stock.log")
+        .lines()
+        .filter(|line| !line.starts_with("SCHED-TICK|nil."))
+        .collect();
     assert_eq!(actual, stock);
     Ok(())
 }

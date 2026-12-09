@@ -33,12 +33,18 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **204 of 385** canonical natives in
-the Lua runtime. The other 181 are pending.
+The Rust server has named Lua bindings for **376 of 385** canonical natives in
+the Lua runtime. The other 9 are pending.
 
-The startup test checks that every canonical name marked in the TODO
+The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
 entry is marked.
+
+`SetEntityIgnoreRequestControlFilter` is available by name and hash.
+[Stock Lua and V2 control-request comparison](onesync-lua-gameplay.md#request-control-filtering-per-entity)
+
+The remote synchronized scene getter and setter are available by name
+and by hash. [Stock Lua and V2 event comparison](onesync-lua-gameplay.md#remote-synchronized-scene-permissions)
 
 | Lua natives | Behavior covered locally |
 | --- | --- |
@@ -51,7 +57,29 @@ entry is marked.
 | `AddConvarChangeListener`, `RemoveConvarChangeListener` | Ordered synchronous notifications for Lua convar mutations, with pattern matching and explicit removal. |
 | `RegisterCommand`, `ExecuteCommand`, `GetRegisteredCommands`, `GetResourceCommands`, `IsAceAllowed`, `IsPrincipalAceAllowed`, `IsPlayerAceAllowed` | Live command registration, execution, enumeration, and ACE checks for the console, resources, and admitted players. |
 | `AddStateBagChangeHandler`, `RemoveStateBagChangeHandler`, `GetEntityFromStateBagName` | Filtered callbacks for server-written state, callback cleanup, and lookup of an entity's script handle by bag name. [Stock callback comparison](onesync-lua-gameplay.md#state-bag-change-handlers) |
-| `GetAllPeds`, `GetAllVehicles`, `GetGamePool`, `GetNetTypeFromEntity`, `GetVehicleType` | Pool and type queries over the local OneSync registry. [Entity pool and type queries](onesync-lua-gameplay.md#entity-pool-and-type-queries) |
+| `GetEntitiesInRadius` | Read model-filtered OneSync handles in creation or distance order. [Entity radius comparison](onesync-server-entities.md#entity-radius-query) |
+| `GetPedStealthMovement`, `IsPedStrafing`, `IsPedUsingActionMode`, `IsPedHandcuffed`, `IsPedRagdoll` | Queries over accepted OneSync ped movement and game-state nodes. [Ped movement and restraint state](onesync-lua-gameplay.md#ped-movement-and-restraint-state) |
+| `GetCurrentPedWeapon`, `GetSelectedPedWeapon`, `IsFlashLightOn` | Current weapon hash and flashlight state from the accepted OneSync ped game-state node. [Ped equipment queries](onesync-lua-gameplay.md#ped-equipment-queries) |
+| Player control and wanted-level setters | Five named and hash RPCs target an admitted player session. [Stock comparison](onesync-transform-rpc.md#player-control-and-wanted-level-setters) |
+| Vehicle property setters | Ten named and hash RPC calls with typed payloads sent to the owning client. [Vehicle setters](onesync-transform-rpc.md#vehicle-setters) |
+| Ped appearance setters | Eleven named and hash RPC calls for ped components, props, eyes, face, head blend, and overlays. [Ped appearance setters](onesync-transform-rpc.md#ped-appearance-setters) |
+| Ped animation tasks | Two named and hash RPCs forward animation arguments to the entity owner. [Ped animation tasks](onesync-transform-rpc.md#ped-animation-tasks) |
+| Ped inventory RPCs | Seven named and hash RPC calls for giving, removing, selecting, and setting ammunition for GTA V inventory items. [Ped inventory RPCs](onesync-transform-rpc.md#ped-inventory-rpcs) |
+| Ped movement task RPCs | Four named and hash RPCs that send movement and hands-up tasks to the ped owner. [Ped movement tasks](onesync-transform-rpc.md#ped-movement-tasks) |
+| Ped combat and flee task RPCs | Five named and hash RPCs that send combat and flee tasks to the ped owner. [Ped combat and flee tasks](onesync-transform-rpc.md#ped-combat-and-flee-tasks) |
+| Train state queries | Ten named and hash reads of replicated train state, including linked carriage lookup. [Train state queries](onesync-server-entities.md#train-state-queries) |
+| Helicopter condition queries | Thirteen named and hash reads of helicopter health, rotor damage scales, and condition flags. [Helicopter condition queries](onesync-lua-gameplay.md#helicopter-condition-queries) |
+| Aircraft controls, landing gear, and thruster state | Eight named and hash reads of the helicopter controls and plane game-state and control nodes. [Stock aircraft comparison](onesync-lua-gameplay.md#aircraft-controls-and-landing-gear) |
+| Boat condition queries | Three named and hash reads of boat anchoring and wreck state. [Boat comparison](onesync-server-entities.md#boat-condition-queries) |
+| `HasVehicleBeenDamagedByBullets`, `IsVehicleWindowIntact` | Bullet damage and the window flags on an accepted OneSync vehicle. [Vehicle damage queries](onesync-lua-gameplay.md#vehicle-damage-queries) |
+| `GetPedScriptTaskCommand`, `GetPedScriptTaskStage`, `GetPedSpecificTaskType` | Queries over accepted OneSync player and ped task nodes. [Ped script task queries](onesync-lua-gameplay.md#ped-script-task-queries) |
+| Aircraft lock-on state and target | Two named and hash reads of the accepted plane game-state. [Stock lock-on comparison](onesync-lua-gameplay.md#aircraft-lock-on-queries) |
+| Player wanted-state queries | Five named and hash reads of wanted levels, pursuit durations, center position, and evasion. [Stock comparison](onesync-lua-gameplay.md#player-wanted-state-queries) |
+| `GetEntityAttachedTo` | Resolves the attachment target to a live script handle. [Entity attachment comparison](onesync-lua-gameplay.md#entity-attachment-query) |
+| `GetPedRelationshipGroupHash` | Reads the signed relationship-group hash from the accepted ped AI node. [Ped relationship group comparison](onesync-lua-gameplay.md#ped-relationship-group-query) |
+| `HasEntityBeenMarkedAsNoLongerNeeded` | Read the ambient population type and pending removal state. [Entity release comparison](onesync-server-entities.md#entity-release-state-query) |
+| `DeleteTrain` | Removes the linked train from the OneSync registry. [Linked train deletion](onesync-server-entities.md#linked-train-deletion) |
+| `GetAllObjects`, `GetAllPeds`, `GetAllVehicles`, `GetGamePool`, `GetNetTypeFromEntity`, `GetVehicleType` | Pool and type queries over the local OneSync registry. [Entity pool and type queries](onesync-lua-gameplay.md#entity-pool-and-type-queries) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 
@@ -546,7 +574,6 @@ body. The SHA-1 in the comparison is taken from client configuration
 and verified against the files on disk.
 [Ordered stream records](../tests/fixtures/resource-downloads/stream-expected.log)
 
-
 One Windows GTA V Legacy 3889 client used the same local cache over three
 connections to one Rust server process. A resource with a unique name
 contained a client script and a text payload. The script checked the
@@ -583,6 +610,44 @@ count requests under that resource's archive URL. The native-startup test
 `serves_client_configuration_and_archive_for_a_local_session` also
 checks SHA-1 and RSC7 metadata, replacement of a streamed file, and a 404
 after a streamed file is removed from the refreshed package.
+
+### Lua stream registration
+
+`RegisterResourceAsset(resourceName, fileName)` and the canonical hash
+`0x9862B266` return the target asset's cache metadata as a Lua string.
+The SHA-1 and size describe the file bytes. A `.stream_raw` companion can
+supply the resource header fields. The first file registered under a basename
+wins. A startup registration that shares a basename with a file in
+`stream/` supplies the advertised entry. Other manual registrations are
+available by basename on the file endpoint. Stopping the target resource clears
+its downloads. Rust resolves filenames within the named resource's canonical
+root and applies the existing per-file and aggregate download budgets.
+[Pinned native handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp#L1051-L1077) · [Stock stream index](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ResourceStreamComponent.cpp)
+
+A cold-cache Windows FXServer 38781 probe and Rust matched eight Lua returns,
+eight error messages, one startup marker, two authenticated configuration
+responses, and nine download status and size records. The Lua cases include RSC7 metadata,
+an opaque file containing a NUL byte, duplicate names, argument conversion,
+missing files and resources, a raw header companion, and late registration.
+Stock caught the errors with `pcall`. Rust exercised the same calls through
+separate console handlers and compared the native error text.
+The Rust test verifies the exact bytes for each successful download. The
+stock file filter transforms the response bodies. On a stock warm start,
+`resource.sfl` reloads the previous startup registrations into the advertised
+stream list. Rust rebuilds its stream list in memory on each start. The
+late registration stayed out of the stock configuration on both runs.
+[Lua records](../tests/fixtures/resource-asset/stock.log) · [Cold and warm HTTP records](../tests/fixtures/resource-asset/stock-http.json)
+
+Run `cargo test --locked --test native_startup registers_streamed_assets_through_named_and_hash_natives`.
+To repeat the stock capture, use the same resource files and binary inputs
+from the test on a private loopback instance with `sv_lan 1` and an empty
+`sv_master1`. Copy the manifest fixture as `fxmanifest.lua` into a fresh
+resource directory for the cold run. Admit a
+loopback HTTP session using protocol 12 and game build 3889, send its token as
+`X-CitizenFX-Token`, and query `getConfiguration` with `resources=asset_probe`.
+Check the file routes, run `asset_register_late`, and repeat the queries
+before and after `stop asset_probe`. For the warm run, start the resource
+again with the original fixture and cache.
 
 ## Live comparison on Windows
 
@@ -1005,14 +1070,14 @@ families are tracked in the [roadmap](../TODO.md).
 
 The bridge accepts `Citizen.ResultAsObject2` for the two command enumerators,
 `GetStateBagKeys`, `GetStateBagValue`, `GetAllPeds`,
-`GetAllVehicles`, and `GetGamePool`. The named functions and the hash
+`GetAllVehicles`, `GetAllObjects`, and `GetGamePool`. The named functions and the hash
 dispatch use the same Lua representations. The legacy `ResultAsObject()`
 contributes no marker, as on the reference.
 
 The startup probe matched **15 ordered Windows FXServer 38781 records**.
 It checks command owner and arity, an empty result for a missing resource,
 state bag map values including an embedded NUL, missing entries, empty
-entity lists, implicit result words, and type mismatch diagnostics for
+ped and vehicle lists, implicit result words, and type mismatch diagnostics for
 string, vector, and object markers. A separate local replication test
 verifies that the populated ped and vehicle tables match the named queries.
 Vector-producing natives and the pinned aliases are tracked separately.
@@ -1106,6 +1171,31 @@ cross-runtime frames remain pending. For externally supplied frames,
 Rust defaults an omitted line to zero and bounds the formatted trace
 by the Lua VM memory limit.
 
+### Legacy host ID
+
+`GetHostId` and canonical hash `0x5F70F5A3` read the current legacy host
+from the player registry. The ID is a decimal string. Binding the host
+entry to its session lifetime clears the lookup when that session ends
+and prevents reused player IDs from reviving an old host.
+[Pinned player native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp)
+
+With no connected host, Windows FXServer 38781 and Rust matched all
+three Lua calls and the completion marker from
+`tests/fixtures/legacy_host_id/`. The named call and the hash with
+`ResultAsString` each return one nil. The default hash call returns
+one false. Run the same resource on stock with OneSync disabled and
+use `cargo run --locked -- tests/legacy-host-id.toml` for Rust.
+
+Four more records matched during legacy host migration with two admitted
+loopback ENet peers on each runtime. The Lua name and string-result hash
+agreed when the first peer was elected, when it disconnected and the host
+cleared, and when the second peer took over with a different net ID. Run
+with `host_probe_live=1`, OneSync disabled, and room for two clients. Set
+`FX_ADMIN_TCP` and `FX_ADMIN_UDP` to the loopback listeners and run
+`cargo test --locked --test server_administration drives_host_id_comparison_peers -- --ignored`.
+Compare the `HOST-ID-LIVE|` lines. The Rust transport regression also
+checks host cleanup after shutdown.
+
 ### Player roster
 
 `GetNumPlayerIndices` refreshes a server-wide snapshot of connected players.
@@ -1145,6 +1235,54 @@ records after removing server log prefixes and trailing whitespace.
 The fixture reports Lua types and consistency checks for player IDs and names
 so comparisons can use different network IDs and display names.
 
+### Player administration
+
+`SetPlayerName` updates the registry immediately for connecting and admitted
+players. It truncates the input at the first NUL, limits the remaining input
+to 200 bytes, and then repairs malformed UTF-8. A successful rename returns
+Lua number `1`. Missing players, empty names, and names that are unchanged
+after normalization return `false`. The deferred server event
+`onPlayerNameChanged` carries a numeric source, the old and new names, and the
+calling resource. Admitted players also receive the client event.
+
+`DropPlayer` accepts admitted players. It defaults an empty reason to
+`Dropped.` and sends the reason in an out-of-band error packet. While the
+synchronous `playerDropped` handler runs, the player remains available to
+lookup natives. Its arguments are the reason, the calling resource, and
+drop code `1`. A recursive drop of the same player returns the stock
+success value without dispatching another event. The registry then removes
+the player and reserves the old network ID until transport cleanup finishes.
+The connected roster, pending player lookup, and peer notifications use the
+same session registry as the other player natives.
+
+Windows FXServer 38781 and Rust matched 34 ordered Lua records with two
+admitted loopback ENet peers per server and OneSync disabled. The comparison
+also verified the authenticated HTTP roster before and after mutations, the
+observer's rename and drop packets, and delivery of both drop reasons to the
+target peers. The named and hash entry points were exercised on each
+runtime. [Fixture and captured records](../tests/fixtures/player-administration/) ·
+[Stock player native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp) ·
+[Stock name normalization](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/PlayerName.h) ·
+[Stock drop lifecycle](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp#L1027-L1104)
+
+Run `cargo test --locked --test server_administration renames_and_drops_admitted_players_through_lua`
+for the Rust process test. For a live stock comparison, copy
+`tests/fixtures/player-administration/player_admin_probe` into an isolated
+stock resource directory, include the bundled system resources, and
+`ensure player_admin_probe`. Set `sv_lan 1` and
+`sv_playersToken player-admin-fixture`, bind the test endpoints to IPv4
+loopback, and launch with `+set onesync off +set onesync_enableInfinity false +set onesync_enableBeyond false`
+before the configuration file. Set `FX_ADMIN_TCP` and `FX_ADMIN_UDP` to
+the isolated server addresses and run
+`cargo test --locked --test server_administration drives_stock_player_administration -- --ignored`.
+Strip stock log prefixes and compare the `PLAYER-ADMIN|` records to the
+fixture.
+
+Rust queues `playerJoining` separately from the transport's join
+announcement. A mutation initiated inside that event may therefore
+reach peers after the original join announcement. BigMode and GTA client
+name display remain outside the verified comparison.
+
 ### Player identity queries
 
 `GetPlayerGuid` returns the connected session's GUID as a decimal Lua string.
@@ -1181,7 +1319,54 @@ the fixture compares integer types, ranges, and online time progression. All
 eight records and the null-argument diagnostic matched Windows FXServer 38781.
 Start the resource, connect at `CONNECTION-METRICS|ready`, and disconnect
 after `CONNECTION-METRICS|progress` to reproduce the [stock trace](../tests/fixtures/player-connection-metrics-stock.txt).
-The detailed `GetPlayerPeerStatistics` binding needs additional ENet counters.
+### Player ENet peer statistics
+
+`GetPlayerPeerStatistics(playerSrc, peerStatistic)` and hash `0x9A928294`
+read the live session's ENet snapshot. Indices 0 through 7 select loss,
+loss variance, loss epoch, smoothed RTT, RTT variance, last RTT, last RTT
+variance, and throttle epoch. Loss and variance use ENet's 65,536 scale.
+RTT and epoch values use milliseconds. The epoch fields track updates
+against the server clock. `GetPlayerPing` reads the same smoothed RTT.
+[Pinned Lua handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp) · [Stock ENet fields](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServerNet.ENet.cpp)
+
+A missing player returns zero before checking the statistic. A player in
+admission has zero-valued statistics and receives the same range error as
+an active player. An omitted index selects 0. Stock uses the low byte of
+the native argument, so 259 and -253 select the RTT. The named Lua wrapper
+returns an integer. A zero result from the unmarked hash call is Lua
+`false`. A null source and invalid indices on present players raise the
+native diagnostics.
+
+Windows FXServer 38781 and Rust each ran the same fixture with an admitted
+loopback ENet peer across two snapshots scheduled 11.35 seconds apart. The comparison
+checks 67 Lua records, including values, result counts, diagnostics and
+markers. It checks the sampled RTTs, variances, and epochs by their types
+and relationships because they depend on timing. On stock, the observed
+loss and throttle epochs advanced by 10,023 ms and 11,096 ms respectively.
+The initial loopback captures recorded zero loss and loss variance.
+A later Rust release run recorded loss 282 and variance 564 during shared-host
+tests. The process test checks the live counters against the ENet scale. It
+compares both invocation paths, checks the RTT aliases against
+`GetPlayerPing`, and verifies both epochs advance. Stock captures errors
+with `pcall`, while Rust compares diagnostics from isolated callbacks.
+[Stock capture](../tests/fixtures/peer-statistics/stock.log)
+
+The transport extends the existing batched ping update at admission and
+on the network maintenance tick. Each session stores eight 32-bit ENet
+values in one optional snapshot. The tick adds seven counter reads per
+connected player and retains the same registry lock and cadence. The
+vendored, MIT-licensed `rusty_enet` 0.4.1 adds four read-only accessors for
+the existing epoch and last-RTT fields. The game transport supplies a
+monotonic server-uptime clock to ENet.
+[Upstream crate revision](https://github.com/jabuwu/rusty_enet/tree/226e6ad303f5b1b4dd4887f3068b7be31b7f3f2e)
+
+Run `cargo test --locked --test server_administration snapshots_peer_statistics_for_lua_over_an_admitted_enet_peer`
+for the Rust process comparison. To repeat the stock capture, install the
+same Lua fixture as an ordinary resource, copying `manifest.lua` as
+`fxmanifest.lua`. Run build 38781 in legacy LAN mode with TCP and UDP bound
+to the same loopback address, set `FX_PEER_STATS_ADDRESS` to that address,
+and run `cargo test --locked --test server_administration drives_peer_statistics_comparison_peer -- --ignored --exact`.
+Capture the `PEER-STATS` records from the stock console.
 
 ### Player session identifiers
 
@@ -1200,6 +1385,62 @@ covers named and hash calls, index defaults and bounds, prefix matching,
 NUL truncation, and results after disconnect. All nine records and both
 null-argument diagnostics matched Windows FXServer 38781.
 
+### Authenticated player tokens
+
+`GetNumPlayerTokens` (`0x619E4A3D`) reads the size of the connected client's
+token vector. `GetPlayerToken` (`0x54C06897`) uses a zero-based signed index
+and returns a null string pointer outside the vector bounds. The stock
+license identity provider appends entries in order from the `hw` array
+in the verified entitlement. This vector is distinct from the server-generated
+connection token used for the ENet handshake.
+[Pinned native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp#L142-L157) ·
+[Pinned identity provider](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/LicenseIdentityProvider.cpp#L34-L66) ·
+[Pinned admission flow](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp#L628-L795)
+
+Stock build 38781 returned one Lua integer `0` for the count on both an
+admitted LAN session and an absent player. Its token query returned one Lua
+`nil` for index zero, a negative index, a large out-of-range index, and
+omitted or explicit nil indices in both contexts. A numeric player source
+gave the same count as the string source through the named entry point.
+Omitting the source or passing nil raised `Argument at index 0 was null.`
+The capture contains 25 return rows, four normalized diagnostics, and two
+markers. [Stock capture](../tests/fixtures/player-token-availability/stock.log)
+
+A signed FiveM client joined Windows FXServer 38781 on loopback with
+`sv_lan 0` and GTA V build 3889. A control admission request without a
+ticket was rejected. Both joins returned six tokens through both count
+entry points. Index zero returned a nonempty string and matched between
+the named and hash call. The named call returned nil at index -1 and at
+index six. The capture records counts and boolean comparisons only.
+
+To reproduce, install the [probe resource](../tests/fixtures/signed-player-token/signed_player_token_probe)
+as `signed_player_token_probe`. Set `sv_lan 0` and empty master settings,
+bind TCP and UDP to the same loopback port, and use GTA V build 3889.
+Provide the registration key through a temporary configuration outside
+the repository. Connect a signed-in test client, disconnect, and connect
+again. Compare the `SIGNED-PROBE|` records with the
+[stock capture](../tests/fixtures/signed-player-token/stock.log). The
+token count may depend on the test identity.
+
+Rust still needs signed Cfx.re admission and storage scoped to the
+authenticated session. Full token ordering and post-disconnect cleanup
+remain unverified.
+
+Install the [probe resource](../tests/fixtures/player-token-availability/player_token_probe/)
+on Windows FXServer 38781. Bind TCP and UDP to the same loopback port,
+set `sv_lan 1`, disable public listing and OneSync for the fixture, and
+start `player_token_probe`. The driver admits two ENet peers without an
+entitlement. The second peer runs the client command, which checks
+`DoesPlayerExist` server-side and sends a boolean completion event.
+
+```powershell
+$env:FX_PLAYER_TOKEN_ADDRESS = '127.0.0.1:46601'
+cargo test --locked --test server_administration drives_stock_lan_player_token_queries -- --ignored --exact
+```
+
+Compare the ordered `PLAYER-TOKEN|` records with the stock capture. The
+fixture redacts string payloads and numeric values other than zero.
+
 ### Player state bag name lookup
 
 `GetPlayerFromStateBagName` checks the case-sensitive `player:` prefix, reads
@@ -1215,6 +1456,85 @@ NUL truncation, and lookup after disconnect. Connect at `PLAYER-BAG|ready`
 and disconnect after `PLAYER-BAG|progress` to reproduce the
 [stock trace](../tests/fixtures/player-bag-lookup-stock.txt). All seven
 records and the null-argument diagnostic matched Windows FXServer 38781.
+
+### Player camera, focus, and voice positions
+
+`GetPlayerCameraRotation`, `GetPlayerFocusPos`, and
+`NetworkGetVoiceProximityOverrideForPlayer` are available by name and hash.
+They read the player clone through the shared OneSync world. Rotation reports
+the camera's X and Z in radians, with Y set to zero. Focus follows the player
+in normal mode, uses the absolute position in free camera mode, and adds a
+relative offset in offset mode. The player position follows the current
+vehicle when available. Voice proximity uses the player's override position
+until a sync update clears it.
+
+One admitted loopback ENet peer with a live player clone produced all 32
+matching [records](../tests/fixtures/player-sync-positions/expected.log) on
+Windows FXServer 38781 and Rust. The comparison covered unknown players,
+admitted players before clone creation, clone defaults, position updates,
+free camera, relative camera offsets, movement with that offset, and reset.
+The named wrappers and hashes with `Citizen.ResultAsVector()` each returned
+one `vector3`. The fixture also compared untyped hash results, including the
+stock sentinel integer when the first vector component was nonzero. The Rust
+test replayed both 13-bit and 16-bit object ID layouts. Actual GTA client
+camera behavior, occupied-vehicle focus, and older game-build layouts for the
+voice node remain unverified.
+
+Run `cargo test --locked exposes_player_sync_positions_through_clone_updates`
+for the Rust replay. To repeat the stock comparison, start the
+[`player_sync_probe`](../tests/fixtures/player-sync-positions/player_sync_probe)
+resource on an isolated loopback stock server with LAN admission, OneSync,
+and GTA V build 3889. Set `FX_PLAYER_SYNC_ADDRESS` to that server's loopback
+address and run `cargo test --locked drives_stock_player_sync_positions --
+--ignored --nocapture`. Use the
+[pinned native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
+and [sync nodes](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h)
+for the reference implementation.
+
+### Player protection and team
+
+`GetPlayerInvincible`, `GetPlayerMaxArmour`, `GetPlayerMaxHealth`, and
+`GetPlayerTeam` read the accepted player game-state node through the same
+player ID conversion as the position queries. Missing players, admitted
+players without a clone, and a clone before its first player game-state
+node expose zero or false. A parsed node without custom limits sets both
+limits to 100. On GTA V build 3889, FXServer 38781 consumes 16 bits for
+custom health and 12 bits for custom armour despite the pinned source's
+13-bit health read. Team is a six-bit value.
+
+The player sync fixture adds 32 protection and team records. It observes
+43,210 health, 1,614 armour, team 37 and the invincibility bit with an
+admitted player clone. Unrelated clone updates preserve the game state.
+The next player game-state update clears invincibility, resets both
+limits to 100, and sets team 63. The named invincibility query returns Lua
+integer 1 or boolean false. Its hash with `Citizen.ResultAsInteger()`
+returns 1 or 0. For the other three queries the named and typed hash
+results are integers, while zero is boolean false through the untyped
+hash. The fixture compares all three entry forms with both Rust clone ID
+widths. Older game-build layouts and GTA client gameplay effects remain
+unverified.
+
+### Player gameplay modifiers and free camera
+
+The five modifier queries return a Lua float by name and with `Citizen.ResultAsFloat()`.
+Through an untyped hash call they return the float's 32-bit word, or boolean false
+when the word is zero. Super-jump and free-camera flags return integer 1 or
+boolean false by name. Their typed integer hashes return 1 or 0. Free-camera
+mode includes both an absolute camera and the relative offset mode.
+
+The expanded player sync probe matched 120 ordered records against Windows
+FXServer 38781 with one admitted ENet peer and both Rust clone ID widths.
+It adds 56 records for the seven new natives, including missing and pre-clone
+players, zero values before the first game-state node, custom modifier values,
+retention through camera and position updates, and reset. The defence scales
+and the two optional damage modifiers use their quantized wire values.
+The Lua fixture records exact float words. The decoded values follow the
+reference executable's scaled multiplication, including observed one-bit
+rounding differences from a divide-then-multiply calculation. GTA client
+gameplay effects and older build layouts remain unverified.
+
+Use the [player sync comparison](#player-camera-focus-and-voice-positions)
+with the [expanded fixture](../tests/fixtures/player-sync-positions/).
 
 ### Local Lua events
 
@@ -1357,6 +1677,169 @@ config, and use the same game build and system resources in Rust. Compare
 the prefixed Lua records and the HTTP resource membership at each phase.
 These runs exercise the Lua vector and callable wire values. Full CfxLua
 primitive behavior remains pending.
+
+### Asynchronous resource discovery from Lua
+
+`ScanResourceRoot` and canonical hash `0x636F097F` schedule an isolated
+scan and return one Lua boolean `false`. A callback receives counters,
+resource paths and manifest metadata, and structured diagnostics. Scanning
+does not start resources or refresh the running registry. The Rust scanner
+only reads within the configured resources directory and delivers callbacks
+on the owning Lua runtime. It limits each scan to 1,024 directory entries
+and 4 MiB of manifest metadata, with up to four concurrent scans.
+[Pinned scan handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-monitor/src/MonitorScripting.ResourceList.cpp)
+
+The Windows FXServer 38781 gameplay executable exposed the native to an
+ordinary resource. Both entry points returned false before the callback.
+Both callbacks reported a newly discovered resource, its author metadata,
+and a diagnostics array in a simple scan. The stock process crashed during
+ordinary-resource callback testing, including a separate attempt launched
+from a console command. The broader Rust fixture covers legacy manifests,
+warning identifiers, a missing directory, path containment, and nil argument
+errors through `cargo run --locked -- tests/resource-scan.toml`. Those
+results were checked locally and the full stock comparison remains open.
+
+### Deprecated commerce natives
+
+The five legacy names `CanPlayerStartCommerceSession`, `DoesPlayerOwnSku`,
+`IsPlayerCommerceInfoLoaded`, `LoadPlayerCommerceData`, and
+`RequestPlayerCommerceSession` retain the behavior measured on Windows
+FXServer 38781. Each named and untyped hash call returns false. An integer
+result marker returns 0. The named wrapper applies the Lua string
+conversion to the player value, and each binding emits its own deprecation
+warning once per process.
+
+The [fixture](../tests/fixtures/deprecated-commerce-native/commerce_legacy_probe)
+matched 20 return results, the five string conversions, the completion
+marker, and five diagnostic texts with no connected players. Run it on
+stock as a startup resource or on Rust with
+`cargo run --locked -- tests/deprecated-commerce.toml`.
+The [normalized stock capture](../tests/fixtures/deprecated-commerce-native/stock.log)
+contains the ordered Lua results. The three Ext bindings depend on
+Tebex-backed commerce state and remain pending.
+[Pinned legacy handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerCommerce.cpp) ·
+[Pinned Ext handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerExtCommerce.cpp)
+
+### Unverified listing and ban effects
+
+#### Server listing privacy
+
+The prior Windows FXServer 38781 probe exposed `FlagServerAsPrivate`
+(`0x13B6855D`) as a Lua function. The named and canonical hash calls each
+returned boolean `false` with the tested boolean argument. Result counts,
+additional argument forms, and any local status or listing effect still
+need executable evidence. [Pinned privacy declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/FlagServerAsPrivate.md)
+
+The pinned stock heartbeat starts with `private = true`. It changes that
+value to `false` when the configured masters include the default Cfx
+ingress. It calls the default ingress after processing the master list
+whenever the license token is populated. Loopback-only listeners, LAN mode,
+and empty master convars therefore still allow that outbound HTTP request.
+The local environment rejected the proposed isolated, license-free launch,
+so this audit adds source evidence and the existing Lua result remains the
+only executable observation for the privacy native. [Pinned heartbeat implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp#L966-L1077)
+
+The Rust heartbeat captures its destinations and their privacy values at
+startup. Keep the Lua binding pending until a stock test can compare the
+heartbeat privacy field before and after the call through an authorized
+listing session or a listener with outbound access to the default ingress
+blocked. For a local comparison, also capture the Lua return count and
+default and coercion cases and check the loopback `/info.json`,
+`/dynamic.json`, and `/players.json` responses before and after the same
+calls. [Server listing heartbeat](#server-listing-heartbeat)
+
+#### Temporary player ban
+
+The prior Lua probe exposed `TempBanPlayer` as a function. Its named and
+hash calls returned false for an invalid player ID.
+
+In a separate loopback LAN test, two ENet peers joined Windows FXServer
+38781 with `sv_lan 1`. The named and hash ban calls both returned false
+for the admitted target. `DoesPlayerExist` returned numeric 1 immediately,
+after 1.5 seconds before the hash call, and after another 1.2 seconds.
+The independent peer still saw the target in the HTTP player list.
+The default fixture tests LAN admission. The effects on a signed-in
+client and on subsequent admission remain unverified. The binding remains
+pending.
+
+Install the [temporary ban fixture](../tests/fixtures/temporary-player-ban/temp_ban_probe)
+on a loopback-only legacy stock listener and set
+`sv_playersToken player-admin-fixture`. Bind HTTP and UDP to the same port
+and keep the server running until the driver reports success.
+
+```powershell
+$env:FX_TEMP_BAN_ADDRESS = '127.0.0.1:46594'
+cargo test --locked --test server_administration drives_stock_lan_temporary_ban -- --ignored --nocapture
+```
+[Pinned privacy declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/FlagServerAsPrivate.md) ·
+[Pinned ban declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/TempBanPlayer.md)
+
+### Lua resource start and stop
+
+`StartResource` (`0x29B440DC`) and `StopResource` (`0x21783161`)
+accept a resource name and return integer `1` for success or boolean
+`false` for failure. Both Lua names and canonical hashes use the
+same lifecycle as console commands. A successful call updates resource
+state before returning. The stock managed names and the calling resource
+are protected from direct native stop requests. [Pinned native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
+
+Windows FXServer 38781 and Rust matched 34 normalized records from
+`tests/fixtures/resource_control/`. This includes the 32 probe markers
+and two null-argument diagnostics. The probe checks missing and managed
+resources, self-stop, start cancellation, repeated start and stop,
+the state observed from startup scripts, the order of dependency and
+lifecycle events, nested calls across resource VMs, and C-string truncation
+in a named call. It also checks that stopping a dependency stops its
+dependant before the native returns.
+
+Stage the resources from the fixture directory on stock and run
+`ensure resource_control` after discovery. Run Rust with
+`cargo run --locked -- tests/resource-control.toml`. Compare the
+`RESOURCE-CONTROL|` lines after stripping stock console prefixes and
+compare one script diagnostic per missing-argument call.
+`tests/fixtures/resource-control-stock.txt` stores the stock probe markers
+for the startup regression test.
+
+Rust refuses a native stop if it would interrupt an in-progress resource
+start or stop, or reach the calling resource through a dependency. Rust
+also limits nested native lifecycle calls to 32 and suppresses new starts
+during shutdown. Those guards were outside the stock comparison. The
+resource scheduler and scanning natives have separate checklist entries.
+
+### Ped mount queries
+
+Windows FXServer 38781 exposes `GetMount` (`0xDD31EC4E`) and `IsPedOnMount`
+(`0x43103006`) in both GTA V and RDR3 modes. The named and hash calls
+returned one number `0` and one boolean `false`, respectively, for the zero
+handle in both modes and for a live server-created GTA V ped. The fixture
+recorded eight GTA V call results and four RDR3 call results. No RDR3
+mounted-client scenario was exercised.
+[GTA V stock capture](../tests/fixtures/ped-mount-availability/stock-gta5.log) ·
+[RDR3 stock capture](../tests/fixtures/ped-mount-availability/stock-rdr3.log)
+
+The stock handlers read `GetPedVehicleData()`. The GTA V sync tree always
+returns a null pointer for that accessor. In RDR3 the handlers read the
+replicated `onHorse` and `curHorse` fields. `IsPedOnMount` reports the
+flag, while `GetMount` also requires the referenced horse to resolve to
+a valid entity before it returns the script handle.
+[Pinned handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L2657-L2687) ·
+[GTA V sync tree](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h#L4219-L4222)
+
+Rust has no named mount bindings. The two hash calls used the generic
+unmapped-hash fallback, returning zero and false with the respective
+result markers. A loopback `initConnect` request for `rdr3` returned
+`Client/Server game mismatch: rdr3/gta5`. The two bindings remain
+pending until Rust can admit RDR3 clients and read replicated mount state.
+[Rust capture](../tests/fixtures/ped-mount-availability/rust-gta5.log)
+
+Install the [probe resource](../tests/fixtures/ped-mount-availability/ped_mount_probe/)
+on each server. On stock, bind TCP and UDP to loopback, set `sv_lan 1`
+and `onesync on`, then use `set gamename gta5` or `set gamename rdr3` before
+`ensure ped_mount_probe`, and capture the ordered `MOUNT-AVAILABILITY|`
+records. The GTA V run used game build 3889. On Rust, start the resource
+with `local_game = true` and send a form-encoded POST to `/client` with
+`method=initConnect`, `name=Mount Probe`, `guid=625335`, `protocol=12`,
+and `gameName=rdr3` to reproduce the rejection.
 
 ## Reproduce the native parity probe
 
@@ -1646,3 +2129,75 @@ the client connection messages. The stock acceptance run required a
 FiveM client restart after the ticket service rejected the previous
 client version. Signed Cfx.re admission remains a separate verification
 item.
+
+## Explicit resource tick scheduling
+
+`ScheduleResourceTick` and hash `0xb88a73ad` request a deferred scheduler
+pass for the resolved resource. The main loop can service that request
+between normal ticks, using the target VM's existing instruction budget
+and the scheduler's normal deadline checks. Requests for an already queued
+resource coalesce. A stopped resource drops any pending request. The pinned
+monitor-mode guard suppresses the request when `monitorMode` exists and differs
+from `0`.
+
+The Windows FXServer 38781 probe returned one Lua false for the missing,
+self, and cross-resource requests through named and hash entry points.
+A caller's zero-delay work and a separate resource's zero-delay work both
+remained pending during the call and completed later. Null arguments returned
+the same diagnostic through both entry points. The comparison covers ten
+observable rows and one completion marker. Scheduler latency and interactions
+with additional stock script runtimes remain unmeasured.
+[Fixture and capture](../tests/fixtures/resource-tick/)
+## Tebex-backed commerce natives
+
+The three Ext natives address the per-client commerce component.
+The loader uses the admitted player's Cfx.re identity to request a
+package list from Tebex's Plugin API. The query natives read the
+component's loaded flag and owned package IDs, respectively. A missing
+player reaches the shared native default before any commerce lookup.
+An admitted LAN player without a Cfx.re identity has an empty commerce
+component and cannot start the package request.
+[Pinned native handlers and package cache](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerExtCommerce.cpp#L450-L650) · [Shared client lookup](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/MakeClientFunction.h)
+
+Windows FXServer 38781 with an empty store configuration returned exactly
+one Lua `false` for all 20 recorded calls. Both named and hash entry points
+were exercised for a missing player and for an admitted LAN ENet peer
+without a Cfx.re identity. Each case queried loaded and owned state before
+and 200 milliseconds after invoking the loader by both entry points.
+Both completion markers were present. These cases required no Tebex requests.
+The three Rust bindings remain pending because the loaded and owned
+states depend on the authenticated package cache.
+[Fixture and normalized stock capture](../tests/fixtures/extended-commerce/)
+
+To reproduce the stock capture, start the probe on a fresh loopback
+Windows FXServer 38781 instance with LAN mode enabled, OneSync off, and
+the store secret unset. The probe records the missing-player results
+at startup. Admit the test peer and run the LAN case with the following
+driver, then extract the `EXT-COMMERCE|` rows from the stock log.
+
+```powershell
+$env:FX_EXT_COMMERCE_ADDRESS = '127.0.0.1:46600'
+cargo test --locked --test server_administration drives_stock_lan_extended_commerce -- --ignored --nocapture
+```
+
+The loader is asynchronous. A successful response replaces the owned
+package set and marks the component loaded, including for an empty list.
+A refresh clears the loaded flag while the request is pending and leaves
+the previous package set in place until the next successful response.
+The source blocks refreshes during the ten seconds after a successful
+update while the component is loaded. Authentication errors, response
+parse failures, and retry behavior need executable evidence.
+
+An authenticated comparison requires an authorized private FiveM test
+store, its linked game server, a game-server secret supplied through
+private configuration, and an admitted test player with a genuine
+Cfx.re identity. Use prearranged non-production package ownership so
+the test can check one owned and one absent package, as well as an empty
+package list. Record only result types, flags, and scenario names.
+Measure initial loading, a repeat within ten seconds, a refresh after
+the delay, lookup during refresh, reconnect, and failure recovery. A
+local HTTP fixture can exercise errors and response decoding on Rust.
+The stock package lookup uses the fixed Tebex HTTPS endpoint. Enabling
+the secret also activates stock's separate store polling and client
+events, so use an isolated authorized test store for stock verification.
+[FiveM integration](https://docs.tebex.io/creators/tebex-control-panel/game-servers/fivem) · [Plugin API authentication](https://docs.tebex.io/developers/game-server-api/authentication) · [Private store test mode](https://docs.tebex.io/creators/tebex-control-panel/how-to-create-packages/how-to-test-a-package)

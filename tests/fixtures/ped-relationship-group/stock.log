@@ -1,0 +1,12 @@
+PED-RELATIONSHIP|ready
+PED-RELATIONSHIP|zero|1:number:0|1:boolean:false|1:number:0
+PED-RELATIONSHIP|non-ped|1:number:0|1:boolean:false|1:number:0
+PED-RELATIONSHIP|player-created|1:number:0|1:boolean:false|1:number:0
+PED-RELATIONSHIP|npc-created|1:number:0|1:boolean:false|1:number:0
+PED-RELATIONSHIP|player-assigned|1:number:-889318860|1:number:-889318860|1:number:-889318860
+PED-RELATIONSHIP|npc-assigned|1:number:305419896|1:number:305419896|1:number:305419896
+PED-RELATIONSHIP|player-omitted|1:number:-889318860|1:number:-889318860|1:number:-889318860
+PED-RELATIONSHIP|npc-omitted|1:number:305419896|1:number:305419896|1:number:305419896
+PED-RELATIONSHIP|player-cleared|1:number:0|1:boolean:false|1:number:0
+PED-RELATIONSHIP|npc-cleared|1:number:0|1:boolean:false|1:number:0
+PED-RELATIONSHIP|done

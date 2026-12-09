@@ -1,11 +1,14 @@
 mod administration;
 mod arguments;
+mod blips;
 pub(super) mod build_tasks;
 pub(super) mod colshapes;
 pub(super) mod console_output;
 pub(super) mod convar_listeners;
 mod convars;
+mod deprecated_commerce;
 mod entities;
+mod entity_creation;
 mod entity_rpc;
 pub(super) mod events;
 pub(super) mod http;
@@ -13,10 +16,12 @@ mod invoke;
 pub(super) mod kvp;
 pub(super) mod outbound_http;
 mod passwords;
+mod player_rpc;
 pub(super) mod players;
 mod profiler;
 pub(super) mod references;
 mod resource_files;
+pub(super) mod resource_scan;
 mod resources;
 mod runtime;
 #[cfg(test)]
@@ -54,18 +59,33 @@ pub(super) fn register(
     );
     let (direct, float_word) = convars::register(lua, &globals, writes)?;
     passwords::register(lua, &globals)?;
+    deprecated_commerce::register(lua, &globals)?;
     events::register(
         lua,
         &globals,
         resource,
         &resources.events,
         resources.server_events.clone(),
-        state,
+        state.clone(),
     )?;
     let resource_state = resources::register(lua, &globals, resource, Rc::clone(&resources))?;
+    let resource_tick =
+        resources::register_schedule_tick(lua, &globals, Rc::clone(&resources), state)?;
     let polygon_raw = colshapes::register(lua, &globals, &resources.shapes, resource)?;
     players::register(lua, &globals, &resources.players)?;
+    players::register_sync(lua, &globals, &resources.world)?;
+    players::register_wanted(lua, &globals, &resources.world)?;
     let mut raw_bindings = entities::register(lua, &globals, &resources, resource)?;
+    raw_bindings.extend(players::register_administration(
+        lua, &globals, &resources, resource,
+    )?);
+    raw_bindings.extend(player_rpc::register(
+        lua,
+        &globals,
+        resource,
+        &resources.players,
+        resources.server_events.as_ref(),
+    )?);
     raw_bindings.extend(outbound_http::register(
         lua,
         &globals,
@@ -73,7 +93,7 @@ pub(super) fn register(
         &resources.outbound_http,
         &resources.outbound_reply,
     )?);
-    resource_files::register(
+    let register_asset = resource_files::register(
         lua,
         &globals,
         resource,
@@ -95,6 +115,13 @@ pub(super) fn register(
         &resources.references,
     )?;
     let [(_, get_reference), ..] = &reference_helpers;
+    let scan_raw = resource_scan::register(
+        lua,
+        &globals,
+        Rc::clone(&resources.resource_scans),
+        Rc::clone(&resources.references),
+        get_reference,
+    )?;
     let (register_command_raw, register_console_raw) =
         administration::register(lua, &globals, resource, &resources, get_reference)?;
     let http_raw = http::register(
@@ -128,10 +155,16 @@ pub(super) fn register(
         &resources.convar_listeners,
         &resources.references,
     )?;
+    raw_bindings.extend(resources::register_lifecycle(
+        lua, &globals, resource, &resources,
+    )?);
     raw_bindings.extend([
+        (resource_files::REGISTER_ASSET, register_asset),
         (0x1b05_5f04, polygon_raw),
         (0xd70c_3bca, stack_trace_raw),
+        (resources::TICK_HASH, resource_tick),
         (structured_trace::HASH, structured_trace_raw),
+        (resource_scan::HASH, scan_raw),
         (convar_listeners::ADD_HASH, add_listener_raw),
         (build_tasks::HASH, build_factory_raw),
         (administration::REGISTER, register_command_raw),
@@ -141,6 +174,10 @@ pub(super) fn register(
     ]);
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
     let citizen: Table = globals.raw_get("Citizen")?;
+    deprecated_commerce::register_wrappers(lua, &globals, &citizen)?;
+    entity_rpc::register_plate_wrapper(lua, &globals, &citizen)?;
+    entity_rpc::register_animation_wrappers(lua, &globals, &citizen)?;
+    entity_rpc::register_hash_argument_wrappers(lua, &globals, &citizen)?;
     for (name, helper) in reference_helpers {
         citizen.raw_set(name, helper)?;
     }
@@ -217,8 +254,11 @@ mod tests {
         let catalog = ResourceCatalog::discover(&resources)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
         let globals = runtime
+            .lifecycle
             .resources
+            .borrow()
             .first()
+            .cloned()
             .context("native checklist probe resource did not start")?
             ._lua
             .globals();

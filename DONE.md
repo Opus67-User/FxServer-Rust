@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 210 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 376 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -41,6 +41,9 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ## Resource lifecycle and script hosting
 
+- [x] Discover resource subtrees asynchronously through the Lua name and hash for `ScanResourceRoot`. The startup regression covers result metadata, warnings, and path containment. [Resource scan evidence and stock limits](docs/native-compatibility.md#asynchronous-resource-discovery-from-lua)
+
+- [x] Start and stop resources directly from Lua through the named and hash bindings. Live checks covered synchronous lifecycle events, nested calls, dependencies, protected resources, repeated calls, and null arguments. [Lua resource control comparison](docs/native-compatibility.md#lua-resource-start-and-stop)
 Implementation landed in [the resource lifecycle merge](https://github.com/Pandatean/FxServer-Rust/commit/f65e740eb31835b78ff36c53711e77c7d1cb289c).
 
 - [x] Add live discovery and lifecycle commands for `refresh`, `start`, `ensure`, `stop`, and `restart`, including category selection and refresh after removal or relocation. [Server resource commands][upstream-resources]
@@ -75,6 +78,9 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Match OneSync colshape enter and exit delivery against FXServer 38781 with two connected GTA V clients. [Live colshape behavior](docs/native-compatibility.md#live-colshape-events)
 
 - [x] Add eight canonical OneSync RPC hashes for entity transforms, freezing, ped decoration, hair tint, and area blips. Match 26 Lua result cases against FXServer 38781. [RPC hash dispatch](docs/native-compatibility.md#onesync-rpc-hash-dispatch)
+- [x] Add ten named and hash OneSync vehicle setters. Match 47 Lua results and 23 owner-targeted packets against FXServer 38781. [Vehicle setters](docs/onesync-transform-rpc.md#vehicle-setters)
+- [x] Add eleven named and hash OneSync ped appearance setters. Match 48 Lua results and 24 owner-targeted packets against FXServer 38781. [Ped appearance setters](docs/onesync-transform-rpc.md#ped-appearance-setters)
+- [x] Add seven named and hash OneSync ped inventory calls. Match 32 Lua results and 16 owner-targeted packets against FXServer 38781. [Ped inventory RPCs](docs/onesync-transform-rpc.md#ped-inventory-rpcs)
 
 - [x] Dispatch 40 startup natives by their pinned hashes through `Citizen.InvokeNative` and compare startup cases against FXServer 38781.
 - [x] Add hash dispatch for the named `GetInstanceId()` binding and verify it against FXServer 38781. [Instance ID results](docs/native-compatibility.md#lua-instance-ids)
@@ -115,6 +121,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Negotiate 13-bit or opt-in 16-bit object IDs in the fixed-slot local OneSync mode. Verify HTTP admission, object grants, client clones, and acknowledgments with ENet peers. [Mode and packet widths](docs/onesync-wire.md#mode-and-packet-widths)
 - [x] Run the built-in outfit replication probe on two GTA V Legacy 3889 clients. Both clients observed the same model, component, drawable, and texture. [Outfit replication](docs/local-onesync.md#outfit-replication)
 - [x] Implement the roster queries `GetNumPlayerIndices`, `GetPlayerFromIndex`, `DoesPlayerExist`, and `GetPlayerName` by name and hash. [Player roster](docs/native-compatibility.md#player-roster)
+- [x] Rename and drop players through named and hash natives and publish the resulting Lua and transport notifications. [Player administration](docs/native-compatibility.md#player-administration)
 - [x] Read the connected player's GUID and TCP endpoint by name and hash. [Player identity queries](docs/native-compatibility.md#player-identity-queries)
 - [x] Read actual ENet round-trip time, last received message age, and online time by name and hash. [Player connection metrics](docs/native-compatibility.md#player-connection-metrics)
 - [x] Expose the validated loopback endpoint as the player IP identifier, with indexed and typed lookups by name and hash. [Player session identifiers](docs/native-compatibility.md#player-session-identifiers)
@@ -136,7 +143,14 @@ OneSync. See
 claiming an item.
 
 - [x] Connect live Lua resource events to authenticated clients and support the first Lua-driven OneSync gameplay path with `CreateVehicle`, entity and scope events, routing bucket moves, and server-written state bags. [Local gameplay probe](docs/onesync-lua-gameplay.md)
+- [x] Port ten named and hash train state queries. Match 100 Lua results on FXServer 38781 with an admitted OneSync peer. [Train state queries](docs/onesync-server-entities.md#train-state-queries)
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
+- [x] Add six named and hash bindings for server-created blips. Match 19 Lua checks and nine normalized broadcast packets per peer against FXServer 38781. Verify replay of five shared packets and target-token removal in Rust. [Blip comparison](docs/onesync-lua-gameplay.md#server-created-blips)
+- [x] Add named and hash bindings for object and ped creation. Six normalized Lua records and two creation RPC packets matched FXServer 38781 with two admitted peers. Both client-assisted handles resolved to the clones carrying their creation tokens. [Creation comparison](docs/onesync-server-entities.md#object-and-ped-creation)
+- [x] Expose `GetAllObjects` by name and hash. Six stock observations matched, including ordered server-created handles and visibility before and after the sync worker processed deletion. [Object pool comparison](docs/onesync-lua-gameplay.md#getallobjects)
+- [x] Compare server deletion of two client-created objects with two GTA V Legacy 3889 sessions. All thirteen stock records matched, including both deletions within the Lua callback and the removals observed by both clients. [Live object pool comparison](docs/onesync-lua-gameplay.md#client-created-object-deletion)
+- [x] Compare `GetAllObjects` for client-created doors and type-7 pickups with two connected GTA V Legacy 3889 clients. All 38 stock records matched, including the pool before and after each registered clone's deletion. [Door and pickup comparison](docs/onesync-lua-gameplay.md#client-created-door-and-pickup-deletion)
+- [x] Admit and delete client-created type-8 pickup placement clones with two GTA V Legacy 3889 clients. The placement stayed out of all four object pool queries before and after deletion on stock and Rust. [Stock placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
 
 ### State bags
 
@@ -159,6 +173,12 @@ claiming an item.
 - [x] Compare NAK and ARQ under induced packet loss with two stock GTA V Legacy 3889 clients. Both runs completed the same gameplay checks, including the canceled-entity removal, while the proxy recorded random and burst losses. [Live loss comparison](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison)
 - [x] Compare the Lua gameplay fixture across Rust and Windows FXServer 38781 with two GTA V Legacy 3889 clients. Record the shared event, vehicle, isolation, and cancellation results, and the stock differences in fixed-slot bag observation and the owner-disconnect removal notification. [Live gameplay comparison](docs/onesync-lua-gameplay.md#windows-fxserver-38781-live-gameplay-comparison)
 
+- [x] Expose the three boat condition queries by name and hash. [Stock clone comparison](docs/onesync-server-entities.md#boat-condition-queries)
+- [x] Expose the ped task reset natives by name and hash. [Stock RPC comparison](docs/onesync-transform-rpc.md#ped-task-resets)
+
+- [x] Expose the ped protection and flag setters by name and hash. [Stock RPC comparison](docs/onesync-transform-rpc.md#ped-protection-and-flag-setters)
+- [x] Expose six vehicle entry and exit task natives by name and hash. [Stock RPC comparison](docs/onesync-transform-rpc.md#vehicle-entry-and-exit-tasks)
+
 ## Script HTTP, public status, and diagnostics
 
 - [x] Implement resource-scoped `SetHttpHandler`. Five stock records matched for request metadata, text and binary bodies, cancellation, response headers, and removal on resource stop. [HTTP handler comparison](docs/native-compatibility.md#resource-scoped-http-handlers)
@@ -179,26 +199,43 @@ claiming an item.
 - [x] Pass formatting, Clippy, debug and release tests, and an end-to-end startup check on each supported platform. The verification workflow passed on Windows Server 2022 and Ubuntu 24.04 at `932a5ae`. [Verification run](https://github.com/Pandatean/FxServer-Rust/actions/runs/48109163005)
 - [x] Re-run the unchanged status and Lua benchmark after performance work. Publish native timings, HTTP throughput, latency, checksums, and any regressions in the English README. The December 8 release candidate comparison verified all 13 workload checksums in both launch orders. [Summary](README.md#performance-benchmark) · [Measurements](docs/benchmarks.md#bcrypt-key-words-and-s-box-layout)
 
+- [x] Match five deprecated commerce natives by Lua name and hash, including their return values and warnings. [Stock comparison](docs/native-compatibility.md#deprecated-commerce-natives)
+
 ## Native-by-native checklist
 
 Available named Lua bindings. The [release gates](TODO.md#release-gates) track behavioral compatibility.
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
+See the [ped combat and flee task RPC comparison](docs/onesync-transform-rpc.md#ped-combat-and-flee-tasks) for the corresponding stock observations.
+See the [player camera, focus, and voice position comparison](docs/native-compatibility.md#player-camera-focus-and-voice-positions) for the corresponding stock observations.
 
 <details>
 <summary>A–F</summary>
 
 - [x] `AddBlipForArea`
+- [x] `AddBlipForCoord`
+- [x] `AddBlipForEntity`
+- [x] `AddBlipForRadius`
+- [x] `CanPlayerStartCommerceSession`
+- [x] `ApplyForceToEntity`
 - [x] `AddConvarChangeListener`
 - [x] `AddPedDecorationFromHashes`
 - [x] `AddStateBagChangeHandler`
 - [x] `CancelEvent`
+- [x] `ClearPedProp`
+- [x] `ClearPedSecondaryTask`
+- [x] `ClearPedTasks`
+- [x] `ClearPedTasksImmediately`
+- [x] `ClearPlayerWantedLevel`
 - [x] `CreateColshapeCircle`
 - [x] `CreateColshapeCuboid`
 - [x] `CreateColshapeCylinder`
 - [x] `CreateColshapePolygon`
 - [x] `CreateColshapeRectangle`
 - [x] `CreateColshapeSphere`
+- [x] `CreateObject`
 - [x] `CreateObjectNoOffset`
+- [x] `CreatePed`
+- [x] `CreatePedInsideVehicle`
 - [x] `CreateVehicle`
 - [x] `CreateVehicleServerSetter`
 - [x] `DeleteColshape`
@@ -206,9 +243,14 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `DeleteFunctionReference`
 - [x] `DeleteResourceKvp`
 - [x] `DeleteResourceKvpNoSync`
+- [x] `DeleteTrain`
+- [x] `DoesBoatSinkWhenWrecked`
 - [x] `DoesColshapeExist`
 - [x] `DoesEntityExist`
+- [x] `DoesPlayerOwnSku`
 - [x] `DoesPlayerExist`
+- [x] `DoesTrainStopAtStations`
+- [x] `DropPlayer`
 - [x] `DuplicateFunctionReference`
 - [x] `EnableEnhancedHostSupport`
 - [x] `EndFindKvp`
@@ -224,8 +266,11 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <details>
 <summary>G</summary>
 
+- [x] `GetAirDragMultiplierForPlayersVehicle`
+- [x] `GetAllObjects`
 - [x] `GetAllPeds`
 - [x] `GetAllVehicles`
+- [x] `GetBlipSprite`
 - [x] `GetColshapeCircleData`
 - [x] `GetColshapeCuboidData`
 - [x] `GetColshapeCylinderData`
@@ -237,7 +282,10 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetConvarBool`
 - [x] `GetConvarFloat`
 - [x] `GetConvarInt`
+- [x] `GetCurrentPedWeapon`
 - [x] `GetCurrentResourceName`
+- [x] `GetEntitiesInRadius`
+- [x] `GetEntityAttachedTo`
 - [x] `GetEntityCollisionDisabled`
 - [x] `GetEntityCoords`
 - [x] `GetEntityFromStateBagName`
@@ -249,6 +297,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetEntityPopulationType`
 - [x] `GetEntityRotation`
 - [x] `GetEntityRotationVelocity`
+- [x] `GetEntityRemoteSyncedScenesAllowed`
 - [x] `GetEntityRoutingBucket`
 - [x] `GetEntityScript`
 - [x] `GetEntitySpeed`
@@ -259,11 +308,28 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetGamePool`
 - [x] `GetGameTimer`
 - [x] `GetHashKey`
+- [x] `GetHeliBodyHealth`
+- [x] `GetHeliDisableExplodeFromBodyDamage`
+- [x] `GetHeliEngineHealth`
+- [x] `GetHeliGasTankHealth`
+- [x] `GetHeliMainRotorDamageScale`
+- [x] `GetHeliMainRotorHealth`
+- [x] `GetHeliPitchControl`
+- [x] `GetHeliRearRotorDamageScale`
+- [x] `GetHeliRearRotorHealth`
+- [x] `GetHeliRollControl`
+- [x] `GetHeliTailRotorDamageScale`
+- [x] `GetHeliTailRotorHealth`
+- [x] `GetHeliThrottleControl`
+- [x] `GetHeliYawControl`
+- [x] `GetHostId`
 - [x] `GetInstanceId`
 - [x] `GetInvokingResource`
+- [x] `GetIsHeliEngineRunning`
 - [x] `GetIsVehicleEngineRunning`
 - [x] `GetIsVehiclePrimaryColourCustom`
 - [x] `GetIsVehicleSecondaryColourCustom`
+- [x] `GetLandingGearState`
 - [x] `GetLastPedInVehicleSeat`
 - [x] `GetNetTypeFromEntity`
 - [x] `GetNumPlayerIdentifiers`
@@ -276,20 +342,40 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetPedDesiredHeading`
 - [x] `GetPedInVehicleSeat`
 - [x] `GetPedMaxHealth`
+- [x] `GetPedRelationshipGroupHash`
+- [x] `GetPedScriptTaskCommand`
+- [x] `GetPedScriptTaskStage`
 - [x] `GetPedSourceOfDamage`
 - [x] `GetPedSourceOfDeath`
+- [x] `GetPedSpecificTaskType`
+- [x] `GetPedStealthMovement`
+- [x] `GetPlayerCameraRotation`
 - [x] `GetPlayerEndpoint`
+- [x] `GetPlayerFakeWantedLevel`
+- [x] `GetPlayerFocusPos`
 - [x] `GetPlayerFromIndex`
 - [x] `GetPlayerFromStateBagName`
 - [x] `GetPlayerGuid`
 - [x] `GetPlayerIdentifier`
 - [x] `GetPlayerIdentifierByType`
+- [x] `GetPlayerInvincible`
 - [x] `GetPlayerLastMsg`
+- [x] `GetPlayerMaxArmour`
+- [x] `GetPlayerMaxHealth`
+- [x] `GetPlayerMeleeWeaponDamageModifier`
 - [x] `GetPlayerName`
 - [x] `GetPlayerPed`
+- [x] `GetPlayerPeerStatistics`
 - [x] `GetPlayerPing`
 - [x] `GetPlayerRoutingBucket`
+- [x] `GetPlayerTeam`
+- [x] `GetPlayerTimeInPursuit`
 - [x] `GetPlayerTimeOnline`
+- [x] `GetPlayerWantedCentrePosition`
+- [x] `GetPlayerWantedLevel`
+- [x] `GetPlayerWeaponDamageModifier`
+- [x] `GetPlayerWeaponDefenseModifier`
+- [x] `GetPlayerWeaponDefenseModifier_2`
 - [x] `GetRegisteredCommands`
 - [x] `GetResourceByFindIndex`
 - [x] `GetResourceCommands`
@@ -299,8 +385,20 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetResourceMetadata`
 - [x] `GetResourcePath`
 - [x] `GetResourceState`
+- [x] `GetSeatPedIsUsing`
+- [x] `GetSelectedPedWeapon`
 - [x] `GetStateBagKeys`
 - [x] `GetStateBagValue`
+- [x] `GetThrusterSideRcsThrottle`
+- [x] `GetThrusterThrottle`
+- [x] `GetTrainBackwardCarriage`
+- [x] `GetTrainCarriageEngine`
+- [x] `GetTrainCarriageIndex`
+- [x] `GetTrainCruiseSpeed`
+- [x] `GetTrainDirection`
+- [x] `GetTrainForwardCarriage`
+- [x] `GetTrainState`
+- [x] `GetTrainTrackIndex`
 - [x] `GetVehicleBodyHealth`
 - [x] `GetVehicleColours`
 - [x] `GetVehicleCustomPrimaryColour`
@@ -312,12 +410,17 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetVehicleDoorsLockedForPlayer`
 - [x] `GetVehicleEngineHealth`
 - [x] `GetVehicleExtraColours`
+- [x] `GetVehicleFlightNozzlePosition`
 - [x] `GetVehicleHandbrake`
+- [x] `GetVehicleHeadlightsColour`
+- [x] `GetVehicleHomingLockonState`
 - [x] `GetVehicleHornType`
 - [x] `GetVehicleInteriorColour`
 - [x] `GetVehicleLightsState`
+- [x] `GetVehicleLockOnTarget`
 - [x] `GetVehicleLivery`
 - [x] `GetVehicleNeonColour`
+- [x] `GetVehicleNeonEnabled`
 - [x] `GetVehicleNumberPlateText`
 - [x] `GetVehicleNumberPlateTextIndex`
 - [x] `GetVehiclePedIsIn`
@@ -330,12 +433,16 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `GetVehicleTyreSmokeColor`
 - [x] `GetVehicleWheelType`
 - [x] `GetVehicleWindowTint`
+- [x] `GiveWeaponComponentToPed`
+- [x] `GiveWeaponToPed`
 
 </details>
 
 <details>
 <summary>H–R</summary>
 
+- [x] `HasEntityBeenMarkedAsNoLongerNeeded`
+- [x] `HasVehicleBeenDamagedByBullets`
 - [x] `HasVehicleBeenOwnedByPlayer`
 - [x] `IsAceAllowed`
 - [x] `IsColshapeCircle`
@@ -345,17 +452,36 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `IsColshapePolygon`
 - [x] `IsColshapeRectangle`
 - [x] `IsColshapeSphere`
+- [x] `IsBoatAnchoredAndFrozen`
+- [x] `IsBoatWrecked`
 - [x] `IsDuplicityVersion`
 - [x] `IsEntityPositionFrozen`
 - [x] `IsEntityVisible`
+- [x] `IsFlashLightOn`
+- [x] `IsHeliTailBoomBreakable`
+- [x] `IsHeliTailBoomBroken`
 - [x] `IsPedAPlayer`
+- [x] `IsPedHandcuffed`
+- [x] `IsPedInAnyVehicle`
+- [x] `IsPedInVehicle`
+- [x] `IsPedRagdoll`
+- [x] `IsPedStrafing`
+- [x] `IsPedUsingActionMode`
 - [x] `IsPlayerAceAllowed`
+- [x] `IsPlayerCommerceInfoLoaded`
+- [x] `IsPlayerEvadingWantedLevel`
+- [x] `IsPlayerInFreeCamMode`
+- [x] `IsPlayerUsingSuperJump`
 - [x] `IsPointInsideColshape`
 - [x] `IsPrincipalAceAllowed`
+- [x] `IsTrainCaboose`
 - [x] `IsVehicleEngineStarting`
+- [x] `IsVehicleExtraTurnedOn`
 - [x] `IsVehicleSirenOn`
 - [x] `IsVehicleTyreBurst`
+- [x] `IsVehicleWindowIntact`
 - [x] `LoadResourceFile`
+- [x] `LoadPlayerCommerceData`
 - [x] `MumbleCreateChannel`
 - [x] `MumbleIsPlayerMuted`
 - [x] `MumbleSetPlayerMuted`
@@ -363,6 +489,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `NetworkGetEntityOwner`
 - [x] `NetworkGetFirstEntityOwner`
 - [x] `NetworkGetNetworkIdFromEntity`
+- [x] `NetworkGetVoiceProximityOverrideForPlayer`
 - [x] `PerformHttpRequestInternal`
 - [x] `PerformHttpRequestInternalEx`
 - [x] `PrintStructuredTrace`
@@ -371,10 +498,16 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `ProfilerIsRecording`
 - [x] `RegisterCommand`
 - [x] `RegisterConsoleListener`
+- [x] `RegisterResourceAsset`
 - [x] `RegisterResourceAsEventHandler`
 - [x] `RegisterResourceBuildTaskFactory`
+- [x] `RemoveBlip`
 - [x] `RemoveConvarChangeListener`
+- [x] `RemoveAllPedWeapons`
 - [x] `RemoveStateBagChangeHandler`
+- [x] `RequestPlayerCommerceSession`
+- [x] `RemoveWeaponComponentFromPed`
+- [x] `RemoveWeaponFromPed`
 
 </details>
 
@@ -382,23 +515,52 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <summary>S–Z</summary>
 
 - [x] `SaveResourceFile`
+- [x] `ScanResourceRoot`
+- [x] `ScheduleResourceTick`
+- [x] `SetBlipSprite`
 - [x] `SetColshapeEntityType`
 - [x] `SetConvar`
 - [x] `SetConvarReplicated`
 - [x] `SetConvarServerInfo`
+- [x] `SetCurrentPedWeapon`
 - [x] `SetEntityCoords`
 - [x] `SetEntityDistanceCullingRadius`
+- [x] `SetEntityIgnoreRequestControlFilter`
 - [x] `SetEntityHeading`
 - [x] `SetEntityOrphanMode`
 - [x] `SetEntityRotation`
+- [x] `SetEntityRemoteSyncedScenesAllowed`
 - [x] `SetEntityRoutingBucket`
 - [x] `SetEntityVelocity`
 - [x] `SetGameType`
 - [x] `SetHttpHandler`
 - [x] `SetMapName`
+- [x] `SetPedAmmo`
+- [x] `SetPedArmour`
+- [x] `SetPedCanRagdoll`
+- [x] `SetPedComponentVariation`
+- [x] `SetPedConfigFlag`
+- [x] `SetPedDefaultComponentVariation`
+- [x] `SetPedEyeColor`
+- [x] `SetPedFaceFeature`
 - [x] `SetPedHairTint`
+- [x] `SetPedHeadBlendData`
+- [x] `SetPedHeadOverlay`
+- [x] `SetPedHeadOverlayColor`
+- [x] `SetPedIntoVehicle`
+- [x] `SetPedPropIndex`
+- [x] `SetPedRandomComponentVariation`
+- [x] `SetPedRandomProps`
+- [x] `SetPedResetFlag`
+- [x] `SetPedToRagdoll`
+- [x] `SetPedToRagdollWithFall`
+- [x] `SetPlayerControl`
 - [x] `SetPlayerCullingRadius`
+- [x] `SetPlayerInvincible`
+- [x] `SetPlayerModel`
+- [x] `SetPlayerName`
 - [x] `SetPlayerRoutingBucket`
+- [x] `SetPlayerWantedLevel`
 - [x] `SetResourceKvp`
 - [x] `SetResourceKvpFloat`
 - [x] `SetResourceKvpFloatNoSync`
@@ -408,8 +570,39 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 - [x] `SetRoutingBucketEntityLockdownMode`
 - [x] `SetRoutingBucketPopulationEnabled`
 - [x] `SetStateBagValue`
+- [x] `SetVehicleAlarm`
+- [x] `SetVehicleBodyHealth`
+- [x] `SetVehicleColourCombination`
+- [x] `SetVehicleColours`
+- [x] `SetVehicleCustomPrimaryColour`
+- [x] `SetVehicleCustomSecondaryColour`
+- [x] `SetVehicleDirtLevel`
+- [x] `SetVehicleDoorBroken`
+- [x] `SetVehicleDoorsLocked`
+- [x] `SetVehicleNumberPlateText`
 - [x] `StartFindKvp`
+- [x] `StartResource`
 - [x] `StateBagHasKey`
+- [x] `StopResource`
+- [x] `TaskCombatPed`
+- [x] `TaskDriveBy`
+- [x] `TaskEnterVehicle`
+- [x] `TaskEveryoneLeaveVehicle`
+
+[Ped movement task RPC comparison](docs/onesync-transform-rpc.md#ped-movement-tasks)
+
+- [x] `TaskGoStraightToCoord`
+- [x] `TaskGoToCoordAnyMeans`
+- [x] `TaskGoToEntity`
+- [x] `TaskHandsUp`
+- [x] `TaskLeaveAnyVehicle`
+- [x] `TaskLeaveVehicle`
+- [x] `TaskPlayAnim`
+- [x] `TaskPlayAnimAdvanced`
+- [x] `TaskReactAndFleePed`
+- [x] `TaskShootAtCoord`
+- [x] `TaskShootAtEntity`
+- [x] `TaskWarpPedIntoVehicle`
 - [x] `TriggerClientEventInternal`
 - [x] `TriggerEventInternal`
 - [x] `TriggerLatentClientEventInternal`
