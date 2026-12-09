@@ -3,6 +3,8 @@ import asyncio
 import random
 import sys
 
+from clone_wire import CloneWire
+
 
 HOST = "127.0.0.1"
 MAX_PENDING = 4096
@@ -15,6 +17,13 @@ class Link(asyncio.DatagramProtocol):
         self.client = client
 
     def datagram_received(self, data, _):
+        if self.proxy.clone_wire is not None:
+            forwarded = self.proxy.clone_wire.outgoing(data, self.client)
+            self.proxy.clone_fragments_dropped += int(forwarded is not data)
+            if forwarded is None:
+                self.proxy.dropped += 1
+                return
+            data = forwarded
         self.proxy.schedule(self.proxy.front.sendto, data, self.client)
 
 
@@ -31,11 +40,15 @@ class Proxy(asyncio.DatagramProtocol):
         self.dropped = 0
         self.burst_dropped = 0
         self.burst_ends = 0
+        self.clone_wire = CloneWire() if settings.clone_wire else None
+        self.clone_fragments_dropped = 0
 
     def connection_made(self, transport):
         self.front = transport
 
     def datagram_received(self, data, client):
+        if self.clone_wire is not None:
+            self.clone_wire.incoming(data, client)
         if client not in self.links:
             if len(self.links) >= MAX_LINKS:
                 return
@@ -102,9 +115,13 @@ class Proxy(asyncio.DatagramProtocol):
         finally:
             client_writer.close()
 
-    async def command_bursts(self):
+    async def commands(self):
         while line := await asyncio.to_thread(sys.stdin.readline):
-            if line.strip() != "burst":
+            command = line.strip()
+            if command == "drop-clone" and self.clone_wire is not None:
+                self.clone_wire.armed = True
+                print("clone drop armed", flush=True)
+            if command != "burst" or not self.settings.burst_on_stdin:
                 continue
             duration = self.settings.burst_duration_ms / 1000
             dropped_before = self.burst_dropped
@@ -121,8 +138,8 @@ async def run(settings):
     )
     server = await asyncio.start_server(proxy.http, HOST, settings.port)
     async with server:
-        if settings.burst_on_stdin:
-            asyncio.create_task(proxy.command_bursts())
+        if settings.burst_on_stdin or settings.clone_wire:
+            asyncio.create_task(proxy.commands())
         print(
             f"Ready on {HOST}:{settings.port}; per datagram "
             f"{settings.delay} ms +/- {settings.jitter} ms, loss {settings.loss}%",
@@ -132,7 +149,8 @@ async def run(settings):
             await asyncio.sleep(10)
             print(
                 f"forwarded={proxy.forwarded} dropped={proxy.dropped} "
-                f"burst_dropped={proxy.burst_dropped} pending={proxy.pending}",
+                f"burst_dropped={proxy.burst_dropped} "
+                f"clone_fragments_dropped={proxy.clone_fragments_dropped} pending={proxy.pending}",
                 flush=True,
             )
 
@@ -146,6 +164,7 @@ parser.add_argument("--loss", type=float, default=1)
 parser.add_argument("--burst-every-ms", type=int, default=0)
 parser.add_argument("--burst-duration-ms", type=int, default=0)
 parser.add_argument("--burst-on-stdin", action="store_true")
+parser.add_argument("--clone-wire", action="store_true")
 parser.add_argument("--seed", type=int, default=3889)
 args = parser.parse_args()
 if not 0 <= args.jitter <= args.delay or not 0 <= args.loss <= 100:
