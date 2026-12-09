@@ -553,6 +553,21 @@ fn drives_stock_lan_temporary_ban() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated stock FXServer with the extended commerce fixture"]
+fn drives_stock_lan_extended_commerce() -> Result<()> {
+    let endpoint: SocketAddr = std::env::var("FX_EXT_COMMERCE_ADDRESS")?.parse()?;
+    ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
+    let guid = 650_000 + u64::from(std::process::id()) * 2;
+    let mut player = PlayerPeer::connect(endpoint, endpoint, guid)?;
+    player.claim_legacy_host()?;
+    player.send("probe_extended_commerce")?;
+    let (observed,): (bool,) =
+        player.wait_player_event(b"extended_commerce:completed\0", |_| true)?;
+    assert!(observed);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an isolated FXServer instance with the player administration fixture"]
 fn drives_stock_player_administration() -> Result<()> {
     drive_player_administration(
