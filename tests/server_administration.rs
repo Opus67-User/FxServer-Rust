@@ -568,6 +568,21 @@ fn drives_stock_lan_extended_commerce() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated stock FXServer with the player token fixture"]
+fn drives_stock_lan_player_token_queries() -> Result<()> {
+    let endpoint: SocketAddr = std::env::var("FX_PLAYER_TOKEN_ADDRESS")?.parse()?;
+    ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
+    let guid = 650_000 + u64::from(std::process::id()) * 2;
+    let mut host = PlayerPeer::connect(endpoint, endpoint, guid)?;
+    host.claim_legacy_host()?;
+    let mut player = PlayerPeer::connect(endpoint, endpoint, guid + 1)?;
+    player.send("observe_player_tokens")?;
+    let complete: (bool,) = player.wait_player_event(b"player_tokens:complete\0", |_| true)?;
+    assert_eq!(complete, (true,));
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an isolated FXServer instance with the player administration fixture"]
 fn drives_stock_player_administration() -> Result<()> {
     drive_player_administration(

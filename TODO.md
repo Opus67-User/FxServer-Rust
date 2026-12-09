@@ -91,6 +91,9 @@ mount state. [Stock mode comparison](docs/native-compatibility.md#ped-mount-quer
 private Tebex FiveM test store to verify package loading and ownership.
 [Stock no-store behavior and prerequisites](docs/native-compatibility.md#tebex-backed-commerce-natives)
 
+`GetNumPlayerTokens` and `GetPlayerToken` require authenticated Cfx.re
+entitlement tokens. [Stock LAN observation](docs/native-compatibility.md#authenticated-player-tokens)
+
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
 

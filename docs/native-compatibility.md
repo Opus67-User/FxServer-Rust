@@ -1385,6 +1385,47 @@ covers named and hash calls, index defaults and bounds, prefix matching,
 NUL truncation, and results after disconnect. All nine records and both
 null-argument diagnostics matched Windows FXServer 38781.
 
+### Authenticated player tokens
+
+`GetNumPlayerTokens` (`0x619E4A3D`) reads the size of the connected client's
+token vector. `GetPlayerToken` (`0x54C06897`) uses a zero-based signed index
+and returns a null string pointer outside the vector bounds. The stock
+license identity provider appends entries in order from the `hw` array
+in the verified entitlement. This vector is distinct from the server-generated
+connection token used for the ENet handshake.
+[Pinned native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PlayerScriptFunctions.cpp#L142-L157) ·
+[Pinned identity provider](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/LicenseIdentityProvider.cpp#L34-L66) ·
+[Pinned admission flow](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp#L628-L795)
+
+Stock build 38781 returned one Lua integer `0` for the count on both an
+admitted LAN session and an absent player. Its token query returned one Lua
+`nil` for index zero, a negative index, a large out-of-range index, and
+omitted or explicit nil indices in both contexts. A numeric player source
+gave the same count as the string source through the named entry point.
+Omitting the source or passing nil raised `Argument at index 0 was null.`
+The capture contains 25 return rows, four normalized diagnostics, and two
+markers. [Stock capture](../tests/fixtures/player-token-availability/stock.log)
+
+Rust still needs signed Cfx.re admission and storage scoped to the
+authenticated session before it can expose these bindings. A signed
+client with a nonempty token vector is required to verify token ordering,
+in-range lookup, and cleanup when that session ends.
+
+Install the [probe resource](../tests/fixtures/player-token-availability/player_token_probe/)
+on Windows FXServer 38781. Bind TCP and UDP to the same loopback port,
+set `sv_lan 1`, disable public listing and OneSync for the fixture, and
+start `player_token_probe`. The driver admits two ENet peers without an
+entitlement. The second peer runs the client command, which checks
+`DoesPlayerExist` server-side and sends a boolean completion event.
+
+```powershell
+$env:FX_PLAYER_TOKEN_ADDRESS = '127.0.0.1:46601'
+cargo test --locked --test server_administration drives_stock_lan_player_token_queries -- --ignored --exact
+```
+
+Compare the ordered `PLAYER-TOKEN|` records with the stock capture. The
+fixture redacts string payloads and numeric values other than zero.
+
 ### Player state bag name lookup
 
 `GetPlayerFromStateBagName` checks the case-sensitive `player:` prefix, reads
