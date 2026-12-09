@@ -94,6 +94,10 @@ private Tebex FiveM test store to verify package loading and ownership.
 `GetNumPlayerTokens` and `GetPlayerToken` require authenticated Cfx.re
 entitlement tokens. [Stock LAN observation](docs/native-compatibility.md#authenticated-player-tokens)
 
+`FlagServerAsPrivate` requires a stock comparison of the heartbeat privacy field and local status. Use an authorized listing session or a loopback receiver with default-ingress egress blocked. [Stock heartbeat prerequisite](docs/native-compatibility.md#server-listing-privacy)
+
+`TempBanPlayer` requires a signed test client to verify the ban and subsequent admission. [Stock LAN observation](docs/native-compatibility.md#unverified-listing-and-ban-effects)
+
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
 
@@ -101,7 +105,7 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <summary>A–F</summary>
 
 - [ ] `DoesPlayerOwnSkuExt`
-- [ ] `FlagServerAsPrivate`. Compare the heartbeat privacy field and local status around the stock call. Use an authorized listing session or a loopback receiver with default-ingress egress blocked. [Stock heartbeat prerequisite](docs/native-compatibility.md#server-listing-privacy)
+- [ ] `FlagServerAsPrivate`
 
 </details>
 
