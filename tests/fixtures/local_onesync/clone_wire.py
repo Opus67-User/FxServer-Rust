@@ -51,7 +51,6 @@ class CloneWire:
     def __init__(self):
         self.armed = False
         self.dropped = None
-        self.finished = False
         self.reported_loss = False
 
     def outgoing(self, datagram, client):
@@ -68,7 +67,6 @@ class CloneWire:
             frame, index, final = header >> 8, (header >> 1) & 127, bool(header & 1)
             if self.dropped and self.dropped[0] == client and self.dropped[1] == frame:
                 self.record(client, "fragment", frame, index, int(final))
-                self.finished |= final
             if (
                 self.armed and self.dropped is None and index == 1
                 and not final and datagram[start] & 15 in (7, 9)
@@ -84,7 +82,7 @@ class CloneWire:
         return forwarded if len(forwarded) > header_bytes else None
 
     def incoming(self, datagram, client):
-        if not self.finished or self.reported_loss or self.dropped[0] != client:
+        if self.dropped is None or self.reported_loss or self.dropped[0] != client:
             return
         for _, _, message in data_commands(datagram):
             if message.startswith(NAK) and len(message) >= 29 and message[4] & 1:

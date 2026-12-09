@@ -24,24 +24,30 @@ class CloneWireTests(unittest.TestCase):
         wire.armed = True
         client = ("127.0.0.1", 30111)
         opening = unreliable(CLONES + struct.pack("<Q", 0x1702))
-        final = unreliable(CLONES + struct.pack("<Q", 0x1705))
+        following = unreliable(CLONES + struct.pack("<Q", 0x1704))
+        final = unreliable(CLONES + struct.pack("<Q", 0x1707))
         grid = unreliable(WORLD_GRID + struct.pack("<II", 40, 4) + b"\x20\x21\x01\x00")
         unrelated = unreliable(NAK + struct.pack("<BQQQ", 9, 24, 22, 22))
         matching = unreliable(NAK + struct.pack("<BQQQ", 9, 25, 23, 24))
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(wire.outgoing(datagram(grid, opening, final), client), datagram(grid, final))
+            self.assertEqual(
+                wire.outgoing(datagram(grid, opening, following), client),
+                datagram(grid, following),
+            )
             wire.incoming(datagram(unrelated), client)
             wire.incoming(datagram(matching), ("127.0.0.1", 30112))
             self.assertFalse(wire.reported_loss)
             wire.incoming(datagram(matching), client)
             self.assertTrue(wire.reported_loss)
+            self.assertEqual(wire.outgoing(datagram(final), client), datagram(final))
         self.assertEqual(
             [line.split()[3:] for line in output.getvalue().splitlines()],
             [
                 ["grid", "40", "20210100"],
                 ["drop", "23", "1"],
-                ["fragment", "23", "2", "1"],
+                ["fragment", "23", "2", "0"],
                 ["nak", "25", "23", "24"],
+                ["fragment", "23", "3", "1"],
             ],
         )
 
