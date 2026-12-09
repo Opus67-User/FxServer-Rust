@@ -98,6 +98,8 @@ entitlement tokens. [Stock LAN observation](docs/native-compatibility.md#authent
 
 `TempBanPlayer` requires a signed test client to verify the ban and subsequent admission. [Stock LAN observation](docs/native-compatibility.md#unverified-listing-and-ban-effects)
 
+`GetAllObjects` is tracked on the [object pool branch](https://github.com/Pandatean/FxServer-Rust/tree/codex/get-all-objects). Its active stock comparison is recorded in [WORKING.md](WORKING.md).
+
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
 
