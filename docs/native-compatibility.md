@@ -1707,10 +1707,36 @@ Tebex-backed commerce state and remain pending.
 
 ### Unverified listing and ban effects
 
-The Windows FXServer 38781 Lua runtime exposed `FlagServerAsPrivate` and
-`TempBanPlayer` as functions. Their named and hash calls returned false
-when probed with a boolean privacy flag and an invalid player ID respectively.
-The probe did not measure a listing visibility change.
+#### Server listing privacy
+
+The prior Windows FXServer 38781 probe exposed `FlagServerAsPrivate`
+(`0x13B6855D`) as a Lua function. The named and canonical hash calls each
+returned boolean `false` with the tested boolean argument. Result counts,
+additional argument forms, and any local status or listing effect still
+need executable evidence. [Pinned privacy declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/ext/native-decls/FlagServerAsPrivate.md)
+
+The pinned stock heartbeat starts with `private = true`. It changes that
+value to `false` when the configured masters include the default Cfx
+ingress. It calls the default ingress after processing the master list
+whenever the license token is populated. Loopback-only listeners, LAN mode,
+and empty master convars therefore still allow that outbound HTTP request.
+The local environment rejected the proposed isolated, license-free launch,
+so this audit adds source evidence and the existing Lua result remains the
+only executable observation for the privacy native. [Pinned heartbeat implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp#L966-L1077)
+
+The Rust heartbeat captures its destinations and their privacy values at
+startup. Keep the Lua binding pending until a stock test can compare the
+heartbeat privacy field before and after the call through an authorized
+listing session or a listener with outbound access to the default ingress
+blocked. For a local comparison, also capture the Lua return count and
+default and coercion cases and check the loopback `/info.json`,
+`/dynamic.json`, and `/players.json` responses before and after the same
+calls. [Server listing heartbeat](#server-listing-heartbeat)
+
+#### Temporary player ban
+
+The prior Lua probe exposed `TempBanPlayer` as a function. Its named and
+hash calls returned false for an invalid player ID.
 
 In a separate loopback LAN test, two ENet peers joined Windows FXServer
 38781 with `sv_lan 1`. The named and hash ban calls both returned false
@@ -1718,8 +1744,8 @@ for the admitted target. `DoesPlayerExist` returned numeric 1 immediately,
 after 1.5 seconds before the hash call, and after another 1.2 seconds.
 The independent peer still saw the target in the HTTP player list.
 The default fixture tests LAN admission. The effects on a signed-in
-client and on subsequent admission remain unverified. These two bindings
-remain pending.
+client and on subsequent admission remain unverified. The binding remains
+pending.
 
 Install the [temporary ban fixture](../tests/fixtures/temporary-player-ban/temp_ban_probe)
 on a loopback-only legacy stock listener and set
