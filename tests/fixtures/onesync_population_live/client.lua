@@ -100,4 +100,7 @@ RegisterNetEvent('populationProbe:drive', function()
     until GetGameTimer() - started >= 24000 or GetPedInVehicleSeat(car, -1) ~= ped
     SetVehicleForwardSpeed(car, 0.0)
     TriggerServerEvent('populationProbe:vehicle', id)
+    if GetPedInVehicleSeat(car, -1) == ped then
+        TriggerServerEvent('populationProbe:parked', id)
+    end
 end)

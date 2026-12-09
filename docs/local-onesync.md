@@ -309,7 +309,8 @@ the production transport. Rust clears grid allocations directly when
 population is disabled. The pinned GTA grid update follows player focus
 and the stock request-control path checks the bucket population setting.
 The stock and GTA V comparison
-of live population toggles and ownership migration remains open.
+of live population toggles is recorded below. Ownership migration under
+packet loss has its own probe.
 
 ### Population coverage during driving
 
@@ -372,6 +373,40 @@ the isolated loss. The driver's grid retired 22 sectors and acquired 22
 new ones in each run, moving from sector columns 44–48 to 40–44. In 22
 occupied-vehicle samples, displacement was 603.9 units on stock and
 573.4 on Rust.
+
+In a repeat with `onesync_automaticResend false` on stock, both probes
+again resolved all 40 objects after a fragment drop. Stock sent four
+fragments for frame 4237 and the client requested frame 4237 after the
+proxy discarded fragment 1. Rust sent two fragments for frame 1297 and
+its client requested frame 1297 after the same targeted loss.
+
+### Occupied vehicles and disabled population
+
+After `POPULATION|parked`, run `population_probe_toggle` on the server
+console. The fixture disables population in bucket 0, moves the driver
+and occupied vehicle to bucket 31, disables population there, and
+restores both buckets before returning the driver and vehicle to bucket 0.
+Each step records the routing buckets and checks that the player remains
+in the original vehicle.
+
+Windows FXServer 38781 and Rust `d173fef` matched all six ordered
+[bucket transition records](../tests/fixtures/onesync_population_live/live_toggle_expected.log)
+with two GTA V Legacy 3889 clients per runtime. The driver remained
+seated throughout. Replaying the reliable world-grid packets produced
+these counts for the driver and observer after each transition:
+
+| Transition | Stock sectors (driver, observer) | Rust sectors (driver, observer) |
+| --- | ---: | ---: |
+| Disable population in bucket 0 | 25, 22 | 0, 0 |
+| Move the occupied vehicle and driver to bucket 31 | 25, 25 | 25, 0 |
+| Disable population in bucket 31 | 25, 25 | 0, 0 |
+| Enable population and return both to bucket 0 | 22, 25 | 20, 23 |
+
+Stock retains world-grid assignment when a bucket disables population.
+Rust clears the affected grid and requires a fresh acquisition period
+after it is enabled. The grid behavior remains a compatibility difference.
+The bucket records cover the existing vehicle and its occupant. Ambient
+clone admission in disabled buckets is outside this comparison.
 
 ## Occupied migration during packet loss
 
