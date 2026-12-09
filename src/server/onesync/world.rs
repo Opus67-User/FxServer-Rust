@@ -420,8 +420,9 @@ impl World {
         }
     }
 
-    pub(super) fn population_enabled(&self, bucket: i32) -> bool {
-        !self.disabled_population.contains(&bucket)
+    pub(super) fn control_requests_locked(&self, bucket: i32) -> bool {
+        self.disabled_population.contains(&bucket)
+            || matches!(self.lockdown.get(&bucket), Some(Lockdown::Strict))
     }
 }
 

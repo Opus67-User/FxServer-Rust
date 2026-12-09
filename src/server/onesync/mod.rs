@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::Result;
 
-use crate::config::{OneSyncSettings, SharedStartupState};
+use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
@@ -200,6 +200,21 @@ impl OneSync {
 
     pub(super) fn read_game_event<'a>(&self, body: &'a [u8]) -> Option<GameEvent<'a>> {
         GameEvent::read(body, codec::id_width(self.extended_ids))
+    }
+
+    pub(super) fn allows_control_request(
+        &self,
+        sender: u16,
+        event: &GameEvent<'_>,
+        state: Option<&StartupState>,
+    ) -> bool {
+        let filter_enabled = event.vehicle.is_some()
+            && state
+                .and_then(|state| state.convar(b"sv_filterrequestcontrol"))
+                .and_then(|value| std::str::from_utf8(value).ok())
+                .and_then(|value| value.trim().parse::<i32>().ok())
+                .is_some_and(|mode| matches!(mode, -1 | 1..=4));
+        !filter_enabled || !self.replication.control_requests_locked(sender)
     }
 
     pub(super) fn can_route_game_event(
