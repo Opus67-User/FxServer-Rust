@@ -64,22 +64,28 @@ On the same machine and with the same Rust server implementation, selecting
 the real 3258 executable let the second client reach `HS_JOINED` and made
 both players visible. The launcher pins the working build using the
 documented legacy executable selection. The underlying 3889 client fault
-remains open. A stock 38781 run would use mandatory OneSync, and the local
-control startup required a server registration key. These results cover the
-Rust loopback Legacy path. [Legacy P2P issue](https://github.com/citizenfx/fivem/issues/2509) ·
-[Upstream OneSync change](https://github.com/citizenfx/fivem/commit/19fa3d5)
+remains open. The stock control below required a server registration key.
+[Legacy P2P issue](https://github.com/citizenfx/fivem/issues/2509)
 
 The automated ENet tests independently verify host-startup queuing,
 bidirectional peer routing, disconnect cleanup, and a surviving peer's
 host election. Set `FXSERVER_RUST_LOG_TRANSPORT=1` before launching Rust
 to collect per-peer routing counts on live runs.
 
-On December 9, 2026, a rerun against Rust `d173fef` used the 3258
+### FXServer 38781 executable selection
+
+On December 9, 2026, the Rust `d173fef` comparison used the 3258
 executables, eight slots, `sv_defaultGameBuild = ""` and
-`sv_replaceExeToSwitchBuilds = "true"`. The primary client spawned as
-player 1. The secondary process logged a local address conflict and the
-driver timed out before it saw a connection from that client. The
-secondary did have a loopback DevCon listener when checked. In a separate
-startup check, stock FXServer 38781 served `onesync_enabled = false` and
-`sv_enforceGameBuild = 3258` from its loopback status endpoint. The stock
-client join and mutual visibility still need a live comparison.
+`sv_replaceExeToSwitchBuilds = "true"`. Both real 3258 processes received
+`connectOK` with distinct IDs. The primary spawned. The comparison driver
+timed out while querying DevCon listener ownership before it could verify
+the secondary spawn. A subsequent run stalled during the FiveM
+launcher's executable switch.
+
+Stock FXServer 38781 advertised `onesync_enabled = false` and
+`sv_enforceGameBuild = 3258` on loopback. Its default executable build
+was 3889. The primary client initially ran the 3258 executable, switched
+to the 3889 executable at connection time, and spawned. Adding
+`set sv_defaultGameBuild 3258` produced a stock warning that this
+internal variable cannot be changed. Equivalent two-client coverage
+with the physical 3258 executable remains open.
