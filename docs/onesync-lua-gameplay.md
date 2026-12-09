@@ -81,13 +81,12 @@ remain pending.
 
 ## Entity pool and type queries
 
-The Lua runtime exposes `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
+The Lua runtime exposes `GetAllObjects`, `GetAllPeds`, `GetAllVehicles`, `GetGamePool`,
 `GetNetTypeFromEntity`, and `GetVehicleType`. Pools return script handles
 in creation order and exclude removed entities. The ped pool includes
 player peds. Vehicle type results cover the eight supported vehicle classes
 currently decoded by the local server. The two type queries also accept
-their pinned hashes. Object clone decoding and populated object pools
-remain pending.
+their pinned hashes.
 
 Windows FXServer 38781 with OneSync off and Rust returned the same **two
 ordered records** for empty pools, the case-sensitive pool name, and
@@ -98,6 +97,164 @@ and raw entity types, and positive state bag lookup. It verified that both
 of a peer's entries were gone after its removal. A populated comparison
 against the stock executable with real FiveM clients remains open.
 [Fixture and stock records](../tests/fixtures/onesync-entity-pools/)
+
+### `GetAllObjects`
+
+`GetAllObjects()` and `Citizen.InvokeNative(0x6886C3FE, Citizen.ResultAsObject2(...))`
+use the same registry query as `GetGamePool('CObject')` and
+`GetGamePool('CNetObject')`. The pinned handler enumerates valid object-class
+entities, including doors and pickups. Rust returns the handles for objects
+in its local registry, including decoded doors and type-7 pickup clones.
+[Pinned handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1152-L1173)
+
+Windows FXServer 38781 and Rust matched all six observations without
+connected clients. Both entry points returned one Lua table. The populated
+case checked the exact handles in creation order across two routing buckets,
+compared the two `GetGamePool` selectors, and excluded a server-created vehicle.
+
+| Observation | FXServer 38781 | Rust |
+| --- | ---: | ---: |
+| Empty pool with OneSync off | 0 | 0 |
+| Empty pool with OneSync on | 0 | 0 |
+| Two server-created objects | 2 | 2 |
+| Immediately after requesting the first deletion | 2 | 2 |
+| After the first deletion took effect | 1 | 1 |
+| After both deletions took effect | 0 | 0 |
+
+The immediate observation runs in the same startup Lua invocation as
+`DeleteEntity`. Rust now queues script deletion requests for the OneSync
+worker. The handle remains in all four queried pools until the worker processes
+the request. The fixture repeats the first deletion request before yielding
+and verifies that the other object remains.
+[Pinned deletion handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/ServerGameState.h#L1485-L1527)
+
+Copy the [same Lua fixture](../tests/fixtures/onesync-object-pool/) to
+`resources/object_pool` in isolated instances with the bundled 38781 system
+resources. On FXServer, start with `+set onesync off` and `ensure object_pool`.
+Then start a fresh instance with `+set onesync on` and run
+`set object_pool_spawn true` before `ensure object_pool`. On Rust, start
+`object_pool` alone in both runs. For the second run set `local_game = true`,
+`local_onesync = true`, and the convar `object_pool_spawn = "true"`. Use the
+[pinned OneSync dictionary](local-onesync.md#start-the-server).
+
+Combine the OneSync-off and OneSync-on log sections in that order for each
+runtime. Keep the two runtime captures separate and compare them with
+`python -B tools/native_parity.py --object-pool stock.log rust.log`.
+For a local regression check without the executables, run
+`cargo test --locked get_all_objects_lists_live_objects_in_creation_order -- --nocapture`.
+
+#### Client-created object deletion
+
+On 2026-12-07, two GTA V Legacy 3889 clients connected to Windows FXServer
+38781 and to Rust. Both runs used fixed slots 128 and 127, confirmed mutual
+player visibility, and validated the original owners of both client-created
+road cones. All 13 ordered records matched. The named binding, hash binding,
+and both `GetGamePool` selectors returned both objects in order, then object
+2 after the first deletion, then an empty table. Both clients saw the removals.
+[Stock capture](../tests/fixtures/onesync-live-object-pool/stock.log) · [Rust capture](../tests/fixtures/onesync-live-object-pool/rust.log)
+
+In the earlier comparison, FXServer applied the second deletion between two
+pool queries inside the same Lua callback. Rust ran Lua and transport on the
+same async task, which prevented the transport from advancing during that
+callback. The previous Rust executable also failed the revised fixture while
+both clients were connected. Game transport now runs on an independently
+scheduled Tokio task, which lets the OneSync worker process a deletion while
+Lua is running. The revised fixture checks the pool before requesting each
+deletion and polls for the new state within the same callback, without
+yielding to the Lua scheduler. It then verifies all four query paths. The
+number of individual queries that see the old list depends on when the sync
+worker processes the request. [Earlier capture and follow-up scope](https://github.com/Pandatean/FxServer-Rust/commit/c2c9ccc70befd5b0abbe315887ec204abba8b6e4)
+
+Run the [live object pool fixture](../tests/fixtures/onesync-live-object-pool/)
+on both servers with two GTA V Legacy 3889 clients, fixed slots and ambient
+population disabled. Copy the fixture into an isolated resource directory
+as `object_pool_live`. On stock, start a separate client resource containing
+the repository's [spawn script](../src/server/client_resources/spawn.lua)
+before `ensure object_pool_live`. Use `onesync legacy` with Infinity and
+Beyond disabled. On Rust, set `local_game = true`, `local_onesync = true`,
+`local_onesync_population = false`, and start `object_pool_live`.
+Run `tools/live_fivem_pair.ps1` with `-ExpectedGameBuild 3889` and
+`-ExpectedSlotMode Fixed` for each loopback server.
+
+Each client creates a networked road cone. The server verifies both initial
+owners, and both clients confirm that the objects replicated. The server
+calls `DeleteEntity` for each object and checks that the result becomes
+visible within the same callback. Each record maps handles to the identities
+of the two test objects and shows the count and list order from the named
+binding, the hash binding, `CObject`, and `CNetObject`. Capture the ordered
+`OBJECT-LIVE` records through `complete|true`, remove the console prefixes,
+and compare the resulting 13 lines for each runtime.
+
+#### Client-created door and pickup deletion
+
+On 2026-12-08, Windows FXServer 38781 and Rust returned the same 38 ordered
+records from an identical probe with two GTA V Legacy 3889 sessions on each
+server. Both runs confirmed slots 128 and 127 and mutual player visibility.
+The probe used legacy OneSync with Infinity, Beyond, and ambient population
+disabled. Both runtimes set `game_enableDynamicDoorCreation` to `true`.
+
+For each registered clone, the probe checked the creating client as owner,
+recorded pool membership, called `DeleteEntity` on the server, and checked
+the pool again after the handle disappeared. The named binding, hash binding,
+`GetGamePool('CObject')`, and `GetGamePool('CNetObject')` each returned these
+counts and agreed on the presence of the target handle.
+
+| Registered client clone | Before deletion | After deletion |
+| --- | ---: | ---: |
+| Dynamic door (type 3) | 1 | 0 |
+| Map script door (type 3) | 1 | 0 |
+| Ambient health pickup (type 7) | 1 | 0 |
+
+Portable pickup, the `CreatePickupRotate` placement, and persistent map door
+attempts produced zero server candidates on both runtimes. The
+[`CreatePickup` follow-up](#type-8-pickup-placement) found a placement on stock.
+This probe covered server pool membership and deletion. The other client's
+entity visibility result was unavailable for the three registered clones.
+
+Rust now admits type-7 clones using the pickup sync tree and assigns them
+to the existing object class. The server position uses the coarse sector
+origin, and the pickup-specific offset payload is preserved for peers.
+[Pinned pickup tree](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h#L4368-L4408)
+
+Run the local clone and pool regression with
+`cargo test --locked client_pickup_enters_the_object_pool_and_is_removed_by_script_deletion`.
+
+#### Type-8 pickup placement
+
+Use the same two-client GTA V Legacy 3889 setup with Windows FXServer 38781.
+Load `prop_ld_health_pack` on the creating client and call the non-rotating
+native near the two spawned players with flags `0`, value `1`, and
+`scriptHostObject = true`.
+
+```lua
+local placement = CreatePickup(GetHashKey('PICKUP_HEALTH_STANDARD'),
+    204.0, -938.0, 31.0, 0, 1, true, GetHashKey('prop_ld_health_pack'))
+```
+
+Use the server's `entityCreated` event to find the placement independently of
+the pool query. The pickup object returned by `GetPickupObject(placement)`
+had no network ID in this trial. Both servers found a live placement with
+`GetNetTypeFromEntity = 8` and `GetEntityType = 0`, and confirmed the creating
+client as first owner. The named binding, hash binding, `CObject`, and
+`CNetObject` all returned an empty table with the placement present. Calling
+server `DeleteEntity` removed its handle on both servers, and all four
+queries stayed empty.
+[Pinned class mapping](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L81-L112)
+
+On 2026-12-08, the same Lua fixture ran on Windows FXServer 38781 and Rust
+with two GTA V Legacy 3889 sessions and mutual player visibility on each
+runtime. Nine of ten ordered records matched exactly. For the live placement,
+`DoesEntityExist` returned `1` on stock and `true` on Rust.
+
+Rust now admits the 49-byte type-8 clone that revision `6a85507` rejected.
+The placement is registered for network and script handle lookup and uses
+the normal deletion path. Its type classification excludes it from both
+the vehicle and object pools. The placement's own creation node supplies
+the coordinates used for scope.
+[Pinned placement tree](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h#L4409-L4417)
+
+Run the local clone and pool regression with
+`cargo test --locked client_pickup_placement_can_be_deleted_without_entering_the_pools`.
 
 ## Entity coordinates
 

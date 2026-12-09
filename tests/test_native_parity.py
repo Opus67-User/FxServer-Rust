@@ -71,5 +71,22 @@ class NativeParityComparatorTests(unittest.TestCase):
         )
 
 
+    def test_reads_both_object_pool_runs_in_order(self):
+        lines = [
+            "OBJECT-POOL|empty|0", "OBJECT-POOL|done",
+            "OBJECT-POOL|empty|0", "OBJECT-POOL|created|2",
+            "\x1b[96m[script:object_pool] OBJECT-POOL|first-delete-immediate|2^7",
+            "OBJECT-POOL|one-deleted|1", "OBJECT-POOL|both-deleted|0", "OBJECT-POOL|done",
+        ]
+        trace = native_parity.parse_object_pool("\n".join(lines), "capture")
+        self.assertEqual(len(trace), 6)
+        self.assertEqual(trace[3], ("first-delete-immediate", "2"))
+        with self.assertRaisesRegex(ValueError, "incomplete or out-of-order"):
+            native_parity.parse_object_pool("\n".join(lines[2:]), "capture")
+        lines[0] = "OBJECT-POOL|empty|bogus"
+        with self.assertRaisesRegex(ValueError, "malformed object pool record"):
+            native_parity.parse_object_pool("\n".join(lines), "capture")
+
+
 if __name__ == "__main__":
     unittest.main()

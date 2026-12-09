@@ -167,6 +167,59 @@ pub(super) const OBJECT_TREE: Node = group(
     ],
 );
 
+pub(super) const PICKUP_TREE: Node = group(
+    BOTH,
+    0,
+    &[
+        field(CREATE, 0, false, 0),
+        group(
+            BOTH,
+            BOTH,
+            &[
+                group(
+                    BOTH,
+                    BOTH,
+                    &[field(BOTH, BOTH, false, 2), field(BOTH, BOTH, false, 3)],
+                ),
+                script_group(
+                    BOTH,
+                    BOTH,
+                    &[
+                        field(BOTH, BOTH, true, 5),
+                        field(BOTH, BOTH, true, 4),
+                        field(BOTH, BOTH, true, 6),
+                        field(BOTH, BOTH, true, 7),
+                        field(BOTH, BOTH, true, 9),
+                        field(BOTH, BOTH, true, 14),
+                    ],
+                ),
+                field(BOTH, BOTH, true, 15),
+            ],
+        ),
+        group(
+            BOTH,
+            BOTH,
+            &[
+                field(BOTH, BOTH, false, 16),
+                field(BOTH, BOTH, false, 17),
+                field(BOTH, BOTH, false, 18),
+                field(BOTH, BOTH, false, 19),
+                field(BOTH, BOTH, false, 20),
+            ],
+        ),
+    ],
+);
+
+pub(super) const PICKUP_PLACEMENT_TREE: Node = group(
+    BOTH,
+    0,
+    &[
+        field(CREATE, 0, false, 0),
+        field(BOTH, BOTH, false, 2),
+        field(BOTH, BOTH, false, 3),
+    ],
+);
+
 pub(super) const PED_TREE: Node = group(
     BOTH,
     0,

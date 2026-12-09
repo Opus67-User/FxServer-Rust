@@ -17,7 +17,7 @@ Measure each workload against stock in both launch orders. [Current results](doc
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
-- [x] Expose 375 named Lua natives during resource startup. Each is checked individually in the inventory below.
+- [x] Expose 376 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.
 - [x] Compare explicit resource write grants, alias resolution, target file bytes, and denied writes against stock.
@@ -139,6 +139,10 @@ claiming an item.
 - [x] Match global state bag change callbacks across named and hash registration, filter matching, removal, and resource restart. [Stock callback comparison](docs/onesync-lua-gameplay.md#state-bag-change-handlers)
 - [x] Add six named and hash bindings for server-created blips. Match 19 Lua checks and nine normalized broadcast packets per peer against FXServer 38781. Verify replay of five shared packets and target-token removal in Rust. [Blip comparison](docs/onesync-lua-gameplay.md#server-created-blips)
 - [x] Add named and hash bindings for object and ped creation. Six normalized Lua records and two creation RPC packets matched FXServer 38781 with two admitted peers. Both client-assisted handles resolved to the clones carrying their creation tokens. [Creation comparison](docs/onesync-server-entities.md#object-and-ped-creation)
+- [x] Expose `GetAllObjects` by name and hash. Six stock observations matched, including ordered server-created handles and visibility before and after the sync worker processed deletion. [Object pool comparison](docs/onesync-lua-gameplay.md#getallobjects)
+- [x] Compare server deletion of two client-created objects with two GTA V Legacy 3889 sessions. All thirteen stock records matched, including both deletions within the Lua callback and the removals observed by both clients. [Live object pool comparison](docs/onesync-lua-gameplay.md#client-created-object-deletion)
+- [x] Compare `GetAllObjects` for client-created doors and type-7 pickups with two connected GTA V Legacy 3889 clients. All 38 stock records matched, including the pool before and after each registered clone's deletion. [Door and pickup comparison](docs/onesync-lua-gameplay.md#client-created-door-and-pickup-deletion)
+- [x] Admit and delete client-created type-8 pickup placement clones with two GTA V Legacy 3889 clients. The placement stayed out of all four object pool queries before and after deletion on stock and Rust. [Stock placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
 
 ### State bags
 
@@ -253,6 +257,7 @@ See the [player camera, focus, and voice position comparison](docs/native-compat
 <summary>G</summary>
 
 - [x] `GetAirDragMultiplierForPlayersVehicle`
+- [x] `GetAllObjects`
 - [x] `GetAllPeds`
 - [x] `GetAllVehicles`
 - [x] `GetBlipSprite`

@@ -541,6 +541,38 @@ mod tests {
     }
 
     #[test]
+    fn get_all_objects_lists_live_objects_in_creation_order() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("object_pool");
+        fs::create_dir(&directory)?;
+        fs::write(
+            directory.join("fxmanifest.lua"),
+            include_str!("../../tests/fixtures/onesync-object-pool/fxmanifest.lua"),
+        )?;
+        fs::write(
+            directory.join("server.lua"),
+            include_str!("../../tests/fixtures/onesync-object-pool/server.lua"),
+        )?;
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let mut config = ServerConfig::default();
+        config.server_root = root.path().to_owned();
+        config.start_resources.push("object_pool".to_owned());
+        verify_resource_assertions(&ScriptRuntime::start(&catalog, &config)?)?;
+
+        let state = StartupState::new(&config);
+        StartupState::write(&state).set_convar(b"object_pool_spawn", b"true");
+        let (world, mut process_world) = crate::server::test_onesync_world();
+        let runtime =
+            ScriptRuntime::start_with_state(&catalog, &config, state, None, None, Some(world))?;
+        let resource = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        for _ in 0..2 {
+            process_world();
+            scheduler::tick(&resource._lua, &resource.name, std::time::Instant::now());
+        }
+        verify_resource_assertions(&runtime)
+    }
+
+    #[test]
     fn exposes_configured_convars_and_server_settings_across_resource_vms() -> Result<()> {
         let root = tempfile::tempdir()?;
         let config_path = root.path().join("server.toml");

@@ -5,7 +5,7 @@ FXServer build **38781** and its [pinned CitizenFX source][upstream]. The [nativ
 contains **385 canonical server-side Lua natives** and **4 aliases**. Of those
 385 natives, 78 have direct OneSync RPC entries.
 
-**The Lua runtime exposes 375 of 385 named bindings. The other 10 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
+**The Lua runtime exposes 376 of 385 named bindings. The other 9 are pending.** Completed work and available bindings are recorded in [DONE.md](DONE.md). Full behavioral parity is
 tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
@@ -83,6 +83,10 @@ python -B tools/native_inventory.py
 
 ## Native-by-native checklist
 
+The mount, commerce, player token, listing privacy, and temporary ban
+follow-ups require an internet-connected production server for final
+validation with authorized test accounts.
+
 `GetMount` and `IsPedOnMount` require RedM admission and replicated
 mount state. [Stock mode comparison](docs/native-compatibility.md#ped-mount-queries)
 
@@ -100,7 +104,9 @@ localhost probe observed a nonempty token list.
 
 `TempBanPlayer` requires a signed test client to verify the ban and subsequent admission. [Stock LAN observation](docs/native-compatibility.md#unverified-listing-and-ban-effects)
 
-`GetAllObjects` is tracked on the [object pool branch](https://github.com/Pandatean/FxServer-Rust/tree/codex/get-all-objects). Its active stock comparison is recorded in [WORKING.md](WORKING.md).
+- [ ] Compare the live type-8 pickup placement `DoesEntityExist` return
+  type against Windows FXServer 38781. The observed value was numeric 1 on
+  stock and boolean true on Rust. [Placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
 
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
@@ -116,7 +122,6 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 <details>
 <summary>G</summary>
 
-- [ ] `GetAllObjects`
 - [ ] `GetMount`
 - [ ] `GetNumPlayerTokens`
 - [ ] `GetPlayerToken`

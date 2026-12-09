@@ -800,7 +800,11 @@ pub(super) fn register(
         })?,
     )?;
 
-    for (name, kind) in [("GetAllPeds", 1), ("GetAllVehicles", 2)] {
+    for (name, kind) in [
+        ("GetAllPeds", 1),
+        ("GetAllVehicles", 2),
+        ("GetAllObjects", 3),
+    ] {
         let world = world.clone();
         globals.raw_set(
             name,
@@ -1085,7 +1089,7 @@ pub(super) fn register(
             if entity(write.as_ref(), handle)?.is_some()
                 && let Some(world) = &write
             {
-                world.delete_entity(handle);
+                world.request_entity_deletion(handle);
             }
             Ok(())
         })?,

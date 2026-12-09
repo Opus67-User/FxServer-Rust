@@ -50,6 +50,7 @@ pub(super) struct World {
     events: VecDeque<WorldEvent>,
     pending_client_bag_writes: usize,
     next_player_generation: u64,
+    pending_script_deletions: Vec<i32>,
     rejected: Vec<u16>,
     bags: Bags,
 }
@@ -73,6 +74,7 @@ impl Default for World {
             events: VecDeque::new(),
             pending_client_bag_writes: 0,
             next_player_generation: 0,
+            pending_script_deletions: Vec::new(),
             rejected: Vec::new(),
             bags: Bags::default(),
         }
@@ -246,6 +248,7 @@ pub(crate) struct Entity {
     first_owner_dropped: bool,
     culling_radius_squared: f32,
     state: CloneState,
+    script_delete_requested: bool,
     creation: u64,
     created_at: Instant,
     coordinates: Coordinates,
@@ -969,6 +972,7 @@ impl ScriptWorld {
                 ignores_control_filter: false,
                 state: CloneState::Visible,
                 created_at: Instant::now(),
+                script_delete_requested: false,
             },
         );
         world.handles.insert(handle, object_id);
@@ -995,10 +999,16 @@ impl ScriptWorld {
             .collect()
     }
 
-    pub(crate) fn delete_entity(&self, handle: i32) {
+    pub(crate) fn request_entity_deletion(&self, handle: i32) {
         let mut world = self.read();
-        if let Some(id) = world.handles.get(&handle).copied() {
-            world.mark_removed(id);
+        if let Some(id) = world.handles.get(&handle).copied()
+            && let Some(entity) = world.entities.get_mut(&id)
+            && !entity.player
+            && entity.state != CloneState::Removed
+            && !entity.script_delete_requested
+        {
+            entity.script_delete_requested = true;
+            world.pending_script_deletions.push(handle);
         }
     }
 
@@ -1187,8 +1197,9 @@ impl ScriptWorld {
         };
         let kind = match entity_type {
             6 | 11 => 1,
-            3 | 5 => 3,
-            _ => 2,
+            3 | 5 | 7 => 3,
+            vehicle if is_vehicle(vehicle) => 2,
+            _ => 0,
         };
         let creation = world.next_creation;
         world.next_creation += 1;
@@ -1220,6 +1231,7 @@ impl ScriptWorld {
                 remote_scene_permission: 0,
                 ignores_control_filter: false,
                 state: CloneState::Pending,
+                script_delete_requested: false,
                 creation,
                 created_at: Instant::now(),
                 coordinates: data.coordinates,
@@ -1417,8 +1429,13 @@ impl ScriptWorld {
         allowed
     }
 
-    pub(super) fn rejected_entities(&self) -> Vec<u16> {
+    pub(super) fn take_script_removals(&self) -> Vec<u16> {
         let mut world = self.read();
+        for handle in std::mem::take(&mut world.pending_script_deletions) {
+            if let Some(id) = world.handles.get(&handle).copied() {
+                world.mark_removed(id);
+            }
+        }
         std::mem::take(&mut world.rejected)
             .into_iter()
             .filter(|id| {

@@ -1123,6 +1123,11 @@ function finish_spawn_test()
     assert(observed == 9)
     local id = NetworkGetNetworkIdFromEntity(bike)
     assert(DeleteEntity(bike) == nil)
+    assert(DoesEntityExist(bike))
+    return id
+end
+
+function verify_vehicle_removed(id)
     assert(not DoesEntityExist(bike))
     assert(NetworkGetEntityFromNetworkId(id) == 0)
     assert(DoesEntityExist(car))
@@ -1133,13 +1138,14 @@ end
         let mut config = ServerConfig::default();
         config.server_root = root.to_path_buf();
         config.start_resources.push("spawn_test".to_owned());
+        let (world, mut process_world) = crate::server::test_onesync_world();
         let runtime = ScriptRuntime::start_with_state(
             &catalog,
             &config,
             crate::config::StartupState::new(&config),
             None,
             None,
-            Some(ScriptWorld::default()),
+            Some(world),
         )?;
         runtime.dispatch_world_events();
         let globals = runtime.lifecycle.resources.borrow()[0]._lua.globals();
@@ -1209,9 +1215,13 @@ assert(get(handle) == false)
                 .to_string()
                 .contains("to an invalid orphan mode: 3")
         );
-        globals
+        let id = globals
             .get::<mlua::Function>("finish_spawn_test")?
-            .call::<()>(())?;
+            .call::<i32>(())?;
+        process_world();
+        globals
+            .get::<mlua::Function>("verify_vehicle_removed")?
+            .call::<()>(id)?;
         Ok(())
     }
 }

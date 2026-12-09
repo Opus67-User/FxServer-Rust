@@ -33,8 +33,8 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 
 ## Port status
 
-The Rust server has named Lua bindings for **375 of 385** canonical natives in
-the Lua runtime. The other 10 are pending.
+The Rust server has named Lua bindings for **376 of 385** canonical natives in
+the Lua runtime. The other 9 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -57,7 +57,6 @@ and by hash. [Stock Lua and V2 event comparison](onesync-lua-gameplay.md#remote-
 | `AddConvarChangeListener`, `RemoveConvarChangeListener` | Ordered synchronous notifications for Lua convar mutations, with pattern matching and explicit removal. |
 | `RegisterCommand`, `ExecuteCommand`, `GetRegisteredCommands`, `GetResourceCommands`, `IsAceAllowed`, `IsPrincipalAceAllowed`, `IsPlayerAceAllowed` | Live command registration, execution, enumeration, and ACE checks for the console, resources, and admitted players. |
 | `AddStateBagChangeHandler`, `RemoveStateBagChangeHandler`, `GetEntityFromStateBagName` | Filtered callbacks for server-written state, callback cleanup, and lookup of an entity's script handle by bag name. [Stock callback comparison](onesync-lua-gameplay.md#state-bag-change-handlers) |
-| `GetAllPeds`, `GetAllVehicles`, `GetGamePool`, `GetNetTypeFromEntity`, `GetVehicleType` | Pool and type queries over the local OneSync registry. [Entity pool and type queries](onesync-lua-gameplay.md#entity-pool-and-type-queries) |
 | `GetEntitiesInRadius` | Read model-filtered OneSync handles in creation or distance order. [Entity radius comparison](onesync-server-entities.md#entity-radius-query) |
 | `GetPedStealthMovement`, `IsPedStrafing`, `IsPedUsingActionMode`, `IsPedHandcuffed`, `IsPedRagdoll` | Queries over accepted OneSync ped movement and game-state nodes. [Ped movement and restraint state](onesync-lua-gameplay.md#ped-movement-and-restraint-state) |
 | `GetCurrentPedWeapon`, `GetSelectedPedWeapon`, `IsFlashLightOn` | Current weapon hash and flashlight state from the accepted OneSync ped game-state node. [Ped equipment queries](onesync-lua-gameplay.md#ped-equipment-queries) |
@@ -80,6 +79,7 @@ and by hash. [Stock Lua and V2 event comparison](onesync-lua-gameplay.md#remote-
 | `GetPedRelationshipGroupHash` | Reads the signed relationship-group hash from the accepted ped AI node. [Ped relationship group comparison](onesync-lua-gameplay.md#ped-relationship-group-query) |
 | `HasEntityBeenMarkedAsNoLongerNeeded` | Read the ambient population type and pending removal state. [Entity release comparison](onesync-server-entities.md#entity-release-state-query) |
 | `DeleteTrain` | Removes the linked train from the OneSync registry. [Linked train deletion](onesync-server-entities.md#linked-train-deletion) |
+| `GetAllObjects`, `GetAllPeds`, `GetAllVehicles`, `GetGamePool`, `GetNetTypeFromEntity`, `GetVehicleType` | Pool and type queries over the local OneSync registry. [Entity pool and type queries](onesync-lua-gameplay.md#entity-pool-and-type-queries) |
 | `GetNumResourceMetadata`, `GetResourceMetadata` | Ordered, case-sensitive metadata queries, including plural manifest entries and the associated `_extra` JSON values. |
 | `GetResourcePath`, `LoadResourceFile`, `SaveResourceFile` | Physical paths, binary reads and writes, and resource-scoped write permissions with explicit startup grants. |
 
@@ -1070,14 +1070,14 @@ families are tracked in the [roadmap](../TODO.md).
 
 The bridge accepts `Citizen.ResultAsObject2` for the two command enumerators,
 `GetStateBagKeys`, `GetStateBagValue`, `GetAllPeds`,
-`GetAllVehicles`, and `GetGamePool`. The named functions and the hash
+`GetAllVehicles`, `GetAllObjects`, and `GetGamePool`. The named functions and the hash
 dispatch use the same Lua representations. The legacy `ResultAsObject()`
 contributes no marker, as on the reference.
 
 The startup probe matched **15 ordered Windows FXServer 38781 records**.
 It checks command owner and arity, an empty result for a missing resource,
 state bag map values including an embedded NUL, missing entries, empty
-entity lists, implicit result words, and type mismatch diagnostics for
+ped and vehicle lists, implicit result words, and type mismatch diagnostics for
 string, vector, and object markers. A separate local replication test
 verifies that the populated ped and vehicle tables match the named queries.
 Vector-producing natives and the pinned aliases are tracked separately.
