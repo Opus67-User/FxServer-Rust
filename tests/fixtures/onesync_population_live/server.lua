@@ -1,4 +1,4 @@
-local driver, observer
+local driver, observer, parkedVehicle
 
 RegisterNetEvent('populationProbe:ready', function()
     local player = tonumber(source)
@@ -67,3 +67,42 @@ RegisterNetEvent('populationProbe:vehicle', function(id)
     local position = GetEntityCoords(vehicle)
     print(('POPULATION|vehicle|%d|%.1f|%.1f'):format(id, position.x, position.y))
 end)
+
+RegisterNetEvent('populationProbe:parked', function(id)
+    if tonumber(source) ~= driver then return end
+    local vehicle = NetworkGetEntityFromNetworkId(id)
+    if vehicle ~= 0 and GetVehiclePedIsIn(GetPlayerPed(driver), false) == vehicle then
+        parkedVehicle = vehicle
+        print('POPULATION|parked')
+    end
+end)
+
+local function bucketRecord(stage)
+    local occupied = GetVehiclePedIsIn(GetPlayerPed(driver), false) == parkedVehicle
+    print(('POPULATION|%s|%d|%d|%s'):format(
+        stage, GetPlayerRoutingBucket(driver), GetEntityRoutingBucket(parkedVehicle), occupied))
+end
+
+RegisterCommand('population_probe_toggle', function(player)
+    if player ~= 0 or not parkedVehicle then return end
+    CreateThread(function()
+        bucketRecord('toggle-start')
+        SetRoutingBucketPopulationEnabled(0, false)
+        print('POPULATION|disabled-original')
+        Wait(2000)
+        SetEntityRoutingBucket(parkedVehicle, 31)
+        SetPlayerRoutingBucket(driver, 31)
+        bucketRecord('changed-bucket')
+        Wait(2000)
+        SetRoutingBucketPopulationEnabled(31, false)
+        print('POPULATION|disabled-new')
+        Wait(2000)
+        SetRoutingBucketPopulationEnabled(0, true)
+        SetRoutingBucketPopulationEnabled(31, true)
+        SetEntityRoutingBucket(parkedVehicle, 0)
+        SetPlayerRoutingBucket(driver, 0)
+        bucketRecord('returned-bucket')
+        Wait(2000)
+        bucketRecord('toggle-done')
+    end)
+end, true)
