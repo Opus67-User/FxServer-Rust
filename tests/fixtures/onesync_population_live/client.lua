@@ -1,5 +1,6 @@
 local vehicleModel = GetHashKey('blista')
 local objectModel = GetHashKey('prop_box_wood02a_pu')
+local objectCount = 40
 local start = vector3(-1250.0, -3147.0, 14.0)
 local car
 
@@ -41,21 +42,25 @@ end)
 
 RegisterNetEvent('populationProbe:create', function()
     local objects, ids = {}, {}
-    for index = 1, 48 do
+    for index = 1, objectCount do
         local x = start.x + 7.0 + index % 8 * 2.0
         local y = start.y - 20.0 - index // 8 * 2.0
         objects[index] = CreateObjectNoOffset(objectModel, x, y, start.z, true, true, false)
         FreezeEntityPosition(objects[index], true)
     end
+    local count = 0
     if waitUntil(function()
+        count = 0
         for index, object in ipairs(objects) do
-            if not NetworkGetEntityIsNetworked(object) then return false end
-            ids[index] = NetworkGetNetworkIdFromEntity(object)
-            if ids[index] == 0 then return false end
+            if not NetworkGetEntityIsNetworked(object) then NetworkRegisterEntityAsNetworked(object) end
+            ids[index] = NetworkGetEntityIsNetworked(object) and NetworkGetNetworkIdFromEntity(object) or 0
+            if ids[index] ~= 0 then count = count + 1 end
         end
-        return true
+        return count == objectCount
     end, 15000) then
         TriggerServerEvent('populationProbe:created', ids)
+    else
+        print(('POPULATION|networked-timeout|%d|%d'):format(count, objectCount))
     end
 end)
 

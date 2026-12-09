@@ -314,12 +314,19 @@ of live population toggles and ownership migration remains open.
 ### Population coverage during driving
 
 The [population fixture](../tests/fixtures/onesync_population_live/) uses
-two GTA V Legacy 3889 clients. The driver creates 48 network objects
-while the observer is in another bucket. The server waits for all 48
+two GTA V Legacy 3889 clients. The driver creates 40 network objects
+while the observer is in another bucket. The server waits for all 40
 network IDs to resolve before revealing them to the observer. After
 counting the visible objects, the observer signals the driver to spawn
 a Blista and drive along the airport runway. The server samples the same
 vehicle's coordinates only while the driver occupies it.
+
+Use fixed-slot OneSync with population enabled in both servers. In stock
+38781, set `onesync legacy`, `onesync_enableInfinity false`,
+`onesync_enableBeyond false`, and `onesync_population true`. Load the
+same spawn script that Rust serves in `rust_spawn` before the stock probe
+client script. Connect the driver first and wait for its spawn before
+connecting the observer.
 
 Start the proxy with `--clone-wire --delay 0 --jitter 0 --loss 0` and
 connect both clients through it. After `POPULATION|prepared`, send
@@ -347,6 +354,24 @@ observer and forwarded final fragment 2. That observer sent a
 The server recorded 22 samples in the same occupied vehicle over 574.0
 units of displacement. The driver acquired runway sectors as they
 became available and cleared sectors that fell behind the vehicle.
+The driver's grid retired 22 sectors and acquired 22 new sectors
+between the fragment probe and the end of the drive.
+
+In the first stock run, only 44 of the 48 boxes received network IDs
+on the creating client. In the 40-box stock run, the creating client
+initially registered 38 boxes. A registration retry supplied the last
+two IDs. The shared fixture now retries registration before reporting
+the list of network IDs.
+
+The 40-box comparison matched [six ordered application records](../tests/fixtures/onesync_population_live/live_expected.log).
+The proxy dropped stock frame 5835 fragment 1 and forwarded fragments 2
+through 5. On Rust it dropped frame 1319 fragment 1, forwarded final
+fragment 2, and recorded a missing-frame NAK for 1319. The stock capture
+did not include a matching NAK. Each observer saw all 40 objects after
+the isolated loss. The driver's grid retired 22 sectors and acquired 22
+new ones in each run, moving from sector columns 44–48 to 40–44. In 22
+occupied-vehicle samples, displacement was 603.9 units on stock and
+573.4 on Rust.
 
 ## Occupied migration during packet loss
 
