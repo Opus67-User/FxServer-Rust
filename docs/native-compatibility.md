@@ -1406,10 +1406,25 @@ Omitting the source or passing nil raised `Argument at index 0 was null.`
 The capture contains 25 return rows, four normalized diagnostics, and two
 markers. [Stock capture](../tests/fixtures/player-token-availability/stock.log)
 
+A signed FiveM client joined Windows FXServer 38781 on loopback with
+`sv_lan 0` and GTA V build 3889. A control admission request without a
+ticket was rejected. Both joins returned six tokens through both count
+entry points. Index zero returned a nonempty string and matched between
+the named and hash call. The named call returned nil at index -1 and at
+index six. The capture records counts and boolean comparisons only.
+
+To reproduce, install the [probe resource](../tests/fixtures/signed-player-token/signed_player_token_probe)
+as `signed_player_token_probe`. Set `sv_lan 0` and empty master settings,
+bind TCP and UDP to the same loopback port, and use GTA V build 3889.
+Provide the registration key through a temporary configuration outside
+the repository. Connect a signed-in test client, disconnect, and connect
+again. Compare the `SIGNED-PROBE|` records with the
+[stock capture](../tests/fixtures/signed-player-token/stock.log). The
+token count may depend on the test identity.
+
 Rust still needs signed Cfx.re admission and storage scoped to the
-authenticated session before it can expose these bindings. A signed
-client with a nonempty token vector is required to verify token ordering,
-in-range lookup, and cleanup when that session ends.
+authenticated session. Full token ordering and post-disconnect cleanup
+remain unverified.
 
 Install the [probe resource](../tests/fixtures/player-token-availability/player_token_probe/)
 on Windows FXServer 38781. Bind TCP and UDP to the same loopback port,

@@ -92,7 +92,9 @@ private Tebex FiveM test store to verify package loading and ownership.
 [Stock no-store behavior and prerequisites](docs/native-compatibility.md#tebex-backed-commerce-natives)
 
 `GetNumPlayerTokens` and `GetPlayerToken` require authenticated Cfx.re
-entitlement tokens. [Stock LAN observation](docs/native-compatibility.md#authenticated-player-tokens)
+entitlement tokens and session-scoped storage in Rust. The stock signed
+localhost probe observed a nonempty token list.
+[Stock observations](docs/native-compatibility.md#authenticated-player-tokens)
 
 `FlagServerAsPrivate` requires a stock comparison of the heartbeat privacy field and local status. Use an authorized listing session or a loopback receiver with default-ingress egress blocked. [Stock heartbeat prerequisite](docs/native-compatibility.md#server-listing-privacy)
 
