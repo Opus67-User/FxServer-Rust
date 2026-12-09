@@ -409,6 +409,12 @@ request-control filter rejects requests from the disabled bucket.
 Ambient clone admission and the other request-control policies were
 outside the live comparison.
 
+The repeat after merging current `main` into `dev` used Rust
+`4c21fd5`. It reproduced all six bucket records and all four stock
+sector counts. In the same session, the observer requested missing
+frame 1849 and resolved all 40 objects. The driver remained in the
+same vehicle over 559.2 units of displacement.
+
 ## Occupied migration during packet loss
 
 On December 9, 2026, two GTA V Legacy 3889 clients ran the
