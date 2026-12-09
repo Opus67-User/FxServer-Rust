@@ -252,18 +252,20 @@ impl Replication {
 
     pub(super) fn population_positions(&self) -> impl Iterator<Item = (u16, i32, [f32; 2])> + '_ {
         self.players.keys().filter_map(|&id| {
-            let bucket = if let Some(world) = &self.script_world {
-                let world = world.read();
-                let bucket = world.player_bucket(id)?;
-                world.population_enabled(bucket).then_some(bucket)?
-            } else {
-                0
-            };
             Some((
                 id,
-                bucket,
+                self.player_bucket(id)?,
                 self.focus_position(id, self.player_vehicle(id))?,
             ))
+        })
+    }
+
+    pub(super) fn control_requests_locked(&self, player: u16) -> bool {
+        self.script_world.as_ref().is_some_and(|world| {
+            let world = world.read();
+            world
+                .player_bucket(player)
+                .is_some_and(|bucket| world.control_requests_locked(bucket))
         })
     }
 
@@ -2961,7 +2963,7 @@ mod tests {
     }
 
     #[test]
-    fn population_toggles_clear_and_repopulate_only_the_affected_bucket() {
+    fn population_toggles_lock_control_requests_without_clearing_the_grid() {
         let world = ScriptWorld::default();
         let mut sync = Replication::default();
         sync.set_script_world(world.clone());
@@ -2992,28 +2994,20 @@ mod tests {
             50
         );
         world.set_population(7, false);
-        let updates = population.update(101, sync.population_positions());
-        assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0].0, 20);
-        assert_eq!(updates[0].1[8..], [0, 0, 255, 255].repeat(32));
+        assert!(sync.control_requests_locked(20));
+        assert!(!sync.control_requests_locked(10));
         assert!(
             population
-                .update(150, sync.population_positions())
+                .update(101, sync.population_positions())
                 .is_empty()
         );
         world.set_population(7, true);
-        let updates = population.update(151, sync.population_positions());
-        assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0].0, 20);
+        assert!(!sync.control_requests_locked(20));
         assert!(
             population
-                .update(250, sync.population_positions())
+                .update(102, sync.population_positions())
                 .is_empty()
         );
-        let updates = population.update(251, sync.population_positions());
-        assert_eq!(updates.len(), 25);
-        assert!(updates.iter().all(|(player, _)| *player == 20));
-        assert_eq!(&updates[0].1[8..], &[52, 52, 20, 0]);
     }
 
     #[test]

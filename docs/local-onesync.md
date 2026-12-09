@@ -291,8 +291,8 @@ sector ownership. A peer can acquire a free sector after covering it
 for at least 100 ms. Moving out of coverage frees the corresponding
 slot without moving the peer's other slots. Bucket changes and
 disconnects release old ownership. Disabling population for a bucket
-clears its peers' grids. Re-enabling population starts a new acquisition
-period for that bucket.
+preserves its grids. When request-control filtering is enabled, Rust
+blocks control requests from the disabled bucket.
 
 The server sends the 32-entry snapshot and four-byte slot changes in
 reliable `msgWorldGrid3` packets on ENet channel 1. Packet offsets are
@@ -302,12 +302,11 @@ the recipient's bucket changes and after a failed ENet enqueue.
 
 Run `cargo test --locked population` to exercise the exact 100 ms
 eligibility window, position bounds, stable slots, reassignments after a
-bucket move or disconnect, and bucket-scoped clearing and re-enable.
+bucket move or disconnect, and grid retention on population toggles.
 The ENet test admits a loopback client, creates a positioned player clone
-and checks its empty snapshot, 25 sector updates and a cleared grid on
-the production transport. Rust clears grid allocations directly when
-population is disabled. The pinned GTA grid update follows player focus
-and the stock request-control path checks the bucket population setting.
+and checks its empty snapshot, 25 sector updates and a new snapshot on
+a bucket change. The pinned GTA grid update follows player focus and the
+stock request-control path checks the bucket population setting.
 The stock and GTA V comparison
 of live population toggles is recorded below. Ownership migration under
 packet loss has its own probe.
@@ -395,18 +394,20 @@ with two GTA V Legacy 3889 clients per runtime. The driver remained
 seated throughout. Replaying the reliable world-grid packets produced
 these counts for the driver and observer after each transition:
 
-| Transition | Stock sectors (driver, observer) | Rust sectors (driver, observer) |
-| --- | ---: | ---: |
-| Disable population in bucket 0 | 25, 22 | 0, 0 |
-| Move the occupied vehicle and driver to bucket 31 | 25, 25 | 25, 0 |
-| Disable population in bucket 31 | 25, 25 | 0, 0 |
-| Enable population and return both to bucket 0 | 22, 25 | 20, 23 |
+| Transition | Stock sectors (driver, observer) | Original Rust | Fixed Rust |
+| --- | ---: | ---: | ---: |
+| Disable population in bucket 0 | 25, 22 | 0, 0 | 25, 22 |
+| Move the occupied vehicle and driver to bucket 31 | 25, 25 | 25, 0 | 25, 25 |
+| Disable population in bucket 31 | 25, 25 | 0, 0 | 25, 25 |
+| Enable population and return both to bucket 0 | 22, 25 | 20, 23 | 22, 25 |
 
-Stock retains world-grid assignment when a bucket disables population.
-Rust clears the affected grid and requires a fresh acquisition period
-after it is enabled. The grid behavior remains a compatibility difference.
-The bucket records cover the existing vehicle and its occupant. Ambient
-clone admission in disabled buckets is outside this comparison.
+The fixed Rust run matched all six application records and all four
+sector counts. It retained the disabled buckets' grid assignments and
+kept the driver in the original vehicle. The transport test verifies
+grid retention, and a separate Rust test verifies that a configured
+request-control filter rejects requests from the disabled bucket.
+Ambient clone admission and the other request-control policies were
+outside the live comparison.
 
 ## Occupied migration during packet loss
 

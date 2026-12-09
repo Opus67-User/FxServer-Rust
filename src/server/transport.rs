@@ -819,7 +819,9 @@ impl GameHost {
             .script_events
             .as_ref()
             .map(|events| StartupState::read(&events.state));
-        if !event.enabled(config.as_deref()) {
+        if !event.enabled(config.as_deref())
+            || !onesync.allows_control_request(source, &event, config.as_deref())
+        {
             return;
         }
         drop(config);
@@ -2296,7 +2298,7 @@ assert(SetPedHairColor(1, 7, 8) == false)
     }
 
     #[tokio::test]
-    async fn sends_population_grid_deltas_and_clears_a_disabled_bucket_on_the_wire() -> Result<()> {
+    async fn sends_population_grid_deltas_and_keeps_a_disabled_bucket_on_the_wire() -> Result<()> {
         const PLAYER_AT_ORIGIN: &[u8] = b"\x20\x01\xc0\x01\x00\x00\x00\x07\xb0\x0d\x00\x2e\x40\x40\x29\x00\x40\x10\x0c\x80\x00\x00\x00\xe0";
 
         let local = Ipv4Addr::LOCALHOST;
@@ -2359,6 +2361,15 @@ assert(SetPedHairColor(1, 7, 8) == false)
             );
         }
         world.set_population(0, false);
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(150),
+                next_kind(&mut client, packet_type("msgWorldGrid3")),
+            )
+            .await
+            .is_err()
+        );
+        world.set_player_bucket(1, 7);
         let (channel, cleared) = next_kind(&mut client, packet_type("msgWorldGrid3")).await;
         assert_eq!(channel, DATA_CHANNEL);
         assert_eq!(cleared.data(), snapshot.data());

@@ -128,6 +128,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Compare server-created vehicles and objects, owner assignment, and state bag visibility with two stock GTA V clients. All eight ordered records matched Windows FXServer 38781, including both clients' observations after explicit deletion. [Live verification](docs/onesync-server-entities.md#live-creation-ownership-and-deletion)
 - [x] Compare explicit deletion, orphan modes, owner disconnect and retargeting with stock GTA V clients. Eight creation and deletion records and seven orphan-mode records matched Windows FXServer 38781 with two GTA V Legacy 3889 clients. [Lifecycle evidence](docs/onesync-server-entities.md#live-orphan-policy)
 - [x] Compare culling overrides against stock while crossing the distance and bucket boundaries. Verify the world-grid exception. All eight controlled records matched Windows FXServer 38781 with two 3889 clients in fixed-slot OneSync on each runtime. [Live culling evidence](docs/onesync-wire.md#culling-overrides)
+- [x] Compare population deltas and bucket transitions, including occupied vehicles and disabled population, with stock clients. Six ordered application records and all four per-player grid counts matched Windows FXServer 38781 after the fix. [Live bucket and population comparison](docs/local-onesync.md#occupied-vehicles-and-disabled-population) · [Lockdown branch ready for review](https://github.com/Pandatean/FxServer-Rust/commit/8b2924f)
 
 The current live baseline is loopback GTA V Legacy 3889 with non-big
 OneSync. See

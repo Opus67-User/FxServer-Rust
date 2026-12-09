@@ -196,6 +196,30 @@ mod tests {
     }
 
     #[test]
+    fn filters_control_requests_from_a_population_disabled_bucket() {
+        let mut onesync = super::super::OneSync::for_test(2);
+        let world = onesync.create_script_world();
+        onesync.add_peer(10);
+        onesync.add_peer(20);
+        world.set_player_bucket(10, 7);
+        world.set_population(7, false);
+
+        let mut bytes = vec![1, 20, 0];
+        bytes.extend(rage_hash("REQUEST_CONTROL_EVENT".bytes()).to_le_bytes());
+        bytes.extend([31, 0, 0, 0, 25 << 3]);
+        let request = GameEvent::read(&bytes, 13).unwrap();
+        let state = StartupState::new(&crate::config::ServerConfig::default());
+        let mut state = StartupState::write(&state);
+
+        assert!(onesync.allows_control_request(10, &request, Some(&state)));
+        state.set_convar(b"sv_filterRequestControl", b"2");
+        assert!(!onesync.allows_control_request(10, &request, Some(&state)));
+        assert!(onesync.allows_control_request(20, &request, Some(&state)));
+        world.set_population(7, true);
+        assert!(onesync.allows_control_request(10, &request, Some(&state)));
+    }
+
+    #[test]
     fn gives_lua_the_extended_vehicle_component_reference_values() {
         let onesync = super::super::OneSync::for_test_with_id_width(2, true);
         let mut wire = vec![1, 2, 0];
