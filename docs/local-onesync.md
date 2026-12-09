@@ -311,6 +311,43 @@ and the stock request-control path checks the bucket population setting.
 The stock and GTA V comparison
 of live population toggles and ownership migration remains open.
 
+### Population coverage during driving
+
+The [population fixture](../tests/fixtures/onesync_population_live/) uses
+two GTA V Legacy 3889 clients. The driver creates 48 network objects
+while the observer is in another bucket. The server waits for all 48
+network IDs to resolve before revealing them to the observer. After
+counting the visible objects, the observer signals the driver to spawn
+a Blista and drive along the airport runway. The server samples the same
+vehicle's coordinates only while the driver occupies it.
+
+Start the proxy with `--clone-wire --delay 0 --jitter 0 --loss 0` and
+connect both clients through it. After `POPULATION|prepared`, send
+`drop-clone` to the proxy's stdin, then issue `population_probe_start`
+on the server console. The proxy removes the first unreliable
+`msgPackedClones` fragment of the next multipart frame and preserves
+other ENet commands in the same datagram. The wire log records the
+frame and fragment numbers, the final fragment if forwarded, and a
+matching missing-frame NAK from the same client. It also records
+`msgWorldGrid3` offsets and entries for each peer. The fixture expects
+uncompressed ENet datagrams.
+
+In the initial Rust run on December 9, 2026, both clients connected in
+fixed-slot mode on application revision `d173fef`. The observer resolved
+all 48 objects, and the server recorded 23 samples in one vehicle. Its
+first and last samples were 541.5 units apart. The driver's grid acquired
+new runway sectors and relinquished previously held sectors while the
+second client held its own sectors. That run lacked a confirmed isolated
+fragment loss, so it only verified the driving phase.
+
+The repeat run used staged bucket visibility to replicate the 48 objects
+in a burst. The proxy dropped fragment 1 of Rust frame 1794 for the
+observer and forwarded final fragment 2. That observer sent a
+`gameStateNAck` for exactly frame 1794 and then resolved all 48 objects.
+The server recorded 22 samples in the same occupied vehicle over 574.0
+units of displacement. The driver acquired runway sectors as they
+became available and cleared sectors that fell behind the vehicle.
+
 ## Occupied migration during packet loss
 
 On December 9, 2026, two GTA V Legacy 3889 clients ran the

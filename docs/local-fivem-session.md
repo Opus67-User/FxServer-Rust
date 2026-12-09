@@ -73,3 +73,13 @@ The automated ENet tests independently verify host-startup queuing,
 bidirectional peer routing, disconnect cleanup, and a surviving peer's
 host election. Set `FXSERVER_RUST_LOG_TRANSPORT=1` before launching Rust
 to collect per-peer routing counts on live runs.
+
+On December 9, 2026, a rerun against Rust `d173fef` used the 3258
+executables, eight slots, `sv_defaultGameBuild = ""` and
+`sv_replaceExeToSwitchBuilds = "true"`. The primary client spawned as
+player 1. The secondary process logged a local address conflict and the
+driver timed out before it saw a connection from that client. The
+secondary did have a loopback DevCon listener when checked. In a separate
+startup check, stock FXServer 38781 served `onesync_enabled = false` and
+`sv_enforceGameBuild = 3258` from its loopback status endpoint. The stock
+client join and mutual visibility still need a live comparison.
