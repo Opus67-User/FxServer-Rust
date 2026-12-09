@@ -143,6 +143,13 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+A December 9 Windows release diagnostic measured 65.0 ms to the first
+complete status response with 32 discovered resources and 235.9 ms with all
+32 empty resources started. With one resource and 32 MiB of stream assets,
+startup took 100.8 ms for one file and 109.1 ms for 128 files. These are
+warm-filesystem, Rust-only medians across nine launches per case.
+[Reproduction, Lua and HTTP measurements, and optimization priorities](docs/end-to-end-performance.md)
+
 The [Windows benchmark audit](docs/readme-benchmark-audit.md) reran all four
 modes against stock FXServer 38781. The Windows resource-file change reduced
 the file workload median by 17.2% (356.625 to 295.233 ms). The audited build
