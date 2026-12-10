@@ -502,13 +502,20 @@ the following two target records:
 | Stationary | 1 | 175 to 150 | 1 | 1 | 1 | 24817 |
 | Moving | 1 | 175 to 150 | 1 | 1 | 1 | 24817 |
 
+Both cases matched the same target records when repeated through the
+loopback UDP proxy at 100 ms delay per direction, 15 ms jitter, and 1%
+packet loss. At its last reporting interval, the proxy counted 5,789
+forwarded and 59 dropped datagrams on stock, and 7,344 forwarded and
+73 dropped datagrams on Rust. The native impact coordinates varied
+between runs.
+
 The original covered setup still reported clear line of sight on both
 runtimes and stopped before the shot. A separate direct replay loaded the
 container's collision and placed its long axis across the range. On both
 servers, the clients then reported blocked line of sight, but an
 object-only shape test returned entity `0` for the ray from the
 shooter's head to the target's chest. The probe stopped with two rounds
-still loaded and target health at 175. Establishing that the intended
+of total pistol ammunition and target health at 175. Establishing that the intended
 container blocked the shot remains a prerequisite for the covered
 comparison.
 
