@@ -65,7 +65,8 @@ async fn expect_silence(host: &mut Host<StdUdpSocket>, phase: &str) -> Result<()
 #[tokio::test]
 #[ignore = "requires an isolated loopback stock or Rust array fixture"]
 async fn drives_stock_array_comparison() -> Result<()> {
-    let address = std::env::var("FX_ARRAY_ADDRESS")?.parse()?;
+    let address: SocketAddr = std::env::var("FX_ARRAY_ADDRESS")?.parse()?;
+    ensure!(address.ip().is_loopback(), "array fixture is loopback-only");
     let guid = u64::from(getrandom::u32()?);
     let (mut owner, owner_peer, _) = connect_rpc_comparison_peer(address, guid).await?;
     let (mut isolated, isolated_peer, _) = connect_rpc_comparison_peer(address, guid + 1).await?;
