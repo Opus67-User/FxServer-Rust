@@ -1,0 +1,28 @@
+[cfxlua-json] empty_array 1 string=0x5b5d
+[cfxlua-json] empty_object 1 string=0x7b7d
+[cfxlua-json] array 1 string=0x5b66616c73652c302c2274657874225d
+[cfxlua-json] sparse_array 1 string=0x5b6e756c6c2c6e756c6c2c335d
+[cfxlua-json] mixed_object 1 string=0x7b2261223a317d
+[cfxlua-json] nested 1 string=0x7b2261223a7b7d2c2262223a5b312c66616c73655d7d
+[cfxlua-json] numbers 3 string=0x312e30 string=0x2d35 string=0x496e66696e697479
+[cfxlua-json] escaped 1 string=0x22615c75303030305c75303031465c6e5c225c5c6222
+[cfxlua-json] invalid_utf8 1 string=0x22ff22
+[cfxlua-json] null_sentinel 2 boolean=true string=0x6e756c6c
+[cfxlua-json] tagged_array 2 boolean=true boolean=false
+[cfxlua-json] tagged_object 1 boolean=true
+[cfxlua-json] object_tag_on_array 1 string=0x5b315d
+[cfxlua-json] decode_positions 2 integer=123 integer=8
+[cfxlua-json] offset 2 integer=123 integer=4
+[cfxlua-json] coerced_input 2 integer=123 integer=4
+[cfxlua-json] embedded_nul 2 integer=123 integer=4
+[cfxlua-json] decode_null 2 nil=nil integer=5
+[cfxlua-json] replacement_null 2 boolean=false integer=5
+[cfxlua-json] replacement_sentinel 1 boolean=true
+[cfxlua-json] nested_null 1 boolean=false
+[cfxlua-json] parsed_types 2 boolean=true boolean=true
+[cfxlua-json] explicit_metatable 1 integer=5
+[cfxlua-json] duplicate_key 1 integer=2
+[cfxlua-json] decode_nul_string 2 string=0x610062 integer=11
+[cfxlua-json] invalid_empty 3 nil=nil integer=0 string=0x54686520646f63756d656e7420697320656d7074792e20283029
+[cfxlua-json] invalid_missing_key 3 nil=nil integer=1 string=0x4d697373696e672061206e616d6520666f72206f626a656374206d656d6265722e20283129
+[cfxlua-json] invalid_trailing 3 nil=nil integer=3 string=0x54686520646f63756d656e7420726f6f74206d757374206e6f7420626520666f6c6c6f776564206279206f746865722076616c7565732e20283329
