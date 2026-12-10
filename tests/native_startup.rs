@@ -871,7 +871,7 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     let config = directory.path().join("server.toml");
     fs::write(
         &config,
-        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nstart_resources = ['local_clothing']\n",
+        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nstart_resources = ['local_clothing']\n[convars]\nsv_pureLevel = '2'\nsv_enhancedHostSupport = 'true'\n",
     )?;
     fs::write(
         directory.path().join("fileserver.cfg"),
@@ -919,6 +919,7 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
 
     let (_, accepted) = request_http(address, "POST", "/client", "", init)?;
     let accepted: Value = serde_json::from_slice(&accepted)?;
+    ensure!(accepted["pure"] == 2 && accepted["enhancedHostSupport"] == true);
     let (_, second) = request_http(
         address,
         "POST",
