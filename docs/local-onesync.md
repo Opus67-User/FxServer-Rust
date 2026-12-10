@@ -494,7 +494,7 @@ direction, 15 ms jitter, and 1% packet loss. Moving and covered target
 outcomes were still pending after those runs.
 
 A fresh pair of GTA V Legacy 3889 clients per runtime then ran the same
-camera-alignment fixture directly against FXServer 38781 and Rust
+camera-alignment fixture against FXServer 38781 and Rust
 `2a8f080`. The shooter waited for the gameplay camera to align with
 the target before triggering the native shot task. All six target and
 transport combinations matched between FXServer 38781 and Rust.
