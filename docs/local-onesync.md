@@ -503,12 +503,19 @@ the following two target records:
 | Moving | 1 | 175 to 150 | 1 | 1 | 1 | 24817 |
 
 The original covered setup still reported clear line of sight on both
-runtimes and stopped before the shot. Covered damage and delayed
-comparisons remain open.
+runtimes and stopped before the shot. A separate direct replay loaded the
+container's collision and placed its long axis across the range. On both
+servers, the clients then reported blocked line of sight, but an
+object-only shape test returned entity `0` for the ray from the
+shooter's head to the target's chest. The probe stopped with two rounds
+still loaded and target health at 175. Establishing that the intended
+container blocked the shot remains a prerequisite for the covered
+comparison.
 
 To repeat the comparison, serve `tests/fixtures/local_onesync/probe.lua`
 as a client script on both runtimes. Include the repository's `spawn.lua`
-in the stock resource to produce the same spawn and visibility markers.
+from `src/server/client_resources/spawn.lua` in the stock resource to
+produce the same spawn and visibility markers.
 Run a loopback LAN server with non-big OneSync, population disabled, and
 game build 3889. Compare the client log records from `-VerifyPistolDamage`
 on the server port and on the proxy port. Keep the shot, damage, and spawn
