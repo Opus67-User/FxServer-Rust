@@ -1,7 +1,18 @@
 use mlua::{Function, Lua, Table, Value};
 
+fn argument_factory(lua: &Lua, name: &str, source: &str) -> mlua::Result<Function> {
+    if let Some(factory) = lua.named_registry_value::<Option<Function>>(name)? {
+        return Ok(factory);
+    }
+    let factory = lua.load(source).set_name(name).into_function()?;
+    lua.set_named_registry_value(name, &factory)?;
+    Ok(factory)
+}
+
 pub(super) fn string_argument(lua: &Lua) -> mlua::Result<Function> {
-    lua.load(
+    argument_factory(
+        lua,
+        "Native string argument",
         r#"
 local stringify = tostring
 
@@ -10,9 +21,8 @@ return function(value)
     return stringify(value)
 end
 "#,
-    )
-    .set_name("Native string argument")
-    .eval()
+    )?
+    .call(())
 }
 
 pub(super) fn c_string(bytes: &[u8]) -> &[u8] {
@@ -32,7 +42,9 @@ pub(super) fn scalar_argument(lua: &Lua, hash: u32) -> mlua::Result<Function> {
     })?;
     let get_metafield = data_metafield(lua)?;
 
-    lua.load(
+    argument_factory(
+        lua,
+        "Native scalar argument",
         r#"
 local scalar_slot, get_metafield, prefix = ...
 local kind, raw_field, fail = type, rawget, error
@@ -58,8 +70,7 @@ return function(value)
     return slot
 end
 "#,
-    )
-    .set_name("Native scalar argument")
+    )?
     .call((scalar_slot, get_metafield, format!("native {hash:016x}: ")))
 }
 

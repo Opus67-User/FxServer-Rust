@@ -143,6 +143,15 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+On Windows, compiling the two native argument converter chunks once per
+resource VM reduced the median time to the first complete status response
+with 32 empty resources started from 239.83 to 142.24 ms (40.7%). The
+updated build was faster in all 18 pairs. One-worker fresh-TCP status
+throughput in the separate runtime check fell from 83.06 to 75.75 req/s.
+Build with `cargo build --release --locked` and run the paired startup
+fixture on the baseline and updated executables. [Fixture, reproduction
+commands, stage timings and Lua/HTTP results](docs/resource-activation-performance.md)
+
 The [Windows benchmark audit](docs/readme-benchmark-audit.md) reran all four
 modes against stock FXServer 38781. The Windows resource-file change reduced
 the file workload median by 17.2% (356.625 to 295.233 ms). The audited build
