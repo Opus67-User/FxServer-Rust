@@ -140,8 +140,7 @@ creation token values. The client with the player ped received both RPCs,
 and the second admitted peer without a ped received neither.
 Stock used 16-bit clone IDs. Rust passed at both 13 and 16 bits.
 Separate Rust tests cover focus altitude, wrong-owner and wrong-type
-clones, and server-generated ped creation and update data. GTA V
-rendering, object model Z adjustment, and seating behavior remain open.
+clones, and server-generated ped creation and update data.
 
 Install the fixture as the `entity_create_probe` resource, ensure it at
 startup, and allow two loopback connections in GTA V build 3889 mode.
@@ -155,6 +154,37 @@ cargo test --locked drives_entity_creation_comparison_peer -- --ignored --nocapt
 
 Compare the captured `ENTITY-CREATE` lines with the fixture's
 `expected.log` and confirm the test's `ENTITY-CREATION-WIRE` summary.
+
+### Live entity placement
+
+On 2026-12-10, the [entity placement fixture](../tests/fixtures/onesync_entity_placement_live/)
+matched all 13 ordered records on Windows FXServer 38781 and Rust release
+`2a8f080`. Each runtime ran with two GTA V Legacy 3889 clients, loopback
+OneSync, fixed slots, and population disabled.
+
+- Both clients resolved the server-created ped and vehicle by network ID
+  and verified their types and models. The ped was within 3 m on each axis
+  of its requested position.
+- The first client created two networked barrels using `CreateObject` and
+  `CreateObjectNoOffset` at a requested Z of 31 m. The client measured
+  31.4849 m and 31.0000 m on both runtimes. The server and both clients
+  confirmed the placements within 0.1 m per axis, and the server confirmed
+  that both objects belonged to the first client.
+- The server resolved the handle from `CreatePedInsideVehicle` to the
+  seated network ped. Both clients and the server confirmed the driver's
+  seat relationship in both directions.
+
+Install the fixture as `entity_placement_probe`. For stock, copy
+[`spawn.lua`](../src/server/client_resources/spawn.lua) into that resource
+and declare it as a client script before `client.lua`. For Rust, use
+`local_game = true`, `local_onesync = true`, and the OneSync compression
+dictionary. Disable population on both servers. Start two fresh 3889
+clients for each runtime and connect the second after
+`ENTITY-PLACEMENT|client-ready|1`. Extract the `ENTITY-PLACEMENT|` lines
+in order and compare them with
+[`live_expected.log`](../tests/fixtures/onesync_entity_placement_live/live_expected.log).
+A trial that reused the Rust client processes for stock failed during
+content download. The recorded runs used fresh clients for each runtime.
 
 ## Train state queries
 

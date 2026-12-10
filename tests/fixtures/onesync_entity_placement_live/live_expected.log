@@ -1,0 +1,13 @@
+ENTITY-PLACEMENT|ready
+ENTITY-PLACEMENT|client-ready|1
+ENTITY-PLACEMENT|client-ready|2
+ENTITY-PLACEMENT|created|true|true
+ENTITY-PLACEMENT|streamed|1|true|true|true
+ENTITY-PLACEMENT|streamed|2|true|true|true
+ENTITY-PLACEMENT|object-server|true|true|true
+ENTITY-PLACEMENT|objects|1|true|true|true
+ENTITY-PLACEMENT|objects|2|true|true|true
+ENTITY-PLACEMENT|seat|1|true|true|true
+ENTITY-PLACEMENT|seat|2|true|true|true
+ENTITY-PLACEMENT|seat-server|true|true
+ENTITY-PLACEMENT|done|true|true|true
