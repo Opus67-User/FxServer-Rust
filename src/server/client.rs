@@ -293,6 +293,7 @@ struct Admission {
     game: String,
     onesync: Option<OneSyncSettings>,
     pure_level: i32,
+    script_hook_allowed: bool,
     enhanced_host_support: bool,
 }
 
@@ -336,6 +337,7 @@ fn parse_connection(
 
     let state = StartupState::read(startup);
     Ok(Admission {
+        script_hook_allowed: state.convar(b"sv_scripthookallowed") == Some(b"true"),
         pure_level: state
             .convar(b"sv_purelevel")
             .and_then(crate::config::console_decimal)
@@ -369,7 +371,7 @@ impl Admission {
                 "protocol": 5,
                 "bitVersion": 0x202501010000_u64,
                 "pure": self.pure_level,
-                "sH": false,
+                "sH": self.script_hook_allowed,
                 "enhancedHostSupport": self.enhanced_host_support,
                 "onesync": self.onesync.is_some(),
                 "onesync_big": false,

@@ -2297,3 +2297,21 @@ form-encoded POST to `/client` with
 Compare the integer and boolean types as well as their values. The OneSync
 reply flag was false in the first three runs and true in the fourth on
 both servers. Enforcement in the GTA client remains open.
+
+### ScriptHook admission flag
+
+Four fresh server launches per runtime compared the boolean `sH` in the
+final HTTP admission reply. Use the same loopback POST described above.
+For each OneSync mode set `sv_scriptHookAllowed` to `0` and then `1`
+in separate launches. Set the stock convar in the CFG and the corresponding
+Rust convar as a TOML string.
+
+| OneSync mode | Configured value | FXServer 38781 | Rust |
+| --- | --- | --- | --- |
+| Off | 0 | false | false |
+| Legacy | 0 | false | false |
+| Off | 1 | true | true |
+| Legacy | 1 | true | true |
+
+These comparisons exercised HTTP admission. ScriptHook behavior inside a
+joined GTA client remains open.

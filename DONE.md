@@ -104,6 +104,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Client sessions and resource delivery
 
+- [x] Honor the ScriptHook convar in the HTTP admission reply. All four combinations of the flag and local OneSync mode matched stock 38781. [Comparison](docs/native-compatibility.md#scripthook-admission-flag)
+
 - [x] Return configured pure level and enhanced host support in local admission replies. Four HTTP scenarios matched stock 38781, including suppression of enhanced host support under OneSync. [Comparison](docs/native-compatibility.md#configured-local-admission-fields)
 
 - [x] Run the native pistol damage probe against stationary, moving, and covered targets on direct and delayed connections. All six target and transport combinations matched Windows FXServer 38781. [Native pistol damage evidence](docs/local-onesync.md#native-pistol-damage) · [Local OneSync verification](docs/local-onesync.md#pending-live-verification)
