@@ -1,0 +1,8 @@
+ARRAY-LIVE|spawn|1
+ARRAY-LIVE|spawn|2
+ARRAY-INCIDENT|create|false|0
+ARRAY-INCIDENT|projectile|ammo=1
+ARRAY-LIVE|up|4|packets=0
+ARRAY-LIVE|up|7|packets=0
+ARRAY-LIVE|down|4|packets=0
+ARRAY-LIVE|down|7|packets=0

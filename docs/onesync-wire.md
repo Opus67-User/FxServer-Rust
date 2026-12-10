@@ -169,7 +169,7 @@ packets traveled on reliable channel 0 and reached the late peer. The
 sender received no echo, the other bucket used its own element, and an
 update by a second peer could not replace the first owner's element.
 Explicit release and disconnect each stayed silent and allowed a new
-owner to publish. The GTA V array consumer still needs comparison.
+owner to publish.
 [Ordered stock observations](../tests/fixtures/onesync-array-wire/stock.log)
 
 To reproduce the wire comparison, start the
@@ -180,6 +180,17 @@ population disabled. Start both runtimes independently and set
 `cargo test --locked --bin fxserver-rust drives_stock_array_comparison -- --ignored --nocapture`.
 Compare the `ARRAY-COMPARISON|` output in order. The server fixture
 records the four peers' bucket assignments as `0, 7, 0, 0`.
+
+The separate real-client trial connected two GTA V Legacy 3889 processes
+to Rust through a passive loopback relay. Both players spawned. With
+population disabled, creating a dispatch incident returned false and
+incident ID zero. A projectile task left the player's ammunition
+unchanged. The relay recorded no array update from either action. The
+stock rerun stalled while the primary client was waiting for its Rockstar
+launcher process, before DevCon became available. A real GTA comparison
+still requires an action that emits an array update and an observable
+result on the receiving client.
+[Rust client observations](../tests/fixtures/onesync-array-wire/rust-live.log)
 
 ## Culling overrides
 
