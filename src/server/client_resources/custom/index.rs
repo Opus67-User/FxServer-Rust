@@ -5,7 +5,7 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{MAX_FILES, StreamMetadata, sha1_hex};
@@ -59,6 +59,11 @@ impl Location {
         Ok(())
     }
 
+    pub(super) fn pack_path(&self) -> Result<PathBuf> {
+        self.ensure_directory()?;
+        Ok(self.file.with_extension("pack"))
+    }
+
     pub(super) fn load(&self, snapshot: &Snapshot) -> Result<Vec<CachedAsset>> {
         self.check_directory()?;
         let metadata = fs::symlink_metadata(&self.file)?;
@@ -82,16 +87,20 @@ impl Location {
         Ok(index.paths)
     }
 
-    pub(super) fn save(&self, snapshot: Snapshot, paths: Vec<SavedAsset>) -> Result<()> {
-        if paths.is_empty() && !self.file.is_file() {
-            return Ok(());
-        }
+    fn ensure_directory(&self) -> Result<()> {
         match fs::create_dir(&self.directory) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        self.check_directory()?;
+        self.check_directory()
+    }
+
+    pub(super) fn save(&self, snapshot: Snapshot, paths: Vec<SavedAsset>) -> Result<()> {
+        if paths.is_empty() && !self.file.is_file() {
+            return Ok(());
+        }
+        self.ensure_directory()?;
         let bytes = serde_json::to_vec(&Index { snapshot, paths })?;
         ensure!(
             bytes.len() as u64 <= MAX_INDEX_BYTES,
@@ -105,16 +114,23 @@ impl Location {
 }
 
 impl Snapshot {
-    pub(super) fn read(root: &Path, paths: &[PathBuf]) -> Result<Self> {
-        ensure!(paths.len() <= MAX_SNAPSHOT_FILES, "too many files to index");
-        paths
+    pub(super) fn stream_lengths(&self) -> std::collections::BTreeMap<&Path, u64> {
+        self.0
             .iter()
-            .map(|path| {
-                let relative = path.strip_prefix(root)?.to_path_buf();
-                let metadata = fs::symlink_metadata(path)?;
-                Ok((relative, metadata.len(), metadata.modified()?))
+            .map(|(path, len, _)| (path.as_path(), *len))
+            .collect()
+    }
+
+    pub(super) fn stream_size(&self) -> Result<u64> {
+        self.0
+            .iter()
+            .filter(|(path, _, _)| super::stream_extension(path))
+            .try_fold(0u64, |sum, (_, len, _)| {
+                sum.checked_add(*len).context("stream size overflow")
             })
-            .collect::<Result<Vec<_>>>()
-            .map(Self)
+    }
+
+    pub(super) fn from_entries(entries: Vec<(PathBuf, u64, SystemTime)>) -> Self {
+        Self(entries)
     }
 }

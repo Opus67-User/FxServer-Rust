@@ -143,6 +143,14 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+A 3.85 GB clothing pack with 4,242 downloadable assets started in **7.53 s**
+with an empty server cache and **0.58 s** on restart (three Windows release
+trials). The previous release failed to start the full pack. On its 376 MB
+second resource, the five-trial median fell from 1.37 to 0.98 s cold and
+0.94 to 0.28 s warm. Reproduce with
+`python -B tools/stream_pack_benchmark.py --help` and the
+[clothing pack measurements](docs/clothing-stream-performance.md).
+
 The [Windows benchmark audit](docs/readme-benchmark-audit.md) reran all four
 modes against stock FXServer 38781. The Windows resource-file change reduced
 the file workload median by 17.2% (356.625 to 295.233 ms). The audited build

@@ -386,11 +386,7 @@ async fn download(
         return StatusCode::FORBIDDEN.into_response();
     }
     match client_resources::download(&resource, &file, &state.custom_resources.borrow()) {
-        Some(content) => (
-            [(header::CONTENT_TYPE, "application/octet-stream")],
-            content,
-        )
-            .into_response(),
+        Some(content) => content.response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

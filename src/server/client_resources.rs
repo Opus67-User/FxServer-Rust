@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
-pub(crate) use custom::CustomResources;
+pub(crate) use custom::{Content, CustomResources};
 
 pub(super) const SPAWN_RESOURCE: &str = "rust_spawn";
 const PISTOL_RESOURCE: &str = "rust_pistol";
@@ -109,7 +109,7 @@ pub(super) fn configuration(
     json!({ "fileServer": file_server, "resources": resources })
 }
 
-pub(super) fn download(resource: &str, file: &str, custom: &CustomResources) -> Option<Bytes> {
+pub(super) fn download(resource: &str, file: &str, custom: &CustomResources) -> Option<Content> {
     if let Some(content) = custom.download(resource, file) {
         return Some(content);
     }
@@ -117,10 +117,10 @@ pub(super) fn download(resource: &str, file: &str, custom: &CustomResources) -> 
         return None;
     }
     match resource {
-        SPAWN_RESOURCE => Some(SPAWN_ARCHIVE.0.clone()),
-        PISTOL_RESOURCE => Some(PISTOL_ARCHIVE.0.clone()),
+        SPAWN_RESOURCE => Some(Content::Memory(SPAWN_ARCHIVE.0.clone())),
+        PISTOL_RESOURCE => Some(Content::Memory(PISTOL_ARCHIVE.0.clone())),
         #[cfg(feature = "live-onesync-probe")]
-        PROBE_RESOURCE => Some(PROBE_ARCHIVE.0.clone()),
+        PROBE_RESOURCE => Some(Content::Memory(PROBE_ARCHIVE.0.clone())),
         _ => None,
     }
 }
@@ -238,13 +238,17 @@ fn rpf2<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn configuration_hash_matches_the_archive_and_filters_use_stock_empty_segments() {
+    #[tokio::test]
+    async fn configuration_hash_matches_the_archive_and_filters_use_stock_empty_segments() {
         let file_server = "http://127.0.0.1:30120/files";
         let custom = CustomResources::default();
         let mappings = crate::config::FileServers::default();
         let response = configuration(file_server, None, false, &custom, &mappings);
-        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME, &CustomResources::default()).unwrap();
+        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME, &CustomResources::default())
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
         assert_eq!(response["fileServer"], file_server);
         assert_eq!(response["resources"][0]["name"], SPAWN_RESOURCE);
         let hash = response["resources"][0]["files"][ARCHIVE_NAME]
@@ -314,9 +318,13 @@ mod tests {
         assert!(download(SPAWN_RESOURCE, "spawn.lua", &CustomResources::default()).is_none());
     }
 
-    #[test]
-    fn archive_contains_two_sorted_unencrypted_lua_files() {
-        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME, &CustomResources::default()).unwrap();
+    #[tokio::test]
+    async fn archive_contains_two_sorted_unencrypted_lua_files() {
+        let archive = download(SPAWN_RESOURCE, ARCHIVE_NAME, &CustomResources::default())
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
         let field = |offset| u32::from_le_bytes(archive[offset..offset + 4].try_into().unwrap());
         assert_eq!(&archive[..4], b"RPF2");
         assert_eq!(field(4), 4096);
