@@ -489,7 +489,22 @@ readiness check. A repeat on direct Rust and the delayed runs on both
 servers reached primary ENet admission and each timed out waiting for the
 first spawn. The delayed proxy was configured for 100 ms delay per
 direction, 15 ms jitter, and 1% packet loss. Moving and covered target
-outcomes remain unverified.
+outcomes were still pending after those runs.
+
+A fresh pair of GTA V Legacy 3889 clients per runtime then ran the same
+camera-alignment fixture directly against FXServer 38781 and Rust
+`2a8f080`. The shooter waited for the gameplay camera to align with
+the target before triggering the native shot task. Both runtimes matched
+the following two target records:
+
+| Target | Rounds spent | Target health | Health drops | Damage events | Events from the shooter | Last damaged bone |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Stationary | 1 | 175 to 150 | 1 | 1 | 1 | 24817 |
+| Moving | 1 | 175 to 150 | 1 | 1 | 1 | 24817 |
+
+The original covered setup still reported clear line of sight on both
+runtimes and stopped before the shot. Covered damage and delayed
+comparisons remain open.
 
 To repeat the comparison, serve `tests/fixtures/local_onesync/probe.lua`
 as a client script on both runtimes. Include the repository's `spawn.lua`

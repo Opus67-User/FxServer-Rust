@@ -270,6 +270,40 @@ RegisterCommand('rust_pistol_damage_arm', function(_, args)
     end)
 end, false)
 
+local function damageAimError(point)
+    local rotation = GetGameplayCamRot(2)
+    local direction = point - GetGameplayCamCoord()
+    local heading = GetHeadingFromVector_2d(direction.x, direction.y)
+    local horizontal = math.sqrt(direction.x * direction.x + direction.y * direction.y)
+    local pitch = math.deg(math.atan(direction.z, horizontal))
+    return (heading - rotation.z + 180.0) % 360.0 - 180.0, pitch - rotation.x
+end
+
+local function prepareDamageAim(ped, target, mode)
+    local direction = GetEntityCoords(target) - GetEntityCoords(ped)
+    SetEntityHeading(ped, GetHeadingFromVector_2d(direction.x, direction.y))
+    SetGameplayCamRelativeHeading(0.0)
+    local chest = GetPedBoneCoords(target, 24818, 0.0, 0.0, 0.0)
+    if mode == 'covered' then
+        TaskAimGunAtCoord(ped, chest.x, chest.y, chest.z, 1900, false, false)
+    else
+        TaskAimGunAtEntity(ped, target, 1900, false)
+    end
+    local started = GetGameTimer()
+    local yaw, pitch
+    repeat
+        Wait(0)
+        chest = GetPedBoneCoords(target, 24818, 0.0, 0.0, 0.0)
+        yaw, pitch = damageAimError(chest)
+        if math.abs(yaw) <= 1.0 and math.abs(pitch) <= 1.0 and GetGameTimer() - started >= 300 then
+            return chest, yaw, pitch
+        end
+        SetGameplayCamRelativeHeading(GetGameplayCamRelativeHeading() + yaw)
+        SetGameplayCamRelativePitch(GetGameplayCamRelativePitch() + pitch, 1.0)
+    until GetGameTimer() - started >= 1400
+    return nil, yaw, pitch
+end
+
 RegisterCommand('rust_pistol_damage_shoot', function(_, args)
     local mode = args[1]
     if not damageModes[mode] then
@@ -303,8 +337,15 @@ RegisterCommand('rust_pistol_damage_shoot', function(_, args)
         end
         local id = NetworkGetNetworkIdFromEntity(target)
         local pattern = GetHashKey('FIRING_PATTERN_SINGLE_SHOT')
+        local chest, yaw, pitch = prepareDamageAim(ped, target, mode)
+        mark('pistol-damage-aim-' .. mode, ('camera yaw error %.3f pitch error %.3f'):format(yaw, pitch))
+        if not chest then
+            ClearPedTasks(ped)
+            clearDamageCover()
+            mark('pistol-damage-shot-' .. mode, 'camera could not settle on the target')
+            return
+        end
         if mode == 'covered' then
-            local chest = GetPedBoneCoords(target, 24818, 0.0, 0.0, 0.0)
             TaskShootAtCoord(ped, chest.x, chest.y, chest.z, 850, pattern)
         else
             TaskShootAtEntity(ped, target, 850, pattern)
