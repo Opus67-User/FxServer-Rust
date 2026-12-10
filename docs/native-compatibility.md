@@ -2315,3 +2315,24 @@ Rust convar as a TOML string.
 
 These comparisons exercised HTTP admission. ScriptHook behavior inside a
 joined GTA client remains open.
+
+## Server icons
+
+The console and startup CFG accept `load_server_icon <path>`. The Rust loader
+resolves local files under the server root, checks the PNG signature, IHDR
+and 96 by 96 dimensions, and publishes the original bytes as Base64 in the
+top-level `/info.json` icon field. A successful load also updates `sv_icon`.
+It preserves the last published value when loading fails.
+
+Six independent CFG launches per runtime on Windows compared FXServer 38781
+with Rust. The first run checked that the icon field was absent. The
+remaining five checked its complete encoded contents after an initial
+load, a successful replacement, and attempted replacements with a missing
+file, a 95 by 95 PNG and a text file. All six HTTP results matched.
+
+Run the [probe](../tests/server_icon_probe.py) with
+`python -B tests/server_icon_probe.py stock <path-to-FXServer.exe>`
+and `python -B tests/server_icon_probe.py rust <path-to-fxserver-rust.exe>`.
+The stock run reads `CFX_BENCH_LICENSE_KEY`. Each scenario uses a fresh
+temporary server root and loopback endpoint. Paths outside the server
+root and stock VFS mounts were outside this comparison.
