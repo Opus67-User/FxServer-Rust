@@ -192,6 +192,8 @@ claiming an item.
 
 ## Script HTTP, public status, and diagnostics
 
+- [x] Publish 96 by 96 PNG files with `load_server_icon` and preserve the previous icon on failure. All six startup HTTP comparisons matched stock 38781. [Server icon evidence](docs/native-compatibility.md#server-icons)
+
 - [x] Implement resource-scoped `SetHttpHandler`. Five stock records matched for request metadata, text and binary bodies, cancellation, response headers, and removal on resource stop. [HTTP handler comparison](docs/native-compatibility.md#resource-scoped-http-handlers)
 - [x] Implement outbound script HTTP requests and callback delivery. Nine stock records matched for redirects, response bytes and headers, errors, native entry points, and suppression of callbacks after resource stop. [Outbound HTTP comparison](docs/native-compatibility.md#outbound-script-http-requests)
 - [x] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Version propagation, roster privacy, and `sv_playersToken` rotation matched the Windows FXServer 38781 probe. [Live status comparison](docs/native-compatibility.md#live-status-and-player-privacy)

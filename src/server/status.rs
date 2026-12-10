@@ -93,6 +93,9 @@ impl StatusResponses {
                 .collect::<std::collections::BTreeMap<_, _>>(),
             "version": 0,
         });
+        if let Some(icon) = &state.server_icon {
+            info["icon"] = json!(icon);
+        }
         let version = rage_hash(info.to_string().bytes()) & 0x7fff_ffff;
         info["version"] = json!(version);
         let hostname = state.text_convar("sv_hostname");

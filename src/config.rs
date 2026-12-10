@@ -78,6 +78,7 @@ pub(crate) struct StartupState {
     convar_names: HashMap<Vec<u8>, Vec<u8>>,
     server_info: HashMap<Vec<u8>, Vec<u8>>,
     status_revision: u64,
+    pub(crate) server_icon: Option<String>,
     pub(crate) listing_refresh: tokio::sync::watch::Sender<()>,
     replicated: HashSet<Vec<u8>>,
     replication_revision: u64,
@@ -119,6 +120,7 @@ impl StartupState {
             convar_names,
             server_info,
             status_revision: 0,
+            server_icon: None,
             listing_refresh: tokio::sync::watch::channel(()).0,
             replicated: HashSet::new(),
             replication_revision: 0,
@@ -214,6 +216,14 @@ impl StartupState {
             self.status_revision += 1;
         }
         changed
+    }
+
+    pub(crate) fn publish_server_icon(&mut self, encoded: String) {
+        self.set_convar(b"sv_icon", encoded.as_bytes());
+        if self.server_icon.as_ref() != Some(&encoded) {
+            self.server_icon = Some(encoded);
+            self.status_revision += 1;
+        }
     }
 
     pub(crate) fn status_revision(&self) -> u64 {
@@ -504,6 +514,7 @@ impl ServerConfig {
                 .iter()
                 .map(|(name, value)| (name.to_ascii_lowercase(), value.clone())),
         );
+        variables.entry("sv_icon".into()).or_default();
         variables.insert("sv_hostname".into(), self.hostname.clone());
         variables.insert("sv_maxclients".into(), self.max_clients().to_string());
         for (name, value) in [("gametype", &self.gametype), ("mapname", &self.mapname)] {
