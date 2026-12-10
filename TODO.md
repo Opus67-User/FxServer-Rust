@@ -63,7 +63,6 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 ### Administration, HTTP and diagnostics
 
 - [ ] Implement Windows FxDK server mode and its SDK IPC lifecycle. Compare launch, ready notification, resource control and shutdown. Separately compare the stock `svgui` player list and network object viewer with a running instance. [FxDK sources][stock-fxdk] · [GUI sources][stock-gui]
-- [ ] Match `sv_requestParanoia` access to public status routes for each supported setting. [Stock information handler][stock-info] · [Rust status routes](src/server/status.rs)
 - [ ] Finish script HTTP comparisons. For inbound requests compare mixed-case header keys, per-peer limits and monitor routing. For outbound requests compare TLS success and failure and stock Cfx.re relay URL handling. Existing fixtures cover binary bodies, redirects and cancellation. [Inbound evidence](docs/native-compatibility.md#resource-scoped-http-handlers) · [Outbound evidence](docs/native-compatibility.md#outbound-script-http-requests)
 - [ ] Compare the metrics endpoint from a separate host and a trusted proxy, including socket cooldown and recovery. The existing private-interface comparison used a client on the server host. [Metrics evidence](docs/native-compatibility.md#live-server-metrics)
 - [ ] Compare watchdog lane coverage, warning sequence and Windows desktop termination behavior. Compare profiler resource timing and allocator counters beyond the captured Lua scheduler slices. Record platform-specific diagnostics and which stock capture fields a server run actually produces. [Watchdog scope](docs/native-compatibility.md#server-loop-watchdog) · [Profiler scope](docs/native-compatibility.md#script-profiler-recording-and-export)
@@ -200,4 +199,3 @@ See the [canonical inventory](docs/server-native-inventory.csv) for hashes and R
 [stock-files]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/FilesHttpHandler.cpp
 [stock-fxdk]: https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-fxdk/src
 [stock-gui]: https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-gui/src
-[stock-info]: https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InfoHttpHandler.cpp
