@@ -1,0 +1,8 @@
+BLIP-HUD|baseline|1|0|0|false|false
+BLIP-HUD|baseline|2|0|0|false|false
+BLIP-HUD|create|1|1|0|true|true
+BLIP-HUD|create|2|1|0|true|true
+BLIP-HUD|sprite|1|0|1|true|true
+BLIP-HUD|sprite|2|0|1|true|true
+BLIP-HUD|remove|1|0|0|false|false
+BLIP-HUD|remove|2|0|0|false|false

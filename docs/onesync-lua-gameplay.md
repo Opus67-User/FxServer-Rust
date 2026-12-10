@@ -340,8 +340,7 @@ therefore sent three extra replay packets to the late peer. Rust encodes
 the handle's token and removes both blips from replay. Rust assigns
 sequential opaque handles and caps creation at 8,192 tokens per server
 lifetime. Rust bounds the retained entries for sprites written to arbitrary
-handles. The comparison observes Lua and the network; GTA V HUD effects
-remain open.
+handles. These observations cover Lua and the network.
 
 To reproduce, install [the fixture](../tests/fixtures/onesync-blips/) as the
 `blip_probe` resource and ensure it on an isolated stock server. On Rust,
@@ -359,6 +358,37 @@ Set `FX_BLIP_STOCK` to `0` for Rust and run once for each value of
 test's `BLIP-WIRE` summary. The Rust probe expects the two removed blips
 to be absent for the late peer. It keeps pointer-derived values out of the
 comparison output.
+
+### Two-client minimap probe
+
+The [HUD fixture](../tests/fixtures/onesync-blip-hud/) creates one coordinate
+blip near Legion Square once both GTA V Legacy 3889 clients have spawned.
+It samples each client's HUD before creation, after assigning sprite 280,
+after switching to sprite 162, and after calling `RemoveBlip`. Each sample
+records the counts for both sprites at the marker coordinates,
+`IsBlipOnMinimap`, and whether the handle acquired during creation still
+exists. The clients query the HUD natives and the server emits results in
+join order.
+
+On Windows FXServer 38781, both GTA V Legacy 3889 clients reported the
+marker on their minimaps with sprite 280, then reported only sprite 162.
+After the server called `RemoveBlip`, both clients still reported sprite 162
+on the minimap and the previously recorded HUD handle still existed.
+Both clients on the Rust Windows release built from revision `2a8f080`
+reported zero matches for both sprites and confirmed that the original
+handle no longer existed after the call. Six of eight ordered observations
+matched, covering the baseline, creation, and sprite change on each client.
+The two removal observations reproduce the stock token difference at the
+HUD.
+[Stock HUD records](../tests/fixtures/onesync-blip-hud/stock.log) · [Rust HUD records](../tests/fixtures/onesync-blip-hud/rust.log)
+
+Install the fixture as `blip_hud` on an isolated local server. On stock,
+copy [the spawn script](../src/server/client_resources/spawn.lua) to that
+resource and prepend `client_script 'spawn.lua'` to its manifest. On Rust,
+enable local game and OneSync with the 3889 compression dictionary and use
+the built-in spawn resource. Join with the primary client first and use a
+fresh process pair for each runtime. Inspect the eight `BLIP-HUD` observation
+rows through `BLIP-HUD|done` in the server console.
 
 ### Ped vehicle occupancy queries
 
