@@ -37,10 +37,29 @@ bucket isolation, the reply table and packet, and the live sound policy. The
 decoder tests also check the existing request-control header and the three
 policy defaults and overrides.
 
-Zero scenarios have been compared with the FXServer 38781 executable and
-GTA V in this milestone. Additional event decoders, legacy packets, the
-stock request-control filter modes, and administrative event hash blocking
-remain in [TODO.md](../TODO.md).
+## Stock V2 routing checks
+
+Windows FXServer 38781 and Rust matched six routing decisions with two
+admitted loopback ENet peers. Sound and script entity state packets both
+relayed with default settings, both stopped relaying when their convars
+were set to `false`, and both relayed again when set to `true`. For the four
+relayed cases, the receiving peer checked the sender ID and the original
+event header and payload byte for byte. This probe measures the
+server's forwarding decision with empty payloads.
+
+Copy the [fixture](../tests/fixtures/game-event-policy/) to the resources
+directory as `game_event_policy` and start it on a loopback LAN server
+running non-big OneSync with game build 3889. Point
+`FX_GAME_EVENT_POLICY_ADDRESS` at that server's loopback address and run
+`cargo test --locked drives_game_event_policy_comparison -- --ignored --nocapture`.
+Repeat with equivalent settings on the second runtime and compare the
+six `GAME-EVENT-POLICY` rows.
+
+The [per-entity request-control comparison](onesync-lua-gameplay.md#request-control-filtering-per-entity)
+also matched 21 forwarding decisions on stock and Rust, including filter
+mode changes and bucket isolation. Actual GTA client effects, legacy
+packets, administrative event hash blocking, and additional callback
+families remain in [TODO.md](../TODO.md).
 
 Pinned reference [packet declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/NetGameEventPacket.h),
 [server handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/NetGameEventPacketHandler.cpp),
