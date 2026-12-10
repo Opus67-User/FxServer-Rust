@@ -1,4 +1,4 @@
-local natives, markers, data_metafield, make_dispatch, fast, make_pointer, vector_components = ...
+local natives, markers, data_metafield, make_dispatch, fast, make_pointer, vector_components, signatures = ...
 local result_integer, result_long, result_float, result_string, result_vector, result_object, return_anyway =
     table.unpack(markers)
 local kind, number_kind, to_integer, raw_field, fail = type, math.type, math.tointeger, rawget, error
@@ -93,7 +93,7 @@ end
 
 local function invoke_general(hash, ...)
     hash = to_integer(hash) or 0
-    local entry = natives[hash]
+    local handler = natives[hash]
     local raw = pack_args(...)
     local args, count = {}, 0
     local requested_type, return_result
@@ -132,8 +132,9 @@ local function invoke_general(hash, ...)
         end
     end
 
-    if entry == nil then return convert_result(hash, nil, nil, requested_type) end
-    local handler, argument_types, result_type = unpack_args(entry)
+    if handler == nil then return convert_result(hash, nil, nil, requested_type) end
+    local signature = signatures[hash]
+    local argument_types, result_type = signature[1], signature[2]
     if outputs then
         for _, output in iterate(outputs) do
             local slot = output[1]

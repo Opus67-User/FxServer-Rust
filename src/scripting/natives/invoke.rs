@@ -1,3 +1,5 @@
+use std::collections::{HashMap, hash_map::Entry};
+
 use mlua::{Function, Lua, Table, UserData, ffi};
 
 unsafe extern "C-unwind" {
@@ -646,6 +648,28 @@ struct ResultMarker;
 
 impl UserData for ResultMarker {}
 
+fn invoker_chunk(lua: &Lua) -> mlua::Result<Function> {
+    static BYTECODE: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
+    const NAME: &str = "Startup native invoker";
+    let bytes = if let Some(bytes) = BYTECODE.get() {
+        bytes
+    } else {
+        let compiler = Lua::new_with(mlua::StdLib::STRING, mlua::LuaOptions::default())?;
+        let chunk = compiler
+            .load(include_str!("invoke.lua"))
+            .set_name(NAME)
+            .into_function()?;
+        let strings: Table = compiler.globals().raw_get("string")?;
+        let dump: Function = strings.raw_get("dump")?;
+        let bytes: mlua::LuaString = dump.call(chunk)?;
+        BYTECODE.get_or_init(|| bytes.as_bytes().to_vec().into_boxed_slice())
+    };
+    lua.load(bytes.as_ref())
+        .set_mode(mlua::chunk::ChunkMode::Binary)
+        .set_name(NAME)
+        .into_function()
+}
+
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
@@ -653,7 +677,12 @@ pub(super) fn register(
     float_word: FloatWordBindings,
     raw_bindings: &[(i64, Function)],
 ) -> mlua::Result<()> {
-    let natives = lua.create_table()?;
+    let count = BINDINGS.len()
+        + super::entities::VEHICLE_COLOURS.len()
+        + super::deprecated_commerce::BINDINGS.len();
+    let natives = lua.create_table_with_capacity(0, count)?;
+    let signatures = lua.create_table_with_capacity(0, count)?;
+    let mut layouts = HashMap::new();
     let fast = lua.create_table()?;
     let markers = lua.create_sequence_from(
         (0..7)
@@ -702,11 +731,14 @@ pub(super) fn register(
                 fast.raw_set(key + 24, handler)?;
             }
         }
-        let entry = lua.create_table_with_capacity(3, 0)?;
-        entry.raw_set(1, binding)?;
-        entry.raw_set(2, argument_types)?;
-        entry.raw_set(3, result_type)?;
-        natives.raw_set(hash, entry)?;
+        let layout: &Table = match layouts.entry((argument_types, result_type)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                entry.insert(lua.create_sequence_from([argument_types, result_type])?)
+            }
+        };
+        signatures.raw_set(hash, layout)?;
+        natives.raw_set(hash, binding)?;
     }
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
     let make_pointer = lua.create_function(|lua, ()| lua.create_userdata(ResultMarker))?;
@@ -719,18 +751,16 @@ pub(super) fn register(
             .map(|value| mlua::Value::Number(f64::from(value)))
             .collect())
     })?;
-    let citizen: Table = lua
-        .load(include_str!("invoke.lua"))
-        .set_name("Startup native invoker")
-        .call((
-            natives,
-            markers,
-            data_metafield(lua)?,
-            make_dispatch,
-            fast,
-            make_pointer,
-            vector_components,
-        ))?;
+    let citizen: Table = invoker_chunk(lua)?.call((
+        natives,
+        markers,
+        data_metafield(lua)?,
+        make_dispatch,
+        fast,
+        make_pointer,
+        vector_components,
+        signatures,
+    ))?;
     globals.raw_set("Citizen", citizen)
 }
 

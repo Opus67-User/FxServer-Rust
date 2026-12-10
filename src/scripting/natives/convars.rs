@@ -679,6 +679,12 @@ end
 
 assert_error(prefix .. "invalid lua type: function", nil, function() end)
 assert_error(prefix .. "invalid table argument", "yes", {})
+local original_format = string.format
+string.format = function() error("unexpected formatter lookup") end
+local ok, message = pcall(GetConvarBool, nil, {})
+assert(not ok and message == "native 000000007e8ebfe5: invalid table argument", tostring(message))
+assert_error(prefix .. "invalid table argument", nil, {})
+string.format = original_format
 assert_error(prefix .. "invalid lua type in __data", "yes", setmetatable({}, {__data = {}}))
 local marker = {}
 local wrapped = setmetatable({}, {
