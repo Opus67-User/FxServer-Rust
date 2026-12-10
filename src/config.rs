@@ -172,6 +172,7 @@ impl StartupState {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
+            b"sv_purelevel" => console_decimal(value)?.to_string().into_bytes(),
             b"sv_maxclients" => {
                 let clients = console_decimal(value)?;
                 if !(1..=i32::from(MAX_CLIENTS)).contains(&clients) {
@@ -516,10 +517,8 @@ impl ServerConfig {
                     "onesync_enabled",
                     if self.local_onesync { "true" } else { "false" },
                 ),
-                ("sv_purelevel", "0"),
                 ("sv_scripthookallowed", "false"),
                 ("sv_enforcesteamauth", "false"),
-                ("sv_enhancedhostsupport", "false"),
             ] {
                 variables.insert(name.into(), value.into());
             }
@@ -530,6 +529,10 @@ impl ServerConfig {
                 self.local_onesync_population.to_string(),
             );
         }
+        let enhanced = console_bool(&variables["sv_enhancedhostsupport"]);
+        variables.insert("sv_enhancedhostsupport".into(), enhanced.to_string());
+        let pure = console_decimal(variables["sv_purelevel"].as_bytes()).unwrap_or_default();
+        variables.insert("sv_purelevel".into(), pure.to_string());
         let value = console_bool(&variables["sv_enforcesteamauth"]);
         variables.insert("sv_enforcesteamauth".into(), value.to_string());
         let strict = variables

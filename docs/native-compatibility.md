@@ -2272,3 +2272,28 @@ The stock package lookup uses the fixed Tebex HTTPS endpoint. Enabling
 the secret also activates stock's separate store polling and client
 events, so use an isolated authorized test store for stock verification.
 [FiveM integration](https://docs.tebex.io/creators/tebex-control-panel/game-servers/fivem) · [Plugin API authentication](https://docs.tebex.io/developers/game-server-api/authentication) · [Private store test mode](https://docs.tebex.io/creators/tebex-control-panel/how-to-create-packages/how-to-test-a-package)
+
+## Configured local admission fields
+
+Four loopback HTTP admissions matched Windows FXServer 38781 on 2026-12-10.
+Each row used a fresh server process. The client read the final JSON record
+from the normal admission endpoint.
+
+| Pure level | Enhanced host support requested | OneSync | Reply `pure` | Reply `enhancedHostSupport` |
+| --- | --- | --- | --- | --- |
+| 0 | false | off | 0 | false |
+| 1 | false | off | 1 | false |
+| 2 | true | off | 2 | true |
+| 2 | true | legacy | 2 | false |
+
+To reproduce, use a temporary stock CFG with LAN admission, both endpoints
+bound to loopback, build 3889, four player slots and public listing disabled.
+Set `sv_pureLevel` and `sv_enhancedHostSupport` as shown and choose the
+OneSync mode before executing the CFG. On Rust use `local_game = true`
+and the same two values as strings in the TOML convar table. For the last
+row enable local OneSync and configure the GTA V dictionary. Send a
+form-encoded POST to `/client` with
+`method=initConnect&protocol=12&guid=42&name=AdmissionProbe&gameName=gta5&gameBuild=3889`.
+Compare the integer and boolean types as well as their values. The OneSync
+reply flag was false in the first three runs and true in the fourth on
+both servers. Enforcement in the GTA client remains open.

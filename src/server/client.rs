@@ -94,7 +94,14 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
 
     let (value, line_ending) = match field(&fields, "method") {
         Some("initConnect") => {
-            return init_connect(&fields, local_session, state.onesync, admission_events).await;
+            return init_connect(
+                &fields,
+                local_session,
+                state.onesync,
+                &state.startup,
+                admission_events,
+            )
+            .await;
         }
         Some("submitCard") => (
             submit_card(&fields, local_session, admission_events),
@@ -176,9 +183,10 @@ async fn init_connect(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
     onesync: Option<OneSyncSettings>,
+    startup: &SharedStartupState,
     events: Option<mpsc::Sender<IncomingEvent>>,
 ) -> Response {
-    let admission = match parse_connection(fields, local_session, onesync) {
+    let admission = match parse_connection(fields, local_session, onesync, startup) {
         Ok(request) => request,
         Err(reason) => return connect_line(error(reason)).into_response(),
     };
@@ -284,12 +292,15 @@ struct Admission {
     name: String,
     game: String,
     onesync: Option<OneSyncSettings>,
+    pure_level: i32,
+    enhanced_host_support: bool,
 }
 
 fn parse_connection(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
     onesync: Option<OneSyncSettings>,
+    startup: &SharedStartupState,
 ) -> Result<Admission, String> {
     let (Some(name), Some(guid), Some(version)) = (
         field(fields, "name"),
@@ -323,7 +334,14 @@ fn parse_connection(
         return Err("Parsing name failed.".into());
     }
 
+    let state = StartupState::read(startup);
     Ok(Admission {
+        pure_level: state
+            .convar(b"sv_purelevel")
+            .and_then(crate::config::console_decimal)
+            .unwrap_or_default(),
+        enhanced_host_support: onesync.is_none()
+            && state.convar(b"sv_enhancedhostsupport") == Some(b"true"),
         sessions: sessions.clone(),
         address: peer,
         guid,
@@ -350,9 +368,9 @@ impl Admission {
             Ok(token) => json!({
                 "protocol": 5,
                 "bitVersion": 0x202501010000_u64,
-                "pure": 0,
+                "pure": self.pure_level,
                 "sH": false,
-                "enhancedHostSupport": false,
+                "enhancedHostSupport": self.enhanced_host_support,
                 "onesync": self.onesync.is_some(),
                 "onesync_big": false,
                 "onesync_lh": self.onesync.is_some_and(|settings| settings.extended_ids),
