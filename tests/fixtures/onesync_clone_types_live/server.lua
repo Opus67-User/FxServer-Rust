@@ -2,6 +2,8 @@ local players, roles = {}, {}
 local current, doorId, trainIds
 local trainResponses = {}
 local atTrack = {}
+local water = {}
+local mutual = {}
 
 local function row(name, ...)
     local fields = {...}
@@ -72,6 +74,8 @@ local function compareEntity(label, kind, entity, model, x, y)
     if kind == 2 then valid = valid and GetVehicleType(entity) == label end
     local first, second = inspect('visible', id, model, kind, x, y)
     local owner = tonumber(NetworkGetEntityOwner(entity))
+    print(('CLONE-TYPES-DETAIL|%s|%s|%s|%s'):format(label, tostring(GetEntityCoords(entity)),
+        tostring(owner), tostring(exists(entityFor(id)))))
     row('entity', label, valid, first, second, roles[owner] ~= nil)
     if label == 'trailer' then
         local changed = changeController(entity, owner)
@@ -120,6 +124,14 @@ local function compareTrain()
 end
 
 local function compare()
+    local model = GetHashKey('dinghy')
+    for _, player in ipairs(players) do TriggerClientEvent('cloneTypes:mutual', player) end
+    if not waitUntil(function() return mutual[1] and mutual[2] end, 18000) then
+        row('mutual', 'unavailable')
+        row('done', 'true')
+        return
+    end
+    Wait(1500)
     local types = {{'boat', 'dinghy'}, {'heli', 'frogger'}, {'plane', 'dodo'}, {'trailer', 'trailers'}}
     for index, item in ipairs(types) do
         local label, name = table.unpack(item)
@@ -138,6 +150,17 @@ local function compare()
         row('entity', 'door', 'unavailable')
     end
     compareTrain()
+    row('water', 'start')
+    for _, player in ipairs(players) do TriggerClientEvent('cloneTypes:water', player) end
+    if waitUntil(function() return water[1] and water[2] end, 20000)
+        and water[1] < 2 and water[2] < 2 and math.abs(water[1] - water[2]) < 0.5 then
+        Wait(2000)
+        local x, y = -796.64, -1502.6
+        local boat = CreateVehicleServerSetter(model, 'boat', x, y, water[1] + 0.8, 111.5)
+        compareEntity('boat', 2, boat, model, x, y)
+    else
+        row('water', 'unavailable')
+    end
     row('done', 'true')
 end
 
@@ -164,6 +187,16 @@ end)
 RegisterNetEvent('cloneTypes:atTrack', function(ready)
     local role = roles[tonumber(source)]
     if role then atTrack[role] = ready == true end
+end)
+
+RegisterNetEvent('cloneTypes:waterReady', function(height)
+    local role = roles[tonumber(source)]
+    if role and type(height) == 'number' then water[role] = height end
+end)
+
+RegisterNetEvent('cloneTypes:mutualReady', function(ready)
+    local role = roles[tonumber(source)]
+    if role then mutual[role] = ready == true end
 end)
 
 RegisterNetEvent('cloneTypes:train', function(first, second)

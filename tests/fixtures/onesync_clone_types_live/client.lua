@@ -28,14 +28,39 @@ CreateThread(function()
     end
 end)
 
+RegisterNetEvent('cloneTypes:mutual', function()
+    local remote = waitUntil(function()
+        for _, player in ipairs(GetActivePlayers()) do
+            if player ~= PlayerId() and enabled(NetworkIsPlayerActive(player)) then return true end
+        end
+    end, 15000)
+    TriggerServerEvent('cloneTypes:mutualReady', remote == true)
+end)
+
+RegisterNetEvent('cloneTypes:water', function()
+    local ped = PlayerPedId()
+    RequestCollisionAtCoord(-796.64, -1502.6, 1.0)
+    SetEntityCoordsNoOffset(ped, -790.0, -1499.0, 3.0, false, false, true)
+    local height = waitUntil(function()
+        local found, z = GetWaterHeightNoWaves(-796.64, -1502.6, 3.0)
+        if enabled(found) and type(z) == 'number' then return z end
+    end, 15000)
+    TriggerServerEvent('cloneTypes:waterReady', height or 1000)
+end)
+
 RegisterNetEvent('cloneTypes:inspect', function(phase, id, model, expectedType, x, y)
+    local lastEntity, lastPosition
     local matches = waitUntil(function()
         local entity = entityFor(id)
+        lastEntity = entity
         if phase == 'removed' then return entity == 0 end
         if entity == 0 or GetEntityType(entity) ~= expectedType or GetEntityModel(entity) ~= model then return false end
         local position = GetEntityCoords(entity)
+        lastPosition = position
         return math.abs(position.x - x) <= 5 and math.abs(position.y - y) <= 5
     end, 9000)
+    print(('CLONE-TYPES-CLIENT|%s|%s|%s|%s|%s'):format(
+        phase, id, tostring(lastEntity), tostring(lastPosition), tostring(matches)))
     TriggerServerEvent('cloneTypes:observation', phase, id, matches == true)
 end)
 

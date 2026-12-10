@@ -208,7 +208,7 @@ removal. Compare the ordered `CLONE-TYPES` records through the completion
 marker.
 
 On Windows, two fresh GTA V Legacy 3889 clients per runtime completed the
-fixture on stock FXServer 38781 and Rust release `2a8f080`. Eighteen of
+initial fixture on stock FXServer 38781 and Rust release `2a8f080`. Eighteen of
 twenty ordered rows matched, including fourteen of sixteen assertion rows.
 Both clients saw the helicopter, plane, trailer, object, door, train engine,
 and linked first carriage. The trailer migrated to the other player. Every
@@ -220,6 +220,26 @@ its first carriage to share the second player's controller after the first
 player moved to another bucket.
 [Stock records](../tests/fixtures/onesync_clone_types_live/stock.log) ·
 [Rust records](../tests/fixtures/onesync_clone_types_live/rust.log)
+
+A follow-up on stock FXServer 38781 and Rust debug `935d35a` matched all
+23 ordered rows, including 18 assertions and five setup or completion
+records. The fixture waited for mutual player visibility before comparing
+the plaza boat, then added a boat at a marina where both clients could
+read the waterline. Both boats streamed and were removed on both clients.
+The controller of the linked train engine and first carriage changed to
+the remaining player on both runtimes after the original owner changed
+bucket. The portable fixture includes both boat locations.
+[Stock follow-up](../tests/fixtures/onesync_clone_types_live/followup-stock.log) ·
+[Rust follow-up](../tests/fixtures/onesync_clone_types_live/followup-rust.log)
+
+Rust assigns the whole observed train chain to a player in the train's
+bucket once the current controller leaves that bucket. The reassignment
+moves each car's network ID grant and keeps the existing handles and
+first-owner identity. The focused regression checks that migration waits
+until the destination has received the linked cars, then transfers both
+without changing their IDs. The full Windows debug and release suites
+each passed 246 tests.
+[Pinned stock scope and train reassignment](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L2484-L2577)
 
 ## Train state queries
 
