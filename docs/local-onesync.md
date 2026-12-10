@@ -477,6 +477,29 @@ and last damaged bone. The covered scenario also checks the shooter's
 native impact against the cover's bounds. The probe records the shooter's
 native impact coordinates when available.
 
+On Windows with two GTA V Legacy 3889 clients, the direct FXServer 38781
+replay reached a stationary target roughly 12 m away. The line-of-sight
+native returned the number `1`. The probe now accepts both the numeric and
+Boolean success results. The following stock run spent one round and
+reported an impact at `-1349.7155 -3060.8174 13.0981`. The target stayed
+at 175 health and reported zero damage events and a zero last damaged bone.
+Before the fixture correction, the direct Rust run at `ffb519d` spawned both
+clients, observed both remote players, and stopped at the stationary-shot
+readiness check. A repeat on direct Rust and the delayed runs on both
+servers reached primary ENet admission and each timed out waiting for the
+first spawn. The delayed proxy was configured for 100 ms delay per
+direction, 15 ms jitter, and 1% packet loss. Moving and covered target
+outcomes remain unverified.
+
+To repeat the comparison, serve `tests/fixtures/local_onesync/probe.lua`
+as a client script on both runtimes. Include the repository's `spawn.lua`
+in the stock resource to produce the same spawn and visibility markers.
+Run a loopback LAN server with non-big OneSync, population disabled, and
+game build 3889. Compare the client log records from `-VerifyPistolDamage`
+on the server port and on the proxy port. Keep the shot, damage, and spawn
+records when a case fails so a setup failure can be distinguished from a
+fired round that missed.
+
 ## Outfit replication
 
 On 2026-12-07, two Windows GTA V Legacy 3889 FiveM clients ran the built-in

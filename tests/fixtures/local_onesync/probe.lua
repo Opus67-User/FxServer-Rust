@@ -277,18 +277,27 @@ RegisterCommand('rust_pistol_damage_shoot', function(_, args)
     end
     CreateThread(function()
         local ped = PlayerPedId()
+        local position
+        local distance, sight, speed
         local target = waitFor(4000, function()
             local candidate = remote()
-            if not candidate or #(GetEntityCoords(candidate) - GetEntityCoords(ped)) > 22.0 then
+            if not candidate then
                 return
             end
-            local clear = HasEntityClearLosToEntity(ped, candidate, 17)
-            if clear == (mode ~= 'covered') and (mode ~= 'moving' or GetEntitySpeed(candidate) > 0.3) then
+            position = GetEntityCoords(candidate)
+            distance = #(position - GetEntityCoords(ped))
+            local los = HasEntityClearLosToEntity(ped, candidate, 17)
+            sight = los == true or los == 1
+            speed = GetEntitySpeed(candidate)
+            if distance <= 22.0 and sight == (mode ~= 'covered') and (mode ~= 'moving' or speed > 0.3) then
                 return candidate
             end
         end)
-        if not target or GetSelectedPedWeapon(ped) ~= pistol or GetAmmoInPedWeapon(ped, pistol) ~= 2 then
-            mark('pistol-damage-shot-' .. mode, 'target, line of sight, or pistol unavailable')
+        local selected, ammo = GetSelectedPedWeapon(ped), GetAmmoInPedWeapon(ped, pistol)
+        if not target or selected ~= pistol or ammo ~= 2 then
+            mark('pistol-damage-shot-' .. mode, ('target=%s distance=%s los=%s speed=%s weapon=%s ammo=%d shooter=%s remote=%s')
+                :format(tostring(target), tostring(distance), tostring(sight), tostring(speed), selected, ammo,
+                    tostring(GetEntityCoords(ped)), tostring(position)))
             clearDamageCover()
             return
         end
