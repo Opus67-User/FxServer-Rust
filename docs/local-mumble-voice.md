@@ -88,7 +88,14 @@ UDP or TCP mode message, if present, after the connection stabilizes.
 On Windows FXServer 38781, both GTA V Legacy 3889 clients joined and
 reported channel 450 for themselves and each other, with a proximity
 readback of 15 m. The primary logged a switch to UDP mode before sampling.
-[Stock transport records](../tests/fixtures/onesync_voice_transport/stock.log)
+Both clients on Rust release `2a8f080` matched all four join and sample
+records. The Rust sessions used the GTA client processes returned to the
+menu by the clone test. Neither client reported a Mumble mode switch in
+the 30 seconds after the samples. The pinned embedded client starts with
+UDP disabled and switches after successful UDP traffic in both directions.
+[Stock transport records](../tests/fixtures/onesync_voice_transport/stock.log) ·
+[Rust transport records](../tests/fixtures/onesync_voice_transport/rust.log) ·
+[Pinned client transport](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-mumble/src/MumbleClient.cpp#L935-L965)
 
 The proximity getter checks the client setting. A transport-mode message
 checks the Mumble client's negotiation. Measuring delivery requires a
