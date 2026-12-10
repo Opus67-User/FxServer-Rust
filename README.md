@@ -143,6 +143,11 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+Caching the embedded InvokeNative Lua chunk reduced wrapper setup across 32
+started resources from 6.54 to 3.35 ms (18 paired release trials). Median
+process launch to verified HTTP readiness moved from 132.06 to 131.04 ms
+(36 pairs). [Measurements and reproduction](docs/invoker-wrapper-performance.md)
+
 A follow-up on Windows reduced median native registration across 32 resource
 VMs from 76.88 to 63.23 ms. The uninstrumented server returned its first
 complete status response in 184.17 ms versus 202.63 ms across two paired
