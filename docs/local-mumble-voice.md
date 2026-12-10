@@ -29,6 +29,12 @@ audio and honors mute and self-deafen state. It limits incoming control
 frames to 8 KiB, individual voice packets to 1 KiB, and tunneled audio to
 72,000 bits per second per sender.
 
+The embedded client appends three position floats and a sending distance to
+each Opus frame. Rust accepts that 16-byte suffix, the older three-float
+12-byte suffix, and frames without positions. The relay preserves the bytes
+for the receiver.
+[Pinned Opus framing](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-mumble/src/MumbleAudioInput.cpp#L404-L448)
+
 The local server sends the legacy crypt setup and reports zero UDP packets
 in ping responses so a compatible client can select TCP fallback. The
 stock build also transports encrypted UDP media and has voice targets,
@@ -45,7 +51,8 @@ independent TLS clients exercise authentication, duplicate and mismatched
 identity rejection, the Mumble channel and codec handshake, isolated Opus
 delivery, server mute transitions, ping, session replacement, and temporary
 channel cleanup. The same listener processes a plain HTTP request and
-preserves the client address used by the game admission API.
+preserves the client address used by the game admission API. The receiver
+also checks that both lengths of positional audio are forwarded unchanged.
 
 The [embedded connection probe](../tests/fixtures/onesync_voice_connection/)
 uses the retail GTA V Legacy 3889 client. An earlier Rust run reached the
