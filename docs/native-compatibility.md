@@ -669,6 +669,11 @@ Replacing the opaque asset with a rename produced the same 18 records
 as editing the file in place.
 [Ordered edit and restart records](../tests/fixtures/resource-asset/warm-edited-asset-http.jsonl)
 
+The stock installation matched 512 files from the pinned Windows archive
+by SHA-256, including the executable, server components, and bundled
+resources. The extracted test installation omitted the archive's
+`.gitignore`.
+
 Run `cargo test --locked --test native_startup registers_streamed_assets_through_named_and_hash_natives`.
 To repeat the stock capture, use the same resource files and binary inputs
 from the test on a private loopback instance with `sv_lan 1` and an empty
