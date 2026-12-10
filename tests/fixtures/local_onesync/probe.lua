@@ -157,7 +157,7 @@ local function hitDamageCover(coords)
     local tolerance = 0.25
     return point.x >= minimum.x - tolerance and point.x <= maximum.x + tolerance
         and point.y >= minimum.y - tolerance and point.y <= maximum.y + tolerance
-        and point.z >= minimum.z - tolerance and point.z <= maximum.z + tolerance
+        and point.z >= minimum.z - tolerance and point.z <= maximum.z + tolerance, point, minimum, maximum
 end
 
 AddEventHandler('onClientResourceStop', function(resource)
@@ -193,20 +193,28 @@ RegisterCommand('rust_pistol_damage_setup', function(_, args)
         local coverModel = GetHashKey('prop_container_01a')
         if mode == 'covered' then
             RequestModel(coverModel)
-            local loaded = waitFor(5000, function() return HasModelLoaded(coverModel) end)
+            RequestCollisionForModel(coverModel)
+            local loaded = waitFor(5000, function()
+                local collision = HasCollisionForModelLoaded(coverModel)
+                return HasModelLoaded(coverModel) and (collision == true or collision == 1)
+            end)
             if not loaded then
                 mark('pistol-damage-ready-' .. mode, 'cover model timeout')
                 return
             end
-            local min = GetModelDimensions(coverModel)
+            local minimum, maximum = GetModelDimensions(coverModel)
             damageCover = CreateObjectNoOffset(coverModel, pistolOrigin.x, pistolOrigin.y + 6.0,
-                pistolOrigin.z - 1.0 - min.z, false, false, false)
+                pistolOrigin.z - 1.0 - minimum.z, false, false, false)
             SetModelAsNoLongerNeeded(coverModel)
             if not DoesEntityExist(damageCover) then
                 damageCover = nil
                 mark('pistol-damage-ready-' .. mode, 'cover creation failed')
                 return
             end
+            if maximum.y - minimum.y > maximum.x - minimum.x then
+                SetEntityHeading(damageCover, 90.0)
+            end
+            SetEntityCollision(damageCover, true, true)
             FreezeEntityPosition(damageCover, true)
         end
         local ready = waitFor(12000, function()
@@ -360,7 +368,14 @@ RegisterCommand('rust_pistol_damage_shoot', function(_, args)
         until impact or GetGameTimer() - started >= 1800
         ClearPedTasks(ped)
         local spent = 2 - GetAmmoInPedWeapon(ped, pistol)
-        if mode == 'covered' and not hitDamageCover(coords) then
+        local coverConfirmed = true
+        if mode == 'covered' then
+            local confirmed, point, minimum, maximum = hitDamageCover(coords)
+            coverConfirmed = confirmed
+            mark('pistol-damage-cover-' .. mode, ('spent=%d impact=%s local=%s min=%s max=%s contained=%s'):format(
+                spent, tostring(coords), tostring(point), tostring(minimum), tostring(maximum), tostring(confirmed)))
+        end
+        if not coverConfirmed then
             mark('pistol-damage-shot-' .. mode, 'cover impact unconfirmed')
         else
             mark('pistol-damage-shot-' .. mode, ('%d %d %s'):format(id, spent, impact or 'unavailable'))

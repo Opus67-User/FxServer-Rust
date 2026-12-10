@@ -495,29 +495,30 @@ A fresh pair of GTA V Legacy 3889 clients per runtime then ran the same
 camera-alignment fixture directly against FXServer 38781 and Rust
 `2a8f080`. The shooter waited for the gameplay camera to align with
 the target before triggering the native shot task. Both runtimes matched
-the following two target records:
+the following target records across the direct runs.
 
 | Target | Rounds spent | Target health | Health drops | Damage events | Events from the shooter | Last damaged bone |
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | Stationary | 1 | 175 to 150 | 1 | 1 | 1 | 24817 |
 | Moving | 1 | 175 to 150 | 1 | 1 | 1 | 24817 |
+| Covered | 1 | 175 to 175 | 0 | 0 | 0 | 0 |
 
-Both cases matched the same target records when repeated through the
-loopback UDP proxy at 100 ms delay per direction, 15 ms jitter, and 1%
-packet loss. At its last reporting interval, the proxy counted 5,789
-forwarded and 59 dropped datagrams on stock, and 7,344 forwarded and
-73 dropped datagrams on Rust. The native impact coordinates varied
+Stationary and moving cases matched the same target records when repeated
+through the loopback UDP proxy at 100 ms delay per direction, 15 ms jitter,
+and 1% packet loss. At its last reporting interval, the proxy counted
+5,789 forwarded and 59 dropped datagrams on stock, and 7,344 forwarded
+and 73 dropped datagrams on Rust. The native impact coordinates varied
 between runs.
 
 The original covered setup still reported clear line of sight on both
-runtimes and stopped before the shot. A separate direct replay loaded the
-container's collision and placed its long axis across the range. On both
-servers, the clients then reported blocked line of sight, but an
-object-only shape test returned entity `0` for the ray from the
-shooter's head to the target's chest. The probe stopped with two rounds
-of total pistol ammunition and target health at 175. Establishing that the intended
-container blocked the shot remains a prerequisite for the covered
-comparison.
+runtimes and stopped before the shot. Loading the container's collision
+and placing its long axis across the range blocked line of sight on both.
+An intermediate object-only shape test returned entity `0` and stopped
+before firing. The confirmed covered run uses blocked line of sight as
+the readiness check and verifies the native impact against the rotated
+container's local bounds. The measured local impact X was `-1.317627`
+against a minimum X of `-1.317642` on both direct runs. The other two
+coordinates also fell inside the bounds and the target took zero damage.
 
 To repeat the comparison, serve `tests/fixtures/local_onesync/probe.lua`
 as a client script on both runtimes. Include the repository's `spawn.lua`
