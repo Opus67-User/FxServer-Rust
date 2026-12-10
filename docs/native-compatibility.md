@@ -647,12 +647,27 @@ index restored the warm listing.
 [Ordered HTTP records](../tests/fixtures/resource-asset/warm-index-http.jsonl)
 
 Rust keeps its own index under `.fxserver-stream-index-v1` in the server
-configuration directory. It records startup asset paths and the stream
-directory snapshot, reopens assets within the resource root, and computes
-metadata from the current bytes. A missing, stale, or unreadable index
-causes a fresh scan. Stock uses `resource.sfl` and may retain previous
-metadata if only the contents of a manually registered file outside
-`stream/` change.
+configuration directory. The index records startup asset paths, their
+advertised metadata, and the stream directory snapshot. Rust reopens
+assets within the canonical resource root and applies the download budget
+to the bytes served. A missing, stale, or unreadable index causes a fresh
+scan. An existing paths-only Rust index is upgraded from the file metadata
+available when it is first reopened.
+
+A second Windows FXServer 38781 comparison modified an opaque asset outside
+`stream/` from 3 to 13 bytes and changed a different asset's sidecar from
+resource version 165 to 170. The original Rust implementation differed in
+three configuration responses. The corrected Rust build matched all 18
+HTTP records. With startup registration disabled, the in-process restart
+and full server restart both advertised the old SHA-1, size and resource
+header fields while the file endpoint served 13 bytes. Re-registering at
+startup advertised the new metadata for that activation. The next restart
+without registration reused the previously saved metadata. Deleting the
+indexed file invalidated the index and left only the physical stream file
+in the advertised list. The Rust probe also checked the exact download bytes.
+Replacing the opaque asset with a rename produced the same 18 records
+as editing the file in place.
+[Ordered edit and restart records](../tests/fixtures/resource-asset/warm-edited-asset-http.jsonl)
 
 Run `cargo test --locked --test native_startup registers_streamed_assets_through_named_and_hash_natives`.
 To repeat the stock capture, use the same resource files and binary inputs
@@ -669,6 +684,17 @@ literal bytes `new physical stream file` while the resource is stopped,
 then start it twice, stopping it between starts. Compare the
 `getConfiguration` stream map and the status and byte count from each
 download.
+
+For the edit case, seed a fresh cache from the original fixture, then stop
+`asset_probe`. Replace `server.lua` with
+`print('WARM-EDIT|no-register')`, replace `assets/a/same.raw` with the
+ASCII bytes `edited-asset` followed by a NUL, and write an RSC7 header to
+`assets/a/paired.raw.stream_raw` with version 170, virtual pages 4, and
+physical pages 5. Start the resource, capture its configuration and the
+`same.raw` and `paired.raw` downloads, then restart the server and repeat.
+Restore the original script for one activation, then use the script without
+registration again. Finally, stop the resource, remove
+`assets/a/same.raw`, and capture the responses after starting it again.
 
 ## Live comparison on Windows
 

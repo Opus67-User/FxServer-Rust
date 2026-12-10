@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{MAX_FILES, sha1_hex};
+use super::{MAX_FILES, StreamMetadata, sha1_hex};
 
 const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
 pub(super) const MAX_SNAPSHOT_FILES: usize = 2 * MAX_FILES;
@@ -25,6 +25,15 @@ pub(super) struct Snapshot(Vec<(PathBuf, u64, SystemTime)>);
 struct Index<T> {
     snapshot: Snapshot,
     paths: T,
+}
+
+pub(super) type SavedAsset = (PathBuf, StreamMetadata);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum CachedAsset {
+    Saved(SavedAsset),
+    Path(PathBuf),
 }
 
 impl Location {
@@ -50,7 +59,7 @@ impl Location {
         Ok(())
     }
 
-    pub(super) fn load(&self, snapshot: &Snapshot) -> Result<Vec<PathBuf>> {
+    pub(super) fn load(&self, snapshot: &Snapshot) -> Result<Vec<CachedAsset>> {
         self.check_directory()?;
         let metadata = fs::symlink_metadata(&self.file)?;
         ensure!(
@@ -65,7 +74,7 @@ impl Location {
             bytes.len() as u64 <= MAX_INDEX_BYTES,
             "stream index is too large"
         );
-        let index: Index<Vec<PathBuf>> = serde_json::from_slice(&bytes)?;
+        let index: Index<Vec<CachedAsset>> = serde_json::from_slice(&bytes)?;
         ensure!(
             index.paths.len() <= MAX_FILES && index.snapshot == *snapshot,
             "stale stream index"
@@ -73,12 +82,7 @@ impl Location {
         Ok(index.paths)
     }
 
-    pub(super) fn save<'a>(
-        &self,
-        snapshot: Snapshot,
-        paths: impl Iterator<Item = &'a PathBuf>,
-    ) -> Result<()> {
-        let paths: Vec<_> = paths.collect();
+    pub(super) fn save(&self, snapshot: Snapshot, paths: Vec<SavedAsset>) -> Result<()> {
         if paths.is_empty() && !self.file.is_file() {
             return Ok(());
         }

@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use axum::body::Bytes;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{resources::ResourceDefinition, scripting::manifest};
@@ -46,11 +47,17 @@ struct Streams {
 struct StreamFile {
     relative_path: PathBuf,
     bytes: Bytes,
+    metadata: StreamMetadata,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct StreamMetadata {
     hash: String,
+    size: usize,
     header: Option<ResourceHeader>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 struct ResourceHeader {
     version: u32,
     virtual_pages: u32,
@@ -122,9 +129,9 @@ impl CustomResources {
         };
         let file = StreamFile::read(root, path, &mut budget)?;
         if let Some(duplicate) = duplicate {
-            return Ok(duplicate.cache());
+            return Ok(duplicate.metadata.cache());
         }
-        let cache = file.cache();
+        let cache = file.metadata.cache();
         let streams = Arc::make_mut(self.streams.entry(name.to_owned()).or_default());
         streams.file_bytes += file.bytes.len();
         streams.entries.insert(file_name.to_owned(), file);
@@ -196,26 +203,38 @@ fn build(
         .as_ref()
         .zip(snapshot.as_ref())
         .and_then(|(location, snapshot)| location.load(snapshot).ok())
-        .and_then(|paths| restore_streams(root, &paths, &streams, remaining).ok());
-    let (stream_configuration, refresh_index) =
-        if let Some((restored, configuration, budget)) = warm {
-            streams = restored;
-            remaining = budget;
-            (configuration, false)
-        } else {
-            let mut stream_names = BTreeSet::new();
-            let mut configuration = BTreeMap::new();
-            for path in candidates {
-                let file = stream_name(&path)?;
-                ensure!(
-                    stream_names.insert(file.to_ascii_lowercase()),
-                    "duplicate stream file {file:?}"
-                );
-                let entry = stream_entry(root, &path, file, &mut streams, &mut remaining)?;
-                configuration.insert(file.to_owned(), entry.configuration());
-            }
-            (configuration, true)
-        };
+        .and_then(|assets| restore_streams(root, assets, &streams, remaining).ok());
+    let (stream_configuration, index_update) = if let Some(RestoredStreams {
+        streams: restored,
+        configuration,
+        remaining: budget,
+        migration,
+    }) = warm
+    {
+        streams = restored;
+        remaining = budget;
+        (configuration, migration)
+    } else {
+        let mut stream_names = BTreeSet::new();
+        let mut configuration = BTreeMap::new();
+        for path in candidates {
+            let file = stream_name(&path)?;
+            ensure!(
+                stream_names.insert(file.to_ascii_lowercase()),
+                "duplicate stream file {file:?}"
+            );
+            let entry = stream_entry(root, &path, file, &mut streams, &mut remaining)?;
+            configuration.insert(file.to_owned(), entry.metadata.configuration());
+        }
+        let assets = index.as_ref().zip(snapshot.as_ref()).map(|_| {
+            streams
+                .entries
+                .values()
+                .map(|file| (file.relative_path.clone(), file.metadata.clone()))
+                .collect()
+        });
+        (configuration, assets)
+    };
     let archive_budget = remaining;
 
     let manifest = if definition.metadata.entries(b"is_cfxv2").is_empty() {
@@ -256,9 +275,8 @@ fn build(
             .iter()
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
     );
-    if refresh_index && let Some((location, snapshot)) = index.zip(snapshot) {
-        let paths = streams.entries.values().map(|file| &file.relative_path);
-        location.save(snapshot, paths).ok();
+    if let Some(((location, snapshot), assets)) = index.zip(snapshot).zip(index_update) {
+        location.save(snapshot, assets).ok();
     }
 
     Ok((
@@ -275,23 +293,75 @@ fn build(
     ))
 }
 
+struct RestoredStreams {
+    streams: Streams,
+    configuration: BTreeMap<String, Value>,
+    remaining: usize,
+    migration: Option<Vec<index::SavedAsset>>,
+}
+
 fn restore_streams(
     root: &Path,
-    paths: &[PathBuf],
+    assets: Vec<index::CachedAsset>,
     startup: &Streams,
     mut remaining: usize,
-) -> Result<(Streams, BTreeMap<String, Value>, usize)> {
+) -> Result<RestoredStreams> {
     let mut streams = startup.clone();
     let mut configuration = BTreeMap::new();
-    for path in paths {
-        ensure!(path.is_relative(), "stream cache path must be relative");
-        let path = root.join(path);
+    let migrate = assets
+        .iter()
+        .any(|asset| matches!(asset, index::CachedAsset::Path(_)));
+    let mut migration = migrate.then(|| Vec::with_capacity(assets.len()));
+    for asset in assets {
+        let (relative_path, saved_metadata) = match asset {
+            index::CachedAsset::Saved((path, metadata)) => (path, Some(metadata)),
+            index::CachedAsset::Path(path) => (path, None),
+        };
+        ensure!(
+            relative_path.is_relative(),
+            "stream cache path must be relative"
+        );
+        let path = root.join(&relative_path);
         let name = stream_name(&path)?;
-        checked_open(root, &path)?;
-        let entry = stream_entry(root, &path, name, &mut streams, &mut remaining)?;
-        configuration.insert(name.to_owned(), entry.configuration());
+        let metadata = if let Some(file) = streams.entries.get(name) {
+            checked_open(root, &path)?;
+            match saved_metadata {
+                Some(metadata) => metadata,
+                None if file.relative_path == relative_path => file.metadata.clone(),
+                None => {
+                    let mut budget = MAX_FILE_BYTES;
+                    StreamFile::read(root, &path, &mut budget)?.metadata
+                }
+            }
+        } else {
+            ensure!(streams.entries.len() < MAX_FILES, "too many stream files");
+            let file = match saved_metadata {
+                Some(metadata) => StreamFile {
+                    relative_path: relative_path.clone(),
+                    bytes: Bytes::from(checked_read(root, &path, &mut remaining)?),
+                    metadata,
+                },
+                None => StreamFile::read(root, &path, &mut remaining)?,
+            };
+            let metadata = file.metadata.clone();
+            streams.file_bytes += file.bytes.len();
+            streams.entries.insert(name.to_owned(), file);
+            metadata
+        };
+        configuration.insert(
+            name.to_owned(),
+            streams.entries[name].metadata.configuration(),
+        );
+        if let Some(migration) = &mut migration {
+            migration.push((relative_path, metadata));
+        }
     }
-    Ok((streams, configuration, remaining))
+    Ok(RestoredStreams {
+        streams,
+        configuration,
+        remaining,
+        migration,
+    })
 }
 
 fn stream_entry<'a>(
@@ -421,12 +491,17 @@ impl StreamFile {
         };
         Ok(Self {
             relative_path: path.strip_prefix(root)?.to_path_buf(),
-            hash: sha1_hex(&bytes),
+            metadata: StreamMetadata {
+                hash: sha1_hex(&bytes),
+                size: bytes.len(),
+                header,
+            },
             bytes: Bytes::from(bytes),
-            header,
         })
     }
+}
 
+impl StreamMetadata {
     fn cache(&self) -> Value {
         json!({
             "hash": &self.hash,
@@ -434,12 +509,12 @@ impl StreamFile {
             "rscPagesPhysical": self.header.map_or(0, |header| header.physical_pages),
             "rscPagesVirtual": self.header.map_or(0, |header| header.virtual_pages),
             "rscVersion": self.header.map_or(0, |header| header.version),
-            "size": self.bytes.len(),
+            "size": self.size,
         })
     }
 
     fn configuration(&self) -> Value {
-        let size = self.bytes.len();
+        let size = self.size;
         let mut entry =
             json!({ "size": size, "hash": &self.hash, "rscFlags": size, "rscVersion": 0 });
         if let Some(header) = self.header {

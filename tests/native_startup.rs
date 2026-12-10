@@ -1260,15 +1260,19 @@ fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
         .collect::<Vec<_>>();
     assert_eq!(records, expected);
 
-    writeln!(input, "stop asset_probe")?;
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
-    while get_file("same.raw")?.0 != 404 {
-        ensure!(
-            Instant::now() < deadline,
-            "asset was still available after stop"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    let stop_asset = |input: &mut std::process::ChildStdin| -> Result<()> {
+        writeln!(input, "stop asset_probe")?;
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        while get_file("same.raw")?.0 != 404 {
+            ensure!(
+                Instant::now() < deadline,
+                "asset was still available after stop"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    };
+    stop_asset(&mut input)?;
     download("same.raw", None)?;
     download("late.bin", None)?;
     assert_eq!(Value::Array(downloads), stock["downloads"]);
@@ -1298,6 +1302,18 @@ fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
             thread::sleep(Duration::from_millis(20));
         }
     };
+    let index = fs::read_dir(directory.path().join(".fxserver-stream-index-v1"))?
+        .next()
+        .context("missing stream index")??
+        .path();
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&index)?)?;
+    for asset in legacy["paths"]
+        .as_array_mut()
+        .context("missing indexed assets")?
+    {
+        *asset = asset[0].take();
+    }
+    fs::write(&index, serde_json::to_vec(&legacy)?)?;
     writeln!(input, "start asset_probe")?;
     wait_for_configuration(&stock["warm"]["config"])?;
     assert_eq!(get_file("late.bin")?.0, 404);
@@ -1312,21 +1328,52 @@ fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
     }
     assert_eq!(client_configuration()?, stock["warm"]["late_config"]);
 
-    writeln!(input, "stop asset_probe")?;
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
-    while get_file("same.raw")?.0 != 404 {
-        ensure!(
-            Instant::now() < deadline,
-            "asset was still available after stop"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    stop_asset(&mut input)?;
     fs::write(
         resource.join("stream/collide.ytd"),
         b"new physical stream file",
     )?;
     writeln!(input, "start asset_probe")?;
     wait_for_configuration(&stock["cold"]["config"])?;
+
+    let edited_records = include_str!("fixtures/resource-asset/warm-edited-asset-http.jsonl")
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let expected_configuration = |label: &str| {
+        edited_records
+            .iter()
+            .find(|row| row[0] == label && row[1].is_object())
+            .map(|row| &row[1])
+            .with_context(|| format!("missing stock configuration for {label}"))
+    };
+    stop_asset(&mut input)?;
+    let script_path = resource.join("server.lua");
+    let no_registration = "print('WARM-EDIT|no-register')\n";
+    let edited = b"edited-asset\0";
+    fs::write(&script_path, no_registration)?;
+    fs::write(resource.join("assets/a/same.raw"), edited)?;
+    fs::write(
+        resource.join("assets/a/paired.raw.stream_raw"),
+        b"RSC7\xaa\0\0\0\x04\0\0\0\x05\0\0\0",
+    )?;
+    writeln!(input, "start asset_probe")?;
+    wait_for_configuration(expected_configuration("edited-without-registration")?)?;
+    assert_eq!(get_file("same.raw")?, (200, edited.to_vec()));
+
+    stop_asset(&mut input)?;
+    fs::write(
+        &script_path,
+        include_str!("fixtures/resource-asset/server.lua"),
+    )?;
+    writeln!(input, "start asset_probe")?;
+    wait_for_configuration(expected_configuration("edited-with-registration")?)?;
+
+    stop_asset(&mut input)?;
+    fs::write(&script_path, no_registration)?;
+    writeln!(input, "start asset_probe")?;
+    wait_for_configuration(expected_configuration("edited-saved-index")?)?;
+    assert_eq!(get_file("same.raw")?, (200, edited.to_vec()));
     Ok(())
 }
 
