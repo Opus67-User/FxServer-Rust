@@ -1,0 +1,3 @@
+bind = "127.0.0.1:0"
+resources_dir = "fixtures"
+start_resources = ["cfxlua_json_probe"]

@@ -131,6 +131,33 @@ The fixture prints value types and hex-encodes strings to preserve binary
 observations.
 [Stock Lua library registration and bootstrap](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
 
+### Resource JSON conversion
+
+The resource VM provides `json.encode`, `json.decode`, `json.null`,
+`json.array`, `json.object`, `json.isarray`, and `json.isobject`. The
+Windows FXServer 38781 comparison matched 28 records covering scalar
+types, arrays, sparse-array holes, object markers, explicit decode
+metatables, null substitution, byte strings, byte positions, numeric
+input coercion, duplicate object keys, and selected malformed inputs.
+With `sort_keys` enabled, stock omitted numeric keys in a mixed table.
+Both encoders preserved the invalid UTF-8 byte in the tested Lua string.
+
+Run `cargo run --locked -- tests/cfxlua-json-probe.toml` on Rust. Copy
+`cfxlua_json_probe` into the stock server's resource directory and add
+`ensure cfxlua_json_probe` to its configuration. Capture the
+`[cfxlua-json]` records through `complete` on both hosts, ignoring console
+prefixes. The automated test checks the same records through resource
+startup. The historical host probe matched 7 of 23 observations on main
+before this change and 11 of 23 after it.
+
+The Rust implementation caps JSON input and encoded output at 1 MiB,
+limits object conversion work, bounds nesting, and rejects table
+finalizers on JSON metatables. Remaining differences include global
+options, pretty-printing, custom key order, vector conversion, nested
+non-finite numbers, invalid UTF-8 on decode, and the full RapidJSON error
+catalog. Unsorted object ordering depends on Lua table iteration.
+[Lua probe](../tests/fixtures/cfxlua_json_probe/probe.lua) · [Stock records](../tests/fixtures/cfxlua_json_probe/stock.records)
+
 ## Bundled system resources
 
 The Windows 38781 artifact ships four resources under
