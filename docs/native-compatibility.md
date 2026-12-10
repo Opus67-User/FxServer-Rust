@@ -1003,6 +1003,56 @@ Rust keeps the token out of Lua, public status, and replicated convars.
 The stock probe waits for the reference's periodic roster update. Rust
 builds the roster from current local sessions.
 
+#### Public status request policy
+
+Windows FXServer 38781 and Rust matched **152 of 152 observations** for
+HTTP status, the rejection body, and connection closure. Rejection returns
+HTTP 403 with the body `Nope.` on `/info.json`, `/dynamic.json`, and
+`/players.json`. The table assumes an HTTP/1.1 request with keep-alive.
+
+| `sv_requestParanoia` | Headers that cause rejection | Rejected connections closed after the response |
+| --- | --- | --- |
+| 0 or lower (default 0) | None | None |
+| 1 | Nonempty `Via` | None |
+| 2 | Nonempty `Via` or `Upgrade-Insecure-Requests` | None |
+| 3 or higher | Nonempty `Via` or `Upgrade-Insecure-Requests` | Info and players |
+
+The IPv4 loopback comparison sent each of five header sets (neither, Via,
+Upgrade, both, and both empty) to each status route, then checked an
+unrelated path at each of eight console settings (default, −1, 0, 1, 2,
+3, 4, and invalid after 4). Four additional requests checked empty,
+whitespace-only and duplicate header values. Fourteen requests checked
+signed decimal prefixes and integer conversion by sending Via and Upgrade
+separately after each setting of `2suffix`, `0x2`, `+2`, `2147483648`,
+`-2147483649`, `4294967298`, and `9223372036854775808`. A duplicate
+header uses its first value.
+
+The six IPv6 observations used a separate LAN-mode listener on `::1`.
+At level 1, a Via request to `/dynamic.json` returned 403, a clean
+request on that same connection returned 200, and a fresh connection from
+the blocked address received no HTTP response. With
+`set sv_proxyIPRanges "::1/128"` configured at startup, the fresh
+connection received 200. Blocks last for the lifetime of the process.
+IPv4 loopback and configured proxy addresses are exempt from the TCP
+block and remain subject to HTTP rejection.
+
+Of the 152 observations, 134 also matched the `Connection` field value.
+In the 18 level-3-or-higher forced closures, stock sent
+`Connection: keep-alive` before closing the socket. Rust sends
+`Connection: close` before closing it. The comparison used HTTP/1.1
+requests on the server host with no game clients admitted.
+
+To reproduce, start each runtime with identical LAN-mode endpoint settings
+and no custom resources. Set each level through the console while the
+server runs. Use a fresh HTTP/1.1 TCP connection and
+`Connection: keep-alive` for each matrix request. Read the full response,
+then check for EOF. Restart each runtime between IPv6 configurations and
+reuse the initial rejected socket for a clean request before testing a
+fresh connection. The Rust socket tests are available through
+`cargo test --locked server::status::tests`.
+
+[Stock HTTP policy](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InfoHttpHandler.cpp) · [Stock TCP listener](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-net/src/TcpListenManager.cpp)
+
 ### Resource key-value storage
 
 All 15 inventoried resource KVP bindings are available at Lua startup.

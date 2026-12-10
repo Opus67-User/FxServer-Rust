@@ -107,6 +107,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     })?;
     let started_resources: Vec<_> = scripts.names().collect();
     let (package_sender, packages) = watch::channel(scripts.client_packages());
+    let peer_blocks = endpoints::PeerBlocks::default();
     let (status, discovery, mut resource_status) = status::router(
         state.clone(),
         &started_resources
@@ -114,6 +115,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             .map(String::as_str)
             .collect::<Vec<_>>(),
         sessions.clone(),
+        peer_blocks.clone(),
     );
     let (shutdown, _) = watch::channel::<Option<String>>(None);
     let (resource_http_tx, resource_http_rx) = mpsc::channel(64);
@@ -159,6 +161,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
                 "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
                 catalog.names().count()
             );
+            let listener = peer_blocks.listener(listener, state.clone());
             let app = app.clone().layer(axum::Extension(address));
             let graceful = shutdown.subscribe();
             let voice = voice.clone().zip(voice_tls.clone()).zip(sessions.clone());
@@ -173,7 +176,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
                     .with_graceful_shutdown(shutdown)
                     .await
                 } else {
-                    axum::serve(listener, app)
+                    axum::serve(listener.tap_io(|_| {}), app)
                         .with_graceful_shutdown(shutdown)
                         .await
                 };

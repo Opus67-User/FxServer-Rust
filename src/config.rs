@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     fs,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
@@ -20,6 +20,9 @@ use subtle::ConstantTimeEq;
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
+const PROXY_IP_RANGES: &str = "sv_proxyipranges";
+const DEFAULT_PROXY_IP_RANGES: &str = "10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12";
+const REQUEST_PARANOIA: &str = "sv_requestparanoia";
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
 const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
     ("sv_enablenetworkedsounds", true),
@@ -160,6 +163,19 @@ impl StartupState {
         self.convar(LATENT_EVENTS_ENABLED.as_bytes()) == Some(b"true")
     }
 
+    pub(crate) fn request_paranoia(&self) -> i32 {
+        self.convar(REQUEST_PARANOIA.as_bytes())
+            .and_then(console_decimal)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn is_status_proxy(&self, address: IpAddr) -> bool {
+        let ranges = self.convar(PROXY_IP_RANGES.as_bytes()).unwrap_or_default();
+        String::from_utf8_lossy(ranges)
+            .split_ascii_whitespace()
+            .any(|range| subnet_contains(range, address))
+    }
+
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
@@ -176,6 +192,7 @@ impl StartupState {
                 boolean.to_string().into_bytes()
             }
             b"sv_purelevel" => console_decimal(value)?.to_string().into_bytes(),
+            b"sv_requestparanoia" => request_paranoia_setting(value)?.to_string().into_bytes(),
             b"sv_maxclients" => {
                 let clients = console_decimal(value)?;
                 if !(1..=i32::from(MAX_CLIENTS)).contains(&clients) {
@@ -548,6 +565,13 @@ impl ServerConfig {
         variables.insert("sv_purelevel".into(), pure.to_string());
         let value = console_bool(&variables["sv_enforcesteamauth"]);
         variables.insert("sv_enforcesteamauth".into(), value.to_string());
+        variables
+            .entry(PROXY_IP_RANGES.into())
+            .or_insert_with(|| DEFAULT_PROXY_IP_RANGES.into());
+        let paranoia = variables.entry(REQUEST_PARANOIA.into()).or_default();
+        *paranoia = request_paranoia_setting(paranoia.as_bytes())
+            .unwrap_or_default()
+            .to_string();
         let strict = variables
             .get("sv_statebagstrictmode")
             .is_some_and(|value| console_bool(value));
@@ -684,7 +708,41 @@ fn console_bool(value: &str) -> bool {
         .is_ok_and(|value| value != 0)
 }
 
+fn subnet_contains(range: &str, address: IpAddr) -> bool {
+    let (network, prefix) = range
+        .split_once('/')
+        .map_or((range, None), |(network, prefix)| (network, Some(prefix)));
+    let Ok(network) = network.parse::<IpAddr>() else {
+        return false;
+    };
+    let (network, address, width) = match (network, address) {
+        (IpAddr::V4(network), IpAddr::V4(address)) => {
+            (u32::from(network) as u128, u32::from(address) as u128, 32)
+        }
+        (IpAddr::V6(network), IpAddr::V6(address)) => {
+            (u128::from(network), u128::from(address), 128)
+        }
+        _ => return false,
+    };
+    let prefix = prefix.map_or(Ok(width), str::parse::<u32>);
+    match prefix {
+        Ok(0) => true,
+        Ok(bits) if bits <= width => (network >> (width - bits)) == (address >> (width - bits)),
+        _ => false,
+    }
+}
+
+fn request_paranoia_setting(value: &[u8]) -> Option<i32> {
+    let decimal = console_decimal_prefix(value)?;
+    let value = decimal.parse::<i64>().unwrap_or_default();
+    Some(value as i32)
+}
+
 pub(crate) fn console_decimal(value: &[u8]) -> Option<i32> {
+    console_decimal_prefix(value)?.parse().ok()
+}
+
+fn console_decimal_prefix(value: &[u8]) -> Option<&str> {
     let start = value
         .iter()
         .position(|byte| !matches!(byte, b'\x09'..=b'\x0d' | b' '))?;
@@ -694,10 +752,10 @@ pub(crate) fn console_decimal(value: &[u8]) -> Option<i32> {
         .iter()
         .take_while(|digit| digit.is_ascii_digit())
         .count();
-    std::str::from_utf8(&value[..sign + digits])
-        .ok()?
-        .parse()
-        .ok()
+    if digits == 0 {
+        return None;
+    }
+    std::str::from_utf8(&value[..sign + digits]).ok()
 }
 
 #[cfg(test)]
