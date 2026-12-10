@@ -186,6 +186,41 @@ in order and compare them with
 A trial that reused the Rust client processes for stock failed during
 content download. The recorded runs used fresh clients for each runtime.
 
+## Live clone type comparison
+
+Install the [clone type fixture](../tests/fixtures/onesync_clone_types_live/)
+as `clone_types_probe` with ambient population disabled and dynamic door
+creation enabled. Run Windows FXServer 38781 with legacy OneSync, Infinity
+and Beyond disabled, and game build 3889. Prepend the repository's
+[`spawn.lua`](../src/server/client_resources/spawn.lua) to the stock
+fixture manifest. On Rust, enable local game and OneSync with the 3889
+compression dictionary and use the built-in spawn resource.
+
+Join the loopback server with two fresh GTA V Legacy 3889 client processes.
+The fixture checks the script model and horizontal position for a boat,
+helicopter, plane, trailer, object, and door. Both clients check for the same
+network ID in scope and again after deletion. The trailer owner changes
+routing bucket while the other client remains in scope. For the train case,
+both players move to the freight track and the first creates a mission train.
+The fixture checks the engine and first carriage together, including their
+links, controller change after moving the owner out of the bucket, and
+removal. Compare the ordered `CLONE-TYPES` records through the completion
+marker.
+
+On Windows, two fresh GTA V Legacy 3889 clients per runtime completed the
+fixture on stock FXServer 38781 and Rust release `2a8f080`. Eighteen of
+twenty ordered rows matched, including fourteen of sixteen assertion rows.
+Both clients saw the helicopter, plane, trailer, object, door, train engine,
+and linked first carriage. The trailer migrated to the other player. Every
+removal matched. The Rust boat matched the server model, type, and position
+and was observed by the first client. The second client did not report the
+expected boat in scope, and the sampled server owner was not a test player
+after the observation window. Rust also timed out waiting for the engine and
+its first carriage to share the second player's controller after the first
+player moved to another bucket.
+[Stock records](../tests/fixtures/onesync_clone_types_live/stock.log) ·
+[Rust records](../tests/fixtures/onesync_clone_types_live/rust.log)
+
 ## Train state queries
 
 The ten train queries read the GTA V build 3889 train state node from
