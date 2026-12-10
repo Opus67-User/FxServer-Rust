@@ -469,6 +469,8 @@ own fragment. When a seated player is in a synced car or bike with a known
 position, population coverage uses the vehicle's position. Otherwise it
 uses the player's position.
 
+## Native pistol damage
+
 Run the normal resource probe with `-ExpectedGameBuild 3889 -VerifyPistolDamage`
 against both direct and delayed endpoints. It prepares stationary, moving,
 and covered targets, fires one round with the local player ped, and
@@ -494,8 +496,8 @@ outcomes were still pending after those runs.
 A fresh pair of GTA V Legacy 3889 clients per runtime then ran the same
 camera-alignment fixture directly against FXServer 38781 and Rust
 `2a8f080`. The shooter waited for the gameplay camera to align with
-the target before triggering the native shot task. Both runtimes matched
-the following target records across the direct runs.
+the target before triggering the native shot task. All six target and
+transport combinations matched between FXServer 38781 and Rust.
 
 | Target | Rounds spent | Target health | Health drops | Damage events | Events from the shooter | Last damaged bone |
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
@@ -503,12 +505,13 @@ the following target records across the direct runs.
 | Moving | 1 | 175 to 150 | 1 | 1 | 1 | 24817 |
 | Covered | 1 | 175 to 175 | 0 | 0 | 0 | 0 |
 
-Stationary and moving cases matched the same target records when repeated
-through the loopback UDP proxy at 100 ms delay per direction, 15 ms jitter,
-and 1% packet loss. At its last reporting interval, the proxy counted
-5,789 forwarded and 59 dropped datagrams on stock, and 7,344 forwarded
-and 73 dropped datagrams on Rust. The native impact coordinates varied
-between runs.
+The delayed cases used the loopback UDP proxy at 100 ms delay per
+direction, 15 ms jitter, and 1% packet loss. For the stationary and moving
+run, the last proxy reports showed 5,789 forwarded and 59 dropped
+datagrams on stock, and 7,344 forwarded and 73 dropped on Rust. The
+separate covered run reported 5,270 forwarded and 55 dropped on stock,
+and 5,696 forwarded and 59 dropped on Rust. The native impact coordinates
+varied between runs.
 
 The original covered setup still reported clear line of sight on both
 runtimes and stopped before the shot. Loading the container's collision
@@ -517,8 +520,8 @@ An intermediate object-only shape test returned entity `0` and stopped
 before firing. The confirmed covered run uses blocked line of sight as
 the readiness check and verifies the native impact against the rotated
 container's local bounds. The measured local impact X was `-1.317627`
-against a minimum X of `-1.317642` on both direct runs. The other two
-coordinates also fell inside the bounds and the target took zero damage.
+against a minimum X of `-1.317642` in all four covered runs. The other two
+coordinates also fell inside the bounds, and the target took zero damage.
 
 To repeat the comparison, serve `tests/fixtures/local_onesync/probe.lua`
 as a client script on both runtimes. Include the repository's `spawn.lua`

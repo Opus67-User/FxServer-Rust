@@ -104,6 +104,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Client sessions and resource delivery
 
+- [x] Run the native pistol damage probe against stationary, moving, and covered targets on direct and delayed connections. All six target and transport combinations matched Windows FXServer 38781. [Native pistol damage evidence](docs/local-onesync.md#native-pistol-damage)
+
 - [x] Reproduce the stock warm stream index behavior for assets registered during Lua resource startup. [Lua stream registration](docs/native-compatibility.md#lua-stream-registration)
 
 - [x] Deliver Adaptive Cards through `deferrals.presentCard` and dispatch submission callbacks. Compare table and JSON cards, acceptance, rejection, and invalid submissions with FXServer 38781. Verify Continue and Decline in the FiveM UI with GTA V Legacy 3889. [Adaptive Card comparison](docs/native-compatibility.md#adaptive-card-deferrals)
