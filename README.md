@@ -143,16 +143,10 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
-On a 3.85 GB clothing pack, replacing one texture reduced the median Windows
-release start from **7.15 to 1.28 s** and cache bytes replaced from **3.44 GB
-to 278 MB** (four paired trials). Empty-cache startup improved from 6.28 to
-3.47 s. The first restart after creation increased from 0.24 to 0.91 s.
-Installed stock FXServer 38435 under txAdmin with a 600-second resource
-starting tolerance started all three resources in 29.22 s cold and 19.09 s
-warm (three trials). Stock also indexed 98 PNGs. Reproduce the Rust startup
-test with `python -B tools/stream_pack_benchmark.py --help`. See the
-[incremental cache measurements](docs/incremental-stream-performance.md) and
-[initial streaming cache results](docs/clothing-stream-performance.md).
+The 3.85 GB clothing pack started in 29.22 s on stock FXServer under
+txAdmin and 3.47 s on the Rust release with an empty server cache. See the
+[streaming benchmark](docs/streaming-benchmark.md) for restart times and
+measurement conditions.
 
 The [Windows benchmark audit](docs/readme-benchmark-audit.md) reran all four
 modes against stock FXServer 38781. The Windows resource-file change reduced
