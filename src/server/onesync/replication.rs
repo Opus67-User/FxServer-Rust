@@ -721,6 +721,12 @@ impl Replication {
         if next.owned.len() >= MAX_OWNED_ENTITIES {
             return false;
         }
+        self.transfer_visible_vehicle(owner, target, id);
+        true
+    }
+
+    fn transfer_visible_vehicle(&mut self, owner: u16, target: u16, id: u16) {
+        let next = self.players.get_mut(&target).unwrap();
         let entity = self.entities.get_mut(&id).unwrap();
         let known = next.visible.get_mut(&id).unwrap();
         known.sent_frame = 0;
@@ -744,7 +750,6 @@ impl Replication {
         if self.trace_enabled {
             eprintln!("OneSync vehicle transferred: object={id} previous={owner} owner={target}");
         }
-        true
     }
 
     fn remove_entity(&mut self, object_id: u16) {
@@ -1096,6 +1101,79 @@ impl Replication {
             world.release_server_slot(id);
         }
         self.assign_server_slots(&world);
+    }
+
+    pub(super) fn reassign_trains_outside_owner_bucket(&mut self) -> Vec<(u16, u16, u16)> {
+        let Some(world) = self.script_world.clone() else {
+            return Vec::new();
+        };
+        let mut transfers = Vec::new();
+        let engines: Vec<_> = self
+            .entities
+            .iter()
+            .filter_map(|(&id, entity)| {
+                if entity.entity_type != TRAIN_TYPE || entity.server_slot || entity.owner == 0 {
+                    return None;
+                }
+                let state = world.entity_for_object(id)?;
+                (state.train.is_some_and(|train| train.is_engine)
+                    && world
+                        .player_bucket(entity.owner)
+                        .is_some_and(|bucket| bucket != state.bucket))
+                .then_some((id, entity.owner, state.bucket))
+            })
+            .collect();
+        for (engine, owner, bucket) in engines {
+            let Some(chain) = self.owned_train_chain(&world, engine, owner, bucket) else {
+                continue;
+            };
+            let target = self.players.iter().find_map(|(&id, player)| {
+                (world.player_bucket(id) == Some(bucket)
+                    && player.owned.len() + chain.len() <= MAX_OWNED_ENTITIES
+                    && chain.iter().all(|&car| {
+                        self.has_seen_entity(id, car) && !player.has_pending_removal(car)
+                    }))
+                .then_some(id)
+            });
+            let Some(target) = target else {
+                continue;
+            };
+            for id in chain {
+                self.transfer_visible_vehicle(owner, target, id);
+                transfers.push((id, owner, target));
+            }
+        }
+        transfers
+    }
+
+    fn owned_train_chain(
+        &self,
+        world: &ScriptWorld,
+        engine: u16,
+        owner: u16,
+        bucket: i32,
+    ) -> Option<Vec<u16>> {
+        let world = world.read();
+        let mut chain = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut id = engine;
+        while id != 0 {
+            if !visited.insert(id) || !world.entity_in_scope(id, bucket) {
+                return None;
+            }
+            let clone = self.entities.get(&id)?;
+            let train = world.entity(id)?.train?;
+            if clone.entity_type != TRAIN_TYPE
+                || clone.server_slot
+                || clone.owner != owner
+                || (id != engine && (train.engine != engine || train.is_engine))
+            {
+                return None;
+            }
+            chain.push(id);
+            id = train.backward;
+        }
+        Some(chain)
     }
 
     fn apply_script_removals(&mut self) {
@@ -2454,6 +2532,73 @@ mod tests {
         assert_eq!(reader.read(3), Some(2));
         assert_eq!(reader.read(13), Some(25));
         assert_eq!(reader.read(16), Some(20));
+    }
+
+    #[test]
+    fn reassigns_linked_train_after_its_owner_leaves_the_bucket() {
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        sync.add_peer(10);
+        sync.add_peer(20);
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![
+                create(24),
+                land_entity(25, TRAIN_TYPE, 2),
+                land_entity(26, TRAIN_TYPE, 2),
+            ]),
+            |_| true,
+        );
+        sync.handle(20, ClientPacket::Clones(vec![create(27)]), |_| true);
+        for event in world.events() {
+            let crate::server::WorldEvent::Creating(handle) = event else {
+                panic!("unexpected initial world event");
+            };
+            assert!(world.resolve_creation(handle, true));
+        }
+        for (id, train) in [
+            (
+                25,
+                TrainState {
+                    engine: 25,
+                    backward: 26,
+                    is_engine: true,
+                    ..TrainState::default()
+                },
+            ),
+            (
+                26,
+                TrainState {
+                    engine: 25,
+                    forward: 25,
+                    ..TrainState::default()
+                },
+            ),
+        ] {
+            world.update_entity(
+                id,
+                EntityData {
+                    train: Some(train),
+                    ..EntityData::default()
+                },
+            );
+        }
+
+        assert!(sync.reassign_trains_outside_owner_bucket().is_empty());
+        assert_eq!(world.set_player_bucket(10, 5), Some(0));
+        assert!(sync.reassign_trains_outside_owner_bucket().is_empty());
+        sync.frame(20, 42).unwrap();
+        assert_eq!(
+            sync.reassign_trains_outside_owner_bucket(),
+            [(25, 10, 20), (26, 10, 20)]
+        );
+        for id in [25, 26] {
+            assert_eq!(world.entity_for_object(id).unwrap().owner, 20);
+            assert!(!sync.players[&10].owned.contains(&id));
+            assert!(sync.players[&20].owned.contains(&id));
+        }
+        assert!(sync.reassign_trains_outside_owner_bucket().is_empty());
     }
 
     #[test]
