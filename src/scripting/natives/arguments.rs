@@ -1,19 +1,22 @@
 use mlua::{Function, Lua, Table, Value};
 
-fn argument_factory(lua: &Lua, name: &str, source: &str) -> mlua::Result<Function> {
+fn argument_factory(
+    lua: &Lua,
+    name: &str,
+    create: impl FnOnce(&Lua, &str) -> mlua::Result<Function>,
+) -> mlua::Result<Function> {
     if let Some(factory) = lua.named_registry_value::<Option<Function>>(name)? {
         return Ok(factory);
     }
-    let factory = lua.load(source).set_name(name).into_function()?;
+    let factory = create(lua, name)?;
     lua.set_named_registry_value(name, &factory)?;
     Ok(factory)
 }
 
 pub(super) fn string_argument(lua: &Lua) -> mlua::Result<Function> {
-    argument_factory(
-        lua,
-        "Native string argument",
-        r#"
+    argument_factory(lua, "Native string argument", |lua, name| {
+        lua.load(
+            r#"
 local stringify = tostring
 
 return function(value)
@@ -21,7 +24,10 @@ return function(value)
     return stringify(value)
 end
 "#,
-    )?
+        )
+        .set_name(name)
+        .into_function()
+    })?
     .call(())
 }
 
@@ -30,6 +36,10 @@ pub(super) fn c_string(bytes: &[u8]) -> &[u8] {
 }
 
 pub(super) fn scalar_argument(lua: &Lua, hash: u32) -> mlua::Result<Function> {
+    argument_factory(lua, "Native scalar argument", scalar_factory)?.call(i64::from(hash))
+}
+
+fn scalar_factory(lua: &Lua, name: &str) -> mlua::Result<Function> {
     let scalar_slot = lua.create_function(|_, value: Value| {
         Ok(match value {
             Value::Boolean(false) => Some(0),
@@ -40,38 +50,9 @@ pub(super) fn scalar_argument(lua: &Lua, hash: u32) -> mlua::Result<Function> {
             _ => None,
         })
     })?;
-    let get_metafield = data_metafield(lua)?;
-
-    argument_factory(
-        lua,
-        "Native scalar argument",
-        r#"
-local scalar_slot, get_metafield, prefix = ...
-local kind, raw_field, fail = type, rawget, error
-
-return function(value)
-    if value == nil then return 0 end
-    local slot = scalar_slot(value)
-    if slot ~= nil then return slot end
-
-    if kind(value) ~= "table" then
-        fail(prefix .. "invalid lua type: " .. kind(value), 0)
-    end
-
-    slot = scalar_slot(raw_field(value, "__data"))
-    if slot ~= nil then return slot end
-
-    local data = get_metafield(value)
-    if data == nil then fail(prefix .. "invalid table argument", 0) end
-    if kind(data) == "function" then data = data(value) end
-
-    slot = scalar_slot(data)
-    if slot == nil then fail(prefix .. "invalid lua type in __data", 0) end
-    return slot
-end
-"#,
-    )?
-    .call((scalar_slot, get_metafield, format!("native {hash:016x}: ")))
+    lua.load(include_str!("scalar_argument.lua"))
+        .set_name(name)
+        .call((scalar_slot, data_metafield(lua)?))
 }
 
 pub(super) fn data_metafield(lua: &Lua) -> mlua::Result<Function> {

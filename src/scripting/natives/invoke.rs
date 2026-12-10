@@ -1,3 +1,5 @@
+use std::collections::{HashMap, hash_map::Entry};
+
 use mlua::{Function, Lua, Table, UserData, ffi};
 
 unsafe extern "C-unwind" {
@@ -653,7 +655,12 @@ pub(super) fn register(
     float_word: FloatWordBindings,
     raw_bindings: &[(i64, Function)],
 ) -> mlua::Result<()> {
-    let natives = lua.create_table()?;
+    let count = BINDINGS.len()
+        + super::entities::VEHICLE_COLOURS.len()
+        + super::deprecated_commerce::BINDINGS.len();
+    let natives = lua.create_table_with_capacity(0, count)?;
+    let signatures = lua.create_table_with_capacity(0, count)?;
+    let mut layouts = HashMap::new();
     let fast = lua.create_table()?;
     let markers = lua.create_sequence_from(
         (0..7)
@@ -702,11 +709,14 @@ pub(super) fn register(
                 fast.raw_set(key + 24, handler)?;
             }
         }
-        let entry = lua.create_table_with_capacity(3, 0)?;
-        entry.raw_set(1, binding)?;
-        entry.raw_set(2, argument_types)?;
-        entry.raw_set(3, result_type)?;
-        natives.raw_set(hash, entry)?;
+        let layout: &Table = match layouts.entry((argument_types, result_type)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                entry.insert(lua.create_sequence_from([argument_types, result_type])?)
+            }
+        };
+        signatures.raw_set(hash, layout)?;
+        natives.raw_set(hash, binding)?;
     }
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
     let make_pointer = lua.create_function(|lua, ()| lua.create_userdata(ResultMarker))?;
@@ -730,6 +740,7 @@ pub(super) fn register(
             fast,
             make_pointer,
             vector_components,
+            signatures,
         ))?;
     globals.raw_set("Citizen", citizen)
 }

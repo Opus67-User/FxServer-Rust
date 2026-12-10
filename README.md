@@ -143,6 +143,14 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+A follow-up on Windows reduced median native registration across 32 resource
+VMs from 76.88 to 63.23 ms. The uninstrumented server returned its first
+complete status response in 184.17 ms versus 202.63 ms across two paired
+campaigns. The median individual saving was 16.07 ms (31 of 36 pairs faster).
+The scalar metamethod workload rose 3.8% in a separate check. Build both
+revisions with `cargo build --release --locked` and use the paired runner
+in the [native registration report](docs/native-registration-performance.md).
+
 On Windows, compiling the two native argument converter chunks once per
 resource VM reduced the median time to the first complete status response
 with 32 empty resources started from 239.83 to 142.24 ms (40.7%). The
