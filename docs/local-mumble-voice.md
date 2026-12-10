@@ -66,6 +66,29 @@ repository spawn script before the probe client script in the temporary
 manifest. Connect both 3889 clients and compare `VOICE-PROBE|connected`
 and `VOICE-PROBE|channel` in their console logs.
 
+### Embedded client transport
+
+The [transport probe](../tests/fixtures/onesync_voice_transport/) waits
+for Mumble connection and joins channel 450. Install it as `voice_probe` with
+the same stock and Rust settings as the connection probe. Use a fresh pair
+of GTA V Legacy 3889 processes for each runtime. Once both clients print
+`VOICE-LIVE|joined|true`, enter `voice_sample 1` on the primary client and
+`voice_sample 2` on the secondary. Each client reports its own channel,
+the other player's channel, and the directly queried value after setting
+the local talker proximity to 15 m. Also record the Mumble client's
+UDP or TCP mode message, if present, after the connection stabilizes.
+
+On Windows FXServer 38781, both GTA V Legacy 3889 clients joined and
+reported channel 450 for themselves and each other, with a proximity
+readback of 15 m. The primary logged a switch to UDP mode before sampling.
+[Stock transport records](../tests/fixtures/onesync_voice_transport/stock.log)
+
+The proximity getter checks the client setting. A transport-mode message
+checks the Mumble client's negotiation. Measuring delivery requires a
+controlled audio source and an independent receiving client. The
+Rust-only TLS regression uses synthetic Opus packets and verifies receipt
+in the same channel, isolation after changing channels, and server mute.
+
 Pinned references [server transport](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/server.cpp),
 [legacy message declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/Mumble.proto),
 and [embedded voice client](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-mumble/src/MumbleClient.cpp).
