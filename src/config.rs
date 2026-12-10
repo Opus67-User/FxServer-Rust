@@ -161,7 +161,8 @@ impl StartupState {
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
-            b"sv_enhancedhostsupport"
+            b"sv_scripthookallowed"
+            | b"sv_enhancedhostsupport"
             | b"sv_enforcesteamauth"
             | b"sv_statebagstrictmode"
             | b"resources_usesystemchat"
@@ -517,7 +518,6 @@ impl ServerConfig {
                     "onesync_enabled",
                     if self.local_onesync { "true" } else { "false" },
                 ),
-                ("sv_scripthookallowed", "false"),
                 ("sv_enforcesteamauth", "false"),
             ] {
                 variables.insert(name.into(), value.into());
@@ -529,8 +529,10 @@ impl ServerConfig {
                 self.local_onesync_population.to_string(),
             );
         }
-        let enhanced = console_bool(&variables["sv_enhancedhostsupport"]);
-        variables.insert("sv_enhancedhostsupport".into(), enhanced.to_string());
+        for name in ["sv_enhancedhostsupport", "sv_scripthookallowed"] {
+            let value = console_bool(&variables[name]);
+            variables.insert(name.into(), value.to_string());
+        }
         let pure = console_decimal(variables["sv_purelevel"].as_bytes()).unwrap_or_default();
         variables.insert("sv_purelevel".into(), pure.to_string());
         let value = console_bool(&variables["sv_enforcesteamauth"]);
