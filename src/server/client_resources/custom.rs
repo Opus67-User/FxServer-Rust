@@ -15,6 +15,8 @@ use crate::{resources::ResourceDefinition, scripting::manifest};
 
 use super::{ARCHIVE_NAME, PISTOL_RESOURCE, SPAWN_RESOURCE, package, sha1_hex};
 
+mod index;
+
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_FILES: usize = 4096;
@@ -25,6 +27,7 @@ pub(crate) struct CustomResources {
     packages: Vec<(String, Arc<Resource>)>,
     streams: BTreeMap<String, Arc<Streams>>,
     stream_revision: u64,
+    stream_index_root: Option<Arc<Path>>,
 }
 
 struct Resource {
@@ -41,6 +44,7 @@ struct Streams {
 
 #[derive(Clone)]
 struct StreamFile {
+    relative_path: PathBuf,
     bytes: Bytes,
     hash: String,
     header: Option<ResourceHeader>,
@@ -54,6 +58,13 @@ struct ResourceHeader {
 }
 
 impl CustomResources {
+    pub(crate) fn new(server_root: &Path) -> Self {
+        Self {
+            stream_index_root: Some(Arc::from(server_root)),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn start(&mut self, name: &str, definition: &ResourceDefinition) -> Result<()> {
         if matches!(
             name,
@@ -66,8 +77,14 @@ impl CustomResources {
             .streams
             .get(name)
             .map_or_else(Streams::default, |files| files.as_ref().clone());
-        let (resource, streams) = build(name, definition, streams, self.remaining())
-            .with_context(|| format!("could not package client resource {name:?}"))?;
+        let (resource, streams) = build(
+            name,
+            definition,
+            streams,
+            self.remaining(),
+            self.stream_index_root.as_deref(),
+        )
+        .with_context(|| format!("could not package client resource {name:?}"))?;
         self.packages.push((name.to_owned(), Arc::new(resource)));
         if !streams.entries.is_empty() {
             self.streams.insert(name.to_owned(), Arc::new(streams));
@@ -150,11 +167,19 @@ fn build(
     definition: &ResourceDefinition,
     mut streams: Streams,
     budget: usize,
+    index_root: Option<&Path>,
 ) -> Result<(Resource, Streams)> {
     let root = &definition.root;
     let mut remaining = budget;
     let mut candidates = Vec::new();
-    find_streams(root, &root.join("stream"), 0, &mut candidates)?;
+    let mut snapshot_paths = Vec::new();
+    find_streams(
+        root,
+        &root.join("stream"),
+        0,
+        &mut candidates,
+        &mut snapshot_paths,
+    )?;
     let client_files = [
         b"file".as_slice(),
         b"client_script",
@@ -162,22 +187,35 @@ fn build(
         b"map",
     ];
     candidates.sort();
-    let mut stream_names = BTreeSet::new();
-    let mut stream_configuration = BTreeMap::new();
-    for path in candidates {
-        let file = stream_name(&path)?;
-        ensure!(
-            stream_names.insert(file.to_ascii_lowercase()),
-            "duplicate stream file {file:?}"
-        );
-        if !streams.entries.contains_key(file) {
-            ensure!(streams.entries.len() < MAX_FILES, "too many stream files");
-            let entry = StreamFile::read(root, &path, &mut remaining)?;
-            streams.file_bytes += entry.bytes.len();
-            streams.entries.insert(file.to_owned(), entry);
-        }
-        stream_configuration.insert(file.to_owned(), streams.entries[file].configuration());
-    }
+    snapshot_paths.sort();
+    let index = index_root.and_then(|server_root| index::Location::new(server_root, root));
+    let snapshot = index
+        .as_ref()
+        .and_then(|_| index::Snapshot::read(root, &snapshot_paths).ok());
+    let warm = index
+        .as_ref()
+        .zip(snapshot.as_ref())
+        .and_then(|(location, snapshot)| location.load(snapshot).ok())
+        .and_then(|paths| restore_streams(root, &paths, &streams, remaining).ok());
+    let (stream_configuration, refresh_index) =
+        if let Some((restored, configuration, budget)) = warm {
+            streams = restored;
+            remaining = budget;
+            (configuration, false)
+        } else {
+            let mut stream_names = BTreeSet::new();
+            let mut configuration = BTreeMap::new();
+            for path in candidates {
+                let file = stream_name(&path)?;
+                ensure!(
+                    stream_names.insert(file.to_ascii_lowercase()),
+                    "duplicate stream file {file:?}"
+                );
+                let entry = stream_entry(root, &path, file, &mut streams, &mut remaining)?;
+                configuration.insert(file.to_owned(), entry.configuration());
+            }
+            (configuration, true)
+        };
     let archive_budget = remaining;
 
     let manifest = if definition.metadata.entries(b"is_cfxv2").is_empty() {
@@ -218,6 +256,11 @@ fn build(
             .iter()
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
     );
+    if refresh_index && let Some((location, snapshot)) = index.zip(snapshot) {
+        let paths = streams.entries.values().map(|file| &file.relative_path);
+        location.save(snapshot, paths).ok();
+    }
+
     Ok((
         Resource {
             archive,
@@ -232,11 +275,50 @@ fn build(
     ))
 }
 
+fn restore_streams(
+    root: &Path,
+    paths: &[PathBuf],
+    startup: &Streams,
+    mut remaining: usize,
+) -> Result<(Streams, BTreeMap<String, Value>, usize)> {
+    let mut streams = startup.clone();
+    let mut configuration = BTreeMap::new();
+    for path in paths {
+        ensure!(path.is_relative(), "stream cache path must be relative");
+        let path = root.join(path);
+        let name = stream_name(&path)?;
+        checked_open(root, &path)?;
+        let entry = stream_entry(root, &path, name, &mut streams, &mut remaining)?;
+        configuration.insert(name.to_owned(), entry.configuration());
+    }
+    Ok((streams, configuration, remaining))
+}
+
+fn stream_entry<'a>(
+    root: &Path,
+    path: &Path,
+    name: &str,
+    streams: &'a mut Streams,
+    remaining: &mut usize,
+) -> Result<&'a StreamFile> {
+    let count = streams.entries.len();
+    match streams.entries.entry(name.to_owned()) {
+        std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            ensure!(count < MAX_FILES, "too many stream files");
+            let file = StreamFile::read(root, path, remaining)?;
+            streams.file_bytes += file.bytes.len();
+            Ok(entry.insert(file))
+        }
+    }
+}
+
 fn find_streams(
     root: &Path,
     directory: &Path,
     depth: usize,
     streams: &mut Vec<PathBuf>,
+    snapshot: &mut Vec<PathBuf>,
 ) -> Result<()> {
     ensure!(depth <= MAX_DEPTH, "stream path is too deep");
     let metadata = match fs::symlink_metadata(directory) {
@@ -258,10 +340,15 @@ fn find_streams(
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() {
-            find_streams(root, &path, depth + 1, streams)?;
-        } else if kind.is_file() && stream_extension(&path) {
-            ensure!(streams.len() < MAX_FILES, "too many stream files");
-            streams.push(path);
+            find_streams(root, &path, depth + 1, streams, snapshot)?;
+        } else if kind.is_file() {
+            if snapshot.len() <= index::MAX_SNAPSHOT_FILES {
+                snapshot.push(path.clone());
+            }
+            if stream_extension(&path) {
+                ensure!(streams.len() < MAX_FILES, "too many stream files");
+                streams.push(path);
+            }
         }
     }
     Ok(())
@@ -333,6 +420,7 @@ impl StreamFile {
             Err(error) => return Err(error.into()),
         };
         Ok(Self {
+            relative_path: path.strip_prefix(root)?.to_path_buf(),
             hash: sha1_hex(&bytes),
             bytes: Bytes::from(bytes),
             header,

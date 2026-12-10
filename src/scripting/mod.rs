@@ -237,7 +237,7 @@ impl ScriptResources {
         Self {
             lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
-            client_packages: RefCell::default(),
+            client_packages: RefCell::new(CustomResources::new(&config.server_root)),
             snapshot: RefCell::default(),
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),

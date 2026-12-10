@@ -632,11 +632,27 @@ missing files and resources, a raw header companion, and late registration.
 Stock caught the errors with `pcall`. Rust exercised the same calls through
 separate console handlers and compared the native error text.
 The Rust test verifies the exact bytes for each successful download. The
-stock file filter transforms the response bodies. On a stock warm start,
-`resource.sfl` reloads the previous startup registrations into the advertised
-stream list. Rust rebuilds its stream list in memory on each start. The
-late registration stayed out of the stock configuration on both runs.
+stock file filter transforms the response bodies.
 [Lua records](../tests/fixtures/resource-asset/stock.log) · [Cold and warm HTTP records](../tests/fixtures/resource-asset/stock-http.json)
+
+A follow-up on Windows matched 32 ordered authenticated HTTP records
+between FXServer 38781 and Rust. The cold start advertised only the
+colliding stream basename. After an in-process stop and start and after a
+full process restart, the configuration also advertised the three other
+startup registrations with matching hashes, sizes, and header fields.
+The late registration was downloadable until resource stop and stayed
+outside the advertised list. Changing the file under `stream/` restored
+the cold listing on the next start. Starting again with the rebuilt
+index restored the warm listing.
+[Ordered HTTP records](../tests/fixtures/resource-asset/warm-index-http.jsonl)
+
+Rust keeps its own index under `.fxserver-stream-index-v1` in the server
+configuration directory. It records startup asset paths and the stream
+directory snapshot, reopens assets within the resource root, and computes
+metadata from the current bytes. A missing, stale, or unreadable index
+causes a fresh scan. Stock uses `resource.sfl` and may retain previous
+metadata if only the contents of a manually registered file outside
+`stream/` change.
 
 Run `cargo test --locked --test native_startup registers_streamed_assets_through_named_and_hash_natives`.
 To repeat the stock capture, use the same resource files and binary inputs
@@ -647,7 +663,12 @@ loopback HTTP session using protocol 12 and game build 3889, send its token as
 `X-CitizenFX-Token`, and query `getConfiguration` with `resources=asset_probe`.
 Check the file routes, run `asset_register_late`, and repeat the queries
 before and after `stop asset_probe`. For the warm run, start the resource
-again with the original fixture and cache.
+again with the original fixture and cache, then restart the server with
+the same configuration and cache. Replace `stream/collide.ytd` with the
+literal bytes `new physical stream file` while the resource is stopped,
+then start it twice, stopping it between starts. Compare the
+`getConfiguration` stream map and the status and byte count from each
+download.
 
 ## Live comparison on Windows
 

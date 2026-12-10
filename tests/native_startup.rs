@@ -1272,6 +1272,61 @@ fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
     download("same.raw", None)?;
     download("late.bin", None)?;
     assert_eq!(Value::Array(downloads), stock["downloads"]);
+
+    let wait_for_configuration = |expected: &Value| -> Result<()> {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        loop {
+            let (status, body) = request_http(
+                address,
+                "POST",
+                "/client",
+                &headers,
+                "method=getConfiguration&resources=asset_probe",
+            )?;
+            let body: Value = serde_json::from_slice(&body)?;
+            if body["resources"][0]["name"] == "asset_probe" {
+                assert_eq!(
+                    serde_json::json!({
+                        "status": status,
+                        "streamFiles": body["resources"][0]["streamFiles"],
+                    }),
+                    *expected,
+                );
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "asset resource did not restart");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    writeln!(input, "start asset_probe")?;
+    wait_for_configuration(&stock["warm"]["config"])?;
+    assert_eq!(get_file("late.bin")?.0, 404);
+    writeln!(input, "asset_register_late")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    while get_file("late.bin")?.0 != 200 {
+        ensure!(
+            Instant::now() < deadline,
+            "late asset did not become available"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(client_configuration()?, stock["warm"]["late_config"]);
+
+    writeln!(input, "stop asset_probe")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    while get_file("same.raw")?.0 != 404 {
+        ensure!(
+            Instant::now() < deadline,
+            "asset was still available after stop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(
+        resource.join("stream/collide.ytd"),
+        b"new physical stream file",
+    )?;
+    writeln!(input, "start asset_probe")?;
+    wait_for_configuration(&stock["cold"]["config"])?;
     Ok(())
 }
 
