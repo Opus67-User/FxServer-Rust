@@ -93,6 +93,9 @@ impl<'a> GameEvent<'a> {
     }
 
     pub(in crate::server) fn enabled(&self, state: Option<&StartupState>) -> bool {
+        if state.is_some_and(|state| state.game_event_blocked(self.name)) {
+            return false;
+        }
         let (convar, default) = match self.name {
             "NETWORK_PLAY_SOUND_EVENT" => (b"sv_enablenetworkedsounds".as_slice(), true),
             "REQUEST_PHONE_EXPLOSION_EVENT" => {

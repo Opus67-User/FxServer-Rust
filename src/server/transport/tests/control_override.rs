@@ -190,6 +190,9 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
         ("SCRIPT_ENTITY_STATE_CHANGE_EVENT", "off", false),
         ("NETWORK_PLAY_SOUND_EVENT", "on", true),
         ("SCRIPT_ENTITY_STATE_CHANGE_EVENT", "on", true),
+        ("NETWORK_PLAY_SOUND_EVENT", "block", false),
+        ("SCRIPT_ENTITY_STATE_CHANGE_EVENT", "block", true),
+        ("NETWORK_PLAY_SOUND_EVENT", "unblock", true),
     ]
     .into_iter()
     .enumerate()
