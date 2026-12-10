@@ -15,3 +15,4 @@ source of truth for active work. Read it before picking a task from
 | Compare built-in Mumble voice with stock | 5k7Line | Codex voice | codex/voice-parity-live | In progress | 2026-12-10 | Live Mumble proximity, whispers, listeners, UDP media and external-server coexistence. |
 | Compare GTA V network array updates with stock clients | 5k7Line | Codex arrays | codex/array-parity-live | In progress | 2026-12-10 | GTA V synchronized array handlers, real-client observations and evidence. |
 | Compare OneSync game-event routing policies | 5k7Line | Codex | codex/game-event-policies | In progress | 2026-12-10 | Stock comparison for benign V2 sound and script state routing, existing synchronized scene and request-control tests, and game-event coverage notes. |
+| Optimize clothing pack streaming startup | Repository requester | Codex | Pandateam/stream-pack | In progress | 2026-12-10 | Measure and optimize streaming cache preparation and startup for large asset packs. |
