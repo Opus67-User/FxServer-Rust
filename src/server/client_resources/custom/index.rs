@@ -114,6 +114,21 @@ impl Location {
 }
 
 impl Snapshot {
+    pub(super) fn buckets(&self) -> [Self; super::packed::BUCKETS] {
+        let mut groups = std::array::from_fn(|_| Self(Vec::new()));
+        for entry in &self.0 {
+            let path = &entry.0;
+            if super::stream_extension(path)
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.as_encoded_bytes().eq_ignore_ascii_case(b"stream_raw"))
+            {
+                groups[super::packed::bucket(path)].0.push(entry.clone());
+            }
+        }
+        groups
+    }
+
     pub(super) fn stream_lengths(&self) -> std::collections::BTreeMap<&Path, u64> {
         self.0
             .iter()
@@ -132,5 +147,44 @@ impl Snapshot {
 
     pub(super) fn from_entries(entries: Vec<(PathBuf, u64, SystemTime)>) -> Self {
         Self(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn sidecar_edits_only_invalidate_the_owning_pack_bucket() {
+        let asset = PathBuf::from("stream/a/clothes.v1.ytd");
+        let sidecar = PathBuf::from("stream/a/clothes.v1.ytd.stream_raw");
+        let other = PathBuf::from("stream/b/boots.ydd");
+        let make = |sidecar_secs, preview_secs| {
+            Snapshot::from_entries(vec![
+                (asset.clone(), 32, SystemTime::UNIX_EPOCH),
+                (
+                    sidecar.clone(),
+                    16,
+                    SystemTime::UNIX_EPOCH + Duration::from_secs(sidecar_secs),
+                ),
+                (other.clone(), 32, SystemTime::UNIX_EPOCH),
+                (
+                    "stream/preview.png".into(),
+                    64,
+                    SystemTime::UNIX_EPOCH + Duration::from_secs(preview_secs),
+                ),
+            ])
+            .buckets()
+        };
+        let initial = make(0, 0);
+        assert!(initial == make(0, 1));
+        let changed = make(1, 0);
+        let owner = super::super::packed::bucket(&asset);
+        assert_eq!(owner, super::super::packed::bucket(&sidecar));
+        assert_ne!(owner, super::super::packed::bucket(&other));
+        for (index, (before, after)) in initial.iter().zip(&changed).enumerate() {
+            assert_eq!(before != after, index == owner);
+        }
     }
 }

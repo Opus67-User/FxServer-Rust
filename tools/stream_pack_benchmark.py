@@ -36,7 +36,7 @@ def request_bytes(connection, method, path, body=None, headers=None):
     return content
 
 
-def trial(binary, directory, root, files, verify):
+def trial(binary, directory, root, files, verify, startup_timeout=600):
     config = directory / "server.toml"
     config.write_text(
         'bind="127.0.0.1:0"\nlocal_game=true\nresources_dir='
@@ -60,9 +60,12 @@ def trial(binary, directory, root, files, verify):
         reader.start()
         connection = None
         try:
-            port = listening.get(timeout=180)
+            try:
+                port = listening.get(timeout=startup_timeout)
+            except queue.Empty:
+                return {"startup_failed": True, "timeout": True, "elapsed_s": time.perf_counter() - start}
             if port is None:
-                return {"startup_failed": True, "exit": server.wait()}
+                return {"startup_failed": True, "exit": server.wait(), "elapsed_s": time.perf_counter() - start}
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
             active = json.loads(request_bytes(connection, "GET", "/info.json"))["resources"]
             ready = time.perf_counter() - start
@@ -117,8 +120,12 @@ def main():
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--resources", nargs="+", required=True)
     parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument("--startup-timeout", type=int, default=600,
+                        help="seconds to wait for the HTTP listener (default: 600)")
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
+    if args.startup_timeout <= 0 or args.trials <= 0:
+        parser.error("--startup-timeout and --trials must be positive")
     root = args.resource_root.resolve(strict=True)
     binaries = [p.resolve(strict=True) for p in args.binaries]
     files = sources(root, args.resources)
@@ -127,7 +134,7 @@ def main():
         for binary in binaries if run % 2 == 0 else reversed(binaries):
             with tempfile.TemporaryDirectory() as temp:
                 for stage in ("cold", "warm"):
-                    row = trial(binary, Path(temp), root, files, args.verify and run == 0 and stage == "warm")
+                    row = trial(binary, Path(temp), root, files, args.verify and run == 0 and stage == "warm", args.startup_timeout)
                     row.update(build=binary.stem, trial=run + 1, stage=stage)
                     print(json.dumps(row), flush=True)
                     rows.append(row)

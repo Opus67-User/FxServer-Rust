@@ -101,9 +101,65 @@ pub(super) fn prepare(
         return Ok(Packed::new());
     }
     ensure!(size <= MAX_PACK_BYTES, "stream pack exceeds disk budget");
-    let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
     let path = location.pack_path()?;
-    if let Ok(packed) = load(root, candidates, &path, &key, size) {
+    if size < 256 * 1024 * 1024 || candidates.len() < BUCKETS {
+        return prepare_file(root, candidates, snapshot, &path, size);
+    }
+    if path
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() >= size)
+    {
+        let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
+        if let Ok(legacy) = load(root, candidates, &path, &key, size) {
+            return Ok(legacy);
+        }
+    }
+    let mut groups: [Vec<PathBuf>; BUCKETS] = std::array::from_fn(|_| Vec::new());
+    for candidate in candidates {
+        groups[bucket(candidate)].push(candidate.clone());
+    }
+    let mut result = Packed::new();
+    for (number, (paths, snapshot)) in groups.into_iter().zip(snapshot.buckets()).enumerate() {
+        if paths.is_empty() {
+            continue;
+        }
+        let file = if number == 0 {
+            path.clone()
+        } else {
+            path.with_extension(format!("pack-{number}"))
+        };
+        result.append(&mut prepare_file(
+            root,
+            &paths,
+            &snapshot,
+            &file,
+            snapshot.stream_size()?,
+        )?);
+    }
+    Ok(result)
+}
+
+pub(super) const BUCKETS: usize = 16;
+
+pub(super) fn bucket(path: &Path) -> usize {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let asset = name.strip_suffix(".stream_raw").unwrap_or(&name);
+    crc32fast::hash(asset.as_bytes()) as usize % BUCKETS
+}
+
+fn prepare_file(
+    root: &Path,
+    candidates: &[PathBuf],
+    snapshot: &index::Snapshot,
+    path: &Path,
+    size: u64,
+) -> Result<Packed> {
+    let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
+    if let Ok(packed) = load(root, candidates, path, &key, size) {
         return Ok(packed);
     }
     let mut temporary =
@@ -156,7 +212,7 @@ pub(super) fn prepare(
     temporary.write_all(&encoded)?;
     temporary.write_all(&(encoded.len() as u64).to_le_bytes())?;
     temporary.write_all(key.as_bytes())?;
-    let file = temporary.persist(&path)?;
+    let file = temporary.persist(path)?;
     entries(root, candidates, file, table, size)
 }
 
