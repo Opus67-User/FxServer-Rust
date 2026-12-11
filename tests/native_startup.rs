@@ -43,6 +43,16 @@ fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_nested_json_nonfinite_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-nonfinite.toml",
+        "JSON-NONFINITE|",
+        include_str!("fixtures/json_nonfinite_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stable_stock_json_layout_and_keeps_rust_precedence() -> Result<()> {
     let rust_capture = include_str!("fixtures/json_layout_probe/rust.records");
     let expected = rust_capture.split("\n\n").next().unwrap();

@@ -1,7 +1,10 @@
 use super::natives::vectors::Vector;
 use mlua::{Error, Function, Lua, Result, Table, Value, Variadic};
-use serde_json::Value as Json;
-use std::{collections::HashSet, rc::Rc};
+use serde_json::{Value as Json, value::RawValue};
+use std::{
+    collections::{BTreeMap, HashSet},
+    rc::Rc,
+};
 
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 64;
@@ -144,7 +147,18 @@ fn decode(
         b"-Infinity" | b"-Inf" => Value::Number(f64::NEG_INFINITY),
         _ => match parse_json(input) {
             Ok(value) => decode_value(lua, value, &null, metas, 0)?,
-            Err(error) => return decode_error(lua, input, error),
+            Err(error) => {
+                let Some(numbers) = NonFiniteNumbers::scan(input) else {
+                    return decode_error(lua, input, error);
+                };
+                let normalized = remove_trailing_commas(&numbers.normalized);
+                if let Err(error) = serde_json::from_slice::<Json>(&normalized) {
+                    return decode_error_at(lua, &normalized, error, numbers.partial);
+                }
+                let raw: &RawValue =
+                    serde_json::from_slice(&normalized).map_err(Error::external)?;
+                numbers.decode(lua, raw, &normalized, &null, metas, 0)?
+            }
         },
     };
     Ok(Variadic::from(vec![
@@ -159,6 +173,10 @@ fn parse_json(input: &[u8]) -> serde_json::Result<Json> {
         return first;
     }
 
+    serde_json::from_slice(&remove_trailing_commas(input))
+}
+
+fn remove_trailing_commas(input: &[u8]) -> Vec<u8> {
     let mut normalized = input.to_vec();
     let mut quoted = false;
     let mut escaped = false;
@@ -191,7 +209,147 @@ fn parse_json(input: &[u8]) -> serde_json::Result<Json> {
         quoted = byte == b'"';
         previous = Some(index);
     }
-    serde_json::from_slice(&normalized)
+    normalized
+}
+
+struct NonFiniteNumbers {
+    normalized: Vec<u8>,
+    values: BTreeMap<usize, f64>,
+    partial: Option<(usize, usize)>,
+}
+
+impl NonFiniteNumbers {
+    fn scan(input: &[u8]) -> Option<Self> {
+        let mut result = None;
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut previous = None;
+        let mut offset = 0;
+        while let Some(&byte) = input.get(offset) {
+            if quoted {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    quoted = false;
+                    previous = Some(byte);
+                }
+            } else if !byte.is_ascii_whitespace() {
+                if matches!(previous, None | Some(b'[' | b',' | b':'))
+                    && let Some(number) = non_finite_token(&input[offset..])
+                {
+                    let numbers = result.get_or_insert_with(|| Self {
+                        normalized: input.to_vec(),
+                        values: BTreeMap::new(),
+                        partial: None,
+                    });
+                    match number {
+                        Ok((length, value)) => {
+                            numbers.normalized[offset] = b'0';
+                            numbers.normalized[offset + 1..offset + length].fill(b' ');
+                            numbers.values.insert(offset, value);
+                            offset += length;
+                            previous = Some(b'0');
+                            continue;
+                        }
+                        Err(length) => {
+                            numbers.normalized[offset] = b'?';
+                            numbers.partial = Some((offset, offset + length));
+                            break;
+                        }
+                    }
+                }
+                quoted = byte == b'"';
+                previous = Some(byte);
+            }
+            offset += 1;
+        }
+        result
+    }
+
+    fn decode(
+        &self,
+        lua: &Lua,
+        raw: &RawValue,
+        input: &[u8],
+        null: &Value,
+        metas: (&Table, &Table),
+        depth: usize,
+    ) -> Result<Value> {
+        if depth >= MAX_DEPTH {
+            return Err(Error::runtime("maximum table nesting depth exceeded"));
+        }
+        let text = raw.get();
+        let start = text.as_ptr() as usize - input.as_ptr() as usize;
+        if let Some(&number) = self.values.get(&start) {
+            return Ok(Value::Number(number));
+        }
+        if self
+            .values
+            .range(start..start + text.len())
+            .next()
+            .is_none()
+        {
+            let value = serde_json::from_str(text).map_err(Error::external)?;
+            return decode_value(lua, value, null, metas, depth);
+        }
+        if text.starts_with('[') {
+            let entries: Vec<&RawValue> = serde_json::from_str(text).map_err(Error::external)?;
+            let table = lua.create_table_with_capacity(entries.len(), 0)?;
+            for (index, value) in entries.into_iter().enumerate() {
+                table.raw_set(
+                    index + 1,
+                    self.decode(lua, value, input, null, metas, depth + 1)?,
+                )?;
+            }
+            set_metatable(&table, Some(metas.1))?;
+            Ok(Value::Table(table))
+        } else {
+            let entries: BTreeMap<String, &RawValue> =
+                serde_json::from_str(text).map_err(Error::external)?;
+            let table = lua.create_table_with_capacity(0, entries.len())?;
+            for (key, value) in entries {
+                table.raw_set(key, self.decode(lua, value, input, null, metas, depth + 1)?)?;
+            }
+            set_metatable(&table, Some(metas.0))?;
+            Ok(Value::Table(table))
+        }
+    }
+}
+
+fn non_finite_token(input: &[u8]) -> Option<std::result::Result<(usize, f64), usize>> {
+    let unsigned = input.strip_prefix(b"-").unwrap_or(input);
+    let sign_length = input.len() - unsigned.len();
+    let (token, value): (&[u8], f64) = match unsigned.first()? {
+        b'N' => (b"NaN", f64::NAN),
+        b'I' => {
+            let token: &[u8] = if unsigned.starts_with(b"Infi") {
+                b"Infinity"
+            } else {
+                b"Inf"
+            };
+            (
+                token,
+                if sign_length == 0 {
+                    f64::INFINITY
+                } else {
+                    f64::NEG_INFINITY
+                },
+            )
+        }
+        _ => return None,
+    };
+    let matched = unsigned
+        .iter()
+        .zip(token)
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some(if matched == token.len() {
+        Ok((sign_length + matched, value))
+    } else {
+        Err(sign_length + matched)
+    })
 }
 
 fn decode_metatable<'a>(value: Option<&'a Value>, default: &'a Table) -> Result<&'a Table> {
@@ -249,12 +407,21 @@ fn decode_value(
 }
 
 fn decode_error(lua: &Lua, input: &[u8], error: serde_json::Error) -> Result<Variadic<Value>> {
+    decode_error_at(lua, input, error, None)
+}
+
+fn decode_error_at(
+    lua: &Lua,
+    input: &[u8],
+    error: serde_json::Error,
+    partial: Option<(usize, usize)>,
+) -> Result<Variadic<Value>> {
     let line_start: usize = input
         .split_inclusive(|byte| *byte == b'\n')
         .take(error.line().saturating_sub(1))
         .map(<[u8]>::len)
         .sum();
-    let offset = if error.is_eof() {
+    let mut offset = if error.is_eof() {
         input.len()
     } else {
         (line_start + error.column().saturating_sub(1)).min(input.len())
@@ -275,6 +442,12 @@ fn decode_error(lua: &Lua, input: &[u8], error: serde_json::Error) -> Result<Var
     let description = detail
         .split_once(" at line ")
         .map_or(detail.as_str(), |(text, _)| text);
+    if let Some((start, end)) = partial
+        && start == offset
+        && description == "expected value"
+    {
+        offset = end;
+    }
     let message = if input.trim_ascii().is_empty() {
         "The document is empty."
     } else {

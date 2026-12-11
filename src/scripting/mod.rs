@@ -966,6 +966,14 @@ assert(pcall == nil and xpcall == nil and debug == nil)
                 "json.encode(setmetatable({x = 1}, {__jsonorder = false}))",
                 "Invalid __jsonorder result",
             ),
+            (
+                "json.decode(string.rep('[', 64) .. 'NaN' .. string.rep(']', 64))",
+                "maximum table nesting depth exceeded",
+            ),
+            (
+                "json.decode('[NaN]' .. string.rep(' ', 1024 * 1024))",
+                "JSON input exceeds the byte limit",
+            ),
         ] {
             let error = lua.load(script).exec().unwrap_err();
             assert!(error.to_string().contains(message));
@@ -988,6 +996,10 @@ assert(pcall == nil and xpcall == nil and debug == nil)
                 .to_string()
                 .contains("JSON output exceeds the byte limit")
         );
+        lua.load(
+            "local t = json.decode('[0,NaN,0]'); assert(t[1] == 0 and t[2] ~= t[2] and t[3] == 0)",
+        )
+        .exec()?;
         Ok(())
     }
 

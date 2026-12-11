@@ -255,8 +255,7 @@ local stock server's resources and run `ensure vectorarray_probe`. Capture
 the `VECTORARRAY|` lines through `complete` and compare them with
 `cargo run --locked -- tests/cfxlua-vectorarray.toml`. The startup regression
 `cargo test --locked --test native_startup matches_stock_json_vector_array_records`
-uses the captured stock output. Module-wide options and nested
-non-finite decoding remain open.
+uses the captured stock output. Module-wide options remain open.
 [Pinned option parser](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.cpp#L640-L657) · [Pinned vector writer](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.hpp#L888-L916)
 
 Twelve key-order records bring the Windows build 38781 comparison to
@@ -300,10 +299,28 @@ before this change and 11 of 23 after it.
 The Rust implementation caps JSON input and encoded output at 1 MiB,
 limits object conversion work, bounds nesting, and rejects table
 finalizers on JSON metatables. Remaining differences include global
-options, nested
-non-finite numbers, invalid UTF-8 on decode, and the full RapidJSON error
+options, invalid UTF-8 on decode, and the full RapidJSON error
 catalog. Unsorted object ordering depends on Lua table iteration.
 [Lua probe](../tests/fixtures/cfxlua_json_probe/probe.lua) · [Stock records](../tests/fixtures/cfxlua_json_probe/stock.records)
+
+### Nested non-finite JSON numbers
+
+Two fresh Windows FXServer 38781 launches returned identical records for
+the [shared Lua probe](../tests/fixtures/json_nonfinite_probe/). Before the
+change Rust matched one of 16 observations. Two fresh corrected Rust
+launches matched all 16. The successful cases compare the Lua float
+type and numeric classification of `NaN`, signed NaN, `Infinity`,
+`-Infinity`, and the short infinity spellings. They also cover nested
+tables, offsets, NUL termination, duplicate keys, strings, null
+substitution, and trailing commas. Six invalid inputs compare Lua return
+counts, error text and byte positions.
+
+The decoder preserves token byte positions in its temporary JSON buffer.
+It restores non-finite values by the original offset of each parsed
+number. The local regression also exercises the existing JSON input and
+nesting limits. Run
+`cargo test --locked --test native_startup matches_stock_nested_json_nonfinite_records`.
+[Stock records](../tests/fixtures/json_nonfinite_probe/stock.records)
 
 ## Bundled system resources
 
