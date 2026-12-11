@@ -22,7 +22,11 @@ const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
 const PROXY_IP_RANGES: &str = "sv_proxyipranges";
 const DEFAULT_PROXY_IP_RANGES: &str = "10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12";
+const ENTITY_LOCKDOWN: &str = "sv_entitylockdown";
 const REQUEST_PARANOIA: &str = "sv_requestparanoia";
+const CLIENT_ENDPOINTS: &str = "sv_endpoints";
+const MAX_CLIENT_ENDPOINT_REQUEST_SIZE: &str = "sv_maxclientendpointrequestsize";
+const DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE: i32 = 100 * 1024;
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
 const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
     ("sv_enablenetworkedsounds", true),
@@ -47,6 +51,44 @@ pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
 ];
 
 pub(crate) type SharedStartupState = Arc<RwLock<StartupState>>;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum EntityLockdown {
+    #[default]
+    Inactive,
+    Strict,
+    Relaxed,
+    NoDummy,
+}
+
+impl EntityLockdown {
+    pub(crate) fn from_bucket_mode(value: &[u8]) -> Option<Self> {
+        match value {
+            b"inactive" => Some(Self::Inactive),
+            b"strict" => Some(Self::Strict),
+            b"relaxed" => Some(Self::Relaxed),
+            b"no_dummy" => Some(Self::NoDummy),
+            _ => None,
+        }
+    }
+
+    fn from_convar(value: &[u8]) -> Option<Self> {
+        let value = value.split(|&byte| byte == 0).next()?.to_ascii_lowercase();
+        match value.as_slice() {
+            b"false" | b"off" => Some(Self::Inactive),
+            value => Self::from_bucket_mode(value),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Inactive => "inactive",
+            Self::Strict => "strict",
+            Self::Relaxed => "relaxed",
+            Self::NoDummy => "no_dummy",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ConvarMode {
@@ -163,10 +205,26 @@ impl StartupState {
         self.convar(LATENT_EVENTS_ENABLED.as_bytes()) == Some(b"true")
     }
 
+    pub(crate) fn entity_lockdown(&self) -> EntityLockdown {
+        self.convar(ENTITY_LOCKDOWN.as_bytes())
+            .and_then(EntityLockdown::from_bucket_mode)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn request_paranoia(&self) -> i32 {
         self.convar(REQUEST_PARANOIA.as_bytes())
             .and_then(console_decimal)
             .unwrap_or_default()
+    }
+
+    pub(crate) fn client_endpoints(&self) -> &[u8] {
+        self.convar(CLIENT_ENDPOINTS.as_bytes()).unwrap_or_default()
+    }
+
+    pub(crate) fn max_client_endpoint_request_size(&self) -> usize {
+        self.convar(MAX_CLIENT_ENDPOINT_REQUEST_SIZE.as_bytes())
+            .and_then(console_decimal)
+            .unwrap_or(DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE) as usize
     }
 
     pub(crate) fn is_status_proxy(&self, address: IpAddr) -> bool {
@@ -191,7 +249,10 @@ impl StartupState {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
-            b"sv_purelevel" => console_decimal(value)?.to_string().into_bytes(),
+            b"sv_purelevel" | b"sv_maxclientendpointrequestsize" => {
+                console_decimal(value)?.to_string().into_bytes()
+            }
+            b"sv_entitylockdown" => EntityLockdown::from_convar(value)?.as_str().into(),
             b"sv_requestparanoia" => request_paranoia_setting(value)?.to_string().into_bytes(),
             b"sv_maxclients" => {
                 let clients = console_decimal(value)?;
@@ -532,6 +593,13 @@ impl ServerConfig {
                 .map(|(name, value)| (name.to_ascii_lowercase(), value.clone())),
         );
         variables.entry("sv_icon".into()).or_default();
+        variables.entry(CLIENT_ENDPOINTS.into()).or_default();
+        let request_size = variables
+            .entry(MAX_CLIENT_ENDPOINT_REQUEST_SIZE.into())
+            .or_default();
+        *request_size = console_decimal(request_size.as_bytes())
+            .unwrap_or(DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE)
+            .to_string();
         variables.insert("sv_hostname".into(), self.hostname.clone());
         variables.insert("sv_maxclients".into(), self.max_clients().to_string());
         for (name, value) in [("gametype", &self.gametype), ("mapname", &self.mapname)] {
@@ -568,6 +636,11 @@ impl ServerConfig {
         variables
             .entry(PROXY_IP_RANGES.into())
             .or_insert_with(|| DEFAULT_PROXY_IP_RANGES.into());
+        let lockdown = variables.entry(ENTITY_LOCKDOWN.into()).or_default();
+        *lockdown = EntityLockdown::from_convar(lockdown.as_bytes())
+            .unwrap_or_default()
+            .as_str()
+            .into();
         let paranoia = variables.entry(REQUEST_PARANOIA.into()).or_default();
         *paranoia = request_paranoia_setting(paranoia.as_bytes())
             .unwrap_or_default()

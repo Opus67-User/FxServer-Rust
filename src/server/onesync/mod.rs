@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::Result;
 
-use crate::config::{OneSyncSettings, SharedStartupState};
+use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 
 use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
@@ -41,6 +41,7 @@ pub(super) struct OneSync {
     population: Option<population::Population>,
     player_capacity: u16,
     state_bag_ingress: StateBagIngress,
+    state: SharedStartupState,
     extended_ids: bool,
     game_build: u16,
     last_scene_denial: Option<std::time::Instant>,
@@ -68,7 +69,8 @@ impl OneSync {
             replication,
             population: settings.population.then(population::Population::default),
             player_capacity,
-            state_bag_ingress: StateBagIngress::new(state),
+            state_bag_ingress: StateBagIngress::new(state.clone()),
+            state,
             extended_ids: settings.extended_ids,
             game_build,
             last_scene_denial: None,
@@ -85,6 +87,7 @@ impl OneSync {
         player_capacity: u16,
         extended_ids: bool,
     ) -> Self {
+        let state = StartupState::new(&crate::config::ServerConfig::default());
         Self {
             arrays: arrays::Arrays::default(),
             dictionary: Dictionary::for_test(),
@@ -92,9 +95,8 @@ impl OneSync {
             replication: Replication::new(extended_ids),
             population: None,
             player_capacity,
-            state_bag_ingress: StateBagIngress::new(crate::config::StartupState::new(
-                &crate::config::ServerConfig::default(),
-            )),
+            state_bag_ingress: StateBagIngress::new(state.clone()),
+            state,
             extended_ids,
             game_build: 3889,
             last_scene_denial: None,
@@ -107,7 +109,7 @@ impl OneSync {
     }
 
     pub(super) fn create_script_world(&mut self) -> ScriptWorld {
-        let world = ScriptWorld::with_object_ids(self.objects.clone());
+        let world = ScriptWorld::with_object_ids(self.objects.clone(), self.state.clone());
         self.replication.set_script_world(world.clone());
         world
     }
@@ -259,6 +261,9 @@ impl OneSync {
                     id,
                     filter,
                     setting(b"sv_filterRequestControlSettleTimer").unwrap_or(30000),
+                    config
+                        .map(StartupState::entity_lockdown)
+                        .unwrap_or_default(),
                 )
             })
     }

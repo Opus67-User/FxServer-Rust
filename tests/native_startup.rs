@@ -834,6 +834,71 @@ fn streams_connection_deferrals_and_releases_abandoned_requests() -> Result<()> 
 }
 
 #[test]
+fn client_endpoint_uses_live_endpoint_list_and_request_size_limit() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    fs::create_dir(directory.path().join("resources"))?;
+    let config = directory.path().join("server.toml");
+    fs::write(&config, "bind = '127.0.0.1:0'\nlocal_game = true\n")?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let post = |body: &str| request_http(address, "POST", "/client", "", body);
+    let (_, admitted) = post("method=initConnect&name=Endpoint+Probe&guid=42&protocol=12")?;
+    let admitted: Value = serde_json::from_slice(&admitted)?;
+    let token = admitted["token"].as_str().context("missing local token")?;
+    let query = format!("method=getEndpoints&token={token}");
+    assert_eq!(post(&query)?, (200, b"[]\r\n".to_vec()));
+
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    let wait_for_response = |body: &str, expected: &[u8]| -> Result<()> {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        loop {
+            let (status, response) = post(body)?;
+            assert_eq!(status, 200);
+            if response == expected {
+                return Ok(());
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "unexpected client response: {}",
+                String::from_utf8_lossy(&response)
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    writeln!(input, "sv_endpoints 192.0.2.10:30120")?;
+    wait_for_response(&query, b"[\"192.0.2.10:30120\"]\r\n")?;
+    writeln!(
+        input,
+        "set sv_endpoints \"192.0.2.12:30120  \t192.0.2.11:30121\""
+    )?;
+    let endpoints = b"[\"192.0.2.12:30120\",\"192.0.2.11:30121\"]\r\n";
+    wait_for_response(&query, endpoints)?;
+    assert_eq!(
+        post("method=getEndpoints&token=invalid")?,
+        (200, b"false\r\n".to_vec())
+    );
+
+    let limit = 128;
+    let at_limit = format!("{query}&pad={}", "x".repeat(limit - query.len() - 5));
+    let over_limit = format!("{at_limit}x");
+    assert_eq!(post(&over_limit)?, (200, endpoints.to_vec()));
+    writeln!(input, "sv_maxClientEndpointRequestSize {limit}")?;
+    wait_for_response(&over_limit, br#"{"error":"POST data too big"}"#)?;
+    assert_eq!(post(&at_limit)?, (200, endpoints.to_vec()));
+    Ok(())
+}
+
+#[test]
 fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     let digest = |bytes: &[u8]| -> String {
         Sha1::digest(bytes)

@@ -27,7 +27,6 @@ use super::{
     sessions::{ConnectingPlayerGuard, Sessions},
 };
 
-const MAX_REQUEST_BYTES: usize = 100 * 1024;
 const TOKEN_HEADER: &str = "x-citizenfx-token";
 const SESSION_UNAVAILABLE: &str =
     "FxServer-Rust detected your FiveM client, but game sessions are not available yet.";
@@ -83,7 +82,8 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
         .get::<mpsc::Sender<IncomingEvent>>()
         .cloned();
     let config_token = request.headers().get(TOKEN_HEADER).cloned();
-    let Ok(body) = to_bytes(request.into_body(), MAX_REQUEST_BYTES).await else {
+    let limit = StartupState::read(&state.startup).max_client_endpoint_request_size();
+    let Ok(body) = to_bytes(request.into_body(), limit).await else {
         return error("POST data too big").to_string().into_response();
     };
 
@@ -113,7 +113,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                     Some((sessions, ConnectInfo(peer)))
                         if sessions.authorizes_http(peer.ip(), token) =>
                     {
-                        json!([])
+                        configured_endpoints(&StartupState::read(&state.startup))
                     }
                     _ => Value::Bool(false),
                 },
@@ -145,6 +145,26 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
         Some(_) => (error("invalid method"), ""),
     };
     format!("{value}{line_ending}").into_response()
+}
+
+fn configured_endpoints(state: &StartupState) -> Value {
+    let endpoints = String::from_utf8_lossy(state.client_endpoints());
+    let whitespace = |character: char| matches!(character, '\u{0009}'..='\u{000d}' | ' ');
+    let addresses = endpoints
+        .starts_with(whitespace)
+        .then_some("")
+        .into_iter()
+        .chain(
+            endpoints
+                .split(whitespace)
+                .filter(|address| !address.is_empty()),
+        )
+        .chain(endpoints.ends_with(whitespace).then_some(""));
+    Value::Array(
+        addresses
+            .map(|address| Value::String(address.into()))
+            .collect(),
+    )
 }
 
 fn submit_card(

@@ -11,7 +11,10 @@ use super::{
     state_bags::{BagId, BagUpdate, Bags, SentBags, ingress::StateBagPacket},
 };
 
-use crate::server::script_events::MAX_BLIP_ENTRIES;
+use crate::{
+    config::{EntityLockdown, SharedStartupState, StartupState},
+    server::script_events::MAX_BLIP_ENTRIES,
+};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
@@ -31,6 +34,7 @@ struct SharedWorld {
     data: Mutex<World>,
     changed: Notify,
     objects: Arc<Mutex<ObjectIds>>,
+    config: Option<SharedStartupState>,
 }
 
 pub(super) struct World {
@@ -46,7 +50,7 @@ pub(super) struct World {
     next_uniqifier: u16,
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
-    lockdown: BTreeMap<i32, Lockdown>,
+    lockdown: BTreeMap<i32, EntityLockdown>,
     events: VecDeque<WorldEvent>,
     pending_client_bag_writes: usize,
     next_player_generation: u64,
@@ -79,13 +83,6 @@ impl Default for World {
             bags: Bags::default(),
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum Lockdown {
-    Strict,
-    Relaxed,
-    NoDummy,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -722,16 +719,24 @@ impl World {
         }
     }
 
-    pub(super) fn control_requests_locked(&self, bucket: i32) -> bool {
+    fn entity_lockdown(&self, bucket: i32, default: EntityLockdown) -> EntityLockdown {
+        self.lockdown.get(&bucket).copied().unwrap_or(default)
+    }
+
+    fn control_requests_locked(&self, bucket: i32, default: EntityLockdown) -> bool {
         self.disabled_population.contains(&bucket)
-            || matches!(self.lockdown.get(&bucket), Some(Lockdown::Strict))
+            || self.entity_lockdown(bucket, default) == EntityLockdown::Strict
     }
 }
 
 impl ScriptWorld {
-    pub(super) fn with_object_ids(objects: Arc<Mutex<ObjectIds>>) -> Self {
+    pub(super) fn with_object_ids(
+        objects: Arc<Mutex<ObjectIds>>,
+        config: SharedStartupState,
+    ) -> Self {
         Self(Arc::new(SharedWorld {
             objects,
+            config: Some(config),
             ..SharedWorld::default()
         }))
     }
@@ -1096,6 +1101,7 @@ impl ScriptWorld {
         id: u16,
         filter: RequestControlFilter,
         settle_ms: i32,
+        lockdown: EntityLockdown,
     ) -> bool {
         let world = self.read();
         let Some(entity) = world.entities.get(&id) else {
@@ -1110,7 +1116,7 @@ impl ScriptWorld {
         if entity.ignores_control_filter {
             return true;
         }
-        if world.control_requests_locked(entity.bucket) {
+        if world.control_requests_locked(entity.bucket, lockdown) {
             return false;
         }
         let player_occupied = is_vehicle(entity.net_type)
@@ -1157,6 +1163,13 @@ impl ScriptWorld {
         creation_token: u32,
         data: EntityData,
     ) -> Result<(), EntityAdmissionError> {
+        let default_lockdown = self
+            .0
+            .config
+            .as_ref()
+            .map_or_else(EntityLockdown::default, |config| {
+                StartupState::read(config).entity_lockdown()
+            });
         let mut world = self.read();
         if world.events.len() >= MAX_PENDING_EVENTS {
             return Err(EntityAdmissionError::Unavailable);
@@ -1170,9 +1183,9 @@ impl ScriptWorld {
             .filter(|pending| pending.expires > Instant::now());
         let player = entity_type == 11;
         if !player && reserved.is_none() {
-            match world.lockdown.get(&bucket) {
-                Some(Lockdown::Strict) => return Err(EntityAdmissionError::Lockdown),
-                Some(Lockdown::Relaxed) if !(1..=5).contains(&data.population) => {
+            match world.entity_lockdown(bucket, default_lockdown) {
+                EntityLockdown::Strict => return Err(EntityAdmissionError::Lockdown),
+                EntityLockdown::Relaxed if !(1..=5).contains(&data.population) => {
                     return Err(EntityAdmissionError::Lockdown);
                 }
                 _ => {}
@@ -1760,17 +1773,9 @@ impl ScriptWorld {
     }
 
     pub(crate) fn set_lockdown(&self, bucket: i32, mode: &[u8]) {
-        let mode = match mode {
-            b"strict" => Lockdown::Strict,
-            b"relaxed" => Lockdown::Relaxed,
-            b"no_dummy" => Lockdown::NoDummy,
-            b"inactive" => {
-                self.read().lockdown.remove(&bucket);
-                return;
-            }
-            _ => return,
-        };
-        self.read().lockdown.insert(bucket, mode);
+        if let Some(mode) = EntityLockdown::from_bucket_mode(mode) {
+            self.read().lockdown.insert(bucket, mode);
+        }
     }
 }
 
@@ -1802,11 +1807,25 @@ mod tests {
             let entity = world.entity_for_object(id).unwrap();
             assert!(world.resolve_creation(entity.handle, true));
         }
-        let allows = |id, filter, settle| world.allows_control_request(2, id, filter, settle);
+        let allows = |id, filter, settle| {
+            world.allows_control_request(2, id, filter, settle, EntityLockdown::Inactive)
+        };
         assert!(allows(3, RequestControlFilter::SettledPlayer, i32::MAX));
         assert!(!allows(3, RequestControlFilter::SettledPlayer, 0));
         assert!(!allows(3, RequestControlFilter::Player, 0));
         assert!(allows(4, RequestControlFilter::Player, 0));
+        let allows_under_global_strict = || {
+            world.allows_control_request(
+                2,
+                4,
+                RequestControlFilter::Player,
+                0,
+                EntityLockdown::Strict,
+            )
+        };
+        assert!(!allows_under_global_strict());
+        world.set_lockdown(0, b"inactive");
+        assert!(allows_under_global_strict());
         world.set_population(0, false);
         assert!(!allows(4, RequestControlFilter::Player, 0));
         let handle = world.entity_for_object(3).unwrap().handle;

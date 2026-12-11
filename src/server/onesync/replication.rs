@@ -270,6 +270,7 @@ impl Replication {
         id: u16,
         filter: super::world::RequestControlFilter,
         settle_ms: i32,
+        lockdown: crate::config::EntityLockdown,
     ) -> bool {
         if filter == super::world::RequestControlFilter::Off {
             return self.can_request_control(sender, recipient, id);
@@ -278,10 +279,9 @@ impl Replication {
             .get(&id)
             .is_some_and(|entity| entity.owner == recipient)
             && self.has_seen_entity(sender, id)
-            && self
-                .script_world
-                .as_ref()
-                .is_some_and(|world| world.allows_control_request(sender, id, filter, settle_ms))
+            && self.script_world.as_ref().is_some_and(|world| {
+                world.allows_control_request(sender, id, filter, settle_ms, lockdown)
+            })
     }
 
     pub(super) fn allows_scene_entities(
@@ -3278,6 +3278,59 @@ SetConvar("seat_result", "verified")
         .unwrap();
         assert!(world.entity_for_object(11).is_some());
         Ok(())
+    }
+
+    #[test]
+    fn global_lockdown_applies_only_without_an_explicit_bucket_mode() {
+        use crate::config::StartupState;
+
+        let mut onesync = super::super::OneSync::for_test(4);
+        let world = onesync.create_script_world();
+        let convar = b"sv_entityLockdown";
+        {
+            let mut state = StartupState::write(&onesync.state);
+            assert_eq!(state.convar(convar), Some(b"inactive".as_slice()));
+            assert!(state.set_convar(convar, b"StRiCt").is_some());
+            assert!(state.set_convar(convar, b"invalid").is_none());
+            assert_eq!(state.convar(convar), Some(b"strict".as_slice()));
+        }
+        let sync = &mut onesync.replication;
+        world.set_lockdown(2, b"inactive");
+        world.set_lockdown(3, b"strict");
+
+        for (peer, object, bucket, admitted) in
+            [(10, 11, 1, false), (20, 21, 2, true), (30, 31, 3, false)]
+        {
+            sync.add_peer(peer);
+            assert_eq!(world.set_player_bucket(peer, bucket), Some(0));
+            sync.handle(
+                peer,
+                ClientPacket::Clones(vec![create(peer), automobile(object, 100, 7, 0)]),
+                |_| true,
+            )
+            .unwrap();
+            assert!(world.entity_for_object(peer).is_some());
+            assert_eq!(world.entity_for_object(object).is_some(), admitted);
+        }
+
+        assert!(
+            StartupState::write(&onesync.state)
+                .set_convar(convar, b"OFF")
+                .is_some()
+        );
+        assert_eq!(
+            StartupState::read(&onesync.state).convar(convar),
+            Some(b"inactive".as_slice())
+        );
+        for (peer, object, admitted) in [(10, 12, true), (20, 22, true), (30, 32, false)] {
+            sync.handle(
+                peer,
+                ClientPacket::Clones(vec![automobile(object, 100, 7, 0)]),
+                |_| true,
+            )
+            .unwrap();
+            assert_eq!(world.entity_for_object(object).is_some(), admitted);
+        }
     }
 
     #[test]
