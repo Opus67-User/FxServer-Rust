@@ -24,6 +24,7 @@ const PROXY_IP_RANGES: &str = "sv_proxyipranges";
 const DEFAULT_PROXY_IP_RANGES: &str = "10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12";
 const REQUEST_PARANOIA: &str = "sv_requestparanoia";
 const TCP_CONNECTION_LIMIT: &str = "net_tcpconnlimit";
+const FILE_SERVER_PROXY_ONLY: &str = "sv_httpfileserverproxyonly";
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
 const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
     ("sv_enablenetworkedsounds", true),
@@ -185,6 +186,10 @@ impl StartupState {
         usize::try_from(value).unwrap_or_default()
     }
 
+    pub(crate) fn file_server_proxy_only(&self) -> bool {
+        self.convar(FILE_SERVER_PROXY_ONLY.as_bytes()) == Some(b"true")
+    }
+
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
@@ -192,6 +197,7 @@ impl StartupState {
             | b"sv_enhancedhostsupport"
             | b"sv_enforcesteamauth"
             | b"sv_statebagstrictmode"
+            | b"sv_httpfileserverproxyonly"
             | b"resources_usesystemchat"
             | b"sv_enableneteventreassembly"
             | b"sv_enablenetworkedsounds"
@@ -581,6 +587,8 @@ impl ServerConfig {
         variables
             .entry(PROXY_IP_RANGES.into())
             .or_insert_with(|| DEFAULT_PROXY_IP_RANGES.into());
+        let proxy_only = variables.entry(FILE_SERVER_PROXY_ONLY.into()).or_default();
+        *proxy_only = console_bool(proxy_only).to_string();
         let paranoia = variables.entry(REQUEST_PARANOIA.into()).or_default();
         *paranoia = request_paranoia_setting(paranoia.as_bytes())
             .unwrap_or_default()

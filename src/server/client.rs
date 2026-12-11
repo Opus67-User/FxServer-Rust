@@ -405,6 +405,17 @@ async fn download(
     if !authorized {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if file != "resource.rpf" {
+        let startup = StartupState::read(&state.startup);
+        let host = peer.ip().to_canonical();
+        if startup.file_server_proxy_only() && !startup.is_status_proxy(host) {
+            return (
+                StatusCode::FORBIDDEN,
+                format!("Host {host} is not allowed to access this endpoint."),
+            )
+                .into_response();
+        }
+    }
     match client_resources::download(&resource, &file, &state.custom_resources.borrow()) {
         Some(content) => content.response(),
         None => StatusCode::NOT_FOUND.into_response(),

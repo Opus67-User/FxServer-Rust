@@ -1050,6 +1050,53 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     )?;
     ensure!(missing == 404);
     let input = server.0.stdin.as_mut().context("missing console input")?;
+    let stream_path = "/files/local_clothing/local_top.ytd";
+    let archive_path = "/files/local_clothing/resource.rpf";
+    writeln!(
+        input,
+        "set sv_proxyIPRanges \"\"; set sv_httpFileServerProxyOnly true"
+    )?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(
+            address,
+            "GET",
+            stream_path,
+            &format!("{token_header}X-Forwarded-For: 10.1.2.3\r\n"),
+            "",
+        )?;
+        if status == 403 {
+            assert_eq!(
+                body,
+                b"Host 127.0.0.1 is not allowed to access this endpoint."
+            );
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "proxy-only policy did not activate"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (status, bytes) = request_http(address, "GET", archive_path, &token_header, "")?;
+    assert_eq!((status, bytes), (200, clothing_archive));
+    assert_eq!(request_http(address, "GET", archive_path, "", "")?.0, 403);
+
+    writeln!(input, "set sv_proxyIPRanges 127.0.0.1/32")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, bytes) = request_http(address, "GET", stream_path, &token_header, "")?;
+        if status == 200 {
+            assert_eq!(bytes, streams[1].1);
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "configured proxy was not admitted"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(request_http(address, "GET", stream_path, "", "")?.0, 403);
     writeln!(
         input,
         "fileserver_add local_clothing https://live.example.test/files; fileserver_remove local_.+"

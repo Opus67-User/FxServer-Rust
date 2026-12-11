@@ -1067,6 +1067,19 @@ and accepts it after the first connection is closed. Stock executable,
 timeout, and HTTP/2 comparisons remain open.
 [Stock listener](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-net/src/TcpListenManager.cpp)
 
+### Proxy-only resource downloads
+
+When `sv_httpFileServerProxyOnly` is enabled, stream files require a peer
+address in `sv_proxyIPRanges`. The `resource.rpf` archive is exempt from
+the proxy rule. Both paths retain the local session-token check.
+
+Run `cargo test --locked --test native_startup serves_client_configuration_and_archive_for_a_local_session`.
+The local process test changes the proxy configuration during a session,
+checks the stream bytes, verifies the archive exception, and confirms that
+a forwarded header does not replace the connection's peer address. The
+stock executable comparison remains open.
+[Stock file handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/FilesHttpHandler.cpp)
+
 ### Convar change listeners
 
 The [driver](../tests/fixtures/convar_watch_driver/probe.lua) and
