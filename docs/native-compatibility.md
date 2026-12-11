@@ -184,8 +184,11 @@ delimiter while reporting the offset from the original input.
 
 Across the full 75-record fixture, two stock launches matched all records.
 The other three matched 73, differing only on the two conflicting
-`pretty` and `indent` settings. A separate probe also found that stock
-accepts a trailing comma in an array or object. Rust rejects those inputs.
+`pretty` and `indent` settings. Three additional fixture records cover trailing commas in arrays and
+objects, nested containers, a string containing comma and bracket bytes,
+and the returned position when decoding from a non-default offset. The
+Rust decoder replaces trailing separators outside strings with spaces on
+retry, preserving byte positions.
 
 Run `cargo run --locked -- tests/cfxlua-json-probe.toml` on Rust. Copy
 `cfxlua_json_probe` into the stock server's resource directory and add

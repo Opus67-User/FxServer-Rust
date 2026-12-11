@@ -73,3 +73,6 @@
 [cfxlua-json] missing_string_member_end 3 nil=nil integer=9 string=0x4d697373696e67206120636f6d6d61206f7220277d2720616674657220616e206f626a656374206d656d6265722e20283929
 [cfxlua-json] missing_first_array_value 3 nil=nil integer=2 string=0x496e76616c69642076616c75652e20283229
 [cfxlua-json] missing_first_object_key 3 nil=nil integer=2 string=0x4d697373696e672061206e616d6520666f72206f626a656374206d656d6265722e20283229
+[cfxlua-json] trailing_array 3 integer=1 integer=1 integer=6
+[cfxlua-json] trailing_object 2 boolean=true integer=13
+[cfxlua-json] trailing_nested 3 string=0x2c5d integer=2 integer=25

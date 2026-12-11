@@ -141,7 +141,7 @@ fn decode(
         b"NaN" => Value::Number(f64::NAN),
         b"Infinity" | b"Inf" => Value::Number(f64::INFINITY),
         b"-Infinity" | b"-Inf" => Value::Number(f64::NEG_INFINITY),
-        _ => match serde_json::from_slice(input) {
+        _ => match parse_json(input) {
             Ok(value) => decode_value(lua, value, &null, metas, 0)?,
             Err(error) => return decode_error(lua, input, error),
         },
@@ -150,6 +150,47 @@ fn decode(
         value,
         Value::Integer(input.len() as i64 + 1),
     ]))
+}
+
+fn parse_json(input: &[u8]) -> serde_json::Result<Json> {
+    let first = serde_json::from_slice(input);
+    if !matches!(&first, Err(error) if error.to_string().starts_with("trailing comma at line ")) {
+        return first;
+    }
+
+    let mut normalized = input.to_vec();
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut previous = None;
+    let mut trailing_candidate = None;
+    for (index, &byte) in input.iter().enumerate() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+                previous = Some(index);
+                trailing_candidate = None;
+            }
+            continue;
+        }
+        if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
+            continue;
+        }
+        if let Some(comma) = trailing_candidate
+            && matches!(byte, b']' | b'}')
+        {
+            normalized[comma] = b' ';
+        }
+        trailing_candidate = (byte == b','
+            && previous.is_some_and(|last| !matches!(input[last], b',' | b'[' | b'{' | b':')))
+        .then_some(index);
+        quoted = byte == b'"';
+        previous = Some(index);
+    }
+    serde_json::from_slice(&normalized)
 }
 
 fn decode_metatable<'a>(value: Option<&'a Value>, default: &'a Table) -> Result<&'a Table> {
