@@ -247,6 +247,12 @@ commands are in the [concurrent HTTP investigation](docs/benchmarks.md#concurren
 
 [Historical same-host comparison](docs/benchmarks.md#repeat-benchmark-on-the-same-windows-host)
 
+The December 11 loopback retest of Rust `223d385` against FXServer 38781
+measured 0.939× and 0.945× for synchronous cost-11 bcrypt, 0.806× and
+0.790× for fresh TCP at one worker, and 0.974× and 0.942× at 32 workers,
+in stock-first and Rust-first order. All three workloads remain below
+the 1.5× target. [Trial counts and latency](docs/benchmarks.md#local-windows-retest-of-bcrypt-and-fresh-tcp)
+
 ## Development
 
 ```sh

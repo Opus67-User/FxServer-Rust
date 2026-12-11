@@ -1510,3 +1510,44 @@ medians for the candidate require 239.625 ms and 240.628 ms to meet
 the 1.5× gate, respectively. The production verifier remains unchanged.
 Follow the [standard benchmark commands](../README.md#performance-benchmark)
 and reverse launch order for the paired comparison.
+
+## Local Windows retest of bcrypt and fresh TCP
+
+On December 11, 2026, the standard benchmark ran Windows FXServer 38781
+and Rust release `223d385` on the same Windows 11 Pro host (build 26300,
+Core i7-13700H). Both servers bound to IPv4 loopback. The reference
+executable matched the pinned SHA-256. Build the Rust revision with
+`cargo build --release --locked` and use the standard benchmark command,
+once per launch order. Within each order the runner alternates which
+server receives the first HTTP trial.
+
+| Launch order | Stock bcrypt | Rust bcrypt | Stock / Rust |
+| --- | ---: | ---: | ---: |
+| Stock first | 251.357 ms | 267.677 ms | 0.939× |
+| Rust first | 253.356 ms | 268.030 ms | 0.945× |
+
+Bcrypt times are medians of nine batches per server per launch order.
+The original digest uses cost 11 and each batch performs three synchronous
+verifications. The checksum was 3 in every measured batch. All 13 Lua
+workload checksums matched across both servers and launch orders.
+
+| Launch order | Workers | Stock req/s | Rust req/s | Rust / stock | Stock p50 / p95 | Rust p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock first | 1 | 150.286 | 121.061 | 0.806× | 0.635 / 16.024 ms | 13.438 / 16.068 ms |
+| Rust first | 1 | 122.142 | 96.472 | 0.790× | 12.758 / 16.121 ms | 14.852 / 16.159 ms |
+| Stock first | 32 | 5,971.124 | 5,815.743 | 0.974× | 4.791 / 8.206 ms | 4.515 / 7.612 ms |
+| Rust first | 32 | 6,058.799 | 5,708.310 | 0.942× | 4.560 / 7.772 ms | 4.846 / 8.804 ms |
+
+Rates and latency percentiles are medians from seven measured trials of
+`GET /dynamic.json` per server, order, and worker count. Each trial issued
+192 requests at one worker or 512 at 32 workers. All 19,712 measured
+requests in these conditions returned HTTP 200 and closed their connection.
+The initial status response had the same five checked field values. Rust
+returned 126 bytes in both orders and stock returned 126 and 127.
+
+All three measured workloads remain below the 1.5× requirement. The
+one-worker stock median latency varied from 0.635 to 12.758 ms between
+launch orders. These measurements establish the current baseline on
+this host. Timing traces across acceptance and first response would help
+locate the latency variation. Repeat both orders with unchanged workload
+settings when comparing a candidate.
