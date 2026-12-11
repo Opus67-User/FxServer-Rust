@@ -206,6 +206,27 @@ fn matches_resource_messagepack_records() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn matches_cfx_vector_operations() -> Result<()> {
+    for (marker, records) in [
+        (
+            "[vector-algebra]",
+            include_str!("fixtures/cfx_vector_algebra/stock.records"),
+        ),
+        (
+            "[vector-index]",
+            include_str!("fixtures/cfx_vector_index/stock.records"),
+        ),
+        (
+            "[vector-math]",
+            include_str!("fixtures/cfx_vector_math/stock.records"),
+        ),
+    ] {
+        check_reference_records("cfx-vector-ops.toml", marker, records, &[])?;
+    }
+    Ok(())
+}
+
 fn check_reference_records(
     config: &str,
     marker: &str,

@@ -1,5 +1,6 @@
 mod arithmetic;
 mod index;
+mod math;
 
 use mlua::{AnyUserData, Function, Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
 
@@ -86,12 +87,27 @@ impl UserData for Vector {
             Ok(result)
         });
         methods.add_meta_method(MetaMethod::ToString, |_, value, ()| {
-            let parts = value.components[..value.dimensions()]
-                .iter()
-                .map(|component| format!("{component:.6}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            Ok(format!("{}({parts})", value.name()))
+            let component = |index: usize| {
+                let v = value.components[index];
+                if v.is_nan() {
+                    if v.is_sign_negative() {
+                        "-nan(ind)".to_owned()
+                    } else {
+                        "nan".to_owned()
+                    }
+                } else {
+                    format!("{v:.6}")
+                }
+            };
+            let parts = (0..value.dimensions()).map(component).collect::<Vec<_>>();
+            if value.tag == 23 {
+                Ok(format!(
+                    "quat({}, {{{}, {}, {}}})",
+                    parts[3], parts[0], parts[1], parts[2]
+                ))
+            } else {
+                Ok(format!("vec{}({})", value.dimensions(), parts.join(", ")))
+            }
         });
         arithmetic::register(methods);
     }
@@ -105,6 +121,7 @@ fn vector(value: &Value) -> Option<Vector> {
 }
 
 pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
+    math::register(lua)?;
     let globals = lua.globals();
     let original_type: Function = globals.raw_get("type")?;
     globals.raw_set(

@@ -60,6 +60,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Resume yielding export callbacks, transfer callable and vector values, and invalidate cached exports and references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
 - [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
 - [x] Run a standalone CfxLua host fixture for vectors, MessagePack and JSON conversion, script loading, and error traces. Record the observed differences against stock. [Host probe](docs/native-compatibility.md#cfxlua-host-probe)
+- [x] Port CfxLua vector component indexing, swizzles, arithmetic, quaternion rotation and vector math globals. [414 stock comparisons](docs/native-compatibility.md#resource-vector-operations)
 - [x] Expose default resource Lua MessagePack packing and unpacking. Windows FXServer 38781 matched 20 encoding records, 26 decoding records and 26 decoder errors. [MessagePack comparison](docs/native-compatibility.md#resource-messagepack)
 - [x] Implement resource JSON encode/decode, null substitution, and array and object markers. Matched 28 records on Windows FXServer 38781. [JSON conversion](docs/native-compatibility.md#resource-json-conversion)
 - [x] Match per-call JSON pretty printing, indent selection and single-line arrays in 12 stock formatting cases. [JSON conversion](docs/native-compatibility.md#resource-json-conversion)
