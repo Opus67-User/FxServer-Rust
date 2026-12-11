@@ -212,26 +212,42 @@ fn decode_error(lua: &Lua, input: &[u8], error: serde_json::Error) -> Result<Var
         .take(error.line().saturating_sub(1))
         .map(<[u8]>::len)
         .sum();
-    let offset =
-        (line_start + error.column().saturating_sub(usize::from(!error.is_eof()))).min(input.len());
-    let message: String = if input.trim_ascii().is_empty() {
-        "The document is empty.".into()
+    let offset = if error.is_eof() {
+        input.len()
     } else {
-        let detail = error.to_string();
-        let description = detail
-            .split_once(" at line ")
-            .map_or(detail.as_str(), |(text, _)| text);
+        (line_start + error.column().saturating_sub(1)).min(input.len())
+    };
+    let detail = if error.is_eof()
+        && matches!(
+            input.trim_ascii_end().last(),
+            Some(b'"' | b',' | b'{' | b'[')
+        ) {
+        let mut terminated = input.to_vec();
+        terminated.push(b'?');
+        serde_json::from_slice::<Json>(&terminated)
+            .unwrap_err()
+            .to_string()
+    } else {
+        error.to_string()
+    };
+    let description = detail
+        .split_once(" at line ")
+        .map_or(detail.as_str(), |(text, _)| text);
+    let message = if input.trim_ascii().is_empty() {
+        "The document is empty."
+    } else {
         match description {
-            "trailing characters" => {
-                "The document root must not be followed by other values.".into()
+            "trailing characters" => "The document root must not be followed by other values.",
+            "key must be a string" => "Missing a name for object member.",
+            "expected `:`" => "Missing a colon after a name of object member.",
+            "expected `,` or `}`" | "EOF while parsing an object" => {
+                "Missing a comma or '}' after an object member."
             }
-            "key must be a string" | "EOF while parsing an object" => {
-                "Missing a name for object member.".into()
+            "expected `,` or `]`" | "EOF while parsing a list" => {
+                "Missing a comma or ']' after an array element."
             }
-            "expected value" | "expected ident" | "EOF while parsing a value" => {
-                "Invalid value.".into()
-            }
-            _ => description.into(),
+            "expected value" | "expected ident" | "EOF while parsing a value" => "Invalid value.",
+            _ => description,
         }
     };
     Ok(Variadic::from(vec![
