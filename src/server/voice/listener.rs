@@ -10,9 +10,9 @@ use axum::serve::Listener;
 use prost::Message;
 use tokio::{
     io::AsyncWriteExt,
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     task::JoinSet,
-    time::{interval, sleep, timeout},
+    time::{interval, timeout},
 };
 use tokio_rustls::{
     TlsAcceptor,
@@ -59,17 +59,17 @@ pub(in crate::server) fn tls() -> Result<(TlsAcceptor, CertificateDer<'static>)>
     Ok((TlsAcceptor::from(Arc::new(config)), cert))
 }
 
-pub(in crate::server) struct MixedListener {
-    tcp: TcpListener,
+pub(in crate::server) struct MixedListener<L> {
+    tcp: L,
     sessions: Sessions,
     voice: Voice,
     tls: TlsAcceptor,
     tasks: JoinSet<Option<(TcpStream, SocketAddr)>>,
 }
 
-impl MixedListener {
+impl<L> MixedListener<L> {
     pub(in crate::server) fn new(
-        tcp: TcpListener,
+        tcp: L,
         sessions: Sessions,
         voice: Voice,
         tls: TlsAcceptor,
@@ -84,36 +84,32 @@ impl MixedListener {
     }
 }
 
-impl Listener for MixedListener {
+impl<L: Listener<Io = TcpStream, Addr = SocketAddr>> Listener for MixedListener<L> {
     type Io = TcpStream;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
             tokio::select! {
-                accepted = self.tcp.accept(), if self.tasks.len() < MAX_CONNECTIONS => {
-                    if let Ok((stream, address)) = accepted {
-                        let voice = self.voice.clone();
-                        let sessions = self.sessions.clone();
-                        let tls = self.tls.clone();
-                        self.tasks.spawn(async move {
-                            let mut first = [0];
-                            match timeout(IO_TIMEOUT, stream.peek(&mut first)).await {
-                                Ok(Ok(1)) if first[0] == 0x16 => {
-                                    if address.ip().to_canonical().is_loopback()
-                                        && let Ok(Ok(stream)) = timeout(IO_TIMEOUT, tls.accept(stream)).await
-                                    {
-                                        let _ = serve(stream, address, sessions, voice).await;
-                                    }
-                                    None
+                (stream, address) = self.tcp.accept(), if self.tasks.len() < MAX_CONNECTIONS => {
+                    let voice = self.voice.clone();
+                    let sessions = self.sessions.clone();
+                    let tls = self.tls.clone();
+                    self.tasks.spawn(async move {
+                        let mut first = [0];
+                        match timeout(IO_TIMEOUT, stream.peek(&mut first)).await {
+                            Ok(Ok(1)) if first[0] == 0x16 => {
+                                if address.ip().to_canonical().is_loopback()
+                                    && let Ok(Ok(stream)) = timeout(IO_TIMEOUT, tls.accept(stream)).await
+                                {
+                                    let _ = serve(stream, address, sessions, voice).await;
                                 }
-                                Ok(Ok(1)) => Some((stream, address)),
-                                _ => None,
+                                None
                             }
-                        });
-                    } else {
-                        sleep(Duration::from_millis(100)).await;
-                    }
+                            Ok(Ok(1)) => Some((stream, address)),
+                            _ => None,
+                        }
+                    });
                 }
                 result = self.tasks.join_next(), if !self.tasks.is_empty() => {
                     if let Some(Ok(Some(http))) = result {
@@ -281,7 +277,7 @@ mod tests {
     };
     use axum::{Router, extract::ConnectInfo, routing::get, serve::ListenerExt};
     use std::{fs, net::Ipv4Addr};
-    use tokio::{io::AsyncReadExt, sync::mpsc};
+    use tokio::{io::AsyncReadExt, net::TcpListener, sync::mpsc};
     use tokio_rustls::{
         TlsConnector,
         client::TlsStream as ClientStream,

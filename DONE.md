@@ -60,6 +60,11 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Resume yielding export callbacks, transfer callable and vector values, and invalidate cached exports and references when the provider stops or restarts. [Lua scheduler][upstream-scheduler] · [Lua host][upstream-lua-host]
 - [x] Track Cfx Lua runtime helpers and JavaScript and C# host coverage in the [script host compatibility table](docs/native-compatibility.md#script-host-coverage).
 - [x] Run a standalone CfxLua host fixture for vectors, MessagePack and JSON conversion, script loading, and error traces. Record the observed differences against stock. [Host probe](docs/native-compatibility.md#cfxlua-host-probe)
+- [x] Implement resource JSON encode/decode, null substitution, and array and object markers. Matched 28 records on Windows FXServer 38781. [JSON conversion](docs/native-compatibility.md#resource-json-conversion)
+- [x] Match per-call JSON pretty printing, indent selection and single-line arrays in 12 stock formatting cases. [JSON conversion](docs/native-compatibility.md#resource-json-conversion)
+- [x] Encode CfxLua vectors and quaternions as JSON objects. Eight stock observations cover component order, nesting and formatting. [JSON conversion](docs/native-compatibility.md#resource-json-conversion)
+- [x] Encode JSON objects with per-call key order and per-object ordering tables or callbacks. Twelve resource records matched FXServer 38781. [JSON conversion](docs/native-compatibility.md#resource-json-conversion)
+- [x] Match Lua JSON decoder errors for missing colons, commas and container terminators. Fifteen stock 38781 records cover messages, result counts and byte offsets. [JSON conversion](docs/native-compatibility.md#resource-json-conversion)
 - [x] Run the new lifecycle and script hosting scenarios on Windows FXServer 38781 with a registration key, capture ordered records, and compare them to the Rust fixtures. [Live comparison](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
 - [x] Match the dependency state observed when a successful asynchronous build resumes a waiting resource. [Live verification](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
 - [x] Match the initial completion order of the yielding export and local event in the shared fixture. [Live verification](docs/native-compatibility.md#live-resource-lifecycle-and-script-hosting)
@@ -103,6 +108,10 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Run the multi-native Lua parity resource through the server executable in `cargo test` and verify that all script groups complete during startup.
 
 ## Client sessions and resource delivery
+
+- [x] Honor the ScriptHook convar in the HTTP admission reply. All four combinations of the flag and local OneSync mode matched stock 38781. [Comparison](docs/native-compatibility.md#scripthook-admission-flag)
+
+- [x] Return configured pure level and enhanced host support in local admission replies. Four HTTP scenarios matched stock 38781, including suppression of enhanced host support under OneSync. [Comparison](docs/native-compatibility.md#configured-local-admission-fields)
 
 - [x] Run the native pistol damage probe against stationary, moving, and covered targets on direct and delayed connections. All six target and transport combinations matched Windows FXServer 38781. [Native pistol damage evidence](docs/local-onesync.md#native-pistol-damage) · [Local OneSync verification](docs/local-onesync.md#pending-live-verification)
 
@@ -189,9 +198,12 @@ claiming an item.
 
 ## Script HTTP, public status, and diagnostics
 
+- [x] Publish 96 by 96 PNG files with `load_server_icon` and preserve the previous icon on failure. All six startup HTTP comparisons matched stock 38781. [Server icon evidence](docs/native-compatibility.md#server-icons)
+
 - [x] Implement resource-scoped `SetHttpHandler`. Five stock records matched for request metadata, text and binary bodies, cancellation, response headers, and removal on resource stop. [HTTP handler comparison](docs/native-compatibility.md#resource-scoped-http-handlers)
 - [x] Implement outbound script HTTP requests and callback delivery. Nine stock records matched for redirects, response bytes and headers, errors, native entry points, and suppression of callbacks after resource stop. [Outbound HTTP comparison](docs/native-compatibility.md#outbound-script-http-requests)
 - [x] Publish live `/info.json`, `/dynamic.json`, and `/players.json` as resources, convars, and players change. Version propagation, roster privacy, and `sv_playersToken` rotation matched the Windows FXServer 38781 probe. [Live status comparison](docs/native-compatibility.md#live-status-and-player-privacy)
+- [x] Match `sv_requestParanoia` access to public status routes for each supported setting. [Stock information handler][upstream-status] · [Rust status routes](src/server/status.rs) · [Request policy comparison](docs/native-compatibility.md#public-status-request-policy)
 - [x] Implement profiler recording and export, including script scopes and `/profileData.json`. Eight Windows FXServer 38781 records matched, and Perfetto opened both traces with the nested Lua scopes attributed to their resource. [Trace comparison](docs/native-compatibility.md#script-profiler-recording-and-export) [Profiler][upstream-profiler] · [Profile endpoint][upstream-status]
 - [x] Emit JSON events on inherited descriptor 3 through the named and hash bindings for `PrintStructuredTrace`. Eighteen normalized records matched Windows FXServer 38781. [Structured trace comparison](docs/native-compatibility.md#structured-script-trace-output)
 - [x] Format supplied frames and the startup Lua call stack through `FormatStackTrace`. [Stack trace comparison](docs/native-compatibility.md#formatstacktrace)

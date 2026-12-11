@@ -131,6 +131,78 @@ The fixture prints value types and hex-encodes strings to preserve binary
 observations.
 [Stock Lua library registration and bootstrap](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
 
+### Resource JSON conversion
+
+The resource VM provides `json.encode`, `json.decode`, `json.null`,
+`json.array`, `json.object`, `json.isarray`, and `json.isobject`. The
+Windows FXServer 38781 comparison matched 28 records covering scalar
+types, arrays, sparse-array holes, object markers, explicit decode
+metatables, null substitution, byte strings, byte positions, numeric
+input coercion, duplicate object keys, and selected malformed inputs.
+With `sort_keys` enabled, stock omitted numeric keys in a mixed table.
+Both encoders preserved the invalid UTF-8 byte in the tested Lua string.
+
+Twelve further records cover per-call formatting, bringing the fixture
+to 40 records. Rust gives `pretty` precedence over `indent`, including an explicit
+false. The original stock capture showed the same result. Later stock
+launches varied when both options were supplied with conflicting values. A truthy string for `indent`
+selects the same four-space layout. Empty containers and scalar strings
+keep their compact form. With pretty printing enabled, `single_line`
+separates array elements with a comma and space while objects retain
+their multiline layout. The fixture hex-encodes the resulting strings
+to compare whitespace and escapes byte for byte.
+
+Eight further records cover finite vector and quaternion values, for a
+total of 48 observations. Vector objects use the component names in
+`x`, `y`, `z`, `w` order up to their dimension. The stock quaternion
+constructor takes the scalar first: `quat(1, 2, 3, 4)` encoded as
+`{"x":2.0,"y":3.0,"z":4.0,"w":1.0}`, including with `sort_keys`.
+The probe also checks a nested vector and formatted objects with
+`pretty` and `single_line`.
+
+Twelve key-order records bring the Windows build 38781 comparison to
+60 matching resource records. Per-call `keyorder` applies to nested
+objects. Requested keys use Lua indexing, including `__index`. Missing
+keys are skipped, repeated keys produce repeated members, and numeric
+keys retain their Lua string spelling. With a nonempty order, remaining
+string keys follow, sorted when requested. An object's `__jsonorder`
+metatable field takes precedence and can be a table or a function that
+receives the object. Arrays retain their indexed order. Two separate
+error checks compared the diagnostic text for a boolean order entry
+and an invalid metatable order. The stock probe used `pcall`; the
+Rust test caught those errors at the VM boundary.
+
+Fifteen malformed container records matched on all five fresh launches
+of Windows FXServer 38781. Each compares the three Lua results: nil,
+the zero-based byte offset relative to the selected input slice, and the
+diagnostic text. Cases cover missing colons, separators and closing
+delimiters, mismatched closers, and missing keys or values at end of input.
+The fixture includes nested objects and arrays, newlines, a multibyte
+key, and a non-default starting position. For ambiguous end-of-input
+errors the Rust decoder uses a non-JSON token to distinguish the expected
+delimiter while reporting the offset from the original input.
+
+Across the full 75-record fixture, two stock launches matched all records.
+The other three matched 73, differing only on the two conflicting
+`pretty` and `indent` settings. A separate probe also found that stock
+accepts a trailing comma in an array or object. Rust rejects those inputs.
+
+Run `cargo run --locked -- tests/cfxlua-json-probe.toml` on Rust. Copy
+`cfxlua_json_probe` into the stock server's resource directory and add
+`ensure cfxlua_json_probe` to its configuration. Capture the
+`[cfxlua-json]` records through `complete` on both hosts, ignoring console
+prefixes. The automated test checks the same records through resource
+startup. The historical host probe matched 7 of 23 observations on main
+before this change and 11 of 23 after it.
+
+The Rust implementation caps JSON input and encoded output at 1 MiB,
+limits object conversion work, bounds nesting, and rejects table
+finalizers on JSON metatables. Remaining differences include global
+options, nested
+non-finite numbers, invalid UTF-8 on decode, and the full RapidJSON error
+catalog. Unsorted object ordering depends on Lua table iteration.
+[Lua probe](../tests/fixtures/cfxlua_json_probe/probe.lua) · [Stock records](../tests/fixtures/cfxlua_json_probe/stock.records)
+
 ## Bundled system resources
 
 The Windows 38781 artifact ships four resources under
@@ -975,6 +1047,56 @@ OneSync off and configure `set sv_playersToken` privately. The ignored
 Rust keeps the token out of Lua, public status, and replicated convars.
 The stock probe waits for the reference's periodic roster update. Rust
 builds the roster from current local sessions.
+
+#### Public status request policy
+
+Windows FXServer 38781 and Rust matched **152 of 152 observations** for
+HTTP status, the rejection body, and connection closure. Rejection returns
+HTTP 403 with the body `Nope.` on `/info.json`, `/dynamic.json`, and
+`/players.json`. The table assumes an HTTP/1.1 request with keep-alive.
+
+| `sv_requestParanoia` | Headers that cause rejection | Rejected connections closed after the response |
+| --- | --- | --- |
+| 0 or lower (default 0) | None | None |
+| 1 | Nonempty `Via` | None |
+| 2 | Nonempty `Via` or `Upgrade-Insecure-Requests` | None |
+| 3 or higher | Nonempty `Via` or `Upgrade-Insecure-Requests` | Info and players |
+
+The IPv4 loopback comparison sent each of five header sets (neither, Via,
+Upgrade, both, and both empty) to each status route, then checked an
+unrelated path at each of eight console settings (default, −1, 0, 1, 2,
+3, 4, and invalid after 4). Four additional requests checked empty,
+whitespace-only and duplicate header values. Fourteen requests checked
+signed decimal prefixes and integer conversion by sending Via and Upgrade
+separately after each setting of `2suffix`, `0x2`, `+2`, `2147483648`,
+`-2147483649`, `4294967298`, and `9223372036854775808`. A duplicate
+header uses its first value.
+
+The six IPv6 observations used a separate LAN-mode listener on `::1`.
+At level 1, a Via request to `/dynamic.json` returned 403, a clean
+request on that same connection returned 200, and a fresh connection from
+the blocked address received no HTTP response. With
+`set sv_proxyIPRanges "::1/128"` configured at startup, the fresh
+connection received 200. Blocks last for the lifetime of the process.
+IPv4 loopback and configured proxy addresses are exempt from the TCP
+block and remain subject to HTTP rejection.
+
+Of the 152 observations, 134 also matched the `Connection` field value.
+In the 18 level-3-or-higher forced closures, stock sent
+`Connection: keep-alive` before closing the socket. Rust sends
+`Connection: close` before closing it. The comparison used HTTP/1.1
+requests on the server host with no game clients admitted.
+
+To reproduce, start each runtime with identical LAN-mode endpoint settings
+and no custom resources. Set each level through the console while the
+server runs. Use a fresh HTTP/1.1 TCP connection and
+`Connection: keep-alive` for each matrix request. Read the full response,
+then check for EOF. Restart each runtime between IPv6 configurations and
+reuse the initial rejected socket for a clean request before testing a
+fresh connection. The Rust socket tests are available through
+`cargo test --locked server::status::tests`.
+
+[Stock HTTP policy](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InfoHttpHandler.cpp) · [Stock TCP listener](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-net/src/TcpListenManager.cpp)
 
 ### Resource key-value storage
 
@@ -2023,6 +2145,31 @@ checks the legacy datagram and source port, and triggers a second HTTP and UDP
 heartbeat through the console. Supported Cfx registration and public
 listing visibility remain open.
 
+### Public directory observation
+
+On 2026-12-11, stock Windows FXServer 38781 ran on the authorized test
+host with a temporary configuration, the host's stock registration key,
+TCP and UDP port 30120, and a fresh random marker in both the hostname
+and project name. Local `/info.json` returned the marker and reported
+`FXServer-master SERVER v1.0.0.38781 win32`. Two snapshots of the public
+directory during this run contained no record with the marker.
+Inbound reachability from a separate network remains unverified.
+
+To repeat, use a distinct random ASCII hostname marker for each runtime,
+check the local build and marker first, then run
+`python -B tools/public_listing_probe.py "<marker>"` while that instance
+is online. The probe checks the public Cfx directory's length-prefixed
+server records. Exit 0 means a record contained the marker, 1 means the
+snapshot lacked it, and 2 means the check failed. Record the observation
+time. A single negative snapshot cannot establish that registration failed.
+
+The Rust private-heartbeat process test passed on the same host. The
+process, user and machine environments supplied no `CFX_LISTING_TOKEN`.
+The public stock interface obtains that token through
+`ServerLicensingComponent::GetListingToken`. The Rust port still needs
+a supported registration integration before its normal public listing
+can be verified. No stock or Rust public-listing match is claimed.
+
 ## OneSync RPC hash dispatch
 
 `Citizen.InvokeNative` dispatches the canonical server hashes for
@@ -2272,3 +2419,67 @@ The stock package lookup uses the fixed Tebex HTTPS endpoint. Enabling
 the secret also activates stock's separate store polling and client
 events, so use an isolated authorized test store for stock verification.
 [FiveM integration](https://docs.tebex.io/creators/tebex-control-panel/game-servers/fivem) · [Plugin API authentication](https://docs.tebex.io/developers/game-server-api/authentication) · [Private store test mode](https://docs.tebex.io/creators/tebex-control-panel/how-to-create-packages/how-to-test-a-package)
+
+## Configured local admission fields
+
+Four loopback HTTP admissions matched Windows FXServer 38781 on 2026-12-10.
+Each row used a fresh server process. The client read the final JSON record
+from the normal admission endpoint.
+
+| Pure level | Enhanced host support requested | OneSync | Reply `pure` | Reply `enhancedHostSupport` |
+| --- | --- | --- | --- | --- |
+| 0 | false | off | 0 | false |
+| 1 | false | off | 1 | false |
+| 2 | true | off | 2 | true |
+| 2 | true | legacy | 2 | false |
+
+To reproduce, use a temporary stock CFG with LAN admission, both endpoints
+bound to loopback, build 3889, four player slots and public listing disabled.
+Set `sv_pureLevel` and `sv_enhancedHostSupport` as shown and choose the
+OneSync mode before executing the CFG. On Rust use `local_game = true`
+and the same two values as strings in the TOML convar table. For the last
+row enable local OneSync and configure the GTA V dictionary. Send a
+form-encoded POST to `/client` with
+`method=initConnect&protocol=12&guid=42&name=AdmissionProbe&gameName=gta5&gameBuild=3889`.
+Compare the integer and boolean types as well as their values. The OneSync
+reply flag was false in the first three runs and true in the fourth on
+both servers. Enforcement in the GTA client remains open.
+
+### ScriptHook admission flag
+
+Four fresh server launches per runtime compared the boolean `sH` in the
+final HTTP admission reply. Use the same loopback POST described above.
+For each OneSync mode set `sv_scriptHookAllowed` to `0` and then `1`
+in separate launches. Set the stock convar in the CFG and the corresponding
+Rust convar as a TOML string.
+
+| OneSync mode | Configured value | FXServer 38781 | Rust |
+| --- | --- | --- | --- |
+| Off | 0 | false | false |
+| Legacy | 0 | false | false |
+| Off | 1 | true | true |
+| Legacy | 1 | true | true |
+
+These comparisons exercised HTTP admission. ScriptHook behavior inside a
+joined GTA client remains open.
+
+## Server icons
+
+The console and startup CFG accept `load_server_icon <path>`. The Rust loader
+resolves local files under the server root, checks the PNG signature, IHDR
+and 96 by 96 dimensions, and publishes the original bytes as Base64 in the
+top-level `/info.json` icon field. A successful load also updates `sv_icon`.
+It preserves the last published value when loading fails.
+
+Six independent CFG launches per runtime on Windows compared FXServer 38781
+with Rust. The first run checked that the icon field was absent. The
+remaining five checked its complete encoded contents after an initial
+load, a successful replacement, and attempted replacements with a missing
+file, a 95 by 95 PNG and a text file. All six HTTP results matched.
+
+Run the [probe](../tests/server_icon_probe.py) with
+`python -B tests/server_icon_probe.py stock <path-to-FXServer.exe>`
+and `python -B tests/server_icon_probe.py rust <path-to-fxserver-rust.exe>`.
+The stock run reads `CFX_BENCH_LICENSE_KEY`. Each scenario uses a fresh
+temporary server root and loopback endpoint. Paths outside the server
+root and stock VFS mounts were outside this comparison.

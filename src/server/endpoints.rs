@@ -1,11 +1,64 @@
-use std::{io::ErrorKind, net::SocketAddr};
+use std::{
+    collections::HashSet,
+    io::{self, ErrorKind},
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, RwLock},
+};
 
 use anyhow::{Context, Result};
-use tokio::net::{TcpListener, UdpSocket};
+use axum::serve::Listener;
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use crate::config::ServerConfig;
+use crate::config::{ServerConfig, SharedStartupState, StartupState};
 
 const EPHEMERAL_BIND_ATTEMPTS: usize = 512;
+
+#[derive(Clone, Default)]
+pub(super) struct PeerBlocks(Arc<RwLock<HashSet<IpAddr>>>);
+
+impl PeerBlocks {
+    pub(super) fn block(&self, peer: IpAddr) {
+        if !matches!(peer, IpAddr::V4(address) if address.is_loopback()) {
+            self.0.write().unwrap().insert(peer);
+        }
+    }
+
+    pub(super) fn listener(&self, tcp: TcpListener, startup: SharedStartupState) -> FilteredTcp {
+        FilteredTcp {
+            tcp,
+            startup,
+            blocks: self.clone(),
+        }
+    }
+
+    fn rejects(&self, peer: IpAddr, startup: &SharedStartupState) -> bool {
+        self.0.read().unwrap().contains(&peer) && !StartupState::read(startup).is_status_proxy(peer)
+    }
+}
+
+pub(super) struct FilteredTcp {
+    tcp: TcpListener,
+    startup: SharedStartupState,
+    blocks: PeerBlocks,
+}
+
+impl Listener for FilteredTcp {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let (stream, peer) = Listener::accept(&mut self.tcp).await;
+            if !self.blocks.rejects(peer.ip(), &self.startup) {
+                return (stream, peer);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        self.tcp.local_addr()
+    }
+}
 
 pub(super) struct Bound {
     pub(super) tcp: Vec<TcpListener>,

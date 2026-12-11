@@ -5,7 +5,7 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{MAX_FILES, StreamMetadata, sha1_hex};
@@ -59,6 +59,11 @@ impl Location {
         Ok(())
     }
 
+    pub(super) fn pack_path(&self) -> Result<PathBuf> {
+        self.ensure_directory()?;
+        Ok(self.file.with_extension("pack"))
+    }
+
     pub(super) fn load(&self, snapshot: &Snapshot) -> Result<Vec<CachedAsset>> {
         self.check_directory()?;
         let metadata = fs::symlink_metadata(&self.file)?;
@@ -82,16 +87,20 @@ impl Location {
         Ok(index.paths)
     }
 
-    pub(super) fn save(&self, snapshot: Snapshot, paths: Vec<SavedAsset>) -> Result<()> {
-        if paths.is_empty() && !self.file.is_file() {
-            return Ok(());
-        }
+    fn ensure_directory(&self) -> Result<()> {
         match fs::create_dir(&self.directory) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        self.check_directory()?;
+        self.check_directory()
+    }
+
+    pub(super) fn save(&self, snapshot: Snapshot, paths: Vec<SavedAsset>) -> Result<()> {
+        if paths.is_empty() && !self.file.is_file() {
+            return Ok(());
+        }
+        self.ensure_directory()?;
         let bytes = serde_json::to_vec(&Index { snapshot, paths })?;
         ensure!(
             bytes.len() as u64 <= MAX_INDEX_BYTES,
@@ -105,16 +114,77 @@ impl Location {
 }
 
 impl Snapshot {
-    pub(super) fn read(root: &Path, paths: &[PathBuf]) -> Result<Self> {
-        ensure!(paths.len() <= MAX_SNAPSHOT_FILES, "too many files to index");
-        paths
+    pub(super) fn buckets(&self) -> [Self; super::packed::BUCKETS] {
+        let mut groups = std::array::from_fn(|_| Self(Vec::new()));
+        for entry in &self.0 {
+            let path = &entry.0;
+            if super::stream_extension(path)
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.as_encoded_bytes().eq_ignore_ascii_case(b"stream_raw"))
+            {
+                groups[super::packed::bucket(path)].0.push(entry.clone());
+            }
+        }
+        groups
+    }
+
+    pub(super) fn stream_lengths(&self) -> std::collections::BTreeMap<&Path, u64> {
+        self.0
             .iter()
-            .map(|path| {
-                let relative = path.strip_prefix(root)?.to_path_buf();
-                let metadata = fs::symlink_metadata(path)?;
-                Ok((relative, metadata.len(), metadata.modified()?))
+            .map(|(path, len, _)| (path.as_path(), *len))
+            .collect()
+    }
+
+    pub(super) fn stream_size(&self) -> Result<u64> {
+        self.0
+            .iter()
+            .filter(|(path, _, _)| super::stream_extension(path))
+            .try_fold(0u64, |sum, (_, len, _)| {
+                sum.checked_add(*len).context("stream size overflow")
             })
-            .collect::<Result<Vec<_>>>()
-            .map(Self)
+    }
+
+    pub(super) fn from_entries(entries: Vec<(PathBuf, u64, SystemTime)>) -> Self {
+        Self(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn sidecar_edits_only_invalidate_the_owning_pack_bucket() {
+        let asset = PathBuf::from("stream/a/clothes.v1.ytd");
+        let sidecar = PathBuf::from("stream/a/clothes.v1.ytd.stream_raw");
+        let other = PathBuf::from("stream/b/boots.ydd");
+        let make = |sidecar_secs, preview_secs| {
+            Snapshot::from_entries(vec![
+                (asset.clone(), 32, SystemTime::UNIX_EPOCH),
+                (
+                    sidecar.clone(),
+                    16,
+                    SystemTime::UNIX_EPOCH + Duration::from_secs(sidecar_secs),
+                ),
+                (other.clone(), 32, SystemTime::UNIX_EPOCH),
+                (
+                    "stream/preview.png".into(),
+                    64,
+                    SystemTime::UNIX_EPOCH + Duration::from_secs(preview_secs),
+                ),
+            ])
+            .buckets()
+        };
+        let initial = make(0, 0);
+        assert!(initial == make(0, 1));
+        let changed = make(1, 0);
+        let owner = super::super::packed::bucket(&asset);
+        assert_eq!(owner, super::super::packed::bucket(&sidecar));
+        assert_ne!(owner, super::super::packed::bucket(&other));
+        for (index, (before, after)) in initial.iter().zip(&changed).enumerate() {
+            assert_eq!(before != after, index == owner);
+        }
     }
 }

@@ -733,8 +733,8 @@ impl ResourceLifecycle {
         resource.status.set(ResourceState::Starting)?;
         let result = self.prepare_start(&name, &resource, depth);
         if !matches!(result, Ok(StartOutcome::Started)) {
-            resource.status.set(ResourceState::Stopped)?;
             resource.status.own_lua_state.borrow_mut().take();
+            resource.status.set(ResourceState::Stopped)?;
             self.dependencies.borrow_mut().remove_dependant(&name);
             if result.is_err() {
                 self.registry.client_packages.borrow_mut().stop(&name);

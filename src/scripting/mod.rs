@@ -1,4 +1,5 @@
 mod administration;
+mod json;
 mod lifecycle;
 pub(crate) mod manifest;
 mod messagepack;
@@ -339,6 +340,7 @@ fn start_resource(
         kvp_store,
     )?;
     scheduler::register(&lua)?;
+    json::register(&lua)?;
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
@@ -784,6 +786,56 @@ fixture_verified = true",
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["globbed"])?;
         verify_resource_assertions(&runtime)?;
+        Ok(())
+    }
+
+    #[test]
+    fn compares_resource_json_with_stock_records() -> Result<()> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let catalog = ResourceCatalog::discover(&fixtures)?;
+        let runtime = start_scripts(&catalog, &["cfxlua_json_probe"])?;
+        let resources = runtime.lifecycle.resources.borrow();
+        let lua = &resources[0]._lua;
+        let records = lua
+            .globals()
+            .raw_get::<Table>("JsonProbeRecords")?
+            .sequence_values::<String>()
+            .collect::<mlua::Result<Vec<_>>>()?;
+        let expected = include_str!("../../tests/fixtures/cfxlua_json_probe/stock.records")
+            .lines()
+            .collect::<Vec<_>>();
+        assert_eq!(records, expected);
+        for (script, message) in [
+            (
+                "json.encode(1, {keyorder = {false}})",
+                "type 'boolean' is not supported as a keyorder by JSON",
+            ),
+            (
+                "json.encode(setmetatable({x = 1}, {__jsonorder = false}))",
+                "Invalid __jsonorder result",
+            ),
+        ] {
+            let error = lua.load(script).exec().unwrap_err();
+            assert!(error.to_string().contains(message));
+        }
+        let error = lua
+            .load("json.decode('{}', 1, nil, {__gc = function() end})")
+            .exec()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Lua table finalizers are disabled")
+        );
+        let error = lua
+            .load("json.encode({[math.maxinteger] = true})")
+            .exec()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("JSON output exceeds the byte limit")
+        );
         Ok(())
     }
 

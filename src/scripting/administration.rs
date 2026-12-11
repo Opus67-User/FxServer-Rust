@@ -1,4 +1,5 @@
 mod acl;
+mod icon;
 
 use std::{
     cell::RefCell,
@@ -34,6 +35,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("heartbeat", 0),
     ("list_aces", 0),
     ("list_principals", 0),
+    ("load_server_icon", 1),
     ("profiler", 1),
     ("profiler", 2),
     ("quit", 0),
@@ -398,6 +400,13 @@ impl Administration {
                 StartupState::write(&self.state)
                     .file_servers
                     .remove(pattern);
+            }
+            ("load_server_icon", [path]) => {
+                let root = StartupState::read(&self.state).server_root.clone();
+                match icon::load(&root, path) {
+                    Ok(encoded) => StartupState::write(&self.state).publish_server_icon(encoded),
+                    Err(message) => self.diagnostic(&message),
+                }
             }
             ("fileserver_list", []) => {
                 let state = StartupState::read(&self.state);

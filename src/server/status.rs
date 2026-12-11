@@ -14,11 +14,53 @@ use axum::{
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::{client_resources::SPAWN_RESOURCE, discovery::Discovery, sessions::Sessions};
+use super::{
+    client_resources::SPAWN_RESOURCE, discovery::Discovery, endpoints::PeerBlocks,
+    sessions::Sessions,
+};
 use crate::{
     config::{SharedStartupState, StartupState},
     hash::rage_hash,
 };
+
+#[derive(Clone)]
+struct StatusRoutes {
+    startup: SharedStartupState,
+    peer_blocks: PeerBlocks,
+    responses: watch::Receiver<StatusResponses>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusRoute {
+    Info,
+    Dynamic,
+    Players,
+}
+
+impl StatusRoute {
+    fn from_path(path: &str) -> Option<Self> {
+        [
+            ("/info.json", Self::Info),
+            ("/dynamic.json", Self::Dynamic),
+            ("/players.json", Self::Players),
+        ]
+        .into_iter()
+        .find_map(|(prefix, route)| has_prefix(path, prefix).then_some(route))
+    }
+
+    fn rejection_level(headers: &HeaderMap, state: &SharedStartupState) -> Option<i32> {
+        let nonempty = |name| headers.get(name).is_some_and(|value| !value.is_empty());
+        let threshold = if nonempty("via") {
+            1
+        } else if nonempty("upgrade-insecure-requests") {
+            2
+        } else {
+            return None;
+        };
+        let level = StartupState::read(state).request_paranoia();
+        (level >= threshold).then_some(level)
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct StatusResponses {
@@ -93,6 +135,9 @@ impl StatusResponses {
                 .collect::<std::collections::BTreeMap<_, _>>(),
             "version": 0,
         });
+        if let Some(icon) = &state.server_icon {
+            info["icon"] = json!(icon);
+        }
         let version = rage_hash(info.to_string().bytes()) & 0x7fff_ffff;
         info["version"] = json!(version);
         let hostname = state.text_convar("sv_hostname");
@@ -206,6 +251,7 @@ pub(super) fn router(
     state: SharedStartupState,
     started_resources: &[&str],
     sessions: Option<Sessions>,
+    peer_blocks: PeerBlocks,
 ) -> (Router, Discovery, ResourceStatusPublisher) {
     let (responses, discovery) =
         StatusResponses::new(state.clone(), started_resources, sessions.clone());
@@ -238,7 +284,11 @@ pub(super) fn router(
             any(move |uri: Uri| async move { profile_data(&profile, &uri) }),
         )
         .fallback(stock_status)
-        .with_state(receiver);
+        .with_state(StatusRoutes {
+            startup: state.clone(),
+            peer_blocks,
+            responses: receiver,
+        });
     let status_revision = StartupState::read(&state).status_revision();
     let publisher = ResourceStatusPublisher {
         responses,
@@ -269,21 +319,32 @@ fn profile_data(state: &SharedStartupState, uri: &Uri) -> Response {
     ([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], profile).into_response()
 }
 
-async fn stock_status(
-    State(responses): State<watch::Receiver<StatusResponses>>,
-    request: Request,
-) -> Response {
+async fn stock_status(State(routes): State<StatusRoutes>, request: Request) -> Response {
     let (parts, request_body) = request.into_parts();
     let uri = &parts.uri;
     let headers = &parts.headers;
-    let (status, body) = if has_prefix(uri.path(), "/info.json") {
-        (StatusCode::OK, responses.borrow().info.clone())
-    } else if has_prefix(uri.path(), "/dynamic.json") {
-        let snapshot = responses.borrow().clone();
-        (StatusCode::OK, snapshot.dynamic())
-    } else if has_prefix(uri.path(), "/players.json") {
-        let snapshot = responses.borrow().clone();
-        (StatusCode::OK, snapshot.players(headers, uri))
+    let mut close = false;
+    let (status, body) = if let Some(route) = StatusRoute::from_path(uri.path()) {
+        if let Some(level) = StatusRoute::rejection_level(headers, &routes.startup) {
+            if let Some(ConnectInfo(peer)) = parts.extensions.get::<ConnectInfo<SocketAddr>>() {
+                routes.peer_blocks.block(peer.ip());
+            }
+            close = level >= 3 && route != StatusRoute::Dynamic;
+            (StatusCode::FORBIDDEN, Bytes::from_static(b"Nope."))
+        } else {
+            let body = match route {
+                StatusRoute::Info => routes.responses.borrow().info.clone(),
+                StatusRoute::Dynamic => {
+                    let responses = routes.responses.borrow().clone();
+                    responses.dynamic()
+                }
+                StatusRoute::Players => {
+                    let responses = routes.responses.borrow().clone();
+                    responses.players(headers, uri)
+                }
+            };
+            (StatusCode::OK, body)
+        }
     } else {
         if let Some(response) = super::resource_http::handle(&parts, request_body).await {
             return response;
@@ -319,7 +380,11 @@ async fn stock_status(
     });
     response_headers.insert(
         header::CONNECTION,
-        HeaderValue::from_static(if keep_alive { "keep-alive" } else { "close" }),
+        HeaderValue::from_static(if keep_alive && !close {
+            "keep-alive"
+        } else {
+            "close"
+        }),
     );
     response
 }
@@ -429,7 +494,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let config = crate::config::ServerConfig::default();
-        let (app, _, _publisher) = router(StartupState::new(&config), &[], None);
+        let (app, _, _publisher) =
+            router(StartupState::new(&config), &[], None, PeerBlocks::default());
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let response = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             let mut stream = TcpStream::connect(address)?;
@@ -459,5 +525,118 @@ mod tests {
         );
         assert_eq!(body, "2\r\n[]\r\n0\r\n\r\n");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn applies_live_request_paranoia_and_closes_only_the_selected_routes()
+    -> anyhow::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let config = crate::config::ServerConfig::default();
+        let startup = StartupState::new(&config);
+        let (app, _, _publisher) = router(startup.clone(), &[], None, PeerBlocks::default());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            for (setting, headers, rejected, closes) in [
+                (None, "Via: proxy\r\n", false, false),
+                (Some("1"), "Via: proxy\r\n", true, false),
+                (None, "Upgrade-Insecure-Requests: 1\r\n", false, false),
+                (None, "Via:\r\nVia: proxy\r\n", false, false),
+                (Some("4294967298"), "Upgrade-Insecure-Requests: 1\r\n", true, false),
+                (Some("3"), "Via: proxy\r\n", true, true),
+                (Some("invalid"), "Via: proxy\r\n", true, true),
+                (None, "Via:\r\nUpgrade-Insecure-Requests:\r\n", false, false),
+            ] {
+                if let Some(setting) = setting {
+                    StartupState::write(&startup)
+                        .set_convar(b"sv_requestParanoia", setting.as_bytes());
+                }
+                for path in ["/INFO.JSONsuffix?query=1", "/dynamic.json", "/players.json"] {
+                    let mut stream = tokio::net::TcpStream::connect(address).await?;
+                    let request = format!(
+                        "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n{headers}\r\n"
+                    );
+                    stream.write_all(request.as_bytes()).await?;
+                    let mut response = Vec::new();
+                    loop {
+                        assert_ne!(stream.read_buf(&mut response).await?, 0);
+                        if response.ends_with(b"0\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    if rejected {
+                        assert!(response.starts_with(b"HTTP/1.1 403 Forbidden\r\n"));
+                        assert!(response.ends_with(b"5\r\nNope.\r\n0\r\n\r\n"));
+                    } else {
+                        assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+                    }
+                    if closes && path != "/dynamic.json" {
+                        assert_eq!(stream.read(&mut [0]).await?, 0);
+                    } else {
+                        stream.write_all(request.as_bytes()).await?;
+                        assert_ne!(stream.read(&mut [0]).await?, 0);
+                    }
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        server.abort();
+        result?
+    }
+
+    #[tokio::test]
+    async fn a_rejected_ipv6_peer_can_reuse_its_connection_but_cannot_reconnect()
+    -> anyhow::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await?;
+        let address = listener.local_addr()?;
+        let startup = StartupState::new(&crate::config::ServerConfig::default());
+        let blocks = PeerBlocks::default();
+        let (app, _, _publisher) = router(startup.clone(), &[], None, blocks.clone());
+        let listener = blocks.listener(listener, startup.clone());
+        let app = app.into_make_service_with_connect_info::<SocketAddr>();
+        use axum::serve::ListenerExt;
+        let server = tokio::spawn(async move { axum::serve(listener.tap_io(|_| {}), app).await });
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            StartupState::write(&startup).set_convar(b"sv_requestParanoia", b"1");
+            let mut first = tokio::net::TcpStream::connect(address).await?;
+            first
+                .write_all(b"GET /dynamic.json HTTP/1.1\r\nHost: localhost\r\nVia: proxy\r\n\r\n")
+                .await?;
+            let mut response = Vec::new();
+            while !response.ends_with(b"0\r\n\r\n") {
+                assert_ne!(first.read_buf(&mut response).await?, 0);
+            }
+            assert!(response.starts_with(b"HTTP/1.1 403 Forbidden\r\n"));
+
+            let mut second = tokio::net::TcpStream::connect(address).await?;
+            match second.read(&mut [0]).await {
+                Ok(0) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("expected dropped connection, got {other:?}"),
+            }
+
+            let request =
+                b"GET /dynamic.json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            first.write_all(request).await?;
+            response.clear();
+            first.read_to_end(&mut response).await?;
+            assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+
+            StartupState::write(&startup).set_convar(b"sv_proxyIPRanges", b"::1/128");
+            let mut exempt = tokio::net::TcpStream::connect(address).await?;
+            exempt.write_all(request).await?;
+            response.clear();
+            exempt.read_to_end(&mut response).await?;
+            assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        server.abort();
+        result?
     }
 }

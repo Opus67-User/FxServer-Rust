@@ -1,0 +1,277 @@
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    body::{Body, Bytes},
+    http::header,
+    response::{IntoResponse, Response},
+};
+
+use super::{MAX_FILE_BYTES, StreamFile, StreamMetadata, checked_read, index};
+
+const PACK_THRESHOLD: u64 = 32 * 1024 * 1024;
+const MAX_PACK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_TABLE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Clone)]
+pub(crate) enum Content {
+    Memory(Bytes),
+    Packed {
+        file: Arc<Mutex<File>>,
+        offset: u64,
+        size: usize,
+    },
+}
+
+impl Content {
+    pub(super) fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Memory(bytes) => bytes.len(),
+            Self::Packed { .. } => 0,
+        }
+    }
+
+    pub(crate) fn response(self) -> Response {
+        let (body, length) = match self {
+            Self::Memory(bytes) => {
+                let length = bytes.len();
+                (Body::from(bytes), length)
+            }
+            Self::Packed { file, offset, size } => {
+                let chunks = futures_util::stream::try_unfold(
+                    (file, offset, size),
+                    |(file, offset, remaining)| async move {
+                        if remaining == 0 {
+                            return Ok::<_, std::io::Error>(None);
+                        }
+                        tokio::task::spawn_blocking(move || {
+                            let length = remaining.min(256 * 1024);
+                            let mut bytes = vec![0; length];
+                            {
+                                let mut reader = file.lock().map_err(|_| {
+                                    std::io::Error::other("stream pack lock poisoned")
+                                })?;
+                                reader.seek(SeekFrom::Start(offset))?;
+                                reader.read_exact(&mut bytes)?;
+                            }
+                            Ok(Some((
+                                Bytes::from(bytes),
+                                (file, offset + length as u64, remaining - length),
+                            )))
+                        })
+                        .await?
+                    },
+                );
+                (Body::from_stream(chunks), size)
+            }
+        };
+        (
+            [
+                (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+                (header::CONTENT_LENGTH, length.to_string()),
+            ],
+            body,
+        )
+            .into_response()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn bytes(self) -> Result<Bytes> {
+        Ok(axum::body::to_bytes(self.response().into_body(), super::MAX_RESOURCE_BYTES).await?)
+    }
+}
+
+pub(super) type Packed = BTreeMap<PathBuf, StreamFile>;
+
+pub(super) fn prepare(
+    root: &Path,
+    candidates: &[PathBuf],
+    location: &index::Location,
+    snapshot: &index::Snapshot,
+    remaining: usize,
+) -> Result<Packed> {
+    let size = snapshot.stream_size()?;
+    if size < PACK_THRESHOLD.min(remaining as u64) || candidates.is_empty() {
+        return Ok(Packed::new());
+    }
+    ensure!(size <= MAX_PACK_BYTES, "stream pack exceeds disk budget");
+    let path = location.pack_path()?;
+    if size < 256 * 1024 * 1024 || candidates.len() < BUCKETS {
+        return prepare_file(root, candidates, snapshot, &path, size);
+    }
+    if path
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() >= size)
+    {
+        let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
+        if let Ok(legacy) = load(root, candidates, &path, &key, size) {
+            return Ok(legacy);
+        }
+    }
+    let mut groups: [Vec<PathBuf>; BUCKETS] = std::array::from_fn(|_| Vec::new());
+    for candidate in candidates {
+        groups[bucket(candidate)].push(candidate.clone());
+    }
+    let mut result = Packed::new();
+    for (number, (paths, snapshot)) in groups.into_iter().zip(snapshot.buckets()).enumerate() {
+        if paths.is_empty() {
+            continue;
+        }
+        let file = if number == 0 {
+            path.clone()
+        } else {
+            path.with_extension(format!("pack-{number}"))
+        };
+        result.append(&mut prepare_file(
+            root,
+            &paths,
+            &snapshot,
+            &file,
+            snapshot.stream_size()?,
+        )?);
+    }
+    Ok(result)
+}
+
+pub(super) const BUCKETS: usize = 16;
+
+pub(super) fn bucket(path: &Path) -> usize {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let asset = name.strip_suffix(".stream_raw").unwrap_or(&name);
+    crc32fast::hash(asset.as_bytes()) as usize % BUCKETS
+}
+
+fn prepare_file(
+    root: &Path,
+    candidates: &[PathBuf],
+    snapshot: &index::Snapshot,
+    path: &Path,
+    size: u64,
+) -> Result<Packed> {
+    let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
+    if let Ok(packed) = load(root, candidates, path, &key, size) {
+        return Ok(packed);
+    }
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(path.parent().context("missing stream cache directory")?)?;
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    let lengths = snapshot.stream_lengths();
+    let mut offset = 0;
+    let table = std::thread::scope(|scope| -> Result<Vec<StreamMetadata>> {
+        let mut jobs = Vec::new();
+        for paths in candidates.chunks(candidates.len().div_ceil(workers)) {
+            let start = offset;
+            let lengths = &lengths;
+            for path in paths {
+                offset += lengths[path.strip_prefix(root)?];
+            }
+            let mut output = temporary.reopen()?;
+            jobs.push(scope.spawn(move || -> Result<Vec<StreamMetadata>> {
+                output.seek(SeekFrom::Start(start))?;
+                let mut table = Vec::with_capacity(paths.len());
+                for path in paths {
+                    let mut budget = MAX_FILE_BYTES;
+                    let bytes = checked_read(root, path, &mut budget)?;
+                    ensure!(
+                        bytes.len() as u64 == lengths[path.strip_prefix(root)?],
+                        "stream size changed during cache preparation"
+                    );
+                    table.push(StreamMetadata::read(root, path, &bytes)?);
+                    output.write_all(&bytes)?;
+                }
+                Ok(table)
+            }));
+        }
+        let mut table = Vec::with_capacity(candidates.len());
+        for job in jobs {
+            table.extend(
+                job.join()
+                    .map_err(|_| anyhow::anyhow!("stream cache worker panicked"))??,
+            );
+        }
+        Ok(table)
+    })?;
+    temporary.seek(SeekFrom::Start(size))?;
+    let encoded = serde_json::to_vec(&table)?;
+    ensure!(
+        encoded.len() as u64 <= MAX_TABLE_BYTES,
+        "stream pack table too large"
+    );
+    temporary.write_all(&encoded)?;
+    temporary.write_all(&(encoded.len() as u64).to_le_bytes())?;
+    temporary.write_all(key.as_bytes())?;
+    let file = temporary.persist(path)?;
+    entries(root, candidates, file, table, size)
+}
+
+fn load(root: &Path, candidates: &[PathBuf], path: &Path, key: &str, size: u64) -> Result<Packed> {
+    ensure!(fs::symlink_metadata(path)?.is_file(), "invalid stream pack");
+    ensure!(path.canonicalize()? == path, "redirected stream pack");
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::End(-48))?;
+    let mut tail = [0; 48];
+    file.read_exact(&mut tail)?;
+    ensure!(&tail[8..] == key.as_bytes(), "stale stream pack");
+    let table_size = u64::from_le_bytes(tail[..8].try_into()?);
+    ensure!(
+        table_size <= MAX_TABLE_BYTES && len == size + table_size + 48,
+        "invalid stream pack length"
+    );
+    file.seek(SeekFrom::Start(size))?;
+    let mut encoded = vec![0; table_size as usize];
+    file.read_exact(&mut encoded)?;
+    let table = serde_json::from_slice(&encoded)?;
+    entries(root, candidates, file, table, size)
+}
+
+fn entries(
+    root: &Path,
+    paths: &[PathBuf],
+    file: File,
+    table: Vec<StreamMetadata>,
+    size: u64,
+) -> Result<Packed> {
+    ensure!(
+        paths.len() == table.len(),
+        "invalid stream pack entry count"
+    );
+    let file = Arc::new(Mutex::new(file));
+    let mut offset = 0;
+    let mut entries = Packed::new();
+    for (path, metadata) in paths.iter().zip(table) {
+        ensure!(
+            metadata.size <= MAX_FILE_BYTES,
+            "invalid stream pack entry size"
+        );
+        let bytes = Content::Packed {
+            file: Arc::clone(&file),
+            offset,
+            size: metadata.size,
+        };
+        offset += metadata.size as u64;
+        let relative_path = path.strip_prefix(root)?.to_path_buf();
+        entries.insert(
+            relative_path.clone(),
+            StreamFile {
+                relative_path,
+                metadata,
+                bytes,
+            },
+        );
+    }
+    ensure!(offset == size, "invalid stream pack extents");
+    Ok(entries)
+}

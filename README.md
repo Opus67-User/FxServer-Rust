@@ -143,6 +143,40 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+The 3.85 GB clothing pack started in 29.22 s on stock FXServer under
+txAdmin and 3.47 s on the Rust release with an empty server cache. See the
+[streaming benchmark](docs/streaming-benchmark.md) for restart times and
+measurement conditions.
+
+A December 9 Windows release diagnostic measured 65.0 ms to the first
+complete status response with 32 discovered resources and 235.9 ms with all
+32 empty resources started. With one resource and 32 MiB of stream assets,
+startup took 100.8 ms for one file and 109.1 ms for 128 files. These are
+warm-filesystem, Rust-only medians across nine launches per case.
+[Reproduction, Lua and HTTP measurements, and optimization priorities](docs/end-to-end-performance.md)
+
+Caching the embedded InvokeNative Lua chunk reduced wrapper setup across 32
+started resources from 6.54 to 3.35 ms (18 paired release trials). Median
+process launch to verified HTTP readiness moved from 132.06 to 131.04 ms
+(36 pairs). [Measurements and reproduction](docs/invoker-wrapper-performance.md)
+
+A follow-up on Windows reduced median native registration across 32 resource
+VMs from 76.88 to 63.23 ms. The uninstrumented server returned its first
+complete status response in 184.17 ms versus 202.63 ms across two paired
+campaigns. The median individual saving was 16.07 ms (31 of 36 pairs faster).
+The scalar metamethod workload rose 3.8% in a separate check. Build both
+revisions with `cargo build --release --locked` and use the paired runner
+in the [native registration report](docs/native-registration-performance.md).
+
+On Windows, compiling the two native argument converter chunks once per
+resource VM reduced the median time to the first complete status response
+with 32 empty resources started from 239.83 to 142.24 ms (40.7%). The
+updated build was faster in all 18 pairs. One-worker fresh-TCP status
+throughput in the separate runtime check fell from 83.06 to 75.75 req/s.
+Build with `cargo build --release --locked` and run the paired startup
+fixture on the baseline and updated executables. [Fixture, reproduction
+commands, stage timings and Lua/HTTP results](docs/resource-activation-performance.md)
+
 The [Windows benchmark audit](docs/readme-benchmark-audit.md) reran all four
 modes against stock FXServer 38781. The Windows resource-file change reduced
 the file workload median by 17.2% (356.625 to 295.233 ms). The audited build
