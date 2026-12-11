@@ -255,7 +255,8 @@ local stock server's resources and run `ensure vectorarray_probe`. Capture
 the `VECTORARRAY|` lines through `complete` and compare them with
 `cargo run --locked -- tests/cfxlua-vectorarray.toml`. The startup regression
 `cargo test --locked --test native_startup matches_stock_json_vector_array_records`
-uses the captured stock output. Module-wide options remain open.
+uses the captured stock output. The tested module-wide options are
+described below.
 [Pinned option parser](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.cpp#L640-L657) · [Pinned vector writer](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.hpp#L888-L916)
 
 Twelve key-order records bring the Windows build 38781 comparison to
@@ -339,6 +340,26 @@ binary strings and keys by source byte offset. The JSON input and nesting
 limits also apply to this path. Run
 `cargo test --locked --test native_startup matches_stock_json_binary_string_records`.
 [Stock records](../tests/fixtures/json_binary_probe/stock.records)
+
+### JSON module defaults
+
+The [JSON options resource](../tests/fixtures/json_options_probe/) checks
+`json.getoption` and `json.setoption` for `pretty` / `indent`, `sort_keys`,
+`single_line`, `vectorarray`, and `null`. The layout options default to
+false and `null` defaults to true. `pretty` and `indent` share one setting.
+Setters return zero values. Explicit encode options override the default
+for one call. With `null` disabled, a decode that omits its third argument
+returns the `json.null` sentinel for JSON null. An explicit third argument
+is used as supplied, including Lua `nil` and `false`.
+
+Two fresh Windows FXServer 38781 launches produced identical results.
+Two corrected Rust launches matched all 18 observations, including result
+counts, values and byte-exact encoded output. Run
+`cargo test --locked --test native_startup matches_stock_json_module_option_records`
+against the captured Windows FXServer 38781 records. A separate local
+test checks per-VM isolation and boolean setter validation. The other
+module options and decoder presets remain pending.
+[Stock records](../tests/fixtures/json_options_probe/stock.records)
 
 ## Bundled system resources
 

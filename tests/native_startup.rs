@@ -43,6 +43,16 @@ fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_json_module_option_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-options.toml",
+        "JSON-OPTIONS|",
+        include_str!("fixtures/json_options_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_json_binary_string_records() -> Result<()> {
     check_reference_records(
         "cfxlua-json-binary.toml",

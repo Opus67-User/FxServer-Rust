@@ -1012,6 +1012,29 @@ assert(t[a] == 4 and t[b] == 2 and t[' '] == 3)
     }
 
     #[test]
+    fn keeps_resource_json_options_local_to_the_vm() -> Result<()> {
+        let configured = new_vm()?;
+        let independent = new_vm()?;
+        json::register(&configured)?;
+        json::register(&independent)?;
+        configured
+            .load("json.setoption('pretty', true); json.setoption('null', false)")
+            .exec()?;
+        let error = configured
+            .load("json.setoption('pretty', 0)")
+            .exec()
+            .unwrap_err();
+        assert!(error.to_string().contains("boolean expected, got number"));
+        configured
+            .load("assert(json.getoption('pretty') and not json.getoption('null'))")
+            .exec()?;
+        independent
+            .load("assert(not json.getoption('pretty') and json.getoption('null'))")
+            .exec()?;
+        Ok(())
+    }
+
+    #[test]
     fn updates_lua_resource_state_at_the_memory_ceiling() -> Result<()> {
         let lua = new_vm()?;
         let status = ResourceStatus::new();

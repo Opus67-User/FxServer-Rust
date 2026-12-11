@@ -1,5 +1,5 @@
 use super::natives::vectors::Vector;
-use mlua::{Error, Function, Lua, Result, Table, Value, Variadic};
+use mlua::{Error, Function, Lua, LuaString, Result, Table, Value, Variadic};
 use serde_json::{Value as Json, value::RawValue};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -13,6 +13,37 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     let json = lua.create_table()?;
     let object_meta = lua.create_table_from([("__jsontype", "object")])?;
     let array_meta = lua.create_table_from([("__jsontype", "array")])?;
+    let settings = lua.create_table_from([
+        ("pretty", false),
+        ("sort_keys", false),
+        ("single_line", false),
+        ("vectorarray", false),
+        ("null", true),
+    ])?;
+    let get_settings = settings.clone();
+    json.raw_set(
+        "getoption",
+        lua.create_function(move |_, name: LuaString| {
+            get_settings.raw_get::<bool>(option_key(&name, "getoption")?)
+        })?,
+    )?;
+    let set_settings = settings.clone();
+    json.raw_set(
+        "setoption",
+        lua.create_function(move |_, (name, value): (LuaString, Value)| {
+            let key = option_key(&name, "setoption")?;
+            let Value::Boolean(value) = value else {
+                let kind = match value {
+                    Value::Integer(_) | Value::Number(_) => "number",
+                    value => value.type_name(),
+                };
+                return Err(Error::runtime(format!(
+                    "bad argument #2 to 'setoption' (boolean expected, got {kind})"
+                )));
+            };
+            set_settings.raw_set(key, value)
+        })?,
+    )?;
 
     for (name, check_name, meta) in [
         ("object", "isobject", object_meta.clone()),
@@ -42,25 +73,33 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         )?;
     }
 
-    json.raw_set(
-        "decode",
-        lua.create_function(move |lua, (input, position, null, metas)| {
-            decode(
-                lua,
-                input,
-                position,
-                null,
-                metas,
-                (&object_meta, &array_meta),
-            )
-        })?,
-    )?;
-
     let return_null: Function = lua
         .load("local function null() return null end return null")
         .set_mode(mlua::chunk::ChunkMode::Text)
         .eval()?;
     json.raw_set("null", return_null.clone())?;
+    let decode_settings = settings.clone();
+    let null_sentinel = return_null.clone();
+    json.raw_set(
+        "decode",
+        lua.create_function(
+            move |lua, (input, position, args): (Value, Option<i64>, Variadic<Value>)| {
+                let null = match args.first() {
+                    Some(value) => value.clone(),
+                    None if decode_settings.raw_get::<bool>("null")? => Value::Nil,
+                    None => Value::Function(null_sentinel.clone()),
+                };
+                decode(
+                    lua,
+                    input,
+                    position,
+                    null,
+                    (args.get(1), args.get(2)),
+                    (&object_meta, &array_meta),
+                )
+            },
+        )?,
+    )?;
     json.raw_set(
         "encode",
         lua.create_function(move |lua, (value, options): (Value, Option<Table>)| {
@@ -72,27 +111,44 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
             };
             let pretty = match option("pretty")? {
                 Some(value) => value,
-                None => option("indent")?.unwrap_or(false),
+                None => option("indent")?.unwrap_or(settings.raw_get("pretty")?),
             };
             let mut encoder = Encoder {
                 lua,
                 output: Vec::new(),
                 object_budget: MAX_BYTES,
                 null: &return_null,
-                sort_keys: option("sort_keys")?.unwrap_or(false),
+                sort_keys: option("sort_keys")?.unwrap_or(settings.raw_get("sort_keys")?),
                 key_order: match &options {
                     Some(options) => KeyOrder::read(lua, options.raw_get("keyorder")?)?,
                     None => Rc::default(),
                 },
                 pretty,
-                single_line_arrays: option("single_line")?.unwrap_or(false),
-                vector_arrays: option("vectorarray")?.unwrap_or(false),
+                single_line_arrays: option("single_line")?
+                    .unwrap_or(settings.raw_get("single_line")?),
+                vector_arrays: option("vectorarray")?.unwrap_or(settings.raw_get("vectorarray")?),
             };
             encoder.encode(value, 0)?;
             lua.create_string(encoder.output)
         })?,
     )?;
     lua.globals().raw_set("json", json)
+}
+
+fn option_key(name: &LuaString, function: &str) -> Result<&'static str> {
+    Ok(match name.as_bytes().as_ref() {
+        b"pretty" | b"indent" => "pretty",
+        b"sort_keys" => "sort_keys",
+        b"single_line" => "single_line",
+        b"vectorarray" => "vectorarray",
+        b"null" => "null",
+        _ => {
+            return Err(Error::runtime(format!(
+                "bad argument #1 to '{function}' (invalid option '{}')",
+                name.to_string_lossy()
+            )));
+        }
+    })
 }
 
 fn set_metatable(table: &Table, meta: Option<&Table>) -> Result<()> {
@@ -109,7 +165,7 @@ fn decode(
     input: Value,
     position: Option<i64>,
     null: Value,
-    metas: Variadic<Value>,
+    metas: (Option<&Value>, Option<&Value>),
     default_metas: (&Table, &Table),
 ) -> Result<Variadic<Value>> {
     let input = match input {
@@ -138,8 +194,8 @@ fn decode(
         .next()
         .unwrap_or_default();
     let metas = (
-        decode_metatable(metas.first(), default_metas.0)?,
-        decode_metatable(metas.get(1), default_metas.1)?,
+        decode_metatable(metas.0, default_metas.0)?,
+        decode_metatable(metas.1, default_metas.1)?,
     );
     let value = match input.trim_ascii() {
         b"NaN" => Value::Number(f64::NAN),
