@@ -59,14 +59,23 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
     json.raw_set(
         "encode",
         lua.create_function(move |lua, (value, options): (Value, Option<Table>)| {
+            let option = |name| -> Result<Option<bool>> {
+                match &options {
+                    Some(table) => table.raw_get(name),
+                    None => Ok(None),
+                }
+            };
+            let pretty = match option("pretty")? {
+                Some(value) => value,
+                None => option("indent")?.unwrap_or(false),
+            };
             let mut encoder = Encoder {
                 output: Vec::new(),
                 object_budget: MAX_BYTES,
                 null: &return_null,
-                sort_keys: options
-                    .map(|table| table.raw_get::<bool>("sort_keys"))
-                    .transpose()?
-                    .unwrap_or(false),
+                sort_keys: option("sort_keys")?.unwrap_or(false),
+                pretty,
+                single_line_arrays: option("single_line")?.unwrap_or(false),
             };
             encoder.encode(value, 0)?;
             lua.create_string(encoder.output)
@@ -229,6 +238,8 @@ struct Encoder<'a> {
     output: Vec<u8>,
     null: &'a Function,
     sort_keys: bool,
+    pretty: bool,
+    single_line_arrays: bool,
     object_budget: usize,
 }
 
@@ -289,6 +300,14 @@ impl Encoder<'_> {
         }
     }
 
+    fn newline(&mut self, depth: usize) -> Result<()> {
+        self.push("\n")?;
+        for _ in 0..depth {
+            self.push("    ")?;
+        }
+        Ok(())
+    }
+
     fn table(&mut self, table: Table, depth: usize) -> Result<()> {
         if depth >= MAX_DEPTH {
             return Err(Error::runtime("maximum table nesting depth exceeded"));
@@ -309,7 +328,17 @@ impl Encoder<'_> {
                 if index > 1 {
                     self.push(",")?;
                 }
+                if self.pretty {
+                    if !self.single_line_arrays {
+                        self.newline(depth + 1)?;
+                    } else if index > 1 {
+                        self.push(" ")?;
+                    }
+                }
                 self.encode(table.raw_get(index)?, depth + 1)?;
+            }
+            if last > 0 && self.pretty && !self.single_line_arrays {
+                self.newline(depth)?;
             }
             return self.push("]");
         }
@@ -339,13 +368,20 @@ impl Encoder<'_> {
         if self.sort_keys {
             entries.sort_by(|(left, _), (right, _)| left.cmp(right));
         }
+        let multiline = self.pretty && !entries.is_empty();
         for (index, (key, value)) in entries.into_iter().enumerate() {
             if index != 0 {
                 self.push(",")?;
             }
+            if multiline {
+                self.newline(depth + 1)?;
+            }
             self.string(&key)?;
-            self.push(":")?;
+            self.push(if self.pretty { ": " } else { ":" })?;
             self.encode(value, depth + 1)?;
+        }
+        if multiline {
+            self.newline(depth)?;
         }
         self.push("}")
     }

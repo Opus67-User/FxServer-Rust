@@ -142,6 +142,15 @@ input coercion, duplicate object keys, and selected malformed inputs.
 With `sort_keys` enabled, stock omitted numeric keys in a mixed table.
 Both encoders preserved the invalid UTF-8 byte in the tested Lua string.
 
+Twelve further records cover per-call formatting, bringing the fixture
+to 40 records. In the tested cases `pretty` takes precedence over
+`indent`, including an explicit false. A truthy string for `indent`
+selects the same four-space layout. Empty containers and scalar strings
+keep their compact form. With pretty printing enabled, `single_line`
+separates array elements with a comma and space while objects retain
+their multiline layout. The fixture hex-encodes the resulting strings
+to compare whitespace and escapes byte for byte.
+
 Run `cargo run --locked -- tests/cfxlua-json-probe.toml` on Rust. Copy
 `cfxlua_json_probe` into the stock server's resource directory and add
 `ensure cfxlua_json_probe` to its configuration. Capture the
@@ -153,7 +162,7 @@ before this change and 11 of 23 after it.
 The Rust implementation caps JSON input and encoded output at 1 MiB,
 limits object conversion work, bounds nesting, and rejects table
 finalizers on JSON metatables. Remaining differences include global
-options, pretty-printing, custom key order, vector conversion, nested
+options, custom key order, vector conversion, nested
 non-finite numbers, invalid UTF-8 on decode, and the full RapidJSON error
 catalog. Unsorted object ordering depends on Lua table iteration.
 [Lua probe](../tests/fixtures/cfxlua_json_probe/probe.lua) · [Stock records](../tests/fixtures/cfxlua_json_probe/stock.records)
