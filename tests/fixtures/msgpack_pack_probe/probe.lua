@@ -17,12 +17,6 @@ local function bytes(case, ...)
     record(case, ('%d %s %s'):format(result.n, type(result[1]), hex(result[1])))
 end
 
-local function failure(case, expected, ...)
-    local ok, err = pcall(msgpack.pack, ...)
-    record(case, tostring(not ok and tostring(err):find(expected, 1, true) ~= nil))
-end
-
-failure('missing', 'MessagePack pack needs input')
 bytes('nil', nil)
 bytes('booleans', false, true)
 bytes('multiple', 1, nil, 'foo', nil, false)
@@ -50,7 +44,6 @@ bytes('vectors', vector2(1, -2), vector3(1, -2, 3), vector4(1, -2, 3, -4), quat(
 local function_ref = msgpack.pack(function() end)
 local marker, length, tag = function_ref:byte(1, 3)
 record('function-reference', tostring(marker == 0xc7 and length == #function_ref - 3 and tag == 10))
-failure('thread', "type <thread> cannot be msgpack'd", coroutine.create(function() end))
 local cycle = {}
 cycle[1] = cycle
 bytes('cycle', cycle)

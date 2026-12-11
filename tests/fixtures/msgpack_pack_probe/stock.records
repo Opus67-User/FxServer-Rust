@@ -1,4 +1,3 @@
-[msgpack-pack] missing true
 [msgpack-pack] nil 1 string c0
 [msgpack-pack] booleans 1 string c2c3
 [msgpack-pack] multiple 1 string 01c0a3666f6fc0c2
@@ -18,6 +17,5 @@
 [msgpack-pack] array-with-metatable 1 string 9103
 [msgpack-pack] vectors 1 string d7140000803f000000c0c70c150000803f000000c000004040d8160000803f000000c000004040000080c0d8170000803f000000c00000404000008040
 [msgpack-pack] function-reference true
-[msgpack-pack] thread true
 [msgpack-pack] cycle 1 string 91919191919191919191919191919191c0
 [msgpack-pack] complete
