@@ -37,6 +37,7 @@ const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
 const MAX_INSTRUCTIONS: u32 = 1_000_000;
 const HOOK_INTERVAL: u32 = 1_000;
+const SOURCE_BYTES_PER_INSTRUCTION: u32 = 16;
 
 struct InstructionBudget(Cell<u32>);
 
@@ -436,9 +437,48 @@ fn new_vm() -> Result<Lua> {
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
     let globals = lua.globals();
     // Protected calls could catch the instruction hook's error and keep executing.
-    for key in ["dofile", "loadfile", "load", "pcall", "xpcall"] {
+    for key in ["dofile", "loadfile", "pcall", "xpcall"] {
         globals.raw_set(key, Value::Nil)?;
     }
+    let charge_source = lua.create_function(|lua, bytes: u32| {
+        charge_instruction_budget(lua, bytes.div_ceil(SOURCE_BYTES_PER_INSTRUCTION).max(1))
+    })?;
+    let text_loader = lua
+        .load(
+            r#"
+local base_load, charge_source, source_limit = ...
+local type, tostring, find, raise = type, tostring, string.find, error
+
+return function(source, name, mode, ...)
+    if type(source) == "number" then
+        source = tostring(source)
+    elseif type(source) ~= "string" then
+        raise("load expects source text", 2)
+    end
+    if #source > source_limit then
+        return nil, "Lua source exceeds the byte limit"
+    end
+    if mode ~= nil then
+        if type(mode) == "number" then mode = tostring(mode) end
+        if type(mode) ~= "string" then raise("load mode must be a string", 2) end
+        local text_at = find(mode, "t", 1, true)
+        local zero_at = find(mode, "\0", 1, true)
+        if not text_at or (zero_at and zero_at < text_at) then
+            return nil, "attempt to load a text chunk (mode is '" .. mode .. "')"
+        end
+    end
+    charge_source(#source)
+    return base_load(source, name, "t", ...)
+end
+"#,
+        )
+        .set_name("Resource text loader")
+        .call::<Function>((
+            globals.raw_get::<Function>("load")?,
+            charge_source,
+            MAX_SOURCE_BYTES,
+        ))?;
+    globals.raw_set("load", text_loader)?;
 
     // Lua pauses instruction hooks when running garbage-collection finalizers.
     let set_metatable: Function = globals.raw_get("setmetatable")?;
@@ -464,15 +504,20 @@ fn instruction_triggers() -> HookTriggers {
 }
 
 fn instruction_hook(lua: &Lua, _: &mlua::debug::Debug) -> mlua::Result<VmState> {
+    charge_instruction_budget(lua, HOOK_INTERVAL)?;
+    Ok(VmState::Continue)
+}
+
+fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
     let remaining = lua
         .app_data_ref::<InstructionBudget>()
         .expect("VM instruction budget");
-    let budget = remaining.0.get().saturating_sub(HOOK_INTERVAL);
+    let budget = remaining.0.get().saturating_sub(instructions);
     remaining.0.set(budget);
     if budget == 0 {
         return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
     }
-    Ok(VmState::Continue)
+    Ok(())
 }
 
 fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
@@ -665,7 +710,7 @@ fixture_verified = true",
             "assert(GetCurrentResourceName() == 'second')
 assert(sequence == nil)
 assert(io == nil and os == nil and package == nil and debug == nil)
-assert(load == nil and dofile == nil and loadfile == nil and coroutine == nil)
+assert(type(load) == 'function' and dofile == nil and loadfile == nil and coroutine == nil)
 fixture_verified = true",
         )?;
 
@@ -788,6 +833,84 @@ fixture_verified = true",
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["globbed"])?;
         verify_resource_assertions(&runtime)?;
+        Ok(())
+    }
+
+    #[test]
+    fn compares_resource_text_loading_with_stock_records() -> Result<()> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let catalog = ResourceCatalog::discover(&fixtures)?;
+        let runtime = start_scripts(&catalog, &["cfxlua_host_probe"])?;
+        let resources = runtime.lifecycle.resources.borrow();
+        let lua = &resources[0]._lua;
+        let records = lua
+            .globals()
+            .raw_get::<Table>("CfxLuaHostProbeRecords")?
+            .sequence_values::<String>()
+            .collect::<mlua::Result<Vec<_>>>()?;
+        let stock = include_str!("../../tests/fixtures/cfxlua_host_probe/stock.records")
+            .lines()
+            .collect::<Vec<_>>();
+        assert_eq!(records.len(), stock.len());
+        assert_eq!(&records[..18], &stock[..18]);
+        assert_eq!(
+            &records[18..],
+            [
+                "value error.protected_call string 0x6e696c",
+                "value error.status nil nil",
+                "value error.message nil nil",
+                "value error.trace_head nil nil",
+                "value error.trace_resource nil nil",
+            ]
+        );
+
+        lua.load(
+            r#"
+assert(assert(load("return 5"))() == 5)
+assert(assert(load("return 5", nil, "bt"))() == 5)
+assert(assert(load("return marker", nil, "t", {marker = 9}))() == 9)
+assert(assert(load("return _ENV", nil, "t", nil))() == nil)
+local chunk, message = load("return )", "=bad source", "t")
+assert(chunk == nil and message:find("bad source:1:", 1, true))
+chunk, message = load(string.char(27) .. "Lua", nil, "bt")
+assert(chunk == nil and message:find("binary chunk", 1, true))
+chunk, message = load("return true", nil, "b")
+assert(chunk == nil and message:find("text chunk", 1, true))
+chunk, message = load("return true", nil, "b\0t")
+assert(chunk == nil and message:find("text chunk", 1, true))
+local source = "--" .. string.rep("x", 1024 * 1024 - 2)
+assert(load(source))
+chunk, message = load(source .. "x")
+assert(chunk == nil and message == "Lua source exceeds the byte limit")
+assert(pcall == nil and xpcall == nil and debug == nil)
+"#,
+        )
+        .exec()?;
+        let reader = lua
+            .load("load(function() error('should not be called') end)")
+            .exec()
+            .unwrap_err();
+        assert!(reader.to_string().contains("load expects source text"));
+        let compiled_loop = lua
+            .load("assert(load('while true do end'))()")
+            .exec()
+            .unwrap_err();
+        assert!(
+            compiled_loop
+                .to_string()
+                .contains("Lua instruction budget exceeded")
+        );
+
+        scheduler::reset_budget(lua);
+        let repeated_compiles = lua
+            .load("local source = '--' .. string.rep('x', 1024 * 1024 - 2); while true do assert(load(source)) end")
+            .exec()
+            .unwrap_err();
+        assert!(
+            repeated_compiles
+                .to_string()
+                .contains("Lua instruction budget exceeded")
+        );
         Ok(())
     }
 

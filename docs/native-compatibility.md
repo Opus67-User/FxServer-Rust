@@ -131,6 +131,24 @@ The fixture prints value types and hex-encodes strings to preserve binary
 observations.
 [Stock Lua library registration and bootstrap](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
 
+#### Bounded resource text loading
+
+The resource VM supports `load` for text strings, including chunk names,
+explicit environments, and syntax errors returned as `nil` and a diagnostic.
+Each source is capped at 1 MiB. Compilation charges one unit of the VM's
+instruction budget per 16 source bytes, rounded up with a minimum of one.
+The same VM memory limit and instruction hook apply to the resulting
+function. The resource VM rejects binary chunks and reader functions.
+The five protected-call and traceback observations remain open.
+
+The current fixture matches 18 of 23 observations from the saved Windows
+FXServer 38781 capture, including successful compilation and execution and
+the absence of the two file loaders. Run
+`cargo test --locked compares_resource_text_loading_with_stock_records`
+to check those records and the local limits, including execution and
+compilation budget exhaustion. The reference capture predates this change.
+[Stock records](../tests/fixtures/cfxlua_host_probe/stock.records)
+
 ### Resource MessagePack
 
 The resource VM registers `msgpack.pack` and `msgpack.unpack`. On Windows

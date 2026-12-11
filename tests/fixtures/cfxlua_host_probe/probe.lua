@@ -1,3 +1,6 @@
+local records = {}
+CfxLuaHostProbeRecords = records
+
 local function record(name, value)
     local kind = math.type(value) or type(value)
     local output = tostring(value)
@@ -6,7 +9,9 @@ local function record(name, value)
             return ("%02x"):format(byte:byte())
         end)
     end
-    print(("[cfxlua-host] value %s %s %s"):format(name, kind, output))
+    local entry = ("value %s %s %s"):format(name, kind, output)
+    records[#records + 1] = entry
+    print("[cfxlua-host] " .. entry)
 end
 
 assert(CfxLuaHostProbeValue == 42)

@@ -52,6 +52,7 @@ impl Manifest {
 
 pub(crate) fn read(path: &Path) -> Result<Manifest> {
     let lua = new_vm()?;
+    lua.globals().raw_set("load", Value::Nil)?;
     let metadata = Rc::new(RefCell::new(Manifest::default()));
     let entries = Rc::clone(&metadata);
     let mut count = 0;
