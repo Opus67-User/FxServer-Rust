@@ -1509,26 +1509,43 @@ fn serves_resource_http_through_the_script_vm() -> Result<()> {
 
 #[test]
 fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::{ServerConfig, ServerConnection, pki_types::PrivatePkcs8KeyDer};
+
     let remote = TcpListener::bind("127.0.0.1:0")?;
     let remote_address = remote.local_addr()?;
     remote.set_nonblocking(true)?;
+    let certificate = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
+    let tls = Arc::new(
+        ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()).into(),
+            )?,
+    );
     let fixture = thread::spawn(move || -> Result<()> {
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
-        let mut stream = loop {
-            match remote.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    ensure!(
-                        Instant::now() < deadline,
-                        "outbound fixture was not contacted"
-                    );
-                    thread::sleep(Duration::from_millis(20));
+        let accept = || -> Result<TcpStream> {
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            loop {
+                match remote.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false)?;
+                        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                        return Ok(stream);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        ensure!(
+                            Instant::now() < deadline,
+                            "outbound fixture was not contacted"
+                        );
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => return Err(error.into()),
                 }
-                Err(error) => return Err(error.into()),
             }
         };
-        stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut stream = accept()?;
         let mut request = Vec::new();
         while !request.ends_with(b"\r\n\r\n") {
             ensure!(
@@ -1543,6 +1560,12 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
         stream.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-Probe: one\r\nX-Probe: two\r\nConnection: close\r\n\r\na\0\xff",
         )?;
+        drop(stream);
+
+        let mut stream = accept()?;
+        let mut handshake = ServerConnection::new(tls)?;
+        assert!(handshake.complete_io(&mut stream).is_err());
+        assert!(handshake.is_handshaking());
         Ok(())
     });
     let directory = tempfile::tempdir()?;
@@ -1555,7 +1578,17 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
     fs::write(
         resource.join("probe.lua"),
         format!(
-            "CreateThread(function()\n    local status, body, headers, err = PerformHttpRequestAwait('http://{remote_address}/probe')\n    assert(status == 200 and body == string.char(97, 0, 255) and err == nil)\n    assert(table.concat(headers['X-Probe'], ',') == 'one,two')\n    print('OUTBOUND-PROBE|done')\nend)\n"
+            r#"
+CreateThread(function()
+    local status, body, headers, err = PerformHttpRequestAwait('http://{remote_address}/probe')
+    assert(status == 200 and body == string.char(97, 0, 255) and err == nil)
+    assert(table.concat(headers['X-Probe'], ',') == 'one,two')
+    status, body, headers, err = PerformHttpRequestAwait('https://{remote_address}/probe')
+    assert(status == 0 and body == nil and next(headers) == nil)
+    assert(type(err) == 'string' and (err:lower():find('certificate') or err:lower():find('untrusted')), err)
+    print('OUTBOUND-PROBE|done')
+end)
+"#
         ),
     )?;
     fs::write(

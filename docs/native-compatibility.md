@@ -516,6 +516,12 @@ the presence of an error. TLS scenarios and Cfx.re relay URL rewriting
 still need stock comparisons.
 [Lua fixture and ordered records](../tests/fixtures/outbound-http/)
 
+The Rust startup test also contacts a loopback HTTPS fixture with an
+untrusted certificate. The awaiting Lua resource receives status zero,
+a nil body, an empty header table, and a certificate diagnostic. The
+test uses a temporary certificate and the runtime's normal verification
+settings. Run `cargo test --locked --test native_startup delivers_outbound_http_responses_to_the_requesting_resource`.
+
 ## Resource-scoped HTTP handlers
 
 `SetHttpHandler` registers a Lua function under the active resource's URL
