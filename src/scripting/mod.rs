@@ -3,6 +3,7 @@ mod json;
 mod lifecycle;
 pub(crate) mod manifest;
 mod messagepack;
+mod msgpack;
 mod natives;
 mod scheduler;
 
@@ -341,6 +342,7 @@ fn start_resource(
     )?;
     scheduler::register(&lua)?;
     json::register(&lua)?;
+    msgpack::register(&lua)?;
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
@@ -786,6 +788,33 @@ fixture_verified = true",
         let catalog = ResourceCatalog::discover(root.path())?;
         let runtime = start_scripts(&catalog, &["globbed"])?;
         verify_resource_assertions(&runtime)?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_resource_msgpack_writes_without_losing_the_vm() -> Result<()> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let catalog = ResourceCatalog::discover(&fixtures)?;
+        let runtime = start_scripts(&catalog, &["msgpack_pack_probe"])?;
+        let resources = runtime.lifecycle.resources.borrow();
+        let lua = &resources[0]._lua;
+        assert!(
+            lua.load("return msgpack.pack()")
+                .exec()
+                .unwrap_err()
+                .to_string()
+                .contains("MessagePack pack needs input")
+        );
+        assert!(
+            lua.load("return msgpack.pack(string.rep('x', 1024 * 1024))")
+                .exec()
+                .is_err()
+        );
+        assert_eq!(
+            lua.load("return string.byte(msgpack.pack(true))")
+                .eval::<i64>()?,
+            0xc3
+        );
         Ok(())
     }
 

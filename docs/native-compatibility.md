@@ -131,6 +131,38 @@ The fixture prints value types and hex-encodes strings to preserve binary
 observations.
 [Stock Lua library registration and bootstrap](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
 
+### Resource MessagePack
+
+The resource VM registers `msgpack.pack` and `msgpack.unpack`. On Windows
+FXServer 38781 the two resource fixtures matched Rust on 20 encoder and
+26 decoder observations. An isolated Lua test matched 26 stock error
+records. All five MessagePack observations in the host fixture above now
+match, bringing the full host comparison to 16 of 23. The seven remaining
+differences involve text loading and protected error handling.
+
+The default encoder concatenates the supplied values. A single array is
+encoded as one value. The fixtures exercise integer width boundaries,
+64-bit floats, binary Lua strings, table layout, nested tables and Cfx
+vector and quaternion extensions. The function-reference case checks
+the extension header and payload length. Reference identifiers depend
+on the running resource.
+
+The decoder accepts concatenated values, an optional starting position,
+a result limit and an ending position. The fixture checks Lua result
+counts, including nil values, numeric coercion, binary strings and
+malformed records. Protected error calls run in a test VM because the
+resource sandbox restricts `pcall`. Rust bounds payloads to 1 MiB and
+limits resource unpacking to 4,096 results per call.
+
+To reproduce the comparison, start the
+[pack](../tests/fixtures/msgpack_pack_probe/) and
+[unpack](../tests/fixtures/msgpack_unpack_probe/) resources on stock
+Windows FXServer 38781. Run `cargo run --locked -- tests/resource-msgpack.toml`
+on Rust. Compare each resource's ordered marker lines with its
+`stock.records`. The unpack fixture also captures stock diagnostics in
+`stock-errors.records`. Module configuration, user-defined extensions
+and custom pack hooks remain open.
+
 ### Resource JSON conversion
 
 The resource VM provides `json.encode`, `json.decode`, `json.null`,
