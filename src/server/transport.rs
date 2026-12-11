@@ -1528,9 +1528,7 @@ impl Socket for GameSocket {
             };
             let packet = &self.incoming[..len];
             if packet.starts_with(OOB_PREFIX) {
-                if peer.remote.ip().to_canonical().is_loopback()
-                    && let Some(response) = self.discovery.response(packet)
-                {
+                if let Some(response) = self.discovery.response(packet, peer.remote.ip()) {
                     self.send_out_of_band(peer.remote, &response);
                 }
                 continue;

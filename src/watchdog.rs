@@ -226,3 +226,64 @@ fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: b
         std::process::exit(EXIT_STALLED);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{env, process::Command};
+
+    use super::*;
+
+    #[test]
+    fn reports_network_and_sync_watchdog_diagnostics() -> Result<()> {
+        const CHILD: &str = "FXSERVER_RUST_WATCHDOG_LANE_TEST_CHILD";
+        const TEST: &str = "watchdog::tests::reports_network_and_sync_watchdog_diagnostics";
+
+        if env::var_os(CHILD).is_some() {
+            let monitor = Monitor::start(WatchdogSettings {
+                warn_after_ms: 20,
+                shutdown_after_ms: 0,
+            })?;
+            monitor.run(Lane::Network, || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !lock(&monitor.lanes)[Lane::Network as usize]
+                    .as_ref()
+                    .unwrap()
+                    .warned
+                {
+                    assert!(Instant::now() < deadline, "network warning did not fire");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            });
+            drop(monitor);
+
+            let monitor = Monitor::start(WatchdogSettings {
+                warn_after_ms: 20,
+                shutdown_after_ms: 200,
+            })?;
+            monitor.run(Lane::Network, || {
+                let _scope = sync().unwrap();
+                thread::sleep(Duration::from_secs(5));
+            });
+            anyhow::bail!("watchdog did not terminate the test process");
+        }
+
+        let output = Command::new(env::current_exe()?)
+            .args(["--exact", TEST])
+            .env(CHILD, "1")
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(output.status.code(), Some(EXIT_STALLED), "{stderr}");
+        let records = stderr.lines().collect::<Vec<_>>();
+        assert_eq!(records.len(), 3, "{stderr}");
+        assert!(records[0].starts_with("Watchdog warning: svNetwork stalled"));
+        assert!(records[0].ends_with("(server loop work)"));
+        assert!(records[1].starts_with("Watchdog warning: svSync stalled"));
+        assert!(records[2].starts_with("Watchdog terminating process: svSync stalled"));
+        assert!(
+            records[1..]
+                .iter()
+                .all(|record| record.ends_with("(OneSync replication)"))
+        );
+        Ok(())
+    }
+}

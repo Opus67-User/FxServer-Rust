@@ -10,7 +10,6 @@ use axum::serve::Listener;
 use prost::Message;
 use tokio::{
     io::AsyncWriteExt,
-    net::TcpStream,
     task::JoinSet,
     time::{interval, timeout},
 };
@@ -23,7 +22,10 @@ use tokio_rustls::{
     server::TlsStream,
 };
 
-use crate::server::Sessions;
+use crate::server::{
+    Sessions,
+    endpoints::{FilteredStream, FilteredTcp},
+};
 
 use super::{Connection, MAX_BANDWIDTH, Voice, invalid_player, protocol::*};
 
@@ -59,17 +61,17 @@ pub(in crate::server) fn tls() -> Result<(TlsAcceptor, CertificateDer<'static>)>
     Ok((TlsAcceptor::from(Arc::new(config)), cert))
 }
 
-pub(in crate::server) struct MixedListener<L> {
-    tcp: L,
+pub(in crate::server) struct MixedListener {
+    tcp: FilteredTcp,
     sessions: Sessions,
     voice: Voice,
     tls: TlsAcceptor,
-    tasks: JoinSet<Option<(TcpStream, SocketAddr)>>,
+    tasks: JoinSet<Option<(FilteredStream, SocketAddr)>>,
 }
 
-impl<L> MixedListener<L> {
+impl MixedListener {
     pub(in crate::server) fn new(
-        tcp: L,
+        tcp: FilteredTcp,
         sessions: Sessions,
         voice: Voice,
         tls: TlsAcceptor,
@@ -84,8 +86,8 @@ impl<L> MixedListener<L> {
     }
 }
 
-impl<L: Listener<Io = TcpStream, Addr = SocketAddr>> Listener for MixedListener<L> {
-    type Io = TcpStream;
+impl Listener for MixedListener {
+    type Io = FilteredStream;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -126,7 +128,7 @@ impl<L: Listener<Io = TcpStream, Addr = SocketAddr>> Listener for MixedListener<
 }
 
 async fn serve(
-    mut stream: TlsStream<TcpStream>,
+    mut stream: TlsStream<FilteredStream>,
     address: SocketAddr,
     sessions: Sessions,
     voice: Voice,
@@ -198,7 +200,7 @@ fn split_player(username: &str) -> Option<(u16, &str)> {
 }
 
 async fn connected(
-    mut stream: TlsStream<TcpStream>,
+    mut stream: TlsStream<FilteredStream>,
     mut frames: Frames,
     connection: Connection,
 ) -> Result<()> {
@@ -277,7 +279,11 @@ mod tests {
     };
     use axum::{Router, extract::ConnectInfo, routing::get, serve::ListenerExt};
     use std::{fs, net::Ipv4Addr};
-    use tokio::{io::AsyncReadExt, net::TcpListener, sync::mpsc};
+    use tokio::{
+        io::AsyncReadExt,
+        net::{TcpListener, TcpStream},
+        sync::mpsc,
+    };
     use tokio_rustls::{
         TlsConnector,
         client::TlsStream as ClientStream,
@@ -452,6 +458,8 @@ end, true)
         let (commands, commands_rx) = mpsc::channel(2);
         let (output_tx, _output_rx) = mpsc::channel(1);
         let (_event_tx, mut event_rx) = mpsc::channel(1);
+        let listener = crate::server::endpoints::PeerBlocks::default()
+            .listener(listener, StartupState::new(&config));
         let mixed = MixedListener::new(listener, sessions.clone(), voice, acceptor);
         let server = tokio::spawn(async move {
             let app = Router::new().route(

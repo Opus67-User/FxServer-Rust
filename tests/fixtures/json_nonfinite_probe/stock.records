@@ -1,0 +1,17 @@
+JSON-NONFINITE|array|2|table:-|integer:25|nil:nil|float:nan|float:positive|float:negative
+JSON-NONFINITE|object|2|table:-|integer:37|nil:nil|float:nan|float:positive|float:negative
+JSON-NONFINITE|nested|2|table:-|integer:37|nil:nil|float:negative|float:nan|float:positive
+JSON-NONFINITE|short_inf|2|table:-|integer:11|nil:nil|float:positive|float:negative
+JSON-NONFINITE|signed_nan|2|table:-|integer:7|nil:nil|float:nan
+JSON-NONFINITE|offset|2|table:-|integer:17|nil:nil|float:nan|float:positive
+JSON-NONFINITE|nul|2|table:-|integer:6|nil:nil|float:nan
+JSON-NONFINITE|strings_and_null|2|table:-|integer:40|nil:nil|string:4e614e|string:496e66696e697479|string:2d496e66696e697479|boolean:false|float:nan
+JSON-NONFINITE|duplicate|2|table:-|integer:23|nil:nil|float:positive
+JSON-NONFINITE|trailing_comma|2|table:-|integer:23|nil:nil|float:nan|float:positive
+JSON-NONFINITE|bad_nan|3|nil:nil|integer:3|string:496e76616c69642076616c75652e20283329
+JSON-NONFINITE|bad_suffix|3|nil:nil|integer:4|string:4d697373696e67206120636f6d6d61206f7220275d2720616674657220616e20617272617920656c656d656e742e20283429
+JSON-NONFINITE|bad_infinity|3|nil:nil|integer:12|string:496e76616c69642076616c75652e2028313229
+JSON-NONFINITE|bad_separator|3|nil:nil|integer:10|string:4d697373696e67206120636f6d6d61206f7220275d2720616674657220616e20617272617920656c656d656e742e2028313029
+JSON-NONFINITE|bad_key|3|nil:nil|integer:1|string:4d697373696e672061206e616d6520666f72206f626a656374206d656d6265722e20283129
+JSON-NONFINITE|missing_close|3|nil:nil|integer:14|string:4d697373696e67206120636f6d6d61206f7220277d2720616674657220616e206f626a656374206d656d6265722e2028313429
+JSON-NONFINITE|complete

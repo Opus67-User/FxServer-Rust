@@ -189,19 +189,27 @@ mod tests {
     use std::{collections::BTreeSet, fs};
 
     use anyhow::{Context, Result, ensure};
-    use mlua::Value;
+    use mlua::{Function, Value};
 
     use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
     #[test]
     fn startup_native_bindings_match_the_canonical_checklist() -> Result<()> {
+        let mut aliases = Vec::new();
         let inventory = include_str!("../../docs/server-native-inventory.csv")
             .lines()
             .skip(1)
             .map(|row| {
-                row.split_once(',')
-                    .map(|(name, _)| name)
-                    .context("invalid native inventory row")
+                let mut fields = row.split(',');
+                let name = fields.next().context("missing native name")?;
+                let exported_aliases = fields.nth(1).context("missing native alias field")?;
+                aliases.extend(
+                    exported_aliases
+                        .split('|')
+                        .filter(|alias| !alias.is_empty())
+                        .map(|alias| (alias, name)),
+                );
+                Ok(name)
             })
             .collect::<Result<BTreeSet<_>>>()?;
         let bindings = |document: &str, marker: &str| -> Result<BTreeSet<String>> {
@@ -274,6 +282,18 @@ mod tests {
             checked.difference(&registered).collect::<Vec<_>>(),
             registered.difference(&checked).collect::<Vec<_>>()
         );
+        for (alias, name) in aliases {
+            let canonical: Function = globals
+                .raw_get(name)
+                .with_context(|| format!("canonical binding {name} is missing"))?;
+            let exported: Function = globals
+                .raw_get(alias)
+                .with_context(|| format!("native alias {alias} is missing"))?;
+            ensure!(
+                exported.to_pointer() == canonical.to_pointer(),
+                "native alias {alias} does not resolve to {name}"
+            );
+        }
         Ok(())
     }
 }

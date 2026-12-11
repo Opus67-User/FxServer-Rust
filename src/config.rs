@@ -23,6 +23,8 @@ pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
 const PROXY_IP_RANGES: &str = "sv_proxyipranges";
 const DEFAULT_PROXY_IP_RANGES: &str = "10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12";
 const REQUEST_PARANOIA: &str = "sv_requestparanoia";
+const TCP_CONNECTION_LIMIT: &str = "net_tcpconnlimit";
+const FILE_SERVER_PROXY_ONLY: &str = "sv_httpfileserverproxyonly";
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
 const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
     ("sv_enablenetworkedsounds", true),
@@ -176,6 +178,18 @@ impl StartupState {
             .any(|range| subnet_contains(range, address))
     }
 
+    pub(crate) fn tcp_connection_limit(&self) -> usize {
+        let value = self
+            .convar(TCP_CONNECTION_LIMIT.as_bytes())
+            .and_then(console_decimal)
+            .unwrap_or(16);
+        usize::try_from(value).unwrap_or_default()
+    }
+
+    pub(crate) fn file_server_proxy_only(&self) -> bool {
+        self.convar(FILE_SERVER_PROXY_ONLY.as_bytes()) == Some(b"true")
+    }
+
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
@@ -183,6 +197,7 @@ impl StartupState {
             | b"sv_enhancedhostsupport"
             | b"sv_enforcesteamauth"
             | b"sv_statebagstrictmode"
+            | b"sv_httpfileserverproxyonly"
             | b"resources_usesystemchat"
             | b"sv_enableneteventreassembly"
             | b"sv_enablenetworkedsounds"
@@ -209,7 +224,11 @@ impl StartupState {
         if self.server_info.contains_key(&normalized)
             || matches!(
                 normalized.as_slice(),
-                b"sv_hostname" | b"gametype" | b"mapname"
+                b"sv_hostname"
+                    | b"gametype"
+                    | b"mapname"
+                    | b"sv_enablegetstatus"
+                    | b"sv_returnclientslistingetstatus"
             )
         {
             self.status_revision += 1;
@@ -568,6 +587,8 @@ impl ServerConfig {
         variables
             .entry(PROXY_IP_RANGES.into())
             .or_insert_with(|| DEFAULT_PROXY_IP_RANGES.into());
+        let proxy_only = variables.entry(FILE_SERVER_PROXY_ONLY.into()).or_default();
+        *proxy_only = console_bool(proxy_only).to_string();
         let paranoia = variables.entry(REQUEST_PARANOIA.into()).or_default();
         *paranoia = request_paranoia_setting(paranoia.as_bytes())
             .unwrap_or_default()
@@ -694,7 +715,7 @@ impl ServerConfig {
     }
 }
 
-fn console_bool(value: &str) -> bool {
+pub(crate) fn console_bool(value: &str) -> bool {
     let value = value.split('\0').next().unwrap_or_default();
     if value.eq_ignore_ascii_case("true") {
         return true;

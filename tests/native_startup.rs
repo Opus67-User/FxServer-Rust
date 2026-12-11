@@ -43,6 +43,97 @@ fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_json_packed_table_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-pack.toml",
+        "JSON-PACK|",
+        include_str!("fixtures/json_pack_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
+fn matches_stock_json_sparse_array_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-holes.toml",
+        "JSON-HOLES|",
+        include_str!("fixtures/json_holes_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
+fn matches_stock_json_empty_table_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-empty-table.toml",
+        "JSON-EMPTY|",
+        include_str!("fixtures/json_empty_table_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
+fn matches_stock_json_decoder_preset_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-preset.toml",
+        "JSON-PRESET|",
+        include_str!("fixtures/json_preset_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
+fn matches_stock_json_module_option_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-options.toml",
+        "JSON-OPTIONS|",
+        include_str!("fixtures/json_options_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
+fn matches_stock_json_binary_string_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-binary.toml",
+        "JSON-BINARY|",
+        include_str!("fixtures/json_binary_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
+fn matches_stock_nested_json_nonfinite_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-nonfinite.toml",
+        "JSON-NONFINITE|",
+        include_str!("fixtures/json_nonfinite_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
+fn matches_stable_stock_json_layout_and_keeps_rust_precedence() -> Result<()> {
+    let rust_capture = include_str!("fixtures/json_layout_probe/rust.records");
+    let expected = rust_capture.split("\n\n").next().unwrap();
+    let stable = expected.lines().take(7).collect::<Vec<_>>();
+    for stock in include_str!("fixtures/json_layout_probe/stock.records").split("\n\n") {
+        assert_eq!(stock.lines().take(7).collect::<Vec<_>>(), stable);
+    }
+    check_reference_records("cfxlua-json-layout.toml", "JSON-LAYOUT|", expected, &[])
+}
+
+#[test]
+fn matches_stock_json_vector_array_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-vectorarray.toml",
+        "VECTORARRAY|",
+        include_str!("fixtures/vectorarray_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_local_events_across_lua_resources() -> Result<()> {
     check_reference_records(
         "local-event-parity.toml",
@@ -1050,6 +1141,53 @@ fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     )?;
     ensure!(missing == 404);
     let input = server.0.stdin.as_mut().context("missing console input")?;
+    let stream_path = "/files/local_clothing/local_top.ytd";
+    let archive_path = "/files/local_clothing/resource.rpf";
+    writeln!(
+        input,
+        "set sv_proxyIPRanges \"\"; set sv_httpFileServerProxyOnly true"
+    )?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, body) = request_http(
+            address,
+            "GET",
+            stream_path,
+            &format!("{token_header}X-Forwarded-For: 10.1.2.3\r\n"),
+            "",
+        )?;
+        if status == 403 {
+            assert_eq!(
+                body,
+                b"Host 127.0.0.1 is not allowed to access this endpoint."
+            );
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "proxy-only policy did not activate"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (status, bytes) = request_http(address, "GET", archive_path, &token_header, "")?;
+    assert_eq!((status, bytes), (200, clothing_archive));
+    assert_eq!(request_http(address, "GET", archive_path, "", "")?.0, 403);
+
+    writeln!(input, "set sv_proxyIPRanges 127.0.0.1/32")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let (status, bytes) = request_http(address, "GET", stream_path, &token_header, "")?;
+        if status == 200 {
+            assert_eq!(bytes, streams[1].1);
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "configured proxy was not admitted"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(request_http(address, "GET", stream_path, "", "")?.0, 403);
     writeln!(
         input,
         "fileserver_add local_clothing https://live.example.test/files; fileserver_remove local_.+"
@@ -1462,26 +1600,43 @@ fn serves_resource_http_through_the_script_vm() -> Result<()> {
 
 #[test]
 fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::{ServerConfig, ServerConnection, pki_types::PrivatePkcs8KeyDer};
+
     let remote = TcpListener::bind("127.0.0.1:0")?;
     let remote_address = remote.local_addr()?;
     remote.set_nonblocking(true)?;
+    let certificate = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
+    let tls = Arc::new(
+        ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()).into(),
+            )?,
+    );
     let fixture = thread::spawn(move || -> Result<()> {
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
-        let mut stream = loop {
-            match remote.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    ensure!(
-                        Instant::now() < deadline,
-                        "outbound fixture was not contacted"
-                    );
-                    thread::sleep(Duration::from_millis(20));
+        let accept = || -> Result<TcpStream> {
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            loop {
+                match remote.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false)?;
+                        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                        return Ok(stream);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        ensure!(
+                            Instant::now() < deadline,
+                            "outbound fixture was not contacted"
+                        );
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => return Err(error.into()),
                 }
-                Err(error) => return Err(error.into()),
             }
         };
-        stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut stream = accept()?;
         let mut request = Vec::new();
         while !request.ends_with(b"\r\n\r\n") {
             ensure!(
@@ -1496,6 +1651,12 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
         stream.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-Probe: one\r\nX-Probe: two\r\nConnection: close\r\n\r\na\0\xff",
         )?;
+        drop(stream);
+
+        let mut stream = accept()?;
+        let mut handshake = ServerConnection::new(tls)?;
+        assert!(handshake.complete_io(&mut stream).is_err());
+        assert!(handshake.is_handshaking());
         Ok(())
     });
     let directory = tempfile::tempdir()?;
@@ -1508,7 +1669,17 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
     fs::write(
         resource.join("probe.lua"),
         format!(
-            "CreateThread(function()\n    local status, body, headers, err = PerformHttpRequestAwait('http://{remote_address}/probe')\n    assert(status == 200 and body == string.char(97, 0, 255) and err == nil)\n    assert(table.concat(headers['X-Probe'], ',') == 'one,two')\n    print('OUTBOUND-PROBE|done')\nend)\n"
+            r#"
+CreateThread(function()
+    local status, body, headers, err = PerformHttpRequestAwait('http://{remote_address}/probe')
+    assert(status == 200 and body == string.char(97, 0, 255) and err == nil)
+    assert(table.concat(headers['X-Probe'], ',') == 'one,two')
+    status, body, headers, err = PerformHttpRequestAwait('https://{remote_address}/probe')
+    assert(status == 0 and body == nil and next(headers) == nil)
+    assert(type(err) == 'string' and (err:lower():find('certificate') or err:lower():find('untrusted')), err)
+    print('OUTBOUND-PROBE|done')
+end)
+"#
         ),
     )?;
     fs::write(

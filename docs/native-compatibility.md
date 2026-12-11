@@ -38,7 +38,9 @@ the Lua runtime. The other 9 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
-entry is marked.
+entry is marked. All four inventory aliases resolve to the same Lua
+function as their canonical name. Run
+`cargo test --locked startup_native_bindings_match_the_canonical_checklist`.
 
 `SetEntityIgnoreRequestControlFilter` is available by name and hash.
 [Stock Lua and V2 control-request comparison](onesync-lua-gameplay.md#request-control-filtering-per-entity)
@@ -131,6 +133,24 @@ The fixture prints value types and hex-encodes strings to preserve binary
 observations.
 [Stock Lua library registration and bootstrap](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
 
+#### Bounded resource text loading
+
+The resource VM supports `load` for text strings, including chunk names,
+explicit environments, and syntax errors returned as `nil` and a diagnostic.
+Each source is capped at 1 MiB. Compilation charges one unit of the VM's
+instruction budget per 16 source bytes, rounded up with a minimum of one.
+The same VM memory limit and instruction hook apply to the resulting
+function. The resource VM rejects binary chunks and reader functions.
+The five protected-call and traceback observations remain open.
+
+The current fixture matches 18 of 23 observations from the saved Windows
+FXServer 38781 capture, including successful compilation and execution and
+the absence of the two file loaders. Run
+`cargo test --locked compares_resource_text_loading_with_stock_records`
+to check those records and the local limits, including execution and
+compilation budget exhaustion. The reference capture predates this change.
+[Stock records](../tests/fixtures/cfxlua_host_probe/stock.records)
+
 ### Resource MessagePack
 
 The resource VM registers `msgpack.pack` and `msgpack.unpack`. On Windows
@@ -192,6 +212,53 @@ constructor takes the scalar first: `quat(1, 2, 3, 4)` encoded as
 The probe also checks a nested vector and formatted objects with
 `pretty` and `single_line`.
 
+#### Conflicting layout options
+
+The [layout resource](../tests/fixtures/json_layout_probe/) encoded
+`{1, 2}` on eight fresh Windows FXServer 38781 processes and eight fresh
+Rust `1681144` processes. All used IPv4 loopback and alternated launch order
+by pair. Each of the nine calls returned one string. All 56 paired
+observations for the default, standalone, and agreeing options matched.
+The default and false settings produced compact JSON. The standalone
+true settings and the agreeing true pair produced four-space multiline JSON.
+
+| Conflict | Stock, 7 launches | Stock, 1 launch | Rust, 8 launches |
+| --- | --- | --- | --- |
+| `pretty = true, indent = false` | Compact | Multiline | Multiline |
+| `pretty = false, indent = true` | Multiline | Compact | Compact |
+
+Rust retains its explicit `pretty` precedence. Callers needing a portable
+layout can supply either option alone or give both the same value.
+The [stock capture](../tests/fixtures/json_layout_probe/stock.records)
+and [Rust capture](../tests/fixtures/json_layout_probe/rust.records)
+retain each process's byte-exact results as hex, in launch-pair order.
+The regression checks the stable stock cases and the explicit Rust rule.
+Run `cargo test --locked --test native_startup matches_stable_stock_json_layout_and_keeps_rust_precedence`.
+To reproduce the stock capture, ensure `json_layout_probe` in an isolated
+stock process and capture the `JSON-LAYOUT|` markers. For Rust use
+`cargo run --locked -- tests/cfxlua-json-layout.toml`.
+
+#### Vector arrays
+
+The Rust resource VM also supports the per-call `vectorarray` option.
+Vectors and quaternions use an array of components in `x`, `y`, `z`, `w`
+order, including when nested in a table. Fresh loopback runs on Windows
+FXServer 38781 and Rust `32d9c09` matched all 11 records. Each call
+returned one string and matched its bytes across both servers. The probe
+covers vector dimensions two through four, quaternion component order,
+finite and non-finite components, nesting, the default and disabled
+object form, and multiline and single-line arrays. A numeric zero option
+value selects the array form through Lua truthiness.
+
+Copy the [shared resource](../tests/fixtures/vectorarray_probe/) into a
+local stock server's resources and run `ensure vectorarray_probe`. Capture
+the `VECTORARRAY|` lines through `complete` and compare them with
+`cargo run --locked -- tests/cfxlua-vectorarray.toml`. The startup regression
+`cargo test --locked --test native_startup matches_stock_json_vector_array_records`
+uses the captured stock output. The tested module-wide options are
+described below.
+[Pinned option parser](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.cpp#L640-L657) · [Pinned vector writer](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.hpp#L888-L916)
+
 Twelve key-order records bring the Windows build 38781 comparison to
 60 matching resource records. Per-call `keyorder` applies to nested
 objects. Requested keys use Lua indexing, including `__index`. Missing
@@ -233,10 +300,149 @@ before this change and 11 of 23 after it.
 The Rust implementation caps JSON input and encoded output at 1 MiB,
 limits object conversion work, bounds nesting, and rejects table
 finalizers on JSON metatables. Remaining differences include global
-options, nested
-non-finite numbers, invalid UTF-8 on decode, and the full RapidJSON error
+options and the full RapidJSON error
 catalog. Unsorted object ordering depends on Lua table iteration.
 [Lua probe](../tests/fixtures/cfxlua_json_probe/probe.lua) · [Stock records](../tests/fixtures/cfxlua_json_probe/stock.records)
+
+### Nested non-finite JSON numbers
+
+Two fresh Windows FXServer 38781 launches returned identical records for
+the [shared Lua probe](../tests/fixtures/json_nonfinite_probe/). Before the
+change Rust matched one of 16 observations. Two fresh corrected Rust
+launches matched all 16. The successful cases compare the Lua float
+type and numeric classification of `NaN`, signed NaN, `Infinity`,
+`-Infinity`, and the short infinity spellings. They also cover nested
+tables, offsets, NUL termination, duplicate keys, strings, null
+substitution, and trailing commas. Six invalid inputs compare Lua return
+counts, error text and byte positions.
+
+The decoder preserves token byte positions in its temporary JSON buffer.
+It restores non-finite values by the original offset of each parsed
+number. The local regression also exercises the existing JSON input and
+nesting limits. Run
+`cargo test --locked --test native_startup matches_stock_nested_json_nonfinite_records`.
+[Stock records](../tests/fixtures/json_nonfinite_probe/stock.records)
+
+### Binary JSON strings and keys
+
+Two fresh loopback launches of stock Windows FXServer 38781 produced
+identical results for the [shared binary probe](../tests/fixtures/json_binary_probe/).
+The prior Rust build matched five of 16 observations. Two fresh corrected
+Rust launches matched all 16. Quoted values preserve invalid UTF-8 bytes
+and standalone continuation bytes, and decoded object keys use the same
+byte representation. The probe checks valid multibyte text, escaped NUL,
+the input terminator, proper surrogate pairs, and the three bytes
+returned for an isolated low surrogate. Invalid syntax cases compare the
+Lua result count, byte offset, and exact error text.
+
+The extended decode path uses a same-length temporary buffer and restores
+binary strings and keys by source byte offset. The JSON input and nesting
+limits also apply to this path. Run
+`cargo test --locked --test native_startup matches_stock_json_binary_string_records`.
+[Stock records](../tests/fixtures/json_binary_probe/stock.records)
+
+### JSON module defaults
+
+The [JSON options resource](../tests/fixtures/json_options_probe/) checks
+`json.getoption` and `json.setoption` for `pretty` / `indent`, `sort_keys`,
+`single_line`, `vectorarray`, and `null`. The layout options default to
+false and `null` defaults to true. `pretty` and `indent` share one setting.
+Setters return zero values. Explicit encode options override the default
+for one call. With `null` disabled, a decode that omits its third argument
+returns the `json.null` sentinel for JSON null. An explicit third argument
+is used as supplied, including Lua `nil` and `false`.
+
+Two fresh Windows FXServer 38781 launches produced identical results.
+Two corrected Rust launches matched all 18 observations, including result
+counts, values and byte-exact encoded output. Run
+`cargo test --locked --test native_startup matches_stock_json_module_option_records`
+against the captured Windows FXServer 38781 records. A separate local
+test checks per-VM isolation and boolean setter validation. The other
+module options remain pending.
+[Stock records](../tests/fixtures/json_options_probe/stock.records)
+
+### JSON decoder presets
+
+The `decoder_preset` module option defaults to `"default"` and can be
+set to `"extended"` or reset to `"default"`. Both modes accept trailing
+commas and non-finite numeric tokens. Extended mode also accepts line
+and block comments outside strings and uses full-precision conversion
+for decimal and exponent forms.
+
+Two fresh Windows FXServer 38781 runs produced identical results for
+the [preset fixture](../tests/fixtures/json_preset_probe/). The 23 records
+cover the option values, comment placement, offsets, error diagnostics,
+trailing commas, infinity, and the binary float difference between modes
+for `0.12345678901234567`. The output from two fresh corrected Rust
+runs matched those records. The regression also checks that the JSON
+input and nesting limits still apply in extended mode. Run
+`cargo test --locked --test native_startup matches_stock_json_decoder_preset_records`.
+[Stock records](../tests/fixtures/json_preset_probe/stock.records)
+
+### JSON empty table shape
+
+The `empty_table_as_array` module option defaults to true. An explicit
+boolean in the options passed to `json.encode` overrides it for that call.
+When enabled, plain and array-tagged empty tables encode as `[]`.
+When disabled, both encode as `{}`, including empty arrays returned
+by `json.decode`. Explicit objects encode as `{}` in either mode.
+The same rules apply at the root and inside objects and arrays.
+[Pinned table classification](https://raw.githubusercontent.com/citizenfx/lua-rapidjson/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.cpp)
+
+Two fresh Windows FXServer 38781 launches and two fresh corrected Rust
+launches produced identical results for the
+[empty table fixture](../tests/fixtures/json_empty_table_probe/).
+The 20 observations check the default, both setter values, return counts,
+per-call overrides in both directions, explicit shapes, and nonempty
+controls. Run
+`cargo test --locked --test native_startup matches_stock_json_empty_table_records`
+to check the captured records. The VM test checks that one resource can
+change its default without changing another resource's output and that
+the setter rejects a numeric value while preserving the prior setting.
+[Stock records](../tests/fixtures/json_empty_table_probe/stock.records)
+
+### JSON sparse arrays
+
+The `with_hole` module option defaults to true. A boolean in the
+options passed to `json.encode` overrides it for one call. Contiguous
+positive integer keys encode as an array in both modes. With holes
+enabled, a sparse array uses `null` for missing elements. At a highest
+index of 11 or above, it needs at least half that index, rounded down,
+in populated elements to encode as an array. With holes disabled or
+below the density threshold, it encodes as an object with stringified
+keys. The test at index 11 distinguishes four from five populated
+elements. [Pinned array classification](https://raw.githubusercontent.com/citizenfx/lua-rapidjson/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.cpp#L143-L199)
+
+The [sparse array fixture](../tests/fixtures/json_holes_probe/) covers
+leading and interior holes, nested tables, array tags, both override
+directions, and the density cutoff. It compares values by decoded key
+when stock can vary the order of object members. Two fresh Windows
+FXServer 38781 runs and two fresh corrected Rust runs matched all 29
+observations.
+Run `cargo test --locked --test native_startup matches_stock_json_sparse_array_records`
+against those records. The VM test checks that one resource can disable
+holes while another retains the default. The output-limit regression
+checks the 1 MiB limit with a small array containing a long string.
+[Stock records](../tests/fixtures/json_holes_probe/stock.records)
+
+### JSON encoding of packed Lua tables
+
+Windows FXServer 38781 encodes the tested `table.pack` results as objects.
+The `n` member preserves the number of input arguments, including nil
+arguments. Populated positions use stringified integer keys. Nil
+positions are absent from the object. Empty input encodes as `{"n":0}`.
+The tested `with_hole` and `empty_table_as_array` settings leave these
+objects intact. Adding an array tag also leaves the object shape intact.
+Small tables with a manually supplied `n` field follow the same object
+rules without interpreting that field as an array length.
+
+Two fresh Windows FXServer 38781 launches and two fresh Rust launches
+matched all 27 observations from the
+[packed table fixture](../tests/fixtures/json_pack_probe/). The existing
+Rust encoder needed no change. The fixture checks decoded object fields
+for the top-level cases so their member order does not affect the comparison.
+Run `cargo test --locked --test native_startup matches_stock_json_packed_table_records`.
+[Stock records](../tests/fixtures/json_pack_probe/stock.records)
 
 ## Bundled system resources
 
@@ -498,6 +704,12 @@ the presence of an error. TLS scenarios and Cfx.re relay URL rewriting
 still need stock comparisons.
 [Lua fixture and ordered records](../tests/fixtures/outbound-http/)
 
+The Rust startup test also contacts a loopback HTTPS fixture with an
+untrusted certificate. The awaiting Lua resource receives status zero,
+a nil body, an empty header table, and a certificate diagnostic. The
+test uses a temporary certificate and the runtime's normal verification
+settings. Run `cargo test --locked --test native_startup delivers_outbound_http_responses_to_the_requesting_resource`.
+
 ## Resource-scoped HTTP handlers
 
 `SetHttpHandler` registers a Lua function under the active resource's URL
@@ -627,6 +839,11 @@ printed a single resource-attributed warning, and `quit` exited normally.
 cargo test --locked --test resource_lifecycle watchdog_ignores_waiting
 cargo test --release --locked --test resource_lifecycle watchdog_ignores_waiting
 ```
+
+The Rust watchdog test runs a child process with controlled work on the
+network lane. It checks a warning-only `svNetwork` stall and the warning
+and exit sequence for an `svSync`-labelled stall, including exit code 70.
+Run `cargo test --locked reports_network_and_sync_watchdog_diagnostics`.
 
 The pinned stock source uses periodic loop check-ins, warnings after 45 and
 90 seconds, and a fatal platform exception after 300 seconds outside Windows
@@ -986,6 +1203,14 @@ embedded NUL in the resulting bytes. Both configurations allowed writing
 through the caller's own alias and denied writes to an unrelated resource.
 [Stock filesystem permissions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/FilesystemPermissions.cpp) · [Stock file native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp#L255)
 
+The Rust console lifecycle test moves a resource to a different category and
+runs `refresh`. A running observer reads the new file through both the name
+and alias, writes through the existing grant, and resolves an explicit
+`@resource` script from the new root when restarted. A file at the previous
+location confirms the old root stays unused after refresh. Run
+`cargo test --locked --test resource_lifecycle refreshes_starts_stops_and_restarts_from_the_resource_console`.
+The equivalent remount comparison on FXServer 38781 remains open.
+
 ### Password hashing
 
 The Windows FXServer 38781 and Rust startup probes matched the `$2a$11$`
@@ -1010,6 +1235,49 @@ stock calls and native unit tests also cover null argument errors. A separate
 The HTTP status is serialized after startup scripts finish. Replication,
 listeners, and changes made from post-startup callbacks require the live
 console and resource runtime. [Server resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
+
+### Loopback UDP status
+
+The local listener responds to `getstatus` when `sv_enableGetStatus` is
+enabled. The response includes the capacity, connected count, optional
+player names controlled by `sv_returnClientsListInGetStatus`, and the
+published server-info variables. It uses a five-request burst and refills
+one token per second per loopback address. Rust bounds the response to a
+UDP datagram and filters control characters and delimiters from fields.
+
+Run `cargo test --locked udp_status` for the connected-player, limit and
+local startup checks. The loopback test enables the handler through the
+running console and distinguishes published server info from internal
+convars. The wire layout and flags follow the pinned source. A Windows
+FXServer 38781 executable comparison and authenticated RCON remain open.
+[Stock handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/outofbandhandlers/GetStatusOutOfBand.h)
+
+### Per-address TCP connection limit
+
+`net_tcpConnLimit` sets the number of open TCP connections allowed per
+source IP across listeners. The default is 16. IPv4 loopback and
+configured proxy addresses are exempt. Closing the accepted connection
+releases its slot. The same listener policy applies before HTTP and
+Mumble TLS traffic are distinguished.
+
+Run `cargo test --locked caps_tcp_connections_by_source_across_listeners`
+to verify that the second IPv6 loopback listener closes an excess socket
+and accepts it after the first connection is closed. Stock executable,
+timeout, and HTTP/2 comparisons remain open.
+[Stock listener](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-net/src/TcpListenManager.cpp)
+
+### Proxy-only resource downloads
+
+When `sv_httpFileServerProxyOnly` is enabled, stream files require a peer
+address in `sv_proxyIPRanges`. The `resource.rpf` archive is exempt from
+the proxy rule. Both paths retain the local session-token check.
+
+Run `cargo test --locked --test native_startup serves_client_configuration_and_archive_for_a_local_session`.
+The local process test changes the proxy configuration during a session,
+checks the stream bytes, verifies the archive exception, and confirms that
+a forwarded header does not replace the connection's peer address. The
+stock executable comparison remains open.
+[Stock file handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/FilesHttpHandler.cpp)
 
 ### Convar change listeners
 
