@@ -299,7 +299,7 @@ before this change and 11 of 23 after it.
 The Rust implementation caps JSON input and encoded output at 1 MiB,
 limits object conversion work, bounds nesting, and rejects table
 finalizers on JSON metatables. Remaining differences include global
-options, invalid UTF-8 on decode, and the full RapidJSON error
+options and the full RapidJSON error
 catalog. Unsorted object ordering depends on Lua table iteration.
 [Lua probe](../tests/fixtures/cfxlua_json_probe/probe.lua) · [Stock records](../tests/fixtures/cfxlua_json_probe/stock.records)
 
@@ -321,6 +321,24 @@ number. The local regression also exercises the existing JSON input and
 nesting limits. Run
 `cargo test --locked --test native_startup matches_stock_nested_json_nonfinite_records`.
 [Stock records](../tests/fixtures/json_nonfinite_probe/stock.records)
+
+### Binary JSON strings and keys
+
+Two fresh loopback launches of stock Windows FXServer 38781 produced
+identical results for the [shared binary probe](../tests/fixtures/json_binary_probe/).
+The prior Rust build matched five of 16 observations. Two fresh corrected
+Rust launches matched all 16. Quoted values preserve invalid UTF-8 bytes
+and standalone continuation bytes, and decoded object keys use the same
+byte representation. The probe checks valid multibyte text, escaped NUL,
+the input terminator, proper surrogate pairs, and the three bytes
+returned for an isolated low surrogate. Invalid syntax cases compare the
+Lua result count, byte offset, and exact error text.
+
+The extended decode path uses a same-length temporary buffer and restores
+binary strings and keys by source byte offset. The JSON input and nesting
+limits also apply to this path. Run
+`cargo test --locked --test native_startup matches_stock_json_binary_string_records`.
+[Stock records](../tests/fixtures/json_binary_probe/stock.records)
 
 ## Bundled system resources
 

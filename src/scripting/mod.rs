@@ -1000,6 +1000,14 @@ assert(pcall == nil and xpcall == nil and debug == nil)
             "local t = json.decode('[0,NaN,0]'); assert(t[1] == 0 and t[2] ~= t[2] and t[3] == 0)",
         )
         .exec()?;
+        lua.load(
+            r#"
+local a, b = string.char(255), string.char(254)
+local t = json.decode(('{"%s":1,"%s":2," ":3,"%s":4}'):format(a, b, a))
+assert(t[a] == 4 and t[b] == 2 and t[' '] == 3)
+"#,
+        )
+        .exec()?;
         Ok(())
     }
 

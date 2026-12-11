@@ -148,16 +148,16 @@ fn decode(
         _ => match parse_json(input) {
             Ok(value) => decode_value(lua, value, &null, metas, 0)?,
             Err(error) => {
-                let Some(numbers) = NonFiniteNumbers::scan(input) else {
+                let Some(extensions) = DecodeExtensions::scan(input) else {
                     return decode_error(lua, input, error);
                 };
-                let normalized = remove_trailing_commas(&numbers.normalized);
+                let normalized = remove_trailing_commas(&extensions.normalized);
                 if let Err(error) = serde_json::from_slice::<Json>(&normalized) {
-                    return decode_error_at(lua, &normalized, error, numbers.partial);
+                    return decode_error_at(lua, &normalized, error, extensions.issue);
                 }
                 let raw: &RawValue =
                     serde_json::from_slice(&normalized).map_err(Error::external)?;
-                numbers.decode(lua, raw, &normalized, &null, metas, 0)?
+                extensions.decode(lua, raw, &normalized, &null, metas, 0)?
             }
         },
     };
@@ -212,55 +212,82 @@ fn remove_trailing_commas(input: &[u8]) -> Vec<u8> {
     normalized
 }
 
-struct NonFiniteNumbers {
-    normalized: Vec<u8>,
-    values: BTreeMap<usize, f64>,
-    partial: Option<(usize, usize)>,
+struct DecodeIssue {
+    start: usize,
+    offset: usize,
+    message: &'static str,
+    in_string: bool,
 }
 
-impl NonFiniteNumbers {
+struct DecodeExtensions {
+    normalized: Vec<u8>,
+    values: BTreeMap<usize, f64>,
+    strings: BTreeMap<usize, Vec<u8>>,
+    issue: Option<DecodeIssue>,
+}
+
+impl DecodeExtensions {
     fn scan(input: &[u8]) -> Option<Self> {
         let mut result = None;
-        let mut quoted = false;
-        let mut escaped = false;
+        let init = || Self {
+            normalized: input.to_vec(),
+            values: BTreeMap::new(),
+            strings: BTreeMap::new(),
+            issue: None,
+        };
         let mut previous = None;
         let mut offset = 0;
         while let Some(&byte) = input.get(offset) {
-            if quoted {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    quoted = false;
-                    previous = Some(byte);
+            if byte == b'"' {
+                match decode_quoted_bytes(&input[offset..]) {
+                    Ok((length, bytes)) => {
+                        if std::str::from_utf8(&bytes).is_err() {
+                            let extensions = result.get_or_insert_with(&init);
+                            extensions.normalized[offset + 1..offset + length - 1].fill(b' ');
+                            extensions.strings.insert(offset, bytes);
+                        }
+                        previous = Some(byte);
+                        offset += length;
+                        continue;
+                    }
+                    Err((at, message)) => {
+                        let extensions = result.get_or_insert_with(&init);
+                        extensions.normalized[offset] = b'?';
+                        extensions.issue = Some(DecodeIssue {
+                            start: offset,
+                            offset: offset + at,
+                            message,
+                            in_string: true,
+                        });
+                        break;
+                    }
                 }
             } else if !byte.is_ascii_whitespace() {
                 if matches!(previous, None | Some(b'[' | b',' | b':'))
                     && let Some(number) = non_finite_token(&input[offset..])
                 {
-                    let numbers = result.get_or_insert_with(|| Self {
-                        normalized: input.to_vec(),
-                        values: BTreeMap::new(),
-                        partial: None,
-                    });
+                    let extensions = result.get_or_insert_with(&init);
                     match number {
                         Ok((length, value)) => {
-                            numbers.normalized[offset] = b'0';
-                            numbers.normalized[offset + 1..offset + length].fill(b' ');
-                            numbers.values.insert(offset, value);
+                            extensions.normalized[offset] = b'0';
+                            extensions.normalized[offset + 1..offset + length].fill(b' ');
+                            extensions.values.insert(offset, value);
                             offset += length;
                             previous = Some(b'0');
                             continue;
                         }
                         Err(length) => {
-                            numbers.normalized[offset] = b'?';
-                            numbers.partial = Some((offset, offset + length));
+                            extensions.normalized[offset] = b'?';
+                            extensions.issue = Some(DecodeIssue {
+                                start: offset,
+                                offset: offset + length,
+                                message: "Invalid value.",
+                                in_string: false,
+                            });
                             break;
                         }
                     }
                 }
-                quoted = byte == b'"';
                 previous = Some(byte);
             }
             offset += 1;
@@ -285,11 +312,19 @@ impl NonFiniteNumbers {
         if let Some(&number) = self.values.get(&start) {
             return Ok(Value::Number(number));
         }
+        if let Some(bytes) = self.strings.get(&start) {
+            return Ok(Value::String(lua.create_string(bytes)?));
+        }
         if self
             .values
             .range(start..start + text.len())
             .next()
             .is_none()
+            && self
+                .strings
+                .range(start..start + text.len())
+                .next()
+                .is_none()
         {
             let value = serde_json::from_str(text).map_err(Error::external)?;
             return decode_value(lua, value, null, metas, depth);
@@ -306,16 +341,102 @@ impl NonFiniteNumbers {
             set_metatable(&table, Some(metas.1))?;
             Ok(Value::Table(table))
         } else {
-            let entries: BTreeMap<String, &RawValue> =
-                serde_json::from_str(text).map_err(Error::external)?;
-            let table = lua.create_table_with_capacity(0, entries.len())?;
-            for (key, value) in entries {
+            let table = lua.create_table()?;
+            let mut rest = text[1..].trim_start();
+            while !rest.starts_with('}') {
+                let (key, after_key) = read_raw_value(rest)?;
+                let value_start = after_key
+                    .trim_start()
+                    .strip_prefix(':')
+                    .ok_or_else(|| Error::runtime("expected JSON object colon"))?;
+                let (value, after_value) = read_raw_value(value_start)?;
+                let key = self.decode(lua, key, input, null, metas, depth)?;
                 table.raw_set(key, self.decode(lua, value, input, null, metas, depth + 1)?)?;
+                rest = after_value.trim_start();
+                if let Some(after_comma) = rest.strip_prefix(',') {
+                    rest = after_comma.trim_start();
+                }
             }
             set_metatable(&table, Some(metas.0))?;
             Ok(Value::Table(table))
         }
     }
+}
+
+fn read_raw_value(input: &str) -> Result<(&RawValue, &str)> {
+    let mut values = serde_json::Deserializer::from_str(input).into_iter::<&RawValue>();
+    let value = values
+        .next()
+        .transpose()
+        .map_err(Error::external)?
+        .ok_or_else(|| Error::runtime("expected JSON object entry"))?;
+    Ok((value, &input[values.byte_offset()..]))
+}
+
+fn decode_quoted_bytes(
+    input: &[u8],
+) -> std::result::Result<(usize, Vec<u8>), (usize, &'static str)> {
+    let mut bytes = Vec::new();
+    let mut index = 1;
+    while let Some(&byte) = input.get(index) {
+        match byte {
+            b'"' => return Ok((index + 1, bytes)),
+            0..=31 => return Err((index, "Invalid encoding in string.")),
+            b'\\' => {
+                let at = index;
+                index += 1;
+                let escaped = match input.get(index) {
+                    Some(b'"' | b'/' | b'\\') => input[index],
+                    Some(b'b') => 8,
+                    Some(b'f') => 12,
+                    Some(b'n') => b'\n',
+                    Some(b'r') => b'\r',
+                    Some(b't') => b'\t',
+                    Some(b'u') => {
+                        let mut code = parse_hex_escape(input, at)?;
+                        index += 5;
+                        if (0xd800..=0xdbff).contains(&code) {
+                            if !input[index..].starts_with(b"\\u") {
+                                return Err((at, "The surrogate pair in string is invalid."));
+                            }
+                            let low = parse_hex_escape(input, index)?;
+                            if !(0xdc00..=0xdfff).contains(&low) {
+                                return Err((at, "The surrogate pair in string is invalid."));
+                            }
+                            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                            index += 6;
+                        }
+                        if let Some(character) = char::from_u32(code) {
+                            bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+                        } else {
+                            bytes.extend_from_slice(&[
+                                (0xe0 | (code >> 12)) as u8,
+                                (0x80 | ((code >> 6) & 0x3f)) as u8,
+                                (0x80 | (code & 0x3f)) as u8,
+                            ]);
+                        }
+                        continue;
+                    }
+                    _ => return Err((at, "Invalid escape character in string.")),
+                };
+                bytes.push(escaped);
+            }
+            _ => bytes.push(byte),
+        }
+        index += 1;
+    }
+    Err((index, "Missing a closing quotation mark in string."))
+}
+
+fn parse_hex_escape(input: &[u8], at: usize) -> std::result::Result<u32, (usize, &'static str)> {
+    input
+        .get(at + 2..at + 6)
+        .and_then(|digits| {
+            digits.iter().try_fold(0, |value, &digit| {
+                Some((value << 4) | char::from(digit).to_digit(16)?)
+            })
+        })
+        .ok_or((at, "Incorrect hex digit after \\u escape in string."))
 }
 
 fn non_finite_token(input: &[u8]) -> Option<std::result::Result<(usize, f64), usize>> {
@@ -414,14 +535,14 @@ fn decode_error_at(
     lua: &Lua,
     input: &[u8],
     error: serde_json::Error,
-    partial: Option<(usize, usize)>,
+    issue: Option<DecodeIssue>,
 ) -> Result<Variadic<Value>> {
     let line_start: usize = input
         .split_inclusive(|byte| *byte == b'\n')
         .take(error.line().saturating_sub(1))
         .map(<[u8]>::len)
         .sum();
-    let mut offset = if error.is_eof() {
+    let offset = if error.is_eof() {
         input.len()
     } else {
         (line_start + error.column().saturating_sub(1)).min(input.len())
@@ -442,28 +563,33 @@ fn decode_error_at(
     let description = detail
         .split_once(" at line ")
         .map_or(detail.as_str(), |(text, _)| text);
-    if let Some((start, end)) = partial
-        && start == offset
-        && description == "expected value"
+    let (offset, message) = if let Some(issue) = issue
+        && issue.start == offset
+        && (description == "expected value"
+            || (issue.in_string && description == "key must be a string"))
     {
-        offset = end;
-    }
-    let message = if input.trim_ascii().is_empty() {
-        "The document is empty."
+        (issue.offset, issue.message)
+    } else if input.trim_ascii().is_empty() {
+        (offset, "The document is empty.")
     } else {
-        match description {
-            "trailing characters" => "The document root must not be followed by other values.",
-            "key must be a string" => "Missing a name for object member.",
-            "expected `:`" => "Missing a colon after a name of object member.",
-            "expected `,` or `}`" | "EOF while parsing an object" => {
-                "Missing a comma or '}' after an object member."
-            }
-            "expected `,` or `]`" | "EOF while parsing a list" => {
-                "Missing a comma or ']' after an array element."
-            }
-            "expected value" | "expected ident" | "EOF while parsing a value" => "Invalid value.",
-            _ => description,
-        }
+        (
+            offset,
+            match description {
+                "trailing characters" => "The document root must not be followed by other values.",
+                "key must be a string" => "Missing a name for object member.",
+                "expected `:`" => "Missing a colon after a name of object member.",
+                "expected `,` or `}`" | "EOF while parsing an object" => {
+                    "Missing a comma or '}' after an object member."
+                }
+                "expected `,` or `]`" | "EOF while parsing a list" => {
+                    "Missing a comma or ']' after an array element."
+                }
+                "expected value" | "expected ident" | "EOF while parsing a value" => {
+                    "Invalid value."
+                }
+                _ => description,
+            },
+        )
     };
     Ok(Variadic::from(vec![
         Value::Nil,

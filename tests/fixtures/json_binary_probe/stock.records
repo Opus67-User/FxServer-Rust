@@ -1,0 +1,17 @@
+JSON-BINARY|utf8|2|string:6:c3a9f09f9982|integer:9
+JSON-BINARY|invalid_lead|2|string:3:61ff62|integer:6
+JSON-BINARY|invalid_continuation|2|string:2:c328|integer:5
+JSON-BINARY|orphan_continuation|2|string:1:80|integer:4
+JSON-BINARY|nested|2|table:-|integer:11|string:1:ff
+JSON-BINARY|binary_key|2|table:-|integer:10|string:1:78
+JSON-BINARY|offset|2|string:1:ff|integer:4
+JSON-BINARY|escaped_nul|2|string:3:610062|integer:11
+JSON-BINARY|literal_nul|3|nil:nil|integer:2|string:47:4d697373696e67206120636c6f73696e672071756f746174696f6e206d61726b20696e20737472696e672e20283229
+JSON-BINARY|terminating_nul|2|string:2:6f6b|integer:5
+JSON-BINARY|raw_control|3|nil:nil|integer:2|string:31:496e76616c696420656e636f64696e6720696e20737472696e672e20283229
+JSON-BINARY|surrogate_pair|2|string:4:f09f9982|integer:15
+JSON-BINARY|high_surrogate|3|nil:nil|integer:1|string:44:54686520737572726f67617465207061697220696e20737472696e6720697320696e76616c69642e20283129
+JSON-BINARY|low_surrogate|2|string:3:edb080|integer:9
+JSON-BINARY|bad_hex|3|nil:nil|integer:1|string:50:496e636f727265637420686578206469676974206166746572205c752065736361706520696e20737472696e672e20283129
+JSON-BINARY|invalid_outside|3|nil:nil|integer:1|string:18:496e76616c69642076616c75652e20283129
+JSON-BINARY|complete
