@@ -18,13 +18,17 @@ use anyhow::Result;
 
 use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 
-use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
+use self::{
+    codec::Dictionary,
+    control::ObjectIds,
+    replication::{Replication, ReplicationSettings},
+};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
 pub(crate) use world::{
-    ClientStateBagWrite, Entity as ScriptEntity, OrphanMode, PlayerModifiers, PlayerProtection,
-    PlayerWanted, ScriptWorld, SpawnKind, WorldEvent,
+    ClientStateBagWrite, Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers,
+    PlayerProtection, PlayerWanted, ScriptWorld, SpawnKind, WorldEvent,
 };
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
@@ -54,7 +58,7 @@ impl OneSync {
         player_capacity: u16,
         state: SharedStartupState,
     ) -> Result<Self> {
-        let game_build = crate::config::StartupState::read(&state)
+        let game_build = StartupState::read(&state)
             .convar(b"sv_enforceGameBuild")
             .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
             .unwrap_or(3889);
@@ -121,7 +125,17 @@ impl OneSync {
     }
 
     pub(super) fn process_world(&mut self, now: u64) {
-        self.replication.process_world(now);
+        self.replication.settings =
+            ReplicationSettings::from_state(&StartupState::read(&self.state));
+        let transfers = self
+            .replication
+            .process_world_with_population(now, self.population.as_ref());
+        if !transfers.is_empty() {
+            let mut objects = self.objects.lock().expect("OneSync object ID lock");
+            for (object, previous, owner) in transfers {
+                objects.transfer(object, previous, owner);
+            }
+        }
     }
 
     pub(super) fn player_ped(&self, player: u16) -> Option<i32> {

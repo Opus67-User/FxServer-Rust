@@ -1445,6 +1445,75 @@ fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
 }
 
 #[test]
+fn applies_live_identity_policy_to_lan_admission() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\n\n[convars]\nsv_enforceSteamAuth = '1'\nsv_authMinTrust = '5'\nsv_authMaxVariance = '4'\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    let init =
+        "method=initConnect&name=Auth+Probe&guid=42&protocol=12&gameName=gta5&gameBuild=3889";
+    let asserted =
+        format!("{init}&steam=76561198000000000&identifiers=steam%3A123&cfxTicket2=unverified");
+    let connect = |form: &str| -> Result<Value> {
+        let (status, body) = request_http(address, "POST", "/client", "", form)?;
+        ensure!(status == 200);
+        Ok(serde_json::from_slice(&body)?)
+    };
+    let update =
+        |input: &mut std::process::ChildStdin, command: &str, marker: &str| -> Result<()> {
+            writeln!(input, "{command}; sets auth_probe {marker}")?;
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            while read_status_json(address, "/info.json")?["vars"]["auth_probe"] != marker {
+                ensure!(
+                    Instant::now() < deadline,
+                    "admission policy update was not published"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            Ok(())
+        };
+
+    ensure!(read_status_json(address, "/info.json")?["enforceSteamAuth"] == true);
+    ensure!(
+        connect(&asserted)?["error"]
+            == "No linked Steam account was found while this server requires one. Please try restarting your game."
+    );
+
+    update(
+        input,
+        "set sv_enforceSteamAuth false; set sv_authMaxVariance 6",
+        "variance",
+    )?;
+    ensure!(
+        connect(&asserted)?["error"]
+            == "You can not join this server due to your identifiers being insufficient. Please try starting Steam or another identity provider and try again."
+    );
+
+    update(input, "set sv_authMaxVariance 5", "allow_ip")?;
+    ensure!(connect(init)?["token"].is_string());
+
+    update(input, "set sv_lan 0", "signed_only")?;
+    ensure!(connect(init)?["error"] == "No authentication ticket was specified.");
+    ensure!(
+        connect(&asserted)?["error"] == "Signed Cfx.re admission is unavailable on this server."
+    );
+    Ok(())
+}
+
+#[test]
 fn serves_resource_http_through_the_script_vm() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let resource = directory.path().join("resources/http_fixture");

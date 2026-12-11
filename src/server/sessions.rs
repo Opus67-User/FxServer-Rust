@@ -516,8 +516,7 @@ impl Sessions {
             .count()
     }
 
-    #[cfg(test)]
-    pub(super) fn connected_players(&self) -> Vec<(u16, String)> {
+    pub(crate) fn connected_players(&self) -> Vec<(u16, String)> {
         self.live_entries()
             .slots
             .iter()

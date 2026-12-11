@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
 };
 
-use crate::config::MAX_LOCAL_ONESYNC_CLIENTS;
+use crate::config::{MAX_LOCAL_ONESYNC_CLIENTS, StartupState};
 use crate::hash::rage_hash;
 
 use super::{
@@ -12,7 +12,7 @@ use super::{
     control::{self, SERVER_OBJECT_SLOT},
     population::Population,
     state_bags::{BagId, BagUpdate, SentBags, ingress::StateBagPacket},
-    world::{ServerSpawn, SpawnKind, is_vehicle},
+    world::{CameraFocus, ServerSpawn, SpawnKind, World, is_vehicle},
 };
 
 mod aircraft;
@@ -51,9 +51,42 @@ const MAX_FRAME_PAYLOAD: usize = 12_000;
 const STREAM_IN_DISTANCE: f32 = 424.0;
 const STREAM_OUT_DISTANCE: f32 = 480.0;
 const NEAR_DISTANCE: f32 = 120.0;
+const STALE_OWNER_MILLIS: u64 = 10_000;
+
+#[derive(Clone, Copy)]
+pub(super) struct ReplicationSettings {
+    distance_culling: bool,
+    vehicle_culling: bool,
+    radius_frequency: bool,
+    force_migration: bool,
+}
+
+impl Default for ReplicationSettings {
+    fn default() -> Self {
+        Self {
+            distance_culling: true,
+            vehicle_culling: false,
+            radius_frequency: true,
+            force_migration: true,
+        }
+    }
+}
+
+impl ReplicationSettings {
+    pub(super) fn from_state(state: &StartupState) -> Self {
+        let enabled = |name| state.convar(name) == Some(b"true");
+        Self {
+            distance_culling: enabled(b"onesync_distanceculling"),
+            vehicle_culling: enabled(b"onesync_distancecullvehicles"),
+            radius_frequency: enabled(b"onesync_radiusfrequency"),
+            force_migration: enabled(b"onesync_forcemigration"),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Replication {
+    pub(super) settings: ReplicationSettings,
     players: BTreeMap<u16, Player>,
     entities: BTreeMap<u16, Entity>,
     trace_enabled: bool,
@@ -82,11 +115,160 @@ struct Entity {
     timestamp: u32,
     revision: u64,
     awaiting_owner: bool,
+    last_received: u64,
     server_slot: bool,
     tree: SyncTree,
 }
 
+#[derive(Clone, Copy)]
+struct Recipient {
+    id: u16,
+    bucket: i32,
+    focus: Option<[f32; 3]>,
+    camera_position: Option<[f32; 3]>,
+    camera_rotation: Option<[f32; 3]>,
+}
+
+impl Recipient {
+    fn distance_squared(self, position: [f32; 3], dimensions: usize) -> Option<f32> {
+        [self.focus, self.camera_position]
+            .into_iter()
+            .flatten()
+            .map(|focus| {
+                (0..dimensions)
+                    .map(|axis| (focus[axis] - position[axis]).powi(2))
+                    .sum::<f32>()
+            })
+            .min_by(f32::total_cmp)
+    }
+
+    fn sees(self, position: [f32; 3], radius: f32) -> bool {
+        let [x, y, z] = self.camera_position.unwrap_or_default();
+        let [pitch, _, yaw] = self.camera_rotation.unwrap_or_default();
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = pitch.sin_cos();
+        let [dx, dy, dz] = [position[0] - x, position[1] - y, position[2] - z];
+        let horizontal = cos_yaw * dx + sin_yaw * dy;
+        let vertical = -sin_yaw * dx + cos_yaw * dy;
+        let forward = sin_pitch * vertical - cos_pitch * dz;
+        let up = cos_pitch * vertical + sin_pitch * dz;
+        let projection = 1.0 / 45.0_f32.tan();
+
+        up.abs() * projection <= forward + radius
+            && horizontal.abs() * projection / (4.0 / 3.0) <= forward + radius
+            && forward * (2000.0 / 999.9) >= 200.0 / 999.9 - radius
+            && forward * (0.2 / 999.9) <= 200.0 / 999.9 + radius
+    }
+}
+
+struct StreamScope<'a> {
+    settings: ReplicationSettings,
+    world: Option<&'a World>,
+    population: Option<&'a Population>,
+    occupied: &'a BTreeSet<u16>,
+}
+
+impl StreamScope<'_> {
+    fn bucket_allows(&self, recipient: Recipient, object: u16) -> bool {
+        self.world
+            .is_none_or(|world| world.entity_in_scope(object, recipient.bucket))
+    }
+
+    fn position_allows(
+        &self,
+        recipient: Recipient,
+        object: u16,
+        position: Option<[f32; 3]>,
+        known: bool,
+    ) -> bool {
+        let Some([x, y, z]) = position else {
+            return true;
+        };
+        let limit = if known {
+            STREAM_OUT_DISTANCE
+        } else {
+            STREAM_IN_DISTANCE
+        };
+        let radius = self
+            .world
+            .and_then(|world| world.culling_radius_squared(recipient.id, object));
+        recipient
+            .distance_squared([x, y, z], 2)
+            .is_none_or(|distance| match radius {
+                Some(radius) => distance.partial_cmp(&radius) == Some(Ordering::Less),
+                None => distance <= limit.powi(2),
+            })
+            || self.population.is_some_and(|population| {
+                population.owns_sector(recipient.id, recipient.bucket, [x, y])
+            })
+    }
+
+    fn relevant(
+        &self,
+        recipient: Recipient,
+        object: u16,
+        entity: &Entity,
+        position: Option<[f32; 3]>,
+        known: bool,
+    ) -> Option<bool> {
+        if !self.bucket_allows(recipient, object) {
+            return None;
+        }
+        if !self.settings.distance_culling
+            || self.position_allows(recipient, object, position, known)
+            || recipient.id == entity.owner && entity.entity_type == PLAYER_TYPE
+        {
+            return Some(false);
+        }
+        let player = entity.entity_type == PLAYER_TYPE;
+        let occupied = self.occupied.contains(&object);
+        (player || occupied && !self.settings.vehicle_culling).then_some(true)
+    }
+
+    fn sync_delay(
+        &self,
+        recipient: Recipient,
+        entity: &Entity,
+        position: Option<[f32; 3]>,
+        player_or_vehicle: bool,
+    ) -> u64 {
+        let mut delay = 50;
+        let Some(position) = position else {
+            return delay;
+        };
+        let distance = recipient.distance_squared(position, 3);
+        if !player_or_vehicle && self.settings.radius_frequency {
+            let radius = match entity.entity_type {
+                6 | PLAYER_TYPE => 2.5,
+                BOAT_TYPE | 4 | 9 => 15.0,
+                _ => 5.0,
+            };
+            if !recipient.sees(position, radius) {
+                delay = 150;
+            }
+            if distance.is_some_and(|distance| distance > 500.0_f32.powi(2)) {
+                return 500;
+            }
+            if distance.is_some_and(|distance| distance > 250.0_f32.powi(2)) {
+                return 250;
+            }
+        }
+        if (player_or_vehicle || self.settings.radius_frequency)
+            && distance.is_some_and(|distance| distance < 35.0_f32.powi(2))
+        {
+            delay /= 4;
+        }
+        delay
+    }
+}
+
 impl Entity {
+    fn position_3d(&self) -> Option<[f32; 3]> {
+        self.tree
+            .decoded_position(self.entity_type)
+            .or_else(|| self.position().map(|[x, y]| [x, y, 0.0]))
+    }
+
     fn position(&self) -> Option<[f32; 2]> {
         match self.entity_type {
             3 => self.tree.door_position(),
@@ -112,6 +294,7 @@ struct Visibility {
     uniqifier: u16,
     sent_frame: u64,
     sent_revision: u64,
+    sent_millis: Option<u64>,
     create_frame: Option<u64>,
 }
 
@@ -315,6 +498,40 @@ impl Replication {
         })
     }
 
+    fn recipient(&self, id: u16, bucket: i32) -> Recipient {
+        let player = self.players[&id]
+            .entity_id
+            .and_then(|object| self.entities.get(&object));
+        let focus = self
+            .player_vehicle(id)
+            .and_then(|vehicle| self.entities.get(&vehicle))
+            .and_then(Entity::position_3d)
+            .or_else(|| player.and_then(Entity::position_3d));
+        let camera = player.and_then(|entity| {
+            let node = entity.tree.nodes[30].as_ref()?;
+            player_sync::camera(node.reader())
+        });
+        let camera_position = camera.and_then(|camera| match camera.focus {
+            CameraFocus::Player => focus,
+            CameraFocus::Absolute(point) => Some(point),
+            CameraFocus::Offset([x, y, z]) => focus.map(|[a, b, c]| [a + x, b + y, c + z]),
+        });
+        Recipient {
+            id,
+            bucket,
+            focus,
+            camera_position,
+            camera_rotation: camera.map(|camera| camera.rotation),
+        }
+    }
+
+    fn occupied_vehicles(&self) -> BTreeSet<u16> {
+        self.players
+            .keys()
+            .filter_map(|&id| self.player_vehicle(id))
+            .collect()
+    }
+
     fn focus_position(&self, player: u16, vehicle: Option<u16>) -> Option<[f32; 2]> {
         vehicle
             .and_then(|id| self.entities.get(&id))
@@ -501,6 +718,7 @@ impl Replication {
         records: Vec<ClientClone>,
         owns_id: impl Fn(u16) -> bool,
     ) -> Option<CloneAckBatch> {
+        let now = control::clock_millis();
         let previous = self.players.get(&net_id)?.client_frame;
         let frame = records.iter().find_map(|record| match record {
             ClientClone::Frame(value) => Some(*value),
@@ -593,6 +811,7 @@ impl Replication {
                                     timestamp: player.timestamp,
                                     revision: 1,
                                     awaiting_owner: false,
+                                    last_received: now,
                                     server_slot: false,
                                     tree,
                                 },
@@ -646,6 +865,9 @@ impl Replication {
                         } else {
                             "invalid sync tree"
                         };
+                        if status != "invalid sync tree" {
+                            entity.last_received = now;
+                        }
                         (status, entity.revision)
                     } else {
                         ("unowned sync", 0)
@@ -721,30 +943,35 @@ impl Replication {
         if next.owned.len() >= MAX_OWNED_ENTITIES {
             return false;
         }
-        let entity = self.entities.get_mut(&id).unwrap();
-        let known = next.visible.get_mut(&id).unwrap();
-        known.sent_frame = 0;
-        next.owned.insert(id);
-        let previous = self.players.get_mut(&owner).unwrap();
-        previous.owned.remove(&id);
-        previous.visible.insert(
-            id,
-            Visibility {
-                uniqifier: entity.uniqifier,
-                create_frame: Some(previous.server_frame),
-                ..Visibility::default()
-            },
-        );
-        entity.owner = target;
-        if let Some(world) = &self.script_world {
-            world.transfer_entity(id, target);
-        }
-        entity.awaiting_owner = true;
-        entity.revision += 1;
+        self.set_owner(id, owner, target);
         if self.trace_enabled {
             eprintln!("OneSync vehicle transferred: object={id} previous={owner} owner={target}");
         }
         true
+    }
+
+    fn set_owner(&mut self, id: u16, owner: u16, target: u16) {
+        let entity = self.entities.get_mut(&id).expect("transferred clone");
+        if let Some(next) = self.players.get_mut(&target) {
+            next.owned.insert(id);
+            if let Some(known) = next.visible.get_mut(&id) {
+                known.sent_frame = 0;
+            }
+        }
+        if let Some(previous) = self.players.get_mut(&owner) {
+            previous.owned.remove(&id);
+            previous.visible.entry(id).or_insert_with(|| Visibility {
+                uniqifier: entity.uniqifier,
+                create_frame: Some(previous.server_frame),
+                ..Visibility::default()
+            });
+        }
+        entity.owner = target;
+        entity.awaiting_owner = target != 0;
+        entity.revision += 1;
+        if let Some(world) = &self.script_world {
+            world.transfer_entity(id, target);
+        }
     }
 
     fn remove_entity(&mut self, object_id: u16) {
@@ -830,13 +1057,14 @@ impl Replication {
             .as_ref()
             .and_then(|world| world.player_bucket(net_id))
             .unwrap_or_default();
-        let occupied = self
-            .players
-            .keys()
-            .filter_map(|&id| self.player_vehicle(id))
-            .collect::<BTreeSet<_>>();
-        let local_vehicle = self.player_vehicle(net_id);
-        let focus = self.focus_position(net_id, local_vehicle);
+        let occupied = self.occupied_vehicles();
+        let recipient = self.recipient(net_id, bucket);
+        let scope = StreamScope {
+            settings: self.settings,
+            world: world.as_deref(),
+            population,
+            occupied: &occupied,
+        };
         let player = self.players.get_mut(&net_id)?;
         let frame = player.server_frame + 1;
         let mut records = vec![ServerClone::Timestamp(now_millis)];
@@ -853,62 +1081,47 @@ impl Replication {
                 continue;
             }
             let known = player.visible.get(&object_id);
-            if entity.owner == 0
-                || world
-                    .as_ref()
-                    .is_some_and(|world| !world.entity_in_scope(object_id, bucket))
-            {
-                if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
-                    player.visible.remove(&object_id);
-                    player.queue_removal(object_id, entity.uniqifier, true);
-                    if entity.entity_type == PLAYER_TYPE {
-                        scope_events.push((entity.owner, false));
+            let position = entity.position_3d();
+            let relevant = scope.relevant(recipient, object_id, entity, position, known.is_some());
+            let player_or_vehicle = match relevant {
+                Some(player_or_vehicle) if entity.owner != 0 => player_or_vehicle,
+                _ if entity.awaiting_owner
+                    && entity.owner == net_id
+                    && scope.bucket_allows(recipient, object_id) =>
+                {
+                    false
+                }
+                _ => {
+                    if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
+                        player.visible.remove(&object_id);
+                        player.queue_removal(object_id, entity.uniqifier, true);
+                        if entity.entity_type == PLAYER_TYPE {
+                            scope_events.push((entity.owner, false));
+                        }
                     }
+                    continue;
                 }
-                continue;
-            }
-            let position = entity.position();
-            let distance_squared = focus.zip(position).map(|([x, y], [entity_x, entity_y])| {
-                (x - entity_x).powi(2) + (y - entity_y).powi(2)
-            });
-            let distance_limit = if known.is_some() {
-                STREAM_OUT_DISTANCE
-            } else {
-                STREAM_IN_DISTANCE
             };
-            let override_radius = world
-                .as_ref()
-                .and_then(|world| world.culling_radius_squared(net_id, object_id));
-            if entity.entity_type != PLAYER_TYPE
-                && local_vehicle != Some(object_id)
-                && (!entity.awaiting_owner || entity.owner != net_id)
-                && !(override_radius.is_some() && occupied.contains(&object_id))
-                && distance_squared.is_some_and(|distance| match override_radius {
-                    Some(radius) => distance.partial_cmp(&radius) != Some(Ordering::Less),
-                    None => distance > distance_limit.powi(2),
-                })
-                && !population.is_some_and(|population| {
-                    position.is_some_and(|point| population.owns_sector(net_id, bucket, point))
-                })
-            {
-                if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
-                    player.visible.remove(&object_id);
-                    player.queue_removal(object_id, entity.uniqifier, true);
-                }
-                continue;
-            }
             let (last_frame, creating) = if let Some(known) = known {
                 let creating = known.create_frame.is_none();
-                if known.sent_frame != 0
-                    && frame - known.sent_frame < RETRY_FRAMES
-                    && (creating || known.sent_revision == entity.revision)
-                {
-                    continue;
+                if known.sent_frame != 0 {
+                    let delay = scope.sync_delay(recipient, entity, position, player_or_vehicle);
+                    if (frame - known.sent_frame < RETRY_FRAMES
+                        && (creating || known.sent_revision == entity.revision))
+                        || (!creating
+                            && known
+                                .sent_millis
+                                .is_some_and(|sent| now_millis.saturating_sub(sent) < delay))
+                    {
+                        continue;
+                    }
                 }
                 (known.sent_frame, creating)
             } else {
                 (0, true)
             };
+            let distance_squared =
+                position.and_then(|position| recipient.distance_squared(position, 2));
             let priority = match entity.entity_type {
                 _ if entity.awaiting_owner => 20,
                 PLAYER_TYPE => 12,
@@ -1045,6 +1258,7 @@ impl Replication {
             }
             known.sent_frame = frame;
             known.sent_revision = entity.revision;
+            known.sent_millis = create.is_none().then_some(now_millis);
         }
         drop(world);
         if let Some(world) = &self.script_world {
@@ -1055,9 +1269,18 @@ impl Replication {
         Some(fragments)
     }
 
-    pub(super) fn process_world(&mut self, now: u64) {
+    #[cfg(test)]
+    fn process_world(&mut self, now: u64) {
+        self.process_world_with_population(now, None);
+    }
+
+    pub(super) fn process_world_with_population(
+        &mut self,
+        now: u64,
+        population: Option<&Population>,
+    ) -> Vec<(u16, u16, u16)> {
         let Some(world) = self.script_world.clone() else {
-            return;
+            return self.update_ownership(now, population);
         };
         for spawn in world.take_server_spawns() {
             let id = spawn.object_id;
@@ -1071,6 +1294,7 @@ impl Replication {
                     timestamp: now as u32,
                     revision: 1,
                     awaiting_owner: false,
+                    last_received: now,
                     server_slot: true,
                     tree: SyncTree::server_spawn(&spawn, now as u32, self.extended_ids),
                 },
@@ -1095,7 +1319,7 @@ impl Replication {
             self.retired_server_ids.remove(&id);
             world.release_server_slot(id);
         }
-        self.assign_server_slots(&world);
+        self.update_ownership(now, population)
     }
 
     fn apply_script_removals(&mut self) {
@@ -1115,50 +1339,101 @@ impl Replication {
         }
     }
 
-    fn assign_server_slots(&mut self, script_world: &ScriptWorld) {
-        let world = script_world.read();
-        let peers: Vec<_> = self
+    fn update_ownership(
+        &mut self,
+        now: u64,
+        population: Option<&Population>,
+    ) -> Vec<(u16, u16, u16)> {
+        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let occupied = self.occupied_vehicles();
+        let scope = StreamScope {
+            settings: self.settings,
+            world: world.as_deref(),
+            population,
+            occupied: &occupied,
+        };
+        let peers: BTreeMap<_, _> = self
             .players
-            .keys()
-            .filter_map(|&id| {
-                let focus = self.focus_position(id, self.player_vehicle(id))?;
-                Some((id, world.player_bucket(id)?, focus))
+            .iter()
+            .filter(|(_, player)| player.entity_id.is_some())
+            .map(|(&id, _)| {
+                let bucket = world.as_ref().and_then(|world| world.player_bucket(id));
+                (id, self.recipient(id, bucket.unwrap_or_default()))
             })
             .collect();
-
         let mut assignments = Vec::new();
+        let mut stale_clones = Vec::new();
         for (&id, entity) in &self.entities {
-            if !entity.server_slot {
+            if entity.entity_type == PLAYER_TYPE {
                 continue;
             }
-            let Some([x, y]) = entity.position() else {
-                continue;
+            let position = entity.position_3d();
+            let relevant = |peer: Recipient, known: bool| {
+                scope.relevant(peer, id, entity, position, known).is_some()
             };
-            let relevant = |bucket, [a, b]: [f32; 2], radius: f32| {
-                world.entity_in_scope(id, bucket)
-                    && (x - a).powi(2) + (y - b).powi(2) <= radius.powi(2)
-            };
-            if peers.iter().any(|&(peer, bucket, focus)| {
-                peer == entity.owner && relevant(bucket, focus, STREAM_OUT_DISTANCE)
-            }) {
+            let owner_relevant = peers
+                .get(&entity.owner)
+                .is_some_and(|&recipient| relevant(recipient, true));
+            let stale = self.settings.force_migration
+                && entity.owner != 0
+                && now.saturating_sub(entity.last_received) > STALE_OWNER_MILLIS;
+            if stale {
+                stale_clones.push(id);
+            }
+            if owner_relevant && !stale {
                 continue;
             }
-            let target = peers
-                .iter()
-                .copied()
-                .find(|&(peer, bucket, focus)| {
-                    self.players[&peer].owned.len() < MAX_OWNED_ENTITIES
-                        && !self.players[&peer].has_pending_removal(id)
-                        && relevant(bucket, focus, STREAM_IN_DISTANCE)
+            if entity.entity_type == 8 && position.is_some_and(|[x, y, _]| x == 0.0 && y == 0.0) {
+                continue;
+            }
+            let mut candidates = peers.iter().filter(|&(&peer, &recipient)| {
+                let player = &self.players[&peer];
+                (peer == entity.owner || player.owned.len() < MAX_OWNED_ENTITIES)
+                    && !player.has_pending_removal(id)
+                    && relevant(
+                        recipient,
+                        peer == entity.owner || player.visible.contains_key(&id),
+                    )
+            });
+            let target = if stale {
+                candidates.min_by(|(_, left), (_, right)| {
+                    let distance = |recipient: &Recipient| {
+                        position
+                            .zip(recipient.focus)
+                            .map_or(f32::INFINITY, |(position, focus)| {
+                                position
+                                    .iter()
+                                    .zip(focus)
+                                    .map(|(a, b)| (a - b).powi(2))
+                                    .sum()
+                            })
+                    };
+                    distance(left).total_cmp(&distance(right))
                 })
-                .map_or(0, |(peer, _, _)| peer);
-            if target != entity.owner {
-                assignments.push((id, target));
+            } else {
+                candidates.next()
+            };
+            if let Some((&target, _)) = target {
+                if target != entity.owner {
+                    assignments.push((id, entity.owner, target));
+                }
+            } else if entity.owner != 0
+                && (entity.server_slot
+                    || (stale && world.as_ref().is_some_and(|world| world.kept_entity(id))))
+            {
+                assignments.push((id, entity.owner, 0));
             }
         }
         drop(world);
 
-        for (id, target) in assignments {
+        for id in stale_clones {
+            self.entities
+                .get_mut(&id)
+                .expect("stale clone")
+                .last_received = now;
+        }
+        let mut transfers = Vec::new();
+        for (id, owner, target) in assignments {
             if self
                 .players
                 .get(&target)
@@ -1167,20 +1442,17 @@ impl Replication {
                 continue;
             }
             let entity = self.entities.get_mut(&id).expect("managed clone");
-            if let Some(previous) = self.players.get_mut(&entity.owner) {
-                previous.owned.remove(&id);
-            }
-            if let Some(next) = self.players.get_mut(&target) {
-                next.owned.insert(id);
-                if let Some(known) = next.visible.get_mut(&id) {
-                    known.sent_frame = 0;
+            if !entity.server_slot {
+                if target == 0 {
+                    entity.server_slot = true;
+                    transfers.push((id, owner, SERVER_OBJECT_SLOT));
+                } else {
+                    transfers.push((id, owner, target));
                 }
             }
-            entity.owner = target;
-            entity.awaiting_owner = target != 0;
-            entity.revision += 1;
-            script_world.transfer_entity(id, target);
+            self.set_owner(id, owner, target);
         }
+        transfers
     }
 
     pub(super) fn handle_nak(&mut self, net_id: u16, raw: &[u8]) -> bool {
@@ -4525,6 +4797,168 @@ end)
             onesync.grant(player, 64);
         }
         onesync
+    }
+
+    #[test]
+    fn distance_culling_settings_control_distant_occupied_vehicle_visibility() {
+        for (culling, vehicles, visible) in [
+            (None, None, true),
+            (Some(b"true".as_slice()), Some(b"true".as_slice()), false),
+            (Some(b"false"), Some(b"true"), true),
+        ] {
+            let mut sync = wire_pair(None);
+            let mut state = StartupState::write(&sync.state);
+            if let Some(value) = culling {
+                state.set_convar(b"onesync_distanceCulling", value);
+            }
+            if let Some(value) = vehicles {
+                state.set_convar(b"onesync_distanceCullVehicles", value);
+            }
+            drop(state);
+            sync.route(1, &clone_wire(&[create(1), land_entity(2, 0, 2)]))
+                .unwrap();
+            sync.route(2, &clone_wire(&[create(65)])).unwrap();
+            for (id, sector_node, offset_node, sector, player) in [
+                (1, 28, 29, 522, true),
+                (2, 16, 17, 522, false),
+                (65, 28, 29, 512, true),
+            ] {
+                set_position(
+                    &mut sync.replication.entities.get_mut(&id).unwrap().tree,
+                    sector_node,
+                    offset_node,
+                    sector,
+                    player,
+                );
+            }
+            let mut seat = BitOutput::default();
+            seat.write(30, 1);
+            seat.write(13, 2);
+            seat.write(1, 1);
+            seat.write(5, 1);
+            sync.replication.entities.get_mut(&1).unwrap().tree.nodes[4] = Some(NodeData {
+                bits: seat.bytes,
+                len: seat.offset,
+            });
+
+            sync.process_world(100);
+            let records: Vec<_> = sync
+                .frame(2, 100)
+                .unwrap()
+                .iter()
+                .flat_map(|packet| outbound_records(packet))
+                .collect();
+            assert!(records.contains(&WireRecord::Create(1, 14)));
+            assert_eq!(records.contains(&WireRecord::Create(2, 14)), visible);
+        }
+    }
+
+    #[test]
+    fn radius_frequency_changes_moving_object_update_intervals_by_distance() {
+        for (enabled, distance, interval) in [
+            (b"true".as_slice(), 108.0, 150),
+            (b"true", 324.0, 250),
+            (b"false", 108.0, 50),
+            (b"false", 324.0, 50),
+        ] {
+            let world = ScriptWorld::default();
+            let mut sync = wire_pair(Some(&world));
+            StartupState::write(&sync.state).set_convar(b"onesync_radiusFrequency", enabled);
+            near_player(&mut sync.replication, &world, 1, 1);
+            near_player(&mut sync.replication, &world, 2, 65);
+            let handle = world
+                .spawn(
+                    0xb7d06f24,
+                    SpawnKind::Object { dynamic: true },
+                    [distance, 0.0, 94.0, 0.0],
+                    1,
+                )
+                .unwrap();
+            let object_id = world.entity_for_handle(handle).unwrap().object_id;
+            sync.process_world(100);
+            let records = |sync: &mut OneSync, time| {
+                sync.frame(2, time)
+                    .unwrap()
+                    .iter()
+                    .flat_map(|packet| outbound_records(packet))
+                    .collect::<Vec<_>>()
+            };
+            assert!(
+                records(&mut sync, 100).iter().any(|record| {
+                    matches!(record, WireRecord::Create(id, _) if *id == object_id)
+                })
+            );
+            let move_object = |sync: &mut OneSync, offset| {
+                let object = sync.replication.entities.get_mut(&object_id).unwrap();
+                let mut position = BitOutput::default();
+                position.write(1, 0);
+                position.write(12, offset);
+                position.write(12, 0);
+                position.write(12, 4095);
+                object.tree.nodes[17] = Some(NodeData {
+                    bits: position.bytes,
+                    len: position.offset,
+                });
+                object.revision += 1;
+            };
+            move_object(&mut sync, 50);
+            assert!(records(&mut sync, 120).iter().any(|record| {
+                matches!(record, WireRecord::Update(id, _, _) if *id == object_id)
+            }));
+            move_object(&mut sync, 100);
+            for (now, expect_update) in [(120 + interval - 1, false), (120 + interval, true)] {
+                let update = sync.frame(2, now).unwrap().iter().any(|packet| {
+                    outbound_records(packet).iter().any(
+                        |record| matches!(record, WireRecord::Update(id, _, _) if *id == object_id),
+                    )
+                });
+                assert_eq!(update, expect_update, "at {distance} units and {now} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn force_migration_reassigns_stale_clones_before_owner_leaves_scope() {
+        for enabled in [b"true".as_slice(), b"false"] {
+            let mut sync = wire_pair(None);
+            StartupState::write(&sync.state).set_convar(b"onesync_forceMigration", enabled);
+            sync.route(1, &clone_wire(&[create(1), land_entity(2, 0, 2)]))
+                .unwrap();
+            sync.route(2, &clone_wire(&[create(65)])).unwrap();
+            for (id, sector_node, offset_node, sector, player) in [
+                (1, 28, 29, 515, true),
+                (2, 16, 17, 512, false),
+                (65, 28, 29, 512, true),
+            ] {
+                set_position(
+                    &mut sync.replication.entities.get_mut(&id).unwrap().tree,
+                    sector_node,
+                    offset_node,
+                    sector,
+                    player,
+                );
+            }
+            let stale = sync.replication.entities[&2].last_received + STALE_OWNER_MILLIS;
+            sync.frame(2, stale - 20).unwrap();
+            sync.process_world(stale);
+            assert_eq!(sync.replication.entities[&2].owner, 1);
+            sync.process_world(stale + 1);
+            assert_eq!(
+                sync.replication.entities[&2].owner,
+                if enabled == b"true" { 2 } else { 1 }
+            );
+
+            set_position(
+                &mut sync.replication.entities.get_mut(&1).unwrap().tree,
+                28,
+                29,
+                522,
+                true,
+            );
+            sync.process_world(stale + 2);
+            assert_eq!(sync.replication.entities[&2].owner, 2);
+            assert!(sync.objects.lock().unwrap().owns(2, 2));
+        }
     }
 
     fn wide_vehicle(object_id: u16) -> ClientClone {

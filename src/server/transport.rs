@@ -3476,6 +3476,8 @@ assert(SetPedHairColor(1, 7, 8) == false)
                     onesync.grant(99, 64);
                 }
             }
+            let mut config = crate::config::ServerConfig::default();
+            config.local_game = true;
             let app = crate::server::client::router(
                 Some(sessions.clone()),
                 http_address,
@@ -3484,7 +3486,7 @@ assert(SetPedHairColor(1, 7, 8) == false)
                     population: false,
                 }),
                 watch::channel(Default::default()).1,
-                StartupState::new(&crate::config::ServerConfig::default()),
+                StartupState::new(&config),
             );
             let http = tokio::spawn(async move {
                 axum::serve(

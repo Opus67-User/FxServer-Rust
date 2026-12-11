@@ -28,6 +28,15 @@ const CLIENT_ENDPOINTS: &str = "sv_endpoints";
 const MAX_CLIENT_ENDPOINT_REQUEST_SIZE: &str = "sv_maxclientendpointrequestsize";
 const DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE: i32 = 100 * 1024;
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
+const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 4] = [
+    ("onesync_distanceculling", true),
+    ("onesync_distancecullvehicles", false),
+    ("onesync_radiusfrequency", true),
+    ("onesync_forcemigration", true),
+];
+const AUTH_MIN_TRUST: &str = "sv_authmintrust";
+const AUTH_MAX_VARIANCE: &str = "sv_authmaxvariance";
+const AUTH_THRESHOLDS: [(&str, i32); 2] = [(AUTH_MIN_TRUST, 1), (AUTH_MAX_VARIANCE, 5)];
 const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
     ("sv_enablenetworkedsounds", true),
     ("sv_enablenetworkedphoneexplosions", false),
@@ -227,6 +236,15 @@ impl StartupState {
             .unwrap_or(DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE) as usize
     }
 
+    pub(crate) fn auth_thresholds(&self) -> (i32, i32) {
+        let [min_trust, max_variance] = AUTH_THRESHOLDS.map(|(name, default)| {
+            self.convar(name.as_bytes())
+                .and_then(auth_threshold)
+                .unwrap_or(default)
+        });
+        (min_trust, max_variance)
+    }
+
     pub(crate) fn is_status_proxy(&self, address: IpAddr) -> bool {
         let ranges = self.convar(PROXY_IP_RANGES.as_bytes()).unwrap_or_default();
         String::from_utf8_lossy(ranges)
@@ -240,12 +258,17 @@ impl StartupState {
             b"sv_scripthookallowed"
             | b"sv_enhancedhostsupport"
             | b"sv_enforcesteamauth"
+            | b"sv_lan"
             | b"sv_statebagstrictmode"
             | b"resources_usesystemchat"
             | b"sv_enableneteventreassembly"
             | b"sv_enablenetworkedsounds"
             | b"sv_enablenetworkedphoneexplosions"
-            | b"sv_enablenetworkedscriptentitystates" => {
+            | b"sv_enablenetworkedscriptentitystates"
+            | b"onesync_distanceculling"
+            | b"onesync_distancecullvehicles"
+            | b"onesync_radiusfrequency"
+            | b"onesync_forcemigration" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()
             }
@@ -253,6 +276,9 @@ impl StartupState {
                 console_decimal(value)?.to_string().into_bytes()
             }
             b"sv_entitylockdown" => EntityLockdown::from_convar(value)?.as_str().into(),
+            name if name == AUTH_MIN_TRUST.as_bytes() || name == AUTH_MAX_VARIANCE.as_bytes() => {
+                auth_threshold(value)?.to_string().into_bytes()
+            }
             b"sv_requestparanoia" => request_paranoia_setting(value)?.to_string().into_bytes(),
             b"sv_maxclients" => {
                 let clients = console_decimal(value)?;
@@ -587,6 +613,9 @@ impl ServerConfig {
             .into_iter()
             .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
             .collect();
+        if self.local_game {
+            variables.insert("sv_lan".into(), "true".into());
+        }
         variables.extend(
             self.convars
                 .iter()
@@ -608,16 +637,7 @@ impl ServerConfig {
             }
         }
         if self.local_game {
-            for (name, value) in [
-                ("sv_lan", "true"),
-                (
-                    "onesync_enabled",
-                    if self.local_onesync { "true" } else { "false" },
-                ),
-                ("sv_enforcesteamauth", "false"),
-            ] {
-                variables.insert(name.into(), value.into());
-            }
+            variables.insert("onesync_enabled".into(), self.local_onesync.to_string());
         }
         if self.local_onesync {
             variables.insert(
@@ -625,14 +645,24 @@ impl ServerConfig {
                 self.local_onesync_population.to_string(),
             );
         }
-        for name in ["sv_enhancedhostsupport", "sv_scripthookallowed"] {
+        for name in [
+            "sv_enhancedhostsupport",
+            "sv_scripthookallowed",
+            "sv_enforcesteamauth",
+            "sv_lan",
+        ] {
             let value = console_bool(&variables[name]);
             variables.insert(name.into(), value.to_string());
         }
         let pure = console_decimal(variables["sv_purelevel"].as_bytes()).unwrap_or_default();
         variables.insert("sv_purelevel".into(), pure.to_string());
-        let value = console_bool(&variables["sv_enforcesteamauth"]);
-        variables.insert("sv_enforcesteamauth".into(), value.to_string());
+        for (name, default) in AUTH_THRESHOLDS {
+            let value = variables
+                .get(name)
+                .and_then(|value| auth_threshold(value.as_bytes()))
+                .unwrap_or(default);
+            variables.insert(name.into(), value.to_string());
+        }
         variables
             .entry(PROXY_IP_RANGES.into())
             .or_insert_with(|| DEFAULT_PROXY_IP_RANGES.into());
@@ -653,7 +683,10 @@ impl ServerConfig {
             .entry(LATENT_EVENTS_ENABLED.into())
             .or_insert_with(|| "true".into());
         *latent_events = console_bool(latent_events).to_string();
-        for (name, default) in GAME_EVENT_CONVARS {
+        for (name, default) in GAME_EVENT_CONVARS
+            .into_iter()
+            .chain(ONESYNC_REPLICATION_CONVARS)
+        {
             let value = variables
                 .entry(name.to_owned())
                 .or_insert_with(|| default.to_string());
@@ -815,7 +848,11 @@ pub(crate) fn console_decimal(value: &[u8]) -> Option<i32> {
     console_decimal_prefix(value)?.parse().ok()
 }
 
-fn console_decimal_prefix(value: &[u8]) -> Option<&str> {
+fn auth_threshold(value: &[u8]) -> Option<i32> {
+    console_decimal(value).filter(|level| (1..=5).contains(level))
+}
+
+pub(crate) fn console_decimal_prefix(value: &[u8]) -> Option<&str> {
     let start = value
         .iter()
         .position(|byte| !matches!(byte, b'\x09'..=b'\x0d' | b' '))?;
