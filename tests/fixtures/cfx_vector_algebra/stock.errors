@@ -1,0 +1,16 @@
+[vector-algebra-error] mixed-sizes attempt to perform unsupported operation on a vector value
+[vector-algebra-error] string-right nil
+[vector-algebra-error] string-left nil
+[vector-algebra-error] power-scalar-left attempt to perform arithmetic on a vector value
+[vector-algebra-error] mod-scalar-left attempt to perform arithmetic on a vector value
+[vector-algebra-error] idiv-scalar-left attempt to perform arithmetic on a vector value
+[vector-algebra-error] quat-add-scalar-right attempt to perform unsupported operation on a vector value
+[vector-algebra-error] quat-sub-scalar-right attempt to perform unsupported operation on a vector value
+[vector-algebra-error] quat-div-quat attempt to perform unsupported operation on a vector value
+[vector-algebra-error] quat-mul-vec2 attempt to perform unsupported operation on a vector value
+[vector-algebra-error] quat-add-vec4 attempt to perform unsupported operation on a vector value
+[vector-algebra-error] bit-scalar-left attempt to perform bitwise operation on a vector value
+[vector-algebra-error] bit-float attempt to perform bitwise operation on a vector value
+[vector-algebra-error] bit-quat attempt to perform bitwise operation on a vector value
+[vector-algebra-error] bit-not attempt to perform bitwise operation on a vector value
+[vector-algebra-error] complete
