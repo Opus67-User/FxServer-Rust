@@ -988,7 +988,7 @@ assert(pcall == nil and xpcall == nil and debug == nil)
                 .contains("Lua table finalizers are disabled")
         );
         let error = lua
-            .load("json.encode({[math.maxinteger] = true})")
+            .load("json.encode({string.rep('x', 1024 * 1024)})")
             .exec()
             .unwrap_err();
         assert!(
@@ -1040,6 +1040,17 @@ assert(t[a] == 4 and t[b] == 2 and t[' '] == 3)
             .exec()?;
         independent
             .load("assert(json.getoption('empty_table_as_array') and json.encode({}) == '[]')")
+            .exec()?;
+        configured
+            .load(
+                r#"
+json.setoption('with_hole', false)
+assert(not json.getoption('with_hole') and json.encode({[2] = 2}, {pretty = false}) == '{"2":2}')
+"#,
+            )
+            .exec()?;
+        independent
+            .load("assert(json.getoption('with_hole') and json.encode({[2] = 2}) == '[null,2]')")
             .exec()?;
         configured
             .load("json.setoption('decoder_preset', 'extended'); assert(json.decode('/* note */ 5') == 5)")

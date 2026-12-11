@@ -9,6 +9,7 @@ use std::{
 
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 64;
+const SPARSE_ARRAY_INDEX_CUTOFF: i64 = 11;
 
 pub(super) fn register(lua: &Lua) -> Result<()> {
     let json = lua.create_table()?;
@@ -20,6 +21,7 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         ("single_line", false),
         ("vectorarray", false),
         ("empty_table_as_array", true),
+        ("with_hole", true),
         ("null", true),
     ])?;
     settings.raw_set("decoder_preset", "default")?;
@@ -152,6 +154,7 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
                 vector_arrays: option("vectorarray")?.unwrap_or(settings.raw_get("vectorarray")?),
                 empty_table_as_array: option("empty_table_as_array")?
                     .unwrap_or(settings.raw_get("empty_table_as_array")?),
+                with_hole: option("with_hole")?.unwrap_or(settings.raw_get("with_hole")?),
             };
             encoder.encode(value, 0)?;
             lua.create_string(encoder.output)
@@ -167,6 +170,7 @@ fn option_key(name: &LuaString, function: &str) -> Result<&'static str> {
         b"single_line" => "single_line",
         b"vectorarray" => "vectorarray",
         b"empty_table_as_array" => "empty_table_as_array",
+        b"with_hole" => "with_hole",
         b"null" => "null",
         b"decoder_preset" => "decoder_preset",
         _ => {
@@ -820,6 +824,7 @@ struct Encoder<'a> {
     single_line_arrays: bool,
     vector_arrays: bool,
     empty_table_as_array: bool,
+    with_hole: bool,
     object_budget: usize,
 }
 
@@ -938,16 +943,25 @@ impl Encoder<'_> {
     fn table(&mut self, table: Table, depth: usize) -> Result<()> {
         self.check_depth(depth)?;
         let mut last = 0;
+        let mut present = 0;
         let mut array = true;
         table.for_each::<Value, Value>(|key, _| {
             if let Value::Integer(index @ 1..) = key {
                 last = last.max(index);
+                present += 1;
             } else {
                 array = false;
             }
             Ok(())
         })?;
-        if array && (last != 0 || (self.empty_table_as_array && !has_type(&table, "object")?)) {
+        let encode_as_array = array
+            && if last == 0 {
+                self.empty_table_as_array && !has_type(&table, "object")?
+            } else {
+                last == present
+                    || (self.with_hole && (last < SPARSE_ARRAY_INDEX_CUTOFF || present >= last / 2))
+            };
+        if encode_as_array {
             return self.array((1..=last).map(|index| table.raw_get(index)), depth);
         }
 

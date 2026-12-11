@@ -401,6 +401,32 @@ change its default without changing another resource's output and that
 the setter rejects a numeric value while preserving the prior setting.
 [Stock records](../tests/fixtures/json_empty_table_probe/stock.records)
 
+### JSON sparse arrays
+
+The `with_hole` module option defaults to true. A boolean in the
+options passed to `json.encode` overrides it for one call. Contiguous
+positive integer keys encode as an array in both modes. With holes
+enabled, a sparse array uses `null` for missing elements. At a highest
+index of 11 or above, it needs at least half that index, rounded down,
+in populated elements to encode as an array. With holes disabled or
+below the density threshold, it encodes as an object with stringified
+keys. The test at index 11 distinguishes four from five populated
+elements. [Pinned array classification](https://raw.githubusercontent.com/citizenfx/lua-rapidjson/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.cpp#L143-L199)
+
+The [sparse array fixture](../tests/fixtures/json_holes_probe/) covers
+leading and interior holes, nested tables, array tags, both override
+directions, and the density cutoff. It compares values by decoded key
+when stock can vary the order of object members. Two fresh Windows
+FXServer 38781 runs and two fresh corrected Rust runs matched all 29
+observations.
+Run `cargo test --locked --test native_startup matches_stock_json_sparse_array_records`
+against those records. The VM test checks that one resource can disable
+holes while another retains the default. The output-limit regression
+checks the 1 MiB limit with a small array containing a long string.
+Packed tables with an explicit
+`n` field remain open.
+[Stock records](../tests/fixtures/json_holes_probe/stock.records)
+
 ## Bundled system resources
 
 The Windows 38781 artifact ships four resources under
