@@ -2117,6 +2117,31 @@ checks the legacy datagram and source port, and triggers a second HTTP and UDP
 heartbeat through the console. Supported Cfx registration and public
 listing visibility remain open.
 
+### Public directory observation
+
+On 2026-12-11, stock Windows FXServer 38781 ran on the authorized test
+host with a temporary configuration, the host's stock registration key,
+TCP and UDP port 30120, and a fresh random marker in both the hostname
+and project name. Local `/info.json` returned the marker and reported
+`FXServer-master SERVER v1.0.0.38781 win32`. Two snapshots of the public
+directory during this run contained no record with the marker.
+Inbound reachability from a separate network remains unverified.
+
+To repeat, use a distinct random ASCII hostname marker for each runtime,
+check the local build and marker first, then run
+`python -B tools/public_listing_probe.py "<marker>"` while that instance
+is online. The probe checks the public Cfx directory's length-prefixed
+server records. Exit 0 means a record contained the marker, 1 means the
+snapshot lacked it, and 2 means the check failed. Record the observation
+time. A single negative snapshot cannot establish that registration failed.
+
+The Rust private-heartbeat process test passed on the same host. The
+process, user and machine environments supplied no `CFX_LISTING_TOKEN`.
+The public stock interface obtains that token through
+`ServerLicensingComponent::GetListingToken`. The Rust port still needs
+a supported registration integration before its normal public listing
+can be verified. No stock or Rust public-listing match is claimed.
+
 ## OneSync RPC hash dispatch
 
 `Citizen.InvokeNative` dispatches the canonical server hashes for
