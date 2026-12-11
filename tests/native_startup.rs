@@ -43,6 +43,16 @@ fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_json_vector_array_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-vectorarray.toml",
+        "VECTORARRAY|",
+        include_str!("fixtures/vectorarray_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_local_events_across_lua_resources() -> Result<()> {
     check_reference_records(
         "local-event-parity.toml",

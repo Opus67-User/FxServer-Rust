@@ -214,12 +214,20 @@ The probe also checks a nested vector and formatted objects with
 
 The Rust resource VM also supports the per-call `vectorarray` option.
 Vectors and quaternions use an array of components in `x`, `y`, `z`, `w`
-order, including when nested in a table. Array formatting follows
-`pretty` and `single_line`. The local startup test checks finite
-components, non-finite tokens, Lua truthiness for the option, and the
-default object representation. Run `cargo test --locked resource_json`.
-These cases follow the pinned writer source and still need a Windows
-FXServer 38781 executable comparison. Module-wide options and nested
+order, including when nested in a table. Fresh loopback runs on Windows
+FXServer 38781 and Rust `32d9c09` matched all 11 records. Each call
+returned one string and matched its bytes across both servers. The probe
+covers vector dimensions two through four, quaternion component order,
+finite and non-finite components, nesting, the default and disabled
+object form, and multiline and single-line arrays. A numeric zero option
+value selects the array form through Lua truthiness.
+
+Copy the [shared resource](../tests/fixtures/vectorarray_probe/) into a
+local stock server's resources and run `ensure vectorarray_probe`. Capture
+the `VECTORARRAY|` lines through `complete` and compare them with
+`cargo run --locked -- tests/cfxlua-vectorarray.toml`. The startup regression
+`cargo test --locked --test native_startup matches_stock_json_vector_array_records`
+uses the captured stock output. Module-wide options and nested
 non-finite decoding remain open.
 [Pinned option parser](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.cpp#L640-L657) · [Pinned vector writer](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.hpp#L888-L916)
 

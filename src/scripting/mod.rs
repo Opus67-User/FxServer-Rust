@@ -992,37 +992,6 @@ assert(pcall == nil and xpcall == nil and debug == nil)
     }
 
     #[test]
-    fn encodes_resource_json_vector_arrays() -> Result<()> {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let catalog = ResourceCatalog::discover(&fixtures)?;
-        let runtime = start_scripts(&catalog, &["cfxlua_json_probe"])?;
-        let resources = runtime.lifecycle.resources.borrow();
-        resources[0]
-            ._lua
-            .load(
-                r#"
-local nan = 0 / 0
-local options = {vectorarray = true}
-assert(json.encode(vector2(-1, 0.5), options) == '[-1.0,0.5]')
-assert(json.encode(vector3(1, 2, 3), options) == '[1.0,2.0,3.0]')
-assert(json.encode(vector4(1, 2, 3, 4), options) == '[1.0,2.0,3.0,4.0]')
-assert(json.encode(quat(1, 2, 3, 4), options) == '[2.0,3.0,4.0,1.0]')
-local v = vector3(nan, math.huge, -math.huge)
-assert(json.encode(v, options) == '[NaN,Infinity,-Infinity]')
-assert(json.encode({v = v}, options) == '{"v":[NaN,Infinity,-Infinity]}')
-assert(json.encode(v, {vectorarray = false}) == '{"x":NaN,"y":Infinity,"z":-Infinity}')
-assert(json.encode(v) == '{"x":NaN,"y":Infinity,"z":-Infinity}')
-assert(json.encode(v, {vectorarray = true, pretty = true, single_line = true}) ==
-    '[NaN, Infinity, -Infinity]')
-assert(json.encode(vector2(1, 2), {vectorarray = 0, pretty = true}) ==
-    '[\n    1.0,\n    2.0\n]')
-"#,
-            )
-            .exec()?;
-        Ok(())
-    }
-
-    #[test]
     fn updates_lua_resource_state_at_the_memory_ceiling() -> Result<()> {
         let lua = new_vm()?;
         let status = ResourceStatus::new();
