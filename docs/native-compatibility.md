@@ -1037,6 +1037,22 @@ The HTTP status is serialized after startup scripts finish. Replication,
 listeners, and changes made from post-startup callbacks require the live
 console and resource runtime. [Server resource native handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
 
+### Loopback UDP status
+
+The local listener responds to `getstatus` when `sv_enableGetStatus` is
+enabled. The response includes the capacity, connected count, optional
+player names controlled by `sv_returnClientsListInGetStatus`, and the
+published server-info variables. It uses a five-request burst and refills
+one token per second per loopback address. Rust bounds the response to a
+UDP datagram and filters control characters and delimiters from fields.
+
+Run `cargo test --locked udp_status` for the connected-player, limit and
+local startup checks. The loopback test enables the handler through the
+running console and distinguishes published server info from internal
+convars. The wire layout and flags follow the pinned source. A Windows
+FXServer 38781 executable comparison and authenticated RCON remain open.
+[Stock handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/outofbandhandlers/GetStatusOutOfBand.h)
+
 ### Convar change listeners
 
 The [driver](../tests/fixtures/convar_watch_driver/probe.lua) and

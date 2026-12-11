@@ -151,7 +151,9 @@ impl StatusResponses {
             max_clients.clone(),
             version as i32,
         );
-        let discovery = discovery.with_sessions(sessions.clone());
+        let discovery = discovery
+            .with_sessions(sessions.clone())
+            .with_getstatus(&state);
         let dynamic = json!({
             "hostname": hostname,
             "gametype": gametype,
@@ -443,6 +445,37 @@ mod tests {
     }
 
     #[test]
+    fn reports_udp_status_with_connected_names_and_configured_privacy() -> anyhow::Result<()> {
+        let config = crate::config::ServerConfig::default();
+        let state = StartupState::new(&config);
+        let mut state = state.write().unwrap();
+        let sessions = Sessions::new(2);
+        let peer: SocketAddr = "127.0.0.1:30121".parse()?;
+        let token = sessions.admit(peer.ip(), 42, "Test Player".into()).unwrap();
+        sessions.connect(peer, "42", &token).unwrap();
+        let discovery =
+            Discovery::new("Server", "", "", "2".into(), 1).with_sessions(Some(sessions));
+        let query = b"\xff\xff\xff\xffgetstatus";
+        assert_eq!(discovery.response(query, peer.ip()), None);
+        state.set_convar(b"sv_enableGetStatus", b"true");
+        let discovery = discovery.with_getstatus(&state);
+        assert!(discovery.response(query, peer.ip()).unwrap().starts_with(
+                    b"\xff\xff\xff\xffstatusResponse\n\\sv_maxclients\\2\\clients\\1\n0 0 \"Test Player\"\n"
+        ));
+        state.set_convar(b"sv_returnClientsListInGetStatus", b"false");
+        let discovery = discovery.with_getstatus(&state);
+        assert!(
+            !discovery
+                .response(query, peer.ip())
+                .unwrap()
+                .windows(4)
+                .any(|window| window == b"0 0 ")
+        );
+        assert_eq!(discovery.response(query, "192.0.2.1".parse()?), None);
+        Ok(())
+    }
+
+    #[test]
     fn reports_connected_players_and_discovery_counts() -> anyhow::Result<()> {
         let config = crate::config::ServerConfig::default();
         let sessions = Sessions::new(2);
@@ -464,7 +497,7 @@ mod tests {
         assert_eq!(responses.dynamic().as_ptr(), dynamic.as_ptr());
         assert!(
             discovery
-                .response(b"\xff\xff\xff\xffgetinfo xyz")
+                .response(b"\xff\xff\xff\xffgetinfo xyz", peer.ip())
                 .unwrap()
                 .windows(b"\\clients\\1\\challenge".len())
                 .any(|field| field == b"\\clients\\1\\challenge")

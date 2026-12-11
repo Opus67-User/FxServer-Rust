@@ -516,6 +516,21 @@ impl Sessions {
             .count()
     }
 
+    pub(super) fn discovery_players(&self, include_names: bool) -> (usize, Vec<String>) {
+        let entries = self.live_entries();
+        let mut count = 0;
+        let mut names = Vec::new();
+        for session in entries.slots.iter().flatten() {
+            if session.peer.is_some() && !session.dropping {
+                count += 1;
+                if include_names {
+                    names.push(session.name.clone());
+                }
+            }
+        }
+        (count, names)
+    }
+
     #[cfg(test)]
     pub(super) fn connected_players(&self) -> Vec<(u16, String)> {
         self.live_entries()

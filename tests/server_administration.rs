@@ -630,6 +630,52 @@ fn renames_and_drops_admitted_players_through_lua() -> Result<()> {
 }
 
 #[test]
+fn enables_udp_status_live_without_exposing_private_convars() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    fs::create_dir(root.join("resources"))?;
+    fs::write(root.join("server.toml"), "bind = '127.0.0.1:0'\n")?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let address = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    socket.set_read_timeout(Some(Duration::from_millis(300)))?;
+    socket.connect(address)?;
+    let mut packet = [0; 4096];
+    let query = b"\xff\xff\xff\xffgetstatus challenge";
+    socket.send(query)?;
+    assert!(matches!(
+        socket.recv(&mut packet).unwrap_err().kind(),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock
+    ));
+
+    server.send("set hidden_status_marker private; sets visible_status_marker public; set sv_enableGetStatus true")?;
+    let deadline = Instant::now() + TIMEOUT;
+    let reply = loop {
+        socket.send(query)?;
+        match socket.recv(&mut packet) {
+            Ok(length) => break &packet[..length],
+            Err(error)
+                if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+                    && Instant::now() < deadline => {}
+            Err(error) => return Err(error).context("enabled UDP status did not reply"),
+        }
+    };
+    let body = reply
+        .strip_prefix(b"\xff\xff\xff\xffstatusResponse\n")
+        .context("invalid UDP status framing")?;
+    let (header, server_info) = std::str::from_utf8(body)?
+        .split_once('\n')
+        .context("missing UDP status header")?;
+    assert!(header.starts_with("\\sv_maxclients\\"));
+    assert!(header.ends_with("\\clients\\0"));
+    assert!(server_info.contains("\\visible_status_marker\\public"));
+    assert!(!server_info.contains("hidden_status_marker"));
+    assert!(!server_info.contains("challenge"));
+    Ok(())
+}
+
+#[test]
 fn matches_stock_typed_reads_after_live_console_assignments() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

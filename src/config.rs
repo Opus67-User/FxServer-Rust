@@ -209,7 +209,11 @@ impl StartupState {
         if self.server_info.contains_key(&normalized)
             || matches!(
                 normalized.as_slice(),
-                b"sv_hostname" | b"gametype" | b"mapname"
+                b"sv_hostname"
+                    | b"gametype"
+                    | b"mapname"
+                    | b"sv_enablegetstatus"
+                    | b"sv_returnclientslistingetstatus"
             )
         {
             self.status_revision += 1;
@@ -694,7 +698,7 @@ impl ServerConfig {
     }
 }
 
-fn console_bool(value: &str) -> bool {
+pub(crate) fn console_bool(value: &str) -> bool {
     let value = value.split('\0').next().unwrap_or_default();
     if value.eq_ignore_ascii_case("true") {
         return true;
