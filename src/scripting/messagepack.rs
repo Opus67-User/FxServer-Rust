@@ -7,17 +7,23 @@ use super::natives::{references, vectors::Vector};
 
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 32;
+const RESOURCE_TABLE_DEPTH: usize = 16;
 const FUNCTION_REF: i8 = 10;
 const LOCAL_FUNCTION_REF: i8 = 11;
 
-struct Writer<'a>(Vec<u8>, Option<&'a Lua>);
+#[derive(Default)]
+struct Writer<'a> {
+    bytes: Vec<u8>,
+    lua: Option<&'a Lua>,
+    resource_pack: bool,
+}
 
 impl Write for Writer<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.0.len() + data.len() > MAX_BYTES {
+        if self.bytes.len() + data.len() > MAX_BYTES {
             return Err(io::Error::other("script payload too large"));
         }
-        self.0.extend_from_slice(data);
+        self.bytes.extend_from_slice(data);
         Ok(data.len())
     }
 
@@ -35,7 +41,10 @@ impl Writer<'_> {
         if depth > MAX_DEPTH {
             return Err(invalid_payload());
         }
-        if let Some(lua) = self.1
+        if self.resource_pack && depth >= RESOURCE_TABLE_DEPTH && matches!(value, Value::Table(_)) {
+            return encode::write_nil(self).map_err(|_| invalid_payload());
+        }
+        if let Some(lua) = self.lua
             && let Some(reference) = references::encode_callable(lua, &value)?
         {
             return self.extension(FUNCTION_REF, reference.as_bytes());
@@ -53,7 +62,14 @@ impl Writer<'_> {
                 if bytes.len() > MAX_BYTES {
                     return Err(invalid_payload());
                 }
-                encode::write_str_len(self, bytes.len() as u32).map_err(|_| invalid_payload())?;
+                if self.resource_pack && (32..=u16::MAX as usize).contains(&bytes.len()) {
+                    self.write_all(&[Marker::Str16.to_u8()])
+                        .and_then(|()| self.write_all(&(bytes.len() as u16).to_be_bytes()))
+                        .map_err(|_| invalid_payload())?;
+                } else {
+                    encode::write_str_len(self, bytes.len() as u32)
+                        .map_err(|_| invalid_payload())?;
+                }
                 self.write_all(&bytes).map_err(|_| invalid_payload())
             }
             Value::Table(value) => self.table(value, depth + 1),
@@ -61,6 +77,10 @@ impl Writer<'_> {
                 let vector = *data.borrow::<Vector>()?;
                 self.extension(vector.tag(), &vector.bytes())
             }
+            other if self.resource_pack => Err(Error::runtime(format!(
+                "type <{}> cannot be msgpack'd",
+                other.type_name()
+            ))),
             other => Err(Error::runtime(format!(
                 "unsupported script transfer value type: {}",
                 other.type_name()
@@ -101,11 +121,17 @@ impl Writer<'_> {
 }
 
 pub(super) fn pack(args: MultiValue) -> mlua::Result<Vec<u8>> {
-    pack_in(Writer(Vec::new(), None), args)
+    pack_in(Writer::default(), args)
 }
 
 pub(super) fn pack_for(lua: &Lua, args: MultiValue) -> mlua::Result<Vec<u8>> {
-    pack_in(Writer(Vec::new(), Some(lua)), args)
+    pack_in(
+        Writer {
+            lua: Some(lua),
+            ..Writer::default()
+        },
+        args,
+    )
 }
 
 fn pack_in(mut writer: Writer<'_>, args: MultiValue) -> mlua::Result<Vec<u8>> {
@@ -113,7 +139,24 @@ fn pack_in(mut writer: Writer<'_>, args: MultiValue) -> mlua::Result<Vec<u8>> {
     for arg in args {
         writer.value(arg, 0)?;
     }
-    Ok(writer.0)
+    Ok(writer.bytes)
+}
+
+pub(super) fn pack_resource(lua: &Lua, args: MultiValue) -> mlua::Result<Vec<u8>> {
+    if args.is_empty() {
+        return Err(Error::runtime(
+            "bad argument #0 to 'pack' (MessagePack pack needs input)",
+        ));
+    }
+    let mut writer = Writer {
+        lua: Some(lua),
+        resource_pack: true,
+        ..Writer::default()
+    };
+    for arg in args {
+        writer.value(arg, 0)?;
+    }
+    Ok(writer.bytes)
 }
 
 struct Reader<'a>(&'a [u8], bool);
@@ -260,9 +303,9 @@ pub(super) fn unpack(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
 }
 
 pub(super) fn pack_state(value: Value) -> mlua::Result<Vec<u8>> {
-    let mut writer = Writer(Vec::new(), None);
+    let mut writer = Writer::default();
     writer.value(value, 0)?;
-    Ok(writer.0)
+    Ok(writer.bytes)
 }
 
 pub(super) fn unpack_state(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
@@ -311,9 +354,12 @@ pub(super) fn pack_results(lua: &Lua, values: MultiValue) -> mlua::Result<Vec<u8
     for (index, value) in values.into_iter().enumerate() {
         entries.raw_set(index + 1, value)?;
     }
-    let mut writer = Writer(Vec::new(), Some(lua));
+    let mut writer = Writer {
+        lua: Some(lua),
+        ..Writer::default()
+    };
     writer.value(Value::Table(entries), 0)?;
-    Ok(writer.0)
+    Ok(writer.bytes)
 }
 
 #[cfg(test)]

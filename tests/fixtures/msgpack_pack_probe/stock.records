@@ -1,0 +1,23 @@
+[msgpack-pack] missing true
+[msgpack-pack] nil 1 string c0
+[msgpack-pack] booleans 1 string c2c3
+[msgpack-pack] multiple 1 string 01c0a3666f6fc0c2
+[msgpack-pack] unsigned-integers 1 string 7fcc80ccffcd0100cdffffce00010000ceffffffffcf0000000100000000cf7fffffffffffffff
+[msgpack-pack] signed-integers 1 string e0d0dfd080d1ff7fd18000d2ffff7fffd280000000d3ffffffff7fffffffd38000000000000000
+[msgpack-pack] floats 1 string cb0000000000000000cb8000000000000000cb3ff0000000000000cb3ff8000000000000cb3ff3c0ca428c51f2cb7ff0000000000000cbfff0000000000000
+[msgpack-pack] binary-string 1 string a46100ff7aa0
+[msgpack-pack] strings-at-boundaries 1 string bf61616161616161616161616161616161616161616161616161616161616161da00206262626262626262626262626262626262626262626262626262626262626262
+[msgpack-pack] long-string 65541 db00010000 x
+[msgpack-pack] empty-table 1 string 90
+[msgpack-pack] array 1 string 93030508
+[msgpack-pack] map 1 string 81a17807
+[msgpack-pack] sparse-table 1 string 810304
+[msgpack-pack] zero-key 1 string 810009
+[msgpack-pack] nested 1 string 9291c281a46e616d65a3616263
+[msgpack-pack] table-pack-marker 1 string 81a16e02
+[msgpack-pack] array-with-metatable 1 string 9103
+[msgpack-pack] vectors 1 string d7140000803f000000c0c70c150000803f000000c000004040d8160000803f000000c000004040000080c0d8170000803f000000c00000404000008040
+[msgpack-pack] function-reference true
+[msgpack-pack] thread true
+[msgpack-pack] cycle 1 string 91919191919191919191919191919191c0
+[msgpack-pack] complete
