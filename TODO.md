@@ -10,13 +10,6 @@ tracked by the release gates below. See the
 [compatibility findings](docs/native-compatibility.md) and the
 [measured performance](README.md#performance-benchmark).
 
-## 1.5× benchmark targets
-
-Measure each workload against stock in both launch orders. [Current results](docs/benchmarks.md#local-windows-retest-of-bcrypt-and-fresh-tcp) · [Feasibility plan](docs/performance-next-steps.md) · [HTTP experiments](docs/benchmarks.md#http-write-coalescing-and-live-status-caching)
-
-- [ ] Synchronous bcrypt verification at the original work factor.
-- [ ] Fresh TCP throughput with one worker and with 32 workers.
-
 ## Server component audit
 
 Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published dev work at `5f0aaeb`. The [Windows component manifest][stock-components] includes two game-state implementations, three scripting language families, and Windows-specific administration tools. The 385-name inventory covers only the generated Lua server API. The tasks below identify missing behavior or name the comparison still needed. Existing working implementations and their fixtures are indexed in [DONE.md](DONE.md).
