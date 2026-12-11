@@ -83,6 +83,7 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
                 },
                 pretty,
                 single_line_arrays: option("single_line")?.unwrap_or(false),
+                vector_arrays: option("vectorarray")?.unwrap_or(false),
             };
             encoder.encode(value, 0)?;
             lua.create_string(encoder.output)
@@ -346,6 +347,7 @@ struct Encoder<'a> {
     key_order: Rc<KeyOrder>,
     pretty: bool,
     single_line_arrays: bool,
+    vector_arrays: bool,
     object_budget: usize,
 }
 
@@ -402,18 +404,17 @@ impl Encoder<'_> {
             Value::UserData(data) if data.is::<Vector>() => {
                 let vector = *data.borrow::<Vector>()?;
                 self.check_depth(depth)?;
+                let components = vector
+                    .components()
+                    .map(|component| Value::Number(f64::from(component)));
+                if self.vector_arrays {
+                    return self.array(components.map(Ok), depth);
+                }
                 self.push("{")?;
-                for (index, (key, component)) in ["x", "y", "z", "w"]
-                    .into_iter()
-                    .zip(vector.components())
-                    .enumerate()
+                for (index, (key, component)) in
+                    ["x", "y", "z", "w"].into_iter().zip(components).enumerate()
                 {
-                    self.member(
-                        index,
-                        key.as_bytes(),
-                        Value::Number(f64::from(component)),
-                        depth,
-                    )?;
+                    self.member(index, key.as_bytes(), component, depth)?;
                 }
                 self.end_object(depth, true)
             }
@@ -439,6 +440,29 @@ impl Encoder<'_> {
         Ok(())
     }
 
+    fn array(&mut self, values: impl Iterator<Item = Result<Value>>, depth: usize) -> Result<()> {
+        let mut has_values = false;
+        self.push("[")?;
+        for (index, value) in values.enumerate() {
+            has_values = true;
+            if index > 0 {
+                self.push(",")?;
+            }
+            if self.pretty {
+                if !self.single_line_arrays {
+                    self.newline(depth + 1)?;
+                } else if index > 0 {
+                    self.push(" ")?;
+                }
+            }
+            self.encode(value?, depth + 1)?;
+        }
+        if has_values && self.pretty && !self.single_line_arrays {
+            self.newline(depth)?;
+        }
+        self.push("]")
+    }
+
     fn table(&mut self, table: Table, depth: usize) -> Result<()> {
         self.check_depth(depth)?;
         let mut last = 0;
@@ -452,24 +476,7 @@ impl Encoder<'_> {
             Ok(())
         })?;
         if array && (last != 0 || !has_type(&table, "object")?) {
-            self.push("[")?;
-            for index in 1..=last {
-                if index > 1 {
-                    self.push(",")?;
-                }
-                if self.pretty {
-                    if !self.single_line_arrays {
-                        self.newline(depth + 1)?;
-                    } else if index > 1 {
-                        self.push(" ")?;
-                    }
-                }
-                self.encode(table.raw_get(index)?, depth + 1)?;
-            }
-            if last > 0 && self.pretty && !self.single_line_arrays {
-                self.newline(depth)?;
-            }
-            return self.push("]");
+            return self.array((1..=last).map(|index| table.raw_get(index)), depth);
         }
 
         self.push("{")?;

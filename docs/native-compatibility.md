@@ -212,6 +212,17 @@ constructor takes the scalar first: `quat(1, 2, 3, 4)` encoded as
 The probe also checks a nested vector and formatted objects with
 `pretty` and `single_line`.
 
+The Rust resource VM also supports the per-call `vectorarray` option.
+Vectors and quaternions use an array of components in `x`, `y`, `z`, `w`
+order, including when nested in a table. Array formatting follows
+`pretty` and `single_line`. The local startup test checks finite
+components, non-finite tokens, Lua truthiness for the option, and the
+default object representation. Run `cargo test --locked resource_json`.
+These cases follow the pinned writer source and still need a Windows
+FXServer 38781 executable comparison. Module-wide options and nested
+non-finite decoding remain open.
+[Pinned option parser](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.cpp#L640-L657) · [Pinned vector writer](https://github.com/citizenfx/lua-rapidjson/blob/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.hpp#L888-L916)
+
 Twelve key-order records bring the Windows build 38781 comparison to
 60 matching resource records. Per-call `keyorder` applies to nested
 objects. Requested keys use Lua indexing, including `__index`. Missing
