@@ -1,5 +1,5 @@
 use super::{
-    remote_scene::{ScenePeer, scene_notice},
+    remote_scene::{ScenePeer, packed_bits, scene_notice},
     *,
 };
 use anyhow::ensure;
@@ -239,8 +239,10 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
         }
     }
     for immediately in [false, true] {
-        assert!(sender.object < 8192);
-        let payload = ((sender.object << 3) | (u16::from(immediately) << 2)).to_be_bytes();
+        let payload = packed_bits(&[
+            (sender.width, u64::from(sender.object)),
+            (1, u64::from(immediately)),
+        ]);
         let packet = game_datagram(
             &[1, receiver_id[0], receiver_id[1]],
             "NETWORK_CLEAR_PED_TASKS_EVENT",

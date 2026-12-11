@@ -52,13 +52,16 @@ event header and payload byte for byte. This probe measures the
 server's forwarding decision with empty payloads.
 
 Two additional records cover `NETWORK_CLEAR_PED_TASKS_EVENT` with a
-valid ped ID. The server decodes the 13-bit ID and the immediate bit
+valid ped ID. The server decodes the negotiated 13- or 16-bit ID and the immediate bit
 and dispatches `clearPedTasksEvent` with the sender's decimal net ID
 as a Lua string and a table containing integer `pedId` and Boolean
 `immediately`. Both runtimes forwarded the deferred event unchanged.
 The fixture canceled the immediate event, and neither runtime forwarded
 it. The admitted peers checked the callback types, ID values and relay
-bytes. These observations cover Lua and server forwarding.
+bytes. These observations cover Lua and server forwarding. A fixed
+13-bit encoding in the first test made stock read ped ID 8 for ID 1
+with extended IDs. Using the negotiated width matched all eleven rows
+with both ID widths.
 
 Copy the [fixture](../tests/fixtures/game-event-policy/) to the resources
 directory as `game_event_policy` and start it on a loopback LAN server
@@ -69,6 +72,9 @@ running non-big OneSync with game build 3889. Grant
 `cargo test --locked drives_game_event_policy_comparison -- --ignored --nocapture`.
 Repeat with equivalent settings on the second runtime and compare the
 eleven `GAME-EVENT-POLICY` rows.
+For the extended-ID repeat, use stock OneSync On with Infinity and
+Beyond enabled, and enable `local_onesync_extended_ids` in the Rust
+configuration.
 [Recorded stock decisions](../tests/fixtures/game-event-policy/stock.log)
 
 The [per-entity request-control comparison](onesync-lua-gameplay.md#request-control-filtering-per-entity)

@@ -69,7 +69,7 @@ impl<'a> GameEvent<'a> {
         let clear_ped_tasks = if name == CLEAR_PED_TASKS && is_reply == 0 {
             let mut bits = BitReader::new(data);
             Some(ClearPedTasks {
-                ped_id: bits.read(13)? as u16,
+                ped_id: bits.read(object_id_bits)? as u16,
                 immediately: bits.read(1)? != 0,
             })
         } else {
