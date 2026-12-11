@@ -1,3 +1,5 @@
+mod arithmetic;
+
 use mlua::{AnyUserData, Function, Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -104,29 +106,7 @@ impl UserData for Vector {
                 .join(", ");
             Ok(format!("{}({parts})", value.name()))
         });
-        for (operation, apply) in [
-            (
-                MetaMethod::Add,
-                (|left, right| left + right) as fn(f32, f32) -> f32,
-            ),
-            (MetaMethod::Sub, |left, right| left - right),
-            (MetaMethod::Mul, |left, right| left * right),
-            (MetaMethod::Div, |left, right| left / right),
-        ] {
-            methods.add_meta_function(operation, move |_, (left, right): (Value, Value)| {
-                let left_vector = vector(&left);
-                let right_vector = vector(&right);
-                let mut result = left_vector
-                    .or(right_vector)
-                    .ok_or_else(|| mlua::Error::runtime("vector operand expected"))?;
-                let lhs = operands(&left, left_vector, result.tag)?;
-                let rhs = operands(&right, right_vector, result.tag)?;
-                for index in 0..result.dimensions() {
-                    result.components[index] = apply(lhs[index], rhs[index]);
-                }
-                Ok(result)
-            });
-        }
+        arithmetic::register(methods);
     }
 }
 
@@ -135,15 +115,6 @@ fn vector(value: &Value) -> Option<Vector> {
         return data.borrow::<Vector>().ok().map(|value| *value);
     }
     None
-}
-
-fn operands(value: &Value, vector: Option<Vector>, tag: i8) -> mlua::Result<[f32; 4]> {
-    match (value, vector) {
-        (_, Some(vector)) if vector.tag == tag => Ok(vector.components),
-        (Value::Number(value), _) => Ok([*value as f32; 4]),
-        (Value::Integer(value), _) => Ok([*value as f32; 4]),
-        _ => Err(mlua::Error::runtime("incompatible vector operand")),
-    }
 }
 
 pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
