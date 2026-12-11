@@ -103,7 +103,7 @@ claiming an item.
 
 ## Release gates
 
-- [ ] Bind every canonical name and all four aliases in the pinned inventory. Audit the full Lua surface.
+- [ ] Bind the nine remaining canonical names in the pinned inventory. The startup audit covers 376 canonical functions and all four aliases. [Named Lua coverage](docs/native-compatibility.md#port-status)
 - [ ] Maintain a live comparison case for every implemented native. Cover ordinary input, edge input, and state transitions or client effects where applicable.
 - [ ] Pass the full reference comparison with equivalent configuration, resource registry, and client scenarios. Record the exact FXServer build, Rust revision, platform, and comparison output.
 - [ ] Keep a repeatable two-client test session for the shipped protocol and OneSync modes. Record the client build, fixtures, settings, and which normal and failure scenarios passed against stock. Stock 38781 loaded 3258 content with a 3889 executable in the peer-hosted test. [Executable selection evidence](docs/local-fivem-session.md#fxserver-38781-executable-selection)

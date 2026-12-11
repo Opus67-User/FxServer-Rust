@@ -38,7 +38,9 @@ the Lua runtime. The other 9 are pending.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
-entry is marked.
+entry is marked. All four inventory aliases resolve to the same Lua
+function as their canonical name. Run
+`cargo test --locked startup_native_bindings_match_the_canonical_checklist`.
 
 `SetEntityIgnoreRequestControlFilter` is available by name and hash.
 [Stock Lua and V2 control-request comparison](onesync-lua-gameplay.md#request-control-filtering-per-entity)

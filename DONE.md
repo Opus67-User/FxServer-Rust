@@ -221,6 +221,8 @@ claiming an item.
 
 ## Release gates
 
+- [x] Audit the pinned named Lua surface through resource startup. The audit verifies the 376 canonical bindings and checks that all four aliases resolve to their canonical functions. [Named Lua coverage](docs/native-compatibility.md#port-status)
+
 - [x] Audit the checked canonical names against the functions registered in a startup Lua VM.
 - [x] Exercise the 19 startup query and file bindings from the dev compatibility batch in the checked-in stock comparison.
 - [x] Pass formatting, Clippy, debug and release tests, and an end-to-end startup check on each supported platform. The verification workflow passed on Windows Server 2022 and Ubuntu 24.04 at `932a5ae`. [Verification run](https://github.com/Pandatean/FxServer-Rust/actions/runs/48109163005)
