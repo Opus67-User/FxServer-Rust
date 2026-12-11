@@ -1,25 +1,36 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, ErrorKind},
     net::{IpAddr, SocketAddr},
-    sync::{Arc, RwLock},
+    pin::Pin,
+    sync::{Arc, Mutex, RwLock},
+    task::{Context as TaskContext, Poll},
 };
 
 use anyhow::{Context, Result};
 use axum::serve::Listener;
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::{TcpListener, TcpStream, UdpSocket},
+};
 
 use crate::config::{ServerConfig, SharedStartupState, StartupState};
 
 const EPHEMERAL_BIND_ATTEMPTS: usize = 512;
 
 #[derive(Clone, Default)]
-pub(super) struct PeerBlocks(Arc<RwLock<HashSet<IpAddr>>>);
+pub(super) struct PeerBlocks(Arc<PeerState>);
+
+#[derive(Default)]
+struct PeerState {
+    blocked: RwLock<HashSet<IpAddr>>,
+    active: Mutex<HashMap<IpAddr, usize>>,
+}
 
 impl PeerBlocks {
     pub(super) fn block(&self, peer: IpAddr) {
         if !matches!(peer, IpAddr::V4(address) if address.is_loopback()) {
-            self.0.write().unwrap().insert(peer);
+            self.0.blocked.write().unwrap().insert(peer);
         }
     }
 
@@ -31,8 +42,99 @@ impl PeerBlocks {
         }
     }
 
-    fn rejects(&self, peer: IpAddr, startup: &SharedStartupState) -> bool {
-        self.0.read().unwrap().contains(&peer) && !StartupState::read(startup).is_status_proxy(peer)
+    fn admit(
+        &self,
+        stream: TcpStream,
+        peer: IpAddr,
+        startup: &SharedStartupState,
+    ) -> Option<FilteredStream> {
+        let mut tracking = None;
+        if !matches!(peer, IpAddr::V4(address) if address.is_loopback()) {
+            let startup = StartupState::read(startup);
+            if startup.is_status_proxy(peer) {
+                return Some(FilteredStream { stream, tracking });
+            }
+            if self.0.blocked.read().unwrap().contains(&peer) {
+                return None;
+            }
+            let mut active = self.0.active.lock().unwrap();
+            let count = active.get(&peer).copied().unwrap_or_default();
+            if count >= startup.tcp_connection_limit() {
+                return None;
+            }
+            active.insert(peer, count + 1);
+            tracking = Some((self.clone(), peer));
+        }
+        Some(FilteredStream { stream, tracking })
+    }
+}
+
+pub(super) struct FilteredStream {
+    stream: TcpStream,
+    tracking: Option<(PeerBlocks, IpAddr)>,
+}
+
+impl FilteredStream {
+    pub(super) async fn peek(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.peek(buffer).await
+    }
+}
+
+impl Drop for FilteredStream {
+    fn drop(&mut self) {
+        if let Some((peers, peer)) = &self.tracking {
+            let mut active = peers.0.active.lock().unwrap();
+            if let std::collections::hash_map::Entry::Occupied(mut count) = active.entry(*peer) {
+                if *count.get() == 1 {
+                    count.remove();
+                } else {
+                    *count.get_mut() -= 1;
+                }
+            }
+        }
+    }
+}
+
+impl AsyncRead for FilteredStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(context, buffer)
+    }
+}
+
+impl AsyncWrite for FilteredStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(context, buffer)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+        buffers: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write_vectored(context, buffers)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(context)
     }
 }
 
@@ -43,13 +145,13 @@ pub(super) struct FilteredTcp {
 }
 
 impl Listener for FilteredTcp {
-    type Io = TcpStream;
+    type Io = FilteredStream;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
             let (stream, peer) = Listener::accept(&mut self.tcp).await;
-            if !self.blocks.rejects(peer.ip(), &self.startup) {
+            if let Some(stream) = self.blocks.admit(stream, peer.ip(), &self.startup) {
                 return (stream, peer);
             }
         }

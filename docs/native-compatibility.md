@@ -1053,6 +1053,20 @@ convars. The wire layout and flags follow the pinned source. A Windows
 FXServer 38781 executable comparison and authenticated RCON remain open.
 [Stock handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/outofbandhandlers/GetStatusOutOfBand.h)
 
+### Per-address TCP connection limit
+
+`net_tcpConnLimit` sets the number of open TCP connections allowed per
+source IP across listeners. The default is 16. IPv4 loopback and
+configured proxy addresses are exempt. Closing the accepted connection
+releases its slot. The same listener policy applies before HTTP and
+Mumble TLS traffic are distinguished.
+
+Run `cargo test --locked caps_tcp_connections_by_source_across_listeners`
+to verify that the second IPv6 loopback listener closes an excess socket
+and accepts it after the first connection is closed. Stock executable,
+timeout, and HTTP/2 comparisons remain open.
+[Stock listener](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-net/src/TcpListenManager.cpp)
+
 ### Convar change listeners
 
 The [driver](../tests/fixtures/convar_watch_driver/probe.lua) and

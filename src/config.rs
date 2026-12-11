@@ -23,6 +23,7 @@ pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
 const PROXY_IP_RANGES: &str = "sv_proxyipranges";
 const DEFAULT_PROXY_IP_RANGES: &str = "10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12";
 const REQUEST_PARANOIA: &str = "sv_requestparanoia";
+const TCP_CONNECTION_LIMIT: &str = "net_tcpconnlimit";
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
 const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
     ("sv_enablenetworkedsounds", true),
@@ -174,6 +175,14 @@ impl StartupState {
         String::from_utf8_lossy(ranges)
             .split_ascii_whitespace()
             .any(|range| subnet_contains(range, address))
+    }
+
+    pub(crate) fn tcp_connection_limit(&self) -> usize {
+        let value = self
+            .convar(TCP_CONNECTION_LIMIT.as_bytes())
+            .and_then(console_decimal)
+            .unwrap_or(16);
+        usize::try_from(value).unwrap_or_default()
     }
 
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {

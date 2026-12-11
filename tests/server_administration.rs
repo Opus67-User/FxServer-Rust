@@ -630,6 +630,42 @@ fn renames_and_drops_admitted_players_through_lua() -> Result<()> {
 }
 
 #[test]
+fn caps_tcp_connections_by_source_across_listeners() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    fs::create_dir(root.join("resources"))?;
+    fs::write(
+        root.join("server.toml"),
+        "tcp_endpoints = ['[::1]:0', '[::1]:0']\nudp_endpoints = ['[::1]:0']\n[convars]\nnet_tcpConnLimit = '1'\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let addresses = addresses(&log, "FxServer-Rust HTTP status listening on http://")?;
+    assert_eq!(addresses.len(), 2);
+
+    let mut first = TcpStream::connect_timeout(&addresses[0], TIMEOUT)?;
+    first.set_read_timeout(Some(TIMEOUT))?;
+    first.write_all(b"GET /dynamic.json HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+    let mut header = [0; 15];
+    first.read_exact(&mut header)?;
+    assert_eq!(&header, b"HTTP/1.1 200 OK");
+
+    let mut excess = TcpStream::connect_timeout(&addresses[1], TIMEOUT)?;
+    excess.set_read_timeout(Some(TIMEOUT))?;
+    match excess.read(&mut [0]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+        other => panic!("expected source connection limit to close the socket: {other:?}"),
+    }
+
+    first.shutdown(std::net::Shutdown::Write)?;
+    let mut remaining = Vec::new();
+    first.read_to_end(&mut remaining)?;
+    assert_eq!(info(addresses[1], "/dynamic.json", "")?["clients"], 0);
+    Ok(())
+}
+
+#[test]
 fn enables_udp_status_live_without_exposing_private_convars() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
