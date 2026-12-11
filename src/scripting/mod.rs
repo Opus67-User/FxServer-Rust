@@ -1018,18 +1018,28 @@ assert(t[a] == 4 and t[b] == 2 and t[' '] == 3)
         json::register(&configured)?;
         json::register(&independent)?;
         configured
-            .load("json.setoption('pretty', true); json.setoption('null', false)")
+            .load(
+                "json.setoption('pretty', true); json.setoption('null', false); json.setoption('empty_table_as_array', false)",
+            )
             .exec()?;
-        let error = configured
-            .load("json.setoption('pretty', 0)")
-            .exec()
-            .unwrap_err();
-        assert!(error.to_string().contains("boolean expected, got number"));
+        for option in ["pretty", "empty_table_as_array"] {
+            let error = configured
+                .load(format!("json.setoption('{option}', 0)"))
+                .exec()
+                .unwrap_err();
+            assert!(error.to_string().contains("boolean expected, got number"));
+        }
         configured
             .load("assert(json.getoption('pretty') and not json.getoption('null'))")
             .exec()?;
         independent
             .load("assert(not json.getoption('pretty') and json.getoption('null'))")
+            .exec()?;
+        configured
+            .load("assert(not json.getoption('empty_table_as_array') and json.encode({}) == '{}')")
+            .exec()?;
+        independent
+            .load("assert(json.getoption('empty_table_as_array') and json.encode({}) == '[]')")
             .exec()?;
         configured
             .load("json.setoption('decoder_preset', 'extended'); assert(json.decode('/* note */ 5') == 5)")

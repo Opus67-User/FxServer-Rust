@@ -379,6 +379,28 @@ input and nesting limits still apply in extended mode. Run
 `cargo test --locked --test native_startup matches_stock_json_decoder_preset_records`.
 [Stock records](../tests/fixtures/json_preset_probe/stock.records)
 
+### JSON empty table shape
+
+The `empty_table_as_array` module option defaults to true. An explicit
+boolean in the options passed to `json.encode` overrides it for that call.
+When enabled, plain and array-tagged empty tables encode as `[]`.
+When disabled, both encode as `{}`, including empty arrays returned
+by `json.decode`. Explicit objects encode as `{}` in either mode.
+The same rules apply at the root and inside objects and arrays.
+[Pinned table classification](https://raw.githubusercontent.com/citizenfx/lua-rapidjson/60f4dd4e3f04c64e04d74b69c1ff41397fc01e53/src/lua_rapidjson.cpp)
+
+Two fresh Windows FXServer 38781 launches and two fresh corrected Rust
+launches produced identical results for the
+[empty table fixture](../tests/fixtures/json_empty_table_probe/).
+The 20 observations check the default, both setter values, return counts,
+per-call overrides in both directions, explicit shapes, and nonempty
+controls. Run
+`cargo test --locked --test native_startup matches_stock_json_empty_table_records`
+to check the captured records. The VM test checks that one resource can
+change its default without changing another resource's output and that
+the setter rejects a numeric value while preserving the prior setting.
+[Stock records](../tests/fixtures/json_empty_table_probe/stock.records)
+
 ## Bundled system resources
 
 The Windows 38781 artifact ships four resources under

@@ -19,6 +19,7 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         ("sort_keys", false),
         ("single_line", false),
         ("vectorarray", false),
+        ("empty_table_as_array", true),
         ("null", true),
     ])?;
     settings.raw_set("decoder_preset", "default")?;
@@ -149,6 +150,8 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
                 single_line_arrays: option("single_line")?
                     .unwrap_or(settings.raw_get("single_line")?),
                 vector_arrays: option("vectorarray")?.unwrap_or(settings.raw_get("vectorarray")?),
+                empty_table_as_array: option("empty_table_as_array")?
+                    .unwrap_or(settings.raw_get("empty_table_as_array")?),
             };
             encoder.encode(value, 0)?;
             lua.create_string(encoder.output)
@@ -163,6 +166,7 @@ fn option_key(name: &LuaString, function: &str) -> Result<&'static str> {
         b"sort_keys" => "sort_keys",
         b"single_line" => "single_line",
         b"vectorarray" => "vectorarray",
+        b"empty_table_as_array" => "empty_table_as_array",
         b"null" => "null",
         b"decoder_preset" => "decoder_preset",
         _ => {
@@ -815,6 +819,7 @@ struct Encoder<'a> {
     pretty: bool,
     single_line_arrays: bool,
     vector_arrays: bool,
+    empty_table_as_array: bool,
     object_budget: usize,
 }
 
@@ -942,7 +947,7 @@ impl Encoder<'_> {
             }
             Ok(())
         })?;
-        if array && (last != 0 || !has_type(&table, "object")?) {
+        if array && (last != 0 || (self.empty_table_as_array && !has_type(&table, "object")?)) {
             return self.array((1..=last).map(|index| table.raw_get(index)), depth);
         }
 

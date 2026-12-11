@@ -43,6 +43,16 @@ fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_json_empty_table_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-empty-table.toml",
+        "JSON-EMPTY|",
+        include_str!("fixtures/json_empty_table_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_json_decoder_preset_records() -> Result<()> {
     check_reference_records(
         "cfxlua-json-preset.toml",
