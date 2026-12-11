@@ -212,6 +212,34 @@ constructor takes the scalar first: `quat(1, 2, 3, 4)` encoded as
 The probe also checks a nested vector and formatted objects with
 `pretty` and `single_line`.
 
+#### Conflicting layout options
+
+The [layout resource](../tests/fixtures/json_layout_probe/) encoded
+`{1, 2}` on eight fresh Windows FXServer 38781 processes and eight fresh
+Rust `1681144` processes. All used IPv4 loopback and alternated launch order
+by pair. Each of the nine calls returned one string. All 56 paired
+observations for the default, standalone, and agreeing options matched.
+The default and false settings produced compact JSON. The standalone
+true settings and the agreeing true pair produced four-space multiline JSON.
+
+| Conflict | Stock, 7 launches | Stock, 1 launch | Rust, 8 launches |
+| --- | --- | --- | --- |
+| `pretty = true, indent = false` | Compact | Multiline | Multiline |
+| `pretty = false, indent = true` | Multiline | Compact | Compact |
+
+Rust retains its explicit `pretty` precedence. Callers needing a portable
+layout can supply either option alone or give both the same value.
+The [stock capture](../tests/fixtures/json_layout_probe/stock.records)
+and [Rust capture](../tests/fixtures/json_layout_probe/rust.records)
+retain each process's byte-exact results as hex, in launch-pair order.
+The regression checks the stable stock cases and the explicit Rust rule.
+Run `cargo test --locked --test native_startup matches_stable_stock_json_layout_and_keeps_rust_precedence`.
+To reproduce the stock capture, ensure `json_layout_probe` in an isolated
+stock process and capture the `JSON-LAYOUT|` markers. For Rust use
+`cargo run --locked -- tests/cfxlua-json-layout.toml`.
+
+#### Vector arrays
+
 The Rust resource VM also supports the per-call `vectorarray` option.
 Vectors and quaternions use an array of components in `x`, `y`, `z`, `w`
 order, including when nested in a table. Fresh loopback runs on Windows

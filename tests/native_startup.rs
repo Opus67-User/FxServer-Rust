@@ -43,6 +43,17 @@ fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
 }
 
 #[test]
+fn matches_stable_stock_json_layout_and_keeps_rust_precedence() -> Result<()> {
+    let rust_capture = include_str!("fixtures/json_layout_probe/rust.records");
+    let expected = rust_capture.split("\n\n").next().unwrap();
+    let stable = expected.lines().take(7).collect::<Vec<_>>();
+    for stock in include_str!("fixtures/json_layout_probe/stock.records").split("\n\n") {
+        assert_eq!(stock.lines().take(7).collect::<Vec<_>>(), stable);
+    }
+    check_reference_records("cfxlua-json-layout.toml", "JSON-LAYOUT|", expected, &[])
+}
+
+#[test]
 fn matches_stock_json_vector_array_records() -> Result<()> {
     check_reference_records(
         "cfxlua-vectorarray.toml",
