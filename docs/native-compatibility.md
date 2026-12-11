@@ -1004,6 +1004,14 @@ embedded NUL in the resulting bytes. Both configurations allowed writing
 through the caller's own alias and denied writes to an unrelated resource.
 [Stock filesystem permissions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/FilesystemPermissions.cpp) · [Stock file native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp#L255)
 
+The Rust console lifecycle test moves a resource to a different category and
+runs `refresh`. A running observer reads the new file through both the name
+and alias, writes through the existing grant, and resolves an explicit
+`@resource` script from the new root when restarted. A file at the previous
+location confirms the old root stays unused after refresh. Run
+`cargo test --locked --test resource_lifecycle refreshes_starts_stops_and_restarts_from_the_resource_console`.
+The equivalent remount comparison on FXServer 38781 remains open.
+
 ### Password hashing
 
 The Windows FXServer 38781 and Rust startup probes matched the `$2a$11$`

@@ -540,7 +540,8 @@ fn refreshes_starts_stops_and_restarts_from_the_resource_console() -> Result<()>
     let resources = root.join("resources");
     fs::write(
         root.join("server.toml"),
-        "bind = '127.0.0.1:0'\nstart_resources = ['observer', 'gone', 'moving']\n",
+        "bind = '127.0.0.1:0'\nstart_resources = ['observer', 'gone', 'moving']\n\
+         resource_write_permissions = { observer = ['moving'] }\n",
     )?;
     resource(
         &resources,
@@ -563,7 +564,18 @@ AddEventHandler('onResourceListRefresh', function()
         GetResourceState('fresh'), GetResourceState('blocked')
     ))
 end)
+RegisterCommand('observe_mount', function(_, args)
+    local phase = args[1]
+    assert(LoadResourceFile('moving', 'data.txt') == phase)
+    assert(LoadResourceFile('moving_alias', 'data.txt') == phase)
+    assert(SaveResourceFile('moving_alias', 'written.txt', phase, #phase) == 1)
+    print('mount|files|' .. phase)
+end, false)
 "#,
+    )?;
+    fs::write(
+        resources.join("observer/fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nshared_script '@moving_alias/shared.lua'\nserver_script 'probe.lua'\n",
     )?;
     let script = r#"
 local current = GetCurrentResourceName()
@@ -583,6 +595,13 @@ end)
     ] {
         resource(&resources, name, script)?;
     }
+    let former = resources.join("[former]/moving");
+    fs::write(
+        former.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nprovide 'moving_alias'\nserver_script 'probe.lua'\n",
+    )?;
+    fs::write(former.join("shared.lua"), "print('mount|script|before')")?;
+    fs::write(former.join("data.txt"), "before")?;
 
     let log_path = root.join("server.log");
     let (mut server, mut input) = launch(root)?;
@@ -591,6 +610,12 @@ end)
     })?;
     let address = listener(&log)?;
     assert!(list_resources(address)?.iter().any(|name| name == "moving"));
+    assert!(log.contains("mount|script|before"), "{log}");
+    writeln!(input, "observe_mount before")?;
+    wait_for_log(&mut server, &log_path, |log| {
+        log.contains("mount|files|before")
+    })?;
+    assert_eq!(fs::read_to_string(former.join("written.txt"))?, "before");
 
     writeln!(input, "start [cat]; start a; start blocked")?;
     let log = wait_for_log(&mut server, &log_path, |log| {
@@ -632,18 +657,27 @@ end)
 
     fs::remove_dir_all(resources.join("gone"))?;
     fs::create_dir(resources.join("[new]"))?;
-    fs::rename(
-        resources.join("[former]/moving"),
-        resources.join("[new]/moving"),
-    )?;
+    let relocated = resources.join("[new]/moving");
+    fs::rename(&former, &relocated)?;
+    fs::write(relocated.join("shared.lua"), "print('mount|script|after')")?;
+    fs::write(relocated.join("data.txt"), "after")?;
     resource(&resources, "fresh", script)?;
     writeln!(input, "refresh")?;
     let log = wait_for_log(&mut server, &log_path, |log| {
         log.contains("lifecycle|onServerResourceStop|moving|stopped")
+            && log.contains("Refreshed resources.")
     })?;
     assert!(log.contains("refresh|started|stopped|stopped|stopped"));
     assert!(log.contains("self-stop|moving|started"));
     assert!(list_resources(address)?.iter().any(|name| name == "gone"));
+    fs::create_dir(&former)?;
+    fs::write(former.join("data.txt"), "old root")?;
+    writeln!(input, "observe_mount after")?;
+    wait_for_log(&mut server, &log_path, |log| {
+        log.contains("mount|files|after")
+    })?;
+    assert_eq!(fs::read_to_string(relocated.join("written.txt"))?, "after");
+    assert!(!former.join("written.txt").exists());
 
     writeln!(input, "start [new]; start fresh")?;
     wait_for_log(&mut server, &log_path, |log| {
@@ -652,6 +686,10 @@ end)
     let names = list_resources(address)?;
     assert!(names.iter().any(|name| name == "moving"));
     assert!(names.iter().any(|name| name == "fresh"));
+    writeln!(input, "restart observer")?;
+    wait_for_log(&mut server, &log_path, |log| {
+        log.contains("mount|script|after")
+    })?;
     Ok(())
 }
 
