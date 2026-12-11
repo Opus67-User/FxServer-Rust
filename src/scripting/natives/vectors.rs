@@ -1,3 +1,5 @@
+mod index;
+
 use mlua::{AnyUserData, Function, Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,23 +65,9 @@ impl Vector {
 
 impl UserData for Vector {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_meta_method(MetaMethod::Index, |_, value, key: Value| {
-            let index = match key {
-                Value::Integer(index @ 1..=4) => (index - 1) as usize,
-                Value::String(key) => match &*key.as_bytes() {
-                    b"x" => 0,
-                    b"y" => 1,
-                    b"z" => 2,
-                    b"w" => 3,
-                    _ => return Ok(Value::Nil),
-                },
-                _ => return Ok(Value::Nil),
-            };
-            Ok(if index < value.dimensions() {
-                Value::Number(f64::from(value.components[index]))
-            } else {
-                Value::Nil
-            })
+        methods.add_meta_method(MetaMethod::Index, |lua, value, key| value.index(lua, key));
+        methods.add_meta_method(MetaMethod::NewIndex, |_, _, _: (Value, Value)| {
+            Err::<(), _>(mlua::Error::runtime("attempt to mutate a vector value"))
         });
         methods.add_meta_method(MetaMethod::Eq, |_, left, right: AnyUserData| {
             Ok(right.borrow::<Vector>().is_ok_and(|right| *left == *right))
