@@ -12,3 +12,10 @@ RegisterNetEvent('game_event_policy:set', function(stage)
     end
     TriggerClientEvent('game_event_policy:settled', tonumber(source), stage)
 end)
+
+AddEventHandler('clearPedTasksEvent', function(sender, event)
+    if event.immediately then
+        CancelEvent()
+    end
+    TriggerClientEvent('game_event_policy:clear', tonumber(sender), sender, event.pedId, event.immediately)
+end)

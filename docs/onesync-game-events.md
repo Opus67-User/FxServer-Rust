@@ -51,6 +51,15 @@ relayed case, the receiving peer checked the sender ID and the original
 event header and payload byte for byte. This probe measures the
 server's forwarding decision with empty payloads.
 
+Two additional records cover `NETWORK_CLEAR_PED_TASKS_EVENT` with a
+valid ped ID. The server decodes the 13-bit ID and the immediate bit
+and dispatches `clearPedTasksEvent` with the sender's decimal net ID
+as a Lua string and a table containing integer `pedId` and Boolean
+`immediately`. Both runtimes forwarded the deferred event unchanged.
+The fixture canceled the immediate event, and neither runtime forwarded
+it. The admitted peers checked the callback types, ID values and relay
+bytes. These observations cover Lua and server forwarding.
+
 Copy the [fixture](../tests/fixtures/game-event-policy/) to the resources
 directory as `game_event_policy` and start it on a loopback LAN server
 running non-big OneSync with game build 3889. Grant
@@ -59,7 +68,7 @@ running non-big OneSync with game build 3889. Grant
 `FX_GAME_EVENT_POLICY_ADDRESS` at that server's loopback address and run
 `cargo test --locked drives_game_event_policy_comparison -- --ignored --nocapture`.
 Repeat with equivalent settings on the second runtime and compare the
-nine `GAME-EVENT-POLICY` rows.
+eleven `GAME-EVENT-POLICY` rows.
 [Recorded stock decisions](../tests/fixtures/game-event-policy/stock.log)
 
 The [per-entity request-control comparison](onesync-lua-gameplay.md#request-control-filtering-per-entity)

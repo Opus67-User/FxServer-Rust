@@ -238,5 +238,42 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
             assert_eq!(&relay.data()[6..], &packet.data()[7..]);
         }
     }
+    for immediately in [false, true] {
+        assert!(sender.object < 8192);
+        let payload = ((sender.object << 3) | (u16::from(immediately) << 2)).to_be_bytes();
+        let packet = game_datagram(
+            &[1, receiver_id[0], receiver_id[1]],
+            "NETWORK_CLEAR_PED_TASKS_EVENT",
+            20 + u16::from(immediately),
+            false,
+            &payload,
+        );
+        sender
+            .host
+            .peer_mut(sender.peer)
+            .send(DATA_CHANNEL, &packet)?;
+        sender.host.flush();
+        let (source, ped, immediate): (String, u16, bool) = rmp_serde::from_slice(
+            &scene_notice(&mut sender.host, b"game_event_policy:clear").await,
+        )?;
+        assert_eq!(
+            (source, ped, immediate),
+            (sender.player.to_string(), sender.object, immediately)
+        );
+        let relay = tokio::time::timeout(
+            Duration::from_millis(if immediately { 350 } else { 2000 }),
+            next_kind(&mut receiver.host, packet_type(GAME_EVENT_MESSAGE)),
+        )
+        .await;
+        println!(
+            "GAME-EVENT-POLICY|clear-ped-tasks|{immediately}|{}",
+            relay.is_ok()
+        );
+        assert_eq!(relay.is_ok(), !immediately);
+        if let Ok((_, relay)) = relay {
+            assert_eq!(&relay.data()[4..6], &sender.player.to_le_bytes());
+            assert_eq!(&relay.data()[6..], &packet.data()[7..]);
+        }
+    }
     Ok(())
 }
