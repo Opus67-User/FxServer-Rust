@@ -652,6 +652,11 @@ cargo test --locked --test resource_lifecycle watchdog_ignores_waiting
 cargo test --release --locked --test resource_lifecycle watchdog_ignores_waiting
 ```
 
+The Rust watchdog test runs a child process with controlled work on the
+network lane. It checks a warning-only `svNetwork` stall and the warning
+and exit sequence for an `svSync`-labelled stall, including exit code 70.
+Run `cargo test --locked reports_network_and_sync_watchdog_diagnostics`.
+
 The pinned stock source uses periodic loop check-ins, warnings after 45 and
 90 seconds, and a fatal platform exception after 300 seconds outside Windows
 desktop. The Rust implementation monitors its active script and transport
