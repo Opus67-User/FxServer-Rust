@@ -143,8 +143,9 @@ With `sort_keys` enabled, stock omitted numeric keys in a mixed table.
 Both encoders preserved the invalid UTF-8 byte in the tested Lua string.
 
 Twelve further records cover per-call formatting, bringing the fixture
-to 40 records. In the tested cases `pretty` takes precedence over
-`indent`, including an explicit false. A truthy string for `indent`
+to 40 records. Rust gives `pretty` precedence over `indent`, including an explicit
+false. The original stock capture showed the same result. Later stock
+launches varied when both options were supplied with conflicting values. A truthy string for `indent`
 selects the same four-space layout. Empty containers and scalar strings
 keep their compact form. With pretty printing enabled, `single_line`
 separates array elements with a comma and space while objects retain
@@ -170,6 +171,21 @@ receives the object. Arrays retain their indexed order. Two separate
 error checks compared the diagnostic text for a boolean order entry
 and an invalid metatable order. The stock probe used `pcall`; the
 Rust test caught those errors at the VM boundary.
+
+Fifteen malformed container records matched on all five fresh launches
+of Windows FXServer 38781. Each compares the three Lua results: nil,
+the zero-based byte offset relative to the selected input slice, and the
+diagnostic text. Cases cover missing colons, separators and closing
+delimiters, mismatched closers, and missing keys or values at end of input.
+The fixture includes nested objects and arrays, newlines, a multibyte
+key, and a non-default starting position. For ambiguous end-of-input
+errors the Rust decoder uses a non-JSON token to distinguish the expected
+delimiter while reporting the offset from the original input.
+
+Across the full 75-record fixture, two stock launches matched all records.
+The other three matched 73, differing only on the two conflicting
+`pretty` and `indent` settings. A separate probe also found that stock
+accepts a trailing comma in an array or object. Rust rejects those inputs.
 
 Run `cargo run --locked -- tests/cfxlua-json-probe.toml` on Rust. Copy
 `cfxlua_json_probe` into the stock server's resource directory and add
