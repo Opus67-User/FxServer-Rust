@@ -151,6 +151,14 @@ separates array elements with a comma and space while objects retain
 their multiline layout. The fixture hex-encodes the resulting strings
 to compare whitespace and escapes byte for byte.
 
+Eight further records cover finite vector and quaternion values, for a
+total of 48 observations. Vector objects use the component names in
+`x`, `y`, `z`, `w` order up to their dimension. The stock quaternion
+constructor takes the scalar first: `quat(1, 2, 3, 4)` encoded as
+`{"x":2.0,"y":3.0,"z":4.0,"w":1.0}`, including with `sort_keys`.
+The probe also checks a nested vector and formatted objects with
+`pretty` and `single_line`.
+
 Run `cargo run --locked -- tests/cfxlua-json-probe.toml` on Rust. Copy
 `cfxlua_json_probe` into the stock server's resource directory and add
 `ensure cfxlua_json_probe` to its configuration. Capture the
@@ -162,7 +170,7 @@ before this change and 11 of 23 after it.
 The Rust implementation caps JSON input and encoded output at 1 MiB,
 limits object conversion work, bounds nesting, and rejects table
 finalizers on JSON metatables. Remaining differences include global
-options, custom key order, vector conversion, nested
+options, custom key order, nested
 non-finite numbers, invalid UTF-8 on decode, and the full RapidJSON error
 catalog. Unsorted object ordering depends on Lua table iteration.
 [Lua probe](../tests/fixtures/cfxlua_json_probe/probe.lua) · [Stock records](../tests/fixtures/cfxlua_json_probe/stock.records)

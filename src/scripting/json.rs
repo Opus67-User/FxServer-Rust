@@ -1,3 +1,4 @@
+use super::natives::vectors::Vector;
 use mlua::{Error, Function, Lua, Result, Table, Value, Variadic};
 use serde_json::Value as Json;
 
@@ -293,6 +294,24 @@ impl Encoder<'_> {
             Value::String(value) => self.string(&value.as_bytes()),
             Value::Function(value) if &value == self.null => self.push("null"),
             Value::Table(table) => self.table(table, depth),
+            Value::UserData(data) if data.is::<Vector>() => {
+                let vector = *data.borrow::<Vector>()?;
+                self.check_depth(depth)?;
+                self.push("{")?;
+                for (index, (key, component)) in ["x", "y", "z", "w"]
+                    .into_iter()
+                    .zip(vector.components())
+                    .enumerate()
+                {
+                    self.member(
+                        index,
+                        key.as_bytes(),
+                        Value::Number(f64::from(component)),
+                        depth,
+                    )?;
+                }
+                self.end_object(depth, true)
+            }
             value => Err(Error::runtime(format!(
                 "type '{}' is not supported by JSON",
                 value.type_name()
@@ -308,10 +327,15 @@ impl Encoder<'_> {
         Ok(())
     }
 
-    fn table(&mut self, table: Table, depth: usize) -> Result<()> {
+    fn check_depth(&self, depth: usize) -> Result<()> {
         if depth >= MAX_DEPTH {
             return Err(Error::runtime("maximum table nesting depth exceeded"));
         }
+        Ok(())
+    }
+
+    fn table(&mut self, table: Table, depth: usize) -> Result<()> {
+        self.check_depth(depth)?;
         let mut last = 0;
         let mut array = true;
         table.for_each::<Value, Value>(|key, _| {
@@ -368,19 +392,27 @@ impl Encoder<'_> {
         if self.sort_keys {
             entries.sort_by(|(left, _), (right, _)| left.cmp(right));
         }
-        let multiline = self.pretty && !entries.is_empty();
+        let nonempty = !entries.is_empty();
         for (index, (key, value)) in entries.into_iter().enumerate() {
-            if index != 0 {
-                self.push(",")?;
-            }
-            if multiline {
-                self.newline(depth + 1)?;
-            }
-            self.string(&key)?;
-            self.push(if self.pretty { ": " } else { ":" })?;
-            self.encode(value, depth + 1)?;
+            self.member(index, &key, value, depth)?;
         }
-        if multiline {
+        self.end_object(depth, nonempty)
+    }
+
+    fn member(&mut self, index: usize, key: &[u8], value: Value, depth: usize) -> Result<()> {
+        if index != 0 {
+            self.push(",")?;
+        }
+        if self.pretty {
+            self.newline(depth + 1)?;
+        }
+        self.string(key)?;
+        self.push(if self.pretty { ": " } else { ":" })?;
+        self.encode(value, depth + 1)
+    }
+
+    fn end_object(&mut self, depth: usize, nonempty: bool) -> Result<()> {
+        if nonempty && self.pretty {
             self.newline(depth)?;
         }
         self.push("}")
