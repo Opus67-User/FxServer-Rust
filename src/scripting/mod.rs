@@ -1031,6 +1031,25 @@ assert(t[a] == 4 and t[b] == 2 and t[' '] == 3)
         independent
             .load("assert(not json.getoption('pretty') and json.getoption('null'))")
             .exec()?;
+        configured
+            .load("json.setoption('decoder_preset', 'extended'); assert(json.decode('/* note */ 5') == 5)")
+            .exec()?;
+        independent
+            .load("assert(json.getoption('decoder_preset') == 'default' and json.decode('/* note */ 5') == nil)")
+            .exec()?;
+        for (script, message) in [
+            (
+                "json.decode('/* note */' .. string.rep('[', 64) .. '1.2' .. string.rep(']', 64))",
+                "maximum table nesting depth exceeded",
+            ),
+            (
+                "json.decode('/*' .. string.rep(' ', 1024 * 1024) .. '*/ 5')",
+                "JSON input exceeds the byte limit",
+            ),
+        ] {
+            let error = configured.load(script).exec().unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
+        }
         Ok(())
     }
 

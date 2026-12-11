@@ -2,6 +2,7 @@ use super::natives::vectors::Vector;
 use mlua::{Error, Function, Lua, LuaString, Result, Table, Value, Variadic};
 use serde_json::{Value as Json, value::RawValue};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     rc::Rc,
 };
@@ -20,11 +21,12 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         ("vectorarray", false),
         ("null", true),
     ])?;
+    settings.raw_set("decoder_preset", "default")?;
     let get_settings = settings.clone();
     json.raw_set(
         "getoption",
         lua.create_function(move |_, name: LuaString| {
-            get_settings.raw_get::<bool>(option_key(&name, "getoption")?)
+            get_settings.raw_get::<Value>(option_key(&name, "getoption")?)
         })?,
     )?;
     let set_settings = settings.clone();
@@ -32,6 +34,21 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         "setoption",
         lua.create_function(move |_, (name, value): (LuaString, Value)| {
             let key = option_key(&name, "setoption")?;
+            if key == "decoder_preset" {
+                let preset = match &value {
+                    Value::Nil => "default",
+                    Value::String(preset) if preset.as_bytes().as_ref() == b"default" => "default",
+                    Value::String(preset) if preset.as_bytes().as_ref() == b"extended" => {
+                        "extended"
+                    }
+                    _ => {
+                        return Err(Error::runtime(
+                            "bad argument #2 to 'setoption' (expected 'default' or 'extended')",
+                        ));
+                    }
+                };
+                return set_settings.raw_set(key, preset);
+            }
             let Value::Boolean(value) = value else {
                 let kind = match value {
                     Value::Integer(_) | Value::Number(_) => "number",
@@ -96,6 +113,11 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
                     null,
                     (args.get(1), args.get(2)),
                     (&object_meta, &array_meta),
+                    decode_settings
+                        .raw_get::<LuaString>("decoder_preset")?
+                        .as_bytes()
+                        .as_ref()
+                        == b"extended",
                 )
             },
         )?,
@@ -142,6 +164,7 @@ fn option_key(name: &LuaString, function: &str) -> Result<&'static str> {
         b"single_line" => "single_line",
         b"vectorarray" => "vectorarray",
         b"null" => "null",
+        b"decoder_preset" => "decoder_preset",
         _ => {
             return Err(Error::runtime(format!(
                 "bad argument #1 to '{function}' (invalid option '{}')",
@@ -167,6 +190,7 @@ fn decode(
     null: Value,
     metas: (Option<&Value>, Option<&Value>),
     default_metas: (&Table, &Table),
+    extended: bool,
 ) -> Result<Variadic<Value>> {
     let input = match input {
         Value::Nil => None,
@@ -193,6 +217,11 @@ fn decode(
         .split(|byte| *byte == 0)
         .next()
         .unwrap_or_default();
+    let (input, comment_issue) = if extended {
+        remove_comments(input)
+    } else {
+        (Cow::Borrowed(input), None)
+    };
     let metas = (
         decode_metatable(metas.0, default_metas.0)?,
         decode_metatable(metas.1, default_metas.1)?,
@@ -201,26 +230,86 @@ fn decode(
         b"NaN" => Value::Number(f64::NAN),
         b"Infinity" | b"Inf" => Value::Number(f64::INFINITY),
         b"-Infinity" | b"-Inf" => Value::Number(f64::NEG_INFINITY),
-        _ => match parse_json(input) {
-            Ok(value) => decode_value(lua, value, &null, metas, 0)?,
-            Err(error) => {
-                let Some(extensions) = DecodeExtensions::scan(input) else {
-                    return decode_error(lua, input, error);
-                };
+        _ => {
+            let parsed = parse_json(&input);
+            let extensions = if extended || parsed.is_err() {
+                DecodeExtensions::scan(&input, extended)
+            } else {
+                None
+            };
+            if let Some(extensions) = extensions {
                 let normalized = remove_trailing_commas(&extensions.normalized);
                 if let Err(error) = serde_json::from_slice::<Json>(&normalized) {
-                    return decode_error_at(lua, &normalized, error, extensions.issue);
+                    return decode_error_at(
+                        lua,
+                        &normalized,
+                        error,
+                        extensions.issue,
+                        comment_issue,
+                    );
                 }
                 let raw: &RawValue =
                     serde_json::from_slice(&normalized).map_err(Error::external)?;
                 extensions.decode(lua, raw, &normalized, &null, metas, 0)?
+            } else {
+                match parsed {
+                    Ok(value) => decode_value(lua, value, &null, metas, 0)?,
+                    Err(error) => return decode_error_at(lua, &input, error, None, comment_issue),
+                }
             }
-        },
+        }
     };
     Ok(Variadic::from(vec![
         value,
         Value::Integer(input.len() as i64 + 1),
     ]))
+}
+
+fn remove_comments(input: &[u8]) -> (Cow<'_, [u8]>, Option<usize>) {
+    let mut normalized = Cow::Borrowed(input);
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut index = 0;
+    while let Some(&byte) = input.get(index) {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
+        } else if byte == b'"' {
+            quoted = true;
+        } else if byte == b'/' {
+            let end = match input.get(index + 1) {
+                Some(b'/') => input[index + 2..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(input.len(), |length| index + 2 + length),
+                Some(b'*') => {
+                    let Some(length) = input[index + 2..].windows(2).position(|pair| pair == b"*/")
+                    else {
+                        return (normalized, Some(index));
+                    };
+                    index + length + 4
+                }
+                _ => {
+                    index += 1;
+                    continue;
+                }
+            };
+            for byte in &mut normalized.to_mut()[index..end] {
+                if *byte != b'\n' {
+                    *byte = b' ';
+                }
+            }
+            index = end;
+            continue;
+        }
+        index += 1;
+    }
+    (normalized, None)
 }
 
 fn parse_json(input: &[u8]) -> serde_json::Result<Json> {
@@ -283,7 +372,7 @@ struct DecodeExtensions {
 }
 
 impl DecodeExtensions {
-    fn scan(input: &[u8]) -> Option<Self> {
+    fn scan(input: &[u8], full_precision: bool) -> Option<Self> {
         let mut result = None;
         let init = || Self {
             normalized: input.to_vec(),
@@ -343,6 +432,30 @@ impl DecodeExtensions {
                             break;
                         }
                     }
+                }
+                if full_precision && matches!(byte, b'-' | b'0'..=b'9') {
+                    let length = input[offset..]
+                        .iter()
+                        .take_while(|&&byte| {
+                            matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                        })
+                        .count();
+                    let numeric = &input[offset..offset + length];
+                    if numeric
+                        .iter()
+                        .any(|byte| matches!(byte, b'.' | b'e' | b'E'))
+                        && let Some(number) = std::str::from_utf8(numeric)
+                            .ok()
+                            .and_then(|text| text.parse::<f64>().ok())
+                    {
+                        result
+                            .get_or_insert_with(&init)
+                            .values
+                            .insert(offset, number);
+                    }
+                    offset += length;
+                    previous = Some(b'0');
+                    continue;
                 }
                 previous = Some(byte);
             }
@@ -583,15 +696,12 @@ fn decode_value(
     })
 }
 
-fn decode_error(lua: &Lua, input: &[u8], error: serde_json::Error) -> Result<Variadic<Value>> {
-    decode_error_at(lua, input, error, None)
-}
-
 fn decode_error_at(
     lua: &Lua,
     input: &[u8],
     error: serde_json::Error,
     issue: Option<DecodeIssue>,
+    comment_issue: Option<usize>,
 ) -> Result<Variadic<Value>> {
     let line_start: usize = input
         .split_inclusive(|byte| *byte == b'\n')
@@ -625,6 +735,8 @@ fn decode_error_at(
             || (issue.in_string && description == "key must be a string"))
     {
         (issue.offset, issue.message)
+    } else if comment_issue == Some(offset) {
+        (input.len(), "Unspecific syntax error.")
     } else if input.trim_ascii().is_empty() {
         (offset, "The document is empty.")
     } else {

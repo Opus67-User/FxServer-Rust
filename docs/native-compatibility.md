@@ -358,8 +358,26 @@ counts, values and byte-exact encoded output. Run
 `cargo test --locked --test native_startup matches_stock_json_module_option_records`
 against the captured Windows FXServer 38781 records. A separate local
 test checks per-VM isolation and boolean setter validation. The other
-module options and decoder presets remain pending.
+module options remain pending.
 [Stock records](../tests/fixtures/json_options_probe/stock.records)
+
+### JSON decoder presets
+
+The `decoder_preset` module option defaults to `"default"` and can be
+set to `"extended"` or reset to `"default"`. Both modes accept trailing
+commas and non-finite numeric tokens. Extended mode also accepts line
+and block comments outside strings and uses full-precision conversion
+for decimal and exponent forms.
+
+Two fresh Windows FXServer 38781 runs produced identical results for
+the [preset fixture](../tests/fixtures/json_preset_probe/). The 23 records
+cover the option values, comment placement, offsets, error diagnostics,
+trailing commas, infinity, and the binary float difference between modes
+for `0.12345678901234567`. The output from two fresh corrected Rust
+runs matched those records. The regression also checks that the JSON
+input and nesting limits still apply in extended mode. Run
+`cargo test --locked --test native_startup matches_stock_json_decoder_preset_records`.
+[Stock records](../tests/fixtures/json_preset_probe/stock.records)
 
 ## Bundled system resources
 
