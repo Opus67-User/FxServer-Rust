@@ -1,6 +1,7 @@
 use super::natives::vectors::Vector;
 use mlua::{Error, Function, Lua, Result, Table, Value, Variadic};
 use serde_json::Value as Json;
+use std::{collections::HashSet, rc::Rc};
 
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 64;
@@ -71,10 +72,15 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
                 None => option("indent")?.unwrap_or(false),
             };
             let mut encoder = Encoder {
+                lua,
                 output: Vec::new(),
                 object_budget: MAX_BYTES,
                 null: &return_null,
                 sort_keys: option("sort_keys")?.unwrap_or(false),
+                key_order: match &options {
+                    Some(options) => KeyOrder::read(lua, options.raw_get("keyorder")?)?,
+                    None => Rc::default(),
+                },
                 pretty,
                 single_line_arrays: option("single_line")?.unwrap_or(false),
             };
@@ -235,10 +241,52 @@ fn decode_error(lua: &Lua, input: &[u8], error: serde_json::Error) -> Result<Var
     ]))
 }
 
+#[derive(Default)]
+struct KeyOrder {
+    keys: Vec<(Value, mlua::LuaString)>,
+    strings: HashSet<mlua::LuaString>,
+}
+
+impl KeyOrder {
+    fn read(lua: &Lua, value: Value) -> Result<Rc<Self>> {
+        let mut order = Self::default();
+        if let Value::Table(keys) = value {
+            for index in 1.. {
+                let key = keys.raw_get::<Value>(index)?;
+                match &key {
+                    Value::Nil => break,
+                    Value::String(key) => {
+                        order.strings.insert(key.clone());
+                    }
+                    Value::Integer(_) | Value::Number(_) => {}
+                    _ => return Err(key_order_error(&key)),
+                }
+                if order.keys.len() >= MAX_BYTES / 32 {
+                    return Err(Error::runtime("JSON object exceeds the byte limit"));
+                }
+                let name = lua
+                    .coerce_string(key.clone())?
+                    .ok_or_else(|| key_order_error(&key))?;
+                order.keys.push((key, name));
+            }
+        }
+        Ok(Rc::new(order))
+    }
+}
+
+fn key_order_error(key: &Value) -> Error {
+    Error::runtime(format!(
+        "type '{}' is not supported as a keyorder by JSON",
+        key.type_name()
+    ))
+}
+
 struct Encoder<'a> {
+    lua: &'a Lua,
     output: Vec<u8>,
     null: &'a Function,
     sort_keys: bool,
+    key_order: Rc<KeyOrder>,
     pretty: bool,
     single_line_arrays: bool,
     object_budget: usize,
@@ -368,19 +416,47 @@ impl Encoder<'_> {
         }
 
         self.push("{")?;
+        let order = match table.metatable() {
+            Some(meta) => match meta.raw_get::<Value>("__jsonorder")? {
+                Value::Nil => self.key_order.clone(),
+                value => {
+                    let value = match value {
+                        Value::Function(callback) => callback.call::<Value>(table.clone())?,
+                        value => value,
+                    };
+                    if !matches!(value, Value::Table(_)) {
+                        return Err(Error::runtime("Invalid __jsonorder result"));
+                    }
+                    KeyOrder::read(self.lua, value)?
+                }
+            },
+            None => self.key_order.clone(),
+        };
+        let mut written = 0;
+        for (key, name) in &order.keys {
+            self.object_budget = self
+                .object_budget
+                .checked_sub(32)
+                .ok_or_else(|| Error::runtime("JSON object exceeds the byte limit"))?;
+            let value = table.get::<Value>(key.clone())?;
+            if !matches!(value, Value::Nil) {
+                self.member(written, &name.as_bytes(), value, depth)?;
+                written += 1;
+            }
+        }
         let mut entries = Vec::new();
         table.for_each::<Value, Value>(|key, value| {
             let key = match key {
+                Value::String(key) if order.strings.contains(&key) => return Ok(()),
                 Value::String(key) => key.as_bytes().to_vec(),
-                Value::Integer(_) | Value::Number(_) if self.sort_keys => return Ok(()),
+                Value::Integer(_) | Value::Number(_)
+                    if self.sort_keys || !order.keys.is_empty() =>
+                {
+                    return Ok(());
+                }
                 Value::Integer(key) => key.to_string().into_bytes(),
                 Value::Number(key) => key.to_string().into_bytes(),
-                key => {
-                    return Err(Error::runtime(format!(
-                        "type '{}' is not supported as a keyorder by JSON",
-                        key.type_name()
-                    )));
-                }
+                key => return Err(key_order_error(&key)),
             };
             self.object_budget = self
                 .object_budget
@@ -392,9 +468,9 @@ impl Encoder<'_> {
         if self.sort_keys {
             entries.sort_by(|(left, _), (right, _)| left.cmp(right));
         }
-        let nonempty = !entries.is_empty();
+        let nonempty = written != 0 || !entries.is_empty();
         for (index, (key, value)) in entries.into_iter().enumerate() {
-            self.member(index, &key, value, depth)?;
+            self.member(written + index, &key, value, depth)?;
         }
         self.end_object(depth, nonempty)
     }

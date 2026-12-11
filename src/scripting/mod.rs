@@ -805,6 +805,19 @@ fixture_verified = true",
             .lines()
             .collect::<Vec<_>>();
         assert_eq!(records, expected);
+        for (script, message) in [
+            (
+                "json.encode(1, {keyorder = {false}})",
+                "type 'boolean' is not supported as a keyorder by JSON",
+            ),
+            (
+                "json.encode(setmetatable({x = 1}, {__jsonorder = false}))",
+                "Invalid __jsonorder result",
+            ),
+        ] {
+            let error = lua.load(script).exec().unwrap_err();
+            assert!(error.to_string().contains(message));
+        }
         let error = lua
             .load("json.decode('{}', 1, nil, {__gc = function() end})")
             .exec()

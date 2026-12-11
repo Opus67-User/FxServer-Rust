@@ -159,6 +159,18 @@ constructor takes the scalar first: `quat(1, 2, 3, 4)` encoded as
 The probe also checks a nested vector and formatted objects with
 `pretty` and `single_line`.
 
+Twelve key-order records bring the Windows build 38781 comparison to
+60 matching resource records. Per-call `keyorder` applies to nested
+objects. Requested keys use Lua indexing, including `__index`. Missing
+keys are skipped, repeated keys produce repeated members, and numeric
+keys retain their Lua string spelling. With a nonempty order, remaining
+string keys follow, sorted when requested. An object's `__jsonorder`
+metatable field takes precedence and can be a table or a function that
+receives the object. Arrays retain their indexed order. Two separate
+error checks compared the diagnostic text for a boolean order entry
+and an invalid metatable order. The stock probe used `pcall`; the
+Rust test caught those errors at the VM boundary.
+
 Run `cargo run --locked -- tests/cfxlua-json-probe.toml` on Rust. Copy
 `cfxlua_json_probe` into the stock server's resource directory and add
 `ensure cfxlua_json_probe` to its configuration. Capture the
@@ -170,7 +182,7 @@ before this change and 11 of 23 after it.
 The Rust implementation caps JSON input and encoded output at 1 MiB,
 limits object conversion work, bounds nesting, and rejects table
 finalizers on JSON metatables. Remaining differences include global
-options, custom key order, nested
+options, nested
 non-finite numbers, invalid UTF-8 on decode, and the full RapidJSON error
 catalog. Unsorted object ordering depends on Lua table iteration.
 [Lua probe](../tests/fixtures/cfxlua_json_probe/probe.lua) · [Stock records](../tests/fixtures/cfxlua_json_probe/stock.records)
