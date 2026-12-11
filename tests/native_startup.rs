@@ -189,6 +189,23 @@ fn matches_stock_deprecated_commerce_bindings() -> Result<()> {
     )
 }
 
+#[test]
+fn matches_resource_messagepack_records() -> Result<()> {
+    for (marker, records) in [
+        (
+            "[msgpack-pack]",
+            include_str!("fixtures/msgpack_pack_probe/stock.records"),
+        ),
+        (
+            "[msgpack-unpack]",
+            include_str!("fixtures/msgpack_unpack_probe/stock.records"),
+        ),
+    ] {
+        check_reference_records("resource-msgpack.toml", marker, records, &[])?;
+    }
+    Ok(())
+}
+
 fn check_reference_records(
     config: &str,
     marker: &str,
