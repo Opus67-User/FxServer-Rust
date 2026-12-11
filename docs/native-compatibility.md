@@ -423,9 +423,26 @@ Run `cargo test --locked --test native_startup matches_stock_json_sparse_array_r
 against those records. The VM test checks that one resource can disable
 holes while another retains the default. The output-limit regression
 checks the 1 MiB limit with a small array containing a long string.
-Packed tables with an explicit
-`n` field remain open.
 [Stock records](../tests/fixtures/json_holes_probe/stock.records)
+
+### JSON encoding of packed Lua tables
+
+Windows FXServer 38781 encodes the tested `table.pack` results as objects.
+The `n` member preserves the number of input arguments, including nil
+arguments. Populated positions use stringified integer keys. Nil
+positions are absent from the object. Empty input encodes as `{"n":0}`.
+The tested `with_hole` and `empty_table_as_array` settings leave these
+objects intact. Adding an array tag also leaves the object shape intact.
+Small tables with a manually supplied `n` field follow the same object
+rules without interpreting that field as an array length.
+
+Two fresh Windows FXServer 38781 launches and two fresh Rust launches
+matched all 27 observations from the
+[packed table fixture](../tests/fixtures/json_pack_probe/). The existing
+Rust encoder needed no change. The fixture checks decoded object fields
+for the top-level cases so their member order does not affect the comparison.
+Run `cargo test --locked --test native_startup matches_stock_json_packed_table_records`.
+[Stock records](../tests/fixtures/json_pack_probe/stock.records)
 
 ## Bundled system resources
 

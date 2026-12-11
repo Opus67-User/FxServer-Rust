@@ -43,6 +43,16 @@ fn matches_stock_colshape_results_from_two_lua_resources() -> Result<()> {
 }
 
 #[test]
+fn matches_stock_json_packed_table_records() -> Result<()> {
+    check_reference_records(
+        "cfxlua-json-pack.toml",
+        "JSON-PACK|",
+        include_str!("fixtures/json_pack_probe/stock.records"),
+        &[],
+    )
+}
+
+#[test]
 fn matches_stock_json_sparse_array_records() -> Result<()> {
     check_reference_records(
         "cfxlua-json-holes.toml",

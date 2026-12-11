@@ -1,0 +1,4 @@
+bind = "127.0.0.1:0"
+max_clients = 8
+resources_dir = "fixtures"
+start_resources = ["json_pack_probe"]
