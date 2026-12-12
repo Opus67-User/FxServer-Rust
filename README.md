@@ -205,6 +205,24 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+### General Lua native dispatch
+
+On December 12, 2026, six general `Citizen.InvokeNative` workloads
+took 15.9–22.2% less time than on dev at `0f2a734` across 12 paired
+Windows release launches. The median for 2,000 metadata calls fell
+from 10.708 to 8.347 ms. All six probe checksums and all 13 standard
+Lua checksums matched. The mixed hash median rose 4.4% in the full
+suite and fell 4.4% in a shorter control. With eight persistent HTTP
+connections throughput moved from 6,888 to 6,893 requests/s and
+p95 from 2.200 to 2.222 ms. The active timer cycle median rose 0.8%.
+The initial 3.1% increase in readiness time with 128 files fell to
+0.2% in the directory swap control. Small regressions remain possible.
+
+Build both versions with `cargo build --release --locked` and run the
+[paired benchmarks and native probes](docs/native-dispatch-performance.md#reproduction).
+The [full results](docs/native-dispatch-performance.md) cover local
+Rust builds without game clients.
+
 ### Busy Lua threads and named getters
 
 A December 12 follow-up compared two Windows releases based on
