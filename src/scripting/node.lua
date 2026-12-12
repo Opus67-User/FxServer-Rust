@@ -38,9 +38,44 @@ for index, command in ipairs(startup.commands) do
 end
 local pending, stopped = {}, false
 local new, await = promise.new, Citizen.Await
+local function reference(value)
+    return type(value) == "function" or type(value) == "table" and value.__cfx_functionReference ~= nil
+end
+local function databaseRequest(name, query, parameters, callback, _, returnErrors)
+    if reference(parameters) then
+        callback, parameters = parameters, nil
+    end
+    local args = {query = query, parameters = parameters, caller = GetInvokingResource() or owner}
+    local response = decode(dispatch(encode({name, args}), request))
+    if response.error then error(response.error) end
+    if not response.ticket then return response.value end
+    if name == "awaitConnection" or name:match("_async$") or name:match("Sync$") then
+        local result = new()
+        pending[response.ticket] = result
+        return await(result)
+    end
+    if reference(callback) then
+        pending[response.ticket] = function(value, err)
+            if err and not returnErrors then
+                print("OxMySQL callback query failed")
+                return
+            end
+            Citizen.CreateThreadNow(function()
+                if stopped then
+                    pcall(callback, nil, err)
+                elseif err then
+                    callback(nil, err)
+                else
+                    callback(value)
+                end
+            end)
+        end
+    end
+end
 for _, name in ipairs(startup.exports) do
     exports(name, function(...)
         if stopped then error("Node resource stopped") end
+        if startup.database then return databaseRequest(name, ...) end
         local response = decode(dispatch(encode({name, {...}}), request))
         if response.error then error(response.error) end
         if response.ticket then
@@ -56,23 +91,27 @@ for index, event in ipairs(startup.events) do
         dispatch(encode({-index, source or 0, {...}}), request)
     end)
 end
+local function finish(ticket, value, err)
+    local result = pending[ticket]
+    pending[ticket] = nil
+    if type(result) == "function" then
+        result(value, err)
+    elseif result then
+        if err then result:reject(err) else result:resolve(value) end
+    elseif err then
+        print("Unobserved Node database request failed")
+    end
+end
 local function settle(input)
     if not input then
         stopped = true
-        for ticket, result in pairs(pending) do
-            pending[ticket] = nil
-            result:reject("Node resource stopped")
+        for ticket in pairs(pending) do
+            finish(ticket, nil, "Node resource stopped")
         end
         return
     end
     for _, entry in ipairs(decode(input)) do
-        local result = pending[entry.ticket]
-        pending[entry.ticket] = nil
-        if entry.error then
-            result:reject(entry.error)
-        else
-            result:resolve(entry.value)
-        end
+        finish(entry.ticket, entry.value, entry.error)
     end
 end
 return request, settle
