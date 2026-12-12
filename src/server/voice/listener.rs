@@ -482,6 +482,39 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires Python with PyAV and libopus"]
+    async fn relays_decodable_mumble_audio_between_tls_clients() -> Result<()> {
+        let local = Ipv4Addr::LOCALHOST;
+        let listener = TcpListener::bind((local, 0)).await?;
+        let port = listener.local_addr()?.port();
+        let (acceptor, certificate) = tls()?;
+        let directory = tempfile::tempdir()?;
+        let cert_path = directory.path().join("listener.der");
+        fs::write(&cert_path, certificate.as_ref())?;
+        let voice = Voice::default();
+        let sessions = Sessions::new(2).with_voice(Some(voice.clone()));
+        for (id, name) in [(1, "First"), (2, "Second")] {
+            let peer = SocketAddr::from((local, 40000 + id));
+            assert_eq!(admit(&sessions, peer, u64::from(id), name)?, id);
+        }
+        let listener = crate::server::endpoints::PeerBlocks::default()
+            .listener(listener, StartupState::new(&GameConfig::default()));
+        let mixed = MixedListener::new(listener, sessions, voice, acceptor);
+        let server = tokio::spawn(async move { axum::serve(mixed, Router::new()).await });
+        let result = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("python")
+                .args(["-B", "tools/mumble_audio.py"])
+                .arg(port.to_string())
+                .arg(cert_path)
+                .status()
+        })
+        .await;
+        server.abort();
+        anyhow::ensure!(result??.success(), "Mumble audio check failed");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn multiplexes_http_and_tunnels_voice_for_admitted_players() -> Result<()> {
         let local = Ipv4Addr::LOCALHOST;
         let listener = TcpListener::bind((local, 0)).await?;
