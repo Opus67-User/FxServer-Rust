@@ -955,37 +955,44 @@ pub(super) fn register(
     )?;
 
     let write = world.clone();
-    let stringify = string_argument(lua)?;
     let radius_slot = scalar_argument(lua, 0x8a2f_bad4)?;
+    let player_radius =
+        lua.create_function(move |_, (id, radius): (Option<LuaString>, Value)| {
+            let radius = f32::from_bits(radius_slot.call::<i32>(radius)? as u32);
+            let Some(id) = id.and_then(|text| player_id(&text.as_bytes())) else {
+                return Ok(0);
+            };
+            Ok(i32::from(write.as_ref().is_some_and(|world| {
+                world.set_player_culling_radius(id, radius)
+            })))
+        })?;
+    raw.push((0x8a2f_bad4, player_radius.clone()));
+    let stringify = string_argument(lua)?;
     globals.raw_set(
         "SetPlayerCullingRadius",
         lua.create_function(move |_, (id, radius): (Value, Value)| {
             let text = stringify.call::<Option<LuaString>>(id)?;
-            let radius = f32::from_bits(radius_slot.call::<i32>(radius)? as u32);
-            if let Some(text) = text
-                && let Some(id) = player_id(&text.as_bytes())
-                && let Some(world) = &write
-            {
-                world.set_player_culling_radius(id, radius);
-            }
-            Ok(())
+            player_radius.call::<()>((text, radius))
         })?,
     )?;
 
     let write = world.clone();
     let value_slot = scalar_argument(lua, 0xd3a1_83a3)?;
+    let entity_radius = lua.create_function(move |_, (handle, radius): (Value, Value)| {
+        let handle = value_slot.call::<i32>(handle)?;
+        let radius = f32::from_bits(value_slot.call::<i32>(radius)? as u32);
+        if let Some(world) = &write
+            && entity(Some(world), handle)?.is_some()
+        {
+            world.set_entity_culling_radius(handle, radius);
+            return Ok(1);
+        }
+        Ok(0)
+    })?;
+    raw.push((0xd3a1_83a3, entity_radius.clone()));
     globals.raw_set(
         "SetEntityDistanceCullingRadius",
-        lua.create_function(move |_, (handle, radius): (Value, Value)| {
-            let handle = value_slot.call::<i32>(handle)?;
-            let radius = f32::from_bits(value_slot.call::<i32>(radius)? as u32);
-            if let Some(world) = &write
-                && entity(Some(world), handle)?.is_some()
-            {
-                world.set_entity_culling_radius(handle, radius);
-            }
-            Ok(())
-        })?,
+        lua.create_function(move |_, args: (Value, Value)| entity_radius.call::<()>(args))?,
     )?;
 
     let write = world.clone();

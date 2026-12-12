@@ -4070,9 +4070,13 @@ SetConvar("seat_result", "verified")
             r#"
 local entity = NetworkGetEntityFromNetworkId(25)
 assert(entity ~= 0)
-assert(select('#', SetPlayerCullingRadius('20', 108.0)) == 0)
+assert(select('#', SetPlayerCullingRadius('20', 42.0)) == 0)
+assert(select('#', SetEntityDistanceCullingRadius(entity, 96.0)) == 0)
+assert(Citizen.InvokeNative(0x8a2fbad4, '20', 108.0) == 0x7fedcafe)
 assert(select('#', SetPlayerCullingRadius('20', -1.0)) == 0)
-assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
+assert(Citizen.InvokeNative(0x8a2fbad4, '20', -1.0, Citizen.ResultAsInteger()) == 0x7fedcafe)
+assert(Citizen.InvokeNative(0x8a2fbad4, '9999', 90.0) == false)
+assert(Citizen.InvokeNative(0xd3a183a3, entity, -120.0) == 0x7fedcafe)
 "#,
         )?;
         let mut config = ServerConfig::default();

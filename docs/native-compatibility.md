@@ -34,7 +34,10 @@ wrapper name. A blank RPC field means the wrapper has no direct RPC record.
 ## Port status
 
 The Rust server has named Lua bindings for **376 of 385** canonical natives in
-the Lua runtime. The other 9 are pending.
+the Lua runtime. The same **376 of 385** server hashes are registered with
+`Citizen.InvokeNative` and available to manifest `/native:` dependencies.
+The other 9 are pending. These totals count registered entry points.
+Behavioral comparisons are recorded separately below.
 
 The startup test checks that every canonical name marked in the DONE
 checklist resolves to a Lua function and that every registered canonical
@@ -1545,7 +1548,7 @@ without that final handler record.
 
 ### Startup native hash dispatch
 
-`Citizen.InvokeNative` exposes 87 Lua natives by their pinned hashes.
+The original startup comparison covered 87 Lua natives by their pinned hashes.
 The dispatcher uses the same implementations as named Lua calls. It
 recognizes `ResultAsInteger`, `ResultAsLong`,
 `ResultAsFloat`, `ResultAsString`, and `ReturnResultAnyway`. Colshape getters
@@ -2529,6 +2532,28 @@ The public stock interface obtains that token through
 `ServerLicensingComponent::GetListingToken`. The Rust port still needs
 a supported registration integration before its normal public listing
 can be verified. No stock or Rust public-listing match is claimed.
+
+## Server entity hash dispatch
+
+The [entity fixture](../tests/fixtures/native_bridge_entities/) declares
+seven server hash dependencies. It starts in a local OneSync test world
+with no connected client. The Rust test recorded eleven results across
+`CreateVehicleServerSetter`, `CreateObjectNoOffset`, `GetEntityOrphanMode`,
+`SetEntityOrphanMode`, `SetEntityDistanceCullingRadius`,
+`SetPlayerCullingRadius` and `DeleteEntity`. It checks creation with a
+coordinate vector, raw 32-bit model and float slots, markerless zero versus
+explicit integer zero, invalid inputs, named readback and deferred removal.
+The culling test separately applies both overrides to a simulated peer
+and checks the resulting clone visibility and squared radii.
+
+Run `cargo test --locked invokes_entity_hashes` and
+`cargo test --locked lua_culling_overrides`. The reference contracts are
+[server setters](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerSetters.cpp),
+[game state handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
+and the [native invoker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ScriptInvoker.cpp).
+To compare, start the same fixture under stock 38781 with fixed-slot OneSync
+and compare the ordered `ENTITY-HASH|` records. A fresh stock run was
+unavailable, so these eleven observations have no stock match count.
 
 ## OneSync RPC hash dispatch
 

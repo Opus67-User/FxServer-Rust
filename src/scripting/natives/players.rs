@@ -204,6 +204,9 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     }
     register_peer_statistics(lua, globals, players)?;
     register_identifiers(lua, globals, players)?;
+    lua.load(include_str!("players.lua"))
+        .set_name("Server player helpers")
+        .exec()?;
     register_voice(lua, globals, players.sessions.as_ref())?;
 
     let roster = Rc::clone(players);

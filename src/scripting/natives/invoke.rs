@@ -22,6 +22,11 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "s",
         "int32",
     ),
+    (0xfaa3_d236, "DeleteEntity", "n", "void"),
+    (0xd16e_a02f, "GetEntityOrphanMode", "n", "int32"),
+    (0x489e_9162, "SetEntityOrphanMode", "nn", "void"),
+    (0xd3a1_83a3, "SetEntityDistanceCullingRadius", "nn", "void"),
+    (0x8a2f_bad4, "SetPlayerCullingRadius", "sn", "void"),
     (0x523b_a3da, "DeleteTrain", "n", "void"),
     (0x0456_e34a, "GetTrainBackwardCarriage", "n", "int32"),
     (0x0950_70fa, "GetTrainCarriageEngine", "n", "int32"),
@@ -413,9 +418,11 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x8dbb_b0b9, "SetBlipSprite", "nn", "void"),
     (0xd8c3_c1cd, "RemoveBlip", "P", "void"),
     (0x2f7a_a05c, "CreateObject", "nnnnnnn", "int32"),
+    (0x5804_0420, "CreateObjectNoOffset", "ifffnnn", "int32"),
+    (0x6ae5_1d4b, "CreateVehicleServerSetter", "isffff", "int32"),
     (0x0389_ef71, "CreatePed", "nnnnnnnn", "int32"),
     (0x3000_f092, "CreatePedInsideVehicle", "nnnnnn", "int32"),
-    (0xdd75_460a, "CreateVehicle", "nnnnnnn", "int32"),
+    (0xdd75_460a, "CreateVehicle", "iffffnn", "int32"),
     (
         super::state_bags::ADD_HANDLER,
         "AddStateBagChangeHandler",
@@ -632,16 +639,18 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     (0x5838_2a19, "WasEventCanceled", "", "int32"),
 ];
 
+fn bindings() -> impl Iterator<Item = (i64, &'static str, &'static str, &'static str)> {
+    let colours = super::entities::VEHICLE_COLOURS
+        .iter()
+        .map(|&(hash, name, args, _)| (i64::from(hash), name, args, "void"));
+    let commerce = super::deprecated_commerce::BINDINGS
+        .iter()
+        .map(|&(hash, name, args, _)| (hash, name, args, "int32"));
+    BINDINGS.iter().copied().chain(colours).chain(commerce)
+}
+
 pub(in crate::scripting) fn supports_hash(hash: u64) -> bool {
-    i64::try_from(hash).is_ok_and(|hash| {
-        BINDINGS.iter().any(|binding| binding.0 == hash)
-            || super::deprecated_commerce::BINDINGS
-                .iter()
-                .any(|binding| binding.0 == hash)
-            || super::entities::VEHICLE_COLOURS
-                .iter()
-                .any(|binding| i64::from(binding.0) == hash)
-    })
+    i64::try_from(hash).is_ok_and(|hash| bindings().any(|binding| binding.0 == hash))
 }
 
 struct ResultMarker;
@@ -689,16 +698,7 @@ pub(super) fn register(
             .map(|_| lua.create_userdata(ResultMarker))
             .collect::<mlua::Result<Vec<_>>>()?,
     )?;
-    let colour_bindings = super::entities::VEHICLE_COLOURS
-        .iter()
-        .map(|&(hash, name, args, _)| (i64::from(hash), name, args, "void"));
-    for (hash, name, argument_types, result_type) in
-        BINDINGS.iter().copied().chain(colour_bindings).chain(
-            super::deprecated_commerce::BINDINGS
-                .iter()
-                .map(|(hash, name, args, _)| (*hash, *name, *args, "int32")),
-        )
-    {
+    for (hash, name, argument_types, result_type) in bindings() {
         let binding = if result_type == "float_bits" {
             float_word.wrapped.clone()
         } else if let Some((_, handler)) = raw_bindings.iter().find(|(key, _)| *key == hash) {
@@ -773,12 +773,17 @@ mod tests {
 
     use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
-    use super::BINDINGS;
+    use super::bindings;
 
     #[test]
     fn invokes_startup_natives_by_hash_with_stock_lua_results() -> Result<()> {
         let inventory = include_str!("../../../docs/server-native-inventory.csv");
-        for &(hash, name, _, _) in BINDINGS {
+        let mut hashes = std::collections::BTreeSet::new();
+        for (hash, name, _, _) in bindings() {
+            ensure!(
+                hashes.insert(hash),
+                "duplicate hash 0x{hash:08X} for {name}"
+            );
             let row = format!("{name},0x{hash:08X},");
             ensure!(
                 inventory.lines().any(|line| line.starts_with(&row)),
@@ -830,6 +835,94 @@ mod tests {
                 .expect_err("invalid native call succeeded");
             ensure!(actual.to_string().contains(error), "{actual}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn invokes_entity_hashes_in_a_resource_with_native_dependencies() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let name = "native_bridge_entities";
+        let fixture = root.join(name);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        fs::create_dir(&fixture)?;
+        for file in ["fxmanifest.lua", "server.lua"] {
+            fs::copy(source.join(file), fixture.join(file))?;
+        }
+        let mut config = ServerConfig::default();
+        config.server_root = root.to_path_buf();
+        config.start_resources.push(name.into());
+        let (world, mut process_world) = crate::server::test_onesync_world();
+        let runtime = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(root)?,
+            &config,
+            crate::config::StartupState::new(&config),
+            None,
+            None,
+            Some(world),
+        )?;
+        let resource = runtime
+            .lifecycle
+            .resources
+            .borrow()
+            .first()
+            .cloned()
+            .context("entity hash probe did not start")?;
+        let lua = &resource._lua;
+        lua.load(
+            r#"
+local car, object = verify_hash_entities()
+assert(car > 0 and object > 0 and car ~= object)
+assert(GetEntityModel(car) == GetHashKey('blista') and GetVehicleType(car) == 'automobile')
+assert(GetEntityType(object) == 3)
+assert(GetEntityOrphanMode(car) == 2 and Citizen.InvokeNative(0xd16ea02f, car) == 2)
+assert(Citizen.InvokeNative(0xd16ea02f, object) == false)
+assert(Citizen.InvokeNative(0xd16ea02f, object, Citizen.ResultAsInteger()) == 0)
+assert(Citizen.InvokeNative(0x489e9162, object, 2) == false and GetEntityOrphanMode(object) == 2)
+assert(Citizen.InvokeNative(0xd3a183a3, car, 0.0) == 0x7fedcafe)
+assert(Citizen.InvokeNative(0x8a2fbad4, '9999', 10.0) == false)
+local pos = GetEntityCoords(car)
+assert(pos.x == 25.25 and pos.y == -50.5 and pos.z == 64.0)
+local invoke = Citizen.InvokeNative
+local int = Citizen.ResultAsInteger()
+local other = invoke(0x58040420, 'model', 0x41200000, 0x40000000, 0.0, false, false, false, int)
+assert(GetEntityModel(other) == 0x7fedcafe)
+assert(GetEntityCoords(other).x == 10.0 and GetEntityCoords(other).y == 2.0)
+assert(invoke(0xfaa3d236, other, int) == 0)
+assert(invoke(0x58040420, 1, 1e99, 0, 0, int) == 0)
+assert(invoke(0xfaa3d236, 0) == false)
+"#,
+        )
+        .exec()?;
+        for (call, expected) in [
+            (
+                "0x6ae51d4b, 1, 12",
+                "arg[1]: expected pointer, got non-zero integer",
+            ),
+            ("0x6ae51d4b, 1", "Argument at index 1 was null"),
+            ("0x6ae51d4b, 1, 'invalid'", "Invalid entity type invalid"),
+            ("0x8a2fbad4, 20, 1.0", "arg[0]: expected pointer"),
+            (
+                "0x489e9162, verify_hash_entities(), 3",
+                "invalid orphan mode: 3",
+            ),
+            ("0xd16ea02f, 111", "Tried to access invalid entity: 111"),
+            (
+                "0xd3a183a3, 111, 1.0",
+                "Tried to access invalid entity: 111",
+            ),
+            ("0xfaa3d236, 111", "Tried to access invalid entity: 111"),
+        ] {
+            let error = lua
+                .load(format!("Citizen.InvokeNative({call})"))
+                .exec()
+                .unwrap_err();
+            ensure!(error.to_string().contains(expected), "{call}: {error}");
+        }
+        process_world();
+        lua.load("local car, object = verify_hash_entities(); assert(not DoesEntityExist(car) and not DoesEntityExist(object))").exec()?;
         Ok(())
     }
 

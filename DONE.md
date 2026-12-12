@@ -29,10 +29,16 @@ Measure each workload against stock in both launch orders. [Current results](doc
 
 ### Startup capabilities
 
+- [x] Prepare a local Windows server-data directory with the [pinned Freeroam resources and OneSync setup](docs/windows-server-data.md).
+- [x] Implement the stock `increase_pool_size` command and publish accepted values through `sv_poolSizesIncrease`. [Validation and publication](docs/server-pools.md) · [Stock registration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp) · [Rust defaults](src/config.rs)
+- [x] Add [MessagePack options, extension registration, iteration and auxiliary calls](docs/server-msgpack.md) after the [default pack/unpack comparison](docs/native-compatibility.md#resource-messagepack).
+- [x] Implement [vector constructors, concatenation, iteration and custom operand metamethods](docs/server-vectors.md) and compare the probe with the pinned Lua fork. [Earlier vector operations](docs/native-compatibility.md#resource-vector-operations)
+
 - [x] Run the Rust server with TOML configuration, a configurable loopback listener, and Ctrl+C shutdown.
 - [x] Expose HTTP status through `/healthz`, `/info.json`, `/dynamic.json`, and `/players.json`.
 - [x] Discover resources in bracketed categories, prefer `fxmanifest.lua`, and support legacy `__resource.lua` discovery.
 - [x] Run opted-in local shared scripts before server scripts, with a separate VM per resource and bounded startup execution.
+- [x] Register all 376 currently available canonical server hashes and check them against the named startup inventory. [Seven entity hash additions](docs/native-compatibility.md#server-entity-hash-dispatch)
 - [x] Expose 376 named Lua natives during resource startup. Each is checked individually in the inventory below.
 - [x] Compare all 63 checked-in Lua scenarios with equivalent resource registries against the reference executable.
 - [x] Compare metadata, path and file natives against stock, including binary data and default resource write permissions.

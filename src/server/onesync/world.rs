@@ -1701,12 +1701,15 @@ impl ScriptWorld {
         Some(before)
     }
 
-    pub(crate) fn set_player_culling_radius(&self, player: u16, radius: f32) {
-        if radius >= 0.0
-            && let Some(state) = self.read().players.get_mut(&player)
-        {
+    pub(crate) fn set_player_culling_radius(&self, player: u16, radius: f32) -> bool {
+        let mut world = self.read();
+        let Some(state) = world.players.get_mut(&player) else {
+            return false;
+        };
+        if radius >= 0.0 {
             state.culling_radius_squared = radius * radius;
         }
+        true
     }
 
     pub(crate) fn set_entity_culling_radius(&self, handle: i32, radius: f32) {

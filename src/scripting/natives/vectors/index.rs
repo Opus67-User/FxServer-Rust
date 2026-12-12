@@ -6,7 +6,7 @@ impl Vector {
         let index = match key {
             Value::String(key) => return self.index_name(lua, &key.as_bytes()),
             Value::Integer(index) => index as i32,
-            Value::Number(index) => index as i64 as i32,
+            Value::Number(index) => integer_index(index) as i32,
             _ => 0,
         };
         if (1..=self.dimensions() as i32).contains(&index) {
@@ -19,6 +19,8 @@ impl Vector {
     fn index_name(self, lua: &Lua, raw_name: &[u8]) -> mlua::Result<Value> {
         let name = raw_name.split(|byte| *byte == 0).next().unwrap_or_default();
         match name {
+            b"n" if raw_name.len() == 1 => return Ok(Value::Integer(self.dimensions() as i64)),
+            b"dim" if raw_name.len() <= 4 => return Ok(Value::Integer(self.dimensions() as i64)),
             b"axis" if self.tag == 23 => return self.quaternion_axis(lua),
             b"angle" if self.tag == 23 => return Ok(Value::Number(self.quaternion_angle())),
             [letter] if raw_name.len() == 1 => {
@@ -88,6 +90,47 @@ impl Vector {
         };
         f64::from(radians).to_degrees()
     }
+}
+
+fn integer_index(value: f64) -> i64 {
+    if (i64::MIN as f64..-(i64::MIN as f64)).contains(&value) {
+        value.floor() as i64
+    } else {
+        0
+    }
+}
+
+pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
+    let is_vector = lua.create_function(|_, value: Value| Ok(super::vector(&value).is_some()))?;
+    let next = lua.create_function(|_, (value, key, raw): (Value, Value, bool)| {
+        let v = super::vector(&value).ok_or_else(|| mlua::Error::runtime("vector expected"))?;
+        let previous = match key {
+            Value::Nil => 0,
+            Value::Integer(i) => i,
+            Value::Number(n) => integer_index(n),
+            _ => return Ok((Value::Nil, Value::Nil)),
+        };
+        let index = if raw {
+            previous
+        } else {
+            previous.wrapping_add(1)
+        };
+        let component = index as i32;
+        if (1..=v.dimensions() as i32).contains(&component) {
+            Ok((
+                Value::Integer(index),
+                number(v.components[(component - 1) as usize]),
+            ))
+        } else {
+            Ok((Value::Nil, Value::Nil))
+        }
+    })?;
+    let metafield = lua.create_function(|_, (value, name): (Value, mlua::LuaString)| {
+        super::metafield(&value, name.to_str()?.as_ref())
+    })?;
+    lua.load(include_str!("iteration.lua"))
+        .set_name("Vector iteration")
+        .call::<()>((is_vector, next, metafield))
 }
 
 fn number(component: f32) -> Value {

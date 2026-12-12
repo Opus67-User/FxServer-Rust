@@ -17,6 +17,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+pub(crate) const POOL_SIZES: &str = "sv_poolSizesIncrease";
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
@@ -59,7 +60,7 @@ pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("sv_enhancedHostSupport", "false"),
     ("sv_lan", "false"),
     ("sv_maxClients", "30"),
-    ("sv_poolSizesIncrease", ""),
+    (POOL_SIZES, ""),
     ("sv_pureLevel", "0"),
     ("sv_replaceExeToSwitchBuilds", "false"),
     ("sv_scriptHookAllowed", "false"),
@@ -138,6 +139,7 @@ pub(crate) struct StartupState {
     convar_names: HashMap<Vec<u8>, Vec<u8>>,
     server_info: HashMap<Vec<u8>, Vec<u8>>,
     status_revision: u64,
+    pub(crate) local_builtin_resources: bool,
     pub(crate) server_icon: Option<String>,
     pub(crate) listing_refresh: tokio::sync::watch::Sender<()>,
     replicated: HashSet<Vec<u8>>,
@@ -181,6 +183,7 @@ impl StartupState {
             convar_names,
             server_info,
             status_revision: 0,
+            local_builtin_resources: config.local_builtin_resources,
             server_icon: None,
             listing_refresh: tokio::sync::watch::channel(()).0,
             replicated: HashSet::new(),
@@ -411,6 +414,10 @@ impl StartupState {
         value: &[u8],
         mode: ConvarMode,
     ) -> Option<Vec<u8>> {
+        if name.eq_ignore_ascii_case(POOL_SIZES.as_bytes()) {
+            eprintln!("'{POOL_SIZES}' is an internal ConVar and cannot be changed.");
+            return None;
+        }
         if std::str::from_utf8(name).is_ok_and(private_convar) {
             return None;
         }
@@ -501,6 +508,7 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     profile_token: PlayersToken,
     pub(crate) local_game: bool,
+    pub(crate) local_builtin_resources: bool,
     pub(crate) local_voice: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
@@ -569,6 +577,7 @@ impl Default for ServerConfig {
             players_token: PlayersToken(None),
             profile_token: PlayersToken::default(),
             local_game: false,
+            local_builtin_resources: true,
             local_voice: false,
             local_onesync: false,
             local_onesync_population: false,
@@ -678,6 +687,7 @@ impl ServerConfig {
                 .iter()
                 .map(|(name, value)| (name.to_ascii_lowercase(), value.clone())),
         );
+        variables.insert(POOL_SIZES.to_ascii_lowercase(), String::new());
         variables.entry("sv_icon".into()).or_default();
         variables.entry(CLIENT_ENDPOINTS.into()).or_default();
         let request_size = variables
