@@ -13,12 +13,14 @@ use anyhow::{Context, Result, ensure};
 
 use super::{ResourceDefinition, ScriptResources, read_source, resolve_file, startup_script_paths};
 
+use crate::config::{SharedStartupState, StartupState};
 use mlua::{Function, Lua};
+use sha2::{Digest, Sha256};
 
 pub(super) struct Host {
     child: Child,
     pipe: Rc<Pipe>,
-    commands: String,
+    registrations: String,
     handler: Option<Function>,
 }
 
@@ -28,6 +30,15 @@ struct Pipe {
     timers: Cell<bool>,
     failed: Cell<bool>,
     busy: Cell<bool>,
+}
+
+pub(super) fn script_digest(source: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(source) {
+        write!(digest, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    digest
 }
 
 pub(super) fn javascript(path: &str) -> bool {
@@ -57,6 +68,8 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
 
 pub(super) fn start(
     executable: Option<&Path>,
+    digest: Option<&str>,
+    state: &SharedStartupState,
     name: &str,
     definition: &ResourceDefinition,
     resources: &ScriptResources,
@@ -99,7 +112,27 @@ pub(super) fn start(
     if scripts.is_empty() {
         return Ok(None);
     }
-    let input = serde_json::to_vec(&(name, scripts))?;
+    if let Some(expected) = digest {
+        ensure!(
+            scripts.len() == 1,
+            "Node module profile requires one script in {name}"
+        );
+        let actual = script_digest(scripts[0].1.as_bytes());
+        ensure!(
+            actual.eq_ignore_ascii_case(expected),
+            "Node script SHA-256 mismatch in {name}"
+        );
+    }
+    let state = StartupState::read(state);
+    let mut convars = state.replicated_convars();
+    convars.retain(|key, _| state.can_read_convar(Some(name), key.as_bytes()));
+    drop(state);
+    let version = definition
+        .metadata
+        .entries(b"version")
+        .first()
+        .and_then(|value| std::str::from_utf8(value).ok());
+    let input = serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version))?;
     let executable = executable.context("missing node_executable")?;
     ensure!(executable.is_absolute(), "node_executable must be absolute");
     let mut command = Command::new(executable);
@@ -132,7 +165,7 @@ pub(super) fn start(
             failed: Cell::new(false),
             busy: Cell::new(false),
         }),
-        commands: String::new(),
+        registrations: String::new(),
         handler: None,
     };
     let mut stdin = host.child.stdin.take().context("missing Node input")?;
@@ -160,7 +193,7 @@ pub(super) fn start(
             }
         }
     })?;
-    host.commands = host
+    host.registrations = host
         .pipe
         .exchange(input, None)
         .context("Node failed during startup")?;
@@ -210,13 +243,12 @@ impl Host {
                 .upgrade()
                 .ok_or_else(|| mlua::Error::runtime("Node host stopped"))?;
             pipe.exchange(message.into_bytes(), Some(&request))
-                .map_err(mlua::Error::external)?;
-            Ok(())
+                .map_err(mlua::Error::external)
         })?;
         self.handler = Some(
             lua.load(include_str!("node.lua"))
                 .set_name("Node bridge")
-                .call((dispatch, self.commands.as_str()))?,
+                .call((dispatch, self.registrations.as_str()))?,
         );
         Ok(())
     }

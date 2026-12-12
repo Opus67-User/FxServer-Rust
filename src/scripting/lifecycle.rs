@@ -57,6 +57,7 @@ pub(super) struct ResourceLifecycle {
     resource_revision: Cell<u64>,
     managed: Option<crate::config::ManagedConfig>,
     node_executable: Option<std::path::PathBuf>,
+    node_module_sha256: BTreeMap<String, String>,
     local_game: bool,
     local_onesync: bool,
     shutting_down: Cell<bool>,
@@ -124,6 +125,7 @@ impl ScriptRuntime {
             resource_revision: Cell::default(),
             managed: config.managed.clone(),
             node_executable: config.node_executable.clone(),
+            node_module_sha256: config.node_module_sha256.clone(),
             local_game: config.local_game,
             local_onesync: config.local_onesync,
             shutting_down: Cell::default(),
@@ -884,6 +886,8 @@ impl ResourceLifecycle {
         )?;
         let mut node = super::node::start(
             self.node_executable.as_deref(),
+            self.node_module_sha256.get(name).map(String::as_str),
+            &self.state,
             name,
             &resource.definition,
             &self.registry,
@@ -1095,6 +1099,79 @@ mod tests {
             assert!(error.to_string().contains("server runtime"), "{error:#}");
             assert!(runtime.names().next().is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+    fn node_resource_exports() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let resource = root.join("oxmysql");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nversion '2.14.4'\nserver_script 'build.js'",
+        )?;
+        let bundle = std::env::var_os("OXMYSQL_JS");
+        let script = match &bundle {
+            Some(path) => std::fs::read_to_string(path)?,
+            None => r#"
+                if (Object.keys(process.env).length || process.binding || process.getBuiltinModule) throw Error('process access');
+                for (const operation of [require('fs').readFileSync, require('net').connect]) {
+                    try { operation(); throw Error('access'); }
+                    catch (error) { if (error.code !== 'ERR_ACCESS_DENIED') throw error; }
+                }
+                let ready = false;
+                setTimeout(() => { ready = true; }, 0);
+                exports('isReady', () => ready);
+                exports('sum', (a, b) => a + b);
+            "#.to_owned(),
+        };
+        let hash = crate::scripting::node::script_digest(script.as_bytes());
+        std::fs::write(resource.join("build.js"), script)?;
+        std::fs::create_dir(root.join("probe"))?;
+        std::fs::write(
+            root.join("probe/fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
+        std::fs::write(
+            root.join("probe/probe.lua"),
+            "function ready() return exports.oxmysql:isReady() end",
+        )?;
+        let config_path = root.join("server.toml");
+        let executable = std::env::var("NODE_EXECUTABLE")?;
+        std::fs::write(
+            &config_path,
+            format!(
+                "node_executable = '{executable}'\nstart_resources = ['oxmysql', 'probe']\n[node_module_sha256]\noxmysql = '{hash}'"
+            ),
+        )?;
+        let config = ServerConfig::load(&config_path)?;
+        let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+        assert_eq!(runtime.names().collect::<Vec<_>>(), ["oxmysql", "probe"]);
+        let probe = Rc::clone(&runtime.lifecycle.resources.borrow()[1]);
+        probe._lua.load("assert(ready() == false)").exec()?;
+        let metrics = crate::metrics::Metrics::default();
+        runtime.tick(&metrics);
+        if bundle.is_some() {
+            std::thread::sleep(Duration::from_millis(1200));
+            runtime.tick(&metrics);
+            probe._lua.load("assert(ready() == false)").exec()?;
+        } else {
+            probe
+                ._lua
+                .load("assert(ready() == true); assert(exports.oxmysql:sum(2, 5) == 7)")
+                .exec()?;
+        }
+        runtime.lifecycle.stop_one("oxmysql")?;
+        std::fs::write(resource.join("build.js"), "throw Error('wrong digest')")?;
+        let error = runtime
+            .lifecycle
+            .start_one("oxmysql", 0)
+            .err()
+            .expect("digest mismatch must fail");
+        assert!(format!("{error:#}").contains("SHA-256 mismatch"));
         Ok(())
     }
 
