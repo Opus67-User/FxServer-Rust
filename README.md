@@ -5,7 +5,56 @@ at startup, serves status, and supports a playable local FiveM session.
 
 ## Quick start
 
-### Run the Rust server on Windows
+### Set up a local FiveM server on Windows
+
+Install stable Rust with Cargo, the Visual Studio C++ build tools and the
+Windows SDK. From the repository root, double-click [setup.cmd](setup.cmd)
+or run it in PowerShell.
+
+```powershell
+.\setup.cmd
+```
+
+The first run builds the release executable, downloads the pinned
+[CitizenFX base resources](https://github.com/citizenfx/cfx-server-data/tree/bb4991a608977650e59c647961dcf39d7ea98599)
+and [OneSync dictionary](docs/onesync-wire.md#client-dictionary), checks
+both SHA-256 digests and starts the server. Subsequent launches can use
+`server-data\run.cmd` directly. This folder can run independently of Cargo.
+Run `setup.cmd` again after updating the source. It replaces the executable
+and adds missing starter files while preserving existing configurations
+and resource edits.
+
+- Enter `connect 127.0.0.1:30120` in the FiveM F8 console. This preset targets
+  local GTA V Legacy build 3889 with OneSync and 32 slots.
+- Check [server info](http://127.0.0.1:30120/info.json) and
+  [current map](http://127.0.0.1:30120/dynamic.json). The starter game mode
+  is Freeroam on `fivem-map-hipster`.
+- Edit `server-data\server.cfg` for the hostname, endpoints, slot limit and
+  resource order. Put custom resources in `server-data\resources\[local]`,
+  then add `ensure NAME` to the CFG. Use `refresh`, `ensure NAME` and
+  `restart NAME` in the console, or `quit` to shut down.
+- The [TOML preset](tools/server-data/server.toml) sets
+  `local_builtin_resources = false` so the supplied `spawnmanager` and
+  `basic-gamemode` own player spawning. Other presets keep the built-ins.
+- For optional system chat, set `system_resources_dir` in the TOML to the
+  absolute path of an FXServer installation's `citizen/system_resources`
+  directory. Change `resources_useSystemChat` to `1` in the CFG and add
+  `ensure chat`.
+
+To prepare a separate folder without starting it and check the unmodified
+installation on a temporary loopback port, run
+
+```powershell
+powershell.exe -NoProfile -File .\tools\setup-server.ps1 -Destination .\server-data
+python -B .\tools\check_server_setup.py .\server-data
+```
+
+The generated `server-data` directory is ignored by Git. Back it up before
+moving the server. Local game sessions require loopback endpoints. Public
+registration, signed player admission, txAdmin and full script host support
+remain [open](TODO.md).
+
+### Run the lightweight local preset on Windows
 
 ```powershell
 pwsh -NoProfile -File .\tools\start-fivem.ps1
