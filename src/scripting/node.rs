@@ -1,0 +1,252 @@
+use std::{
+    cell::Cell,
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    rc::Rc,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+
+use super::{ResourceDefinition, ScriptResources, read_source, resolve_file, startup_script_paths};
+
+use mlua::{Function, Lua};
+
+pub(super) struct Host {
+    child: Child,
+    pipe: Rc<Pipe>,
+    commands: String,
+    handler: Option<Function>,
+}
+
+struct Pipe {
+    input: mpsc::SyncSender<Vec<u8>>,
+    output: mpsc::Receiver<Vec<u8>>,
+    timers: Cell<bool>,
+    failed: Cell<bool>,
+    busy: Cell<bool>,
+}
+
+pub(super) fn javascript(path: &str) -> bool {
+    [".js", ".cjs", ".mjs"]
+        .iter()
+        .any(|extension| path.ends_with(extension))
+}
+
+pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &str) -> Result<()> {
+    let kind = if system {
+        "system resource"
+    } else {
+        "resource"
+    };
+    if javascript(script) {
+        ensure!(
+            enabled,
+            "{kind} {name} requires the JavaScript server runtime ({script})"
+        );
+        ensure!(
+            script.ends_with(".js"),
+            "unsupported Node module format: {script}"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn start(
+    executable: Option<&Path>,
+    name: &str,
+    definition: &ResourceDefinition,
+    resources: &ScriptResources,
+) -> Result<Option<Host>> {
+    let mut scripts = Vec::new();
+    let mut bytes = 0;
+    for declaration in definition.metadata.scripts() {
+        let Ok(script) = std::str::from_utf8(declaration) else {
+            continue;
+        };
+        if script.ends_with(".lua") || (!javascript(script) && !script.contains(['*', '?'])) {
+            continue;
+        }
+        let (root, paths) = startup_script_paths(resources, &definition.root, script)?;
+        ensure!(
+            !javascript(script) || !paths.is_empty(),
+            "no scripts matched {script}"
+        );
+        for relative in paths {
+            let filename = relative.to_string_lossy();
+            if script.contains(['*', '?']) {
+                check_runtime(executable.is_some(), name, definition.system, &filename)?;
+            }
+            if !javascript(&filename) {
+                continue;
+            }
+            let file = resolve_file(&root, &root.join(&relative))?;
+            let source = read_source(&file, "JavaScript", 4 * 1024 * 1024)?;
+            bytes += source.len();
+            ensure!(
+                bytes <= 8 * 1024 * 1024 && scripts.len() < 256,
+                "JavaScript resource source limit exceeded"
+            );
+            scripts.push((
+                filename.into_owned(),
+                String::from_utf8(source).context("JavaScript must be UTF-8")?,
+            ));
+        }
+    }
+    if scripts.is_empty() {
+        return Ok(None);
+    }
+    let input = serde_json::to_vec(&(name, scripts))?;
+    let executable = executable.context("missing node_executable")?;
+    ensure!(executable.is_absolute(), "node_executable must be absolute");
+    let mut command = Command::new(executable);
+    command.env_clear();
+    #[cfg(windows)]
+    command.env(
+        "SystemRoot",
+        std::env::var_os("SystemRoot").context("missing Windows system root")?,
+    );
+    let child = command
+        .args([
+            "--permission",
+            "--max-old-space-size=64",
+            "--no-addons",
+            "-e",
+            include_str!("node.js"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("could not launch Node")?;
+    let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    let (output_tx, output_rx) = mpsc::sync_channel(1);
+    let mut host = Host {
+        child,
+        pipe: Rc::new(Pipe {
+            input: input_tx,
+            output: output_rx,
+            timers: Cell::new(false),
+            failed: Cell::new(false),
+            busy: Cell::new(false),
+        }),
+        commands: String::new(),
+        handler: None,
+    };
+    let mut stdin = host.child.stdin.take().context("missing Node input")?;
+    let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
+    thread::Builder::new().spawn(move || {
+        while let Ok(message) = input_rx.recv() {
+            if message.is_empty()
+                || stdin
+                    .write_all(&message)
+                    .and_then(|_| stdin.write_all(b"\n"))
+                    .is_err()
+            {
+                break;
+            }
+            let mut line = Vec::new();
+            if stdout
+                .by_ref()
+                .take(1024 * 1024)
+                .read_until(b'\n', &mut line)
+                .is_err()
+                || !line.ends_with(b"\n")
+                || output_tx.send(line).is_err()
+            {
+                break;
+            }
+        }
+    })?;
+    host.commands = host
+        .pipe
+        .exchange(input, None)
+        .context("Node failed during startup")?;
+    Ok(Some(host))
+}
+
+impl Pipe {
+    fn exchange(&self, message: Vec<u8>, handler: Option<&Function>) -> Result<String> {
+        ensure!(
+            !self.failed.get() && !self.busy.replace(true),
+            "Node host unavailable"
+        );
+        let result = self.run(message, handler);
+        self.busy.set(false);
+        self.failed.set(result.is_err());
+        result
+    }
+
+    fn run(&self, mut message: Vec<u8>, handler: Option<&Function>) -> Result<String> {
+        let deadline = Instant::now() + Duration::from_secs(if handler.is_some() { 1 } else { 5 });
+        for _ in 0..256 {
+            self.input.try_send(message).context("sending Node input")?;
+            let response = self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .context("waiting for Node response")?;
+            let json: serde_json::Value = serde_json::from_slice(&response)?;
+            if json[0] == "ready" {
+                self.timers
+                    .set(json[2].as_bool().context("invalid Node timer state")?);
+                return Ok(json[1].to_string());
+            }
+            let handler = handler.context("Node bridge requires a started Lua runtime")?;
+            message = handler
+                .call::<String>(std::str::from_utf8(&response)?)?
+                .into_bytes();
+        }
+        anyhow::bail!("Node callback request limit exceeded")
+    }
+}
+
+impl Host {
+    pub(super) fn bind(&mut self, lua: &Lua) -> Result<()> {
+        let pipe = Rc::downgrade(&self.pipe);
+        let dispatch = lua.create_function(move |_, (message, request): (String, Function)| {
+            let pipe = pipe
+                .upgrade()
+                .ok_or_else(|| mlua::Error::runtime("Node host stopped"))?;
+            pipe.exchange(message.into_bytes(), Some(&request))
+                .map_err(mlua::Error::external)?;
+            Ok(())
+        })?;
+        self.handler = Some(
+            lua.load(include_str!("node.lua"))
+                .set_name("Node bridge")
+                .call((dispatch, self.commands.as_str()))?,
+        );
+        Ok(())
+    }
+
+    pub(super) fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
+        if !self.pipe.timers.get() {
+            return None;
+        }
+        let pipe = Rc::clone(&self.pipe);
+        let handler = self.handler.clone()?;
+        Some(move || pipe.exchange(b"null".to_vec(), Some(&handler)).map(drop))
+    }
+
+    pub(super) fn exited(&mut self) -> bool {
+        self.pipe.failed.get() || !matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if self.pipe.input.try_send(Vec::new()).is_ok() {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while Instant::now() < deadline {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
