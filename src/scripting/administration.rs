@@ -14,7 +14,7 @@ use crate::{
         ConsoleInput, ConvarMode, PlayersToken, ResourceCommand, SharedStartupState, StartupState,
         private_convar,
     },
-    server::{PlayerSnapshot, Sessions},
+    server::{ObjectIdCounts, PlayerSnapshot, ScriptWorld, Sessions},
 };
 
 use self::acl::{Access, Acl, CONSOLE, EVERYONE};
@@ -36,6 +36,8 @@ const BUILTINS: &[(&str, i32)] = &[
     ("list_aces", 0),
     ("list_principals", 0),
     ("load_server_icon", 1),
+    ("onesync_clearArea", 4),
+    ("onesync_showObjectIds", 0),
     ("profiler", 1),
     ("profiler", 2),
     ("quit", 0),
@@ -73,6 +75,7 @@ struct Registered {
 pub(super) struct Administration {
     state: SharedStartupState,
     sessions: Option<Sessions>,
+    world: Option<ScriptWorld>,
     references: Rc<References>,
     listeners: Rc<Listeners>,
     acl: RefCell<Acl>,
@@ -87,6 +90,7 @@ impl Administration {
     pub(super) fn new(
         state: SharedStartupState,
         sessions: Option<Sessions>,
+        world: Option<ScriptWorld>,
         references: Rc<References>,
         listeners: Rc<Listeners>,
     ) -> Self {
@@ -95,6 +99,7 @@ impl Administration {
         Self {
             state,
             sessions,
+            world,
             references,
             listeners,
             acl: RefCell::new(acl),
@@ -107,13 +112,19 @@ impl Administration {
     }
 
     pub(super) fn handles(&self, name: &str) -> bool {
-        BUILTINS.iter().any(|&(builtin, _)| builtin == name)
+        BUILTINS
+            .iter()
+            .any(|&(builtin, _)| builtin.eq_ignore_ascii_case(name))
             || self.registered.borrow().contains_key(name)
     }
 
     pub(super) fn register(&self, resource: &str, name: &str, restricted: bool, handler: Function) {
         let key = name.to_ascii_lowercase();
-        if key.is_empty() || BUILTINS.iter().any(|&(builtin, _)| builtin == key) {
+        if key.is_empty()
+            || BUILTINS
+                .iter()
+                .any(|&(builtin, _)| builtin.eq_ignore_ascii_case(&key))
+        {
             return;
         }
 
@@ -265,11 +276,41 @@ impl Administration {
         true
     }
 
+    pub(super) fn server_notice(&self, text: &str) {
+        print!("{text}");
+        self.console
+            .record(&self.references, "trace", text.as_bytes());
+    }
+
     fn diagnostic(&self, text: &str) {
         if !self.capture_print(text) {
             eprint!("{text}");
             self.console
                 .record(&self.references, "cmd", text.as_bytes());
+        }
+    }
+
+    fn object_id_dump(&self) {
+        let (global, clients) = self
+            .world
+            .as_ref()
+            .map(ScriptWorld::object_id_counts)
+            .unwrap_or_default();
+        let mut lines = vec![format!("^2GLOBAL: {}^7\n", object_id_summary(&global))];
+        if let Some(sessions) = &self.sessions {
+            for (id, name) in sessions.connected_players() {
+                let summary =
+                    object_id_summary(clients.get(&id).unwrap_or(&ObjectIdCounts::default()));
+                lines.push(format!("{name}^7: {summary}\n"));
+            }
+        }
+        lines.push("---------------- END OBJECT ID DUMP ----------------\n".to_owned());
+        for line in lines {
+            if !self.capture_print(&line) {
+                print!("{line}");
+                self.console
+                    .record(&self.references, "net", line.as_bytes());
+            }
         }
     }
 
@@ -320,7 +361,10 @@ impl Administration {
 
         let args: Vec<_> = input.args.iter().map(String::as_str).collect();
         let ConsoleInput { name, raw, .. } = &input;
-        let builtin = BUILTINS.iter().any(|&(builtin, _)| builtin == name);
+        let mut arities = BUILTINS
+            .iter()
+            .filter(|&&(builtin, _)| builtin.eq_ignore_ascii_case(name));
+        let builtin = arities.clone().next().is_some();
         let handler = self
             .registered
             .borrow()
@@ -339,16 +383,9 @@ impl Administration {
             self.diagnostic(&format!("Access denied for command {name}.\n"));
             return;
         }
-        if builtin
-            && !BUILTINS.iter().any(|&(builtin, arity)| {
-                builtin == name && usize::try_from(arity).ok() == Some(args.len())
-            })
+        if let Some(&(_, wanted)) = arities.clone().next()
+            && !arities.any(|&(_, arity)| usize::try_from(arity).ok() == Some(args.len()))
         {
-            let wanted = BUILTINS
-                .iter()
-                .find(|&(builtin, _)| builtin == name)
-                .expect("builtin")
-                .1;
             self.diagnostic(&format!(
                 "Argument count mismatch (passed {}, wanted {wanted})\n",
                 args.len()
@@ -376,6 +413,22 @@ impl Administration {
                     StartupState::write(&self.state).set_game_event_blocked(event, blocked);
                 }
             }
+            ("onesync_cleararea", [_, _, _, _]) => {
+                let mut bounds = [0.0; 4];
+                for (index, (coordinate, input)) in bounds.iter_mut().zip(args).enumerate() {
+                    let Some(value) = super::natives::convars::parse_float(input.as_bytes()) else {
+                        self.diagnostic(&format!(
+                            "Could not convert argument {index} ({input}) to float\n"
+                        ));
+                        return;
+                    };
+                    *coordinate = value;
+                }
+                if let Some(world) = &self.world {
+                    world.clear_area(bounds);
+                }
+            }
+            ("onesync_showobjectids", []) => self.object_id_dump(),
             ("profiler", arguments) => {
                 let report = {
                     let mut state = StartupState::write(&self.state);
@@ -539,8 +592,62 @@ impl Administration {
     }
 }
 
+fn object_id_summary(counts: &ObjectIdCounts) -> String {
+    let ObjectIdCounts { used, sent } = *counts;
+    let percent = if sent == 0 && used == 0 {
+        "nan".to_owned()
+    } else {
+        format!("{:.2}", (used as f32 / sent as f32) * 100.0)
+    };
+    format!("{used}/{sent} object IDs used/sent ({percent} percent)")
+}
+
 pub(super) fn invalid_argument(hash: u32, position: usize) -> Error {
     Error::runtime(format!(
         "native {hash:016x}: Argument at index {position} was null."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::ServerConfig, server::SpawnKind};
+
+    #[test]
+    fn console_dispatches_both_onesync_commands_and_validates_rectangle_arguments() {
+        let world = ScriptWorld::default();
+        world
+            .spawn(
+                1,
+                SpawnKind::Object { dynamic: true },
+                [1.0, 2.0, 0.0, 0.0],
+                0,
+            )
+            .unwrap();
+        let admin = Administration::new(
+            StartupState::new(&ServerConfig::default()),
+            None,
+            Some(world),
+            Rc::default(),
+            Rc::default(),
+        );
+        let run = |command| {
+            admin.player_output.replace(Some(String::new()));
+            admin.terminal(ConsoleInput::single(command).unwrap());
+            admin.player_output.take().unwrap()
+        };
+        assert_eq!(
+            run("onesync_showObjectIds"),
+            "^2GLOBAL: 1/1 object IDs used/sent (100.00 percent)^7\n---------------- END OBJECT ID DUMP ----------------\n"
+        );
+        assert_eq!(
+            run("onesync_clearArea 1 2 3"),
+            "Argument count mismatch (passed 3, wanted 4)\n"
+        );
+        assert_eq!(
+            run("onesync_clearArea 1 unwanted 3 4"),
+            "Could not convert argument 1 (unwanted) to float\n"
+        );
+        assert_eq!(run("ONESYNC_CLEARAREA 1 2 3 4"), "");
+    }
 }

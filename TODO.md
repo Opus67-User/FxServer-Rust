@@ -24,6 +24,17 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 | `citizen:server:state:fivesv`, `citizen:server:state:rdr3sv`, `voip-server:mumble` | [OneSync](src/server/onesync/mod.rs), [replication](src/server/onesync/replication.rs), [voice](src/server/voice.rs) | Big mode, positive acknowledgments, RDR3 state and audible voice delivery. |
 | `citizen:server:monitor`, `citizen:server:fxdk`, `citizen:server:gui`, `citizen:devtools` | [Startup](src/main.rs), [metrics](src/metrics.rs), [profiler](src/profiler.rs), [watchdog](src/watchdog.rs) | txAdmin child lifecycle, SDK IPC, GUI and profiling coverage. |
 
+### Additional server contracts from the source audit
+
+The Rust implementation and its [local regression cases](DONE.md#server-contract-regressions) cover the seven source findings. The following comparisons against [FXServer 38781][upstream] remain open.
+
+- [ ] Compare live `getEndpoints` replies for an empty list, one address, and multiple addresses before and after a configuration change using the same token. Compare adjacent request sizes around `sv_maxClientEndpointRequestSize` and a limit change during an upload. [Stock endpoint selection][upstream-connect] · [Rust HTTP tests](tests/native_startup.rs)
+- [ ] Complete signed admission and verify provider decisions with authorized linked and unlinked accounts. LAN policy currently uses the peer IP. Non-LAN admission rejects tickets until a trusted verifier and server identity are available. [Stock provider handling][upstream-connect] · [Rust admission](src/server/client.rs)
+- [ ] Compare global lockdown and explicit inactive/strict bucket overrides using the same client-created entity. [Stock clone admission][upstream-onesync] · [Rust clone checks](src/server/onesync/replication.rs)
+- [ ] Compare distant occupied vehicle visibility, moving-object update intervals, ordinary scope exit and stale-owner migration with two GTA clients. Record the four replication settings, capture times and owner on both runtimes. [Stock replication][upstream-onesync] · [Rust replication](src/server/onesync/replication.rs)
+- [ ] Compare rectangle-edge removals and global/per-client used and sent ID counts before and after removal, including empty-pool console output on Windows. [Stock commands][upstream-onesync] · [Rust commands](src/scripting/administration.rs)
+- [ ] With issued registration credentials, compare the Lua success event, host convar and matching notices with a registered stock server. Track public directory visibility separately in the listing task. [Stock registration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerNucleusMock.cpp) · [Rust registration](src/server/registration.rs)
+
 ### Resource hosts, built-ins and persistence
 
 - [ ] Run JavaScript shared and server scripts through a Node resource host. Compare module resolution, Node version selection, tick callbacks, native calls, events and exports across JS and Lua. Stop and restart the provider while callbacks are pending. Rust currently rejects JS at resource startup. [Host comparison](docs/native-compatibility.md#script-host-coverage) · [Rust lifecycle](src/scripting/lifecycle.rs)

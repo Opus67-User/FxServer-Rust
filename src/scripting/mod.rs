@@ -234,6 +234,7 @@ impl ScriptResources {
         let admin = Rc::new(administration::Administration::new(
             state,
             sessions.clone(),
+            world.clone(),
             Rc::clone(&references),
             Rc::clone(&convar_listeners),
         ));

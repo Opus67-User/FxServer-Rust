@@ -7,11 +7,14 @@ use std::{
 use tokio::sync::Notify;
 
 use super::{
-    control::ObjectIds,
+    control::{ObjectIds, SERVER_OBJECT_SLOT},
     state_bags::{BagId, BagUpdate, Bags, SentBags, ingress::StateBagPacket},
 };
 
-use crate::server::script_events::MAX_BLIP_ENTRIES;
+use crate::{
+    config::{EntityLockdown, SharedStartupState, StartupState},
+    server::script_events::MAX_BLIP_ENTRIES,
+};
 
 const FIRST_HANDLE: i32 = 0x2_0000;
 const MAX_PENDING_EVENTS: usize = 8192;
@@ -27,10 +30,17 @@ pub(super) const BOAT_TYPE: u8 = 2;
 pub(crate) struct ScriptWorld(Arc<SharedWorld>);
 
 #[derive(Default)]
+pub(crate) struct ObjectIdCounts {
+    pub(crate) used: usize,
+    pub(crate) sent: usize,
+}
+
+#[derive(Default)]
 struct SharedWorld {
     data: Mutex<World>,
     changed: Notify,
     objects: Arc<Mutex<ObjectIds>>,
+    config: Option<SharedStartupState>,
 }
 
 pub(super) struct World {
@@ -46,7 +56,7 @@ pub(super) struct World {
     next_uniqifier: u16,
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
-    lockdown: BTreeMap<i32, Lockdown>,
+    lockdown: BTreeMap<i32, EntityLockdown>,
     events: VecDeque<WorldEvent>,
     pending_client_bag_writes: usize,
     next_player_generation: u64,
@@ -79,13 +89,6 @@ impl Default for World {
             bags: Bags::default(),
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum Lockdown {
-    Strict,
-    Relaxed,
-    NoDummy,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -626,6 +629,18 @@ impl World {
         }
     }
 
+    fn request_entity_deletion(&mut self, handle: i32) {
+        if let Some(id) = self.handles.get(&handle).copied()
+            && let Some(entity) = self.entities.get_mut(&id)
+            && !entity.player
+            && entity.state != CloneState::Removed
+            && !entity.script_delete_requested
+        {
+            entity.script_delete_requested = true;
+            self.pending_script_deletions.push(handle);
+        }
+    }
+
     fn mark_removed(&mut self, object_id: u16) {
         let Some(entity) = self.entities.get_mut(&object_id) else {
             return;
@@ -722,16 +737,24 @@ impl World {
         }
     }
 
-    pub(super) fn control_requests_locked(&self, bucket: i32) -> bool {
+    fn entity_lockdown(&self, bucket: i32, default: EntityLockdown) -> EntityLockdown {
+        self.lockdown.get(&bucket).copied().unwrap_or(default)
+    }
+
+    fn control_requests_locked(&self, bucket: i32, default: EntityLockdown) -> bool {
         self.disabled_population.contains(&bucket)
-            || matches!(self.lockdown.get(&bucket), Some(Lockdown::Strict))
+            || self.entity_lockdown(bucket, default) == EntityLockdown::Strict
     }
 }
 
 impl ScriptWorld {
-    pub(super) fn with_object_ids(objects: Arc<Mutex<ObjectIds>>) -> Self {
+    pub(super) fn with_object_ids(
+        objects: Arc<Mutex<ObjectIds>>,
+        config: SharedStartupState,
+    ) -> Self {
         Self(Arc::new(SharedWorld {
             objects,
+            config: Some(config),
             ..SharedWorld::default()
         }))
     }
@@ -1002,15 +1025,51 @@ impl ScriptWorld {
 
     pub(crate) fn request_entity_deletion(&self, handle: i32) {
         let mut world = self.read();
-        if let Some(id) = world.handles.get(&handle).copied()
-            && let Some(entity) = world.entities.get_mut(&id)
-            && !entity.player
-            && entity.state != CloneState::Removed
-            && !entity.script_delete_requested
-        {
-            entity.script_delete_requested = true;
-            world.pending_script_deletions.push(handle);
+        world.request_entity_deletion(handle);
+    }
+
+    pub(crate) fn clear_area(&self, [x1, y1, x2, y2]: [f32; 4]) {
+        let mut world = self.read();
+        let matches: Vec<_> = world
+            .entities
+            .values()
+            .filter(|entity| !entity.player && entity.state != CloneState::Removed)
+            .filter_map(|entity| {
+                let [x, y, _] = world.entity_position(entity);
+                (x >= x1 && y >= y1 && x < x2 && y < y2).then_some(entity.handle)
+            })
+            .collect();
+        for handle in matches {
+            world.request_entity_deletion(handle);
         }
+    }
+
+    pub(crate) fn object_id_counts(&self) -> (ObjectIdCounts, BTreeMap<u16, ObjectIdCounts>) {
+        let world = self.read();
+        let objects = self.0.objects.lock().expect("OneSync object ID lock");
+        let mut global = ObjectIdCounts {
+            used: world.entities.len(),
+            sent: 0,
+        };
+        let mut clients: BTreeMap<u16, ObjectIdCounts> = BTreeMap::new();
+        for (id, reservation) in objects.reservations() {
+            let entity = world.entities.get(&id);
+            let owner = if reservation == SERVER_OBJECT_SLOT {
+                let Some(entity) = entity else {
+                    continue;
+                };
+                entity.owner
+            } else {
+                reservation
+            };
+            global.sent += 1;
+            if owner != 0 {
+                let counts = clients.entry(owner).or_default();
+                counts.sent += 1;
+                counts.used += usize::from(entity.is_some());
+            }
+        }
+        (global, clients)
     }
 
     pub(crate) fn delete_train(&self, handle: i32) {
@@ -1096,6 +1155,7 @@ impl ScriptWorld {
         id: u16,
         filter: RequestControlFilter,
         settle_ms: i32,
+        lockdown: EntityLockdown,
     ) -> bool {
         let world = self.read();
         let Some(entity) = world.entities.get(&id) else {
@@ -1110,7 +1170,7 @@ impl ScriptWorld {
         if entity.ignores_control_filter {
             return true;
         }
-        if world.control_requests_locked(entity.bucket) {
+        if world.control_requests_locked(entity.bucket, lockdown) {
             return false;
         }
         let player_occupied = is_vehicle(entity.net_type)
@@ -1157,6 +1217,13 @@ impl ScriptWorld {
         creation_token: u32,
         data: EntityData,
     ) -> Result<(), EntityAdmissionError> {
+        let default_lockdown = self
+            .0
+            .config
+            .as_ref()
+            .map_or_else(EntityLockdown::default, |config| {
+                StartupState::read(config).entity_lockdown()
+            });
         let mut world = self.read();
         if world.events.len() >= MAX_PENDING_EVENTS {
             return Err(EntityAdmissionError::Unavailable);
@@ -1170,9 +1237,9 @@ impl ScriptWorld {
             .filter(|pending| pending.expires > Instant::now());
         let player = entity_type == 11;
         if !player && reserved.is_none() {
-            match world.lockdown.get(&bucket) {
-                Some(Lockdown::Strict) => return Err(EntityAdmissionError::Lockdown),
-                Some(Lockdown::Relaxed) if !(1..=5).contains(&data.population) => {
+            match world.entity_lockdown(bucket, default_lockdown) {
+                EntityLockdown::Strict => return Err(EntityAdmissionError::Lockdown),
+                EntityLockdown::Relaxed if !(1..=5).contains(&data.population) => {
                     return Err(EntityAdmissionError::Lockdown);
                 }
                 _ => {}
@@ -1760,23 +1827,86 @@ impl ScriptWorld {
     }
 
     pub(crate) fn set_lockdown(&self, bucket: i32, mode: &[u8]) {
-        let mode = match mode {
-            b"strict" => Lockdown::Strict,
-            b"relaxed" => Lockdown::Relaxed,
-            b"no_dummy" => Lockdown::NoDummy,
-            b"inactive" => {
-                self.read().lockdown.remove(&bucket);
-                return;
-            }
-            _ => return,
-        };
-        self.read().lockdown.insert(bucket, mode);
+        if let Some(mode) = EntityLockdown::from_bucket_mode(mode) {
+            self.read().lockdown.insert(bucket, mode);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_area_preserves_players_and_excludes_upper_edges() {
+        let world = ScriptWorld::default();
+        world.add_player(1);
+        for (id, kind, position) in [
+            (1, 11, [1.0, 2.0, 0.0]),
+            (2, 5, [1.0, 2.5, 0.0]),
+            (3, 5, [1.5, 2.0, 100.0]),
+            (4, 5, [3.0, 2.5, 0.0]),
+            (5, 5, [1.5, 4.0, 0.0]),
+            (6, 5, [0.5, 3.0, 0.0]),
+            (7, 5, [2.0, 3.0, 0.0]),
+        ] {
+            let data = EntityData {
+                coordinates: Coordinates {
+                    has_position: true,
+                    position,
+                    seat: None,
+                },
+                ..EntityData::default()
+            };
+            world.add_entity(id, 1, kind, 0, data).unwrap();
+            let entity = world.entity_for_object(id).unwrap();
+            assert!(world.resolve_creation(entity.handle, true));
+        }
+        assert_eq!(
+            world.set_entity_bucket(world.entity_for_object(7).unwrap().handle, 2),
+            Some(0)
+        );
+
+        world.clear_area([1.0, 2.0, 3.0, 4.0]);
+        world.clear_area([1.0, 2.0, 3.0, 4.0]);
+        let mut removed = world.take_script_removals();
+        removed.sort_unstable();
+        assert_eq!(removed, [2, 3, 7]);
+    }
+
+    #[test]
+    fn object_id_dump_tracks_grants_client_clones_and_server_slots() {
+        let world = ScriptWorld::default();
+        world.add_player(1);
+        world.add_player(2);
+        let objects = world.object_ids();
+        let mut ids = objects.lock().unwrap();
+        ids.grant(1, 3, |_| false);
+        ids.grant(2, 2, |_| false);
+        drop(ids);
+
+        let snapshot = || {
+            let (global, clients) = world.object_id_counts();
+            let pair = |counts: &ObjectIdCounts| (counts.used, counts.sent);
+            (pair(&global), pair(&clients[&1]), pair(&clients[&2]))
+        };
+        assert_eq!(snapshot(), ((0, 5), (0, 3), (0, 2)));
+
+        world.add_entity(1, 1, 5, 0, EntityData::default()).unwrap();
+        assert_eq!(snapshot(), ((1, 5), (1, 3), (0, 2)));
+        world.remove_entity(1);
+        assert_eq!(snapshot(), ((0, 5), (0, 3), (0, 2)));
+
+        let handle = world
+            .spawn(1, SpawnKind::Object { dynamic: true }, [0.0; 4], 0)
+            .unwrap();
+        let id = world.entity_for_handle(handle).unwrap().object_id;
+        assert_eq!(snapshot(), ((1, 6), (0, 3), (0, 2)));
+        world.transfer_entity(id, 2);
+        assert_eq!(snapshot(), ((1, 6), (0, 3), (1, 3)));
+        world.remove_entity(id);
+        assert_eq!(snapshot(), ((0, 5), (0, 3), (0, 2)));
+    }
 
     #[test]
     fn control_request_policy_tracks_occupants_settlement_and_entity_lifetime() {
@@ -1802,11 +1932,25 @@ mod tests {
             let entity = world.entity_for_object(id).unwrap();
             assert!(world.resolve_creation(entity.handle, true));
         }
-        let allows = |id, filter, settle| world.allows_control_request(2, id, filter, settle);
+        let allows = |id, filter, settle| {
+            world.allows_control_request(2, id, filter, settle, EntityLockdown::Inactive)
+        };
         assert!(allows(3, RequestControlFilter::SettledPlayer, i32::MAX));
         assert!(!allows(3, RequestControlFilter::SettledPlayer, 0));
         assert!(!allows(3, RequestControlFilter::Player, 0));
         assert!(allows(4, RequestControlFilter::Player, 0));
+        let allows_under_global_strict = || {
+            world.allows_control_request(
+                2,
+                4,
+                RequestControlFilter::Player,
+                0,
+                EntityLockdown::Strict,
+            )
+        };
+        assert!(!allows_under_global_strict());
+        world.set_lockdown(0, b"inactive");
+        assert!(allows_under_global_strict());
         world.set_population(0, false);
         assert!(!allows(4, RequestControlFilter::Player, 0));
         let handle = world.entity_for_object(3).unwrap().handle;

@@ -5,6 +5,7 @@ mod endpoints;
 mod latent_events;
 mod listing;
 mod onesync;
+pub(crate) mod registration;
 pub(crate) mod resource_http;
 mod script_events;
 mod sessions;
@@ -22,8 +23,8 @@ use std::{
 
 pub(crate) use client_resources::CustomResources;
 pub(crate) use onesync::{
-    ClientStateBagWrite, OrphanMode, PlayerModifiers, PlayerProtection, PlayerWanted, ScriptEntity,
-    ScriptWorld, SpawnKind, WorldEvent,
+    ClientStateBagWrite, ObjectIdCounts, OrphanMode, PlayerModifiers, PlayerProtection,
+    PlayerWanted, ScriptEntity, ScriptWorld, SpawnKind, WorldEvent,
 };
 pub(crate) use script_events::{
     BLIP_HANDLE_BASE, BlipOperation, BlipRpc, ClientEvent, ConnectionNotice, ConnectionRequest,
@@ -125,6 +126,18 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         .first()
         .map(TcpListener::local_addr)
         .transpose()?;
+    if let Some((registration, address)) = registration::Registration::configured().zip(primary_tcp)
+    {
+        let registration_shutdown = shutdown.subscribe();
+        let state = state.clone();
+        let events = incoming.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = registration.run(address.port(), state, events) => {}
+                () = wait_for_shutdown(registration_shutdown) => {}
+            }
+        });
+    }
     if let Some(listing) = listing {
         let listing_status = resource_status.listing_snapshot();
         let listing_state = state.clone();

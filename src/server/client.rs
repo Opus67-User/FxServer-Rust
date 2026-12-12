@@ -27,7 +27,6 @@ use super::{
     sessions::{ConnectingPlayerGuard, Sessions},
 };
 
-const MAX_REQUEST_BYTES: usize = 100 * 1024;
 const TOKEN_HEADER: &str = "x-citizenfx-token";
 const SESSION_UNAVAILABLE: &str =
     "FxServer-Rust detected your FiveM client, but game sessions are not available yet.";
@@ -83,7 +82,8 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
         .get::<mpsc::Sender<IncomingEvent>>()
         .cloned();
     let config_token = request.headers().get(TOKEN_HEADER).cloned();
-    let Ok(body) = to_bytes(request.into_body(), MAX_REQUEST_BYTES).await else {
+    let limit = StartupState::read(&state.startup).max_client_endpoint_request_size();
+    let Ok(body) = to_bytes(request.into_body(), limit).await else {
         return error("POST data too big").to_string().into_response();
     };
 
@@ -113,7 +113,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                     Some((sessions, ConnectInfo(peer)))
                         if sessions.authorizes_http(peer.ip(), token) =>
                     {
-                        json!([])
+                        configured_endpoints(&StartupState::read(&state.startup))
                     }
                     _ => Value::Bool(false),
                 },
@@ -145,6 +145,26 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
         Some(_) => (error("invalid method"), ""),
     };
     format!("{value}{line_ending}").into_response()
+}
+
+fn configured_endpoints(state: &StartupState) -> Value {
+    let endpoints = String::from_utf8_lossy(state.client_endpoints());
+    let whitespace = |character: char| matches!(character, '\u{0009}'..='\u{000d}' | ' ');
+    let addresses = endpoints
+        .starts_with(whitespace)
+        .then_some("")
+        .into_iter()
+        .chain(
+            endpoints
+                .split(whitespace)
+                .filter(|address| !address.is_empty()),
+        )
+        .chain(endpoints.ends_with(whitespace).then_some(""));
+    Value::Array(
+        addresses
+            .map(|address| Value::String(address.into()))
+            .collect(),
+    )
 }
 
 fn submit_card(
@@ -336,6 +356,14 @@ fn parse_connection(
     }
 
     let state = StartupState::read(startup);
+    if state.convar(b"sv_lan") != Some(b"true") {
+        return Err(if field(fields, "cfxTicket2").is_none() {
+            "No authentication ticket was specified.".into()
+        } else {
+            "Signed Cfx.re admission is unavailable on this server.".into()
+        });
+    }
+    check_provider_policy(&state, &["ip"])?;
     Ok(Admission {
         script_hook_allowed: state.convar(b"sv_scripthookallowed") == Some(b"true"),
         pure_level: state
@@ -351,6 +379,33 @@ fn parse_connection(
         game: game.to_owned(),
         onesync,
     })
+}
+
+fn check_provider_policy(state: &StartupState, verified_providers: &[&str]) -> Result<(), String> {
+    if state.convar(b"sv_enforcesteamauth") == Some(b"true")
+        && !verified_providers.contains(&"steam")
+    {
+        return Err("No linked Steam account was found while this server requires one. Please try restarting your game.".into());
+    }
+
+    let (min_trust, max_variance) = state.auth_thresholds();
+    let (trust, variance) = verified_providers
+        .iter()
+        .filter_map(|provider| match *provider {
+            "ip" => Some((5, 5)),
+            "license" | "steam" => Some((5, 1)),
+            _ => None,
+        })
+        .fold(
+            (i32::MIN, i32::MAX),
+            |(trust, variance), (other_trust, other_variance)| {
+                (trust.max(other_trust), variance.min(other_variance))
+            },
+        );
+    if trust < min_trust || variance > max_variance {
+        return Err("You can not join this server due to your identifiers being insufficient. Please try starting Steam or another identity provider and try again.".into());
+    }
+    Ok(())
 }
 
 impl Admission {
@@ -446,4 +501,29 @@ fn protocol(value: &str) -> i32 {
                 .saturating_add(i32::from(digit - b'0'))
         })
         .saturating_mul(sign)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ServerConfig;
+
+    #[test]
+    fn scores_only_recognized_verified_providers() {
+        let state = StartupState::new(&ServerConfig::default());
+        let mut state = StartupState::write(&state);
+        assert!(check_provider_policy(&state, &[]).is_err());
+        assert!(check_provider_policy(&state, &["fivem", "discord"]).is_err());
+        assert!(check_provider_policy(&state, &["ip"]).is_ok());
+
+        state.set_convar(b"sv_authMinTrust", b"5");
+        state.set_convar(b"sv_authMaxVariance", b"1");
+        assert!(check_provider_policy(&state, &["ip", "fivem"]).is_err());
+        assert!(check_provider_policy(&state, &["ip", "license"]).is_ok());
+        assert!(check_provider_policy(&state, &["ip", "steam"]).is_ok());
+
+        state.set_convar(b"sv_enforceSteamAuth", b"true");
+        assert!(check_provider_policy(&state, &["ip", "license"]).is_err());
+        assert!(check_provider_policy(&state, &["ip", "license", "steam"]).is_ok());
+    }
 }

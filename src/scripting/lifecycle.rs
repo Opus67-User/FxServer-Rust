@@ -10,11 +10,14 @@ use anyhow::{Context, Result, ensure};
 use tokio::sync::mpsc;
 
 use crate::{
-    config::{ConsoleInput, ResourceCommand, ServerConfig, SharedStartupState, StartupCommand},
+    config::{
+        ConsoleInput, ResourceCommand, ServerConfig, SharedStartupState, StartupCommand,
+        StartupState,
+    },
     resources::ResourceCatalog,
     server::{
         CustomResources, IncomingEvent, PlayerDrop, PlayerSnapshot, ScriptWorld, ServerEvent,
-        Sessions, WorldEvent,
+        Sessions, WorldEvent, registration::notices,
     },
 };
 
@@ -202,6 +205,41 @@ impl ScriptRuntime {
         self.registry.client_packages.borrow().clone()
     }
 
+    fn nucleus_connected(&self, host: &str) {
+        {
+            let mut state = StartupState::write(&self.state);
+            if state.convar(b"web_baseUrl").is_none() {
+                state.set_convar(b"web_baseUrl", host.as_bytes());
+            }
+        }
+        let url = format!("https://{host}/");
+        if let Err(error) = self
+            .registry
+            .events
+            .trigger_resource(b"_cfx_internal:nucleusConnected", &url)
+        {
+            eprintln!("Could not dispatch registration event: {error:#}");
+        }
+    }
+
+    fn server_notices(&self, bytes: &[u8]) {
+        let result = notices::process(
+            bytes,
+            &self.state,
+            |name| {
+                self.registry
+                    .exact(name)
+                    .is_some_and(|resource| resource.status.state.get() == ResourceState::Started)
+            },
+            |message| self.registry.admin.server_notice(message),
+        );
+        if let Err(error) = result {
+            self.registry
+                .admin
+                .server_notice(&format!("Notice error: {error}\n"));
+        }
+    }
+
     pub(crate) fn player_dropped(&self, notice: PlayerDrop) {
         self.lifecycle.reset_budgets();
         if let Some(source) = notice.source() {
@@ -304,6 +342,8 @@ impl ScriptRuntime {
                             }
                             IncomingEvent::Connecting(request) => self.registry.events.trigger_connecting(request),
                             IncomingEvent::Resource(event) => self.registry.events.trigger_network(&event),
+                            IncomingEvent::NucleusConnected(host) => self.nucleus_connected(&host),
+                            IncomingEvent::ServerNotices(bytes) => self.server_notices(&bytes),
                             IncomingEvent::Game { name, arguments, relay } => {
                                 if relay.source.id().is_some()
                                     && self.registry.events.trigger_game(name, &arguments)
