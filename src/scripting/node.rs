@@ -68,6 +68,41 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
     Ok(())
 }
 
+fn ox_lib_modules(root: &Path) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut modules = std::collections::BTreeMap::new();
+    let mut bundle = Vec::new();
+    for file in [
+        "Entity-EyEvSWOK.js",
+        "Ped-y3ROqPc4.js",
+        "callback-Ii_aLvpi.js",
+        "remote-class-D9jSi8j1.js",
+        "server.js",
+        "streaming-Cuw7nJ2T.js",
+        "utils-FqvtmpKf.js",
+    ] {
+        let path = resolve_file(root, &root.join("dist/server").join(file))?;
+        let source = read_source(&path, "ox_lib module", 256 * 1024)?;
+        bundle.extend_from_slice(file.as_bytes());
+        bundle.push(0);
+        bundle.extend_from_slice(&source);
+        bundle.push(0);
+        modules.insert(format!("./{file}"), String::from_utf8(source)?);
+    }
+    ensure!(
+        script_digest(&bundle)
+            == "953af732d188b2d1095b0756e2799e5e52916f83bee04cdc8f32325d9b4b9d4f",
+        "Expected the original ox_lib 3.43.2 server modules"
+    );
+    let schema = resolve_file(root, &root.join("resource/db.sql"))?;
+    let sql = read_source(&schema, "ox_lib schema", 64 * 1024)?;
+    ensure!(
+        script_digest(&sql) == "cc5509a8ff73b2830df92538a69330f3cfcfab3586609dd5da391879f3b2c60e",
+        "Expected the original ox_lib 3.43.2 database schema"
+    );
+    modules.insert("resource/db.sql".into(), String::from_utf8(sql)?);
+    Ok(modules)
+}
+
 pub(super) struct Runtime<'a> {
     pub(super) database_url: Option<&'a str>,
     pub(super) default: &'a Path,
@@ -129,9 +164,22 @@ pub(super) fn start(
     } else {
         digest
     };
-    let mut modules = std::collections::BTreeMap::new();
+    let library = name == "ox_lib"
+        && scripts.len() == 1
+        && scripts[0].0.replace('\\', "/") == "dist/dummy.js"
+        && scripts[0].1.trim() == r#"require("./dist/server/server.js");"#;
+    let mut modules = if library {
+        ensure!(digest.is_none(), "ox_lib uses its own module pins");
+        ox_lib_modules(&definition.root)?
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let declarations = definition.metadata.entries(b"node_module");
-    let discover = declarations.is_empty() && !scripts.is_empty() && digest.is_none();
+    ensure!(
+        !library || declarations.is_empty(),
+        "ox_lib cannot load extra modules"
+    );
+    let discover = !library && declarations.is_empty() && !scripts.is_empty() && digest.is_none();
     let mut patterns = declarations
         .iter()
         .map(|value| std::str::from_utf8(value).context("invalid Node module path"))
@@ -246,7 +294,27 @@ pub(super) fn start(
         std::env::var_os("SystemRoot").context("missing Windows system root")?,
     );
     command.args(["--permission", "--max-old-space-size=64", "--no-addons"]);
-    let runner = if database {
+    let runner = if library {
+        let root = &definition.root;
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let path = root.join(format!("ox.db{suffix}"));
+            match path.symlink_metadata() {
+                Ok(metadata) => ensure!(
+                    metadata.is_file() && resolve_file(root, &path)? == path,
+                    "Unsafe ox_lib database file"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        command.current_dir(root).args([
+            "--experimental-vm-modules",
+            "--disable-warning=ExperimentalWarning",
+            "--allow-fs-read=ox.db",
+            "--allow-fs-write=ox.db",
+        ]);
+        concat!(include_str!("oxlib.js"), include_str!("node.js"))
+    } else if database {
         command.arg("--allow-net");
         concat!(
             include_str!("local_database.js"),
@@ -312,7 +380,7 @@ pub(super) fn start(
             }
         }
     })?;
-    if core {
+    if core || library {
         host.initial = Some(input);
     } else {
         host.registrations = Some(

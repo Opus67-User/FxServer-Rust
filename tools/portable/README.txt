@@ -1,4 +1,4 @@
-FxServer-Rust • Windows x64 • 0.1.0 preview 4
+FxServer-Rust • Windows x64 • 0.1.0 preview 5
 
 Extract the entire ZIP into a new writable directory. Use one launcher at a time.
 No Rust, Cargo, Visual Studio or separate Node installation is needed for this preset.
@@ -28,6 +28,9 @@ EXTERNAL TXADMIN PROFILE
   Use 127.0.0.1 for both endpoint_add_tcp and endpoint_add_udp.
   Without server.toml the portable host supplies OneSync, voice and monitor.
   For SQL use the reviewed OxMySQL 2.14.4 release and a local test schema.
+  For ESX with ox_lib 3.43.2 keep the original dist folder and db.sql.
+  Name the bundled cfxlua-require folder require and start it before ox_lib.
+  Back up ox_lib/ox.db and its sidecar files before changing resources.
   For Ox Core 1.5.14 use MariaDB 11.4+ with the original install.sql,
   OxMySQL 2.14.4 and ox_lib 3.36.4. Use only a disposable local schema.
   Ox Core uses a shared LAN development identity. Use one client at a time.

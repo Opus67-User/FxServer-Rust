@@ -180,6 +180,9 @@ fn dashboard(root: &Path) -> Result<()> {
     let runtime = root.join("txRuntime");
     let host = runtime.join("txAdmin.exe");
     if !runtime.try_exists()? {
+        println!(
+            "Installing the official FXServer 38781 runtime for the txAdmin dashboard in txRuntime. The game server runs on Rust."
+        );
         let stage = tempfile::tempdir_in(root)?;
         unpack(
             "https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z",

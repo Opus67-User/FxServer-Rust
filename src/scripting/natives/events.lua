@@ -48,4 +48,12 @@ local function deliver(name, args, count)
     end
 end
 
-return add, remove, deliver, net
+local function resolve_export(owner, name)
+    local result
+    deliver('__cfx_export_' .. owner .. '_' .. name, {function(callback)
+        if kind(callback) == 'function' then result = callback end
+    end}, 1)
+    return result
+end
+
+return add, remove, deliver, net, resolve_export
