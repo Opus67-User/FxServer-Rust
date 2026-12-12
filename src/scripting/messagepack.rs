@@ -1,11 +1,18 @@
+pub(super) mod packer;
+
 use std::io::{self, Write};
 
 use mlua::{Error, Lua, MultiValue, Table, Value};
 use rmp::{Marker, encode};
 
+use super::msgpack::{
+    self, extensions,
+    options::{Arrays, Numbers, Options, Strings},
+};
 use super::natives::{references, vectors::Vector};
 
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
+const INCOMPLETE: &str = "msgpack format data is incomplete";
 const MAX_DEPTH: usize = 32;
 const RESOURCE_TABLE_DEPTH: usize = 16;
 const FUNCTION_REF: i8 = 10;
@@ -15,7 +22,7 @@ const LOCAL_FUNCTION_REF: i8 = 11;
 struct Writer<'a> {
     bytes: Vec<u8>,
     lua: Option<&'a Lua>,
-    resource_pack: bool,
+    resource: Option<Options>,
 }
 
 impl Write for Writer<'_> {
@@ -41,10 +48,35 @@ impl Writer<'_> {
         if depth > MAX_DEPTH {
             return Err(invalid_payload());
         }
-        if self.resource_pack && depth >= RESOURCE_TABLE_DEPTH && matches!(value, Value::Table(_)) {
+        if self.resource.is_some()
+            && depth >= RESOURCE_TABLE_DEPTH
+            && matches!(value, Value::Table(_))
+        {
             return encode::write_nil(self).map_err(|_| invalid_payload());
         }
-        if let Some(lua) = self.lua
+        if let (Some(lua), Some(options)) = (self.lua, self.resource) {
+            if let Value::Function(function) = &value
+                && *function == msgpack::null(lua)?
+            {
+                return encode::write_nil(self).map_err(|_| invalid_payload());
+            }
+            if matches!(
+                value,
+                Value::Table(_) | Value::Function(_) | Value::Thread(_) | Value::LightUserData(_)
+            ) || matches!(&value, Value::UserData(data) if !data.is::<Vector>())
+            {
+                if let Some(encoded) = extensions::encode(lua, &value)? {
+                    let bytes = encoded.bytes.as_bytes();
+                    return match encoded.tag {
+                        Some(tag) => self.extension(tag, &bytes),
+                        None => self.write_all(&bytes).map_err(|_| invalid_payload()),
+                    };
+                }
+                if options.ignore_invalid && !value.is_table() {
+                    return encode::write_nil(self).map_err(|_| invalid_payload());
+                }
+            }
+        } else if let Some(lua) = self.lua
             && let Some(reference) = references::encode_callable(lua, &value)?
         {
             return self.extension(FUNCTION_REF, reference.as_bytes());
@@ -53,31 +85,32 @@ impl Writer<'_> {
             Value::Nil => encode::write_nil(self).map_err(|_| invalid_payload()),
             Value::Boolean(value) => encode::write_bool(self, value).map_err(|_| invalid_payload()),
             Value::Integer(value) => {
-                encode::write_sint(self, value).map_err(|_| invalid_payload())?;
-                Ok(())
+                self.integer(value, self.resource.is_some_and(|o| !o.unsigned))
             }
-            Value::Number(value) => encode::write_f64(self, value).map_err(|_| invalid_payload()),
-            Value::String(value) => {
-                let bytes = value.as_bytes();
-                if bytes.len() > MAX_BYTES {
-                    return Err(invalid_payload());
+            Value::Number(value) => match self.resource.map(|o| o.numbers) {
+                Some(Numbers::Float) => {
+                    encode::write_f32(self, value as f32).map_err(|_| invalid_payload())
                 }
-                if self.resource_pack && (32..=u16::MAX as usize).contains(&bytes.len()) {
-                    self.write_all(&[Marker::Str16.to_u8()])
-                        .and_then(|()| self.write_all(&(bytes.len() as u16).to_be_bytes()))
-                        .map_err(|_| invalid_payload())?;
-                } else {
-                    encode::write_str_len(self, bytes.len() as u32)
-                        .map_err(|_| invalid_payload())?;
+                Some(Numbers::Integer) => {
+                    let integer = self
+                        .lua
+                        .unwrap()
+                        .coerce_integer(Value::Number(value))?
+                        .unwrap_or(0);
+                    self.integer(integer, !self.resource.unwrap().unsigned)
                 }
-                self.write_all(&bytes).map_err(|_| invalid_payload())
-            }
+                _ => encode::write_f64(self, value).map_err(|_| invalid_payload()),
+            },
+            Value::String(value) => self.string(
+                &value.as_bytes(),
+                self.resource.map_or(Strings::Standard, |o| o.strings),
+            ),
             Value::Table(value) => self.table(value, depth + 1),
             Value::UserData(data) if data.is::<Vector>() => {
                 let vector = *data.borrow::<Vector>()?;
                 self.extension(vector.tag(), &vector.bytes())
             }
-            other if self.resource_pack => Err(Error::runtime(format!(
+            other if self.resource.is_some() => Err(Error::runtime(format!(
                 "type <{}> cannot be msgpack'd",
                 other.type_name()
             ))),
@@ -88,33 +121,92 @@ impl Writer<'_> {
         }
     }
 
+    fn integer(&mut self, value: i64, signed: bool) -> mlua::Result<()> {
+        if !signed || value < 128 {
+            encode::write_sint(self, value).map(|_| ())
+        } else if let Ok(value) = i16::try_from(value) {
+            encode::write_i16(self, value)
+        } else if let Ok(value) = i32::try_from(value) {
+            encode::write_i32(self, value)
+        } else {
+            encode::write_i64(self, value)
+        }
+        .map_err(|_| invalid_payload())
+    }
+
+    fn string(&mut self, bytes: &[u8], mode: Strings) -> mlua::Result<()> {
+        if bytes.len() > MAX_BYTES {
+            return Err(invalid_payload());
+        }
+        if mode == Strings::Compat && (32..=u16::MAX as usize).contains(&bytes.len()) {
+            self.write_all(&[Marker::Str16.to_u8()])
+                .and_then(|()| self.write_all(&(bytes.len() as u16).to_be_bytes()))
+                .map_err(|_| invalid_payload())?;
+        } else if mode == Strings::Binary {
+            encode::write_bin_len(self, bytes.len() as u32).map_err(|_| invalid_payload())?;
+        } else {
+            encode::write_str_len(self, bytes.len() as u32).map_err(|_| invalid_payload())?;
+        }
+        self.write_all(bytes).map_err(|_| invalid_payload())
+    }
+
     fn extension(&mut self, tag: i8, bytes: &[u8]) -> mlua::Result<()> {
         encode::write_ext_meta(self, bytes.len() as u32, tag).map_err(|_| invalid_payload())?;
         self.write_all(bytes).map_err(|_| invalid_payload())
     }
 
     fn table(&mut self, table: Table, depth: usize) -> mlua::Result<()> {
-        let boundary = table.raw_len();
         let mut count = 0;
-        let mut is_array = true;
+        let mut indices = 0;
+        let mut declared = 0;
+        let mut length = 0;
+        let mut array = true;
         for pair in table.pairs::<Value, Value>() {
-            let (key, _) = pair?;
+            let (key, value) = pair?;
             count += 1;
-            is_array &=
-                matches!(key, Value::Integer(index) if index > 0 && index as usize <= boundary);
+            match (key, value) {
+                (Value::Integer(index), _) if index > 0 => {
+                    indices += 1;
+                    length = length.max(index as usize);
+                }
+                (Value::String(key), Value::Integer(size))
+                    if self.resource.is_some() && key.as_bytes().as_ref() == b"n" && size > 0 =>
+                {
+                    declared = size as usize;
+                    length = length.max(declared);
+                }
+                _ => array = false,
+            }
         }
-        if count == boundary && is_array {
-            encode::write_array_len(self, count as u32).map_err(|_| invalid_payload())?;
-            for index in 1..=count {
-                self.value(table.raw_get(index)?, depth)?;
-            }
+        let options = self.resource.unwrap_or_default();
+        let dense = length == indices && (length > 0 || options.empty_array);
+        let sparse = options.arrays == Arrays::Sparse
+            && length > indices
+            && (length <= 16 || length <= declared || indices >= length / 2);
+        if array && options.arrays != Arrays::Map && (dense || sparse) {
+            self.array(table, depth, length)
         } else {
-            encode::write_map_len(self, count as u32).map_err(|_| invalid_payload())?;
-            for pair in table.pairs::<Value, Value>() {
-                let (key, value) = pair?;
-                self.value(key, depth)?;
-                self.value(value, depth)?;
-            }
+            self.map(table, depth, count)
+        }
+    }
+
+    fn array(&mut self, table: Table, depth: usize, length: usize) -> mlua::Result<()> {
+        if length > MAX_BYTES - self.bytes.len() {
+            return Err(invalid_payload());
+        }
+        encode::write_array_len(self, length as u32).map_err(|_| invalid_payload())?;
+        for index in 1..=length {
+            self.value(table.raw_get(index)?, depth)?;
+        }
+        Ok(())
+    }
+
+    fn map(&mut self, table: Table, depth: usize, count: usize) -> mlua::Result<()> {
+        encode::write_map_len(self, count as u32).map_err(|_| invalid_payload())?;
+        for pair in table.pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            self.value(key, depth)?;
+            self.value(value, depth)?;
         }
         Ok(())
     }
@@ -142,17 +234,20 @@ fn pack_in(mut writer: Writer<'_>, args: MultiValue) -> mlua::Result<Vec<u8>> {
     Ok(writer.bytes)
 }
 
-pub(super) fn pack_resource(lua: &Lua, args: MultiValue) -> mlua::Result<Vec<u8>> {
-    if args.is_empty() {
+pub(super) fn pack_resource(lua: &Lua, args: MultiValue, array: bool) -> mlua::Result<Vec<u8>> {
+    if !array && args.is_empty() {
         return Err(Error::runtime(
             "bad argument #0 to 'pack' (MessagePack pack needs input)",
         ));
     }
     let mut writer = Writer {
         lua: Some(lua),
-        resource_pack: true,
+        resource: Some(Options::current(lua)),
         ..Writer::default()
     };
+    if array {
+        return pack_in(writer, args);
+    }
     for arg in args {
         writer.value(arg, 0)?;
     }
@@ -164,6 +259,7 @@ enum ReadMode {
     Transfer,
     State,
     Resource,
+    Sentinel,
 }
 
 struct Reader<'a> {
@@ -172,8 +268,12 @@ struct Reader<'a> {
 }
 
 impl ReadMode {
+    fn resource(self) -> bool {
+        matches!(self, Self::Resource | Self::Sentinel)
+    }
+
     fn error(self, message: &'static str) -> Error {
-        if self == Self::Resource {
+        if self.resource() {
             Error::runtime(message)
         } else {
             invalid_payload()
@@ -181,16 +281,25 @@ impl ReadMode {
     }
 
     fn incomplete(self) -> Error {
-        self.error("msgpack format data is incomplete")
+        self.error(INCOMPLETE)
     }
 }
 
-pub(super) fn unpack_resource(lua: &Lua, bytes: &[u8], limit: usize) -> mlua::Result<MultiValue> {
+pub(super) fn unpack_resource(
+    lua: &Lua,
+    bytes: &[u8],
+    limit: usize,
+    next: Option<usize>,
+) -> mlua::Result<MultiValue> {
     const MAX_RESULTS: usize = 4096;
 
     let mut reader = Reader {
         remaining: bytes,
-        mode: ReadMode::Resource,
+        mode: if Options::current(lua).sentinel {
+            ReadMode::Sentinel
+        } else {
+            ReadMode::Resource
+        },
     };
     let mut values = MultiValue::new();
     loop {
@@ -199,8 +308,26 @@ pub(super) fn unpack_resource(lua: &Lua, bytes: &[u8], limit: usize) -> mlua::Re
                 "MessagePack unpack result count exceeds the limit",
             ));
         }
-        values.push_back(reader.value(lua, 0)?);
+        let value = reader.value(lua, 0);
+        if let Some(start) = next
+            && matches!(&value, Err(Error::RuntimeError(message)) if message == INCOMPLETE)
+        {
+            let position = start + bytes.len() - reader.remaining.len();
+            return Ok(MultiValue::from_vec(vec![
+                Value::Integer(-(position as i64)),
+                Value::Nil,
+            ]));
+        }
+        values.push_back(value?);
         if reader.remaining.is_empty() || values.len() == limit {
+            if let Some(start) = next {
+                let position = if reader.remaining.is_empty() {
+                    0
+                } else {
+                    start + bytes.len() - reader.remaining.len()
+                };
+                values.push_front(Value::Integer(position as i64));
+            }
             return Ok(values);
         }
     }
@@ -241,7 +368,7 @@ impl<'a> Reader<'a> {
             Marker::U32 => Value::Integer(i64::from(u32::from_be_bytes(self.fixed()?))),
             Marker::U64 => {
                 let value = u64::from_be_bytes(self.fixed()?);
-                if self.mode == ReadMode::Resource && value > i64::MAX as u64 {
+                if self.mode.resource() && value > i64::MAX as u64 {
                     Value::Number(value as f64)
                 } else {
                     Value::Integer(value as i64)
@@ -306,15 +433,16 @@ impl<'a> Reader<'a> {
     }
 
     fn extension(&mut self, lua: &Lua, length: usize) -> mlua::Result<Value> {
-        let tag = i8::from_be_bytes(self.fixed()?);
-        let payload = self.take(length)?;
+        let bytes = self.take(length.checked_add(1).ok_or_else(invalid_payload)?)?;
+        let tag = bytes[0] as i8;
+        let payload = &bytes[1..];
         match tag {
-            FUNCTION_REF | LOCAL_FUNCTION_REF if self.mode != ReadMode::State => {
+            FUNCTION_REF | LOCAL_FUNCTION_REF if self.mode == ReadMode::Transfer => {
                 references::decode_callable(lua, payload)
             }
             20..=23 => {
                 let vector = Vector::from_bytes(tag, payload).ok_or_else(|| {
-                    if self.mode == ReadMode::Resource {
+                    if self.mode.resource() {
                         let expected = match tag {
                             20 => 8,
                             21 => 12,
@@ -329,7 +457,7 @@ impl<'a> Reader<'a> {
                 })?;
                 lua.create_userdata(vector).map(Value::UserData)
             }
-            _ if self.mode == ReadMode::Resource => lua.create_string(payload).map(Value::String),
+            _ if self.mode.resource() => extensions::decode(lua, tag, payload),
             _ => Err(invalid_payload()),
         }
     }
@@ -338,30 +466,43 @@ impl<'a> Reader<'a> {
         lua.create_string(self.take(length)?).map(Value::String)
     }
 
+    fn entry(&mut self, lua: &Lua, depth: usize) -> mlua::Result<Value> {
+        let value = self.value(lua, depth)?;
+        if self.mode == ReadMode::Sentinel && value.is_nil() {
+            return msgpack::null(lua).map(Value::Function);
+        }
+        Ok(value)
+    }
+
     fn array(&mut self, lua: &Lua, count: usize, depth: usize) -> mlua::Result<Value> {
-        if count > self.remaining.len() {
+        if count > self.remaining.len() && !self.mode.resource() {
             return Err(self.mode.incomplete());
         }
-        let entries = lua.create_table_with_capacity(count, 0)?;
+        let capacity = if count > self.remaining.len() {
+            0
+        } else {
+            count
+        };
+        let entries = lua.create_table_with_capacity(capacity, 0)?;
         for index in 1..=count {
-            entries.raw_set(index, self.value(lua, depth)?)?;
+            entries.raw_set(index, self.entry(lua, depth)?)?;
         }
         Ok(Value::Table(entries))
     }
 
     fn map(&mut self, lua: &Lua, count: usize, depth: usize) -> mlua::Result<Value> {
-        if count > self.remaining.len() / 2 {
+        if count > self.remaining.len() / 2 && !self.mode.resource() {
             return Err(self.mode.incomplete());
         }
-        let entries = if self.mode == ReadMode::Resource {
+        let entries = if self.mode.resource() {
             lua.create_table()?
         } else {
             lua.create_table_with_capacity(0, count)?
         };
         for _ in 0..count {
-            let key = self.value(lua, depth)?;
+            let key = self.entry(lua, depth)?;
             let value = self.value(lua, depth)?;
-            if self.mode == ReadMode::Resource {
+            if self.mode.resource() {
                 if matches!(key, Value::Nil) {
                     continue;
                 }
