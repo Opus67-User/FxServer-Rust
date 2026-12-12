@@ -89,7 +89,7 @@ fn register_resource_tools(lua: &Lua, resource: &ResourceDefinition) -> Result<(
     globals.raw_set("os", time)?;
     let root = resource.root.clone();
     let display = resource.display_path.replace("//", "/").replace('\\', "/");
-    let list = lua.create_function(move |lua, command: String| {
+    let list = lua.create_function(move |lua, (command, direct): (String, bool)| {
         let path = command
             .strip_prefix("ls \"")
             .and_then(|v| v.strip_suffix("/\""))
@@ -98,6 +98,12 @@ fn register_resource_tools(lua: &Lua, resource: &ResourceDefinition) -> Result<(
                     .strip_prefix("dir \"")
                     .and_then(|v| v.strip_suffix("/\" /b"))
             });
+        let normalized = command.replace("//", "/").replace('\\', "/");
+        let path = if direct {
+            Some(normalized.trim_end_matches('/'))
+        } else {
+            path
+        };
         let Some(relative) = path
             .and_then(|path| path.strip_prefix(&display))
             .and_then(|p| p.strip_prefix('/'))
@@ -138,9 +144,7 @@ fn register_resource_tools(lua: &Lua, resource: &ResourceDefinition) -> Result<(
         r#"
 local list = ...
 io = {}
-function io.popen(command, mode)
-    if mode ~= nil and mode ~= 'r' then return nil end
-    local entries = list(command)
+local function directory(entries)
     if not entries then return nil end
     local i = 0
     local function read()
@@ -148,6 +152,13 @@ function io.popen(command, mode)
         return entries and entries[i]
     end
     return { lines = function() return read end, close = function() entries = nil return true end }
+end
+function io.popen(command, mode)
+    if mode ~= nil and mode ~= 'r' then return nil end
+    return directory(list(command, false))
+end
+function io.readdir(path)
+    return directory(list(path, true))
 end
 "#,
     )

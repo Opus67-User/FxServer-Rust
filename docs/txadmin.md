@@ -4,6 +4,66 @@
 
 For Ox Core 1.5.14 on Preview 4 see the [MariaDB setup](ox-core.md).
 
+### Why txAdmin downloads FXServer
+
+The dashboard uses the official Windows build 38781 to host txAdmin 8.1.2.
+On first use in a fresh installation the launcher verifies the archive,
+installs it in txRuntime and renames the original executable to txAdmin.exe.
+The dashboard launches a copy of fxserver-rust.exe named FXServer.exe.
+Keep txRuntime in place to reuse the installation. A fresh extraction into
+another folder downloads it again. Choose run.cmd to skip the dashboard and
+its Windows server archive. Initial base resources and the OneSync dictionary
+still require internet access.
+
+### ESX with ox_lib in Preview 5
+
+Use the original [ox_lib 3.43.2 release](https://github.com/overextended/ox/releases/tag/v3.43.2).
+Extract both folders into resources and rename cfxlua-require to require.
+Keep ox_lib/dist/dummy.js, dist/server and resource/db.sql unchanged.
+Back up the resource-local ox.db and sidecars with the server stopped.
+Keep the pinned OxMySQL build and a local development database.
+After setting the endpoints, credentials and permissions below, use this
+order for the tested ESX stack.
+
+```cfg
+setr inventory:framework esx
+ensure oxmysql
+ensure require
+ensure ox_lib
+ensure esx_lib
+ensure es_extended
+ensure ox_inventory
+```
+
+The server checks the compiled ES modules and SQL schema before launching
+the dedicated Node host. This profile covers startup, Lua exports and
+SQLite reads. It has no general ES module loader for arbitrary resources.
+The optional ox user system, bans, framework-driven character migrations,
+remote classes and the full set of client events remain unverified.
+The Node view of resource state and convars is limited. Review upstream
+security advisories separately before use. Keep the profile on loopback.
+
+For a reproducible check, use MySQL 8.4.13, OxMySQL 2.14.4, require 1.0.2,
+ESX 1.16.3 and Ox Inventory 2.48.2. Import the ESX schema and add the
+inventory tables described below. Restart after ESX migrations. In a
+dependent server script, check the following and run
+`MySQL.scalar.await('SELECT 40 + 2')` inside `MySQL.ready`.
+
+```lua
+assert(exports.ox_lib:dbFindOne('SELECT 41 + 1 AS answer').answer == 42)
+assert(exports.es_extended:getSharedObject())
+```
+
+A local Windows run returned 42 from SQLite and MySQL, with ox_lib,
+es_extended and ox_inventory started. The packaged dashboard reported ONLINE, loaded 218 items and reused
+txRuntime without a download. ESX reported its direct export fallback.
+The ox_lib advisory used defaults for four settings including
+sv_filterRequestControl, which was 2 in Lua but reported as 0 in Node.
+A modified server module failed the digest check. A console txaEvent for serverShuttingDown delivered the JSON
+message to a Lua listener. This bridge forwards known event names and
+does not implement the full stock administration actions. No real player
+or protected pack was part of this test.
+
 ### External server data in Preview 3
 
 Use a separate copy of trusted server data. Back up the database before

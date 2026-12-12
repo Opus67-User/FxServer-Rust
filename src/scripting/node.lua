@@ -2,6 +2,12 @@ local dispatch, registrations = ...
 local decode, encode, unpack = json.decode, json.encode, table.unpack
 local owner = GetCurrentResourceName()
 local playerNatives = {
+    GetNumResourceMetadata = GetNumResourceMetadata,
+    GetResourceMetadata = GetResourceMetadata,
+    GetPlayerFromStateBagName = GetPlayerFromStateBagName,
+    GetEntityFromStateBagName = GetEntityFromStateBagName,
+    NetworkGetEntityOwner = NetworkGetEntityOwner,
+    GetPlayers = GetPlayers,
     GetPlayerName = GetPlayerName,
     GetPlayerPed = GetPlayerPed,
     GetNumPlayerIdentifiers = GetNumPlayerIdentifiers,
@@ -34,6 +40,20 @@ local function request(input)
         local result = resource[key](resource, unpack(args, 3))
         if result == nil then return "null" end
         return encode(result)
+    elseif owner == "ox_lib" and op == "library" then
+        if key == "file" then
+            return encode(LoadResourceFile(owner, value))
+        elseif key == "state" then
+            local cookie = AddStateBagChangeHandler(value, args[4], function(...)
+                dispatch(encode({{state = args[5]}, {...}}), request)
+            end)
+            return encode(cookie)
+        elseif key == "remove" then
+            RemoveStateBagChangeHandler(value)
+        elseif key == "native" then
+            local result = playerNatives[value](unpack(args, 4))
+            if result ~= nil then return encode(result) end
+        end
     elseif owner == "ox_core" and op == "ox" then
         if key == "file" then
             return encode(LoadResourceFile(owner, value))
@@ -99,7 +119,7 @@ local function request(input)
     return "null"
 end
 local startup = decode(registrations or dispatch("", request))
-if not registrations then
+if not registrations and owner == "ox_core" then
     CreateThread(function()
         while true do
             Wait(250)

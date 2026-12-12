@@ -175,10 +175,11 @@ async function main() {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
     const [name, scripts, modules, convars, version, sources, connection] = JSON.parse(read());
+    const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
     const context = vm.createContext({ resourceName: name }, {
         codeGeneration: { strings: false, wasm: false },
-        microtaskMode: core ? undefined : 'afterEvaluate'
+        microtaskMode: core || library ? undefined : 'afterEvaluate'
     });
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename, timeout: 500 });
@@ -327,7 +328,9 @@ async function main() {
                 },
                 command(input) {
                     const [index, source, args, raw] = parse(input);
-                    if (index === 0) {
+                    if (typeof index === 'object' && index?.state) {
+                        stateHandlers.get(index.state)(...source);
+                    } else if (index === 0) {
                         this.dropped(source, args);
                     } else if (typeof index === 'string') {
                         try {
@@ -370,7 +373,7 @@ async function main() {
         if (typeof output === 'string' && output) console.error('[%s] %s', name, output);
     }
     if (modules) run('(' + isolatedModules.toString() + ')()');
-    if (Object.keys(sources).length) {
+    if (!library && Object.keys(sources).length) {
         const loader = run('(' + commonJS.toString() + ')');
         context.loadModule = loader(Object.entries(sources), key => {
             if (typeof key !== 'string' || !Object.hasOwn(sources, key)) return null;
@@ -383,7 +386,8 @@ async function main() {
         });
     }
     const prepare = core && initOx(context, connection, bridge);
-    for (const [filename, source] of scripts) {
+    if (library) await initLibrary(context, sources, run);
+    else for (const [filename, source] of scripts) {
         if (context.loadModule) run('globalThis.require = loadModule(' + JSON.stringify(filename.replaceAll('\\', '/')) + ')');
         run(source, filename);
     }
@@ -391,7 +395,7 @@ async function main() {
     run('host.start()');
     for (;;) {
         flush();
-        if (core) await new Promise(resolve => setImmediate(resolve));
+        if (core || library) await new Promise(resolve => setImmediate(resolve));
         const ready = run('host.ready()');
         if (typeof ready !== 'string') throw Error('Invalid response');
         write(ready);

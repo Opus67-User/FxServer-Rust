@@ -704,6 +704,9 @@ assert(os.getenv('PATH') == nil and os.execute == nil and os.remove == nil and i
 assert(type(os.time()) == 'number' and type(os.date('%Y')) == 'string')
 local root = GetResourcePath('helper'):gsub('//', '/'):gsub('\\', '/')
 local dir = assert(io.popen('ls "'..root..'/locales/"'))
+local listing = assert(io.readdir(GetResourcePath('helper')..'/locales'))
+assert(listing:lines()() == 'en.json' and listing:close())
+assert(not io.readdir(root..'/../') and not io.readdir('C:/Windows'))
 local nextFile = dir:lines()
 assert(nextFile() == 'en.json' and nextFile() == nil and dir:close())
 assert(not io.popen('ls "'..root..'/../"') and not io.popen('echo test'))
@@ -791,6 +794,8 @@ sequence = 'server'",
         fs::write(
             first.join("scripts/check.lua"),
             "assert(sequence == 'server')
+assert(exports.second:fromEvent(21) == 42)
+assert(not pcall(function() return exports.second:removed() end))
 fixture_verified = true",
         )?;
         let second = root.path().join("second");
@@ -800,6 +805,11 @@ fixture_verified = true",
             second.join("server.lua"),
             "assert(GetCurrentResourceName() == 'second')
 assert(sequence == nil)
+AddEventHandler('__cfx_export_second_fromEvent', function(set)
+    set(function(value) return value * 2 end)
+end)
+local removed = AddEventHandler('__cfx_export_second_removed', function(set) set(function() end) end)
+RemoveEventHandler(removed)
 assert(io.open == nil and os.execute == nil and package == nil and debug.getregistry == nil)
 assert(type(load) == 'function' and dofile == nil and loadfile == nil and coroutine == nil)
 fixture_verified = true",
