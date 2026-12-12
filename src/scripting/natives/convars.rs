@@ -2,7 +2,7 @@ use std::{rc::Rc, sync::Arc};
 
 use mlua::{Function, Lua, LuaString, Table, Value, ffi};
 
-use super::arguments::{c_string, scalar_argument, string_argument};
+use super::arguments::{c_string, scalar_argument, string_argument, string_getter};
 use super::{convar_listeners::Listeners, references::References};
 use crate::config::{ConvarMode, SharedStartupState, StartupState, console_decimal};
 
@@ -17,6 +17,8 @@ pub(super) struct FloatWordBindings {
     pub(super) direct: Function,
     pub(super) wrapped: Function,
 }
+
+pub(super) type DirectBindings = Vec<(i64, Function)>;
 
 #[derive(Clone)]
 pub(super) struct Writes {
@@ -60,7 +62,7 @@ pub(super) fn register(
     lua: &Lua,
     globals: &Table,
     writes: Writes,
-) -> mlua::Result<(Table, FloatWordBindings)> {
+) -> mlua::Result<(DirectBindings, FloatWordBindings)> {
     let state = &writes.state;
     let owner = Rc::clone(&writes.owner);
     let string_state = Arc::clone(state);
@@ -116,16 +118,16 @@ pub(super) fn register(
         })
     })?;
 
-    let direct = lua.create_table_from([
+    let direct = vec![
         (0x6ccd_2564_i64, get_string.clone()),
         (0x935c_0ab2, get_int.clone()),
         (0x7e8e_bfe5, get_bool.clone()),
         (0x009e_666d, get_float.clone()),
-    ])?;
+    ];
     let (get_string, get_int, get_bool, get_float, wrapped_float_word) = lua
         .load(
             r#"
-local get_string, get_int, get_bool, get_float, get_float_word, native_string, native_int, native_bool, native_float, numeric = ...
+local get_string, get_int, get_bool, get_float, get_float_word, native_string, native_int, native_bool, native_float, numeric, strings = ...
 local fail = error
 
 local function wrap(getter, hash, convert_default)
@@ -138,7 +140,7 @@ local function wrap(getter, hash, convert_default)
     end
 end
 
-return wrap(get_string, "000000006ccd2564", native_string),
+return strings(wrap(get_string, "000000006ccd2564", native_string), get_string, 2),
     numeric(wrap(get_int, "00000000935c0ab2", native_int), get_int),
     numeric(wrap(get_bool, "000000007e8ebfe5", native_bool), get_bool),
     numeric(wrap(get_float, "00000000009e666d", native_float), get_float),
@@ -157,6 +159,7 @@ return wrap(get_string, "000000006ccd2564", native_string),
             scalar_argument(lua, 0x7e8e_bfe5)?,
             scalar_argument(lua, 0x009e_666d)?,
             unsafe { lua.create_c_function(fxserver_new_numeric_getter)? },
+            string_getter(lua)?,
         ))?;
 
     globals.raw_set("GetConvar", get_string)?;
@@ -672,8 +675,10 @@ assert(GetConvarInt("missing") == 0)
 local strings = getmetatable("")
 strings.__tostring = function() return "prefix" end
 local converted = GetConvarInt("missing", 5)
+local text = GetConvar("missing", "default")
 strings.__tostring = nil
 assert(converted == -22)
+assert(text == GetConvar("prefix"))
 local thread = coroutine.create(function()
     return GetConvarInt("missing", setmetatable({}, {
         __data = function() return coroutine.yield(42) end

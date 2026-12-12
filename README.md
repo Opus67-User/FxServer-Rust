@@ -205,6 +205,30 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+### Busy Lua threads and named getters
+
+A December 12 follow-up compared two Windows releases based on
+`b213b83`. Over 200,000 background resumptions with 1,000 active Lua
+threads, median server process cycles fell 10.0%. The 10,000-sleeper
+case fell 8.1% and the empty control fell 0.6%. Registering 10,000
+timers rose from 24 to 26 ms and cancellation rose from 3 to 4 ms.
+A 5,000-call `GetResourceMetadata` batch
+fell from 4.550 to 2.829 ms and `GetConvar` from 3.363 to 2.382 ms.
+All 13 Lua checksums matched. The mixed named batch fell from
+1.079 to 0.845 ms and the mixed hash batch from 1.023 to 0.971 ms.
+The isolated `GetHashKey` batch rose 11.1%. Eight-worker keep-alive
+throughput moved from 6,504 to 6,549 req/s and p95 from 2.424 to
+2.358 ms. The paired 128-file median rose 34.2% with unchanged
+download code. Results varied across runs.
+
+Build `b213b83` and this revision separately with
+`cargo build --release --locked`, then run
+`python -B tools/timer_benchmark.py base.exe new.exe timers.json`.
+See [full results and reproduction steps](docs/runtime-performance-followup.md)
+for Lua, HTTP, startup and the discarded packed read-ahead experiment.
+
+### Earlier timer and streaming changes
+
 On December 12 two Windows release builds ran the same 13 Lua workloads
 with matching checksums. The median for 25,000 `GetConvarInt` calls fell
 from 11.436 to 6.514 ms. The mixed named batch fell from 1.245 to 1.037 ms.
