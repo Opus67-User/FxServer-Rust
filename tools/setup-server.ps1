@@ -1,15 +1,25 @@
 [CmdletBinding()]
 param(
-    [string]$Destination = (Join-Path $PSScriptRoot '..\server-data'),
+    [string]$Destination,
     [string]$DictionaryPath
 )
 
 $ErrorActionPreference = 'Stop'
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
+if (!$Destination) { $Destination = Join-Path $repository 'server-data' }
 $destinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 $digest = 'e3d8f77b3e90bb475910b74feaa6315db4a39b2bb13adfd4585c632d4c0dfdd6'
 $dictionary = Join-Path $destinationPath 'onesync-dictionary.bin'
 $reference = 'https://raw.githubusercontent.com/citizenfx/fivem/8cbec36a01aedf659430869cddaee6ac1c949d08/code/shared/state/dict_five_20210329.h'
+
+function Get-ServerFileDigest([byte[]]$Bytes) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '')
+    } finally {
+        $sha.Dispose()
+    }
+}
 
 function Get-VerifiedDictionary {
     if (Test-Path -LiteralPath $dictionary -PathType Leaf) {
@@ -37,12 +47,8 @@ function Get-VerifiedDictionary {
         }
     }
 
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $actual = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '')
-        if ($actual -ne $digest) { throw 'OneSync dictionary SHA-256 mismatch. No files updated.' }
-    } finally {
-        $sha.Dispose()
+    if ((Get-ServerFileDigest $bytes) -ne $digest) {
+        throw 'OneSync dictionary SHA-256 mismatch. No files updated.'
     }
     return ,$bytes
 }
@@ -71,7 +77,7 @@ function Install-BaseResources {
         Write-Host "Fetching the pinned CitizenFX base resources..."
         $url = "https://codeload.github.com/citizenfx/cfx-server-data/zip/$revision"
         Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip -TimeoutSec 60
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $archiveHash) {
+        if ((Get-ServerFileDigest ([IO.File]::ReadAllBytes($zip))) -ne $archiveHash) {
             throw 'Unexpected cfx-server-data archive SHA-256.'
         }
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)

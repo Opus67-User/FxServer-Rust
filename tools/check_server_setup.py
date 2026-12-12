@@ -24,7 +24,7 @@ def request(port, path, body=None, headers=None):
         connection.close()
 
 
-def probe(server, port):
+def probe(server, port, chat):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and server.poll() is None:
         try:
@@ -36,6 +36,8 @@ def probe(server, port):
         raise RuntimeError("Server did not start")
 
     expected = {"mapmanager", "spawnmanager", "baseevents", "basic-gamemode", "fivem-map-hipster", "example"}
+    if chat:
+        expected.add("chat")
     if not expected.issubset(info["resources"]) or "rust_spawn" in info["resources"]:
         raise RuntimeError(f"Unexpected resources {info['resources']}")
     status = json.loads(request(port, "/dynamic.json"))
@@ -76,6 +78,9 @@ def main():
         for file in ("fxserver-rust.exe", "server.toml", "server.cfg", "run.cmd", "onesync-dictionary.bin"):
             shutil.copyfile(source / file, root / file)
         shutil.copytree(source / "resources", root / "resources")
+        chat = Path("citizen/system_resources/chat")
+        if (source / chat).is_dir():
+            shutil.copytree(source / chat, root / chat)
         with socket.socket() as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
             tcp.bind(("127.0.0.1", 0))
             port = tcp.getsockname()[1]
@@ -89,7 +94,7 @@ def main():
             creationflags=subprocess.CREATE_NO_WINDOW,
         ) as server:
             try:
-                probe(server, port)
+                probe(server, port, "ensure chat" in cfg.read_text(encoding="utf-8").splitlines())
             finally:
                 output, _ = server.communicate(b"quit setup-check\r\n", timeout=15)
                 print(output.decode(errors="replace").strip())
