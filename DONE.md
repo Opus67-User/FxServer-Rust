@@ -12,6 +12,12 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 ## Server contract regressions
 
+- [x] Handle private Mumble context updates and rejected channel changes. Exercise listener removal, radio target replacement and resubscription over two TLS streams. [Voice checks](docs/voice-parity.md)
+- [x] Check seven pinned framework manifests and run three isolated Lua startup probes. [Framework checks](docs/framework-tests.md)
+- [x] Compile and inspect a starter against classic and v2 CitizenFX assemblies without executing managed code. [Assembly checks](docs/mono-runtime.md)
+- [x] Emit the registration URL through the structured trace channel and verify one notification alongside the Lua callback and notices. [Local provider test](docs/server-audit-comparisons.md#signed-providers-and-registration)
+- [x] Install optional system chat on a fresh Windows starter, verify the resource packages, check the difference between HTTP and Lua `hardcap` state and exercise the 32-slot pending admission limit. [Setup and verification](docs/base-resources.md)
+
 | Rust behavior | Local regression evidence |
 | --- | --- |
 | Two live Rust clients verified default event overflow and the state bag override. | [200 callbacks from the 540-event burst](docs/latent-resource-events.md#live-queue-retest) and [10 of 100 state writes](docs/onesync-lua-gameplay.md#live-state-bag-limit-override) |

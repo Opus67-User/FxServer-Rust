@@ -36,7 +36,10 @@ and resource edits.
 - The [TOML preset](tools/server-data/server.toml) sets
   `local_builtin_resources = false` so the supplied `spawnmanager` and
   `basic-gamemode` own player spawning. Other presets keep the built-ins.
-- For optional system chat, set `system_resources_dir` in the TOML to the
+- For [system chat on a fresh install](docs/base-resources.md), pass
+  `-SystemResourcesDir "C:\FXServer\citizen\system_resources"` to
+  `tools/setup-server.ps1`. For an existing folder, set
+  `system_resources_dir` in the TOML to the
   absolute path of an FXServer installation's `citizen/system_resources`
   directory. Change `resources_useSystemChat` to `1` in the CFG and add
   `ensure chat`.
