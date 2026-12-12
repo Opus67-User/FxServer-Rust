@@ -67,9 +67,10 @@ read a startup snapshot of replicated convars available to this resource.
 GetResourceMetadata supports its own version at index zero.
 
 Other resource states appear as missing. Package loading, Node socket access,
-version selection via node_version and general native dispatch are unsupported. Explicit .mjs, .cjs
-and managed .dll server scripts fail startup. Client-only scripts do not
-require a server runtime.
+version selection via node_version and general native dispatch are unsupported.
+Explicit .mjs and .cjs server scripts fail startup. The [managed host](mono-runtime.md)
+handles classic DLLs independently. Client-only scripts do not require a
+server runtime.
 
 ## Restricted modules for a pinned bundle
 

@@ -78,3 +78,37 @@ migration logic.
 ```sh
 python -B tools/onesync_scope.py docs/observations/2026-12-12/fxserver-38781.txt docs/observations/2026-12-12/rust.txt docs/observations/2026-12-12/fxserver-38435.txt
 ```
+
+## Client transforms before the handoff
+
+The second pair of runs added a client probe 250 ms before asking the
+driver to exit. The changed fixture emits VTRACE records on a change of
+vehicle handle, net ID, local car or ped X, control, owner index or driver
+seat. The second field is the reporting server ID. Elapsed times start
+on each client separately. Compare the net ID across clients, never the
+local handles or player indexes.
+
+| Server | Net ID | Driver car X | Observer car X | Observer gained control | Final owner and car X |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [38781](observations/2026-12-12/stock-vehicle.txt) | 66 | 197 | 900 | +383 ms | 2 at 900 |
+| [Rust experiment](observations/2026-12-12/rust-vehicle.txt) | 66 | 197 | 197 | +293 ms | 1 at 197 |
+
+Both clients reported an empty driver seat before the move. The observer
+already saw the car at X = 900 on stock, while the stock server and driver
+reported 197. The observer took control at its existing position. The
+driver lost the car and acquired a different local handle for net ID 66
+at X = 900. On Rust both clients initially agreed with the server and
+the observer kept the car after taking control. As in the baseline, 7 of
+8 server ownership stages matched. No server-side teleport was added.
+
+The Rust experiment used a debug build with the previous-owner change
+on [onesync-parity at a459af847](https://github.com/Pandatean/FxServer-Rust/commit/a459af847).
+The [upstream handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L3509-L3526)
+accepts late updates from the previous peer for one second. No such
+accepted update was logged during either Rust experiment. Keep that
+change separate from the verified host fixes. The earlier cull and
+recreation of the occupied vehicle still need per-node acknowledgement
+and transform tracing to locate the first stale observer update.
+
+Reproduce with the commands above, retaining VTRACE lines too. Compare
+the two additional logs with the same scope analyzer.
