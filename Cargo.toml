@@ -8,6 +8,7 @@ license = "Apache-2.0"
 live-onesync-probe = []
 
 [dependencies]
+aes = { version = "0.9", features = ["zeroize"] }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.23.1"

@@ -27,7 +27,7 @@ use crate::server::{
     endpoints::{FilteredStream, FilteredTcp},
 };
 
-use super::{Connection, MAX_BANDWIDTH, Voice, invalid_player, protocol::*};
+use super::{Connection, Voice, invalid_player, protocol::*};
 
 const MAX_CONNECTIONS: usize = 96;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -172,7 +172,7 @@ async fn serve(
         let identity = split_player(&auth.username)
             .and_then(|(player, name)| sessions.voice_snapshot(player, address.ip(), name));
         match identity {
-            Some(identity) => voice.connect(identity, auth.username),
+            Some(identity) => voice.connect(identity, auth.username, address.ip()),
             None => Err(invalid_player()),
         }
     };
@@ -222,7 +222,6 @@ async fn connected(
     let mut last_packet = Instant::now();
     let mut window = last_packet;
     let mut count = 0;
-    let mut audio_bytes = 0;
     loop {
         tokio::select! {
             _ = closing.changed() => break,
@@ -233,6 +232,11 @@ async fn connected(
             }
             packet = outgoing.recv() => {
                 let Some(packet) = packet else { break };
+                if let Some(audio) = tunneled_audio(&packet)
+                    && lease.send_udp(audio)
+                {
+                    continue;
+                }
                 timeout(IO_TIMEOUT, send(&mut writer, &packet)).await??;
             }
             frame = frames.receive(&mut reader) => {
@@ -241,7 +245,6 @@ async fn connected(
                 if last_packet.duration_since(window) >= Duration::from_secs(1) {
                     window = last_packet;
                     count = 0;
-                    audio_bytes = 0;
                 }
                 count += 1;
                 if count > 256 {
@@ -250,15 +253,17 @@ async fn connected(
                 match kind {
                     PING => {
                         let ping = Ping::decode(body.as_slice())?;
-                        let pong = encode(PING, Ping { timestamp: ping.timestamp, good: Some(0) });
+                        let pong = encode(PING, Ping { timestamp: ping.timestamp, good: Some(lease.received_udp()) });
                         timeout(IO_TIMEOUT, send(&mut writer, &pong)).await??;
                     }
+                    VOICE_TARGET => lease.voice_target(VoiceTarget::decode(body.as_slice())?),
                     USER_STATE => lease.update(UserState::decode(body.as_slice())?),
                     CHANNEL_STATE => lease.temporary_channel(ChannelState::decode(body.as_slice())?),
-                    AUDIO => {
-                        audio_bytes += body.len();
-                        if audio_bytes <= (MAX_BANDWIDTH / 8) as usize {
-                            lease.audio(&body);
+                    AUDIO => lease.audio(&body),
+                    CRYPT_SETUP => {
+                        let setup = CryptSetup::decode(body.as_slice())?;
+                        if let Some(response) = lease.resync(setup) {
+                            timeout(IO_TIMEOUT, send(&mut writer, &response)).await??;
                         }
                     }
                     _ => {}
@@ -271,6 +276,7 @@ async fn connected(
 
 #[cfg(test)]
 mod tests {
+    mod udp;
     use super::*;
     use crate::{
         config::{ServerConfig as GameConfig, StartupState},
@@ -346,6 +352,16 @@ mod tests {
             Ok(send(&mut self.stream, &frame).await?)
         }
 
+        async fn target(&mut self, targets: Vec<Target>) -> Result<()> {
+            self.write(VOICE_TARGET, VoiceTarget { id: 30, targets })
+                .await
+        }
+
+        async fn targeted_audio(&mut self, id: u8, sequence: u8) -> Result<()> {
+            let frame = [0, 1, 0, 0, 0, 6, 0x80 | id, sequence, 3, 0xf8, 0xff, 0xfe];
+            Ok(send(&mut self.stream, &frame).await?)
+        }
+
         async fn next(&mut self, target: u16) -> Result<Vec<u8>> {
             timeout(Duration::from_secs(3), async {
                 loop {
@@ -399,6 +415,62 @@ mod tests {
         }
     }
 
+    async fn exercise_targets(
+        first: &mut Client,
+        first_session: u32,
+        second: &mut Client,
+        second_session: u32,
+    ) -> Result<()> {
+        let user = Target {
+            session: vec![second_session],
+            ..Default::default()
+        };
+        let channel = Target {
+            channel_id: Some(1),
+            ..Default::default()
+        };
+        first.targeted_audio(31, 8).await?;
+        assert_eq!(
+            first.next(AUDIO).await?,
+            [0x80, first_session as u8, 8, 3, 0xf8, 0xff, 0xfe]
+        );
+        first.targeted_audio(30, 9).await?;
+        first.target(vec![user.clone()]).await?;
+        first.targeted_audio(30, 10).await?;
+        assert_eq!(
+            second.next(AUDIO).await?,
+            [0x83, first_session as u8, 10, 3, 0xf8, 0xff, 0xfe]
+        );
+        first.target(vec![channel.clone()]).await?;
+        first.targeted_audio(30, 11).await?;
+        first.targeted_audio(31, 12).await?;
+        assert_eq!(first.next(AUDIO).await?[2], 12);
+        second
+            .write(
+                USER_STATE,
+                UserState {
+                    listening_channel_add: vec![1, 1, 999],
+                    ..Default::default()
+                },
+            )
+            .await?;
+        second.next(USER_STATE).await?;
+        let listener = UserState::decode(first.next(USER_STATE).await?.as_slice())?;
+        assert_eq!(listener.listening_channel_add, [1]);
+        first.targeted_audio(30, 13).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 13);
+        first.audio(14).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 14);
+        first.target(vec![user, channel]).await?;
+        first.targeted_audio(30, 15).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 15);
+        first.target(vec![]).await?;
+        first.targeted_audio(30, 16).await?;
+        first.audio(17).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 17);
+        Ok(())
+    }
+
     fn admit(sessions: &Sessions, peer: SocketAddr, guid: u64, name: &str) -> Result<u16> {
         let token = sessions
             .admit(peer.ip(), guid, name.into())
@@ -407,6 +479,56 @@ mod tests {
             .connect(peer, &guid.to_string(), &token)
             .context("could not admit local player")?;
         Ok(id)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Python with PyAV and libopus"]
+    async fn relays_decodable_mumble_audio_between_tls_clients() -> Result<()> {
+        check_opus("tls").await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Python with PyAV, libopus and pymumble"]
+    async fn relays_decodable_mumble_audio_between_udp_clients() -> Result<()> {
+        check_opus("udp").await
+    }
+
+    async fn check_opus(mode: &'static str) -> Result<()> {
+        use crate::server::{discovery::Discovery, transport::Transport};
+
+        let local = Ipv4Addr::LOCALHOST;
+        let listener = TcpListener::bind((local, 0)).await?;
+        let port = listener.local_addr()?.port();
+        let (acceptor, certificate) = tls()?;
+        let directory = tempfile::tempdir()?;
+        let cert_path = directory.path().join("listener.der");
+        fs::write(&cert_path, certificate.as_ref())?;
+        let voice = Voice::default();
+        let sessions = Sessions::new(2).with_voice(Some(voice.clone()));
+        for (id, name) in [(1, "First"), (2, "Second")] {
+            let peer = SocketAddr::from((local, 40000 + id));
+            assert_eq!(admit(&sessions, peer, u64::from(id), name)?, id);
+        }
+        let listener = crate::server::endpoints::PeerBlocks::default()
+            .listener(listener, StartupState::new(&GameConfig::default()));
+        let socket = tokio::net::UdpSocket::bind((local, port)).await?;
+        let discovery = Discovery::new("audio", "", "", "2".into(), 1);
+        let game = tokio::spawn(Transport::new(sessions.clone()).run(socket, discovery));
+        let mixed = MixedListener::new(listener, sessions, voice, acceptor);
+        let server = tokio::spawn(async move { axum::serve(mixed, Router::new()).await });
+        let result = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("python")
+                .args(["-B", "tools/mumble_audio.py"])
+                .arg(port.to_string())
+                .arg(cert_path)
+                .arg(mode)
+                .status()
+        })
+        .await;
+        server.abort();
+        game.abort();
+        anyhow::ensure!(result??.success(), "Mumble audio check failed");
+        Ok(())
     }
 
     #[tokio::test]
@@ -508,8 +630,27 @@ end, true)
             first.audio(1).await?;
             assert_eq!(
                 second.next(AUDIO).await?,
-                [0x80, first_session as u8, 1, 3, 0xf8, 0xff, 0xfe]
+                [0x83, first_session as u8, 1, 3, 0xf8, 0xff, 0xfe]
             );
+            first.audio_with_position(7, &[0; 16]).await?;
+            assert_eq!(
+                second.next(AUDIO).await?,
+                [0x83, first_session as u8, 7, 3, 0xf8, 0xff, 0xfe]
+            );
+            for client in [&mut first, &mut second] {
+                client
+                    .write(
+                        USER_STATE,
+                        UserState {
+                            plugin_context: Some(b"Manual placement\0".to_vec()),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                client.next(USER_STATE).await?;
+            }
+            first.next(USER_STATE).await?;
+            second.next(USER_STATE).await?;
             let position = [1.5_f32, 2.5, 3.5].map(f32::to_le_bytes).concat();
             let distance = 15_f32.to_le_bytes();
             let positioned_audio = [position.as_slice(), distance.as_slice()].concat();
@@ -517,7 +658,7 @@ end, true)
             {
                 first.audio_with_position(sequence, trailer).await?;
                 let expected = [
-                    &[0x80, first_session as u8, sequence, 3, 0xf8, 0xff, 0xfe],
+                    &[0x83, first_session as u8, sequence, 3, 0xf8, 0xff, 0xfe],
                     trailer,
                 ]
                 .concat();
@@ -531,8 +672,11 @@ end, true)
                     .await
                     .is_err()
             );
+            exercise_targets(&mut first, first_session, &mut second, second_session).await?;
             second.join(second_session, 1).await?;
-            first.next(USER_STATE).await?;
+            let joined = UserState::decode(first.next(USER_STATE).await?.as_slice())?;
+            assert_eq!(joined.listening_channel_remove, [1]);
+            assert!(joined.listening_channel_add.is_empty());
 
             commands
                 .send(CommandRequest::Terminal("voice_mute yes".into()))

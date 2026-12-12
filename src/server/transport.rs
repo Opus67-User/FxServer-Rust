@@ -1609,6 +1609,11 @@ impl Socket for GameSocket {
                 return Ok(None);
             };
             let packet = &self.incoming[..len];
+            if let Some(voice) = self.sessions.voice()
+                && voice.datagram(&self.sockets, peer.endpoint, peer.remote, packet)
+            {
+                continue;
+            }
             if packet.starts_with(OOB_PREFIX) {
                 if let Some(response) = self.discovery.response(packet, peer.remote.ip()) {
                     self.send_out_of_band(peer.remote, &response);

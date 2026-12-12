@@ -1,0 +1,6 @@
+primary|joined|true
+primary|transport|udp
+primary|sample|1|450|450|15.0
+secondary|joined|true
+secondary|transport|udp
+secondary|sample|2|450|450|15.0

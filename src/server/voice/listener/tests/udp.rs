@@ -1,0 +1,146 @@
+use super::*;
+use crate::server::{discovery::Discovery, transport::Transport, voice::crypt::Crypt};
+use tokio::net::UdpSocket;
+
+struct Peer {
+    tcp: Client,
+    udp: UdpSocket,
+    crypt: Crypt,
+}
+
+impl Peer {
+    async fn connect(address: SocketAddr, connector: &TlsConnector, name: &str) -> Result<Self> {
+        let mut tcp = Client::connect(address, connector, name).await?;
+        let keys = CryptSetup::decode(tcp.next(CRYPT_SETUP).await?.as_slice())?;
+        let crypt = Crypt::new(
+            keys.key.try_into().unwrap(),
+            keys.client_nonce.try_into().unwrap(),
+            keys.server_nonce.try_into().unwrap(),
+        );
+        tcp.next(SERVER_SYNC).await?;
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        udp.connect(address).await?;
+        Ok(Self { tcp, udp, crypt })
+    }
+
+    async fn receive(&mut self) -> Result<Vec<u8>> {
+        let mut buffer = [0; 1024];
+        let size = timeout(Duration::from_secs(2), self.udp.recv(&mut buffer)).await??;
+        self.crypt.open(&buffer[..size]).context("bad UDP payload")
+    }
+
+    async fn probe(&mut self) -> Result<()> {
+        for seq in 1..=4 {
+            let ping = [0x20, seq];
+            self.udp.send(&self.crypt.seal(&ping)).await?;
+            assert_eq!(self.receive().await?, ping);
+        }
+        self.tcp
+            .write(
+                PING,
+                Ping {
+                    timestamp: Some(777),
+                    good: Some(4),
+                },
+            )
+            .await?;
+        let pong = Ping::decode(self.tcp.next(PING).await?.as_slice())?;
+        assert_eq!((pong.timestamp, pong.good), (Some(777), Some(4)));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Result<()> {
+    let local = Ipv4Addr::LOCALHOST;
+    let listener = TcpListener::bind((local, 0)).await?;
+    let address = listener.local_addr()?;
+    let socket = UdpSocket::bind(address).await?;
+    let (acceptor, certificate) = tls()?;
+    let mut roots = RootCertStore::empty();
+    roots.add(certificate)?;
+    let connector = TlsConnector::from(Arc::new(
+        ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ));
+    let voice = Voice::default();
+    let sessions = Sessions::new(2).with_voice(Some(voice.clone()));
+    let first_game = SocketAddr::from((local, 40001));
+    assert_eq!(admit(&sessions, first_game, 101, "First")?, 1);
+    assert_eq!(
+        admit(&sessions, SocketAddr::from((local, 40002)), 102, "Second")?,
+        2
+    );
+    let listener = crate::server::endpoints::PeerBlocks::default()
+        .listener(listener, StartupState::new(&GameConfig::default()));
+    let mixed = MixedListener::new(listener, sessions.clone(), voice.clone(), acceptor);
+    let server = tokio::spawn(async move { axum::serve(mixed, Router::new()).await });
+    let discovery = Discovery::new("test", "", "", "2".into(), 1);
+    let game = tokio::spawn(Transport::new(sessions.clone()).run(socket, discovery));
+    let mut first = Peer::connect(address, &connector, "[1] First").await?;
+    let mut second = Peer::connect(address, &connector, "[2] Second").await?;
+    first.probe().await?;
+    let opus = [0x80, 5, 3, 0xf8, 0xff, 0xfe];
+    first.udp.send(&first.crypt.seal(&opus)).await?;
+    assert_eq!(
+        second.tcp.next(AUDIO).await?,
+        [0x83, 1, 5, 3, 0xf8, 0xff, 0xfe]
+    );
+    second.probe().await?;
+    let voice_packet = first.crypt.seal(&opus);
+    let mut corrupt = voice_packet.clone();
+    corrupt[2] ^= 1;
+    first.udp.send(&corrupt).await?;
+    first.udp.send(&voice_packet).await?;
+    first.udp.send(&voice_packet).await?;
+    assert_eq!(second.receive().await?, [0x83, 1, 5, 3, 0xf8, 0xff, 0xfe]);
+    second.udp.send(&second.crypt.seal(&opus)).await?;
+    assert_eq!(first.receive().await?, [0x83, 2, 5, 3, 0xf8, 0xff, 0xfe]);
+    voice.set_player_muted(1, true);
+    first.udp.send(&first.crypt.seal(&opus)).await?;
+    first.udp.send(&first.crypt.seal(&[0x20, 6])).await?;
+    assert_eq!(first.receive().await?, [0x20, 6]);
+    voice.set_player_muted(1, false);
+    first
+        .udp
+        .send(&first.crypt.seal(&[0x80, 7, 3, 0xf8, 0xff, 0xfe]))
+        .await?;
+    assert_eq!(second.receive().await?, [0x83, 1, 7, 3, 0xf8, 0xff, 0xfe]);
+    first.tcp.write(CRYPT_SETUP, CryptSetup::default()).await?;
+    let reply = CryptSetup::decode(first.tcp.next(CRYPT_SETUP).await?.as_slice())?;
+    assert!(reply.key.is_empty() && reply.client_nonce.is_empty());
+    assert_eq!(reply.server_nonce.len(), 16);
+    for _ in 0..180 {
+        first.crypt.seal(&[0x20, 0]);
+    }
+    first
+        .tcp
+        .write(
+            CRYPT_SETUP,
+            CryptSetup {
+                client_nonce: first.crypt.send_nonce().to_vec(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    first.tcp.audio(8).await?;
+    assert_eq!(second.receive().await?[2], 8);
+    second.udp.send(&second.crypt.seal(&opus)).await?;
+    assert_eq!(
+        first.tcp.next(AUDIO).await?,
+        [0x83, 2, 5, 3, 0xf8, 0xff, 0xfe]
+    );
+    first.udp.send(&first.crypt.seal(&[0x20, 9])).await?;
+    assert_eq!(first.receive().await?, [0x20, 9]);
+    sessions.disconnect(first_game, 1);
+    first.udp.send(&first.crypt.seal(&opus)).await?;
+    assert!(
+        timeout(Duration::from_millis(150), second.receive())
+            .await
+            .is_err()
+    );
+    game.abort();
+    server.abort();
+    Ok(())
+}
