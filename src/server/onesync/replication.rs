@@ -41,6 +41,7 @@ const CREATE: u8 = 1;
 const UPDATE: u8 = 2;
 const NODE_COUNT: usize = 32;
 const MAX_TREE_BITS: usize = 4000 * 8;
+const ARQ_HISTORY_FRAMES: u64 = 64;
 const RETRY_FRAMES: u64 = 10;
 const REMOVAL_RETRY_FRAMES: u64 = 6;
 const REMOVAL_SEND_ATTEMPTS: usize = 3;
@@ -56,6 +57,7 @@ const STALE_OWNER_MILLIS: u64 = 10_000;
 
 #[derive(Clone, Copy)]
 pub(super) struct ReplicationSettings {
+    pub(super) arq: bool,
     distance_culling: bool,
     vehicle_culling: bool,
     radius_frequency: bool,
@@ -65,6 +67,7 @@ pub(super) struct ReplicationSettings {
 impl Default for ReplicationSettings {
     fn default() -> Self {
         Self {
+            arq: false,
             distance_culling: true,
             vehicle_culling: false,
             radius_frequency: true,
@@ -77,6 +80,7 @@ impl ReplicationSettings {
     pub(super) fn from_state(state: &StartupState) -> Self {
         let enabled = |name| state.convar(name) == Some(b"true");
         Self {
+            arq: enabled(b"onesync_automaticresend"),
             distance_culling: enabled(b"onesync_distanceculling"),
             vehicle_culling: enabled(b"onesync_distancecullvehicles"),
             radius_frequency: enabled(b"onesync_radiusfrequency"),
@@ -107,6 +111,7 @@ pub(in crate::server) struct SlotEvent {
 
 #[derive(Default)]
 struct Player {
+    arq_frames: Option<BTreeMap<u64, Vec<u16>>>,
     assigned_slots: u128,
     slot_events: Vec<SlotEvent>,
     timestamp: u32,
@@ -308,6 +313,9 @@ struct Visibility {
     uniqifier: u16,
     sent_frame: u64,
     sent_revision: u64,
+    revision_start: u64,
+    last_response: u64,
+    confirmed: bool,
     sent_millis: Option<u64>,
     create_frame: Option<u64>,
 }
@@ -360,7 +368,9 @@ impl Player {
     fn has_pending_removal(&self, id: u16) -> bool {
         self.pending_removals
             .range((id, 0)..=(id, u16::MAX))
-            .any(|(_, removal)| removal.blocks_creation(self.server_frame))
+            .any(|(_, removal)| {
+                self.arq_frames.is_some() || removal.blocks_creation(self.server_frame)
+            })
     }
 
     fn queue_removal(&mut self, object_id: u16, uniqifier: u16, still_alive: bool) {
@@ -572,6 +582,20 @@ impl Replication {
     pub(super) fn set_trace(&mut self, enabled: bool) {
         self.trace_enabled = enabled;
     }
+
+    pub(super) fn update_settings(&mut self, settings: ReplicationSettings) {
+        if self.settings.arq != settings.arq {
+            for player in self.players.values_mut() {
+                player.arq_frames = settings.arq.then(BTreeMap::new);
+                for known in player.visible.values_mut() {
+                    known.sent_frame = 0;
+                    known.confirmed = false;
+                }
+            }
+        }
+        self.settings = settings;
+    }
+
     pub(super) fn add_peer(&mut self, net_id: u16) {
         let limit = if self.big {
             MAX_BIG_CLIENTS
@@ -579,7 +603,10 @@ impl Replication {
             MAX_LOCAL_ONESYNC_CLIENTS
         };
         if self.players.len() < usize::from(limit) {
-            self.players.entry(net_id).or_default();
+            self.players.entry(net_id).or_insert_with(|| Player {
+                arq_frames: self.settings.arq.then(BTreeMap::new),
+                ..Player::default()
+            });
             if let Some(world) = &self.script_world {
                 world.add_player(net_id);
             }
@@ -724,7 +751,12 @@ impl Replication {
                                 && known.uniqifier == uniqifier
                                 && known.sent_frame != 0
                             {
-                                known.create_frame.get_or_insert(known.sent_frame);
+                                if known.create_frame.is_none() {
+                                    known.create_frame = Some(known.sent_frame);
+                                    if self.settings.arq {
+                                        known.sent_frame = 0;
+                                    }
+                                }
                                 if let Some(entity) = self.entities.get_mut(&object_id)
                                     && entity.uniqifier == uniqifier
                                     && entity.owner == net_id
@@ -1153,8 +1185,11 @@ impl Replication {
                 let creating = known.create_frame.is_none();
                 if known.sent_frame != 0 {
                     let delay = scope.sync_delay(recipient, entity, position, player_or_vehicle);
-                    if (frame - known.sent_frame < RETRY_FRAMES
-                        && (creating || known.sent_revision == entity.revision))
+                    if (self.settings.arq
+                        && known.confirmed
+                        && known.sent_revision == entity.revision)
+                        || (frame - known.sent_frame < RETRY_FRAMES
+                            && (creating || known.sent_revision == entity.revision))
                         || (!creating
                             && known
                                 .sent_millis
@@ -1196,7 +1231,7 @@ impl Replication {
             .iter()
             .filter_map(|(&key, pending)| {
                 (pending.retry_now
-                    || (pending.awaits_send()
+                    || ((self.settings.arq || pending.awaits_send())
                         && pending
                             .last_sent
                             .is_none_or(|sent| frame - sent >= REMOVAL_RETRY_FRAMES)))
@@ -1292,6 +1327,12 @@ impl Replication {
                 pending.record_send(frame);
             }
         }
+        if let Some(history) = &mut player.arq_frames {
+            history.remove(&frame.saturating_sub(ARQ_HISTORY_FRAMES));
+            if !written.is_empty() {
+                history.insert(frame, written.iter().map(|record| record.0).collect());
+            }
+        }
         for (object_id, entity, create, _, slot) in written {
             if let Some(slot) = slot {
                 player.assigned_slots |= 1_u128 << slot;
@@ -1325,7 +1366,13 @@ impl Replication {
                 if entity.entity_type == PLAYER_TYPE && entered_scope {
                     scope_events.push((entity.owner, true));
                 }
-                known.create_frame = Some(frame);
+                if !self.settings.arq {
+                    known.create_frame = Some(frame);
+                }
+            }
+            if known.sent_frame == 0 || known.sent_revision != entity.revision {
+                known.revision_start = frame;
+                known.confirmed = false;
             }
             known.sent_frame = frame;
             known.sent_revision = entity.revision;
@@ -1604,7 +1651,45 @@ impl Replication {
         transfers
     }
 
+    pub(super) fn handle_ack(&mut self, net_id: u16, raw: &[u8]) -> bool {
+        let Some(player) = self.players.get_mut(&net_id) else {
+            return false;
+        };
+        let Some(history) = &mut player.arq_frames else {
+            return false;
+        };
+        let Some((frame, ignored, recreate)) = read_ack(raw) else {
+            return false;
+        };
+        let Some(objects) = history.remove(&frame) else {
+            return false;
+        };
+        for object in objects {
+            let Some(known) = player.visible.get_mut(&object) else {
+                continue;
+            };
+            if known.sent_frame == 0 || frame <= known.last_response {
+                continue;
+            }
+            if recreate.contains(&object) && known.create_frame.is_some_and(|start| frame > start) {
+                known.create_frame = None;
+                known.sent_frame = 0;
+            } else if frame >= known.revision_start && known.create_frame.is_some() {
+                if ignored.contains(&object) {
+                    known.sent_frame = 0;
+                } else {
+                    known.confirmed = true;
+                }
+            }
+            known.last_response = frame;
+        }
+        true
+    }
+
     pub(super) fn handle_nak(&mut self, net_id: u16, raw: &[u8]) -> bool {
+        if self.settings.arq {
+            return false;
+        }
         let Some(player) = self.players.get_mut(&net_id) else {
             return false;
         };
@@ -1659,6 +1744,17 @@ struct Nak {
     recreate: Vec<u16>,
 }
 
+fn read_ack(raw: &[u8]) -> Option<(u64, Vec<u16>, Vec<u16>)> {
+    let (kind, body) = raw.split_first_chunk::<4>()?;
+    if u32::from_le_bytes(*kind) != rage_hash(b"gameStateAck".iter().copied()) {
+        return None;
+    }
+    let (frame, rest) = read_u64(body)?;
+    let (ignored, rest) = read_report_ids(rest, 10)?;
+    let (recreate, rest) = read_report_ids(rest, 2)?;
+    rest.is_empty().then_some((frame, ignored, recreate))
+}
+
 fn read_nak(raw: &[u8]) -> Option<Nak> {
     let (kind, body) = raw.split_first_chunk::<4>()?;
     if u32::from_le_bytes(*kind) != rage_hash(b"gameStateNAck".iter().copied()) {
@@ -1681,11 +1777,11 @@ fn read_nak(raw: &[u8]) -> Option<Nak> {
     }
     let mut ignore = Vec::new();
     if flags & 2 != 0 {
-        (ignore, rest) = read_nak_ids(rest, 10)?;
+        (ignore, rest) = read_report_ids(rest, 10)?;
     }
     let mut recreate = Vec::new();
     if flags & 4 != 0 {
-        (recreate, rest) = read_nak_ids(rest, 2)?;
+        (recreate, rest) = read_report_ids(rest, 2)?;
     }
     rest.is_empty().then_some(Nak {
         frame,
@@ -1700,7 +1796,7 @@ fn read_u64(bytes: &[u8]) -> Option<(u64, &[u8])> {
     Some((u64::from_le_bytes(*value), rest))
 }
 
-fn read_nak_ids(raw: &[u8], width: usize) -> Option<(Vec<u16>, &[u8])> {
+fn read_report_ids(raw: &[u8], width: usize) -> Option<(Vec<u16>, &[u8])> {
     let (&count, body) = raw.split_first()?;
     let (items, rest) = body.split_at_checked(usize::from(count) * width)?;
     let ids = items
@@ -5200,6 +5296,169 @@ end)
         packet
     }
 
+    fn frame_ack(frame: u64, ignored: &[u16], recreate: &[u16]) -> Vec<u8> {
+        let mut packet = rage_hash(b"gameStateAck".iter().copied())
+            .to_le_bytes()
+            .to_vec();
+        packet.extend(frame.to_le_bytes());
+        packet.push(ignored.len() as u8);
+        for id in ignored {
+            packet.extend(id.to_le_bytes());
+            packet.extend(0_u64.to_le_bytes());
+        }
+        packet.push(recreate.len() as u8);
+        for id in recreate {
+            packet.extend(id.to_le_bytes());
+        }
+        packet
+    }
+
+    fn arq_pair() -> OneSync {
+        let mut sync = wire_pair(None);
+        assert!(!sync.arq());
+        StartupState::write(&sync.state).set_convar(b"onesync_automaticResend", b"1");
+        assert!(sync.refresh_settings());
+        sync.route(
+            1,
+            &clone_wire(&[
+                create(1),
+                ClientClone::Sync {
+                    object_id: 1,
+                    uniqifier: 14,
+                    payload: client_update(0b00011),
+                },
+            ]),
+        )
+        .unwrap();
+        sync.route(2, &clone_wire(&[create(65)])).unwrap();
+        sync
+    }
+
+    fn received(sync: &mut OneSync, frame: u64) -> Vec<WireRecord> {
+        sync.frame(2, frame * 60)
+            .unwrap()
+            .iter()
+            .flat_map(|packet| outbound_records(packet))
+            .collect()
+    }
+
+    fn object_ack(sync: &mut OneSync, kind: usize, uniqifier: usize) {
+        let mut bits = BitOutput::default();
+        bits.write(3, kind);
+        bits.write(13, 1);
+        bits.write(16, uniqifier);
+        sync.route(2, &client_wire("netacks", bits));
+    }
+
+    #[test]
+    fn arq_retries_creates_updates_and_removals_until_the_matching_ack() {
+        let mut sync = arq_pair();
+        let initial = received(&mut sync, 1);
+        assert!(initial.contains(&WireRecord::Create(1, 14)));
+        sync.ack(2, &frame_ack(1, &[], &[]));
+        object_ack(&mut sync, 1, 15);
+        sync.nack(2, &missing_frames(1, 1, 1));
+        for n in 2..11 {
+            assert!(received(&mut sync, n).is_empty());
+        }
+        assert_eq!(received(&mut sync, 11), initial);
+        object_ack(&mut sync, 1, 14);
+        let update = received(&mut sync, 12);
+        assert!(matches!(update.as_slice(), [WireRecord::Update(1, 14, _)]));
+        sync.ack(1, &frame_ack(12, &[], &[]));
+        for n in 13..22 {
+            assert!(received(&mut sync, n).is_empty());
+        }
+        assert_eq!(received(&mut sync, 22), update);
+        sync.ack(2, &frame_ack(12, &[], &[]));
+        for n in 23..35 {
+            assert!(received(&mut sync, n).is_empty());
+        }
+        sync.route(
+            1,
+            &clone_wire(&[ClientClone::Remove {
+                object_id: 1,
+                uniqifier: 14,
+            }]),
+        )
+        .unwrap();
+        for n in 35..=53 {
+            let records = received(&mut sync, n);
+            if (n - 35) % REMOVAL_RETRY_FRAMES == 0 {
+                assert_eq!(records, [WireRecord::Remove(1, 14)]);
+            } else {
+                assert!(records.is_empty());
+            }
+            sync.ack(2, &frame_ack(n, &[], &[]));
+            object_ack(&mut sync, 3, 15);
+        }
+        object_ack(&mut sync, 3, 14);
+        for n in 54..65 {
+            assert!(received(&mut sync, n).is_empty());
+        }
+    }
+
+    #[test]
+    fn arq_rejects_malformed_and_stale_reports_and_recovers_full_state() {
+        let mut sync = arq_pair();
+        let initial = received(&mut sync, 1);
+        object_ack(&mut sync, 1, 14);
+        let update = received(&mut sync, 2);
+        let report = frame_ack(2, &[1], &[]);
+        for end in 0..report.len() {
+            assert!(!sync.replication.handle_ack(2, &report[..end]));
+        }
+        let mut trailing = report.clone();
+        trailing.push(0);
+        assert!(!sync.replication.handle_ack(2, &trailing));
+        assert!(!sync.replication.handle_ack(2, &frame_ack(3, &[], &[1])));
+        assert!(sync.replication.handle_ack(2, &report));
+        assert!(!sync.replication.handle_ack(2, &report));
+        assert_eq!(received(&mut sync, 3), update);
+        sync.ack(2, &frame_ack(1, &[], &[1]));
+        sync.route(
+            1,
+            &clone_wire(&[ClientClone::Sync {
+                object_id: 1,
+                uniqifier: 14,
+                payload: client_update(0b10101),
+            }]),
+        )
+        .unwrap();
+        let changed = received(&mut sync, 4);
+        assert!(matches!(changed.as_slice(), [WireRecord::Update(1, 14, _)]));
+        assert_ne!(changed, update);
+        sync.ack(2, &frame_ack(3, &[], &[]));
+        for n in 5..14 {
+            assert!(received(&mut sync, n).is_empty());
+        }
+        assert_eq!(received(&mut sync, 14), changed);
+        sync.ack(2, &frame_ack(14, &[], &[1]));
+        assert!(received(&mut sync, 15).contains(&initial[0]));
+        StartupState::write(&sync.state).set_convar(b"onesync_automaticResend", b"false");
+        assert!(sync.refresh_settings());
+        assert!(!sync.replication.handle_ack(2, &frame_ack(15, &[], &[])));
+        assert!(received(&mut sync, 16).contains(&WireRecord::Create(1, 14)));
+        sync.nack(2, &missing_frames(16, 16, 16));
+        assert!(received(&mut sync, 17).contains(&WireRecord::Create(1, 14)));
+    }
+
+    #[test]
+    fn arq_expires_old_frames_and_keeps_scope_stable_on_retries() {
+        let (mut sync, world) = big_world(2);
+        sync.update_settings(ReplicationSettings {
+            arq: true,
+            ..Default::default()
+        });
+        for frame in 1..=ARQ_HISTORY_FRAMES + 1 {
+            sync.frame(1, frame * 60).unwrap();
+        }
+        assert_eq!(slot_changes(&mut sync, 1), [(2, 127, true)]);
+        assert_eq!(scope_events(&world), [(1, 2, true)]);
+        assert!(!sync.handle_ack(1, &frame_ack(1, &[], &[])));
+        assert!(sync.handle_ack(1, &frame_ack(11, &[], &[])));
+    }
+
     fn wire_pair(world: Option<&ScriptWorld>) -> OneSync {
         let mut onesync = OneSync::for_test(2);
         if let Some(world) = world {
@@ -5254,6 +5513,7 @@ end)
                 len: seat.offset,
             });
 
+            sync.refresh_settings();
             sync.process_world(100);
             let records: Vec<_> = sync
                 .frame(2, 100)
@@ -5288,6 +5548,7 @@ end)
                 )
                 .unwrap();
             let object_id = world.entity_for_handle(handle).unwrap().object_id;
+            sync.refresh_settings();
             sync.process_world(100);
             let records = |sync: &mut OneSync, time| {
                 sync.frame(2, time)
@@ -5353,6 +5614,7 @@ end)
             }
             let stale = sync.replication.entities[&2].last_received + STALE_OWNER_MILLIS;
             sync.frame(2, stale - 20).unwrap();
+            sync.refresh_settings();
             sync.process_world(stale);
             assert_eq!(sync.replication.entities[&2].owner, 1);
             sync.process_world(stale + 1);

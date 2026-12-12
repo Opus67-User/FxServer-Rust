@@ -38,7 +38,8 @@ def probe(server, port, chat):
     expected = {"mapmanager", "spawnmanager", "baseevents", "basic-gamemode", "fivem-map-hipster", "example"}
     if chat:
         expected.add("chat")
-    if not expected.issubset(info["resources"]) or "rust_spawn" in info["resources"]:
+    resources = info["resources"]
+    if resources[:1] != ["hardcap"] or sorted(resources[1:]) != sorted(expected):
         raise RuntimeError(f"Unexpected resources {info['resources']}")
     status = json.loads(request(port, "/dynamic.json"))
     if (status["gametype"], status["mapname"], status["sv_maxclients"]) != ("Freeroam", "fivem-map-hipster", "32"):
@@ -53,7 +54,11 @@ def probe(server, port, chat):
         if not reply.startswith(b"\xff\xff\xff\xffinfoResponse\n") or b"\\challenge\\setup\\" not in reply:
             raise RuntimeError("Unexpected UDP discovery reply")
 
-    admission = json.loads(request(port, "/client", "method=initConnect&name=Setup&guid=42&protocol=12&gameName=gta5&gameBuild=3889"))
+    def admit(guid):
+        body = f"method=initConnect&name=Setup{guid}&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
+        return json.loads(request(port, "/client", body))
+
+    admission = admit(1)
     if admission.get("onesync") is not True or admission.get("maxClients") != 32:
         raise RuntimeError("Local OneSync admission failed")
     headers = {"X-CitizenFX-Token": admission["token"]}
@@ -66,7 +71,12 @@ def probe(server, port, chat):
         data = request(port, f"/files/{name}/resource.rpf", headers=headers)
         if not data.startswith(b"RPF2") or hashlib.sha1(data).hexdigest() != item["files"]["resource.rpf"]:
             raise RuntimeError(f"Invalid archive for {name}")
-    print(f"Freeroam, status, UDP, OneSync admission and {len(packages)} resource archives passed")
+    for guid in range(2, 33):
+        if not admit(guid).get("token"):
+            raise RuntimeError(f"Local slot {guid} unavailable")
+    if admit(33).get("error") != "The local game server is full.":
+        raise RuntimeError("Expected the 33rd pending admission to be refused")
+    print(f"Freeroam, status, UDP, OneSync admission, 32-slot capacity and {len(packages)} resource archives passed")
 
 
 def main():
@@ -78,6 +88,17 @@ def main():
         for file in ("fxserver-rust.exe", "server.toml", "server.cfg", "run.cmd", "onesync-dictionary.bin"):
             shutil.copyfile(source / file, root / file)
         shutil.copytree(source / "resources", root / "resources")
+        cfg = root / "server.cfg"
+        configuration = cfg.read_text(encoding="utf-8")
+        use_chat = "ensure chat" in configuration.splitlines()
+        with (root / "resources/[local]/example/server.lua").open("a", encoding="utf-8") as script:
+            script.write('\nprint("SETUP_HARDCAP_STATE=" .. GetResourceState("hardcap"))\n')
+            if use_chat:
+                script.write("""
+AddEventHandler("chatMessage", function(player, author, message)
+    print(("SETUP_CHAT %d %s %s"):format(player, author, message))
+end)
+""")
         chat = Path("citizen/system_resources/chat")
         if (source / chat).is_dir():
             shutil.copytree(source / chat, root / chat)
@@ -85,8 +106,7 @@ def main():
             tcp.bind(("127.0.0.1", 0))
             port = tcp.getsockname()[1]
             udp.bind(("127.0.0.1", port))
-        cfg = root / "server.cfg"
-        cfg.write_text(cfg.read_text(encoding="utf-8").replace("127.0.0.1:30120", f"127.0.0.1:{port}"), encoding="utf-8")
+        cfg.write_text(configuration.replace("127.0.0.1:30120", f"127.0.0.1:{port}"), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("CFX_")}
         with subprocess.Popen(
             ["cmd.exe", "/d", "/c", "run.cmd"], cwd=root, env=env,
@@ -94,10 +114,15 @@ def main():
             creationflags=subprocess.CREATE_NO_WINDOW,
         ) as server:
             try:
-                probe(server, port, "ensure chat" in cfg.read_text(encoding="utf-8").splitlines())
+                probe(server, port, use_chat)
             finally:
-                output, _ = server.communicate(b"quit setup-check\r\n", timeout=15)
+                commands = b"say setup-message\r\n" if use_chat else b""
+                output, _ = server.communicate(commands + b"quit setup-check\r\n", timeout=15)
                 print(output.decode(errors="replace").strip())
+            if b"SETUP_HARDCAP_STATE=missing" not in output:
+                raise RuntimeError("Unexpected hardcap resource state")
+            if use_chat and output.count(b"SETUP_CHAT 0 console setup-message") != 1:
+                raise RuntimeError("Expected one console chat event")
             if server.returncode or b"Quitting: setup-check" not in output:
                 raise RuntimeError("Server did not shut down cleanly")
 

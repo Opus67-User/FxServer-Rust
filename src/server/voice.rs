@@ -247,25 +247,21 @@ impl Lease {
         {
             return;
         }
+        if update.listening_channel_add.len() > MAX_CHANNELS + 1
+            || update.listening_channel_remove.len() > MAX_CHANNELS + 1
+        {
+            return;
+        }
         let mut state = self.voice.state();
-        let proposed_channel = update
-            .channel_id
-            .filter(|id| *id == 0 || state.channels.contains_key(id));
-        update
-            .listening_channel_add
-            .retain(|id| *id == 0 || state.channels.contains_key(id));
-        let Some(member) = state.players.get_mut(&self.player) else {
+        let State {
+            channels, players, ..
+        } = &mut *state;
+        let channel_exists = |id: &u32| *id == 0 || channels.contains_key(id);
+        let Some(member) = players.get_mut(&self.player) else {
             return;
         };
         if member.session != self.session || member.identity.id().is_none() {
             return;
-        }
-        let old_channel = member.channel;
-        if let Some(channel) = proposed_channel {
-            member.channel = channel;
-            if member.listeners.contains(&channel) {
-                update.listening_channel_remove.push(channel);
-            }
         }
         if let Some(deaf) = update.self_deaf {
             member.self_deaf = deaf;
@@ -277,29 +273,41 @@ impl Lease {
             member.self_mute = mute;
             if !mute {
                 member.self_deaf = false;
+                update.self_deaf = Some(false);
             }
+        }
+        let old_channel = member.channel;
+        if let Some(channel) = update.channel_id {
+            if !channel_exists(&channel) {
+                return;
+            }
+            member.channel = channel;
+            if member.listeners.contains(&channel) {
+                update.listening_channel_remove.push(channel);
+            }
+        }
+        member.listeners.extend(
+            update
+                .listening_channel_add
+                .iter()
+                .copied()
+                .filter(channel_exists),
+        );
+        for channel in &update.listening_channel_remove {
+            member.listeners.remove(channel);
         }
         if let Some(mut context) = update.plugin_context.take() {
             if let Some(end) = context.iter().position(|byte| *byte == 0) {
                 context.truncate(end);
             }
             member.plugin_context = Some(context);
+        } else {
+            update.session = Some(self.session);
+            update.actor = Some(self.session);
+            update.name = None;
+            update.mute = None;
+            state.broadcast(&encode(USER_STATE, update));
         }
-        member.listeners.extend(update.listening_channel_add);
-        let mut removed = Vec::new();
-        for channel in update.listening_channel_remove {
-            if member.listeners.remove(&channel) {
-                removed.push(channel);
-            }
-        }
-        let changed = encode(
-            USER_STATE,
-            UserState {
-                listening_channel_remove: removed,
-                ..member.user_state()
-            },
-        );
-        state.broadcast(&changed);
         state.remove_empty_channel(old_channel);
     }
 
