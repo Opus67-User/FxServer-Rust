@@ -1031,7 +1031,42 @@ fn client_endpoint_uses_live_endpoint_list_and_request_size_limit() -> Result<()
     assert_eq!(post(&over_limit)?, (200, endpoints.to_vec()));
     writeln!(input, "sv_maxClientEndpointRequestSize {limit}")?;
     wait_for_response(&over_limit, br#"{"error":"POST data too big"}"#)?;
+    assert_eq!(post(&at_limit[..127])?, (200, endpoints.to_vec()));
     assert_eq!(post(&at_limit)?, (200, endpoints.to_vec()));
+    let rejected = br#"{"error":"POST data too big"}"#;
+    for (new_limit, expected) in [(127, rejected.as_slice()), (129, endpoints.as_slice())] {
+        let mut upload = TcpStream::connect(address)?;
+        upload.set_read_timeout(Some(Duration::from_secs(5)))?;
+        write!(
+            upload,
+            "POST /client HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: 128\r\nExpect: 100-continue\r\n\r\n"
+        )?;
+        let mut interim = [0; 25];
+        upload.read_exact(&mut interim)?;
+        assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+        upload.write_all(&at_limit.as_bytes()[..127])?;
+        writeln!(input, "sv_maxClientEndpointRequestSize {new_limit}")?;
+        wait_for_response(&at_limit, expected)?;
+        upload.write_all(&at_limit.as_bytes()[127..])?;
+        let mut response = Vec::new();
+        upload.read_to_end(&mut response)?;
+        assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(response.ends_with(&[b"\r\n\r\n", expected].concat()));
+    }
+    writeln!(input, "onesync_showObjectIds")?;
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let log = fs::read_to_string(&log_path)?;
+        if log.contains("Endpoint Probe^7: 0/0 object IDs used/sent (-nan percent)") {
+            assert!(log.contains("GLOBAL: 0/0 object IDs used/sent (-nan percent)"));
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "missing admitted client in ID dump"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     Ok(())
 }
 
@@ -1619,6 +1654,96 @@ fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
 }
 
 #[test]
+fn verifies_signed_admission_before_publishing_provider_identifiers() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let vectors: Value = serde_json::from_str(include_str!("fixtures/audit-ticket.json"))?;
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources").join("audit_identity");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        include_str!("fixtures/audit_identity/fxmanifest.lua"),
+    )?;
+    fs::write(
+        resource.join("server.lua"),
+        include_str!("fixtures/audit_identity/server.lua"),
+    )?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\nstart_resources = ['audit_identity']\n[convars]\nsv_lan = 'false'\nsv_authMaxVariance = '1'\nsv_enforceSteamAuth = 'true'\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .env("CFX_SERVER_ID", "fixture")
+            .env("CFX_TICKET_PUBLIC_KEY", vectors["key"].as_str().unwrap())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let connect = |guid: u64, ticket: &str| -> Result<Value> {
+        let form = form_urlencoded::Serializer::new(format!(
+            "method=initConnect&protocol=12&name=Fixture&gameName=gta5&guid={guid}&steam=1234"
+        ))
+        .append_pair("cfxTicket2", ticket)
+        .finish();
+        let (status, body) = request_http(address, "POST", "/client", "", &form)?;
+        assert_eq!(status, 200);
+        Ok(serde_json::from_slice(&body)?)
+    };
+    let linked = vectors["linked"].as_str().unwrap();
+    let original = STANDARD.decode(linked)?;
+    for offset in [0, 20, 24, 152, 156, original.len() - 1] {
+        let mut bytes = original.clone();
+        bytes[offset] ^= 1;
+        assert!(connect(42, &STANDARD.encode(bytes))?["error"].is_string());
+    }
+    let mut expired = original.clone();
+    expired[12..20].fill(0);
+    assert!(
+        connect(42, &STANDARD.encode(expired))?["error"]
+            .as_str()
+            .unwrap()
+            .contains("expired")
+    );
+    assert!(connect(42, &STANDARD.encode(&original[..152]))?["error"].is_string());
+    assert_eq!(
+        connect(41, linked)?["error"],
+        "Ticket authorization failed. Mismatching GUID."
+    );
+    assert_eq!(
+        connect(44, vectors["game"].as_str().unwrap())?["error"],
+        "CitizenFX ticket authorization failed. (3)"
+    );
+    assert_eq!(
+        connect(45, vectors["server"].as_str().unwrap())?["error"],
+        "CitizenFX ticket authorization failed. (4)"
+    );
+    assert!(
+        connect(43, vectors["unlinked"].as_str().unwrap())?["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("No linked Steam")
+    );
+    let result = connect(42, linked)?;
+    assert!(result["token"].is_string(), "{:?}", result["error"]);
+    assert_eq!(
+        result["handover"]["audit"],
+        serde_json::json!({"license":true, "steam":true, "ip":true, "count":3})
+    );
+    assert_eq!(
+        connect(42, linked)?["error"],
+        "Ticket authorization failed. Reused ticket."
+    );
+    Ok(())
+}
+
+#[test]
 fn applies_live_identity_policy_to_lan_admission() -> Result<()> {
     let directory = tempfile::tempdir()?;
     fs::write(
@@ -1629,6 +1754,8 @@ fn applies_live_identity_policy_to_lan_admission() -> Result<()> {
     let log = File::create(&log_path)?;
     let mut server = ServerProcess(
         Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .env_remove("CFX_TICKET_PUBLIC_KEY")
+            .env_remove("CFX_SERVER_ID")
             .current_dir(directory.path())
             .stdin(Stdio::piped())
             .stdout(log.try_clone()?)

@@ -58,10 +58,10 @@ impl Players {
         self.sessions.as_ref()?.connected_snapshot(id)
     }
 
-    fn ip_identifier(&self, id: &LuaString) -> Option<String> {
+    fn identifiers(&self, id: &LuaString) -> Option<std::sync::Arc<[String]>> {
         self.sessions
             .as_ref()?
-            .player_ip_identifier(script_player_id(&id.as_bytes())?)
+            .player_identifiers(script_player_id(&id.as_bytes())?)
     }
 }
 
@@ -715,33 +715,36 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
         "GetNumPlayerIdentifiers",
         NUM_IDENTIFIERS_HASH,
         |sessions, id| {
-            i32::from(sessions.is_some_and(|sessions| sessions.player_ip_identifier(id).is_some()))
+            sessions
+                .and_then(|sessions| sessions.player_identifiers(id))
+                .map_or(0, |ids| ids.len() as i32)
         },
     )?;
 
     let roster = Rc::clone(players);
     let index_slot = scalar_argument(lua, IDENTIFIER_HASH as u32)?;
     let by_index = lua.create_function(move |_, (id, index): (LuaString, Value)| {
-        if index_slot.call::<i32>(index)? != 0 {
-            return Ok(None);
-        }
-        Ok(roster.ip_identifier(&id))
+        let index = index_slot.call::<i32>(index)? as usize;
+        Ok(roster
+            .identifiers(&id)
+            .and_then(|ids| ids.get(index).cloned()))
     })?;
     let by_index = wrap_query(lua, by_index, "GetPlayerIdentifier", IDENTIFIER_HASH)?;
     globals.raw_set("GetPlayerIdentifier", by_index)?;
 
     let roster = Rc::clone(players);
     let by_type = lua.create_function(move |_, (id, prefix): (LuaString, Option<LuaString>)| {
-        let Some(identifier) = roster.ip_identifier(&id) else {
+        let Some(identifiers) = roster.identifiers(&id) else {
             return Ok((None, false));
         };
         let Some(prefix) = prefix else {
             return Ok((None, true));
         };
-        let matches = identifier
-            .as_bytes()
-            .starts_with(c_string(&prefix.as_bytes()));
-        Ok((matches.then_some(identifier), false))
+        let prefix = prefix.as_bytes();
+        let identifier = identifiers
+            .iter()
+            .find(|id| id.as_bytes().starts_with(c_string(&prefix)));
+        Ok((identifier.cloned(), false))
     })?;
     let by_type = lua
         .load(

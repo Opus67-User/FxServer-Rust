@@ -1,5 +1,8 @@
+mod ticket;
+
 use std::{
-    borrow::Cow, collections::BTreeMap, convert::Infallible, net::SocketAddr, time::Duration,
+    borrow::Cow, collections::BTreeMap, convert::Infallible, net::SocketAddr, sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -35,6 +38,7 @@ type Fields<'a> = BTreeMap<Cow<'a, str>, Cow<'a, str>>;
 
 #[derive(Clone)]
 struct ClientState {
+    verifier: Option<Arc<ticket::Verifier>>,
     sessions: Option<Sessions>,
     file_server: String,
     onesync: Option<OneSyncSettings>,
@@ -53,6 +57,7 @@ pub(super) fn router(
         .route("/client", any(handle))
         .route("/files/{resource}/{file}", get(download))
         .with_state(ClientState {
+            verifier: ticket::Verifier::configured().map(Arc::new),
             sessions,
             file_server: format!("http://{address}/files"),
             onesync,
@@ -82,10 +87,15 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
         .get::<mpsc::Sender<IncomingEvent>>()
         .cloned();
     let config_token = request.headers().get(TOKEN_HEADER).cloned();
-    let limit = StartupState::read(&state.startup).max_client_endpoint_request_size();
-    let Ok(body) = to_bytes(request.into_body(), limit).await else {
+    let buffer_limit = StartupState::read(&state.startup)
+        .max_client_endpoint_request_size()
+        .max(crate::config::DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE as usize);
+    let Ok(body) = to_bytes(request.into_body(), buffer_limit).await else {
         return error("POST data too big").to_string().into_response();
     };
+    if body.len() > StartupState::read(&state.startup).max_client_endpoint_request_size() {
+        return error("POST data too big").to_string().into_response();
+    }
 
     let mut fields = BTreeMap::new();
     for (name, value) in form_urlencoded::parse(&body) {
@@ -94,14 +104,7 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
 
     let (value, line_ending) = match field(&fields, "method") {
         Some("initConnect") => {
-            return init_connect(
-                &fields,
-                local_session,
-                state.onesync,
-                &state.startup,
-                admission_events,
-            )
-            .await;
+            return init_connect(&fields, local_session, &state, admission_events).await;
         }
         Some("submitCard") => (
             submit_card(&fields, local_session, admission_events),
@@ -202,11 +205,10 @@ fn submit_card(
 async fn init_connect(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
-    onesync: Option<OneSyncSettings>,
-    startup: &SharedStartupState,
+    state: &ClientState,
     events: Option<mpsc::Sender<IncomingEvent>>,
 ) -> Response {
-    let admission = match parse_connection(fields, local_session, onesync, startup) {
+    let admission = match parse_connection(fields, local_session, state) {
         Ok(request) => request,
         Err(reason) => return connect_line(error(reason)).into_response(),
     };
@@ -217,6 +219,7 @@ async fn init_connect(
         admission.address.ip(),
         admission.guid,
         admission.name.clone(),
+        admission.identifiers.clone(),
     ) {
         Ok(reservation) => reservation,
         Err(reason) => return connect_line(error(reason)).into_response(),
@@ -306,6 +309,7 @@ fn connect_line(value: Value) -> String {
 }
 
 struct Admission {
+    identifiers: Arc<[String]>,
     sessions: Sessions,
     address: SocketAddr,
     guid: u64,
@@ -320,8 +324,7 @@ struct Admission {
 fn parse_connection(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
-    onesync: Option<OneSyncSettings>,
-    startup: &SharedStartupState,
+    client: &ClientState,
 ) -> Result<Admission, String> {
     let (Some(name), Some(guid), Some(version)) = (
         field(fields, "name"),
@@ -355,16 +358,27 @@ fn parse_connection(
         return Err("Parsing name failed.".into());
     }
 
-    let state = StartupState::read(startup);
-    if state.convar(b"sv_lan") != Some(b"true") {
-        return Err(if field(fields, "cfxTicket2").is_none() {
-            "No authentication ticket was specified.".into()
-        } else {
-            "Signed Cfx.re admission is unavailable on this server.".into()
-        });
-    }
-    check_provider_policy(&state, &["ip"])?;
+    let state = StartupState::read(&client.startup);
+    let onesync = client.onesync;
+    let mut identifiers = if state.convar(b"sv_lan") == Some(b"true") {
+        Vec::new()
+    } else {
+        let ticket =
+            field(fields, "cfxTicket2").ok_or("No authentication ticket was specified.")?;
+        client
+            .verifier
+            .as_ref()
+            .ok_or("Signed Cfx.re admission is unavailable on this server.")?
+            .verify(ticket, guid)?
+    };
+    identifiers.push(format!("ip:{}", peer.ip().to_canonical()));
+    let providers: Vec<_> = identifiers
+        .iter()
+        .filter_map(|id| id.split_once(':').map(|(kind, _)| kind))
+        .collect();
+    check_provider_policy(&state, &providers)?;
     Ok(Admission {
+        identifiers: identifiers.into(),
         script_hook_allowed: state.convar(b"sv_scripthookallowed") == Some(b"true"),
         pure_level: state
             .convar(b"sv_purelevel")
@@ -418,10 +432,13 @@ impl Admission {
             Ok(handover) => handover,
             Err(reason) => return error(reason),
         };
-        match self
-            .sessions
-            .admit_with_source(self.address.ip(), self.guid, self.name, reservation)
-        {
+        match self.sessions.admit_with_source(
+            self.address.ip(),
+            self.guid,
+            self.name,
+            self.identifiers,
+            reservation,
+        ) {
             Ok(token) => json!({
                 "protocol": 5,
                 "bitVersion": 0x202501010000_u64,

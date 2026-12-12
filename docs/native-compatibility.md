@@ -1959,8 +1959,9 @@ again. Compare the `SIGNED-PROBE|` records with the
 [stock capture](../tests/fixtures/signed-player-token/stock.log). The
 token count may depend on the test identity.
 
-Rust still needs signed Cfx.re admission and storage scoped to the
-authenticated session. Full token ordering and post-disconnect cleanup
+Rust now verifies [signed test tickets and account identifiers](server-audit-comparisons.md#signed-providers-and-registration)
+with an operator-pinned public key. An issued Rust identity, hardware
+token storage, full token ordering and post-disconnect token cleanup
 remain unverified.
 
 Install the [probe resource](../tests/fixtures/player-token-availability/player_token_probe/)

@@ -26,14 +26,10 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 
 ### Additional server contracts from the source audit
 
-The Rust implementation and its [local regression cases](DONE.md#server-contract-regressions) cover the seven source findings. The following comparisons against [FXServer 38781][upstream] remain open.
+See the [completed comparisons](DONE.md#additional-server-contracts-from-the-source-audit) and [local regressions](DONE.md#server-contract-regressions). The remaining live checks require provider access.
 
-- [ ] Compare live `getEndpoints` replies for an empty list, one address, and multiple addresses before and after a configuration change using the same token. Compare adjacent request sizes around `sv_maxClientEndpointRequestSize` and a limit change during an upload. [Stock endpoint selection][upstream-connect] · [Rust HTTP tests](tests/native_startup.rs)
-- [ ] Complete signed admission and verify provider decisions with authorized linked and unlinked accounts. LAN policy currently uses the peer IP. Non-LAN admission rejects tickets until a trusted verifier and server identity are available. [Stock provider handling][upstream-connect] · [Rust admission](src/server/client.rs)
-- [ ] Compare global lockdown and explicit inactive/strict bucket overrides using the same client-created entity. [Stock clone admission][upstream-onesync] · [Rust clone checks](src/server/onesync/replication.rs)
-- [ ] Compare distant occupied vehicle visibility, moving-object update intervals, ordinary scope exit and stale-owner migration with two GTA clients. Record the four replication settings, capture times and owner on both runtimes. [Stock replication][upstream-onesync] · [Rust replication](src/server/onesync/replication.rs)
-- [ ] Compare rectangle-edge removals and global/per-client used and sent ID counts before and after removal, including empty-pool console output on Windows. [Stock commands][upstream-onesync] · [Rust commands](src/scripting/administration.rs)
-- [ ] With issued registration credentials, compare the Lua success event, host convar and matching notices with a registered stock server. Track public directory visibility separately in the listing task. [Stock registration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerNucleusMock.cpp) · [Rust registration](src/server/registration.rs)
+- [ ] Complete signed admission and verify provider decisions with authorized linked and unlinked accounts. The [pinned-key verifier and signed process tests](docs/server-audit-comparisons.md#signed-providers-and-registration) cover both policies locally. Stock observed one linked account. Verify a provider-issued Rust server identity and key rotation. [Stock provider handling][upstream-connect] · [Rust admission](src/server/client.rs)
+- [ ] With issued registration credentials, compare the Lua success event, host convar and matching notices with a registered stock server. Track public directory visibility separately in the listing task. [Stock registration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerNucleusMock.cpp) · [Rust registration](src/server/registration.rs) · [Registered stock callback and local Rust notice checks](docs/server-audit-comparisons.md#signed-providers-and-registration)
 
 ### Resource hosts, built-ins and persistence
 
@@ -90,6 +86,8 @@ claiming an item.
 
 ### Entity creation, ownership, and scope
 
+- [ ] Trace the empty vehicle and driver positions and ownership across ordinary scope exit. Stock retained owner 2 at the sample where Rust reported owner 1. [Two-client observations](docs/server-audit-comparisons.md#two-client-replication)
+- [ ] Track the two additional used object IDs on stock after the four lockdown attempts and bucket changes. Compare vehicle lifetimes before attributing the difference to ID accounting. [Rectangle and object counts](docs/server-audit-comparisons.md#rectangle-and-object-counts)
 - [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
 - [ ] Compare GTA V network array updates with stock clients. Twelve admitted-peer wire records matched stock. Real GTA array production and consumption still need verification. [Wire and GTA client evidence](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Expand the OneSync RPC bridge beyond entity transforms and `CreateVehicle`. [Transform payload and owner tests](docs/onesync-transform-rpc.md) Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]

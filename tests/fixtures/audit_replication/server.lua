@@ -1,0 +1,106 @@
+local observer, owner, vehicle, object, pending, result, parked
+local settings = {'distanceCulling', 'distanceCullVehicles', 'radiusFrequency', 'forceMigration'}
+
+local function waitFor(test, timeout)
+    local started = GetGameTimer()
+    repeat
+        if test() then return end
+        Wait(100)
+    until GetGameTimer() - started > timeout
+    error('audit stage timeout')
+end
+
+local function record(stage, entity, value)
+    local flags = {}
+    for i, setting in ipairs(settings) do flags[i] = GetConvar('onesync_' .. setting, '?') end
+    print(('AUDIT|%s|%d|%s|%d|%s'):format(stage, GetGameTimer(), table.concat(flags, ','),
+        NetworkGetEntityOwner(entity), tostring(value)))
+end
+
+RegisterNetEvent('replication:ready', function()
+    local id = tonumber(source)
+    if not observer then
+        observer = id
+        print('AUDIT|primary')
+    elseif not owner and id ~= observer then
+        owner = id
+        TriggerClientEvent('replication:create', owner)
+    end
+end)
+
+RegisterNetEvent('replication:report', function(stage, value)
+    if tonumber(source) == observer and pending == stage then result = value end
+end)
+
+RegisterNetEvent('replication:parked', function(id)
+    if tonumber(source) == owner then parked = id end
+end)
+
+local function observe(stage, id, entity, moving)
+    Wait(2200)
+    pending, result = stage, nil
+    TriggerClientEvent('replication:observe', observer, stage, id, moving)
+    waitFor(function() return result ~= nil end, 15000)
+    record(stage, entity, result)
+    pending = nil
+end
+
+RegisterNetEvent('replication:created', function(car, prop)
+    if tonumber(source) ~= owner or vehicle then return end
+    CreateThread(function()
+        waitFor(function()
+            vehicle = NetworkGetEntityFromNetworkId(car)
+            object = NetworkGetEntityFromNetworkId(prop)
+            return vehicle ~= 0 and object ~= 0 and NetworkGetEntityOwner(vehicle) == owner
+                and NetworkGetEntityOwner(object) == owner
+        end, 12000)
+        local function move(x, occupied)
+            TriggerClientEvent('replication:move', owner, x, occupied)
+            waitFor(function()
+                return math.abs(GetEntityCoords(object).x - x) < 3 and math.abs(GetEntityCoords(vehicle).x - x) < 3
+                    and (GetVehiclePedIsIn(GetPlayerPed(tostring(owner)), false) == vehicle) == occupied
+            end, 14000)
+        end
+        SetConvar('onesync_distanceCulling', 'true')
+        SetConvar('onesync_distanceCullVehicles', 'false')
+        SetConvar('onesync_radiusFrequency', 'true')
+        SetConvar('onesync_forceMigration', 'false')
+        move(520.0, true)
+        observe('frequency-on', prop, object, true)
+        SetConvar('onesync_radiusFrequency', 'false')
+        observe('frequency-off', prop, object, true)
+        move(900.0, true)
+        observe('distant-occupied', car, vehicle, false)
+        SetConvar('onesync_distanceCullVehicles', 'true')
+        observe('vehicle-cull', car, vehicle, false)
+        SetConvar('onesync_distanceCulling', 'false')
+        observe('distance-off', car, vehicle, false)
+        move(197.0, false)
+        SetConvar('onesync_distanceCulling', 'true')
+        SetConvar('onesync_radiusFrequency', 'true')
+        observe('returned', prop, object, false)
+        record('before-exit', vehicle, GetNumPlayerIndices())
+        TriggerClientEvent('replication:exit', owner)
+        waitFor(function() return GetEntityCoords(GetPlayerPed(tostring(owner))).x > 850 end, 10000)
+        Wait(3500)
+        record('after-exit', vehicle, GetEntityCoords(GetPlayerPed(tostring(owner))).x)
+        TriggerClientEvent('replication:park', owner)
+        local stale
+        waitFor(function()
+            if not parked then return false end
+            stale = NetworkGetEntityFromNetworkId(parked)
+            return stale ~= 0 and NetworkGetEntityOwner(stale) == owner
+        end, 15000)
+        Wait(2000)
+        record('pause', stale, GetEntityCoords(GetPlayerPed(tostring(owner))).x)
+        Wait(11000)
+        record('stale-disabled', stale, GetNumPlayerIndices())
+        SetConvar('onesync_forceMigration', 'true')
+        Wait(2000)
+        record('stale-enabled', stale, GetNumPlayerIndices())
+        DeleteEntity(stale)
+        DeleteEntity(vehicle)
+        DeleteEntity(object)
+        print('AUDIT|done')
+    end)
+end)

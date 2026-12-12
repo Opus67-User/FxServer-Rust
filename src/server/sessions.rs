@@ -53,6 +53,7 @@ impl Registry {
 }
 
 struct ConnectingPlayer {
+    identifiers: Arc<[String]>,
     card_token: String,
     guid: u64,
     name: String,
@@ -76,6 +77,7 @@ impl Drop for ConnectingPlayerGuard {
 }
 
 struct Session {
+    identifiers: Arc<[String]>,
     id: Option<u16>,
     ip: IpAddr,
     guid: u64,
@@ -218,6 +220,7 @@ impl Sessions {
         ip: IpAddr,
         guid: u64,
         name: String,
+        identifiers: Arc<[String]>,
     ) -> Result<ConnectingPlayerGuard, &'static str> {
         let mut entries = self.live_entries();
         if entries.connecting.values().any(|entry| entry.guid == guid) {
@@ -232,6 +235,7 @@ impl Sessions {
         entries.connecting.insert(
             id,
             ConnectingPlayer {
+                identifiers,
                 guid,
                 name,
                 ip,
@@ -261,7 +265,13 @@ impl Sessions {
         guid: u64,
         name: String,
     ) -> Result<String, &'static str> {
-        self.admit_with_source(ip, guid, name, None)
+        self.admit_with_source(
+            ip,
+            guid,
+            name,
+            Arc::from([format!("ip:{}", ip.to_canonical())]),
+            None,
+        )
     }
 
     pub(super) fn admit_with_source(
@@ -269,6 +279,7 @@ impl Sessions {
         ip: IpAddr,
         guid: u64,
         name: String,
+        identifiers: Arc<[String]>,
         reservation: Option<&ConnectingPlayerGuard>,
     ) -> Result<String, &'static str> {
         let ip = ip.to_canonical();
@@ -320,6 +331,7 @@ impl Sessions {
                 .and_then(|entry| entries.connecting.get(&entry.id))
                 .map_or(name, |entry| entry.name.clone());
             entries.slots[index] = Some(Session {
+                identifiers,
                 id: None,
                 ip,
                 guid,
@@ -531,14 +543,27 @@ impl Sessions {
         (count, names)
     }
 
-    pub(crate) fn connected_players(&self) -> Vec<(u16, String)> {
-        self.live_entries()
+    pub(crate) fn object_id_clients(&self) -> Vec<(Option<u16>, String)> {
+        let entries = self.live_entries();
+        entries
             .slots
             .iter()
-            .filter_map(|entry| {
-                let session = entry.as_ref()?;
-                session.id.map(|id| (id, session.name.clone()))
-            })
+            .flatten()
+            .map(|session| (session.id, session.name.clone()))
+            .chain(
+                entries
+                    .connecting
+                    .values()
+                    .map(|player| (None, player.name.clone())),
+            )
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn connected_players(&self) -> Vec<(u16, String)> {
+        self.object_id_clients()
+            .into_iter()
+            .filter_map(|(id, name)| Some((id?, name)))
             .collect()
     }
 
@@ -620,11 +645,11 @@ impl Sessions {
             .or_else(|| self.connecting_player(id, |entry| entry.ip.to_string()))
     }
 
-    pub(crate) fn player_ip_identifier(&self, id: u32) -> Option<String> {
+    pub(crate) fn player_identifiers(&self, id: u32) -> Option<Arc<[String]>> {
         u16::try_from(id)
             .ok()
-            .and_then(|id| self.connected_player(id, |session| format!("ip:{}", session.ip)))
-            .or_else(|| self.connecting_player(id, |entry| format!("ip:{}", entry.ip)))
+            .and_then(|id| self.connected_player(id, |session| session.identifiers.clone()))
+            .or_else(|| self.connecting_player(id, |entry| entry.identifiers.clone()))
     }
 
     pub(crate) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
@@ -708,10 +733,13 @@ impl Sessions {
         std::mem::take(&mut entries.player_updates)
     }
 
-    pub(crate) fn command_principals(&self, player: &PlayerSnapshot) -> Option<(u16, String)> {
+    pub(crate) fn command_principals(
+        &self,
+        player: &PlayerSnapshot,
+    ) -> Option<(u16, Arc<[String]>)> {
         self.connected_player(player.id, |session| {
             Weak::ptr_eq(&player.lifetime, &Arc::downgrade(&session.lifetime))
-                .then(|| (player.id, format!("identifier.ip:{}", session.ip)))
+                .then(|| (player.id, session.identifiers.clone()))
         })?
     }
 
@@ -958,7 +986,7 @@ mod tests {
         assert_eq!(sessions.connected_count(), 0);
         assert_eq!(sessions.player_guid(1), None);
         assert_eq!(sessions.player_endpoint(1), None);
-        assert_eq!(sessions.player_ip_identifier(1), None);
+        assert_eq!(sessions.player_identifiers(1), None);
         assert_eq!(sessions.connect(peer, "41", &token), None);
         assert_eq!(
             sessions.connect(peer, "42", &token),
@@ -966,10 +994,7 @@ mod tests {
         );
         assert_eq!(sessions.player_guid(1).as_deref(), Some("42"));
         assert_eq!(sessions.player_endpoint(1).as_deref(), Some("127.0.0.1"));
-        assert_eq!(
-            sessions.player_ip_identifier(1).as_deref(),
-            Some("ip:127.0.0.1")
-        );
+        assert_eq!(&*sessions.player_identifiers(1).unwrap(), ["ip:127.0.0.1"]);
         assert!(!sessions.allows_token_hash(hash, other_port));
         assert_eq!(sessions.connect(other_port, "42", &token), None);
         assert!(!sessions.touch(other_port, 1));
@@ -979,7 +1004,7 @@ mod tests {
         sessions.disconnect(peer, 1);
         assert_eq!(sessions.player_guid(1), None);
         assert_eq!(sessions.player_endpoint(1), None);
-        assert_eq!(sessions.player_ip_identifier(1), None);
+        assert_eq!(sessions.player_identifiers(1), None);
         assert!(!sessions.authorizes_http(ip, &token));
         assert!(sessions.admit(ip, 42, "Local".into()).is_ok());
     }
@@ -1135,6 +1160,34 @@ mod tests {
         assert_eq!(snapshot[0].id(), None);
         assert_eq!(snapshot[1].id(), Some(2));
         assert_eq!(sessions.player_name(1).as_deref(), Some("Gamma"));
+    }
+
+    #[test]
+    fn signed_identifiers_follow_the_reservation_and_expire_with_the_peer() {
+        let sessions = Sessions::default();
+        let peer: SocketAddr = "127.0.0.1:30121".parse().unwrap();
+        let ids: Arc<[String]> = Arc::from([
+            "license:fixture".into(),
+            "steam:1234".into(),
+            "ip:127.0.0.1".into(),
+        ]);
+        let pending = sessions
+            .reserve_connecting(peer.ip(), 42, "Test".into(), ids.clone())
+            .unwrap();
+        let temporary = pending.id;
+        assert_eq!(sessions.player_identifiers(temporary).as_ref(), Some(&ids));
+        let token = sessions
+            .admit_with_source(peer.ip(), 42, "Test".into(), ids.clone(), Some(&pending))
+            .unwrap();
+        drop(pending);
+        assert!(sessions.player_identifiers(temporary).is_none());
+        sessions.connect(peer, "42", &token).unwrap();
+        let snapshot = sessions.connected_snapshot(1).unwrap();
+        assert_eq!(sessions.player_identifiers(1), Some(ids.clone()));
+        assert_eq!(sessions.command_principals(&snapshot), Some((1, ids)));
+        sessions.disconnect(peer, 1);
+        assert!(sessions.player_identifiers(1).is_none());
+        assert!(sessions.command_principals(&snapshot).is_none());
     }
 
     #[test]
