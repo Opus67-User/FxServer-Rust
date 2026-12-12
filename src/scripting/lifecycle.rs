@@ -29,6 +29,9 @@ use super::{
     scheduler, start_resource,
 };
 
+#[cfg(test)]
+mod managed_tests;
+
 const TICK: Duration = Duration::from_millis(15);
 const COLSHAPE_TICK: Duration = Duration::from_millis(50);
 const MAX_DEPENDENCY_DEPTH: usize = 128;
@@ -52,6 +55,7 @@ pub(super) struct ResourceLifecycle {
     pending_builds: RefCell<BTreeSet<String>>,
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
+    managed: Option<crate::config::ManagedConfig>,
     local_game: bool,
     local_onesync: bool,
     shutting_down: Cell<bool>,
@@ -117,6 +121,7 @@ impl ScriptRuntime {
             pending_builds: RefCell::default(),
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
+            managed: config.managed.clone(),
             local_game: config.local_game,
             local_onesync: config.local_onesync,
             shutting_down: Cell::default(),
@@ -656,6 +661,18 @@ impl ResourceLifecycle {
         if !resource.active.get() {
             return;
         }
+        if resource
+            .managed
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(super::managed::Host::exited)
+        {
+            eprintln!("Managed host exited for resource {:?}", resource.name);
+            if let Err(error) = self.stop_one(&resource.name) {
+                eprintln!("Could not stop {:?}: {error:#}", resource.name);
+            }
+            return;
+        }
         let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
         let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
         let started = Instant::now();
@@ -844,6 +861,12 @@ impl ResourceLifecycle {
             return Ok(StartOutcome::Deferred);
         }
 
+        let managed = super::managed::start(
+            self.managed.as_ref(),
+            name,
+            &resource.definition,
+            &self.registry,
+        )?;
         let lua = start_resource(
             name,
             &resource.definition,
@@ -859,6 +882,7 @@ impl ResourceLifecycle {
                 .start(name, &resource.definition)?;
         }
         self.resources.borrow_mut().push(Rc::new(StartedResource {
+            managed: RefCell::new(managed),
             active: Cell::new(true),
             name: name.to_owned(),
             _lua: lua,
@@ -930,6 +954,7 @@ impl ResourceLifecycle {
         };
         if let Some(stopped) = stopped {
             stopped.active.set(false);
+            stopped.managed.take();
             scheduler::cancel_all(&stopped._lua);
             self.unregister(name);
             resource.status.set(ResourceState::Stopped)?;
