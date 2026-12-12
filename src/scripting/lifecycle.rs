@@ -29,6 +29,9 @@ use super::{
     scheduler, start_resource,
 };
 
+#[cfg(test)]
+mod managed_tests;
+
 const TICK: Duration = Duration::from_millis(15);
 const COLSHAPE_TICK: Duration = Duration::from_millis(50);
 const MAX_DEPENDENCY_DEPTH: usize = 128;
@@ -52,6 +55,7 @@ pub(super) struct ResourceLifecycle {
     pending_builds: RefCell<BTreeSet<String>>,
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
+    managed: Option<crate::config::ManagedConfig>,
     node_executable: Option<std::path::PathBuf>,
     node_module_sha256: BTreeMap<String, String>,
     local_game: bool,
@@ -119,6 +123,7 @@ impl ScriptRuntime {
             pending_builds: RefCell::default(),
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
+            managed: config.managed.clone(),
             node_executable: config.node_executable.clone(),
             node_module_sha256: config.node_module_sha256.clone(),
             local_game: config.local_game,
@@ -671,12 +676,17 @@ impl ResourceLifecycle {
             eprintln!("Node tick failed for {:?}: {error:#}", resource.name);
         }
         if resource
-            .node
+            .managed
             .borrow_mut()
             .as_mut()
-            .is_some_and(super::node::Host::exited)
+            .is_some_and(super::managed::Host::exited)
+            || resource
+                .node
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(super::node::Host::exited)
         {
-            eprintln!("Node exited for resource {:?}", resource.name);
+            eprintln!("Resource host exited for {:?}", resource.name);
             if let Err(error) = self.stop_one(&resource.name) {
                 eprintln!("Could not stop {:?}: {error:#}", resource.name);
             }
@@ -868,6 +878,12 @@ impl ResourceLifecycle {
             return Ok(StartOutcome::Deferred);
         }
 
+        let managed = super::managed::start(
+            self.managed.as_ref(),
+            name,
+            &resource.definition,
+            &self.registry,
+        )?;
         let mut node = super::node::start(
             self.node_executable.as_deref(),
             self.node_module_sha256.get(name).map(String::as_str),
@@ -894,6 +910,7 @@ impl ResourceLifecycle {
                 .start(name, &resource.definition)?;
         }
         self.resources.borrow_mut().push(Rc::new(StartedResource {
+            managed: RefCell::new(managed),
             active: Cell::new(true),
             name: name.to_owned(),
             _lua: lua,
@@ -966,6 +983,7 @@ impl ResourceLifecycle {
         };
         if let Some(stopped) = stopped {
             stopped.active.set(false);
+            stopped.managed.take();
             stopped.node.take();
             scheduler::cancel_all(&stopped._lua);
             self.unregister(name);

@@ -1,11 +1,13 @@
 mod administration;
 mod json;
 mod lifecycle;
+mod managed;
 pub(crate) mod manifest;
 mod messagepack;
 mod msgpack;
 mod natives;
 mod node;
+mod runtime_helpers;
 mod scheduler;
 
 use std::{
@@ -46,6 +48,7 @@ pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
 
 struct StartedResource {
+    managed: RefCell<Option<managed::Host>>,
     active: Cell<bool>,
     name: String,
     _lua: Lua,
@@ -348,6 +351,7 @@ fn start_resource(
         kvp_store,
     )?;
     scheduler::register(&lua)?;
+    runtime_helpers::register(&lua, definition)?;
     json::register(&lua)?;
     msgpack::register(&lua)?;
     for script in definition.metadata.scripts() {
@@ -671,6 +675,72 @@ fixture_verified = true
     }
 
     #[test]
+    fn runtime_helpers_support_framework_startup_and_promise_waiters() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let resource = root.path().join("helper");
+        fs::create_dir(&resource)?;
+        write_manifest(
+            resource.join("fxmanifest.lua"),
+            "server_script 'server.lua'",
+        )?;
+        fs::create_dir_all(resource.join("locales"))?;
+        fs::write(resource.join("locales/en.json"), "{}")?;
+        fs::write(
+            resource.join("server.lua"),
+            r#"
+assert(os.getenv('PATH') == nil and os.execute == nil and os.remove == nil and io.open == nil)
+assert(type(os.time()) == 'number' and type(os.date('%Y')) == 'string')
+local root = GetResourcePath('helper'):gsub('//', '/'):gsub('\\', '/')
+local dir = assert(io.popen('ls "'..root..'/locales/"'))
+local nextFile = dir:lines()
+assert(nextFile() == 'en.json' and nextFile() == nil and dir:close())
+assert(not io.popen('ls "'..root..'/../"') and not io.popen('echo test'))
+assert(not io.popen('ls "'..root..'/locales/"', 'w'))
+local mt = {}
+local t = setmetatable({a=1,{},false}, mt)
+local n = table.clone(t)
+assert(n[1] == t[1] and n.a == 1 and not getmetatable(n))
+assert(table.type(n) == 'mixed' and table.type({1}) == 'array' and table.type({k=true}) == 'hash')
+assert(table.wipe(t) == t and getmetatable(t) == mt and table.type(t) == 'empty')
+assert(table.type(table.create(0, 3)) == 'empty' and not pcall(table.create, -1, 0))
+assert(string.strjoin('-', string.strsplit('ab','cabcbd')) == 'c--c-d')
+assert(string.strjoin('|', string.strsplit(',', '1,2,3', 2)) == '1|2,3')
+assert(select('#', string.strsplit('.', 'a..bc.d.')) == 5)
+assert(pcall(TriggerClientEvent, 'test', -1, {callback = function() end}))
+assert(joaat('ADDER') == -1216765807 and joaat('abc') == -317513893)
+assert(joaat('a'..string.char(0)..'b') == 1528948502)
+assert(joaat(string.char(195,169)) == 26298542)
+assert(joaat(true) == 1 and joaat(false) == 0 and joaat(1.9) == 0)
+assert(joaat(4294967295) == 4294967295 and not pcall(joaat, {}))
+local function inspect()
+    local frame = debug.getinfo(1, 'Sl')
+    assert(frame.short_src == '@helper/server.lua' and frame.source == '@@helper/server.lua', frame.source)
+    assert(frame.what == 'Lua' and frame.currentline > 0 and frame.func == nil)
+    assert(debug.getinfo(999, 'S') == nil and debug.getlocal == nil and debug.getregistry == nil)
+end
+inspect()
+local p, first, second = promise.new()
+assert(p.state == 0)
+assert(Citizen.CreateThreadNow(function() first = Citizen.Await(p) end))
+assert(Citizen.CreateThreadNow(function() second = Citizen.Await(p) end))
+assert(first == nil and second == nil)
+local child = p:next(function(v) return v + 1 end)
+assert(p:resolve(42) == p and p.state == 3 and p.value == 42)
+assert(first == 42 and second == 42 and Citizen.Await(child) == 43)
+assert(p:reject('late').value == 42)
+local rejected = promise.new():reject('failure')
+assert(rejected.state == 4 and not pcall(Citizen.Await, rejected))
+assert(rejected:next(nil, function(e) return e end).value == 'failure')
+assert(not Citizen.CreateThreadNow(function() first = 0 end) and first == 0)
+fixture_verified = true
+"#,
+        )?;
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let runtime = start_scripts(&catalog, &["helper"])?;
+        verify_resource_assertions(&runtime)
+    }
+
+    #[test]
     fn starts_in_configured_order_with_separate_manifest_and_resource_vms() -> Result<()> {
         let root = tempfile::tempdir()?;
         let first = root.path().join("first");
@@ -718,7 +788,7 @@ fixture_verified = true",
             second.join("server.lua"),
             "assert(GetCurrentResourceName() == 'second')
 assert(sequence == nil)
-assert(io == nil and os == nil and package == nil and debug.getregistry == nil)
+assert(io.open == nil and os.execute == nil and package == nil and debug.getregistry == nil)
 assert(type(load) == 'function' and dofile == nil and loadfile == nil and coroutine == nil)
 fixture_verified = true",
         )?;
@@ -1693,6 +1763,60 @@ fixture_verified = true
         assert_eq!(lua.globals().get::<i64>("first")?, 100);
         assert_eq!(lua.globals().get::<i64>("executed")?, 130);
         Ok(())
+    }
+
+    #[test]
+    fn cfxlua_syntax_in_server_files_and_loaded_chunks() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("syntax");
+        fs::create_dir(&directory)?;
+        write_manifest(directory.join("fxmanifest.lua"), "server_script 'test.lua'")?;
+        fs::write(
+            directory.join("test.lua"),
+            r#"
+assert(`ADDER` == -1216765807 and `adder` == GetHashKey("adder"))
+assert(`` == 0 and `a\0b` ~= `a`)
+assert(type `adder` == "number" and "`a`" == [[`a`]])
+local calls, t = 0, { count = 3, [1] = 4 }
+local function key()
+    calls += 1
+    return "count"
+end
+local function receiver()
+    calls += 1
+    return t
+end
+receiver()[key()] *= 1 + 2
+assert(t.count == 9 and calls == 2)
+receiver()[1] -= 2
+receiver().count /= 3
+assert(t.count == 3 and t[1] == 2 and calls == 4)
+local missing, disabled = nil, false
+missing?[key()].value += receiver()
+disabled?:method(key())
+assert(missing?.field.sub == nil and disabled?.field == false and calls == 4)
+assert(receiver()?[key()] == 3 and calls == 6)
+assert(t?.missing?.field == nil)
+assert(not pcall(function() return t?.missing.field end))
+local chunk = assert(load([[
+    local flags = 3
+    flags <<= 2
+    flags |= 1
+    flags >>= 1
+    flags &= 5
+    flags ^= 3
+    return (...)?.count, flags, `ADDER`
+]], "=syntax", "t", {}))
+local count, flags, hash = chunk(t)
+assert(count == 3 and flags == 7 and hash == -1216765807)
+assert(not load("local x <const> = 1 x += 2"))
+assert(not load("return x?"))
+assert(not load("return `unterminated"))
+fixture_verified = true
+"#,
+        )?;
+        let catalog = ResourceCatalog::discover(root.path())?;
+        verify_resource_assertions(&start_scripts(&catalog, &["syntax"])?)
     }
 
     #[test]

@@ -53,10 +53,6 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
     } else {
         "resource"
     };
-    ensure!(
-        !script.ends_with(".dll"),
-        "{kind} {name} requires the managed server runtime ({script})"
-    );
     if javascript(script) {
         ensure!(
             enabled,
