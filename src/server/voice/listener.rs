@@ -484,6 +484,18 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires Python with PyAV and libopus"]
     async fn relays_decodable_mumble_audio_between_tls_clients() -> Result<()> {
+        check_opus("tls").await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Python with PyAV, libopus and pymumble"]
+    async fn relays_decodable_mumble_audio_between_udp_clients() -> Result<()> {
+        check_opus("udp").await
+    }
+
+    async fn check_opus(mode: &'static str) -> Result<()> {
+        use crate::server::{discovery::Discovery, transport::Transport};
+
         let local = Ipv4Addr::LOCALHOST;
         let listener = TcpListener::bind((local, 0)).await?;
         let port = listener.local_addr()?.port();
@@ -499,6 +511,9 @@ mod tests {
         }
         let listener = crate::server::endpoints::PeerBlocks::default()
             .listener(listener, StartupState::new(&GameConfig::default()));
+        let socket = tokio::net::UdpSocket::bind((local, port)).await?;
+        let discovery = Discovery::new("audio", "", "", "2".into(), 1);
+        let game = tokio::spawn(Transport::new(sessions.clone()).run(socket, discovery));
         let mixed = MixedListener::new(listener, sessions, voice, acceptor);
         let server = tokio::spawn(async move { axum::serve(mixed, Router::new()).await });
         let result = tokio::task::spawn_blocking(move || {
@@ -506,10 +521,12 @@ mod tests {
                 .args(["-B", "tools/mumble_audio.py"])
                 .arg(port.to_string())
                 .arg(cert_path)
+                .arg(mode)
                 .status()
         })
         .await;
         server.abort();
+        game.abort();
         anyhow::ensure!(result??.success(), "Mumble audio check failed");
         Ok(())
     }
