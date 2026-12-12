@@ -18,6 +18,7 @@ use super::{MAX_FILE_BYTES, StreamFile, StreamMetadata, checked_read, index};
 const PACK_THRESHOLD: u64 = 32 * 1024 * 1024;
 const MAX_PACK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TABLE_BYTES: u64 = 8 * 1024 * 1024;
+const DOWNLOAD_CHUNK_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) enum Content {
@@ -51,7 +52,7 @@ impl Content {
                             return Ok::<_, std::io::Error>(None);
                         }
                         tokio::task::spawn_blocking(move || {
-                            let length = remaining.min(256 * 1024);
+                            let length = remaining.min(DOWNLOAD_CHUNK_BYTES);
                             let mut bytes = vec![0; length];
                             {
                                 let mut reader = file.lock().map_err(|_| {
@@ -274,4 +275,28 @@ fn entries(
     }
     ensure!(offset == size, "invalid stream pack extents");
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_downloads_stop_at_their_own_partial_chunk() -> Result<()> {
+        let mut pack = tempfile::tempfile()?;
+        let size = DOWNLOAD_CHUNK_BYTES * 2 + 17;
+        pack.write_all(&vec![1; size])?;
+        pack.write_all(&vec![2; size])?;
+        pack.write_all(b"table")?;
+        let file = Arc::new(Mutex::new(pack));
+        let download = |offset| Content::Packed {
+            file: file.clone(),
+            offset,
+            size,
+        };
+        let (first, second) = tokio::try_join!(download(0).bytes(), download(size as u64).bytes())?;
+        assert_eq!(first, vec![1; size]);
+        assert_eq!(second, vec![2; size]);
+        Ok(())
+    }
 }
