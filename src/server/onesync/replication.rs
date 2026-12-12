@@ -132,7 +132,6 @@ struct Entity {
     timestamp: u32,
     revision: u64,
     awaiting_owner: bool,
-    previous_owner: Option<(u16, u64)>,
     last_received: u64,
     server_slot: bool,
     tree: SyncTree,
@@ -668,14 +667,6 @@ impl Replication {
                 transferred.push((id, target));
             }
         }
-        for entity in self.entities.values_mut() {
-            if entity
-                .previous_owner
-                .is_some_and(|(owner, _)| owner == net_id)
-            {
-                entity.previous_owner = None;
-            }
-        }
         if let Some(player) = self.players.remove(&net_id) {
             for object_id in player.owned {
                 let kept = self
@@ -894,7 +885,6 @@ impl Replication {
                                     timestamp: player.timestamp,
                                     revision: 1,
                                     awaiting_owner: false,
-                                    previous_owner: None,
                                     last_received: now,
                                     server_slot: false,
                                     tree,
@@ -924,32 +914,19 @@ impl Replication {
                     uniqifier,
                     payload,
                 } => {
-                    let late_update = self.entities.get(&object_id).is_some_and(|entity| {
-                        entity.previous_owner.is_some_and(|(previous, migrated)| {
-                            previous == net_id
-                                && now.checked_sub(migrated).is_some_and(|age| age <= 1000)
-                        }) && entity.owner != 0
-                            && self.peers_share_bucket(net_id, entity.owner)
-                            && self.script_world.as_ref().is_none_or(|world| {
-                                let world = world.read();
-                                world.entity_in_scope(
-                                    object_id,
-                                    world.player_bucket(net_id).unwrap_or_default(),
-                                )
-                            })
-                    });
                     let player = self.players.get_mut(&net_id)?;
                     let (status, revision) = if is_stale {
                         ("stale sync", 0)
                     } else if let Some(entity) = self.entities.get_mut(&object_id)
-                        && (late_update
-                            || (entity.owner == net_id
-                                && (entity.server_slot || owns_id(object_id))))
+                        && (entity.server_slot || owns_id(object_id))
+                        && entity.owner == net_id
                         && entity.uniqifier == uniqifier
                     {
                         let status = if payload.is_empty() {
+                            entity.awaiting_owner = false;
                             "empty sync"
                         } else if entity.tree.apply(UPDATE, &payload).is_some() {
+                            entity.awaiting_owner = false;
                             entity.timestamp = player.timestamp;
                             entity.revision += 1;
                             if let Some(world) = &self.script_world {
@@ -963,15 +940,6 @@ impl Replication {
                             "invalid sync tree"
                         };
                         if status != "invalid sync tree" {
-                            if !late_update {
-                                entity.awaiting_owner = false;
-                            } else if self.trace_enabled {
-                                eprintln!(
-                                    "OneSync late sync: object={object_id} previous={net_id} owner={} position={:?}",
-                                    entity.owner,
-                                    entity.position_3d()
-                                );
-                            }
                             entity.last_received = now;
                         }
                         (status, entity.revision)
@@ -1054,13 +1022,13 @@ impl Replication {
     }
 
     fn transfer_visible_vehicle(&mut self, owner: u16, target: u16, id: u16) {
-        self.set_owner(id, owner, target, None);
+        self.set_owner(id, owner, target);
         if self.trace_enabled {
             eprintln!("OneSync vehicle transferred: object={id} previous={owner} owner={target}");
         }
     }
 
-    fn set_owner(&mut self, id: u16, owner: u16, target: u16, migrated: Option<u64>) {
+    fn set_owner(&mut self, id: u16, owner: u16, target: u16) {
         let entity = self.entities.get_mut(&id).expect("transferred clone");
         if let Some(next) = self.players.get_mut(&target) {
             next.owned.insert(id);
@@ -1076,7 +1044,6 @@ impl Replication {
                 ..Visibility::default()
             });
         }
-        entity.previous_owner = migrated.map(|at| (owner, at));
         entity.owner = target;
         entity.awaiting_owner = target != 0;
         entity.revision += 1;
@@ -1445,7 +1412,6 @@ impl Replication {
                     timestamp: now as u32,
                     revision: 1,
                     awaiting_owner: false,
-                    previous_owner: None,
                     last_received: now,
                     server_slot: true,
                     tree: SyncTree::server_spawn(&spawn, now as u32, self.extended_ids),
@@ -1680,8 +1646,7 @@ impl Replication {
                     transfers.push((id, owner, target));
                 }
             }
-            let migrated = owner != 0 && target != 0 && is_vehicle(entity.entity_type);
-            self.set_owner(id, owner, target, migrated.then_some(now));
+            self.set_owner(id, owner, target);
         }
         transfers
     }
@@ -5624,59 +5589,6 @@ end)
                 assert_eq!(update, expect_update, "at {distance} units and {now} ms");
             }
         }
-    }
-
-    #[test]
-    fn late_vehicle_sync_is_limited_to_the_previous_peer_and_migration_window() {
-        let world = ScriptWorld::default();
-        let mut sync = wire_pair(Some(&world));
-        sync.route(1, &clone_wire(&[create(1), land_entity(2, 0, 2)]))
-            .unwrap();
-        sync.route(2, &clone_wire(&[create(65)])).unwrap();
-        for event in world.events() {
-            if let crate::server::WorldEvent::Creating(handle) = event {
-                assert!(world.resolve_creation(handle, true));
-            }
-        }
-        let sync = &mut sync.replication;
-        let now = control::clock_millis();
-        sync.set_owner(2, 1, 2, Some(now));
-        let send = |sync: &mut Replication, frame, uniqifier| {
-            sync.handle_clones(
-                1,
-                vec![
-                    ClientClone::Frame(frame),
-                    ClientClone::Sync {
-                        object_id: 2,
-                        uniqifier,
-                        payload: vec![0; 4],
-                    },
-                ],
-                |_| false,
-            )
-            .unwrap();
-            sync.entities[&2].revision
-        };
-        let revision = sync.entities[&2].revision;
-        assert_eq!(send(sync, 5, 15), revision);
-        assert_eq!(send(sync, 4, 14), revision);
-        world.set_player_bucket(1, 7);
-        assert_eq!(send(sync, 6, 14), revision);
-        world.set_player_bucket(1, 0);
-        assert_eq!(send(sync, 7, 14), revision + 1);
-        assert!(sync.entities[&2].awaiting_owner);
-        sync.handle_clones(
-            1,
-            vec![ClientClone::Remove {
-                object_id: 2,
-                uniqifier: 14,
-            }],
-            |_| true,
-        )
-        .unwrap();
-        assert_eq!(sync.entities[&2].owner, 2);
-        sync.entities.get_mut(&2).unwrap().previous_owner = Some((1, now.wrapping_sub(1001)));
-        assert_eq!(send(sync, 8, 14), revision + 1);
     }
 
     #[test]
