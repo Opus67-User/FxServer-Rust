@@ -554,10 +554,10 @@ pub(super) fn register(
     globals.raw_set(
         "TriggerClientEvent",
         lua.create_function(
-            move |_, (event, target, args): (Value, Value, MultiValue)| {
+            move |lua, (event, target, args): (Value, Value, MultiValue)| {
                 let name = text(&stringify, event, TRIGGER_CLIENT, 0)?;
                 let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
-                let payload = messagepack::pack(args)?;
+                let payload = messagepack::pack_for(lua, args)?;
                 send_client_event(
                     transmit.as_ref(),
                     c_string(&name.as_bytes()),
