@@ -53,7 +53,7 @@ def address(server, log):
     raise RuntimeError(log.read_text(errors="replace")[-1200:] or "server startup timed out")
 
 
-def run_case(binary, tests, dictionary, case, width, root):
+def run_case(binary, tests, dictionary, case, width, root, arq):
     fixture, name, variable, driver = case
     source = FIXTURES / fixture
     reference = "expected.log" if variable == "ENTITY_CREATION" else "stock.log"
@@ -69,6 +69,7 @@ local_onesync_extended_ids = {str(width == 16).lower()}
 onesync_dictionary = "dict.bin"
 start_resources = ["{name}"]
 [convars]
+onesync_automaticResend = "{str(arq).lower()}"
 sv_enforceGameBuild = "3889"
 sv_defaultGameBuild = ""
 sv_replaceExeToSwitchBuilds = "true"
@@ -81,6 +82,7 @@ sv_replaceExeToSwitchBuilds = "true"
         try:
             endpoint = address(server, log)
             if variable == "GAME_EVENT_POLICY":
+                environment["FX_GAME_EVENT_POLICY_ARQ"] = str(int(arq))
                 for verb in ("block", "unblock"):
                     server.stdin.write(f"add_ace resource.{name} command.{verb}_net_game_event allow\n".encode())
                 server.stdin.flush()
@@ -114,6 +116,7 @@ sv_replaceExeToSwitchBuilds = "true"
 def main():
     parser = argparse.ArgumentParser(description="Replay saved OneSync records against isolated Rust loopback servers.")
     parser.add_argument("dictionary", type=Path)
+    parser.add_argument("--arq", action="store_true", help="Enable positive acknowledgments on the Rust server")
     parser.add_argument("--case", choices=[case[0] for case in CASES], action="append")
     args = parser.parse_args()
     if not args.dictionary.is_file():
@@ -127,7 +130,7 @@ def main():
         for width in (13, 16):
             try:
                 with tempfile.TemporaryDirectory() as directory:
-                    count = run_case(binary, tests, args.dictionary, case, width, Path(directory))
+                    count = run_case(binary, tests, args.dictionary, case, width, Path(directory), args.arq)
                 print(case[0], width, count, "matched", flush=True)
                 total += count
             except (RuntimeError, subprocess.TimeoutExpired) as error:

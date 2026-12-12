@@ -82,6 +82,7 @@ has separate tests for 1,000 loopback ENet connections and simulated
 player replication. [Two live 3889 clients](docs/onesync-wire.md#live-rust-virtual-slot-check)
 verified virtual slots, bucket isolation and reentry. Live gameplay at
 1,000 players remains unverified.
+OneSync defaults to NAK recovery. Enable [positive acknowledgments](docs/onesync-wire.md#local-arq-recovery) with `onesync_automaticResend`.
 Two live 3889 clients verified vehicle control handoff and mounted cannon
 damage with 200 ms nominal round-trip delay and 1% configured UDP loss.
 See the [driving probe and results](docs/local-onesync.md#vehicle-control-and-weapons-under-delay).
