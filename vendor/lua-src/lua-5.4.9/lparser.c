@@ -1045,6 +1045,12 @@ static void funcargs (LexState *ls, expdesc *f) {
       constructor(ls, &args);
       break;
     }
+    case TK_HASH: {
+      init_exp(&args, VKINT, 0);
+      args.u.ival = ls->t.seminfo.i;
+      luaX_next(ls);
+      break;
+    }
     case TK_STRING: {  /* funcargs -> STRING */
       codestring(&args, ls->t.seminfo.ts);
       luaX_next(ls);  /* must use 'seminfo' before 'next' */
@@ -1101,12 +1107,19 @@ static void primaryexp (LexState *ls, expdesc *v) {
 }
 
 
-static void suffixedexp (LexState *ls, expdesc *v) {
+static int suffixchain (LexState *ls, expdesc *v) {
   /* suffixedexp ->
        primaryexp { '.' NAME | '[' exp ']' | ':' NAME funcargs | funcargs } */
   FuncState *fs = ls->fs;
+  int skipped = NO_JUMP;
   primaryexp(ls, v);
   for (;;) {
+    int optional = testnext(ls, '?');
+    if (optional) {
+      int receiver = luaK_exp2anyreg(fs, v);
+      luaK_codeABC(fs, OP_TESTSET, NO_REG, receiver, 0);
+      luaK_concat(fs, &skipped, luaK_jump(fs));
+    }
     switch (ls->t.token) {
       case '.': {  /* fieldsel */
         fieldsel(ls, v);
@@ -1127,13 +1140,24 @@ static void suffixedexp (LexState *ls, expdesc *v) {
         funcargs(ls, v);
         break;
       }
-      case '(': case TK_STRING: case '{': {  /* funcargs */
+      case '(': case TK_HASH: case TK_STRING: case '{': {  /* funcargs */
         luaK_exp2nextreg(fs, v);
         funcargs(ls, v);
         break;
       }
-      default: return;
+      default:
+        check_condition(ls, !optional, "expected suffixed expression after '?'");
+        return skipped;
     }
+  }
+}
+
+
+static void suffixedexp (LexState *ls, expdesc *v) {
+  int skipped = suffixchain(ls, v);
+  if (skipped != NO_JUMP) {
+    luaK_concat(ls->fs, &v->f, skipped);
+    luaK_exp2anyreg(ls->fs, v);
   }
 }
 
@@ -1147,7 +1171,7 @@ static void simpleexp (LexState *ls, expdesc *v) {
       v->u.nval = ls->t.seminfo.r;
       break;
     }
-    case TK_INT: {
+    case TK_HASH: case TK_INT: {
       init_exp(v, VKINT, 0);
       v->u.ival = ls->t.seminfo.i;
       break;
@@ -1797,10 +1821,31 @@ static void exprstat (LexState *ls) {
   /* stat -> func | assignment */
   FuncState *fs = ls->fs;
   struct LHS_assign v;
-  suffixedexp(ls, &v.v);
+  int skipped = suffixchain(ls, &v.v);
   if (ls->t.token == '=' || ls->t.token == ',') { /* stat -> assignment ? */
     v.prev = NULL;
     restassign(ls, &v, 1);
+  }
+  else if (ls->t.token >= TK_ADDEQ && ls->t.token <= TK_BXOREQ) {
+    static const BinOpr operators[] = {
+      OPR_ADD, OPR_SUB, OPR_MUL, OPR_DIV, OPR_SHL, OPR_SHR,
+      OPR_BAND, OPR_BOR, OPR_BXOR
+    };
+    BinOpr op = operators[ls->t.token - TK_ADDEQ];
+    int line = ls->linenumber;
+    expdesc value = v.v, rhs;
+    check_condition(ls, vkisvar(value.k), "syntax error");
+    check_readonly(ls, &value);
+    luaX_next(ls);
+    if (vkisindexed(value.k)) {
+      lu_byte reserved = fs->freereg;
+      luaK_dischargevars(fs, &value);
+      fs->freereg = reserved;
+    }
+    luaK_infix(fs, op, &value);
+    expr(ls, &rhs);
+    luaK_posfix(fs, op, &value, &rhs, line);
+    luaK_storevar(fs, &v.v, &value);
   }
   else {  /* stat -> func */
     Instruction *inst;
@@ -1808,6 +1853,7 @@ static void exprstat (LexState *ls) {
     inst = &getinstruction(fs, &v.v);
     SETARG_C(*inst, 1);  /* call statement uses no results */
   }
+  if (skipped != NO_JUMP) luaK_patchtohere(fs, skipped);
 }
 
 

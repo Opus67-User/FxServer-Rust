@@ -29,6 +29,9 @@ use super::{
     scheduler, start_resource,
 };
 
+#[cfg(test)]
+mod managed_tests;
+
 const TICK: Duration = Duration::from_millis(15);
 const COLSHAPE_TICK: Duration = Duration::from_millis(50);
 const MAX_DEPENDENCY_DEPTH: usize = 128;
@@ -52,6 +55,9 @@ pub(super) struct ResourceLifecycle {
     pending_builds: RefCell<BTreeSet<String>>,
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
+    managed: Option<crate::config::ManagedConfig>,
+    node_executable: Option<std::path::PathBuf>,
+    node_module_sha256: BTreeMap<String, String>,
     local_game: bool,
     local_onesync: bool,
     shutting_down: Cell<bool>,
@@ -117,6 +123,9 @@ impl ScriptRuntime {
             pending_builds: RefCell::default(),
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
+            managed: config.managed.clone(),
+            node_executable: config.node_executable.clone(),
+            node_module_sha256: config.node_module_sha256.clone(),
             local_game: config.local_game,
             local_onesync: config.local_onesync,
             shutting_down: Cell::default(),
@@ -184,6 +193,7 @@ impl ScriptRuntime {
 
     pub(crate) fn stop_all(&mut self) {
         self.lifecycle.shutting_down.set(true);
+        self.registry.events.disconnect_clients();
         loop {
             let name = self
                 .lifecycle
@@ -656,6 +666,33 @@ impl ResourceLifecycle {
         if !resource.active.get() {
             return;
         }
+        let tick = resource
+            .node
+            .borrow()
+            .as_ref()
+            .and_then(super::node::Host::tick);
+        if let Some(tick) = tick
+            && let Err(error) = tick()
+        {
+            eprintln!("Node tick failed for {:?}: {error:#}", resource.name);
+        }
+        if resource
+            .managed
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(super::managed::Host::exited)
+            || resource
+                .node
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(super::node::Host::exited)
+        {
+            eprintln!("Resource host exited for {:?}", resource.name);
+            if let Err(error) = self.stop_one(&resource.name) {
+                eprintln!("Could not stop {:?}: {error:#}", resource.name);
+            }
+            return;
+        }
         let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
         let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
         let started = Instant::now();
@@ -798,17 +835,15 @@ impl ResourceLifecycle {
             "onResourceStarting canceled"
         );
         let metadata = &resource.definition.metadata;
-        if resource.definition.system
-            && let Some(script) = metadata.scripts().find(|script| {
-                [b".js".as_slice(), b".mjs", b".cjs"]
-                    .iter()
-                    .any(|extension| script.ends_with(extension))
-            })
-        {
-            anyhow::bail!(
-                "system resource {name} requires the JavaScript server runtime ({})",
-                String::from_utf8_lossy(script)
-            );
+        for script in metadata.scripts() {
+            if let Ok(script) = std::str::from_utf8(script) {
+                super::node::check_runtime(
+                    self.node_executable.is_some(),
+                    name,
+                    resource.definition.system,
+                    script,
+                )?;
+            }
         }
         let state = Arc::clone(&self.state);
         let admission = Admission::new(self.local_onesync, &state, natives::supports_hash);
@@ -844,6 +879,20 @@ impl ResourceLifecycle {
             return Ok(StartOutcome::Deferred);
         }
 
+        let managed = super::managed::start(
+            self.managed.as_ref(),
+            name,
+            &resource.definition,
+            &self.registry,
+        )?;
+        let mut node = super::node::start(
+            self.node_executable.as_deref(),
+            self.node_module_sha256.get(name).map(String::as_str),
+            &self.state,
+            name,
+            &resource.definition,
+            &self.registry,
+        )?;
         let lua = start_resource(
             name,
             &resource.definition,
@@ -852,6 +901,9 @@ impl ResourceLifecycle {
             Rc::clone(&self.write_permissions),
             Rc::clone(&self.kvp_store),
         )?;
+        if let Some(host) = &mut node {
+            host.bind(&lua)?;
+        }
         if self.local_game {
             self.registry
                 .client_packages
@@ -859,9 +911,11 @@ impl ResourceLifecycle {
                 .start(name, &resource.definition)?;
         }
         self.resources.borrow_mut().push(Rc::new(StartedResource {
+            managed: RefCell::new(managed),
             active: Cell::new(true),
             name: name.to_owned(),
             _lua: lua,
+            node: RefCell::new(node),
             status: Rc::clone(&resource.status),
         }));
         self.resource_revision
@@ -930,6 +984,8 @@ impl ResourceLifecycle {
         };
         if let Some(stopped) = stopped {
             stopped.active.set(false);
+            stopped.managed.take();
+            stopped.node.take();
             scheduler::cancel_all(&stopped._lua);
             self.unregister(name);
             resource.status.set(ResourceState::Stopped)?;
@@ -1016,6 +1072,343 @@ async fn wait_for_tick(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_wait_resumes_after_the_other_scripts_have_started() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let resource = root.join("waiter");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'first.lua', 'second.lua'}",
+        )?;
+        std::fs::write(
+            resource.join("first.lua"),
+            "stage = 1\nWait(0)\nassert(stage == 2)\nstage = 3",
+        )?;
+        std::fs::write(resource.join("second.lua"), "assert(stage == 1)\nstage = 2")?;
+        let mut config = ServerConfig::default();
+        config.start_resources.push("waiter".into());
+        let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+        let waiter = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 2);
+        runtime.tick(&crate::metrics::Metrics::default());
+        assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn unavailable_server_runtimes_fail_closed_for_local_resources() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        for (name, script) in [
+            ("explicit", "a.js"),
+            ("glob", "*.*"),
+            ("managed", "server.net.dll"),
+        ] {
+            let resource = directory.path().join(name);
+            std::fs::create_dir(&resource)?;
+            std::fs::write(
+                resource.join("fxmanifest.lua"),
+                format!("fx_version 'cerulean'\ngame 'gta5'\nserver_script '{script}'"),
+            )?;
+            std::fs::write(resource.join("a.js"), "throw Error('disabled')")?;
+        }
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;
+        for name in ["explicit", "glob", "managed"] {
+            let error = runtime
+                .lifecycle
+                .start_one(name, 0)
+                .err()
+                .context("unexpected start")?;
+            assert!(error.to_string().contains("server runtime"), "{error:#}");
+            assert!(runtime.names().next().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+    fn node_resource_exports() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let resource = root.join("oxmysql");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nversion '2.14.4'\nserver_script 'build.js'",
+        )?;
+        let bundle = std::env::var_os("OXMYSQL_JS");
+        let script = match &bundle {
+            Some(path) => std::fs::read_to_string(path)?,
+            None => r#"
+                if (Object.keys(process.env).length || process.binding || process.getBuiltinModule) throw Error('process access');
+                for (const operation of [require('fs').readFileSync, require('net').connect]) {
+                    try { operation(); throw Error('access'); }
+                    catch (error) { if (error.code !== 'ERR_ACCESS_DENIED') throw error; }
+                }
+                let ready = false;
+                setTimeout(() => { ready = true; }, 0);
+                exports('isReady', () => ready);
+                exports('sum', (a, b) => a + b);
+                exports('awaitConnection', () => new Promise(() => {}));
+                exports('deferred', value => new Promise(resolve => setTimeout(resolve, 0, value)));
+                exports('fail', () => new Promise((_, reject) => setTimeout(reject, 0, Error('rejected'))));
+                exports('immediate', async () => false);
+            "#.to_owned(),
+        };
+        let hash = crate::scripting::node::script_digest(script.as_bytes());
+        std::fs::write(resource.join("build.js"), script)?;
+        std::fs::create_dir(root.join("probe"))?;
+        std::fs::write(
+            root.join("probe/fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+        )?;
+        std::fs::write(
+            root.join("probe/probe.lua"),
+            "function ready() return exports.oxmysql:isReady() end",
+        )?;
+        let config_path = root.join("server.toml");
+        let executable = std::env::var("NODE_EXECUTABLE")?;
+        std::fs::write(
+            &config_path,
+            format!(
+                "node_executable = '{executable}'\nstart_resources = ['oxmysql', 'probe']\n[node_module_sha256]\noxmysql = '{hash}'"
+            ),
+        )?;
+        let config = ServerConfig::load(&config_path)?;
+        let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+        assert_eq!(runtime.names().collect::<Vec<_>>(), ["oxmysql", "probe"]);
+        let probe = Rc::clone(&runtime.lifecycle.resources.borrow()[1]);
+        probe
+            ._lua
+            .load(
+                r#"
+            assert(ready() == false)
+            Citizen.CreateThreadNow(function()
+                waiting = true
+                connected = pcall(function() return exports.oxmysql:awaitConnection() end)
+            end)
+            assert(waiting and connected == nil)
+        "#,
+            )
+            .exec()?;
+        if bundle.is_none() {
+            probe
+                ._lua
+                .load(
+                    r#"
+                Citizen.CreateThreadNow(function()
+                    local result = exports.oxmysql:deferred(6)
+                    total = exports.oxmysql:sum(result, 2)
+                    next_result = exports.oxmysql:deferred(12)
+                end)
+                Citizen.CreateThreadNow(function()
+                    success = pcall(function() return exports.oxmysql:fail() end)
+                end)
+                Citizen.CreateThreadNow(function()
+                    immediate = exports.oxmysql:immediate()
+                end)
+                assert(total == nil and success == nil and immediate == nil)
+            "#,
+                )
+                .exec()?;
+        }
+        let metrics = crate::metrics::Metrics::default();
+        runtime.tick(&metrics);
+        if bundle.is_some() {
+            std::thread::sleep(Duration::from_millis(1200));
+            runtime.tick(&metrics);
+            probe._lua.load("assert(ready() == false)").exec()?;
+        } else {
+            probe
+                ._lua
+                .load("assert(ready() == true); assert(total == 8); assert(success == false); assert(immediate == false)")
+                .exec()?;
+            runtime.tick(&metrics);
+            probe
+                ._lua
+                .load(
+                    r#"
+                assert(next_result == 12)
+                received = 0
+                for index = 1, 63 do
+                    Citizen.CreateThreadNow(function()
+                        if exports.oxmysql:deferred(index) == index then received = received + 1 end
+                    end)
+                end
+                Citizen.CreateThreadNow(function()
+                    overflow = pcall(function() return exports.oxmysql:deferred(64) end)
+                end)
+                assert(overflow == false and received == 0)
+            "#,
+                )
+                .exec()?;
+            runtime.tick(&metrics);
+            probe
+                ._lua
+                .load("assert(received == 63 and ready())")
+                .exec()?;
+        }
+        probe._lua.load("assert(connected == nil)").exec()?;
+        runtime.lifecycle.stop_one("oxmysql")?;
+        probe._lua.load("assert(connected == false)").exec()?;
+        std::fs::write(resource.join("build.js"), "throw Error('wrong digest')")?;
+        let error = runtime
+            .lifecycle
+            .start_one("oxmysql", 0)
+            .err()
+            .expect("digest mismatch must fail");
+        assert!(format!("{error:#}").contains("SHA-256 mismatch"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+    fn node_resource_command() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resource = directory.path().join("voice");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'mute.js', 'probe.lua'}",
+        )?;
+        let command = match std::env::var_os("PMA_MUTE_JS") {
+            Some(path) => std::fs::read_to_string(path)?,
+            None => r#"
+                RegisterCommand('muteply', (source, args, raw) => {
+                    if (raw !== 'muteply 7 1') throw Error('command text');
+                    const id = Number(args[0]);
+                    if (!exports[GetCurrentResourceName()].isValidPlayer(id)) return;
+                    const mute = !MumbleIsPlayerMuted(id);
+                    Player(id).state.muted = mute;
+                    MumbleSetPlayerMuted(id, mute);
+                    emit('pma-voice:playerMuted', id, source, mute, Number(args[1]));
+                    setTimeout(() => { MumbleSetPlayerMuted(id, false); }, 1);
+                }, true);
+            "#
+            .to_owned(),
+        };
+        std::fs::write(resource.join("mute.js"), " ".repeat(1024 * 1024) + &command)?;
+        std::fs::write(
+            resource.join("probe.lua"),
+            r#"
+            local set_mute = MumbleSetPlayerMuted
+            function MumbleSetPlayerMuted(id, value)
+                if id == 7 then lastMute = value end
+                return set_mute(id, value)
+            end
+            exports('isValidPlayer', function(id)
+                if id == 7 then return {radio = 1} end
+            end)
+            AddEventHandler('pma-voice:playerMuted', function(id, caller, muted, seconds)
+                received = id == 7 and caller == 0 and muted == true and seconds == 1
+            end)
+        "#,
+        )?;
+        let config_path = directory.path().join("server.toml");
+        let executable = std::env::var("NODE_EXECUTABLE")?;
+        std::fs::write(
+            &config_path,
+            format!("node_executable = '{executable}'\nstart_resources = ['voice']"),
+        )?;
+        let config = ServerConfig::load(&config_path)?;
+        let mut runtime =
+            ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+        let old = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        for input in ConsoleInput::line("muteply 7 1") {
+            runtime.registry.admin.terminal(input);
+        }
+        runtime.apply_commands(&config, false);
+        old._lua
+            .load("assert(received); assert(lastMute == true)")
+            .exec()?;
+        let metrics = crate::metrics::Metrics::default();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            runtime.tick(&metrics);
+            if old._lua.load("return lastMute == false").eval::<bool>()? {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("timed unmute did not reach MumbleSetPlayerMuted")
+    }
+
+    #[test]
+    #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+    fn node_resource_lifecycle() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resource = directory.path().join("demo");
+        std::fs::create_dir_all(resource.join("server"))?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server/*.js'\nshared_script 'shared.js'",
+        )?;
+        std::fs::write(
+            resource.join("shared.js"),
+            "let count = 0; on('add', n => count += n)",
+        )?;
+        let server = resource.join("server/main.js");
+        std::fs::write(
+            &server,
+            r#"
+            if (typeof process !== 'undefined' || typeof bridge !== 'undefined') throw Error('host access');
+            if (GetCurrentResourceName() !== 'demo' || !IsDuplicityVersion()) throw Error('identity');
+            for (const id of ['node:fs', 'process', 'net', 'child_process']) {
+                try { require(id); throw Error('host access'); } catch (error) {
+                    if (!error.message.startsWith('Unsupported Node module')) throw error;
+                }
+            }
+            if (require('path').basename('folder/example.js') !== 'example.js') throw Error('path');
+            emit('add', 3);
+            on('onResourceStart', name => {
+                if (GetResourceState(name) !== 'starting' || count !== 3) throw Error('startup');
+                count++;
+            });
+            on('onServerResourceStart', name => {
+                if (GetResourceState(name) !== 'started' || count !== 4) throw Error('started');
+            });
+            on('onResourceStop', name => console.log('stopping', name));
+        "#,
+        )?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let config_path = directory.path().join("server.toml");
+        let executable = std::env::var("NODE_EXECUTABLE")?;
+        std::fs::write(
+            &config_path,
+            format!("node_executable = '{executable}'\nstart_resources = ['demo']"),
+        )?;
+        let config = ServerConfig::load(&config_path)?;
+        let mut runtime = ScriptRuntime::start(&catalog, &config)?;
+        for command in ["restart demo", "stop demo"] {
+            assert_eq!(runtime.names().collect::<Vec<_>>(), ["demo"]);
+            let old = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+            assert!(old.node.borrow().is_some());
+            for input in ConsoleInput::line(command) {
+                runtime.registry.admin.terminal(input);
+            }
+            runtime.apply_commands(&config, false);
+            assert!(old.node.borrow().is_none());
+        }
+        assert!(runtime.names().next().is_none());
+        std::fs::write(&server, "setTick(() => { throw Error('tick failure') })")?;
+        runtime.lifecycle.start_one("demo", 0)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let metrics = crate::metrics::Metrics::default();
+        while runtime.names().next().is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            runtime.tick(&metrics);
+        }
+        assert!(runtime.names().next().is_none());
+        for source in ["throw Error('failed')", "while (true) {}"] {
+            std::fs::write(&server, source)?;
+            assert!(runtime.lifecycle.start_one("demo", 0).is_err());
+            assert!(runtime.names().next().is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn configured_system_resources_follow_the_lua_lifecycle_and_reject_javascript() -> Result<()> {
