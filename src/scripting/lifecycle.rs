@@ -56,6 +56,7 @@ pub(super) struct ResourceLifecycle {
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
     managed: Option<crate::config::ManagedConfig>,
+    local_oxmysql: bool,
     node_executable: Option<std::path::PathBuf>,
     node_module_sha256: BTreeMap<String, String>,
     local_game: bool,
@@ -124,6 +125,7 @@ impl ScriptRuntime {
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
             managed: config.managed.clone(),
+            local_oxmysql: config.local_oxmysql,
             node_executable: config.node_executable.clone(),
             node_module_sha256: config.node_module_sha256.clone(),
             local_game: config.local_game,
@@ -888,6 +890,7 @@ impl ResourceLifecycle {
         let mut node = super::node::start(
             self.node_executable.as_deref(),
             self.node_module_sha256.get(name).map(String::as_str),
+            self.local_oxmysql,
             &self.state,
             name,
             &resource.definition,
@@ -1095,6 +1098,50 @@ mod tests {
         assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 2);
         runtime.tick(&crate::metrics::Metrics::default());
         assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn local_oxmysql_rejects_an_unreviewed_pin_and_modified_source() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let resource = root.join("oxmysql");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'build.js'",
+        )?;
+        let source = b"throw Error('must never execute')";
+        std::fs::write(resource.join("build.js"), source)?;
+        let catalog = ResourceCatalog::discover(root)?;
+        for (hash, reason) in [
+            (
+                crate::scripting::node::script_digest(source),
+                "reviewed OxMySQL",
+            ),
+            (
+                "510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c".to_owned(),
+                "SHA-256 mismatch",
+            ),
+        ] {
+            let path = root.join("server.toml");
+            std::fs::write(
+                &path,
+                format!(
+                    "node_executable = '{}'\nlocal_oxmysql = true\n[node_module_sha256]\noxmysql = '{hash}'",
+                    resource.join("build.js").display()
+                ),
+            )?;
+            let config = ServerConfig::load(&path)?;
+            let runtime = ScriptRuntime::start(&catalog, &config)?;
+            let error = runtime
+                .lifecycle
+                .start_one("oxmysql", 0)
+                .err()
+                .context("unexpected database host")?;
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
+            assert!(runtime.names().next().is_none());
+        }
         Ok(())
     }
 

@@ -1,0 +1,59 @@
+--- a/qbx_core.sql
++++ b/qbx_core.sql
+@@ -21,9 +21,7 @@
+
+ ALTER TABLE `players`
+-ADD COLUMN IF NOT EXISTS `last_logged_out` timestamp NULL DEFAULT NULL AFTER `last_updated`,
++ADD COLUMN `last_logged_out` timestamp NULL DEFAULT NULL AFTER `last_updated`,
++ADD COLUMN `userId` INT UNSIGNED DEFAULT NULL AFTER `id`,
+ MODIFY COLUMN `name` varchar(255) NOT NULL COLLATE utf8mb4_unicode_ci;
+-
+-ALTER TABLE `players`
+-ADD COLUMN IF NOT EXISTS `userId` INT UNSIGNED DEFAULT NULL AFTER `id`;
+
+ CREATE TABLE IF NOT EXISTS `bans` (
+--- a/server/events.lua
++++ b/server/events.lua
+@@ -181,8 +181,7 @@
+     storage.createUsersTable()
+
+-    MySQL.query([[
+-        ALTER TABLE `players`
+-        ADD COLUMN IF NOT EXISTS `userId` INT UNSIGNED DEFAULT NULL AFTER `id`;
+-    ]])
++    if not MySQL.single.await("SHOW COLUMNS FROM `players` LIKE 'userId'") then
++        MySQL.query.await('ALTER TABLE `players` ADD COLUMN `userId` INT UNSIGNED DEFAULT NULL AFTER `id`')
++    end
+ end)
+
+--- a/server/storage/players.lua
++++ b/server/storage/players.lua
+@@ -3,5 +3,5 @@
+
+ local function createUsersTable()
+-    MySQL.query([[
++    MySQL.query.await([[
+         CREATE TABLE IF NOT EXISTS `users` (
+             `userId` int UNSIGNED NOT NULL AUTO_INCREMENT,
+@@ -15,11 +15,13 @@
+     ]])
+
+-    -- fetchUserByIdentifier resolves a connecting player against these columns.
+-    -- Without indexes that is a full scan of `users`, which grows for every player
+-    -- that ever joined and turns the connect deferral into a 1s+ stall. Created
+-    -- idempotently so existing databases pick them up on resource start.
+-    MySQL.query('CREATE INDEX IF NOT EXISTS `idx_users_license` ON `users` (`license`)')
+-    MySQL.query('CREATE INDEX IF NOT EXISTS `idx_users_license2` ON `users` (`license2`)')
+-    MySQL.query('CREATE INDEX IF NOT EXISTS `idx_users_fivem` ON `users` (`fivem`)')
+-    MySQL.query('CREATE INDEX IF NOT EXISTS `idx_users_discord` ON `users` (`discord`)')
++    local present = {}
++    for _, row in ipairs(MySQL.query.await('SHOW INDEX FROM `users`')) do
++        present[row.Key_name] = true
++    end
++    for _, column in ipairs({ 'license', 'license2', 'fivem', 'discord' }) do
++        local index = 'idx_users_' .. column
++        if not present[index] then
++            MySQL.query.await(('CREATE INDEX `%s` ON `users` (`%s`)'):format(index, column))
++        end
++    end
+ end

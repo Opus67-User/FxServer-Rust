@@ -69,6 +69,7 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
 pub(super) fn start(
     executable: Option<&Path>,
     digest: Option<&str>,
+    local_oxmysql: bool,
     state: &SharedStartupState,
     name: &str,
     definition: &ResourceDefinition,
@@ -109,7 +110,16 @@ pub(super) fn start(
             ));
         }
     }
-    if scripts.is_empty() {
+    let database = local_oxmysql && name == "oxmysql";
+    if database {
+        ensure!(
+            digest.is_some_and(|value| value.eq_ignore_ascii_case(
+                "510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c"
+            )),
+            "local_oxmysql requires the reviewed OxMySQL 2.14.4 bundle"
+        );
+    }
+    if scripts.is_empty() && !database {
         return Ok(None);
     }
     if let Some(expected) = digest {
@@ -132,7 +142,13 @@ pub(super) fn start(
         .entries(b"version")
         .first()
         .and_then(|value| std::str::from_utf8(value).ok());
-    let input = serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version))?;
+    let input = if database {
+        let url = std::env::var("FXSERVER_OXMYSQL_URL")
+            .map_err(|_| anyhow::anyhow!("local_oxmysql requires FXSERVER_OXMYSQL_URL"))?;
+        serde_json::to_vec(&(&scripts[0].1, url))?
+    } else {
+        serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version))?
+    };
     let executable = executable.context("missing node_executable")?;
     ensure!(executable.is_absolute(), "node_executable must be absolute");
     let mut command = Command::new(executable);
@@ -142,14 +158,15 @@ pub(super) fn start(
         "SystemRoot",
         std::env::var_os("SystemRoot").context("missing Windows system root")?,
     );
+    command.args(["--permission", "--max-old-space-size=64", "--no-addons"]);
+    let runner = if database {
+        command.arg("--allow-net");
+        include_str!("oxmysql.js")
+    } else {
+        include_str!("node.js")
+    };
     let child = command
-        .args([
-            "--permission",
-            "--max-old-space-size=64",
-            "--no-addons",
-            "-e",
-            include_str!("node.js"),
-        ])
+        .args(["-e", runner])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

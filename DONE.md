@@ -3,6 +3,10 @@
 Completed milestones and available Lua bindings for Windows FXServer 38781.
 See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compatibility.md).
 
+## Local database integration
+
+- [x] Run real MySQL queries and asynchronous Lua callbacks with the [opt-in Node host](docs/node-runtime.md). Compare the pinned OxMySQL release, QBCore offline saves, ESX job loading and Qbox inventory persistence with 38781. [Host checks](docs/runtime-verification.md#integrated-runtime-follow-up) · [Setup and comparison](docs/local-mysql.md) · [Observed markers](docs/observations/2026-12-12/mysql-interop.txt)
+
 ## Additional server contracts from the source audit
 
 - [x] Compare live `getEndpoints` replies for an empty list, one address, and multiple addresses before and after a configuration change using the same token. Compare adjacent request sizes around `sv_maxClientEndpointRequestSize` and a limit change during an upload. [Stock endpoint selection](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp) · [Rust HTTP tests](tests/native_startup.rs) · [Nine matching HTTP responses](docs/server-audit-comparisons.md#client-http)

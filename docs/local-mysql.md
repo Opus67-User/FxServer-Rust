@@ -1,0 +1,143 @@
+# Local MySQL with OxMySQL
+
+## Setup
+
+This optional profile runs the reviewed [OxMySQL 2.14.4 release](https://github.com/overextended/oxmysql/releases/download/v2.14.4/oxmysql.zip)
+on the configured Node executable. Extract it under `resources/oxmysql`.
+Use a dedicated local MySQL account with access only to the intended schema.
+All trusted server resources that can call the exports can execute SQL with
+that account. Keep framework installations and test data in separate schemas.
+Back up any existing data before running framework migrations.
+
+Add these top-level settings to the server TOML, before any tables. Merge the
+start order and digest table into the existing configuration. Put dependent
+resources after `oxmysql`.
+
+```toml
+node_executable = 'C:\Program Files\nodejs\node.exe'
+local_oxmysql = true
+start_resources = ['oxmysql']
+
+[node_module_sha256]
+oxmysql = '510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c'
+```
+
+Set `FXSERVER_OXMYSQL_URL` in the server process environment. The accepted
+format is `mysql://user:password@127.0.0.1:3306/schema`. Percent-encode the
+username, password and schema separately. The host can also be `localhost`.
+The driver always connects to IPv4 loopback. The port defaults to 3306.
+Query options and fragments are unsupported. Keep credentials out of TOML,
+CFG, convars, resource files, shell history and command line arguments.
+Example for a prebuilt Windows server in PowerShell, with a private prompt
+for the full encoded URL:
+
+```powershell
+$secret = Read-Host 'Local MySQL URL' -AsSecureString
+try {
+    $env:FXSERVER_OXMYSQL_URL = [System.Net.NetworkCredential]::new('', $secret).Password
+    & .\target\release\fxserver-rust.exe .\server.toml
+} finally {
+    Remove-Item Env:FXSERVER_OXMYSQL_URL -ErrorAction SilentlyContinue
+    $secret.Dispose()
+}
+```
+
+When a framework reads the database name from a convar, add a credential-free
+hint such as `mysql_connection_string = 'mysql://127.0.0.1/fx_probe'` under
+`[convars]`. Match the schema to the real URL. The driver uses only the
+environment URL. Wait for `OxMySQL connected` and use the upstream
+`@oxmysql/lib/MySQL.lua` wrapper and `MySQL.ready` before dependent work.
+An invalid URL or modified bundle prevents the resource from starting.
+A running HTTP listener alone does not establish database readiness.
+
+## Host contract and limits
+
+The default [Node profile](node-runtime.md) remains disconnected. Only
+`oxmysql` with the exact single JavaScript file digest above can launch
+the database host. Rust checks the digest on every start. The dedicated
+child receives the connection data over stdin with a cleared environment
+apart from Windows SystemRoot. Node 26.14.0 grants this process network
+permission with the experimental `--allow-net` flag. This permission is
+process-wide. The host supplies a loopback-only stream to the bundled
+mysql2 driver and withholds ordinary socket and filesystem APIs from the
+bundle. The reviewed driver necessarily handles credentials. The host
+suppresses provider configuration dumps and reports connection status.
+Use only trusted dependencies. Database errors can still contain query text
+or parameters.
+
+The host uses the bundle's own asynchronous exports for query, single,
+scalar, insert, update, prepare, rawExecute, transaction, execute and fetch.
+It handles callbacks in Lua, including the wrapper's error flag, and
+supports `_async`, `Sync`, `isReady` and `awaitConnection`. Results return
+on resource ticks. Up to 64 requests can be outstanding, with eight pool
+connections, a ten-second readiness wait per call and a 512 KiB JSON limit
+per result. Readiness timeouts do not cancel already running SQL. The
+database profile uses a separate host from the general JS runtime. Arbitrary
+Node packages, remote or TLS connections, update checks, provider commands,
+event forwarding, function-based `startTransaction`, binary and large integer
+parity and arbitrary connection options are outside this check.
+
+## Reproduce the comparisons
+
+Use disposable, isolated databases. These fixtures write rows and perform
+DDL. Run one server at a time so the same fixture identifiers are free.
+Use the [pinned framework sources](../tools/framework_manifests.py) and
+[dependency versions and loopback settings](runtime-verification.md#repeat-the-integrated-checks).
+Copy the named directories from [tests/fixtures](../tests/fixtures) under
+the test resources root. Run the same resources in order on FXServer
+38781 with a private temporary stock configuration, its own local database
+connection string and `mysql_versioncheck` set to 0. Keep credentials and
+unfiltered logs outside the repository. Stop after the last marker.
+
+| Schema | Resources in start order | Verification |
+| --- | --- | --- |
+| Empty fx_probe | oxmysql, mysql_probe | 14 SQLPROBE markers including the final cleanup |
+| fx_probe after importing qb-core/qbcore.sql | oxmysql, qb-core, qb_sql_probe | 3 QBSQL markers. Offline character FXRSQL001 changes cash from 12 to 81, keeps bank 150 and is deleted |
+| es_extended from es_extended.sql | oxmysql, esx_lib, es_extended, framework_exports, framework_sql_probe | 2 FWSQL markers. The unemployed grade exists and its salary matches the database |
+| Fresh Qbox schema prepared below | oxmysql, ox_lib, qbx_vehicles, ox_inventory, qbx_core, framework_exports, framework_sql_probe | 3 FWSQL markers. Two water items were saved, checked directly in SQL, reloaded through the inventory and deleted |
+
+Use `audit_framework = 'es_extended'` or `'qbx_core'` under `[convars]` for
+the last two runs. Give ESX its per-resource JSON setting. The initial Rust
+ESX startup ran four migration versions. Restart after the migrations as
+requested by ESX before comparing the two servers.
+
+### Qbox 1.24.1 on MySQL 8.4
+
+The pinned [Qbox revision](https://github.com/Qbox-project/qbx_core/tree/5e43f63e9cf484549074ced8fee470520d4973d7)
+uses MariaDB-specific conditional DDL in its installer and startup scripts.
+MySQL 8.4 rejected the installer and five subsequent startup statements.
+For a **fresh MySQL installation only**, apply the optional
+[compatibility patch](../tools/qbx-core-mysql8.patch) in a separate copy of
+that resource with LF line endings. Run from the port repository:
+
+```powershell
+$patch = (Resolve-Path .\tools\qbx-core-mysql8.patch).Path
+git -C C:\test\resources\qbx_core apply --check $patch
+git -C C:\test\resources\qbx_core apply $patch
+```
+
+Import the patched `qbx_core.sql` once into an empty schema, then import
+`qbx_vehicles/vehicles.sql`. The two installer columns must be absent.
+The runtime patch waits for table creation and checks the actual indexes
+and column before changing them. The SQL bridge does no query rewriting.
+Use the same patched copy on both servers. Verified first startup and
+repeat startup with all four user indexes and the inventory table present.
+
+## Windows results on 2026-12-12
+
+MySQL Community Server 8.4.13 used a temporary data directory and a
+separate loopback port. Rust ran Node 26.14.0. The SQL probe exercised
+readiness, arithmetic, Unicode and quotes, a Lua callback, prepared and
+raw execution, empty results, named parameters, twelve concurrent callback
+results with one argument each, an 8192-byte value, writes, transaction
+commit, duplicate-key rollback, recovery after a rejected query and cleanup.
+The [normalized marker streams](observations/2026-12-12/mysql-interop.txt)
+compare these four scenarios. Each marker follows the fixture assertions.
+The duplicate key and missing column are intentional negative cases.
+
+Missing URL, missing password, remote host and URL options each prevented
+the provider from starting. A closed local port left readiness false and
+rejected the wait. The disconnected profile still passed the real bundle
+test. The framework runs retained restricted ACE permissions and reported
+denied add_ace commands. No game clients, live character login, concurrent
+players or external listing were tested.
