@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod crypt;
 mod listener;
 mod protocol;
 
