@@ -215,14 +215,8 @@ impl Administration {
     }
 
     fn player_principals(&self, id: u16) -> Option<Vec<String>> {
-        let identifier = self
-            .sessions
-            .as_ref()?
-            .player_ip_identifier(u32::from(id))?;
-        Some(vec![
-            format!("identifier.{identifier}"),
-            format!("player.{id}"),
-        ])
+        let identifiers = self.sessions.as_ref()?.player_identifiers(u32::from(id))?;
+        Some(player_principals(id, &identifiers))
     }
 
     pub(super) fn player_allowed(&self, id: u16, object: &str) -> bool {
@@ -250,14 +244,14 @@ impl Administration {
     }
 
     pub(super) fn player(&self, player: &PlayerSnapshot, line: &str) -> Option<String> {
-        if let Some((id, identifier)) = self
+        if let Some((id, identifiers)) = self
             .sessions
             .as_ref()
             .and_then(|sessions| sessions.command_principals(player))
             && let Some(input) = ConsoleInput::single(line)
         {
             self.player_output.replace(Some(String::new()));
-            self.dispatch(input, vec![identifier, format!("player.{id}")], id, None);
+            self.dispatch(input, player_principals(id, &identifiers), id, None);
             return self
                 .player_output
                 .take()
@@ -302,9 +296,11 @@ impl Administration {
             .unwrap_or_default();
         let mut lines = vec![format!("^2GLOBAL: {}^7\n", object_id_summary(&global))];
         if let Some(sessions) = &self.sessions {
-            for (id, name) in sessions.connected_players() {
-                let summary =
-                    object_id_summary(clients.get(&id).unwrap_or(&ObjectIdCounts::default()));
+            for (id, name) in sessions.object_id_clients() {
+                let summary = object_id_summary(
+                    id.and_then(|id| clients.get(&id))
+                        .unwrap_or(&ObjectIdCounts::default()),
+                );
                 lines.push(format!("{name}^7: {summary}\n"));
             }
         }
@@ -597,10 +593,18 @@ impl Administration {
     }
 }
 
+fn player_principals(id: u16, identifiers: &[String]) -> Vec<String> {
+    identifiers
+        .iter()
+        .map(|value| format!("identifier.{value}"))
+        .chain(std::iter::once(format!("player.{id}")))
+        .collect()
+}
+
 fn object_id_summary(counts: &ObjectIdCounts) -> String {
     let ObjectIdCounts { used, sent } = *counts;
     let percent = if sent == 0 && used == 0 {
-        "nan".to_owned()
+        "-nan".to_owned()
     } else {
         format!("{:.2}", (used as f32 / sent as f32) * 100.0)
     };
