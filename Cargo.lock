@@ -429,6 +429,7 @@ dependencies = [
  "prost",
  "rcgen",
  "regress",
+ "ring",
  "rmp",
  "rmp-serde",
  "rusqlite",
