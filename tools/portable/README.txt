@@ -29,7 +29,8 @@ EXTERNAL TXADMIN PROFILE
   Without server.toml the portable host supplies OneSync, voice and monitor.
   For SQL use the reviewed OxMySQL 2.14.4 release and a local test schema.
   For ESX with ox_lib 3.43.2 keep the original dist folder and db.sql.
-  Name the bundled cfxlua-require folder require and start it before ox_lib.
+  Keep the original cfxlua-require and ox_lib folder names under resources.
+  Use ensure ox_lib to start both. Keep only one copy of the dependency.
   Back up ox_lib/ox.db and its sidecar files before changing resources.
   For Ox Core 1.5.14 use MariaDB 11.4+ with the original install.sql,
   OxMySQL 2.14.4 and ox_lib 3.36.4. Use only a disposable local schema.

@@ -18,7 +18,10 @@ still require internet access.
 ### ESX with ox_lib in Preview 5
 
 Use the original [ox_lib 3.43.2 release](https://github.com/overextended/ox/releases/tag/v3.43.2).
-Extract both folders into resources and rename cfxlua-require to require.
+Extract both folders as `resources/cfxlua-require` and `resources/ox_lib`.
+Keep the original names. The bundled manifest declares `provide 'require'`,
+so starting ox_lib starts its dependency automatically. If you already
+renamed the folder to `require`, keep that single copy.
 Keep ox_lib/dist/dummy.js, dist/server and resource/db.sql unchanged.
 Back up the resource-local ox.db and sidecars with the server stopped.
 Keep the pinned OxMySQL build and a local development database.
@@ -28,7 +31,6 @@ order for the tested ESX stack.
 ```cfg
 setr inventory:framework esx
 ensure oxmysql
-ensure require
 ensure ox_lib
 ensure esx_lib
 ensure es_extended
@@ -53,6 +55,12 @@ dependent server script, check the following and run
 assert(exports.ox_lib:dbFindOne('SELECT 41 + 1 AS answer').answer == 42)
 assert(exports.es_extended:getSharedObject())
 ```
+
+Preview 5 passed three separate startup checks with the original folder
+names. Starting ox_lib alone, explicitly starting require first and
+explicitly starting cfxlua-require first all reported both names as
+started, returned version 1.0.2 and loaded init.lua through the alias.
+A consumer loaded @ox_lib/init.lua and read 42 from SQLite in all three runs.
 
 A local Windows run returned 42 from SQLite and MySQL, with ox_lib,
 es_extended and ox_inventory started. The packaged dashboard reported ONLINE, loaded 218 items and reused
