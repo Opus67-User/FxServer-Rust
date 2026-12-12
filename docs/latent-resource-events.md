@@ -143,6 +143,54 @@ also includes the startup and completion markers.
   network-to-Lua queue in addition to the packet-rate budget. The
   recorded Lua callback count predates the [queue change](#event-limits-and-lua-delivery).
 
+### Live queue retest
+
+On 2026-12-12 the Windows release build of `3eb4307` ran
+`onesync_network_events` on loopback with two GTA V Legacy 3889
+clients, population disabled, 13-bit IDs and fixed slots 128 and 127.
+The clients spawned and saw one another. All 12 normalized records
+matched the saved capture, including ten case results and the two
+markers. The 12,288-byte binary value was checked on upload, targeted
+download and both broadcast recipients.
+
+After completion, `network_probe_rate` sent 540 ordinary events with
+default limits. The Lua counter reported 200 after five seconds. The
+server drop callback and sender log reported
+`Reliable network event overflow.`. The roster count fell from two to
+one. The count and reason match the earlier FXServer 38781 observation.
+This was a new Rust run against saved evidence. The earlier 128-callback
+result still describes the old queue.
+
+For the override, start a fresh server and wait for
+`NETWORK-PROBE|complete|true` before entering these commands.
+
+```text
+set rateLimiter_netEvent_burst 10
+set rateLimiter_netEvent_rate 0
+set rateLimiter_netEventFlood_burst 600
+set rateLimiter_netEventFlood_rate 0
+network_probe_rate
+```
+
+Both override sessions matched all 12 baseline records. The first
+reported zero accepted events after five seconds. A fresh run reported
+ten. Both rosters still contained two players at measurement time.
+The fixture has no client marker for dispatch of the 540 sends, so
+the first count alone cannot identify where delivery stopped. Repeat
+with sender instrumentation before claiming reliable override behavior.
+
+Check one UTF-8 server log per run with the following commands.
+
+```sh
+python -B tools/onesync_delivery.py network-default default.log
+python -B tools/onesync_delivery.py network-soft override.log
+```
+
+The checker compares the network baseline as a multiset and the burst
+records in order. It rejects the zero count. After the soft result it
+allows one client exit or server quit marker. Check the roster separately
+before teardown. See also the [state bag override](onesync-lua-gameplay.md#live-state-bag-limit-override).
+
 Use `tests/network-event-probe.toml` for the fixture startup test.
 For the live run, enable local game and OneSync on Rust, supply the
 reference dictionary, and start `onesync_network_events`. On stock,
