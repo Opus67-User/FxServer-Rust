@@ -46,10 +46,20 @@ export result is returned. Calls are synchronous. Each callback exchange
 has a one-second response deadline and allows up to 255 requests. A failed
 exchange stops the resource on its next tick.
 
-Scripts can register synchronous JS exports at startup with
-`exports(name, handler)`. Lua resources can invoke them using the regular
-resource export table. The bridge handles JSON-compatible arguments and one
-return value. Promises and function references cannot cross this bridge.
+Scripts can register JS exports at startup with `exports(name, handler)`.
+Lua resources can invoke them using the regular resource export table. The
+bridge handles JSON-compatible arguments and one return value. Function
+references are unsupported. For a returned JavaScript Promise, the provider
+uses Citizen.Await. Call from a yieldable Lua thread. The host drains settled
+results on resource ticks and wakes Lua only after the IPC exchange completes.
+A resumed caller can invoke another export immediately. Rejection raises the
+JS reason in the provider and reaches the caller as the usual export error.
+Stopping the provider rejects outstanding calls.
+
+Each host accepts at most 64 outstanding Promise results. Further export calls
+fail until a slot opens. The JSON envelope for each asynchronous result is
+limited to 4096 UTF-16 code units to keep the batch below the IPC line limit.
+Invalid or oversized results reject their calls.
 Startup onNet registrations use RegisterNetEvent in the same resource. The
 emitNet and IsPlayerAceAllowed bindings use the corresponding Lua handlers.
 No live network event comparison has been run. GetConvar and GetConvarInt
@@ -114,10 +124,15 @@ The export test passed with the unmodified OxMySQL dist/build.js identified
 above in a minimal manifest. A separate Lua resource called
 `exports.oxmysql:isReady()` before and after the database connection attempt.
 Both results were false. The bundle reported ERR_ACCESS_DENIED and its update
-check failed. No credentials or external services were used. This verifies
-disconnected startup and synchronous readiness only. Database connectivity,
+check failed. Its awaitConnection export remained pending across ticks and
+the waiting Lua thread observed an error on resource stop. No credentials or
+external services were used. This verifies disconnected startup, readiness
+and a pending connection wait. Database connectivity,
 query callbacks, update checks and successful pool creation remain unsupported.
 
 Without OXMYSQL_JS, the same test uses a small fixture whose readiness changes
 from false to true on a timer. It also checks a two-argument export and denied
-file and socket access. Both variants reject modified source on restart.
+file and socket access. Immediate, delayed, chained and rejected Promises are
+covered. With one connection wait and 63 delayed results, the next export
+fails until the batch drains. All 63 callers receive their own value. Both
+variants reject modified source on restart.

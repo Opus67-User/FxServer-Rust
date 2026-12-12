@@ -1126,6 +1126,10 @@ mod tests {
                 setTimeout(() => { ready = true; }, 0);
                 exports('isReady', () => ready);
                 exports('sum', (a, b) => a + b);
+                exports('awaitConnection', () => new Promise(() => {}));
+                exports('deferred', value => new Promise(resolve => setTimeout(resolve, 0, value)));
+                exports('fail', () => new Promise((_, reject) => setTimeout(reject, 0, Error('rejected'))));
+                exports('immediate', async () => false);
             "#.to_owned(),
         };
         let hash = crate::scripting::node::script_digest(script.as_bytes());
@@ -1151,7 +1155,40 @@ mod tests {
         let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
         assert_eq!(runtime.names().collect::<Vec<_>>(), ["oxmysql", "probe"]);
         let probe = Rc::clone(&runtime.lifecycle.resources.borrow()[1]);
-        probe._lua.load("assert(ready() == false)").exec()?;
+        probe
+            ._lua
+            .load(
+                r#"
+            assert(ready() == false)
+            Citizen.CreateThreadNow(function()
+                waiting = true
+                connected = pcall(function() return exports.oxmysql:awaitConnection() end)
+            end)
+            assert(waiting and connected == nil)
+        "#,
+            )
+            .exec()?;
+        if bundle.is_none() {
+            probe
+                ._lua
+                .load(
+                    r#"
+                Citizen.CreateThreadNow(function()
+                    local result = exports.oxmysql:deferred(6)
+                    total = exports.oxmysql:sum(result, 2)
+                    next_result = exports.oxmysql:deferred(12)
+                end)
+                Citizen.CreateThreadNow(function()
+                    success = pcall(function() return exports.oxmysql:fail() end)
+                end)
+                Citizen.CreateThreadNow(function()
+                    immediate = exports.oxmysql:immediate()
+                end)
+                assert(total == nil and success == nil and immediate == nil)
+            "#,
+                )
+                .exec()?;
+        }
         let metrics = crate::metrics::Metrics::default();
         runtime.tick(&metrics);
         if bundle.is_some() {
@@ -1161,10 +1198,36 @@ mod tests {
         } else {
             probe
                 ._lua
-                .load("assert(ready() == true); assert(exports.oxmysql:sum(2, 5) == 7)")
+                .load("assert(ready() == true); assert(total == 8); assert(success == false); assert(immediate == false)")
+                .exec()?;
+            runtime.tick(&metrics);
+            probe
+                ._lua
+                .load(
+                    r#"
+                assert(next_result == 12)
+                received = 0
+                for index = 1, 63 do
+                    Citizen.CreateThreadNow(function()
+                        if exports.oxmysql:deferred(index) == index then received = received + 1 end
+                    end)
+                end
+                Citizen.CreateThreadNow(function()
+                    overflow = pcall(function() return exports.oxmysql:deferred(64) end)
+                end)
+                assert(overflow == false and received == 0)
+            "#,
+                )
+                .exec()?;
+            runtime.tick(&metrics);
+            probe
+                ._lua
+                .load("assert(received == 63 and ready())")
                 .exec()?;
         }
+        probe._lua.load("assert(connected == nil)").exec()?;
         runtime.lifecycle.stop_one("oxmysql")?;
+        probe._lua.load("assert(connected == false)").exec()?;
         std::fs::write(resource.join("build.js"), "throw Error('wrong digest')")?;
         let error = runtime
             .lifecycle
