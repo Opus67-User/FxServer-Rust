@@ -8,12 +8,11 @@ full FXServer compatibility are still in development.
 
 ## Set up a local FiveM server on Windows
 
-Install stable Rust, Visual Studio C++ Build Tools and the Windows SDK.
+1. [Download release.zip](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.1/release.zip) and extract it to a writable folder on Windows 11 x64.
+2. Start `run.cmd` or [`txAdmin.cmd`](docs/txadmin.md#portable-windows-preview) for the local dashboard. First launch needs internet.
+3. Open FiveM, press **F8** and enter `connect 127.0.0.1:30120`.
 
-1. Double-click [`setup.cmd`](setup.cmd) to build the server, download the base resources and start Freeroam.
-2. Open FiveM, press **F8** and enter `connect 127.0.0.1:30120`.
-
-Edit `server-data\server.cfg` to change settings. Start the server again with `server-data\run.cmd`.
+Edit `server.cfg` in the extracted folder. [Build from source](docs/guide.md#quick-start)
 
 ## Performance benchmark
 
