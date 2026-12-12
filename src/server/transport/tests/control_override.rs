@@ -166,6 +166,43 @@ async fn drives_control_override_comparison() -> Result<()> {
     Ok(())
 }
 
+async fn acknowledge_player(peer: &mut ScenePeer, object: u16) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (_, frame) = next_kind(&mut peer.host, packet_type("msgPackedClones")).await;
+            let bits = lz4_flex::block::decompress(&frame.data()[12..], 16_384)?;
+            if read_bits(&bits, 67, 3) != 1 {
+                continue;
+            }
+            assert_eq!(read_bits(&bits, 70, peer.width), u64::from(object));
+            let uniqifier = read_bits(&bits, 70 + peer.width + 16 + 4 + 32, 16);
+            assert_eq!(uniqifier, 14);
+            let ack = packed_bits(&[(3, 1), (peer.width, object.into()), (16, uniqifier), (3, 7)]);
+            let payload = lz4_flex::block::compress(&ack);
+            let length = u16::try_from(payload.len() + 4)?.to_le_bytes();
+            let route = message(
+                "msgRoute",
+                &[
+                    &u16::MAX.to_le_bytes(),
+                    &length,
+                    &packet_type("netacks").to_le_bytes(),
+                    &payload,
+                ],
+            );
+            let frame_id = u64::from_le_bytes(frame.data()[4..12].try_into()?) >> 8;
+            let connection = peer.host.peer_mut(peer.peer);
+            connection.send(DATA_CHANNEL, &route)?;
+            connection.send(
+                DATA_CHANNEL,
+                &message("gameStateAck", &[&frame_id.to_le_bytes(), &[0, 0]]),
+            )?;
+            peer.host.flush();
+            return Ok(());
+        }
+    })
+    .await?
+}
+
 #[tokio::test]
 #[ignore = "requires an isolated loopback stock or Rust game-event policy fixture"]
 async fn drives_game_event_policy_comparison() -> Result<()> {
@@ -178,8 +215,13 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
         peer.add_clone(peer.object, 11, &[(peer.width, 5), (5, 0b11001), (14, 0)])
             .await;
     }
-    for peer in [&mut sender, &mut receiver] {
-        next_kind(&mut peer.host, packet_type("msgPackedClones")).await;
+    if std::env::var("FX_GAME_EVENT_POLICY_ARQ").as_deref() == Ok("1") {
+        acknowledge_player(&mut receiver, sender.object).await?;
+        acknowledge_player(&mut sender, receiver.object).await?;
+    } else {
+        for peer in [&mut sender, &mut receiver] {
+            next_kind(&mut peer.host, packet_type("msgPackedClones")).await;
+        }
     }
     let receiver_id = receiver.player.to_le_bytes();
     let config_event = b"game_event_policy:set\0";

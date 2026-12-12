@@ -20,7 +20,7 @@ unreliable data channel.
 
 ## Local NAK recovery
 
-The local server uses the OneSync negative acknowledgment path. For a
+The local server defaults to negative acknowledgments. For a
 valid missing-frame report, it retries a create that was sent in the
 reported range and resends the current full sync state when its last
 update fell in the range. A missing fragment is reported using the
@@ -42,9 +42,43 @@ the deterministic wire tests. They exercise local NAK recovery
 without launching a GTA V client. The
 [live protocol comparison](#live-protocol-and-acknowledgment-comparison)
 covers both stock acknowledgment styles under loss. The Rust server
-uses NAK for the local OneSync mode.
+can also select [positive acknowledgments](#local-arq-recovery).
 [Pinned server NAK handling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L4353) ·
 [Pinned NAK packet declaration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/GameStateNAck.h)
+
+## Local ARQ recovery
+
+Set `onesync_automaticResend = "true"` under `[convars]` or enter
+`set onesync_automaticResend true` in the console. The sixth byte of
+the `msgFrame` body selects ARQ (1) or NAK (0). Changing style clears
+pending frame history and schedules a fresh send for visible objects.
+The client acknowledges creates and removals by ID and uniqifier in
+`netacks`. Only a matching create acknowledgment makes a new remote
+player eligible for event delivery. A frame acknowledgment alone
+cannot retire a pending creation or removal.
+
+Rust tracks the objects sent in the last 64 frames per observer.
+A `gameStateAck` for a sent update confirms only the matching revision.
+An ignored object gets a full update, and a recreation request schedules
+a new create. Rust sends full snapshots and skips the supplied last-frame
+baseline for ignored objects. The local retry intervals are ten frames
+for creates and unchanged updates and six for removals. Pending removals
+continue past the three-send NAK limit until acknowledged or until the
+existing 1,800-frame expiry. These are local bounds. Exact resend timing
+and live state convergence under loss still need a stock comparison.
+
+Run `cargo test --locked --bin fxserver-rust arq_` to exercise style
+changes over ENet, loss of create, update and removal acknowledgments,
+stale and malformed reports, history expiry and virtual slot stability.
+The [replay runner](#local-replay-without-a-game-client) accepts `--arq`.
+Its game event fixture reads the other player's create and returns the
+object and frame acknowledgments before checking delivery.
+
+[Pinned frame format](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/Frame.h),
+[style values](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/ServerGameStatePublic.h#L31-L35),
+[acknowledgment format](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/GameStateAck.h),
+[client acknowledgments](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/gta-net-five/src/CloneManager.cpp#L719-L746)
+and [server processing](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L4486-L4586).
 
 ## Mode and packet widths
 
@@ -173,6 +207,7 @@ From the repository root, supply the [verified dictionary](#client-dictionary).
 
 ```sh
 python -B tools/onesync_replay.py path/to/dict.bin
+python -B tools/onesync_replay.py path/to/dict.bin --arq
 python -B tools/onesync_replay.py path/to/dict.bin --case game-event-policy
 ```
 
@@ -199,6 +234,13 @@ at each ID width across 17 fixtures (956 comparisons, 34 runs). The
 three separate immediate deletion reads returned false, false and
 integer 0 at each width. The saved connected stock run returned false,
 integer 1 and integer 1. The earlier stock run had all three unset.
+
+The 2026-12-12 Windows ARQ check repeated all 34 runs per mode. Both
+NAK and ARQ matched 956 fixed records each, with the same separate
+deletion timing differences above. The game event policy peers sent
+create and frame acknowledgments in ARQ mode and matched 11 records at
+each ID width. Other fixtures check existing behavior with the server
+mode selected and do not simulate a full ARQ client.
 
 These are server and wire checks. Actual gameplay and a fresh execution
 of FXServer 38781 require separate sessions.

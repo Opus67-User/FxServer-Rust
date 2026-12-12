@@ -31,7 +31,8 @@ const CLIENT_ENDPOINTS: &str = "sv_endpoints";
 const MAX_CLIENT_ENDPOINT_REQUEST_SIZE: &str = "sv_maxclientendpointrequestsize";
 const DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE: i32 = 100 * 1024;
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
-const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 4] = [
+const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 5] = [
+    ("onesync_automaticresend", false),
     ("onesync_distanceculling", true),
     ("onesync_distancecullvehicles", false),
     ("onesync_radiusfrequency", true),
@@ -302,6 +303,7 @@ impl StartupState {
             | b"onesync_distanceculling"
             | b"onesync_distancecullvehicles"
             | b"onesync_radiusfrequency"
+            | b"onesync_automaticresend"
             | b"onesync_forcemigration" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()

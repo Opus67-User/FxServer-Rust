@@ -31,6 +31,7 @@ vehicle asset downloads and up to 55 fixed-slot loopback sessions.
 The opt-in [virtual slot mode](docs/onesync-wire.md#local-virtual-player-slots)
 has separate tests for 1,000 loopback ENet connections and simulated
 player replication. Live gameplay at that scale remains unverified.
+OneSync defaults to NAK recovery. Enable [positive acknowledgments](docs/onesync-wire.md#local-arq-recovery) with `onesync_automaticResend`.
 Two live 3889 clients verified vehicle control handoff and mounted cannon
 damage with 200 ms nominal round-trip delay and 1% configured UDP loss.
 See the [driving probe and results](docs/local-onesync.md#vehicle-control-and-weapons-under-delay).

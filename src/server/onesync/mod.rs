@@ -64,6 +64,7 @@ impl OneSync {
             .unwrap_or(3889);
         let mut replication = Replication::new(settings.extended_ids);
         replication.big = settings.big;
+        replication.update_settings(ReplicationSettings::from_state(&StartupState::read(&state)));
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
@@ -80,6 +81,11 @@ impl OneSync {
             game_build,
             last_scene_denial: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_state(&self) -> SharedStartupState {
+        self.state.clone()
     }
 
     #[cfg(test)]
@@ -130,9 +136,16 @@ impl OneSync {
         self.replication.set_script_world(world);
     }
 
+    pub(super) fn refresh_settings(&mut self) -> bool {
+        let previous = self.arq();
+        self.replication
+            .update_settings(ReplicationSettings::from_state(&StartupState::read(
+                &self.state,
+            )));
+        previous != self.arq()
+    }
+
     pub(super) fn process_world(&mut self, now: u64) {
-        self.replication.settings =
-            ReplicationSettings::from_state(&StartupState::read(&self.state));
         let transfers = self
             .replication
             .process_world_with_population(now, self.population.as_ref());
@@ -347,6 +360,14 @@ impl OneSync {
         sent: &mut state_bags::SentBags,
     ) -> Vec<state_bags::BagUpdate> {
         self.replication.state_bag_updates(player, sent)
+    }
+
+    pub(super) fn arq(&self) -> bool {
+        self.replication.settings.arq
+    }
+
+    pub(super) fn ack(&mut self, player: u16, packet: &[u8]) {
+        self.replication.handle_ack(player, packet);
     }
 
     pub(super) fn nack(&mut self, player: u16, packet: &[u8]) {
