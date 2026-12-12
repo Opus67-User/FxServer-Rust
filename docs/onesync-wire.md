@@ -259,7 +259,8 @@ three separate immediate deletion reads returned false, false and
 integer 0 at each width. The saved connected stock run returned false,
 integer 1 and integer 1. The earlier stock run had all three unset.
 
-The 2026-12-12 Windows ARQ check repeated all 34 runs per mode. Both
+The 2026-12-12 Windows ARQ check repeated all 34 runs per mode,
+including a rerun on integrated revision `7948f78bd`. Both
 NAK and ARQ matched 956 fixed records each, with the same separate
 deletion timing differences above. The game event policy peers sent
 create and frame acknowledgments in ARQ mode and matched 11 records at

@@ -49,6 +49,12 @@ archives. A separate copy using manually configured local system chat
 passed with seven archives and one console event. Both exposed one
 `hardcap` status entry, returned `missing` in Lua and refused admission
 33. Setup rejected a missing chat manifest before creating a destination.
+A second run used `-SystemResourcesDir` with the installed system resources.
+The automatic configuration passed the same seven archive and console checks.
+The release binary from the integrated revision `7948f78bd` passed the probe
+in both fresh folders. Rerunning setup with the chat option on the existing
+default folder preserved both configuration files byte for byte.
+
 These are Rust loopback results. The stock comparison above is based on
 source inspection. No live FXServer, GTA client, chat UI or 32-player
 session was tested in this check.

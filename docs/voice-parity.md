@@ -5,6 +5,14 @@ The case `multiplexes_http_and_tunnels_voice_for_admitted_players` uses two
 authenticated TLS streams and a local game roster. It sends Mumble protobuf
 updates and tunneled Opus frames to the Rust server.
 
+On 2026-12-12 Windows revision `7948f78bd` passed all nine voice tests,
+including the [two audio decoding checks](mumble-audio-test.md). For both
+TLS and encrypted UDP, each direction delivered 25 Opus packets and
+24,000 decoded samples. The generated 500 Hz and 1,000 Hz tones accounted
+for 99.5% and 98.3% of the measured signal power respectively. These
+measurements use generated audio and do not test microphone capture or
+in-game playback.
+
 ## Control messages
 
 The pinned [UserState handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/messagehandler.cpp#L435-L633)
