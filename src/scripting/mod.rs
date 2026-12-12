@@ -351,7 +351,7 @@ fn start_resource(
         kvp_store,
     )?;
     scheduler::register(&lua)?;
-    runtime_helpers::register(&lua)?;
+    runtime_helpers::register(&lua, definition)?;
     json::register(&lua)?;
     msgpack::register(&lua)?;
     for script in definition.metadata.scripts() {
@@ -683,9 +683,30 @@ fixture_verified = true
             resource.join("fxmanifest.lua"),
             "server_script 'server.lua'",
         )?;
+        fs::create_dir_all(resource.join("locales"))?;
+        fs::write(resource.join("locales/en.json"), "{}")?;
         fs::write(
             resource.join("server.lua"),
             r#"
+assert(os.getenv('PATH') == nil and os.execute == nil and os.remove == nil and io.open == nil)
+assert(type(os.time()) == 'number' and type(os.date('%Y')) == 'string')
+local root = GetResourcePath('helper'):gsub('//', '/'):gsub('\\', '/')
+local dir = assert(io.popen('ls "'..root..'/locales/"'))
+local nextFile = dir:lines()
+assert(nextFile() == 'en.json' and nextFile() == nil and dir:close())
+assert(not io.popen('ls "'..root..'/../"') and not io.popen('echo test'))
+assert(not io.popen('ls "'..root..'/locales/"', 'w'))
+local mt = {}
+local t = setmetatable({a=1,{},false}, mt)
+local n = table.clone(t)
+assert(n[1] == t[1] and n.a == 1 and not getmetatable(n))
+assert(table.type(n) == 'mixed' and table.type({1}) == 'array' and table.type({k=true}) == 'hash')
+assert(table.wipe(t) == t and getmetatable(t) == mt and table.type(t) == 'empty')
+assert(table.type(table.create(0, 3)) == 'empty' and not pcall(table.create, -1, 0))
+assert(string.strjoin('-', string.strsplit('ab','cabcbd')) == 'c--c-d')
+assert(string.strjoin('|', string.strsplit(',', '1,2,3', 2)) == '1|2,3')
+assert(select('#', string.strsplit('.', 'a..bc.d.')) == 5)
+assert(pcall(TriggerClientEvent, 'test', -1, {callback = function() end}))
 assert(joaat('ADDER') == -1216765807 and joaat('abc') == -317513893)
 assert(joaat('a'..string.char(0)..'b') == 1528948502)
 assert(joaat(string.char(195,169)) == 26298542)
@@ -767,7 +788,7 @@ fixture_verified = true",
             second.join("server.lua"),
             "assert(GetCurrentResourceName() == 'second')
 assert(sequence == nil)
-assert(io == nil and os == nil and package == nil and debug.getregistry == nil)
+assert(io.open == nil and os.execute == nil and package == nil and debug.getregistry == nil)
 assert(type(load) == 'function' and dofile == nil and loadfile == nil and coroutine == nil)
 fixture_verified = true",
         )?;

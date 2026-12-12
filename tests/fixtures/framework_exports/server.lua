@@ -5,7 +5,7 @@ local probes = {
     end,
     ['qb-core'] = function()
         local core = exports['qb-core']:GetCoreObject()
-        return type(core.Functions.GetPlayer) == 'function'
+        return core.Functions.GetPlayer(65535) == nil
     end,
     oxmysql = function() return exports.oxmysql:isReady() == true end,
     ox_lib = function() return exports.ox_lib:hasLoaded() == true end,
@@ -25,7 +25,7 @@ local function sample(stage)
     measure(stage, 'export', probes[target])
     if target == 'es_extended' then
         measure(stage, 'GetPlayerFromId', function()
-            return type(exports.es_extended:getSharedObject().GetPlayerFromId) == 'function'
+            return exports.es_extended:getSharedObject().GetPlayerFromId(65535) == nil
         end)
     end
 end

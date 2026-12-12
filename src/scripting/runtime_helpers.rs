@@ -1,6 +1,6 @@
 use mlua::{Error, Lua, MultiValue, Result, Table, Value};
 
-use super::scheduler::Awaited;
+use super::{ResourceDefinition, scheduler::Awaited};
 
 fn joaat(_: &Lua, args: MultiValue) -> Result<i64> {
     match args.front() {
@@ -72,12 +72,105 @@ fn get_info(lua: &Lua, (level, options): (i64, Option<String>)) -> Result<Option
     .transpose()
 }
 
-pub(super) fn register(lua: &Lua) -> Result<()> {
+fn register_resource_tools(lua: &Lua, resource: &ResourceDefinition) -> Result<()> {
+    lua.load_std_libs(mlua::StdLib::OS)?;
+    let globals = lua.globals();
+    let library = globals.raw_get::<Table>("os")?;
+    let time = lua.create_table()?;
+    for name in ["time", "date", "difftime", "clock"] {
+        time.raw_set(name, library.raw_get::<mlua::Function>(name)?)?;
+    }
+    time.raw_set(
+        "getenv",
+        lua.create_function(|_, name: String| {
+            Ok((cfg!(windows) && name == "OS").then_some("Windows_NT"))
+        })?,
+    )?;
+    globals.raw_set("os", time)?;
+    let root = resource.root.clone();
+    let display = resource.display_path.replace("//", "/").replace('\\', "/");
+    let list = lua.create_function(move |lua, command: String| {
+        let path = command
+            .strip_prefix("ls \"")
+            .and_then(|v| v.strip_suffix("/\""))
+            .or_else(|| {
+                command
+                    .strip_prefix("dir \"")
+                    .and_then(|v| v.strip_suffix("/\" /b"))
+            });
+        let Some(relative) = path
+            .and_then(|path| path.strip_prefix(&display))
+            .and_then(|p| p.strip_prefix('/'))
+        else {
+            return Ok(None);
+        };
+        if relative.contains([':', '"', '\\', '\0'])
+            || relative
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Ok(None);
+        }
+        let Ok(dir) = root.join(relative).canonicalize() else {
+            return Ok(None);
+        };
+        if !dir.starts_with(&root) {
+            return Ok(None);
+        }
+        let Ok(entries) = dir.read_dir() else {
+            return Ok(None);
+        };
+        let mut files = Vec::new();
+        let mut bytes = 0;
+        for entry in entries {
+            let entry = entry.map_err(Error::external)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            bytes += name.len();
+            if files.len() == 4096 || bytes > super::MAX_SOURCE_BYTES as usize {
+                return Err(Error::runtime("resource directory listing limit exceeded"));
+            }
+            files.push(name);
+        }
+        files.sort();
+        lua.create_sequence_from(files).map(Some)
+    })?;
+    lua.load(
+        r#"
+local list = ...
+io = {}
+function io.popen(command, mode)
+    if mode ~= nil and mode ~= 'r' then return nil end
+    local entries = list(command)
+    if not entries then return nil end
+    local i = 0
+    local function read()
+        i = i + 1
+        return entries and entries[i]
+    end
+    return { lines = function() return read end, close = function() entries = nil return true end }
+end
+"#,
+    )
+    .set_name("Resource directory listing")
+    .call::<()>(list)
+}
+
+pub(super) fn register(lua: &Lua, resource: &ResourceDefinition) -> Result<()> {
+    register_resource_tools(lua, resource)?;
     let globals = lua.globals();
     globals.raw_set("joaat", lua.create_function(joaat)?)?;
     globals
         .raw_get::<Table>("debug")?
         .raw_set("getinfo", lua.create_function(get_info)?)?;
+    let create = lua.create_function(|lua, (array, hash): (usize, usize)| {
+        if array > super::MAX_LUA_MEMORY / 8 || hash > super::MAX_LUA_MEMORY / 8 {
+            return Err(Error::runtime("table capacity exceeds Lua memory limit"));
+        }
+        lua.create_table_with_capacity(array, hash)
+    })?;
+    lua.load(include_str!("collections.lua"))
+        .set_name("Resource collections")
+        .call::<()>(create)?;
     let waiter = lua.create_function(|lua, ()| {
         let pending = Awaited::default();
         let token = lua.create_userdata(pending.clone())?;
