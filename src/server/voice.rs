@@ -1,11 +1,12 @@
-#[cfg(test)]
 mod crypt;
 mod listener;
 mod protocol;
 mod routing;
+mod udp;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -38,6 +39,7 @@ struct Channel {
 
 struct Member {
     identity: PlayerSnapshot,
+    media: udp::Media,
     session: u32,
     name: String,
     channel: u32,
@@ -126,12 +128,17 @@ impl Voice {
         state.broadcast(&update);
     }
 
-    fn connect(&self, identity: PlayerSnapshot, name: String) -> Result<Connection, Reject> {
+    fn connect(
+        &self,
+        identity: PlayerSnapshot,
+        name: String,
+        ip: IpAddr,
+    ) -> Result<Connection, Reject> {
         let Some(player) = identity.id() else {
             return Err(invalid_player());
         };
-        let mut keys = [0; 48];
-        getrandom::fill(&mut keys).map_err(|_| Reject {
+        let mut keys = [[0u8; 16]; 3];
+        getrandom::fill(keys.as_flattened_mut()).map_err(|_| Reject {
             kind: 0,
             reason: "Voice could not initialize".into(),
         })?;
@@ -156,9 +163,9 @@ impl Voice {
             encode(
                 CRYPT_SETUP,
                 CryptSetup {
-                    key: keys[..16].to_vec(),
-                    client_nonce: keys[16..32].to_vec(),
-                    server_nonce: keys[32..].to_vec(),
+                    key: keys[0].to_vec(),
+                    client_nonce: keys[1].to_vec(),
+                    server_nonce: keys[2].to_vec(),
                 },
             ),
             encode(
@@ -186,6 +193,7 @@ impl Voice {
                 .map(Member::state_packet),
         );
         let member = Member {
+            media: udp::Media::new(ip, keys),
             identity,
             session,
             name,
@@ -321,7 +329,14 @@ impl Lease {
     }
 
     fn audio(&self, data: &[u8]) {
-        self.voice.state().audio(self.player, self.session, data);
+        let mut state = self.voice.state();
+        let Some(sender) = state.players.get_mut(&self.player) else {
+            return;
+        };
+        if sender.session == self.session && sender.media.allow_audio(data.len()) {
+            sender.media.use_tunnel();
+            state.audio(self.player, self.session, data);
+        }
     }
 }
 

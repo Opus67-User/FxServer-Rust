@@ -28,6 +28,11 @@ pub(super) fn encode(kind: u16, message: impl Message) -> Packet {
     frame(kind, &message.encode_to_vec())
 }
 
+pub(super) fn tunneled_audio(packet: &[u8]) -> Option<&[u8]> {
+    let (header, audio) = packet.split_at_checked(HEADER_SIZE)?;
+    header.starts_with(&AUDIO.to_be_bytes()).then_some(audio)
+}
+
 fn frame(kind: u16, data: &[u8]) -> Packet {
     let mut packet = Vec::with_capacity(HEADER_SIZE + data.len());
     packet.extend_from_slice(&kind.to_be_bytes());

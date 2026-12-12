@@ -27,7 +27,7 @@ use crate::server::{
     endpoints::{FilteredStream, FilteredTcp},
 };
 
-use super::{Connection, MAX_BANDWIDTH, Voice, invalid_player, protocol::*};
+use super::{Connection, Voice, invalid_player, protocol::*};
 
 const MAX_CONNECTIONS: usize = 96;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -172,7 +172,7 @@ async fn serve(
         let identity = split_player(&auth.username)
             .and_then(|(player, name)| sessions.voice_snapshot(player, address.ip(), name));
         match identity {
-            Some(identity) => voice.connect(identity, auth.username),
+            Some(identity) => voice.connect(identity, auth.username, address.ip()),
             None => Err(invalid_player()),
         }
     };
@@ -222,7 +222,6 @@ async fn connected(
     let mut last_packet = Instant::now();
     let mut window = last_packet;
     let mut count = 0;
-    let mut audio_bytes = 0;
     loop {
         tokio::select! {
             _ = closing.changed() => break,
@@ -233,6 +232,11 @@ async fn connected(
             }
             packet = outgoing.recv() => {
                 let Some(packet) = packet else { break };
+                if let Some(audio) = tunneled_audio(&packet)
+                    && lease.send_udp(audio)
+                {
+                    continue;
+                }
                 timeout(IO_TIMEOUT, send(&mut writer, &packet)).await??;
             }
             frame = frames.receive(&mut reader) => {
@@ -241,7 +245,6 @@ async fn connected(
                 if last_packet.duration_since(window) >= Duration::from_secs(1) {
                     window = last_packet;
                     count = 0;
-                    audio_bytes = 0;
                 }
                 count += 1;
                 if count > 256 {
@@ -250,16 +253,17 @@ async fn connected(
                 match kind {
                     PING => {
                         let ping = Ping::decode(body.as_slice())?;
-                        let pong = encode(PING, Ping { timestamp: ping.timestamp, good: Some(0) });
+                        let pong = encode(PING, Ping { timestamp: ping.timestamp, good: Some(lease.received_udp()) });
                         timeout(IO_TIMEOUT, send(&mut writer, &pong)).await??;
                     }
                     VOICE_TARGET => lease.voice_target(VoiceTarget::decode(body.as_slice())?),
                     USER_STATE => lease.update(UserState::decode(body.as_slice())?),
                     CHANNEL_STATE => lease.temporary_channel(ChannelState::decode(body.as_slice())?),
-                    AUDIO => {
-                        audio_bytes += body.len();
-                        if audio_bytes <= (MAX_BANDWIDTH / 8) as usize {
-                            lease.audio(&body);
+                    AUDIO => lease.audio(&body),
+                    CRYPT_SETUP => {
+                        let setup = CryptSetup::decode(body.as_slice())?;
+                        if let Some(response) = lease.resync(setup) {
+                            timeout(IO_TIMEOUT, send(&mut writer, &response)).await??;
                         }
                     }
                     _ => {}
@@ -272,6 +276,7 @@ async fn connected(
 
 #[cfg(test)]
 mod tests {
+    mod udp;
     use super::*;
     use crate::{
         config::{ServerConfig as GameConfig, StartupState},
