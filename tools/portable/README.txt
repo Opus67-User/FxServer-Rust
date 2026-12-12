@@ -1,8 +1,9 @@
-FxServer-Rust • Windows x64 • 0.1.0 preview 1
+FxServer-Rust • Windows x64 • 0.1.0 preview 2
 
 Extract the entire ZIP into a new writable directory. Use one launcher at a time.
 No Rust, Cargo, Visual Studio or separate Node installation is needed for this preset.
-Use a current Windows 11 installation with Windows PowerShell and tar.exe.
+Use Windows 11 x64 with the built-in curl.exe and tar.exe.
+Both launchers use portable-setup.exe and require no PowerShell scripts.
 
 RUN.CMD
   Double-click run.cmd. Allow the first start to download the pinned FiveM
@@ -33,6 +34,6 @@ SETTINGS
   Edit server.cfg and server.toml together when changing port 30120.
   Use resources\[local] for trusted scripts. Never expose the local listeners.
   If port 40120 or 30120 is busy, stop the other server before starting.
-  If Windows blocks downloaded scripts, verify the release checksum and
-  review the scripts before unblocking the ZIP in Properties and extracting.
+  If you have preview 1, extract this version into a new folder. Keep your
+  old server data and back up your settings before migrating changes.
   See https://github.com/Pandatean/FxServer-Rust for source and setup guides.
