@@ -386,7 +386,9 @@ returns numeric 1 for the ambient clone, and false for the other live
 clones. Three calls immediately after `DeleteEntity` observed a race with
 the stock removal queue: an initial run returned false for all three
 calls; the connected run switched from false to true between the name
-and hash calls. Rust marks the entity as pending removal synchronously.
+and hash calls. Rust queues the script request immediately and marks the
+clone removed when replication processes the queue. The local replay
+checks Rust's immediate results (`false`, `false`, integer `0`) separately.
 No fixed parity result is asserted for those three calls.
 
 Start the fixture as `release_probe` with OneSync on, LAN mode and game

@@ -113,6 +113,8 @@ claiming an item.
 
 ### Local verification commands
 
+The [OneSync replay](docs/onesync-wire.md#local-replay-without-a-game-client) runs both ID widths with loopback ENet peers. Use it before scheduling the remaining GTA client comparisons.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings

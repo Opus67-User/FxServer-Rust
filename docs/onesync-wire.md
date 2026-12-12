@@ -136,6 +136,42 @@ The applicable terms for upstream files are stated in the
 [CitizenFX license](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/LICENSE).
 This repository contains the verification digest and its own codec implementation.
 
+## Local replay without a game client
+
+From the repository root, supply the [verified dictionary](#client-dictionary).
+
+```sh
+python -B tools/onesync_replay.py path/to/dict.bin
+python -B tools/onesync_replay.py path/to/dict.bin --case game-event-policy
+```
+
+The runner builds the debug server and Rust test executable with locked
+dependencies. Each run starts one resource in a temporary directory on
+an ephemeral loopback port with LAN OneSync, build 3889, population off
+and four available slots. It runs one ignored ENet test by name and
+compares ordered marker lines with the checked-in reference. The game
+event fixture receives only the two administrative command grants it
+needs. Registration and listing tokens are excluded from the child
+environment. The runner exits unsuccessfully on a peer failure, timeout,
+missing or extra record, or changed value.
+
+The fixtures cover entity creation, release, attachments, event policy,
+arrays, aircraft controls and lock-on, boat condition, train deletion,
+ped relationships, task resets, protection, player control, vehicle
+access, movement, physics and combat tasks. The entity release fixture
+also reports three [timing-sensitive reads](onesync-server-entities.md#entity-release-state-query)
+per width separately from the fixed comparisons. The runner checks the
+Rust values even when they differ from the saved deletion timing.
+
+On 2026-12-12 Windows Rust revision `27feaca` matched 478 fixed records
+at each ID width across 17 fixtures (956 comparisons, 34 runs). The
+three separate immediate deletion reads returned false, false and
+integer 0 at each width. The saved connected stock run returned false,
+integer 1 and integer 1. The earlier stock run had all three unset.
+
+These are server and wire checks. Actual gameplay and a fresh execution
+of FXServer 38781 require separate sessions.
+
 ## Synchronized arrays
 
 GTA V array handlers 4 (dispatch incidents) and 7 (sticky bombs) each accept
