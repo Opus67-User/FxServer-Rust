@@ -22,6 +22,7 @@ function bridge(input) {
     if (typeof input !== 'string' || input.length > 65536) return null;
     try {
         const [operation, method, ...args] = JSON.parse(input);
+        if (operation === 'now') return JSON.stringify(performance.now());
         if (operation === 'path') {
             if (!['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse'].includes(method)) return null;
             return JSON.stringify(path[method](...args));
@@ -33,7 +34,7 @@ function bridge(input) {
     }
 }
 function main() {
-    const [name, scripts] = JSON.parse(read());
+    const [name, scripts, modules, convars, version] = JSON.parse(read());
     const context = vm.createContext({ resourceName: name }, {
         codeGeneration: { strings: false, wasm: false },
         microtaskMode: 'afterEvaluate'
@@ -42,10 +43,21 @@ function main() {
         return vm.runInContext(source, context, { filename, timeout: 500 });
     }
     context.bridge = bridge;
+    context.settings = JSON.stringify([convars, version]);
     run(`
         const host = ((invoke) => {
             delete globalThis.bridge;
             const commands = [];
+            const [convars, version] = JSON.parse(settings);
+            delete globalThis.settings;
+            const registeredExports = new Map();
+            const network = [];
+            let response = {};
+            function register(key, handler) {
+                if (active || typeof key !== 'string' || typeof handler !== 'function' || registeredExports.size >= 256)
+                    throw Error('Invalid startup export');
+                registeredExports.set(key, handler);
+            }
             const parse = JSON.parse, stringify = JSON.stringify;
             function call(...args) {
                 const result = invoke(stringify(args));
@@ -92,9 +104,13 @@ function main() {
                         throw Error('Invalid startup command registration');
                     commands.push([command, !!restricted, handler]);
                 },
-                exports: { [name]: new Proxy({}, {
+                global: globalThis,
+                GetConvar: (key, fallback) => Object.hasOwn(convars, key) ? convars[key] : fallback,
+                GetConvarInt: (key, fallback) => Object.hasOwn(convars, key) ? parseInt(convars[key], 10) || 0 : fallback,
+                GetResourceMetadata: (target, key, index) => target === name && key === 'version' && index === 0 ? version : null,
+                exports: Object.defineProperty(register, name, { value: new Proxy({}, {
                     get: (_, key) => (...args) => call('export', key, ...args)
-                }) },
+                }) }),
                 MumbleIsPlayerMuted: id => call('muted', id),
                 MumbleSetPlayerMuted: (id, value) => call('mute', id, value),
                 Player: id => ({ state: new Proxy({}, {
@@ -106,12 +122,20 @@ function main() {
                 GetResourceState: target => target === name ? state : 'missing',
                 IsDuplicityVersion: () => true,
                 on, emit, AddEventHandler: on, TriggerEvent: emit,
+                onNet(event, fn) {
+                    if (active || typeof event !== 'string' || typeof fn !== 'function' || network.length >= 256)
+                        throw Error('Invalid startup network event');
+                    network.push([event, fn]);
+                },
+                emitNet: (...args) => call('client', ...args),
+                IsPlayerAceAllowed: (...args) => call('ace', ...args),
                 setTick: fn => schedule(fn, 0, true, []),
                 setInterval: (fn, delay, ...args) => schedule(fn, delay, true, args),
                 setTimeout: (fn, delay, ...args) => schedule(fn, delay, false, args),
                 clearTick: cancel, clearTimeout: cancel, clearInterval: cancel
             });
             return {
+                now: () => call('now'),
                 start() {
                     emit('onResourceStart', name);
                     state = 'started';
@@ -119,13 +143,33 @@ function main() {
                 },
                 stop() { active = false; emit('onResourceStop', name); },
                 ready() {
-                    const registered = active ? [] : commands.map(([key, restricted]) => [key, restricted]);
+                    const registered = active ? response : {
+                        commands: commands.map(([key, restricted]) => [key, restricted]),
+                        exports: [...registeredExports.keys()],
+                        events: network.map(([event]) => event)
+                    };
+                    response = {};
                     active = true;
                     return stringify(['ready', registered, timers.size > 0]);
                 },
                 command(input) {
                     const [index, source, args, raw] = parse(input);
-                    commands[index - 1][2](source, args, raw);
+                    if (typeof index === 'string') {
+                        try {
+                            const value = registeredExports.get(index)(...source);
+                            if (value?.then) {
+                                Promise.resolve(value).catch(log);
+                                throw Error('Asynchronous exports are unsupported');
+                            }
+                            response = { value };
+                        } catch (error) {
+                            response = { error: String(error) };
+                        }
+                    } else if (index < 0) {
+                        globalThis.source = source;
+                        try { network[-index - 1][1](...args); }
+                        finally { delete globalThis.source; }
+                    } else commands[index - 1][2](source, args, raw);
                 },
                 flush() { return messages.splice(0).join('\\n'); },
                 tick() {
@@ -144,6 +188,7 @@ function main() {
         const output = run('host.flush()');
         if (typeof output === 'string' && output) console.error('[%s] %s', name, output);
     }
+    if (modules) run('(' + isolatedModules.toString() + ')()');
     for (const [filename, source] of scripts) run(source, filename);
     run('host.start()');
     for (;;) {
@@ -160,3 +205,79 @@ function main() {
     flush();
 }
 main();
+function isolatedModules() {
+    const original = require;
+    function denied() {
+        const error = Error('Operation denied by isolated Node host');
+        error.code = 'ERR_ACCESS_DENIED';
+        throw error;
+    }
+    class EventEmitter {
+        #listeners = new Map();
+        on(key, fn) {
+            const list = this.#listeners.get(key) || [];
+            list.push(fn);
+            this.#listeners.set(key, list);
+            return this;
+        }
+        once(key, fn) {
+            const once = (...args) => {
+                this.removeListener(key, once);
+                fn.apply(this, args);
+            };
+            return this.on(key, once);
+        }
+        removeListener(key, fn) {
+            const list = this.#listeners.get(key) || [];
+            const index = list.lastIndexOf(fn);
+            if (index >= 0) list.splice(index, 1);
+            return this;
+        }
+        emit(key, ...args) {
+            const list = [...(this.#listeners.get(key) || [])];
+            if (key === 'error' && !list.length) throw args[0];
+            for (const fn of list) fn.apply(this, args);
+            return list.length !== 0;
+        }
+    }
+    class Buffer extends Uint8Array {
+        static from(data, encoding = 'utf8') {
+            if (typeof data !== 'string') return new Buffer(data);
+            if (!/^utf-?8$/i.test(encoding)) return denied();
+            return new Buffer([...unescape(encodeURIComponent(data))].map(c => c.charCodeAt(0)));
+        }
+        static alloc(size, fill = 0) { return new Buffer(size).fill(fill); }
+        static allocUnsafe(size) { return new Buffer(size); }
+        static isBuffer(value) { return value instanceof Buffer; }
+    }
+    const process = Object.freeze({
+        env: Object.freeze(Object.create(null)),
+        nextTick: (fn, ...args) => Promise.resolve().then(() => fn(...args))
+    });
+    const modules = new Map(Object.entries({
+        perf_hooks: { performance: { now: host.now } },
+        process, buffer: { Buffer }, events: Object.assign(EventEmitter, { EventEmitter }),
+        timers: { setTimeout, clearTimeout, setInterval, clearInterval },
+        net: { connect: denied, createConnection: denied },
+        tls: { connect: denied, createSecureContext: denied },
+        fs: { promises: { stat: denied }, createReadStream: denied, readFile: denied, readFileSync: denied, stat: denied },
+        http: { request: denied }, https: { request: denied },
+        stream: { Readable: denied, pipeline: denied, PassThrough: denied },
+        url: { URL: denied }, crypto: { randomBytes: denied, createHash: denied },
+        zlib: { deflate: denied, inflate: denied },
+        string_decoder: { StringDecoder: denied },
+        util: {
+            deprecate: (fn, text) => function (...args) { console.warn(text); return fn.apply(this, args); },
+            promisify: fn => (...args) => new Promise((resolve, reject) => {
+                fn(...args, (error, value) => error ? reject(error) : resolve(value));
+            })
+        }
+    }));
+    Object.assign(globalThis, {
+        process, Buffer, URLSearchParams: denied,
+        require(id) {
+            const module = modules.get(id.replace(/^node:/, ''));
+            return module || original(id);
+        }
+    });
+}
