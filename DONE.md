@@ -12,6 +12,8 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 ## Server contract regressions
 
+- [x] Run the [ordinary scope exit probe](docs/onesync-scope.md) with two clients on each server and compare the empty vehicle and driver positions and ownership. [Earlier two-client observations](docs/server-audit-comparisons.md#two-client-replication) and [97 live samples across three runs](docs/onesync-scope.md#live-comparison-on-2026-12-12).
+- [x] Check [JS and managed execution markers and real upstream framework startup](docs/runtime-verification.md). Failed execution and missing exports remain open.
 - [x] Probe installed txAdmin 8.1.2 mode selection and launch two successive Rust game-server children with status and clean shutdown checks. [Monitor probe](docs/txadmin.md)
 - [x] Handle private Mumble context updates and rejected channel changes. Exercise listener removal, radio target replacement and resubscription over two TLS streams. [Voice checks](docs/voice-parity.md)
 - [x] Check seven pinned framework manifests and run three isolated Lua startup probes. [Framework checks](docs/framework-tests.md)
