@@ -3,6 +3,12 @@
 Completed milestones and available Lua bindings for Windows FXServer 38781.
 See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compatibility.md).
 
+## Node packages and character persistence
+
+- [x] Support [Node version selection and installed CommonJS packages](docs/node-runtime.md#node-version-selection) and compare conditional package exports with stock build 38781.
+- [x] Report the local OneSync mode at startup and compare single-client QBCore and ESX character save and reload plus Qbox offline persistence. [Dependencies, fixtures and results](docs/runtime-verification.md#package-and-character-checks-on-2026-12-12)
+- [x] Compare stock chat initialization and targeted delivery on a real client. [Chat fixture and results](docs/runtime-verification.md#node-and-chat-checks)
+
 ## Resource runtime extensions
 
 - [x] Compare declared CommonJS package resolution, classic C# Tick and Delay, function-based OxMySQL transactions and pool recovery after a single lost connection against build 38781. [Host checks](docs/runtime-verification.md#resource-runtime-comparisons-on-2026-12-12) · [Node](docs/node-runtime.md) · [Managed](docs/mono-runtime.md) · [Database](docs/local-mysql.md)
