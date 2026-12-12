@@ -201,6 +201,24 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+On December 12 two Windows release builds ran the same 13 Lua workloads
+with matching checksums. The median for 25,000 `GetConvarInt` calls fell
+from 11.436 to 6.514 ms. The mixed named batch fell from 1.245 to 1.037 ms.
+The mixed hash batch rose from 0.937 to 0.983 ms. Eight-worker keep-alive
+throughput moved from 7,095 to 7,030 req/s and p95 from 2.105 to 2.169 ms.
+
+With 10,000 sleeping timers the server used 76.4% fewer process cycles
+over 200 observer resumptions. With 1,000 active coroutines it used 7.2%
+more. Reverse cancellation fell from 138 to 4 ms and registration increased
+from 20 to 23 ms. In 12 alternating pairs the single 32 MiB download fell
+from 81.31 to 56.06 ms. The 128-file median rose from 50.68 to 58.67 ms.
+Large reads can use up to 768 KiB more buffer space each.
+
+Build the baseline at `22a4733` and the candidate with
+`cargo build --release --locked` and keep separate binaries. Run
+`python -B tools/timer_benchmark.py base.exe new.exe timers.json`.
+[Full measurements and Lua, HTTP and asset reproduction steps](docs/runtime-performance.md)
+
 The 3.85 GB clothing pack started in 29.22 s on stock FXServer under
 txAdmin and 3.47 s on the Rust release with an empty server cache. See the
 [streaming benchmark](docs/streaming-benchmark.md) for restart times and
