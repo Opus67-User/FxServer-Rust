@@ -87,7 +87,7 @@ claiming an item.
 
 ### Entity creation, ownership, and scope
 
-- [ ] Explain the [vehicle displacement after scope exit](docs/onesync-scope.md#live-comparison-on-2026-12-12). Trace the first stale transform through culling and re-entry after the [two-client control comparison](docs/onesync-scope.md#client-transforms-before-the-handoff). Both stock builds returned the car to owner 2 at X = 900 after the initial transfer. Rust kept owner 1 at X = 197. [Earlier comparison](docs/server-audit-comparisons.md#two-client-replication)
+- [ ] Compare [vehicle re-entry](docs/onesync-scope.md#vehicle-re-entry-and-ownership) under controlled packet loss, ARQ and three or more eligible owners. Check dependency frame selection and late previous-owner updates against 38781. The ordinary two-client NAK test covers both observed local positions.
 - [ ] Track the two additional used object IDs on stock after the four lockdown attempts and bucket changes. Compare vehicle lifetimes before attributing the difference to ID accounting. [Rectangle and object counts](docs/server-audit-comparisons.md#rectangle-and-object-counts)
 - [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
 - [ ] Compare GTA V network array updates with stock clients. Twelve admitted-peer wire records matched stock. Real GTA array production and consumption still need verification. [Wire and GTA client evidence](docs/onesync-wire.md#synchronized-arrays)

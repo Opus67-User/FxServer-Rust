@@ -1,4 +1,5 @@
 local observer, owner, vehicle, object, pending, result, parked
+local trial = 1
 local settings = {'distanceCulling', 'distanceCullVehicles', 'radiusFrequency', 'forceMigration'}
 
 local function waitFor(test, timeout)
@@ -39,7 +40,6 @@ local function traceExit()
             viewer.x, viewer.y, viewer.z))
         return stage == 'after'
     end
-    TriggerClientEvent('replication:traceVehicle', -1, NetworkGetNetworkIdFromEntity(vehicle))
     Wait(250)
     sample('before')
     TriggerClientEvent('replication:exit', owner)
@@ -101,6 +101,12 @@ RegisterNetEvent('replication:created', function(car, prop)
         observe('frequency-on', prop, object, true)
         SetConvar('onesync_radiusFrequency', 'false')
         observe('frequency-off', prop, object, true)
+        local scopeOnly = GetConvar('audit_scope_only', '0') == '1'
+        if scopeOnly then
+            TriggerClientEvent('replication:traceVehicle', -1, car, owner)
+            local delay = GetConvarInt('audit_scope_delay', 0)
+            if delay > 0 then Wait(delay) end
+        end
         move(900.0, true)
         observe('distant-occupied', car, vehicle, false)
         SetConvar('onesync_distanceCullVehicles', 'true')
@@ -112,7 +118,6 @@ RegisterNetEvent('replication:created', function(car, prop)
         SetConvar('onesync_radiusFrequency', 'true')
         observe('returned', prop, object, false)
         record('before-exit', vehicle, GetNumPlayerIndices())
-        local scopeOnly = GetConvar('audit_scope_only', '0') == '1'
         if scopeOnly then
             traceExit()
         else
@@ -124,7 +129,18 @@ RegisterNetEvent('replication:created', function(car, prop)
         if scopeOnly then
             DeleteEntity(vehicle)
             DeleteEntity(object)
-            print('AUDIT|done')
+            if trial >= GetConvarInt('audit_scope_runs', 1) then
+                print('AUDIT|done')
+                return
+            end
+            print('TRIAL|done')
+            Wait(3000)
+            trial = trial + 1
+            vehicle, object = nil, nil
+            TriggerClientEvent('replication:resetTrial', owner)
+            Wait(3000)
+            print('AUDIT|primary')
+            TriggerClientEvent('replication:create', owner)
             return
         end
         TriggerClientEvent('replication:park', owner)
