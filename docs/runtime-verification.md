@@ -6,6 +6,8 @@ The [Node branch](https://github.com/Pandatean/FxServer-Rust/commit/56d1ebf1bf1f
 was tested separately. The [live OneSync comparison](onesync-scope.md#live-comparison-on-2026-12-12)
 uses the same main binary.
 
+See the [integrated follow-up](#integrated-runtime-follow-up) for the later fixes and remaining limitations. The first two sections describe the baseline.
+
 ## Host execution
 
 Compile the [C# starter](mono-runtime.md) against each reference. The
@@ -47,7 +49,7 @@ can leave a partly initialized resource in that state.
 
 | Target | Load errors in target | First export check | Other observations |
 | --- | ---: | --- | --- |
-| es_extended | 17 | getSharedObject returned a table | GetPlayerFromId was absent on a second launch. esx_lib had five additional load errors. |
+| es_extended | 17 | getSharedObject returned a table | The earlier GetPlayerFromId type test returned false. See the corrected call below. esx_lib had five additional load errors. |
 | qb-core | 7 | GetCoreObject returned a table without Functions | Missing joaat and unsupported backtick literals and compound assignment |
 | qbx_core | 14 | Missing GetPlayersData | ox_lib failed. Compound assignment in modules/lib.lua also failed. |
 | ox_lib | 10 | Missing hasLoaded | debug.getinfo unavailable at resource/init.lua line 12 |
@@ -94,7 +96,7 @@ The final marker means both samples are complete, even on failure.
 
 All [nine runs](observations/2026-12-12/framework-exports.txt) completed.
 On main the same two of seven first checks passed at both samples.
-The additional ESX function check returned false twice. On the Node
+The original ESX function type check returned false twice. On the Node
 branch both tested resources stayed stopped. This short interval cannot
 establish eventual database readiness.
 
@@ -102,3 +104,113 @@ With the Node host enabled, pma-voice stopped at `server/mute.js:4`
 because `RegisterCommand` was undefined. oxmysql stopped before JS
 execution because its 1,749,105-byte `dist/build.js` exceeds the
 1,048,576-byte per-file limit. Both failures precede database access.
+
+## Integrated runtime follow-up
+
+### Lua and host behavior
+
+On Windows FXServer 38781 a function returned inside an exported table
+had Lua type `table` and calling it returned 42. A type comparison with
+`function` therefore gave a false negative. The observer now invokes the
+QBCore and ESX lookups for unused ID 65535 and expects nil. Historical
+results above use the old observer and the earlier dependency versions.
+
+The stock startup probe printed its first marker, yielded in a top-level
+`Wait(1)`, then printed the second marker after the resource started.
+Server chunks now start in scheduler threads. Manifests keep synchronous
+execution. The startup regression tests also cover the following values
+measured on 38781.
+
+- `joaat('ADDER')` returned -1216765807. The three bytes 97, 0, 98
+  returned 1528948502. The two bytes 195, 169 returned 26298542.
+- `debug.getinfo(1, 'Sl')` reported a double-at resource source and a
+  single-at short source. Rust exposes read-only frame metadata for
+  numeric stack levels. Registry, upvalue and local variable access
+  remain unavailable.
+- An immediate thread returned false on completion and true on yield.
+  New promises had state 0, resolved promises 3 and rejected promises 4.
+  A second settlement preserved the first result.
+- Table cloning retained nested references and omitted the metatable.
+  Wiping preserved the table and metatable. Splitting on a set of
+  delimiters retained empty fields and honored the result limit.
+
+See [CfxLua syntax](cfxlua-syntax.md), [Node](node-runtime.md) and
+[managed startup](mono-runtime.md) for the individual host contracts.
+The optional Windows tests ran the pinned classic constructor twice
+across a restart and rejected a modified assembly. Node tests exercised
+real pma-voice mute and unmute calls, synchronous exports, Promise
+completion and rejection, and cleanup with pending calls.
+
+The resource OS table contains only time functions and a platform query.
+The OS value is synthesized for Windows. No environment entry is read.
+The read-only directory iterator accepts the quoted directory-listing
+forms used by ox_lib, verifies the canonical path inside the calling
+resource and lists at most 4096 entries. It never launches a shell.
+General file handles and command execution remain unavailable.
+
+### Repeat the integrated checks
+
+Use the observer and loopback setup above with Node 26.14.0. Enable
+`local_onesync_big` and `local_onesync_extended_ids`. Set the convars
+`onesync_enableInfinity` to `1`, `inventory:framework` to `qbx` and
+`inventory:versioncheck` to `false`. Configure the pinned module profile
+from the Node guide for oxmysql. Use the actual bundle digest. For ESX
+add the following TOML table for the 1,145,659-byte catalog.
+
+```toml
+[json_decode_bytes]
+es_extended = 1200000
+```
+
+This changes only this resource's JSON decoder. The default remains
+1 MiB and the configurable maximum is 2 MiB. Script source, JSON
+encoding, instruction and VM memory limits are unchanged.
+
+Use one separate directory per row. Start the observer last. The
+inventory release requires ox_lib 3.36.4 or newer. In the two Qbox
+cases use [ox_lib 3.36.4](https://github.com/overextended/ox/releases/download/v3.36.4/ox_lib.zip),
+[ox_inventory 2.48.2](https://github.com/overextended/ox_inventory/releases/download/v2.48.2/ox_inventory.zip)
+and [qbx_vehicles 1.4.2](https://github.com/Qbox-project/qbx_vehicles/tree/571282900c229a5caf75b1aff679ba4ec0456eb0).
+The standalone ox_lib test still uses 3.30.6. Other source revisions
+and the split between server and UI files match the earlier checks.
+
+| Start order before framework_exports | Probe at startup and after 2 seconds |
+| --- | --- |
+| pma-voice | Radio channel lookup returned a table |
+| oxmysql | isReady returned false |
+| ox_lib | hasLoaded returned true |
+| oxmysql, qb-core | GetPlayer returned nil for the absent ID |
+| oxmysql, esx_lib, es_extended | Shared object returned a table and GetPlayerFromId returned nil |
+| oxmysql, ox_lib, qbx_vehicles, ox_inventory, qbx_core | GetPlayersData returned a table |
+| oxmysql, ox_lib, qbx_core, qbx_vehicles, ox_inventory | Items returned a table, 218 items reported |
+
+[Integrated observer output](observations/2026-12-12/framework-integrated.txt)
+contains six passing primary checks out of seven at each sample. All 23
+observer lines matched between debug and release builds. The release executable
+had SHA-256 `0afc2d6499167369a5a07cdab92d8217b96c7eebef32bb40651cea973ca9a216`.
+No Lua file load errors were reported. Directory and module setup were part of
+the fix. These runs differ from the initial dependency sets. No client
+or database was attached to these isolated framework runs.
+
+The restricted Node profile denies outbound connections. OxMySQL reported
+ERR_ACCESS_DENIED and its version check failed. The connection waiter
+stayed pending until provider shutdown. Pending requests to a stopping
+provider fail with Node resource stopped. ESX migrations and persistent
+inventory operations remain unverified. The restricted tests also logged
+denied add_ace commands from the frameworks. No permissions were granted
+to the resources on the live server. Full SQL callbacks, database writes,
+privileged command setup and client login are outside these results.
+
+### Isolated server and voice checks
+
+A loopback copy of the seven resources from the local setup started on
+port zero with the OneSync dictionary, population, local game and voice
+enabled. A final observer verified started states for mapmanager, chat,
+spawnmanager, baseevents, basic-gamemode, fivem-map-hipster and example.
+
+All nine server voice tests passed with the [Mumble audio setup](mumble-audio-test.md).
+Each of the TLS and encrypted UDP runs delivered 25 Opus packets and
+24,000 decoded samples per direction. The two recovered tones measured
+99.5 percent of power at 500 Hz and 98.3 percent at 1000 Hz respectively.
+These were two protocol clients with generated audio. In-game microphone
+capture and pma-voice radio playback were not measured.
