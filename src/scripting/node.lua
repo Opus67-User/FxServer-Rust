@@ -1,6 +1,31 @@
 local dispatch, registrations = ...
 local decode, encode, unpack = json.decode, json.encode, table.unpack
 local owner = GetCurrentResourceName()
+local playerNatives = {
+    GetPlayerName = GetPlayerName,
+    GetPlayerPed = GetPlayerPed,
+    GetNumPlayerIdentifiers = GetNumPlayerIdentifiers,
+    GetPlayerIdentifier = GetPlayerIdentifier,
+    GetPlayerIdentifierByType = GetPlayerIdentifierByType,
+    DoesPlayerExist = DoesPlayerExist,
+    DropPlayer = DropPlayer,
+    GetEntityHeading = GetEntityHeading,
+    GetEntityHealth = GetEntityHealth,
+    GetPedArmour = GetPedArmour,
+    GetResourceState = GetResourceState,
+}
+local tracked, departing = {}, nil
+local function rememberPed(entry)
+    local ped = GetPlayerPed(entry.id)
+    if ped == 0 or not DoesEntityExist(ped) then return end
+    local pos = GetEntityCoords(ped)
+    entry.snapshot = {
+        position = {pos.x, pos.y, pos.z},
+        GetEntityHeading = GetEntityHeading(ped),
+        GetEntityHealth = GetEntityHealth(ped),
+        GetPedArmour = GetPedArmour(ped)
+    }
+end
 local function request(input)
     local args = decode(input)
     local op, key, value = args[1], args[2], args[3]
@@ -9,12 +34,55 @@ local function request(input)
         local result = resource[key](resource, unpack(args, 3))
         if result == nil then return "null" end
         return encode(result)
+    elseif owner == "ox_core" and op == "ox" then
+        if key == "file" then
+            return encode(LoadResourceFile(owner, value))
+        elseif key == "global" then
+            GlobalState[value] = args[4]
+        elseif key == "set" then
+            if args[5] then SetConvarReplicated(value, args[4]) else SetConvar(value, args[4]) end
+        elseif key == "principal" then
+            return encode(not not IsPrincipalAceAllowed(value, args[4]))
+        elseif key == "native" then
+            if departing and departing.snapshot and departing.handle == args[4] and departing.snapshot[value] then
+                return encode(departing.snapshot[value])
+            end
+            local result = playerNatives[value](unpack(args, 4))
+            if value == "GetPlayerPed" then
+                local id = tostring(args[4])
+                tracked[id] = {id = id, handle = result}
+                pcall(rememberPed, tracked[id])
+            end
+            if result ~= nil then return encode(result) end
+        elseif key == "position" then
+            if departing and departing.snapshot and departing.handle == value then
+                return encode(departing.snapshot.position)
+            end
+            local pos = GetEntityCoords(value)
+            return encode({pos.x, pos.y, pos.z})
+        elseif key == "inventory" then
+            local inventory = exports.ox_inventory
+            if value == "setPlayerInventory" then
+                CreateThread(function() inventory:setPlayerInventory(args[4]) end)
+            else
+                local result = inventory[value](inventory, unpack(args, 4))
+                if result ~= nil then return encode(result) end
+            end
+        elseif key == "library" then
+            local resource = exports.ox_lib
+            local result = resource[value](resource, unpack(args, 4))
+            if result ~= nil then return encode(result) end
+        end
     elseif op == "muted" then
         return encode(not not MumbleIsPlayerMuted(key))
     elseif op == "mute" then
         MumbleSetPlayerMuted(key, value)
     elseif op == "set" then
-        Player(key).state[value] = args[4]
+        if args[5] ~= nil then
+            Player(key).state:set(value, args[4], args[5])
+        else
+            Player(key).state[value] = args[4]
+        end
     elseif op == "get" then
         local result = Player(key).state[value]
         if result == nil then return "null" end
@@ -30,7 +98,22 @@ local function request(input)
     end
     return "null"
 end
-local startup = decode(registrations)
+local startup = decode(registrations or dispatch("", request))
+if not registrations then
+    CreateThread(function()
+        while true do
+            Wait(250)
+            for _, entry in pairs(tracked) do pcall(rememberPed, entry) end
+        end
+    end)
+    AddEventHandler("playerDropped", function(reason)
+        local id = tostring(source)
+        departing, tracked[id] = tracked[id], nil
+        local ok, err = pcall(dispatch, encode({0, source, reason}), request)
+        departing = nil
+        if not ok then error(err) end
+    end)
+end
 for index, command in ipairs(startup.commands) do
     RegisterCommand(command[1], function(source, args, raw)
         dispatch(encode({index, source, args, raw}), request)

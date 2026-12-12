@@ -908,6 +908,10 @@ impl ResourceLifecycle {
             &resource.definition,
             &self.registry,
         )?;
+        ensure!(
+            name != "ox_core" || !self.local_oxmysql || self.local_game,
+            "Ox Core requires local game mode"
+        );
         let mut node = super::node::start(
             self.node_executable
                 .as_deref()
@@ -1194,6 +1198,36 @@ mod tests {
             assert!(format!("{error:#}").contains(reason), "{error:#}");
             assert!(runtime.names().next().is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ox_core_refuses_unreviewed_server_code_before_starting_node() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let resource = root.join("ox_core");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.js'",
+        )?;
+        std::fs::write(
+            resource.join("server.js"),
+            "throw Error('must never execute')",
+        )?;
+        let catalog = ResourceCatalog::discover(root)?;
+        let mut config = ServerConfig::default();
+        config.local_game = true;
+        config.node_executable = Some(resource.join("server.js"));
+        config.local_oxmysql = true;
+        let runtime = ScriptRuntime::start(&catalog, &config)?;
+        let error = runtime
+            .lifecycle
+            .start_one("ox_core", 0)
+            .err()
+            .context("unexpected Ox Core start")?;
+        assert!(format!("{error:#}").contains("SHA-256 mismatch"));
+        assert!(runtime.names().next().is_none());
         Ok(())
     }
 
@@ -1495,7 +1529,7 @@ mod tests {
             &server,
             r#"
             if (typeof process !== 'undefined' || typeof bridge !== 'undefined') throw Error('host access');
-            if (GetCurrentResourceName() !== 'demo' || !IsDuplicityVersion()) throw Error('identity');
+            if (GetCurrentResourceName() !== 'demo' || GetGameName() !== 'fxserver' || !IsDuplicityVersion()) throw Error('identity');
             for (const id of ['node:fs', 'process', 'net', 'child_process']) {
                 try { require(id); throw Error('host access'); } catch (error) {
                     if (!error.message.startsWith('Unsupported Node module')) throw error;
