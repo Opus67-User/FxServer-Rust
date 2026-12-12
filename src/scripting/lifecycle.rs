@@ -52,6 +52,7 @@ pub(super) struct ResourceLifecycle {
     pending_builds: RefCell<BTreeSet<String>>,
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
+    node_executable: Option<std::path::PathBuf>,
     local_game: bool,
     local_onesync: bool,
     shutting_down: Cell<bool>,
@@ -117,6 +118,7 @@ impl ScriptRuntime {
             pending_builds: RefCell::default(),
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
+            node_executable: config.node_executable.clone(),
             local_game: config.local_game,
             local_onesync: config.local_onesync,
             shutting_down: Cell::default(),
@@ -655,6 +657,18 @@ impl ResourceLifecycle {
         if !resource.active.get() {
             return;
         }
+        if resource
+            .node
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(super::node::Host::exited)
+        {
+            eprintln!("Node exited for resource {:?}", resource.name);
+            if let Err(error) = self.stop_one(&resource.name) {
+                eprintln!("Could not stop {:?}: {error:#}", resource.name);
+            }
+            return;
+        }
         let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
         let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
         let started = Instant::now();
@@ -797,17 +811,15 @@ impl ResourceLifecycle {
             "onResourceStarting canceled"
         );
         let metadata = &resource.definition.metadata;
-        if resource.definition.system
-            && let Some(script) = metadata.scripts().find(|script| {
-                [b".js".as_slice(), b".mjs", b".cjs"]
-                    .iter()
-                    .any(|extension| script.ends_with(extension))
-            })
-        {
-            anyhow::bail!(
-                "system resource {name} requires the JavaScript server runtime ({})",
-                String::from_utf8_lossy(script)
-            );
+        for script in metadata.scripts() {
+            if let Ok(script) = std::str::from_utf8(script) {
+                super::node::check_runtime(
+                    self.node_executable.is_some(),
+                    name,
+                    resource.definition.system,
+                    script,
+                )?;
+            }
         }
         let state = Arc::clone(&self.state);
         let admission = Admission::new(self.local_onesync, &state, natives::supports_hash);
@@ -843,6 +855,12 @@ impl ResourceLifecycle {
             return Ok(StartOutcome::Deferred);
         }
 
+        let node = super::node::start(
+            self.node_executable.as_deref(),
+            name,
+            &resource.definition,
+            &self.registry,
+        )?;
         let lua = start_resource(
             name,
             &resource.definition,
@@ -861,6 +879,7 @@ impl ResourceLifecycle {
             active: Cell::new(true),
             name: name.to_owned(),
             _lua: lua,
+            node: RefCell::new(node),
             status: Rc::clone(&resource.status),
         }));
         self.resource_revision
@@ -929,6 +948,7 @@ impl ResourceLifecycle {
         };
         if let Some(stopped) = stopped {
             stopped.active.set(false);
+            stopped.node.take();
             scheduler::cancel_all(&stopped._lua);
             self.unregister(name);
             resource.status.set(ResourceState::Stopped)?;
@@ -1015,6 +1035,104 @@ async fn wait_for_tick(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_server_runtimes_fail_closed_for_local_resources() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        for (name, script) in [
+            ("explicit", "a.js"),
+            ("glob", "*.*"),
+            ("managed", "server.net.dll"),
+        ] {
+            let resource = directory.path().join(name);
+            std::fs::create_dir(&resource)?;
+            std::fs::write(
+                resource.join("fxmanifest.lua"),
+                format!("fx_version 'cerulean'\ngame 'gta5'\nserver_script '{script}'"),
+            )?;
+            std::fs::write(resource.join("a.js"), "throw Error('disabled')")?;
+        }
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;
+        for name in ["explicit", "glob", "managed"] {
+            let error = runtime
+                .lifecycle
+                .start_one(name, 0)
+                .err()
+                .context("unexpected start")?;
+            assert!(error.to_string().contains("server runtime"), "{error:#}");
+            assert!(runtime.names().next().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+    fn node_resource_lifecycle() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resource = directory.path().join("demo");
+        std::fs::create_dir_all(resource.join("server"))?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server/*.js'\nshared_script 'shared.js'",
+        )?;
+        std::fs::write(
+            resource.join("shared.js"),
+            "let count = 0; on('add', n => count += n)",
+        )?;
+        let server = resource.join("server/main.js");
+        std::fs::write(
+            &server,
+            r#"
+            if (typeof process !== 'undefined' || typeof require !== 'undefined') throw Error('host access');
+            if (GetCurrentResourceName() !== 'demo' || !IsDuplicityVersion()) throw Error('identity');
+            emit('add', 3);
+            on('onResourceStart', name => {
+                if (GetResourceState(name) !== 'starting' || count !== 3) throw Error('startup');
+                count++;
+            });
+            on('onServerResourceStart', name => {
+                if (GetResourceState(name) !== 'started' || count !== 4) throw Error('started');
+            });
+            on('onResourceStop', name => console.log('stopping', name));
+        "#,
+        )?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let config_path = directory.path().join("server.toml");
+        let executable = std::env::var("NODE_EXECUTABLE")?;
+        std::fs::write(
+            &config_path,
+            format!("node_executable = '{executable}'\nstart_resources = ['demo']"),
+        )?;
+        let config = ServerConfig::load(&config_path)?;
+        let mut runtime = ScriptRuntime::start(&catalog, &config)?;
+        for command in ["restart demo", "stop demo"] {
+            assert_eq!(runtime.names().collect::<Vec<_>>(), ["demo"]);
+            let old = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+            assert!(old.node.borrow().is_some());
+            for input in ConsoleInput::line(command) {
+                runtime.registry.admin.terminal(input);
+            }
+            runtime.apply_commands(&config, false);
+            assert!(old.node.borrow().is_none());
+        }
+        assert!(runtime.names().next().is_none());
+        std::fs::write(&server, "setTick(() => { throw Error('tick failure') })")?;
+        runtime.lifecycle.start_one("demo", 0)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let metrics = crate::metrics::Metrics::default();
+        while runtime.names().next().is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            runtime.tick(&metrics);
+        }
+        assert!(runtime.names().next().is_none());
+        for source in ["throw Error('failed')", "while (true) {}"] {
+            std::fs::write(&server, source)?;
+            assert!(runtime.lifecycle.start_one("demo", 0).is_err());
+            assert!(runtime.names().next().is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn configured_system_resources_follow_the_lua_lifecycle_and_reject_javascript() -> Result<()> {

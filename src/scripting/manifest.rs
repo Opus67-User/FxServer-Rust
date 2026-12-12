@@ -215,9 +215,9 @@ pub(super) fn script_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
 
 pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
     let path = relative_path(name)?;
-    if !name.contains(['*', '?']) && !name.contains(".lua") {
+    if !name.contains(['*', '?']) && !name.contains(".lua") && !super::node::javascript(name) {
         return Err(Error::runtime(format!(
-            "script {name:?} must be a .lua file"
+            "script {name:?} must be a .lua file or JavaScript source"
         )));
     }
     Ok(path)
@@ -297,7 +297,7 @@ is_cfxv2('forged')
             ("dir\\..\\other.lua", "local relative path"),
             ("/etc/other.lua", "local relative path"),
             ("C:\\other.lua", "local relative path"),
-            ("server.js", "must be a .lua file"),
+            ("server.txt", "must be a .lua file or JavaScript source"),
         ] {
             let error = script_path(path).unwrap_err().to_string();
             assert!(error.contains(expected), "{path}: {error}");

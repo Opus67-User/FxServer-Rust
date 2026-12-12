@@ -5,6 +5,7 @@ pub(crate) mod manifest;
 mod messagepack;
 mod msgpack;
 mod natives;
+mod node;
 mod scheduler;
 
 use std::{
@@ -48,6 +49,7 @@ struct StartedResource {
     active: Cell<bool>,
     name: String,
     _lua: Lua,
+    node: RefCell<Option<node::Host>>,
     status: Rc<ResourceStatus>,
 }
 
@@ -511,24 +513,7 @@ fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
 }
 
 fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
-    let metadata = fs::metadata(path)
-        .with_context(|| format!("could not inspect Lua file {}", path.display()))?;
-    ensure!(
-        metadata.is_file(),
-        "Lua source {} is not a regular file",
-        path.display()
-    );
-    let file =
-        File::open(path).with_context(|| format!("could not open Lua file {}", path.display()))?;
-    let mut source = Vec::new();
-    file.take(MAX_SOURCE_BYTES + 1)
-        .read_to_end(&mut source)
-        .with_context(|| format!("could not read Lua file {}", path.display()))?;
-    ensure!(
-        source.len() as u64 <= MAX_SOURCE_BYTES,
-        "Lua source {} exceeds {MAX_SOURCE_BYTES} bytes",
-        path.display()
-    );
+    let source = read_source(path, "Lua")?;
 
     let chunk_name = match reference {
         Some(reference) => format!("@{reference}"),
@@ -540,6 +525,29 @@ fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
         .set_mode(ChunkMode::Text)
         .exec()
         .with_context(|| format!("could not execute Lua file {}", path.display()))
+}
+
+fn read_source(path: &Path, language: &str) -> Result<Vec<u8>> {
+    let metadata = fs::metadata(path)
+        .with_context(|| format!("could not inspect {language} file {}", path.display()))?;
+    ensure!(
+        metadata.is_file(),
+        "{language} source {} is not a regular file",
+        path.display()
+    );
+    let file = File::open(path)
+        .with_context(|| format!("could not open {language} file {}", path.display()))?;
+    let mut source = Vec::new();
+    file.take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut source)
+        .with_context(|| format!("could not read {language} file {}", path.display()))?;
+    ensure!(
+        source.len() as u64 <= MAX_SOURCE_BYTES,
+        "{language} source {} exceeds {MAX_SOURCE_BYTES} bytes",
+        path.display()
+    );
+
+    Ok(source)
 }
 
 #[cfg(test)]

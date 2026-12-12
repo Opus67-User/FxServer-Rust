@@ -520,6 +520,7 @@ pub(crate) struct ServerConfig {
     pub(crate) watchdog: WatchdogSettings,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
+    pub(crate) node_executable: Option<PathBuf>,
     pub(crate) start_resources: Vec<String>,
     #[serde(skip)]
     pub(crate) startup_commands: Vec<StartupCommand>,
@@ -592,6 +593,7 @@ impl Default for ServerConfig {
             system_resources_dir: None,
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
+            node_executable: None,
             start_resources: Vec::new(),
             startup_commands: Vec::new(),
             resource_write_permissions: BTreeMap::new(),
@@ -796,6 +798,12 @@ impl ServerConfig {
     }
 
     fn validate(&self) -> Result<()> {
+        if let Some(path) = &self.node_executable {
+            anyhow::ensure!(
+                path.is_absolute() && path.is_file(),
+                "node_executable must be an absolute path to a file"
+            );
+        }
         self.watchdog.validate()?;
         ensure!(
             !self.local_onesync_population || self.local_onesync,
