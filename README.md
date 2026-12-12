@@ -135,6 +135,14 @@ The stock files come from the FXServer installation. Use `ensure chat` to start
 its Lua chat resource. `monitor`, `yarn`, and `webpack` require the JavaScript
 server runtime. See the [system resource policy and checks](docs/native-compatibility.md#bundled-system-resources).
 
+Trusted JavaScript and classic C# server scripts require explicit host
+configuration. See [Node setup](docs/node-runtime.md) and
+[Windows managed setup](docs/mono-runtime.md). The managed host runs
+a pinned starter assembly. The Node host supports selected commands,
+events and exports with no database connectivity. See the [framework
+checks](docs/runtime-verification.md#integrated-runtime-follow-up)
+for dependency versions and the per-resource JSON setting.
+
 The watchdog warns on stalled script and game transport work after 45 seconds
 and exits the server with code `70` after 300 seconds. Set `warn_after_ms` and
 `shutdown_after_ms` in the `[watchdog]` TOML table to tune the thresholds. A

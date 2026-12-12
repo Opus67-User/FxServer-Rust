@@ -43,7 +43,8 @@ static const char *const luaX_tokens [] = {
     "in", "local", "nil", "not", "or", "repeat",
     "return", "then", "true", "until", "while",
     "//", "..", "...", "==", ">=", "<=", "~=",
-    "<<", ">>", "::", "<eof>",
+    "<<", ">>", "::", "+=", "-=", "*=", "/=",
+    "<<=", ">>=", "&=", "|=", "^=", "<eof>", "<hash>",
     "<number>", "<integer>", "<name>", "<string>"
 };
 
@@ -98,7 +99,7 @@ const char *luaX_token2str (LexState *ls, int token) {
 
 static const char *txtToken (LexState *ls, int token) {
   switch (token) {
-    case TK_NAME: case TK_STRING:
+    case TK_NAME: case TK_STRING: case TK_HASH:
     case TK_FLT: case TK_INT:
       save(ls, '\0');
       return luaO_pushfstring(ls->L, "'%s'", luaZ_buffer(ls->buff));
@@ -456,6 +457,7 @@ static int llex (LexState *ls, SemInfo *seminfo) {
       }
       case '-': {  /* '-' or '--' (comment) */
         next(ls);
+        if (check_next1(ls, '=')) return TK_SUBEQ;
         if (ls->current != '-') return '-';
         /* else is a comment */
         next(ls);
@@ -491,19 +493,31 @@ static int llex (LexState *ls, SemInfo *seminfo) {
       case '<': {
         next(ls);
         if (check_next1(ls, '=')) return TK_LE;  /* '<=' */
-        else if (check_next1(ls, '<')) return TK_SHL;  /* '<<' */
+        else if (check_next1(ls, '<')) return check_next1(ls, '=') ? TK_SHLEQ : TK_SHL;  /* '<<' */
         else return '<';
       }
       case '>': {
         next(ls);
         if (check_next1(ls, '=')) return TK_GE;  /* '>=' */
-        else if (check_next1(ls, '>')) return TK_SHR;  /* '>>' */
+        else if (check_next1(ls, '>')) return check_next1(ls, '=') ? TK_SHREQ : TK_SHR;  /* '>>' */
         else return '>';
       }
       case '/': {
         next(ls);
         if (check_next1(ls, '/')) return TK_IDIV;  /* '//' */
-        else return '/';
+        else return check_next1(ls, '=') ? TK_DIVEQ : '/';
+      }
+      case '+': case '*': case '&': case '|': case '^': {
+        int op = ls->current;
+        next(ls);
+        if (!check_next1(ls, '=')) return op;
+        switch (op) {
+          case '+': return TK_ADDEQ;
+          case '*': return TK_MULEQ;
+          case '&': return TK_BANDEQ;
+          case '|': return TK_BOREQ;
+          default: return TK_BXOREQ;
+        }
       }
       case '~': {
         next(ls);
@@ -518,6 +532,23 @@ static int llex (LexState *ls, SemInfo *seminfo) {
       case '"': case '\'': {  /* short literal strings */
         read_string(ls, ls->current, seminfo);
         return TK_STRING;
+      }
+      case '`': {
+        unsigned int hash = 0;
+        size_t i;
+        TString *value;
+        read_string(ls, ls->current, seminfo);
+        value = seminfo->ts;
+        for (i = 0; i < tsslen(value); i++) {
+          unsigned char c = cast_uchar(getstr(value)[i]);
+          hash += (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+          hash *= 1025u;
+          hash ^= hash >> 6;
+        }
+        hash *= 9u;
+        hash ^= hash >> 11;
+        seminfo->i = cast_int(hash * 32769u);
+        return TK_HASH;
       }
       case '.': {  /* '.', '..', '...', or number */
         save_and_next(ls);

@@ -499,6 +499,13 @@ impl StartupState {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManagedConfig {
+    pub(crate) host: PathBuf,
+    pub(crate) assemblies: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
@@ -519,9 +526,13 @@ pub(crate) struct ServerConfig {
     pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
     pub(crate) system_resources_dir: Option<PathBuf>,
+    pub(crate) managed: Option<ManagedConfig>,
     pub(crate) watchdog: WatchdogSettings,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
+    pub(crate) json_decode_bytes: BTreeMap<String, usize>,
+    pub(crate) node_executable: Option<PathBuf>,
+    pub(crate) node_module_sha256: BTreeMap<String, String>,
     pub(crate) start_resources: Vec<String>,
     #[serde(skip)]
     pub(crate) startup_commands: Vec<StartupCommand>,
@@ -592,8 +603,12 @@ impl Default for ServerConfig {
             max_clients: None,
             resources_dir: PathBuf::from("resources"),
             system_resources_dir: None,
+            managed: None,
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
+            json_decode_bytes: BTreeMap::new(),
+            node_executable: None,
+            node_module_sha256: BTreeMap::new(),
             start_resources: Vec::new(),
             startup_commands: Vec::new(),
             resource_write_permissions: BTreeMap::new(),
@@ -798,6 +813,40 @@ impl ServerConfig {
     }
 
     fn validate(&self) -> Result<()> {
+        if let Some(managed) = &self.managed {
+            ensure!(cfg!(windows), "the classic managed host requires Windows");
+            ensure!(
+                managed.host.is_absolute() && managed.host.is_file(),
+                "managed.host must be an absolute path to a file"
+            );
+            for (resource, hash) in &managed.assemblies {
+                ensure!(
+                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "invalid managed SHA-256 for {resource}"
+                );
+            }
+        }
+        for (resource, bytes) in &self.json_decode_bytes {
+            ensure!(
+                (1..=2_097_152).contains(bytes),
+                "json_decode_bytes must be between 1 and 2097152 for {resource:?}"
+            );
+        }
+        if let Some(path) = &self.node_executable {
+            anyhow::ensure!(
+                path.is_absolute() && path.is_file(),
+                "node_executable must be an absolute path to a file"
+            );
+        }
+        for (resource, hash) in &self.node_module_sha256 {
+            ensure!(
+                self.node_executable.is_some()
+                    && !resource.is_empty()
+                    && hash.len() == 64
+                    && hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "node_module_sha256 requires node_executable and a SHA-256 digest for resource {resource:?}"
+            );
+        }
         self.watchdog.validate()?;
         ensure!(
             !self.local_onesync_population || self.local_onesync,
