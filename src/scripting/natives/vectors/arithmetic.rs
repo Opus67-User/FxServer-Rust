@@ -1,9 +1,9 @@
 use super::{Vector, vector};
-use mlua::{Error, MetaMethod, UserDataMethods, Value};
+use mlua::{Error, Function, Lua, MetaMethod, UserDataFields, UserDataMethods, Value};
 
 const QUATERNION: i8 = 23;
 
-pub(super) fn register<M: UserDataMethods<Vector>>(methods: &mut M) {
+pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
     for operation in [
         MetaMethod::Add,
         MetaMethod::Sub,
@@ -17,18 +17,66 @@ pub(super) fn register<M: UserDataMethods<Vector>>(methods: &mut M) {
         MetaMethod::BXor,
         MetaMethod::Shl,
         MetaMethod::Shr,
+        MetaMethod::Concat,
     ] {
-        methods.add_meta_function(operation, move |_, (left, right): (Value, Value)| {
-            evaluate(operation, &left, &right).ok_or_else(|| {
-                let kind = if is_bitwise(operation) {
-                    "bitwise operation"
-                } else {
-                    "unsupported operation"
-                };
-                Error::runtime(format!("attempt to perform {kind} on a vector value"))
-            })
+        fields.add_meta_field_with(operation, move |lua| {
+            let dispatch = lua.create_function(move |lua, (left, right): (Value, Value)| {
+                let handler = super::metafield(&right, operation.name())?;
+                if !handler.is_nil() {
+                    return Ok((true, handler));
+                }
+                if operation == MetaMethod::Concat {
+                    return concat(lua, left, right).map(|result| (false, result));
+                }
+                let result = evaluate(operation, &left, &right).ok_or_else(|| {
+                    let kind = if is_bitwise(operation) {
+                        "bitwise operation"
+                    } else {
+                        "unsupported operation"
+                    };
+                    Error::runtime(format!("attempt to perform {kind} on a vector value"))
+                })?;
+                Ok((false, Value::UserData(lua.create_userdata(result)?)))
+            })?;
+            lua.load(
+                r#"
+                local dispatch = ...
+                return function(left, right)
+                    local custom, result = dispatch(left, right)
+                    if custom then return result(left, right) end
+                    return result
+                end
+            "#,
+            )
+            .set_name("Vector operation")
+            .call::<Function>(dispatch)
         });
     }
+}
+
+fn concat(lua: &Lua, left: Value, right: Value) -> mlua::Result<Value> {
+    if let (Some(mut v), Value::Boolean(flag)) = (vector(&left), &right)
+        && v.dimensions() < 4
+    {
+        v.components[v.dimensions()] = f32::from(*flag);
+        v.tag += 1;
+        return lua.create_userdata(v).map(Value::UserData);
+    }
+    let string = |value: Value| {
+        if vector(&value).is_some() {
+            return lua.create_string(value.to_string()?);
+        }
+        let kind = value.type_name();
+        lua.coerce_string(value)?
+            .ok_or_else(|| Error::runtime(format!("attempt to concatenate a {kind} value")))
+    };
+    let a = string(left)?;
+    let b = string(right)?;
+    lua.create_string([a.as_bytes().as_ref(), b.as_bytes().as_ref()].concat())
+        .map(Value::String)
+}
+
+pub(super) fn register<M: UserDataMethods<Vector>>(methods: &mut M) {
     methods.add_meta_method(MetaMethod::BNot, |_, _, ()| -> mlua::Result<()> {
         Err(Error::runtime(
             "attempt to perform bitwise operation on a vector value",

@@ -1,7 +1,7 @@
 use super::{Vector, arithmetic, vector};
 use mlua::{Error, Lua, MultiValue, Result, Value};
 
-fn scalar(value: Option<&Value>) -> Option<f64> {
+pub(super) fn scalar(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Integer(value) => Some(*value as f64),
         Value::Number(value) => Some(*value),
@@ -9,7 +9,12 @@ fn scalar(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-fn argument_error(name: &str, position: usize, expected: &str, args: &MultiValue) -> Error {
+pub(super) fn argument_error(
+    name: &str,
+    position: usize,
+    expected: &str,
+    args: &MultiValue,
+) -> Error {
     let kind = match args.get(position - 1) {
         None => "no value",
         Some(value) if vector(value).is_some() => "vector",
@@ -21,7 +26,7 @@ fn argument_error(name: &str, position: usize, expected: &str, args: &MultiValue
     ))
 }
 
-fn dot(left: Vector, right: Vector) -> f32 {
+pub(super) fn dot(left: Vector, right: Vector) -> f32 {
     let [x, y, z, w] = std::array::from_fn(|i| left.components[i] * right.components[i]);
     match left.dimensions() {
         2 => x + y,
@@ -30,7 +35,7 @@ fn dot(left: Vector, right: Vector) -> f32 {
     }
 }
 
-fn normalized(mut v: Vector) -> Vector {
+pub(super) fn normalized(mut v: Vector) -> Vector {
     let squared = dot(v, v);
     if v.tag == 23 && squared == 0.0 {
         v.components = [0.0, 0.0, 0.0, 1.0];
