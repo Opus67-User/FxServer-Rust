@@ -26,8 +26,20 @@ Set `FXSERVER_OXMYSQL_URL` in the server process environment. The accepted
 format is `mysql://user:password@127.0.0.1:3306/schema`. Percent-encode the
 username, password and schema separately. The host can also be `localhost`.
 The driver always connects to IPv4 loopback. The port defaults to 3306.
-Query options and fragments are unsupported. Keep credentials out of TOML,
-CFG, convars, resource files, shell history and command line arguments.
+Only the optional query parameter charset=utf8mb4 is supported.
+Keep credentials out of TOML, public convars, resource files, shell
+history and command line arguments.
+
+In a portable txAdmin profile without server.toml, a private CFG entry
+`set mysql_connection_string "mysql://user:password@127.0.0.1:3306/schema"`
+activates the reviewed OxMySQL profile automatically. Use a private file
+outside resources, restrict file access and exclude it from version control.
+The password above is a placeholder. The environment value takes precedence.
+The alternative form `server=localhost;port=3306;user=user;password=password;database=schema`
+also works with simple values. Prefer a percent-encoded URL for special
+characters. Do not use sets or setr. SQL credentials never become script
+convars. The server rejects unreviewed OxMySQL bundles.
+
 Example for a prebuilt Windows server in PowerShell, with a private prompt
 for the full encoded URL:
 
@@ -44,8 +56,8 @@ try {
 
 When a framework reads the database name from a convar, add a credential-free
 hint such as `mysql_connection_string = 'mysql://127.0.0.1/fx_probe'` under
-`[convars]`. Match the schema to the real URL. The driver uses only the
-environment URL. Wait for `OxMySQL connected` and use the upstream
+`[convars]`. Use only letters, digits and underscores in the schema name.
+Match the schema to the real URL. Wait for `OxMySQL connected` and use the upstream
 `@oxmysql/lib/MySQL.lua` wrapper and `MySQL.ready` before dependent work.
 An invalid URL or modified bundle prevents the resource from starting.
 A running HTTP listener alone does not establish database readiness.

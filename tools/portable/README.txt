@@ -1,4 +1,4 @@
-FxServer-Rust • Windows x64 • 0.1.0 preview 2
+FxServer-Rust • Windows x64 • 0.1.0 preview 3
 
 Extract the entire ZIP into a new writable directory. Use one launcher at a time.
 No Rust, Cargo, Visual Studio or separate Node installation is needed for this preset.
@@ -22,6 +22,14 @@ TXADMIN.CMD
   Keep txData private. If you move the folder, update the server data path
   in the panel. Use a fresh directory for upgrades and back up your data.
 
+EXTERNAL TXADMIN PROFILE
+  First dashboard launch also downloads verified Node 26.14.0 for trusted JS.
+  Select the directory containing server.cfg and resources in txAdmin.
+  Use 127.0.0.1 for both endpoint_add_tcp and endpoint_add_udp.
+  Without server.toml the portable host supplies OneSync, voice and monitor.
+  For SQL use the reviewed OxMySQL 2.14.4 release and a local test schema.
+  See docs/txadmin.md on GitHub before using a custom server pack.
+
 SCOPE
   Local development only. No public listing or remote players. The panel
   integration supports child startup, heartbeat and HTTP health reporting.
@@ -34,6 +42,6 @@ SETTINGS
   Edit server.cfg and server.toml together when changing port 30120.
   Use resources\[local] for trusted scripts. Never expose the local listeners.
   If port 40120 or 30120 is busy, stop the other server before starting.
-  If you have preview 1, extract this version into a new folder. Keep your
+  If upgrading, extract this version into a new folder. Keep your
   old server data and back up your settings before migrating changes.
   See https://github.com/Pandatean/FxServer-Rust for source and setup guides.

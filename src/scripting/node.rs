@@ -67,6 +67,7 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
 }
 
 pub(super) struct Runtime<'a> {
+    pub(super) database_url: Option<&'a str>,
     pub(super) default: &'a Path,
     pub(super) versions: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
 }
@@ -167,9 +168,7 @@ pub(super) fn start(
     let database = local_oxmysql && name == "oxmysql";
     if database {
         ensure!(
-            digest.is_some_and(|value| value.eq_ignore_ascii_case(
-                "510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c"
-            )),
+            digest.is_some_and(|value| value.eq_ignore_ascii_case(crate::config::OXMYSQL_HASH)),
             "local_oxmysql requires the reviewed OxMySQL 2.14.4 bundle"
         );
     }
@@ -198,7 +197,9 @@ pub(super) fn start(
         .and_then(|value| std::str::from_utf8(value).ok());
     let input = if database {
         let url = std::env::var("FXSERVER_OXMYSQL_URL")
-            .map_err(|_| anyhow::anyhow!("local_oxmysql requires FXSERVER_OXMYSQL_URL"))?;
+            .ok()
+            .or_else(|| runtime.as_ref()?.database_url.map(str::to_owned))
+            .context("local_oxmysql requires FXSERVER_OXMYSQL_URL or mysql_connection_string")?;
         serde_json::to_vec(&(&scripts[0].1, url))?
     } else {
         serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version, modules))?

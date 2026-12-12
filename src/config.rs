@@ -161,7 +161,18 @@ impl StartupState {
         let convars: HashMap<_, _> = config
             .startup_convars()
             .into_iter()
-            .filter(|(name, _)| !private_convar(name))
+            .filter(|(name, value)| {
+                !private_convar(name)
+                    || (name == "mysql_connection_string"
+                        && value
+                            .strip_prefix("mysql://127.0.0.1/")
+                            .is_some_and(|schema| {
+                                !schema.is_empty()
+                                    && schema
+                                        .bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            }))
+            })
             .map(|(name, value)| (name.into_bytes(), value.into_bytes()))
             .collect();
         let server_info: HashMap<_, _> = SERVER_INFO_CONVARS
@@ -506,6 +517,18 @@ pub(crate) struct ManagedConfig {
     pub(crate) assemblies: BTreeMap<String, String>,
 }
 
+pub(crate) const OXMYSQL_HASH: &str =
+    "510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c";
+
+#[derive(Clone, Default)]
+pub(crate) struct DatabaseUrl(pub(crate) Option<String>);
+
+impl std::fmt::Debug for DatabaseUrl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DatabaseUrl")
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
@@ -531,6 +554,10 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
     pub(crate) json_decode_bytes: BTreeMap<String, usize>,
+    #[serde(skip)]
+    pub(crate) database_url: DatabaseUrl,
+    #[serde(skip)]
+    external_profile: bool,
     pub(crate) local_oxmysql: bool,
     pub(crate) node_executable: Option<PathBuf>,
     pub(crate) node_versions: BTreeMap<String, PathBuf>,
@@ -609,6 +636,8 @@ impl Default for ServerConfig {
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
             json_decode_bytes: BTreeMap::new(),
+            database_url: DatabaseUrl::default(),
+            external_profile: false,
             local_oxmysql: false,
             node_executable: None,
             node_versions: BTreeMap::new(),
@@ -644,6 +673,16 @@ impl ServerConfig {
                     ..Self::default()
                 }
             };
+            if tx_child {
+                let exe = std::env::current_exe()?;
+                if let Some(runtime) = exe.parent()
+                    && runtime.ends_with("txRuntime")
+                    && let Some(package) = runtime.parent()
+                    && package.join("portable-setup.exe").is_file()
+                {
+                    config.portable_profile(package, !toml.try_exists()?);
+                }
+            }
             startup::configure(&mut config, args, &root)?;
             return Ok(config);
         }
@@ -654,6 +693,23 @@ impl ServerConfig {
             startup::configure(&mut config, rest, &root)?;
         }
         Ok(config)
+    }
+
+    fn portable_profile(&mut self, package: &Path, external: bool) {
+        self.node_executable
+            .get_or_insert_with(|| package.join("node.exe"));
+        if external {
+            self.external_profile = true;
+            self.json_decode_bytes
+                .insert("es_extended".into(), 1_200_000);
+            self.local_game = true;
+            self.local_voice = true;
+            self.local_builtin_resources = false;
+            self.onesync_dictionary = Some(package.join("onesync-dictionary.bin"));
+            self.system_resources_dir = Some(package.join("system_resources"));
+            self.start_resources.push("monitor".to_owned());
+            self.max_clients = Some(32);
+        }
     }
 
     pub(crate) fn load(path: &Path) -> Result<Self> {
