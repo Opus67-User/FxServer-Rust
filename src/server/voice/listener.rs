@@ -362,6 +362,18 @@ mod tests {
             Ok(send(&mut self.stream, &frame).await?)
         }
 
+        async fn expect_loopback(&mut self, sequence: u8) -> Result<()> {
+            self.targeted_audio(31, sequence).await?;
+            let (kind, body) = timeout(
+                Duration::from_secs(3),
+                self.frames.receive(&mut self.stream),
+            )
+            .await??;
+            assert_eq!(kind, AUDIO);
+            assert_eq!(body[2], sequence);
+            Ok(())
+        }
+
         async fn next(&mut self, target: u16) -> Result<Vec<u8>> {
             timeout(Duration::from_secs(3), async {
                 loop {
@@ -461,13 +473,58 @@ mod tests {
         assert_eq!(second.next(AUDIO).await?[2], 13);
         first.audio(14).await?;
         assert_eq!(second.next(AUDIO).await?[2], 14);
-        first.target(vec![user, channel]).await?;
+        first.target(vec![user.clone(), channel.clone()]).await?;
         first.targeted_audio(30, 15).await?;
         assert_eq!(second.next(AUDIO).await?[2], 15);
         first.target(vec![]).await?;
         first.targeted_audio(30, 16).await?;
         first.audio(17).await?;
         assert_eq!(second.next(AUDIO).await?[2], 17);
+        second
+            .write(
+                USER_STATE,
+                UserState {
+                    listening_channel_remove: vec![1],
+                    ..Default::default()
+                },
+            )
+            .await?;
+        second.next(USER_STATE).await?;
+        let removed = UserState::decode(first.next(USER_STATE).await?.as_slice())?;
+        assert_eq!(removed.listening_channel_remove, [1]);
+        first.target(vec![channel.clone(), user]).await?;
+        first.targeted_audio(30, 22).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 22);
+        first.target(vec![channel]).await?;
+        first.targeted_audio(30, 23).await?;
+        first.expect_loopback(24).await?;
+        second
+            .write(
+                USER_STATE,
+                UserState {
+                    channel_id: Some(999),
+                    listening_channel_add: vec![1],
+                    ..Default::default()
+                },
+            )
+            .await?;
+        second.expect_loopback(25).await?;
+        first.targeted_audio(30, 26).await?;
+        first.expect_loopback(27).await?;
+        second
+            .write(
+                USER_STATE,
+                UserState {
+                    listening_channel_add: vec![1],
+                    plugin_context: Some(b"Manual placement".to_vec()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        second.expect_loopback(29).await?;
+        first.expect_loopback(30).await?;
+        first.targeted_audio(30, 28).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 28);
         Ok(())
     }
 
@@ -647,10 +704,9 @@ end, true)
                         },
                     )
                     .await?;
-                client.next(USER_STATE).await?;
+                client.expect_loopback(20).await?;
             }
-            first.next(USER_STATE).await?;
-            second.next(USER_STATE).await?;
+            first.expect_loopback(21).await?;
             let position = [1.5_f32, 2.5, 3.5].map(f32::to_le_bytes).concat();
             let distance = 15_f32.to_le_bytes();
             let positioned_audio = [position.as_slice(), distance.as_slice()].concat();
