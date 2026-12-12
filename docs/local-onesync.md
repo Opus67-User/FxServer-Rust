@@ -1,11 +1,23 @@
 # Local GTA V 3889 OneSync
 
 The local OneSync configuration targets the GTA V 3889 executable and
-accepts up to 55 loopback sessions. Earlier live verification used two
+accepts up to 55 loopback sessions with the default fixed slots. Earlier live verification used two
 clients. The server replicates client-owned players, automobiles, bikes,
 and peds using the FiveM clone protocol, with 13-bit object IDs by default and fixed
 client slots. This is a local Rust capacity setting. Public FiveM
 servers are subject to the [Cfx.re OneSync slot requirements](https://docs.fivem.net/docs/scripting-reference/onesync/).
+
+For the local virtual slot experiment, set the following top-level values
+in the existing OneSync configuration, replacing any duplicate settings.
+
+```toml
+local_onesync_big = true
+local_onesync_extended_ids = true
+max_clients = 1000
+```
+
+Keep `local_game`, `local_onesync`, the dictionary and the loopback bind.
+See [virtual slot tests and limits](onesync-wire.md#local-virtual-player-slots).
 
 ## Start the server
 

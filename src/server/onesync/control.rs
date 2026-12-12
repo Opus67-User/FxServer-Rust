@@ -1,8 +1,8 @@
 const MAX_OBJECT_ID: u16 = (1 << 13) - 1;
 pub(super) const SERVER_OBJECT_SLOT: u16 = u16::MAX;
 const MAX_EXTENDED_OBJECT_ID: u16 = u16::MAX - 1;
-const HIGHEST_SLOT: u8 = 128;
-const RESERVED_SLOT: u8 = 31;
+pub(crate) const HIGHEST_SLOT: u8 = 128;
+pub(super) const RESERVED_SLOT: u8 = 31;
 
 pub(crate) const INITIAL_OBJECT_IDS: usize = 64;
 pub(crate) const REQUEST_OBJECT_IDS: usize = 32;
@@ -129,13 +129,17 @@ fn encode_ranges(mut ids: &[u16]) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn slot_id(slot_index: u16) -> Option<u8> {
-    let offset = u8::try_from(slot_index.checked_sub(1)?).ok()?;
-    let slot = HIGHEST_SLOT.checked_sub(offset)?;
-    slot.checked_sub(u8::from(slot <= RESERVED_SLOT))
+pub(crate) fn slot_id(slot_index: u16, big: bool) -> Option<u16> {
+    let highest = if big {
+        crate::config::MAX_BIG_CLIENTS
+    } else {
+        u16::from(HIGHEST_SLOT)
+    };
+    let slot = highest.checked_sub(slot_index.checked_sub(1)?)?;
+    slot.checked_sub(u16::from(slot <= u16::from(RESERVED_SLOT)))
 }
 
-pub(crate) fn connect_ok(net_id: u16, slot: u8, server_elapsed_ms: u64) -> Vec<u8> {
+pub(crate) fn connect_ok(net_id: u16, slot: u16, server_elapsed_ms: u64) -> Vec<u8> {
     let mut bytes = 1_u32.to_le_bytes().to_vec();
     bytes.extend_from_slice(format!(" {net_id} -1 -1 {slot} {server_elapsed_ms}").as_bytes());
     bytes
@@ -230,13 +234,17 @@ mod tests {
 
     #[test]
     fn encodes_connect_ok_and_time_sync_in_wire_order() {
-        assert_eq!(slot_id(1), Some(128));
-        assert_eq!(slot_id(2), Some(127));
-        assert_eq!(slot_id(97), Some(32));
-        assert_eq!(slot_id(98), Some(30));
-        assert_eq!(slot_id(128), Some(0));
-        assert_eq!(slot_id(129), None);
-        assert_eq!(slot_id(0), None);
+        assert_eq!(slot_id(1, false), Some(128));
+        assert_eq!(slot_id(2, false), Some(127));
+        assert_eq!(slot_id(97, false), Some(32));
+        assert_eq!(slot_id(98, false), Some(30));
+        assert_eq!(slot_id(128, false), Some(0));
+        assert_eq!(slot_id(129, false), None);
+        assert_eq!(slot_id(0, false), None);
+        assert_eq!(slot_id(1, true), Some(2048));
+        assert_eq!(slot_id(2018, true), Some(30));
+        assert_eq!(slot_id(2048, true), Some(0));
+        assert_eq!(slot_id(2049, true), None);
         assert_eq!(
             connect_ok(2, 127, 4_294_967_296),
             b"\x01\x00\x00\x00 2 -1 -1 127 4294967296",

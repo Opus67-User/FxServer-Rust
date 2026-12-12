@@ -576,7 +576,7 @@ pub(crate) struct ClientStateBagWrite {
     player: u16,
     bag: BagId,
     stamp: (u64, Option<i32>),
-    pub(crate) slot: u8,
+    pub(crate) slot: u16,
     pub(crate) name: String,
     pub(crate) key: Vec<u8>,
     pub(crate) value: Vec<u8>,
@@ -1770,7 +1770,7 @@ impl ScriptWorld {
     pub(super) fn queue_client_state_bag_write(
         &self,
         player: u16,
-        slot: u8,
+        slot: u16,
         packet: StateBagPacket<'_>,
     ) {
         if !Bags::valid_write(packet.key, packet.value) {
@@ -2054,7 +2054,7 @@ mod tests {
         let queue = |player, name| {
             world.queue_client_state_bag_write(
                 player,
-                129 - player as u8,
+                129 - player,
                 StateBagPacket {
                     name,
                     key: b"test",
