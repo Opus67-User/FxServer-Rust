@@ -845,10 +845,15 @@ pub(super) fn register(
         "DoesEntityExist",
         lua.create_function(move |_, handle: Value| {
             let handle = handle_slot.call::<i32>(handle)?;
-            Ok(read
+            let exists = read
                 .as_ref()
                 .and_then(|world| world.entity_for_handle(handle))
-                .is_some())
+                .is_some();
+            Ok(if exists {
+                Value::Integer(1)
+            } else {
+                Value::Boolean(false)
+            })
         })?,
     )?;
 

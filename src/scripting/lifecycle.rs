@@ -1121,7 +1121,7 @@ for _, kind in ipairs({'boat', 'heli', 'plane', 'submarine', 'trailer', 'train'}
     entities[#entities + 1] = handle
 end
 for _, entity in ipairs(entities) do
-    assert(DoesEntityExist(entity))
+    assert(DoesEntityExist(entity) == 1)
     local id = NetworkGetNetworkIdFromEntity(entity)
     assert(id > 0 and NetworkGetEntityFromNetworkId(id) == entity)
     assert(GetEntityOrphanMode(entity) == 0)
@@ -1136,14 +1136,16 @@ function finish_spawn_test()
     assert(observed == 9)
     local id = NetworkGetNetworkIdFromEntity(bike)
     assert(DeleteEntity(bike) == nil)
-    assert(DoesEntityExist(bike))
+    assert(DoesEntityExist(bike) == 1)
     return id
 end
 
 function verify_vehicle_removed(id)
-    assert(not DoesEntityExist(bike))
+    assert(DoesEntityExist(bike) == false)
+    assert(Citizen.InvokeNative(0x3ac90869, bike) == false)
+    assert(Citizen.InvokeNative(0x3ac90869, bike, Citizen.ResultAsInteger()) == 0)
     assert(NetworkGetEntityFromNetworkId(id) == 0)
-    assert(DoesEntityExist(car))
+    assert(DoesEntityExist(car) == 1)
 end
 "#,
         )?;

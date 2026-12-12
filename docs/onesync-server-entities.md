@@ -132,7 +132,7 @@ The [loopback fixture](../tests/fixtures/onesync-entity-creation/) matched
 six normalized Lua records and the startup marker on stock FXServer
 38781 and Rust. It compares immediate ped state through the named and
 hash paths, failure results, pending handle existence, and final network
-IDs, types, and owners. The existing `DoesEntityExist` result is
+IDs, types, and owners. The original `DoesEntityExist` result was
 normalized from stock integer `1` and Rust boolean `true`. Before clone
 creation the two servers both rejected a network-ID lookup of a pending
 handle. Both creation RPC payloads matched after ignoring opaque
@@ -141,6 +141,15 @@ and the second admitted peer without a ped received neither.
 Stock used 16-bit clone IDs. Rust passed at both 13 and 16 bits.
 Separate Rust tests cover focus altitude, wrong-owner and wrong-type
 clones, and server-generated ped creation and update data.
+
+On 2026-12-12 two local ENet peers exercised the updated Rust server at
+each ID width. All seven saved lines matched at 13 bits and again at 16
+bits, including the startup marker. Each run delivered two creation packets
+and resolved two handles. The fixture now also asserts the raw named result
+(integer `1` or boolean `false`), default hash result and explicit integer
+result for server peds, pending creations and resolved handles. These new
+assertions ran on Rust only. The saved lines normalize existence and cannot
+establish raw result parity on their own.
 
 Install the fixture as the `entity_create_probe` resource, ensure it at
 startup, and allow two loopback connections in GTA V build 3889 mode.

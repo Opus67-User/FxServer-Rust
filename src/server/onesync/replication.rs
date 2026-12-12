@@ -3946,7 +3946,14 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
     }
 
     #[test]
-    fn client_pickup_placement_can_be_deleted_without_entering_the_pools() {
+    fn client_pickup_placement_can_be_deleted_without_entering_the_pools() -> anyhow::Result<()> {
+        use crate::{
+            config::{ServerConfig, StartupState},
+            resources::ResourceCatalog,
+            scripting::ScriptRuntime,
+        };
+        use std::fs;
+
         let world = ScriptWorld::default();
         let mut sync = Replication::default();
         sync.set_script_world(world.clone());
@@ -4008,12 +4015,55 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
         sync.frame(20, 101).unwrap();
         assert!(sync.players[&20].visible.contains_key(&3));
 
-        world.request_entity_deletion(entity.handle);
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("resources");
+        let probe = root.join("placement_probe");
+        fs::create_dir_all(&probe)?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            probe.join("probe.lua"),
+            r#"
+local placement = NetworkGetEntityFromNetworkId(3)
+assert(GetNetTypeFromEntity(placement) == 8)
+local function check(handle, expected)
+    local result = table.pack(DoesEntityExist(handle))
+    assert(result.n == 1 and result[1] == expected)
+    assert(math.type(result[1]) == math.type(expected))
+    assert(Citizen.InvokeNative(0x3ac90869, handle) == expected)
+    assert(Citizen.InvokeNative(0x3ac90869, handle, Citizen.ResultAsInteger()) == (expected or 0))
+end
+check(0, false)
+check(placement, 1)
+DeleteEntity(placement)
+check(placement, 1)
+SetConvar('placement_checked', 'yes')
+"#,
+        )?;
+        let mut config = ServerConfig::default();
+        config.server_root = directory.path().to_owned();
+        config.start_resources.push("placement_probe".to_owned());
+        let state = StartupState::new(&config);
+        let _scripts = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&root)?,
+            &config,
+            state.clone(),
+            None,
+            None,
+            Some(world.clone()),
+        )?;
+        assert_eq!(
+            StartupState::read(&state).text_convar("placement_checked"),
+            "yes"
+        );
         sync.process_world(102);
         assert!(world.entity_for_handle(entity.handle).is_none());
         assert_eq!(world.entity_pool(3), [object]);
         assert!(sync.players[&10].pending_removals.contains_key(&(3, 4)));
         assert!(sync.players[&20].pending_removals.contains_key(&(3, 4)));
+        Ok(())
     }
 
     #[test]
