@@ -19,7 +19,8 @@ cover no mode, monitor mode (dashboard core), and server mode (heap reporter).
 The installed monitor's `core/index.js` supplies the child argument suffix
 `+set txAdminServerMode true +exec server.cfg`, the HTTP health contract,
 and the host shutdown command. The probe uses this subset directly with a
-temporary TOML file for an ephemeral IPv4 loopback listener. A Lua resource
+temporary TOML file for an ephemeral IPv4 loopback listener. The child
+environment excludes all `CFX_*` entries. A Lua resource
 reads the child's actual mode convars. The probe requires HTTP 200 without
 redirection, validates the client count and optional numeric slot limit,
 and checks the CFG's generation-specific hostname. It writes

@@ -19,7 +19,7 @@ test('health checks integer ranges without coercing clients', () => {
     for (const clients of [undefined, null, false, '1', -1, 0.1]) {
         assert.throws(() => health(200, JSON.stringify({ clients })));
     }
-    for (const sv_maxclients of [0, -1, '1.1', 'invalid']) {
+    for (const sv_maxclients of [0, -1, '1.1', 'invalid', true, [12]]) {
         assert.throws(() => health(200, JSON.stringify({ clients: 0, sv_maxclients })));
     }
 });

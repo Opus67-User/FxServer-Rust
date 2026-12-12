@@ -25,6 +25,7 @@ export function health(status, body) {
     assert.ok(Number.isInteger(data.clients) && data.clients >= 0);
     const result = { clients: data.clients };
     if (Object.hasOwn(data, 'sv_maxclients')) {
+        assert.ok(['string', 'number'].includes(typeof data.sv_maxclients));
         const limit = Number(data.sv_maxclients);
         assert.ok(Number.isInteger(limit) && limit > 0);
         result.sv_maxclients = limit;
@@ -36,9 +37,12 @@ async function cycle(binary, cwd, generation) {
     const hostname = `tx-probe-${generation}`;
     await writeFile(join(cwd, 'server.cfg'),
         `sv_hostname "${hostname}"\nsv_maxclients 12\nensure mode_probe\n`);
+    const env = Object.fromEntries(
+        Object.entries(process.env).filter(([name]) => !/^CFX_/i.test(name))
+    );
     const child = spawn(binary, [
         'server.toml', '+set', 'txAdminServerMode', 'true', '+exec', 'server.cfg',
-    ], { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+    ], { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
     const output = createInterface({ input: child.stdout });
     const controller = new AbortController();
     const closed = new Promise(resolve => child.once('close', (...args) => resolve(args)));

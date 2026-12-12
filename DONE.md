@@ -12,6 +12,7 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 ## Server contract regressions
 
+- [x] Probe installed txAdmin 8.1.2 mode selection and launch two successive Rust game-server children with status and clean shutdown checks. [Monitor probe](docs/txadmin.md)
 - [x] Handle private Mumble context updates and rejected channel changes. Exercise listener removal, radio target replacement and resubscription over two TLS streams. [Voice checks](docs/voice-parity.md)
 - [x] Check seven pinned framework manifests and run three isolated Lua startup probes. [Framework checks](docs/framework-tests.md)
 - [x] Compile and inspect a starter against classic and v2 CitizenFX assemblies without executing managed code. [Assembly checks](docs/mono-runtime.md)
