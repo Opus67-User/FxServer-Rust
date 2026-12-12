@@ -162,6 +162,21 @@ fn resources(root: &Path) -> Result<()> {
 }
 
 fn dashboard(root: &Path) -> Result<()> {
+    let node = root.join("node.exe");
+    const NODE_HASH: &str = "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623";
+    if !node.try_exists()? {
+        let file = tempfile::NamedTempFile::new_in(root)?.into_temp_path();
+        download("https://nodejs.org/dist/v26.14.0/win-x64/node.exe", &file)?;
+        ensure!(
+            digest(&file)? == NODE_HASH,
+            "Node download SHA-256 mismatch"
+        );
+        file.persist_noclobber(&node)?;
+    }
+    ensure!(
+        digest(&node)? == NODE_HASH,
+        "Unexpected portable Node executable"
+    );
     let runtime = root.join("txRuntime");
     let host = runtime.join("txAdmin.exe");
     if !runtime.try_exists()? {

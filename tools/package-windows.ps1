@@ -39,6 +39,8 @@ try {
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
         [IO.File]::Copy((Join-Path $root $entry.Key), $path)
     }
+    [IO.Directory]::CreateDirectory("$stage/system_resources") | Out-Null
+    Copy-Item -LiteralPath "$stage/resources/monitor" -Destination "$stage/system_resources/monitor" -Recurse
     [IO.File]::AppendAllText("$stage/server.toml", [Environment]::NewLine + "start_resources = ['monitor']" + [Environment]::NewLine)
     [IO.File]::Copy($crt.FullName, "$stage/vcruntime140.dll")
     [IO.File]::Copy((Join-Path $metadata.target_directory 'release/fxserver-rust.exe'), "$stage/fxserver-rust.exe")
