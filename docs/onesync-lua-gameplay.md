@@ -253,6 +253,17 @@ the vehicle and object pools. The placement's own creation node supplies
 the coordinates used for scope.
 [Pinned placement tree](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/state/SyncTrees_Five.h#L4409-L4417)
 
+On 2026-12-12 the local type-8 regression reproduced the Lua result mismatch
+before the fix. The generated server wrapper calls hash `0x3AC90869` with
+`Citizen.ReturnResultAnyway()`. Rust now returns integer `1` for an existing
+handle and boolean `false` for a missing handle. The regression checks one
+named result, default hash dispatch and explicit integer dispatch (1 or 0)
+for handle zero and a placement before and immediately after requesting
+deletion. The placement stays visible until replication processes the
+request. The server vehicle startup test checks the missing handle after
+removal. The earlier live comparison remains at nine of ten pending a new
+two-client game session.
+
 Run the local clone and pool regression with
 `cargo test --locked client_pickup_placement_can_be_deleted_without_entering_the_pools`.
 

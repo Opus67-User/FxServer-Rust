@@ -135,9 +135,9 @@ localhost probe observed a nonempty token list.
 
 `TempBanPlayer` requires a signed test client to verify the ban and subsequent admission. [Stock LAN observation](docs/native-compatibility.md#unverified-listing-and-ban-effects)
 
-- [ ] Compare the live type-8 pickup placement `DoesEntityExist` return
-  type against Windows FXServer 38781. The observed value was numeric 1 on
-  stock and boolean true on Rust. [Placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
+- [ ] Repeat the two-client type-8 pickup placement comparison against
+  Windows FXServer 38781 after the `DoesEntityExist` result fix. Check the
+  live and deleted handle through the named and hash paths. [Placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
 
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
