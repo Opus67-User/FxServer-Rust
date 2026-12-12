@@ -16,15 +16,19 @@ use std::{
 
 use anyhow::Result;
 
-use crate::config::{OneSyncSettings, SharedStartupState};
+use crate::config::{OneSyncSettings, SharedStartupState, StartupState};
 
-use self::{codec::Dictionary, control::ObjectIds, replication::Replication};
+use self::{
+    codec::Dictionary,
+    control::ObjectIds,
+    replication::{Replication, ReplicationSettings},
+};
 use state_bags::ingress::{PacketDecision, PeerBudget, StateBagIngress, StateBagPacket};
 
 pub(super) use events::{GameEvent, MESSAGE as GAME_EVENT_MESSAGE};
 pub(crate) use world::{
-    ClientStateBagWrite, Entity as ScriptEntity, OrphanMode, PlayerModifiers, PlayerProtection,
-    PlayerWanted, ScriptWorld, SpawnKind, WorldEvent,
+    ClientStateBagWrite, Entity as ScriptEntity, ObjectIdCounts, OrphanMode, PlayerModifiers,
+    PlayerProtection, PlayerWanted, ScriptWorld, SpawnKind, WorldEvent,
 };
 
 pub(super) const ARRAY_UPDATE_MESSAGE: &str = "msgArrayUpdate";
@@ -41,6 +45,7 @@ pub(super) struct OneSync {
     population: Option<population::Population>,
     player_capacity: u16,
     state_bag_ingress: StateBagIngress,
+    state: SharedStartupState,
     extended_ids: bool,
     game_build: u16,
     last_scene_denial: Option<std::time::Instant>,
@@ -53,7 +58,7 @@ impl OneSync {
         player_capacity: u16,
         state: SharedStartupState,
     ) -> Result<Self> {
-        let game_build = crate::config::StartupState::read(&state)
+        let game_build = StartupState::read(&state)
             .convar(b"sv_enforceGameBuild")
             .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
             .unwrap_or(3889);
@@ -68,7 +73,8 @@ impl OneSync {
             replication,
             population: settings.population.then(population::Population::default),
             player_capacity,
-            state_bag_ingress: StateBagIngress::new(state),
+            state_bag_ingress: StateBagIngress::new(state.clone()),
+            state,
             extended_ids: settings.extended_ids,
             game_build,
             last_scene_denial: None,
@@ -85,6 +91,7 @@ impl OneSync {
         player_capacity: u16,
         extended_ids: bool,
     ) -> Self {
+        let state = StartupState::new(&crate::config::ServerConfig::default());
         Self {
             arrays: arrays::Arrays::default(),
             dictionary: Dictionary::for_test(),
@@ -92,9 +99,8 @@ impl OneSync {
             replication: Replication::new(extended_ids),
             population: None,
             player_capacity,
-            state_bag_ingress: StateBagIngress::new(crate::config::StartupState::new(
-                &crate::config::ServerConfig::default(),
-            )),
+            state_bag_ingress: StateBagIngress::new(state.clone()),
+            state,
             extended_ids,
             game_build: 3889,
             last_scene_denial: None,
@@ -107,7 +113,7 @@ impl OneSync {
     }
 
     pub(super) fn create_script_world(&mut self) -> ScriptWorld {
-        let world = ScriptWorld::with_object_ids(self.objects.clone());
+        let world = ScriptWorld::with_object_ids(self.objects.clone(), self.state.clone());
         self.replication.set_script_world(world.clone());
         world
     }
@@ -119,7 +125,17 @@ impl OneSync {
     }
 
     pub(super) fn process_world(&mut self, now: u64) {
-        self.replication.process_world(now);
+        self.replication.settings =
+            ReplicationSettings::from_state(&StartupState::read(&self.state));
+        let transfers = self
+            .replication
+            .process_world_with_population(now, self.population.as_ref());
+        if !transfers.is_empty() {
+            let mut objects = self.objects.lock().expect("OneSync object ID lock");
+            for (object, previous, owner) in transfers {
+                objects.transfer(object, previous, owner);
+            }
+        }
     }
 
     pub(super) fn player_ped(&self, player: u16) -> Option<i32> {
@@ -259,6 +275,9 @@ impl OneSync {
                     id,
                     filter,
                     setting(b"sv_filterRequestControlSettleTimer").unwrap_or(30000),
+                    config
+                        .map(StartupState::entity_lockdown)
+                        .unwrap_or_default(),
                 )
             })
     }

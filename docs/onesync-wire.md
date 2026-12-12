@@ -136,10 +136,46 @@ The applicable terms for upstream files are stated in the
 [CitizenFX license](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/LICENSE).
 This repository contains the verification digest and its own codec implementation.
 
+## Local replay without a game client
+
+From the repository root, supply the [verified dictionary](#client-dictionary).
+
+```sh
+python -B tools/onesync_replay.py path/to/dict.bin
+python -B tools/onesync_replay.py path/to/dict.bin --case game-event-policy
+```
+
+The runner builds the debug server and Rust test executable with locked
+dependencies. Each run starts one resource in a temporary directory on
+an ephemeral loopback port with LAN OneSync, build 3889, population off
+and four available slots. It runs one ignored ENet test by name and
+compares ordered marker lines with the checked-in reference. The game
+event fixture receives only the two administrative command grants it
+needs. Registration and listing tokens are excluded from the child
+environment. The runner exits unsuccessfully on a peer failure, timeout,
+missing or extra record, or changed value.
+
+The fixtures cover entity creation, release, attachments, event policy,
+arrays, aircraft controls and lock-on, boat condition, train deletion,
+ped relationships, task resets, protection, player control, vehicle
+access, movement, physics and combat tasks. The entity release fixture
+also reports three [timing-sensitive reads](onesync-server-entities.md#entity-release-state-query)
+per width separately from the fixed comparisons. The runner checks the
+Rust values even when they differ from the saved deletion timing.
+
+On 2026-12-12 Windows Rust revision `27feaca` matched 478 fixed records
+at each ID width across 17 fixtures (956 comparisons, 34 runs). The
+three separate immediate deletion reads returned false, false and
+integer 0 at each width. The saved connected stock run returned false,
+integer 1 and integer 1. The earlier stock run had all three unset.
+
+These are server and wire checks. Actual gameplay and a fresh execution
+of FXServer 38781 require separate sessions.
+
 ## Synchronized arrays
 
-GTA V array handlers 4 and 7 each accept 50 elements with up to 128
-payload bytes per element. A client update carries an 8-bit handler,
+GTA V array handlers 4 (dispatch incidents) and 7 (sticky bombs) each accept
+50 elements with up to 128 payload bytes per element. A client update carries an 8-bit handler,
 16-bit element index, 16-bit byte length, and the element bytes. The
 reliable channel 0 server reply carries the same handler, the 16-bit
 owner network ID, a 32-bit element index, a 32-bit byte length, and
@@ -154,12 +190,44 @@ emit a standalone packet. The server replays live elements to late peers
 in the bucket and discards data for empty buckets.
 
 The packet layouts and owner checks follow the pinned
-[declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/ArrayUpdate.h)
-and [server handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L4166-L4348).
+[declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/net-packet/include/ArrayUpdate.h),
+[server handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L3915-L4094),
+and [GTA V sender](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/gta-net-five/src/CloneExperiments_ArrayHandler.cpp#L46-L101).
 The local ENet test covers a binary element, bucket isolation, late replay,
 and replacement after the owner leaves. A focused test covers release,
 rejected foreign writes, the burst, and retry after a failed enqueue.
-Stock runtime and the GTA V array consumer still need comparison.
+
+An isolated Windows comparison of FXServer 38781 and Rust release
+`2a8f080` matched all 12 ordered observations with four admitted ENet
+peers on each runtime. Handler 4 forwarded a binary element containing a
+NUL at index 49 and handler 7 forwarded 128 bytes at index 0. Both
+packets traveled on reliable channel 0 and reached the late peer. The
+sender received no echo, the other bucket used its own element, and an
+update by a second peer could not replace the first owner's element.
+Explicit release and disconnect each stayed silent and allowed a new
+owner to publish.
+[Ordered stock observations](../tests/fixtures/onesync-array-wire/stock.log)
+
+To reproduce the wire comparison, start the
+[`array_wire` fixture](../tests/fixtures/onesync-array-wire/) on a
+private LAN loopback server with GTA V Legacy 3889, non-big OneSync and
+population disabled. Start both runtimes independently and set
+`FX_ARRAY_ADDRESS` to each server's loopback address in turn. Run
+`cargo test --locked --bin fxserver-rust drives_stock_array_comparison -- --ignored --nocapture`.
+Compare the `ARRAY-COMPARISON|` output in order. The server fixture
+records the four peers' bucket assignments as `0, 7, 0, 0`.
+
+The separate real-client trial connected two GTA V Legacy 3889 processes
+to Rust through a passive loopback relay. Both players spawned. With
+population disabled, creating a dispatch incident returned false and
+incident ID zero. A projectile task left the player's ammunition
+unchanged. The relay recorded no array update from either action. The
+stock rerun stalled while the primary client was waiting for its Rockstar
+launcher process, before DevCon became available. A real GTA comparison
+still requires an action that emits an array update and an observable
+result on the receiving client.
+[Rust client observations](../tests/fixtures/onesync-array-wire/rust-live.log)
+
 ## Culling overrides
 
 The named Lua bindings store squared radii in the OneSync world. An entity

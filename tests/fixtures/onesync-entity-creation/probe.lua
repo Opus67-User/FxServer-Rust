@@ -3,7 +3,10 @@ local model = 'a_m_m_business_01'
 local hash = GetHashKey(model)
 local function exists(entity)
     local result = DoesEntityExist(entity)
-    return result == true or result == 1
+    assert(result == false or (result == 1 and math.type(result) == 'integer'))
+    assert(invoke(0x3ac90869, entity) == result)
+    assert(invoke(0x3ac90869, entity, Citizen.ResultAsInteger()) == (result or 0))
+    return result == 1
 end
 local function row(name, ...)
     local args = {...}

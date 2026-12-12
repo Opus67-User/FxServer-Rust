@@ -24,15 +24,25 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 | `citizen:server:state:fivesv`, `citizen:server:state:rdr3sv`, `voip-server:mumble` | [OneSync](src/server/onesync/mod.rs), [replication](src/server/onesync/replication.rs), [voice](src/server/voice.rs) | Big mode, positive acknowledgments, RDR3 state and audible voice delivery. |
 | `citizen:server:monitor`, `citizen:server:fxdk`, `citizen:server:gui`, `citizen:devtools` | [Startup](src/main.rs), [metrics](src/metrics.rs), [profiler](src/profiler.rs), [watchdog](src/watchdog.rs) | txAdmin child lifecycle, SDK IPC, GUI and profiling coverage. |
 
+### Additional server contracts from the source audit
+
+The Rust implementation and its [local regression cases](DONE.md#server-contract-regressions) cover the seven source findings. The following comparisons against [FXServer 38781][upstream] remain open.
+
+- [ ] Compare live `getEndpoints` replies for an empty list, one address, and multiple addresses before and after a configuration change using the same token. Compare adjacent request sizes around `sv_maxClientEndpointRequestSize` and a limit change during an upload. [Stock endpoint selection][upstream-connect] · [Rust HTTP tests](tests/native_startup.rs)
+- [ ] Complete signed admission and verify provider decisions with authorized linked and unlinked accounts. LAN policy currently uses the peer IP. Non-LAN admission rejects tickets until a trusted verifier and server identity are available. [Stock provider handling][upstream-connect] · [Rust admission](src/server/client.rs)
+- [ ] Compare global lockdown and explicit inactive/strict bucket overrides using the same client-created entity. [Stock clone admission][upstream-onesync] · [Rust clone checks](src/server/onesync/replication.rs)
+- [ ] Compare distant occupied vehicle visibility, moving-object update intervals, ordinary scope exit and stale-owner migration with two GTA clients. Record the four replication settings, capture times and owner on both runtimes. [Stock replication][upstream-onesync] · [Rust replication](src/server/onesync/replication.rs)
+- [ ] Compare rectangle-edge removals and global/per-client used and sent ID counts before and after removal, including empty-pool console output on Windows. [Stock commands][upstream-onesync] · [Rust commands](src/scripting/administration.rs)
+- [ ] With issued registration credentials, compare the Lua success event, host convar and matching notices with a registered stock server. Track public directory visibility separately in the listing task. [Stock registration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerNucleusMock.cpp) · [Rust registration](src/server/registration.rs)
+
 ### Resource hosts, built-ins and persistence
 
 - [ ] Run JavaScript shared and server scripts through a Node resource host. Compare module resolution, Node version selection, tick callbacks, native calls, events and exports across JS and Lua. Stop and restart the provider while callbacks are pending. Rust currently rejects JS at resource startup. [Host comparison](docs/native-compatibility.md#script-host-coverage) · [Rust lifecycle](src/scripting/lifecycle.rs)
 - [ ] Load managed server resource assemblies. Compare the stock Mono and Mono v2 launch paths, dependency resolution, tick scheduling, event arguments, native results and cleanup after restart with one small resource for each host. [Stock components][stock-components] · [Host comparison](docs/native-compatibility.md#script-host-coverage)
-- [ ] Close the remaining script-visible CfxLua library gaps. Extend JSON parity to the remaining module options and malformed inputs. Complete MessagePack module options, extension registration, iterator and auxiliary calls after the [default pack/unpack comparison](docs/native-compatibility.md#resource-messagepack). Compare remaining vector and quaternion operations, `load` reader callbacks, protected calls, and tracebacks in a resource VM. Preserve VM limits and record intentional sandbox differences. [JSON module defaults](docs/native-compatibility.md#json-module-defaults) · [Host fixture](tests/fixtures/cfxlua_host_probe/) · [VM setup](src/scripting/mod.rs) · [Vector implementation](src/scripting/natives/vectors.rs)
+- [ ] Close the remaining script-visible CfxLua library gaps. Extend JSON parity to the remaining module options and malformed inputs. Complete MessagePack module options, extension registration, iterator and auxiliary calls after the [default pack/unpack comparison](docs/native-compatibility.md#resource-messagepack). Compare remaining vector constructors, concatenation, iteration, custom operand metamethods and error annotations after the [vector operations comparison](docs/native-compatibility.md#resource-vector-operations). Compare `load` reader callbacks, error annotations and full traceback formatting with stock after the [23 host records](docs/native-compatibility.md#cfxlua-host-probe). Preserve VM limits and record intentional sandbox differences. [JSON module defaults](docs/native-compatibility.md#json-module-defaults) · [Host fixture](tests/fixtures/cfxlua_host_probe/) · [VM setup](src/scripting/mod.rs) · [Vector implementation](src/scripting/natives/vectors.rs)
 - [ ] Run the stock `yarn` and `webpack` resources end to end once JS hosting is available. Compare first build, up-to-date restart, failed build and the client package produced after a successful rebuild. Compare stock chat selection and actual client UI after a refresh with the existing Rust console-only chat fixture. [Built-in resource evidence](docs/native-compatibility.md#bundled-system-resources)
 - [ ] Support the txAdmin monitor lifecycle. Compare launching without a CFG, starting the managed game-server child, exchanging management state, and stopping or restarting the child. Stock selects a dedicated monitor instance and has a separate child-side monitor path. [Launcher and monitor sources](docs/native-compatibility.md#bundled-system-resources)
 - [ ] Reconcile the stock resource filesystem with the port's canonical local roots. Compare supported mount names, explicit references, live remount after refresh, and read/write visibility across resources. Reuse the verified file grants and document intentionally restricted paths. [Stock VFS][stock-vfs] · [Rust file bindings](src/scripting/natives/resource_files.rs)
-- [ ] Provide an import path for existing stock resource KVP stores. Stock uses RocksDB and Rust persists to SQLite with a journal. Compare reads, key types, binary values, resource isolation and prefix enumeration after importing a copy of a populated stock store, including a repeated import. [Persistence and recovery evidence](docs/native-compatibility.md#resource-key-value-storage)
 
 ### Listener, admission and resource delivery
 
@@ -60,7 +70,7 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 - [ ] Compare the metrics endpoint from a separate host and a trusted proxy, including socket cooldown and recovery. The existing private-interface comparison used a client on the server host. [Metrics evidence](docs/native-compatibility.md#live-server-metrics)
 - [ ] Compare the locally tested watchdog lanes and warning sequence with stock Windows desktop termination behavior. Compare profiler resource timing and allocator counters beyond the captured Lua scheduler slices. Record platform-specific diagnostics and which stock capture fields a server run actually produces. [Watchdog scope](docs/native-compatibility.md#server-loop-watchdog) · [Profiler scope](docs/native-compatibility.md#script-profiler-recording-and-export)
 
-The [dev comparison](https://github.com/Pandatean/FxServer-Rust/commit/5f0aaeb) already contains the two-client clone comparison, twelve array wire observations, four voice control observations and game-event policy work. For the existing main-branch rows below, integrate or reuse those fixtures before scheduling new runs. Real GTA array production/consumption, audible voice delivery and further game-event callbacks still need evidence.
+The [dev integration](https://github.com/Pandatean/FxServer-Rust/commit/024582c) brings the two-client clone comparison, array wire observations, voice control observations and game-event policies into this branch. Real GTA array production and consumption, audible voice delivery and further game-event callbacks still need evidence.
 
 ## Native call bridge, console, and storage
 
@@ -80,15 +90,14 @@ claiming an item.
 
 ### Entity creation, ownership, and scope
 
-- [ ] Compare boat, aircraft, trailer, train, object and door clones with stock clients. Check linked train carriages, controller changes and removal. [Implemented clone schemas](docs/onesync-server-entities.md)
 - [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
-- [ ] Compare GTA V network array updates with stock clients. Local ENet tests covered late join, binary payloads, bucket isolation and release on disconnect. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
+- [ ] Compare GTA V network array updates with stock clients. Twelve admitted-peer wire records matched stock. Real GTA array production and consumption still need verification. [Wire and GTA client evidence](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Expand the OneSync RPC bridge beyond entity transforms and `CreateVehicle`. [Transform payload and owner tests](docs/onesync-transform-rpc.md) Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
 
 ### Network events and voice
 
-- [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. Compare additional callback families, request-control policy and blocking options with stock clients. [Local cancellable event verification](docs/onesync-game-events.md)
-- [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Verify UDP media, proximity, whispers, listeners, and external voice-server coexistence. [Voice server natives][upstream-voice]
+- [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. V2 forwarding matched the tested convars, administrative blocking and per-entity request-control scenarios with admitted peers. The clear-ped-tasks event matched Lua arguments, forwarding and cancellation. Verify further callbacks and real GTA client effects. [Game-event verification](docs/onesync-game-events.md)
+- [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Channel membership and proximity-setting readback matched. Verify UDP media, audible proximity, whispers, listeners, and external voice-server coexistence. [Two-client voice evidence](docs/local-mumble-voice.md#embedded-client-transport) · [Voice server natives][upstream-voice]
 
 ## Script HTTP, public status, and diagnostics
 
@@ -103,6 +112,8 @@ claiming an item.
 - [ ] Assign each native family to an isolated development branch, review its evidence, and commit and push each verified change.
 
 ### Local verification commands
+
+The [OneSync replay](docs/onesync-wire.md#local-replay-without-a-game-client) runs both ID widths with loopback ENet peers. Use it before scheduling the remaining GTA client comparisons.
 
 ```sh
 cargo fmt --all -- --check
@@ -135,9 +146,9 @@ localhost probe observed a nonempty token list.
 
 `TempBanPlayer` requires a signed test client to verify the ban and subsequent admission. [Stock LAN observation](docs/native-compatibility.md#unverified-listing-and-ban-effects)
 
-- [ ] Compare the live type-8 pickup placement `DoesEntityExist` return
-  type against Windows FXServer 38781. The observed value was numeric 1 on
-  stock and boolean true on Rust. [Placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
+- [ ] Repeat the two-client type-8 pickup placement comparison against
+  Windows FXServer 38781 after the `DoesEntityExist` result fix. Check the
+  live and deleted handle through the named and hash paths. [Placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
 
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.

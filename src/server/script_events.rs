@@ -18,6 +18,8 @@ pub(crate) struct ClientEvent {
 
 pub(crate) enum IncomingEvent {
     Resource(ClientEvent),
+    NucleusConnected(String),
+    ServerNotices(Vec<u8>),
     Connecting(ConnectionRequest),
     CardSubmission {
         source: u32,

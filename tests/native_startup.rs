@@ -291,8 +291,37 @@ fn matches_resource_messagepack_records() -> Result<()> {
             "[msgpack-unpack]",
             include_str!("fixtures/msgpack_unpack_probe/stock.records"),
         ),
+        (
+            "[msgpack-unpack-error]",
+            include_str!("fixtures/msgpack_unpack_probe/stock-errors.records"),
+        ),
     ] {
         check_reference_records("resource-msgpack.toml", marker, records, &[])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn matches_cfx_vector_operations() -> Result<()> {
+    for (marker, records) in [
+        (
+            "[vector-algebra]",
+            include_str!("fixtures/cfx_vector_algebra/stock.records"),
+        ),
+        (
+            "[vector-index]",
+            include_str!("fixtures/cfx_vector_index/stock.records"),
+        ),
+        (
+            "[vector-index-error]",
+            include_str!("fixtures/cfx_vector_index/stock-errors.records"),
+        ),
+        (
+            "[vector-math]",
+            include_str!("fixtures/cfx_vector_math/stock.records"),
+        ),
+    ] {
+        check_reference_records("cfx-vector-ops.toml", marker, records, &[])?;
     }
     Ok(())
 }
@@ -942,6 +971,71 @@ fn streams_connection_deferrals_and_releases_abandoned_requests() -> Result<()> 
 }
 
 #[test]
+fn client_endpoint_uses_live_endpoint_list_and_request_size_limit() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    fs::create_dir(directory.path().join("resources"))?;
+    let config = directory.path().join("server.toml");
+    fs::write(&config, "bind = '127.0.0.1:0'\nlocal_game = true\n")?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .arg(config)
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let post = |body: &str| request_http(address, "POST", "/client", "", body);
+    let (_, admitted) = post("method=initConnect&name=Endpoint+Probe&guid=42&protocol=12")?;
+    let admitted: Value = serde_json::from_slice(&admitted)?;
+    let token = admitted["token"].as_str().context("missing local token")?;
+    let query = format!("method=getEndpoints&token={token}");
+    assert_eq!(post(&query)?, (200, b"[]\r\n".to_vec()));
+
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    let wait_for_response = |body: &str, expected: &[u8]| -> Result<()> {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        loop {
+            let (status, response) = post(body)?;
+            assert_eq!(status, 200);
+            if response == expected {
+                return Ok(());
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "unexpected client response: {}",
+                String::from_utf8_lossy(&response)
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    writeln!(input, "sv_endpoints 192.0.2.10:30120")?;
+    wait_for_response(&query, b"[\"192.0.2.10:30120\"]\r\n")?;
+    writeln!(
+        input,
+        "set sv_endpoints \"192.0.2.12:30120  \t192.0.2.11:30121\""
+    )?;
+    let endpoints = b"[\"192.0.2.12:30120\",\"192.0.2.11:30121\"]\r\n";
+    wait_for_response(&query, endpoints)?;
+    assert_eq!(
+        post("method=getEndpoints&token=invalid")?,
+        (200, b"false\r\n".to_vec())
+    );
+
+    let limit = 128;
+    let at_limit = format!("{query}&pad={}", "x".repeat(limit - query.len() - 5));
+    let over_limit = format!("{at_limit}x");
+    assert_eq!(post(&over_limit)?, (200, endpoints.to_vec()));
+    writeln!(input, "sv_maxClientEndpointRequestSize {limit}")?;
+    wait_for_response(&over_limit, br#"{"error":"POST data too big"}"#)?;
+    assert_eq!(post(&at_limit)?, (200, endpoints.to_vec()));
+    Ok(())
+}
+
+#[test]
 fn serves_client_configuration_and_archive_for_a_local_session() -> Result<()> {
     let digest = |bytes: &[u8]| -> String {
         Sha1::digest(bytes)
@@ -1398,19 +1492,9 @@ fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
     }
     download("late.bin", Some(files[7].1))?;
     assert_eq!(client_configuration()?, stock["cold"]["late_config"]);
-    let mut expected = Vec::new();
-    for record in include_str!("fixtures/resource-asset/stock.log").lines() {
-        let Some((label, error)) = record.split_once("|1|string|native ") else {
-            expected.push(record);
-            continue;
-        };
-        let label = label.trim_start_matches("RESOURCE-ASSET|");
-        writeln!(input, "asset_error_{label}")?;
-        let marker = format!(
-            "RESOURCE-ASSET-ERROR|{label}\nConsole command callback failed: runtime error: native {error}"
-        );
-        wait_for_startup_listener(&mut server.0, &log_path, &[&marker])?;
-    }
+    let expected = include_str!("fixtures/resource-asset/stock.log")
+        .lines()
+        .collect::<Vec<_>>();
     let records = output
         .lines()
         .filter(|line| line.starts_with("RESOURCE-ASSET|"))
@@ -1531,6 +1615,75 @@ fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
     writeln!(input, "start asset_probe")?;
     wait_for_configuration(expected_configuration("edited-saved-index")?)?;
     assert_eq!(get_file("same.raw")?, (200, edited.to_vec()));
+    Ok(())
+}
+
+#[test]
+fn applies_live_identity_policy_to_lan_admission() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    fs::write(
+        directory.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\n\n[convars]\nsv_enforceSteamAuth = '1'\nsv_authMinTrust = '5'\nsv_authMaxVariance = '4'\n",
+    )?;
+    let log_path = directory.path().join("stdout.log");
+    let log = File::create(&log_path)?;
+    let mut server = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+            .current_dir(directory.path())
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?,
+    );
+    let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let input = server.0.stdin.as_mut().context("missing console input")?;
+    let init =
+        "method=initConnect&name=Auth+Probe&guid=42&protocol=12&gameName=gta5&gameBuild=3889";
+    let asserted =
+        format!("{init}&steam=76561198000000000&identifiers=steam%3A123&cfxTicket2=unverified");
+    let connect = |form: &str| -> Result<Value> {
+        let (status, body) = request_http(address, "POST", "/client", "", form)?;
+        ensure!(status == 200);
+        Ok(serde_json::from_slice(&body)?)
+    };
+    let update =
+        |input: &mut std::process::ChildStdin, command: &str, marker: &str| -> Result<()> {
+            writeln!(input, "{command}; sets auth_probe {marker}")?;
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            while read_status_json(address, "/info.json")?["vars"]["auth_probe"] != marker {
+                ensure!(
+                    Instant::now() < deadline,
+                    "admission policy update was not published"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            Ok(())
+        };
+
+    ensure!(read_status_json(address, "/info.json")?["enforceSteamAuth"] == true);
+    ensure!(
+        connect(&asserted)?["error"]
+            == "No linked Steam account was found while this server requires one. Please try restarting your game."
+    );
+
+    update(
+        input,
+        "set sv_enforceSteamAuth false; set sv_authMaxVariance 6",
+        "variance",
+    )?;
+    ensure!(
+        connect(&asserted)?["error"]
+            == "You can not join this server due to your identifiers being insufficient. Please try starting Steam or another identity provider and try again."
+    );
+
+    update(input, "set sv_authMaxVariance 5", "allow_ip")?;
+    ensure!(connect(init)?["token"].is_string());
+
+    update(input, "set sv_lan 0", "signed_only")?;
+    ensure!(connect(init)?["error"] == "No authentication ticket was specified.");
+    ensure!(
+        connect(&asserted)?["error"] == "Signed Cfx.re admission is unavailable on this server."
+    );
     Ok(())
 }
 

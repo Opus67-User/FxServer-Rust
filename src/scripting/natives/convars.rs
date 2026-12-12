@@ -272,7 +272,7 @@ fn parse_integer(value: &[u8]) -> Option<i32> {
     console_decimal(value)
 }
 
-fn parse_float(value: &[u8]) -> Option<f32> {
+pub(in crate::scripting) fn parse_float(value: &[u8]) -> Option<f32> {
     let value = match std::str::from_utf8(value) {
         Ok(value) => value,
         Err(error) => std::str::from_utf8(&value[..error.valid_up_to()]).ok()?,

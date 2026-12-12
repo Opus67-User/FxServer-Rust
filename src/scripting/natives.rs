@@ -5,7 +5,7 @@ pub(super) mod build_tasks;
 pub(super) mod colshapes;
 pub(super) mod console_output;
 pub(super) mod convar_listeners;
-mod convars;
+pub(super) mod convars;
 mod deprecated_commerce;
 mod entities;
 mod entity_creation;

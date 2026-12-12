@@ -1,0 +1,3 @@
+bind = "127.0.0.1:0"
+resources_dir = "fixtures"
+start_resources = ["cfx_vector_algebra", "cfx_vector_index", "cfx_vector_math"]

@@ -1,3 +1,7 @@
+mod arithmetic;
+mod index;
+mod math;
+
 use mlua::{AnyUserData, Function, Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,23 +67,9 @@ impl Vector {
 
 impl UserData for Vector {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_meta_method(MetaMethod::Index, |_, value, key: Value| {
-            let index = match key {
-                Value::Integer(index @ 1..=4) => (index - 1) as usize,
-                Value::String(key) => match &*key.as_bytes() {
-                    b"x" => 0,
-                    b"y" => 1,
-                    b"z" => 2,
-                    b"w" => 3,
-                    _ => return Ok(Value::Nil),
-                },
-                _ => return Ok(Value::Nil),
-            };
-            Ok(if index < value.dimensions() {
-                Value::Number(f64::from(value.components[index]))
-            } else {
-                Value::Nil
-            })
+        methods.add_meta_method(MetaMethod::Index, |lua, value, key| value.index(lua, key));
+        methods.add_meta_method(MetaMethod::NewIndex, |_, _, _: (Value, Value)| {
+            Err::<(), _>(mlua::Error::runtime("attempt to mutate a vector value"))
         });
         methods.add_meta_method(MetaMethod::Eq, |_, left, right: AnyUserData| {
             Ok(right.borrow::<Vector>().is_ok_and(|right| *left == *right))
@@ -97,36 +87,29 @@ impl UserData for Vector {
             Ok(result)
         });
         methods.add_meta_method(MetaMethod::ToString, |_, value, ()| {
-            let parts = value.components[..value.dimensions()]
-                .iter()
-                .map(|component| format!("{component:.6}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            Ok(format!("{}({parts})", value.name()))
-        });
-        for (operation, apply) in [
-            (
-                MetaMethod::Add,
-                (|left, right| left + right) as fn(f32, f32) -> f32,
-            ),
-            (MetaMethod::Sub, |left, right| left - right),
-            (MetaMethod::Mul, |left, right| left * right),
-            (MetaMethod::Div, |left, right| left / right),
-        ] {
-            methods.add_meta_function(operation, move |_, (left, right): (Value, Value)| {
-                let left_vector = vector(&left);
-                let right_vector = vector(&right);
-                let mut result = left_vector
-                    .or(right_vector)
-                    .ok_or_else(|| mlua::Error::runtime("vector operand expected"))?;
-                let lhs = operands(&left, left_vector, result.tag)?;
-                let rhs = operands(&right, right_vector, result.tag)?;
-                for index in 0..result.dimensions() {
-                    result.components[index] = apply(lhs[index], rhs[index]);
+            let component = |index: usize| {
+                let v = value.components[index];
+                if v.is_nan() {
+                    if v.is_sign_negative() {
+                        "-nan(ind)".to_owned()
+                    } else {
+                        "nan".to_owned()
+                    }
+                } else {
+                    format!("{v:.6}")
                 }
-                Ok(result)
-            });
-        }
+            };
+            let parts = (0..value.dimensions()).map(component).collect::<Vec<_>>();
+            if value.tag == 23 {
+                Ok(format!(
+                    "quat({}, {{{}, {}, {}}})",
+                    parts[3], parts[0], parts[1], parts[2]
+                ))
+            } else {
+                Ok(format!("vec{}({})", value.dimensions(), parts.join(", ")))
+            }
+        });
+        arithmetic::register(methods);
     }
 }
 
@@ -137,16 +120,8 @@ fn vector(value: &Value) -> Option<Vector> {
     None
 }
 
-fn operands(value: &Value, vector: Option<Vector>, tag: i8) -> mlua::Result<[f32; 4]> {
-    match (value, vector) {
-        (_, Some(vector)) if vector.tag == tag => Ok(vector.components),
-        (Value::Number(value), _) => Ok([*value as f32; 4]),
-        (Value::Integer(value), _) => Ok([*value as f32; 4]),
-        _ => Err(mlua::Error::runtime("incompatible vector operand")),
-    }
-}
-
 pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
+    math::register(lua)?;
     let globals = lua.globals();
     let original_type: Function = globals.raw_get("type")?;
     globals.raw_set(

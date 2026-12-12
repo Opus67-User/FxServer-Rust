@@ -132,7 +132,7 @@ The [loopback fixture](../tests/fixtures/onesync-entity-creation/) matched
 six normalized Lua records and the startup marker on stock FXServer
 38781 and Rust. It compares immediate ped state through the named and
 hash paths, failure results, pending handle existence, and final network
-IDs, types, and owners. The existing `DoesEntityExist` result is
+IDs, types, and owners. The original `DoesEntityExist` result was
 normalized from stock integer `1` and Rust boolean `true`. Before clone
 creation the two servers both rejected a network-ID lookup of a pending
 handle. Both creation RPC payloads matched after ignoring opaque
@@ -141,6 +141,15 @@ and the second admitted peer without a ped received neither.
 Stock used 16-bit clone IDs. Rust passed at both 13 and 16 bits.
 Separate Rust tests cover focus altitude, wrong-owner and wrong-type
 clones, and server-generated ped creation and update data.
+
+On 2026-12-12 two local ENet peers exercised the updated Rust server at
+each ID width. All seven saved lines matched at 13 bits and again at 16
+bits, including the startup marker. Each run delivered two creation packets
+and resolved two handles. The fixture now also asserts the raw named result
+(integer `1` or boolean `false`), default hash result and explicit integer
+result for server peds, pending creations and resolved handles. These new
+assertions ran on Rust only. The saved lines normalize existence and cannot
+establish raw result parity on their own.
 
 Install the fixture as the `entity_create_probe` resource, ensure it at
 startup, and allow two loopback connections in GTA V build 3889 mode.
@@ -185,6 +194,61 @@ in order and compare them with
 [`live_expected.log`](../tests/fixtures/onesync_entity_placement_live/live_expected.log).
 A trial that reused the Rust client processes for stock failed during
 content download. The recorded runs used fresh clients for each runtime.
+
+## Live clone type comparison
+
+Install the [clone type fixture](../tests/fixtures/onesync_clone_types_live/)
+as `clone_types_probe` with ambient population disabled and dynamic door
+creation enabled. Run Windows FXServer 38781 with legacy OneSync, Infinity
+and Beyond disabled, and game build 3889. Prepend the repository's
+[`spawn.lua`](../src/server/client_resources/spawn.lua) to the stock
+fixture manifest. On Rust, enable local game and OneSync with the 3889
+compression dictionary and use the built-in spawn resource.
+
+Join the loopback server with two fresh GTA V Legacy 3889 client processes.
+The fixture checks the script model and horizontal position for a boat,
+helicopter, plane, trailer, object, and door. Both clients check for the same
+network ID in scope and again after deletion. The trailer owner changes
+routing bucket while the other client remains in scope. For the train case,
+both players move to the freight track and the first creates a mission train.
+The fixture checks the engine and first carriage together, including their
+links, controller change after moving the owner out of the bucket, and
+removal. Compare the ordered `CLONE-TYPES` records through the completion
+marker.
+
+On Windows, two fresh GTA V Legacy 3889 clients per runtime completed the
+initial fixture on stock FXServer 38781 and Rust release `2a8f080`. Eighteen of
+twenty ordered rows matched, including fourteen of sixteen assertion rows.
+Both clients saw the helicopter, plane, trailer, object, door, train engine,
+and linked first carriage. The trailer migrated to the other player. Every
+removal matched. The Rust boat matched the server model, type, and position
+and was observed by the first client. The second client did not report the
+expected boat in scope, and the sampled server owner was not a test player
+after the observation window. Rust also timed out waiting for the engine and
+its first carriage to share the second player's controller after the first
+player moved to another bucket.
+[Stock records](../tests/fixtures/onesync_clone_types_live/stock.log) ·
+[Rust records](../tests/fixtures/onesync_clone_types_live/rust.log)
+
+A follow-up on stock FXServer 38781 and Rust debug `935d35a` matched all
+23 ordered rows, including 18 assertions and five setup or completion
+records. The fixture waited for mutual player visibility before comparing
+the plaza boat, then added a boat at a marina where both clients could
+read the waterline. Both boats streamed and were removed on both clients.
+The controller of the linked train engine and first carriage changed to
+the remaining player on both runtimes after the original owner changed
+bucket. The portable fixture includes both boat locations.
+[Stock follow-up](../tests/fixtures/onesync_clone_types_live/followup-stock.log) ·
+[Rust follow-up](../tests/fixtures/onesync_clone_types_live/followup-rust.log)
+
+Rust assigns the whole observed train chain to a player in the train's
+bucket once the current controller leaves that bucket. The reassignment
+moves each car's network ID grant and keeps the existing handles and
+first-owner identity. The focused regression checks that migration waits
+until the destination has received the linked cars, then transfers both
+without changing their IDs. The full Windows debug and release suites
+each passed 246 tests.
+[Pinned stock scope and train reassignment](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L2484-L2577)
 
 ## Train state queries
 
@@ -322,7 +386,9 @@ returns numeric 1 for the ambient clone, and false for the other live
 clones. Three calls immediately after `DeleteEntity` observed a race with
 the stock removal queue: an initial run returned false for all three
 calls; the connected run switched from false to true between the name
-and hash calls. Rust marks the entity as pending removal synchronously.
+and hash calls. Rust queues the script request immediately and marks the
+clone removed when replication processes the queue. The local replay
+checks Rust's immediate results (`false`, `false`, integer `0`) separately.
 No fixed parity result is asserted for those three calls.
 
 Start the fixture as `release_probe` with OneSync on, LAN mode and game

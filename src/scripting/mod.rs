@@ -234,6 +234,7 @@ impl ScriptResources {
         let admin = Rc::new(administration::Administration::new(
             state,
             sessions.clone(),
+            world.clone(),
             Rc::clone(&references),
             Rc::clone(&convar_listeners),
         ));
@@ -436,49 +437,35 @@ fn new_vm() -> Result<Lua> {
     let lua = Lua::new_with(libraries, LuaOptions::default())?;
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
     let globals = lua.globals();
-    // Protected calls could catch the instruction hook's error and keep executing.
-    for key in ["dofile", "loadfile", "pcall", "xpcall"] {
+    for key in ["dofile", "loadfile"] {
         globals.raw_set(key, Value::Nil)?;
     }
     let charge_source = lua.create_function(|lua, bytes: u32| {
         charge_instruction_budget(lua, bytes.div_ceil(SOURCE_BYTES_PER_INSTRUCTION).max(1))
     })?;
-    let text_loader = lua
-        .load(
-            r#"
-local base_load, charge_source, source_limit = ...
-local type, tostring, find, raise = type, tostring, string.find, error
-
-return function(source, name, mode, ...)
-    if type(source) == "number" then
-        source = tostring(source)
-    elseif type(source) ~= "string" then
-        raise("load expects source text", 2)
-    end
-    if #source > source_limit then
-        return nil, "Lua source exceeds the byte limit"
-    end
-    if mode ~= nil then
-        if type(mode) == "number" then mode = tostring(mode) end
-        if type(mode) ~= "string" then raise("load mode must be a string", 2) end
-        local text_at = find(mode, "t", 1, true)
-        local zero_at = find(mode, "\0", 1, true)
-        if not text_at or (zero_at and zero_at < text_at) then
-            return nil, "attempt to load a text chunk (mode is '" .. mode .. "')"
-        end
-    end
-    charge_source(#source)
-    return base_load(source, name, "t", ...)
-end
-"#,
-        )
-        .set_name("Resource text loader")
-        .call::<Function>((
-            globals.raw_get::<Function>("load")?,
+    let check_budget = lua.create_function(|lua, ()| charge_instruction_budget(lua, 0))?;
+    let error_value = lua.create_function(|lua, value: Value| {
+        if let Value::Error(error) = &value {
+            let mut cause = error.as_ref();
+            while let mlua::Error::CallbackError { cause: inner, .. } = cause {
+                cause = inner;
+            }
+            if let mlua::Error::RuntimeError(message) = cause {
+                return Ok(Value::String(lua.create_string(message)?));
+            }
+        }
+        Ok(value)
+    })?;
+    let traceback = lua.create_function(|lua, level: usize| lua.traceback(None, level))?;
+    lua.load(include_str!("resource_base.lua"))
+        .set_name("Resource base library")
+        .call::<()>((
             charge_source,
+            check_budget,
             MAX_SOURCE_BYTES,
+            traceback,
+            error_value,
         ))?;
-    globals.raw_set("load", text_loader)?;
 
     // Lua pauses instruction hooks when running garbage-collection finalizers.
     let set_metatable: Function = globals.raw_get("setmetatable")?;
@@ -709,7 +696,7 @@ fixture_verified = true",
             second.join("server.lua"),
             "assert(GetCurrentResourceName() == 'second')
 assert(sequence == nil)
-assert(io == nil and os == nil and package == nil and debug == nil)
+assert(io == nil and os == nil and package == nil and debug.getregistry == nil)
 assert(type(load) == 'function' and dofile == nil and loadfile == nil and coroutine == nil)
 fixture_verified = true",
         )?;
@@ -851,18 +838,7 @@ fixture_verified = true",
         let stock = include_str!("../../tests/fixtures/cfxlua_host_probe/stock.records")
             .lines()
             .collect::<Vec<_>>();
-        assert_eq!(records.len(), stock.len());
-        assert_eq!(&records[..18], &stock[..18]);
-        assert_eq!(
-            &records[18..],
-            [
-                "value error.protected_call string 0x6e696c",
-                "value error.status nil nil",
-                "value error.message nil nil",
-                "value error.trace_head nil nil",
-                "value error.trace_resource nil nil",
-            ]
-        );
+        assert_eq!(records, stock);
 
         lua.load(
             r#"
@@ -882,15 +858,29 @@ local source = "--" .. string.rep("x", 1024 * 1024 - 2)
 assert(load(source))
 chunk, message = load(source .. "x")
 assert(chunk == nil and message == "Lua source exceeds the byte limit")
-assert(pcall == nil and xpcall == nil and debug == nil)
+local pieces = {"return ", "marker + ", 2, ""}
+local chunk = assert(load(function() return table.remove(pieces, 1) end, "=chunks", "t", {marker=40}))
+assert(chunk() == 42 and #pieces == 0)
+local first = true
+chunk, message = load(function()
+    if first then first = false return source end
+    return "x"
+end)
+assert(chunk == nil and message == "Lua source exceeds the byte limit")
+chunk, message = load(function() error("reader stopped", 0) end)
+assert(chunk == nil and message == "reader stopped")
+chunk, message = load(function() return string.char(27) .. "Lua" end)
+assert(chunk == nil and message:find("binary chunk", 1, true))
+local result = table.pack(pcall(function(...) return ... end, nil, 7, nil))
+assert(result.n == 4 and result[1] and result[2] == nil and result[3] == 7 and result[4] == nil)
+local marker = {}
+local ok, err = pcall(error, marker, 0)
+assert(not ok and err == marker and debug.traceback(marker) == marker)
+assert(debug.sethook == nil and debug.getupvalue == nil and debug.getlocal == nil)
+assert(debug.traceback("hello", 1):find("hello\nstack traceback:", 1, true))
 "#,
         )
         .exec()?;
-        let reader = lua
-            .load("load(function() error('should not be called') end)")
-            .exec()
-            .unwrap_err();
-        assert!(reader.to_string().contains("load expects source text"));
         let compiled_loop = lua
             .load("assert(load('while true do end'))()")
             .exec()
@@ -1384,6 +1374,31 @@ fixture_verified = true
                 .to_string()
                 .contains("Lua table finalizers are disabled")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn protected_calls_cannot_resume_after_budget_exhaustion() -> Result<()> {
+        for source in [
+            "while true do pcall(function() while true do end end) end",
+            "pcall(pcall, function() while true do end end)",
+            "xpcall(function() while true do end end, function() handled = true end)",
+            "xpcall(error, function() while true do end end, 'failure')",
+            "load(function() while true do end end)",
+            "pcall(function() while true do load(string.rep(' ', 65536)) end end)",
+        ] {
+            let lua = new_vm()?;
+            let error = lua.load(source).exec().unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Lua instruction budget exceeded"),
+                "{source}: {error}"
+            );
+            assert!(lua.globals().raw_get::<Value>("handled")?.is_nil());
+            scheduler::reset_budget(&lua);
+            assert!(lua.load("return pcall(function() end)").eval::<bool>()?);
+        }
         Ok(())
     }
 

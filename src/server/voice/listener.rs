@@ -336,7 +336,13 @@ mod tests {
         }
 
         async fn audio(&mut self, sequence: u8) -> Result<()> {
-            let frame = [0, 1, 0, 0, 0, 6, 0x80, sequence, 3, 0xf8, 0xff, 0xfe];
+            self.audio_with_position(sequence, &[]).await
+        }
+
+        async fn audio_with_position(&mut self, sequence: u8, position: &[u8]) -> Result<()> {
+            let size = u8::try_from(6 + position.len())?;
+            let mut frame = vec![0, 1, 0, 0, 0, size, 0x80, sequence, 3, 0xf8, 0xff, 0xfe];
+            frame.extend_from_slice(position);
             Ok(send(&mut self.stream, &frame).await?)
         }
 
@@ -504,6 +510,19 @@ end, true)
                 second.next(AUDIO).await?,
                 [0x80, first_session as u8, 1, 3, 0xf8, 0xff, 0xfe]
             );
+            let position = [1.5_f32, 2.5, 3.5].map(f32::to_le_bytes).concat();
+            let distance = 15_f32.to_le_bytes();
+            let positioned_audio = [position.as_slice(), distance.as_slice()].concat();
+            for (sequence, trailer) in [(5, position.as_slice()), (6, positioned_audio.as_slice())]
+            {
+                first.audio_with_position(sequence, trailer).await?;
+                let expected = [
+                    &[0x80, first_session as u8, sequence, 3, 0xf8, 0xff, 0xfe],
+                    trailer,
+                ]
+                .concat();
+                assert_eq!(second.next(AUDIO).await?, expected);
+            }
             first.join(first_session, 1).await?;
             second.next(USER_STATE).await?;
             first.audio(2).await?;

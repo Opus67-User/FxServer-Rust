@@ -81,6 +81,13 @@ impl ObjectIds {
         owner != 0 && self.owners.get(usize::from(id)) == Some(&owner)
     }
 
+    pub(super) fn reservations(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
+        self.owners
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &owner)| (owner != 0).then_some((id as u16, owner)))
+    }
+
     pub(super) fn transfer(&mut self, id: u16, previous: u16, owner: u16) {
         if let Some(slot) = self.owners.get_mut(usize::from(id))
             && *slot == previous
