@@ -193,6 +193,7 @@ impl ScriptRuntime {
 
     pub(crate) fn stop_all(&mut self) {
         self.lifecycle.shutting_down.set(true);
+        self.registry.events.disconnect_clients();
         loop {
             let name = self
                 .lifecycle
@@ -1071,6 +1072,31 @@ async fn wait_for_tick(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_wait_resumes_after_the_other_scripts_have_started() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let resource = root.join("waiter");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'first.lua', 'second.lua'}",
+        )?;
+        std::fs::write(
+            resource.join("first.lua"),
+            "stage = 1\nWait(0)\nassert(stage == 2)\nstage = 3",
+        )?;
+        std::fs::write(resource.join("second.lua"), "assert(stage == 1)\nstage = 2")?;
+        let mut config = ServerConfig::default();
+        config.start_resources.push("waiter".into());
+        let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+        let waiter = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 2);
+        runtime.tick(&crate::metrics::Metrics::default());
+        assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 3);
+        Ok(())
+    }
 
     #[test]
     fn unavailable_server_runtimes_fail_closed_for_local_resources() -> Result<()> {

@@ -529,11 +529,18 @@ fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
         None => format!("@{}", path.display()),
     };
     natives::stack_trace::reset(lua);
-    lua.load(source)
+    let chunk = lua
+        .load(source)
         .set_name(chunk_name)
-        .set_mode(ChunkMode::Text)
-        .exec()
-        .with_context(|| format!("could not execute Lua file {}", path.display()))
+        .set_mode(ChunkMode::Text);
+    if reference.is_some() {
+        chunk
+            .into_function()
+            .and_then(|function| scheduler::run_immediate(lua, function))
+    } else {
+        chunk.exec()
+    }
+    .with_context(|| format!("could not execute Lua file {}", path.display()))
 }
 
 fn read_source(path: &Path, language: &str, limit: u64) -> Result<Vec<u8>> {
