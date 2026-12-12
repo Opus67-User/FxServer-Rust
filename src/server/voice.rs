@@ -260,13 +260,6 @@ impl Lease {
         if member.session != self.session || member.identity.id().is_none() {
             return;
         }
-        let old_channel = member.channel;
-        if let Some(channel) = proposed_channel {
-            member.channel = channel;
-            if member.listeners.contains(&channel) {
-                update.listening_channel_remove.push(channel);
-            }
-        }
         if let Some(deaf) = update.self_deaf {
             member.self_deaf = deaf;
             if deaf {
@@ -279,11 +272,15 @@ impl Lease {
                 member.self_deaf = false;
             }
         }
-        if let Some(mut context) = update.plugin_context.take() {
-            if let Some(end) = context.iter().position(|byte| *byte == 0) {
-                context.truncate(end);
+        if update.channel_id.is_some() && proposed_channel.is_none() {
+            return;
+        }
+        let old_channel = member.channel;
+        if let Some(channel) = proposed_channel {
+            member.channel = channel;
+            if member.listeners.contains(&channel) {
+                update.listening_channel_remove.push(channel);
             }
-            member.plugin_context = Some(context);
         }
         member.listeners.extend(update.listening_channel_add);
         let mut removed = Vec::new();
@@ -292,14 +289,21 @@ impl Lease {
                 removed.push(channel);
             }
         }
-        let changed = encode(
-            USER_STATE,
-            UserState {
-                listening_channel_remove: removed,
-                ..member.user_state()
-            },
-        );
-        state.broadcast(&changed);
+        if let Some(mut context) = update.plugin_context.take() {
+            if let Some(end) = context.iter().position(|byte| *byte == 0) {
+                context.truncate(end);
+            }
+            member.plugin_context = Some(context);
+        } else {
+            let changed = encode(
+                USER_STATE,
+                UserState {
+                    listening_channel_remove: removed,
+                    ..member.user_state()
+                },
+            );
+            state.broadcast(&changed);
+        }
         state.remove_empty_channel(old_channel);
     }
 
