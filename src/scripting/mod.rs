@@ -1,6 +1,7 @@
 mod administration;
 mod json;
 mod lifecycle;
+mod managed;
 pub(crate) mod manifest;
 mod messagepack;
 mod msgpack;
@@ -46,6 +47,7 @@ pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
 
 struct StartedResource {
+    managed: RefCell<Option<managed::Host>>,
     active: Cell<bool>,
     name: String,
     _lua: Lua,
