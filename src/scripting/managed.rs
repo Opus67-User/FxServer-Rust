@@ -98,7 +98,13 @@ pub(super) fn start(
     Ok(Some(host))
 }
 
-pub(super) struct Host(Child);
+pub(super) struct Host {
+    child: Child,
+    input: mpsc::SyncSender<()>,
+    output: mpsc::Receiver<Result<(bool, String)>>,
+    active: bool,
+    sent: Option<std::time::Instant>,
+}
 
 impl Host {
     pub(super) fn launch(executable: &Path, image: Vec<u8>) -> Result<(Self, String)> {
@@ -110,8 +116,14 @@ impl Host {
             "SystemRoot",
             std::env::var_os("SystemRoot").context("missing Windows system root")?,
         );
-        let mut host = Self(
-            command
+        let (input, requests) = mpsc::sync_channel(1);
+        let (sender, output) = mpsc::sync_channel(1);
+        let mut host = Self {
+            input,
+            output,
+            active: false,
+            sent: None,
+            child: command
                 .current_dir(
                     executable
                         .parent()
@@ -122,39 +134,83 @@ impl Host {
                 .stderr(Stdio::null())
                 .spawn()
                 .context("could not launch managed host")?,
-        );
-        let mut input = host.0.stdin.take().context("missing managed input")?;
-        let output = host.0.stdout.take().context("missing managed output")?;
-        let (sender, receiver) = mpsc::sync_channel(1);
+        };
+        let mut input = host.child.stdin.take().context("missing managed input")?;
+        let mut output =
+            BufReader::new(host.child.stdout.take().context("missing managed output")?);
         thread::Builder::new().spawn(move || {
-            let handshake = || -> Result<_> {
+            let mut exchange = || -> Result<()> {
                 input.write_all(&(image.len() as u32).to_le_bytes())?;
                 input.write_all(&image)?;
-                let mut reply = String::new();
-                BufReader::new(output.take(65536)).read_line(&mut reply)?;
-                let encoded = reply
-                    .trim_end_matches(['\r', '\n'])
-                    .strip_prefix("OK ")
-                    .with_context(|| format!("managed startup failed: {}", reply.trim()))?;
-                Ok((input, String::from_utf8(STANDARD.decode(encoded)?)?))
+                loop {
+                    let mut reply = String::new();
+                    output.by_ref().take(65536).read_line(&mut reply)?;
+                    ensure!(reply.ends_with('\n'), "missing or oversized managed reply");
+                    let reply = reply.trim_end_matches(['\r', '\n']);
+                    let (status, encoded) =
+                        reply.split_once(' ').context("invalid managed reply")?;
+                    ensure!(
+                        matches!(status, "OK" | "TICK"),
+                        "managed host failed: {reply}"
+                    );
+                    let log = String::from_utf8(STANDARD.decode(encoded)?)?;
+                    if sender.send(Ok((status == "TICK", log))).is_err() || requests.recv().is_err()
+                    {
+                        return Ok(());
+                    }
+                    input.write_all(&[1])?;
+                }
             };
-            let _ = sender.send(handshake());
+            if let Err(error) = exchange() {
+                let _ = sender.send(Err(error));
+            }
         })?;
-        let (input, log) = receiver
+        let (active, log) = host
+            .output
             .recv_timeout(Duration::from_secs(5))
             .context("managed startup did not complete")??;
-        host.0.stdin = Some(input);
+        host.active = active;
         Ok((host, log))
     }
 
+    pub(super) fn tick(&mut self) -> Result<Option<String>> {
+        if !self.active {
+            return Ok(None);
+        }
+        let mut result = None;
+        if let Some(sent) = self.sent {
+            match self.output.try_recv() {
+                Ok(reply) => {
+                    let (active, log) = reply?;
+                    self.active = active;
+                    self.sent = None;
+                    result = Some(log);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ensure!(
+                        sent.elapsed() < Duration::from_secs(1),
+                        "managed tick timed out"
+                    );
+                    return Ok(None);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("managed host disconnected"),
+            }
+        }
+        if self.active {
+            self.input.try_send(()).context("sending managed tick")?;
+            self.sent = Some(std::time::Instant::now());
+        }
+        Ok(result)
+    }
+
     pub(super) fn exited(&mut self) -> bool {
-        !matches!(self.0.try_wait(), Ok(None))
+        !matches!(self.child.try_wait(), Ok(None))
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

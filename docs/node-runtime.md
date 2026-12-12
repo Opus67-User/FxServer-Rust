@@ -70,11 +70,37 @@ No live network event comparison has been run. GetConvar and GetConvarInt
 read a startup snapshot of replicated convars available to this resource.
 GetResourceMetadata supports its own version at index zero.
 
-Other resource states appear as missing. Package loading, Node socket access,
+Other resource states appear as missing. Automatic package discovery, Node socket access,
 version selection via node_version and general native dispatch are unsupported.
 Explicit .mjs and .cjs server scripts fail startup. The [managed host](mono-runtime.md)
 handles classic DLLs independently. Client-only scripts do not require a
 server runtime.
+
+## Resource-local CommonJS
+
+Declare each dependency source in the manifest using the port's
+`node_module` metadata. This lists private server inputs without publishing
+them as client files. Install dependencies before launching the server.
+The [executable example](../tests/fixtures/commonjs_probe/fxmanifest.lua)
+loads a package with a nested dependency and relative imports.
+
+```lua
+node_module 'node_modules/probe/package.json'
+node_module 'node_modules/probe/lib/*.js'
+node_module 'node_modules/probe/lib/data.json'
+node_module 'node_modules/probe/node_modules/nested/index.js'
+server_script 'server/main.js'
+```
+
+The loader handles explicit relative imports, package main files, directory
+indexes, JavaScript and JSON. Dependencies get their own module wrapper and
+relative require function. The resource cache exposes partial exports during
+cycles and drops failed entries. Files must resolve under the resource root
+and share the existing source size and count limits. The pinned module
+profile rejects extra dependencies. General npm installation, ESM, package
+exports maps and native addons remain unsupported. The global require used
+by top-level scripts is relative to the most recently evaluated entry script.
+Capture it locally for deferred calls from an earlier entry script.
 
 ## Restricted modules for a pinned bundle
 

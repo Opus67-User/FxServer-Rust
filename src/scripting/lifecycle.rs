@@ -678,11 +678,22 @@ impl ResourceLifecycle {
         {
             eprintln!("Node tick failed for {:?}: {error:#}", resource.name);
         }
-        if resource
-            .managed
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(super::managed::Host::exited)
+        let managed_failed = resource.managed.borrow_mut().as_mut().is_some_and(|host| {
+            match host.tick() {
+                Ok(Some(log)) => {
+                    for line in log.lines() {
+                        println!("[script:{}] {line}", resource.name);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("Managed tick failed for {:?}: {error:#}", resource.name);
+                    return true;
+                }
+            }
+            host.exited()
+        });
+        if managed_failed
             || resource
                 .node
                 .borrow_mut()
@@ -1381,6 +1392,40 @@ mod tests {
             }
         }
         anyhow::bail!("timed unmute did not reach MumbleSetPlayerMuted")
+    }
+
+    #[test]
+    #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+    fn node_resource_commonjs() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let demo = root.join("demo");
+        let fixture = std::path::Path::new("tests/fixtures/commonjs_probe");
+        fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+            std::fs::create_dir(to)?;
+            for item in std::fs::read_dir(from)? {
+                let item = item?;
+                let dest = to.join(item.file_name());
+                if item.file_type()?.is_dir() {
+                    copy_tree(&item.path(), &dest)?;
+                } else {
+                    std::fs::copy(item.path(), dest)?;
+                }
+            }
+            Ok(())
+        }
+        copy_tree(fixture, &demo)?;
+        let mut config = ServerConfig::default();
+        config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+        config.start_resources.push("demo".into());
+        let catalog = ResourceCatalog::discover(root)?;
+        let runtime = ScriptRuntime::start(&catalog, &config)?;
+        assert_eq!(runtime.names().collect::<Vec<_>>(), ["demo"]);
+        runtime.lifecycle.stop_one("demo")?;
+        std::fs::write(root.join("private.json"), "42")?;
+        std::fs::write(demo.join("server/main.js"), "require('../../private.json')")?;
+        assert!(runtime.lifecycle.start_one("demo", 0).is_err());
+        Ok(())
     }
 
     #[test]

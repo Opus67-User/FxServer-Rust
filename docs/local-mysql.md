@@ -74,8 +74,18 @@ connections, a ten-second readiness wait per call and a 512 KiB JSON limit
 per result. Readiness timeouts do not cancel already running SQL. The
 database profile uses a separate host from the general JS runtime. Arbitrary
 Node packages, remote or TLS connections, update checks, provider commands,
-event forwarding, function-based `startTransaction`, binary and large integer
+event forwarding, binary and large integer
 parity and arbitrary connection options are outside this check.
+
+### Function transactions
+
+`MySQL.startTransaction(function(query) ... end)` runs the Lua callback
+against a single connection through the pinned bundle. The query function
+waits for results on that transaction. Return false to roll back. A raised
+callback error also requests rollback. The bridge closes the query handle
+when the callback finishes and requests rollback after 30 seconds if the
+callback does not finish. Do not retain the handle for later use.
+See [transaction and connection interruption checks](runtime-verification.md#resource-runtime-comparisons-on-2026-12-12).
 
 ## Reproduce the comparisons
 

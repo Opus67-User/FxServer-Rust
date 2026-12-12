@@ -110,6 +110,41 @@ pub(super) fn start(
             ));
         }
     }
+    let mut modules = std::collections::BTreeMap::new();
+    for declaration in definition.metadata.entries(b"node_module") {
+        ensure!(
+            digest.is_none(),
+            "pinned Node resources cannot load additional modules"
+        );
+        let pattern = std::str::from_utf8(declaration).context("invalid Node module path")?;
+        let root = &definition.root;
+        let paths = super::manifest::file_paths(root, pattern)?;
+        ensure!(!paths.is_empty(), "no modules matched {pattern}");
+        for relative in paths {
+            let key = relative
+                .to_str()
+                .context("invalid module filename")?
+                .replace('\\', "/");
+            ensure!(
+                key.ends_with(".js") || key.ends_with(".json"),
+                "unsupported Node module {key}"
+            );
+            if modules.contains_key(&key) {
+                continue;
+            }
+            let file = resolve_file(root, &root.join(&relative))?;
+            let source = read_source(&file, "Node module", 4 * 1024 * 1024)?;
+            bytes += source.len();
+            ensure!(
+                bytes <= 8 * 1024 * 1024 && scripts.len() + modules.len() < 256,
+                "JavaScript resource source limit exceeded"
+            );
+            modules.insert(
+                key,
+                String::from_utf8(source).context("Node module must be UTF-8")?,
+            );
+        }
+    }
     let database = local_oxmysql && name == "oxmysql";
     if database {
         ensure!(
@@ -147,7 +182,7 @@ pub(super) fn start(
             .map_err(|_| anyhow::anyhow!("local_oxmysql requires FXSERVER_OXMYSQL_URL"))?;
         serde_json::to_vec(&(&scripts[0].1, url))?
     } else {
-        serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version))?
+        serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version, modules))?
     };
     let executable = executable.context("missing node_executable")?;
     ensure!(executable.is_absolute(), "node_executable must be absolute");
