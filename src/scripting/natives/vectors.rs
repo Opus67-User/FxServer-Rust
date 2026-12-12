@@ -1,8 +1,11 @@
 mod arithmetic;
+mod constructors;
 mod index;
 mod math;
 
-use mlua::{AnyUserData, Function, Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
+use mlua::{
+    AnyUserData, Function, Lua, MetaMethod, UserData, UserDataFields, UserDataMethods, Value,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::scripting) struct Vector {
@@ -66,6 +69,10 @@ impl Vector {
 }
 
 impl UserData for Vector {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        arithmetic::binary(fields);
+    }
+
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(MetaMethod::Index, |lua, value, key| value.index(lua, key));
         methods.add_meta_method(MetaMethod::NewIndex, |_, _, _: (Value, Value)| {
@@ -120,8 +127,20 @@ fn vector(value: &Value) -> Option<Vector> {
     None
 }
 
+fn metafield(value: &Value, name: &str) -> mlua::Result<Value> {
+    match value {
+        Value::Table(table) => match table.metatable() {
+            Some(mt) => mt.raw_get(name),
+            None => Ok(Value::Nil),
+        },
+        Value::UserData(data) if !data.is::<Vector>() => data.metatable()?.get(name),
+        _ => Ok(Value::Nil),
+    }
+}
+
 pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
     math::register(lua)?;
+    index::register(lua)?;
     let globals = lua.globals();
     let original_type: Function = globals.raw_get("type")?;
     globals.raw_set(
@@ -133,51 +152,20 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
             original_type.call(value)
         })?,
     )?;
-    for (name, alias, tag, count) in [
-        ("vector2", "vec2", 20, 2),
-        ("vector3", "vec3", 21, 3),
-        ("vector4", "vec4", 22, 4),
-        ("quat", "quat", 23, 4),
-    ] {
-        let constructor = lua.create_function(move |lua, args: MultiValue| {
-            if args.len() != count {
-                return Err(mlua::Error::runtime(format!(
-                    "{name} expects {count} numbers"
-                )));
-            }
-            construct(lua, args, tag)
-        })?;
-        globals.raw_set(name, &constructor)?;
-        if name != alias {
-            globals.raw_set(alias, constructor)?;
-        }
-    }
-    let generic = lua.create_function(|lua, mut args: MultiValue| match args.len() {
-        1 => lua
-            .coerce_number(args.pop_front().unwrap_or(Value::Nil))?
-            .map(Value::Number)
-            .ok_or_else(|| mlua::Error::runtime("vector expects numbers")),
-        count @ 2..=4 => lua
-            .create_userdata(construct(lua, args, 18 + count as i8)?)
-            .map(Value::UserData),
-        _ => Err(mlua::Error::runtime(
-            "vector expects between 1 and 4 numbers",
-        )),
-    })?;
-    globals.raw_set("vector", &generic)?;
-    globals.raw_set("vec", generic)?;
-    Ok(())
+    constructors::register(lua)
 }
 
-fn construct(lua: &Lua, args: MultiValue, tag: i8) -> mlua::Result<Vector> {
-    let mut components = [0.0; 4];
-    for (component, arg) in components.iter_mut().zip(args) {
-        *component =
-            lua.coerce_number(arg)?
-                .ok_or_else(|| mlua::Error::runtime("vector expects numbers"))? as f32;
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn matches_pinned_cfxlua_vector_probe() {
+        let lua = crate::scripting::new_vm().unwrap();
+        super::register(&lua).unwrap();
+        let checked = lua
+            .load(include_str!("vectors/probe.lua"))
+            .set_name("Vector probe")
+            .eval::<usize>()
+            .unwrap();
+        assert_eq!(checked, 63);
     }
-    if tag == 23 {
-        components.rotate_left(1);
-    }
-    Ok(Vector { tag, components })
 }
