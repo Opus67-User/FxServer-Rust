@@ -1,9 +1,11 @@
-# Managed resource preflight
+# Classic managed resource startup
 
 The [starter](../tests/fixtures/mono_starter) declares one server script.
 Its constructor writes `managed-start` through the
 `CitizenFX.Core.Debug` type. The offline check never invokes the constructor.
-The Rust server still has no managed execution host.
+An optional Windows .NET Framework child process runs the constructor using
+a small compatibility assembly that provides BaseScript and Debug.WriteLine(string).
+The stock reference assembly is used only at compile time.
 
 ## Reproduce on Windows
 
@@ -16,7 +18,7 @@ $lib = 'C:\FXServer\citizen\clr2\lib\mono\4.5'
 ```
 
 The test builds in a temporary directory. To keep the classic starter for
-a future launch comparison, compile a copy outside your live resources.
+a launch comparison, compile a copy outside your live resources.
 
 ```powershell
 $resource = New-Item -ItemType Directory -Path ./target/mono_starter -Force
@@ -42,12 +44,55 @@ library and a malformed image.
 The [pinned v2 handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-mono-v2/src/MonoScriptRuntime.cpp#L248-L300)
 requires `mono_rt2` metadata and skips loading after its 2026-06-30
 preview deadline. The starter manifest targets classic. The v2 test only
-checks compilation and metadata. No stock launch comparison was run.
+checks compilation and metadata. See [later startup results](runtime-verification.md#host-execution) for the stock comparison.
 
 Use a trusted, stationary resource directory. The tool takes the relative
 script name explicitly, rejects links beneath the root and limits inspection
 to 32 MiB. PEReader reads metadata without loading executable resource code.
 The check matches the name and version on a direct, concrete, non-generic
 BaseScript subclass. It cannot certify untrusted files, verify signatures,
-resolve dependencies or prove constructibility. Manifest selection, host
-startup, ticks, events, native calls and lifecycle cleanup remain open.
+resolve dependencies or prove constructibility. Ticks, events, native calls, dependency loading and full Mono compatibility remain open.
+
+## Run the trusted starter on Windows
+
+Run this test from the repository root with the same library path used above.
+
+```powershell
+$env:FX_CLASSIC_REFERENCE = "$lib\ref\CitizenFX.Core.Server.dll"
+cargo test --locked -j2 --bin fxserver-rust managed_ -- --include-ignored --nocapture
+```
+
+Both tests passed locally on 2026-12-12 with build 38781's classic reference.
+The test checked the exact constructor output, started and restarted the
+resource (one `managed-start` each), stopped it, rejected a replaced DLL and
+observed SecurityException on a file read in a separate approved test assembly.
+The default configuration rejected explicit and globbed managed resources.
+A manifest declaring `mono_rt2` also failed.
+
+To opt in manually, build the host in a trusted directory outside resource
+trees. Protect this directory and the server configuration from script writes.
+Use only reviewed assemblies and pin each exact build by resource name.
+
+```powershell
+$csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$bin = New-Item -ItemType Directory -Path ./target/classic-host -Force
+& $csc /nologo /target:library "/out:$bin\CitizenFX.Core.Server.dll" .\tools\managed\Core.cs
+& $csc /nologo "/r:$bin\CitizenFX.Core.Server.dll" "/out:$bin\Host.exe" .\tools\managed\Host.cs
+(Get-FileHash "$resource\Starter.net.dll" -Algorithm SHA256).Hash
+```
+
+Set the host path and hash in the server TOML. Place the compiled starter
+and manifest in the resource directory named `mono_starter`.
+
+```toml
+[managed]
+host = 'C:\absolute\path\to\classic-host\Host.exe'
+assemblies = { mono_starter = 'REPLACE_WITH_64_HEX_DIGITS' }
+```
+
+Rust checks and sends the same bytes over stdin. One local assembly of up
+to 1 MiB is supported per resource. The child inherits only SystemRoot and
+runs the resource in an execution-only AppDomain. A five-second startup
+deadline bounds the handshake. Stop kills and reaps the child. These controls
+assume trusted code. They provide no OS sandbox or ongoing CPU and memory
+quotas. Never approve untrusted code.
