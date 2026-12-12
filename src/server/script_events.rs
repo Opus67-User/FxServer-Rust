@@ -2,7 +2,8 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
-use crate::config::SharedStartupState;
+use super::event_limits::{Bucket, Limit};
+use crate::config::{SharedStartupState, StartupState};
 
 use super::{PlayerSnapshot, Sessions};
 
@@ -748,44 +749,63 @@ pub(super) enum ResourceEventDecision {
     ByteLimit,
 }
 
-pub(super) struct EventBudget {
-    last: Instant,
-    events: f64,
-    overflow: f64,
-    bytes: f64,
-}
+const EVENT_COUNT: Limit = Limit {
+    rate: 50.0,
+    burst: 200.0,
+};
+const EVENT_FLOOD: Limit = Limit {
+    rate: 75.0,
+    burst: 300.0,
+};
+const EVENT_SIZE: Limit = Limit {
+    rate: 128.0 * 1024.0,
+    burst: MAX_EVENT_PAYLOAD as f64,
+};
 
-impl Default for EventBudget {
-    fn default() -> Self {
-        Self {
-            last: Instant::now(),
-            events: 200.0,
-            overflow: 300.0,
-            bytes: MAX_EVENT_PAYLOAD as f64,
-        }
-    }
+#[derive(Default)]
+pub(super) struct EventBudget {
+    events: Bucket,
+    overflow: Bucket,
+    bytes: Bucket,
 }
 
 impl EventBudget {
-    pub(super) fn consume(&mut self, now: Instant, length: usize) -> ResourceEventDecision {
-        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
-        self.last = now;
-        self.events = (self.events + elapsed * 50.0).min(200.0);
-        self.overflow = (self.overflow + elapsed * 75.0).min(300.0);
-        self.bytes = (self.bytes + elapsed * (128 * 1024) as f64).min(MAX_EVENT_PAYLOAD as f64);
-        if self.events < 1.0 {
-            if self.overflow < 1.0 {
-                return ResourceEventDecision::Flood;
+    pub(super) fn consume(
+        &mut self,
+        now: Instant,
+        length: Option<usize>,
+        state: Option<&StartupState>,
+    ) -> ResourceEventDecision {
+        let limit = |default: Limit, rate: &[u8], burst: &[u8]| {
+            state.map_or(default, |state| default.with_convars(state, rate, burst))
+        };
+        let count = limit(
+            EVENT_COUNT,
+            b"ratelimiter_netevent_rate",
+            b"ratelimiter_netevent_burst",
+        );
+        if !self.events.consume(count, 1.0, now) {
+            let flood = limit(
+                EVENT_FLOOD,
+                b"ratelimiter_neteventflood_rate",
+                b"ratelimiter_neteventflood_burst",
+            );
+            return if self.overflow.consume(flood, 1.0, now) {
+                ResourceEventDecision::Throttle
+            } else {
+                ResourceEventDecision::Flood
+            };
+        }
+        if let Some(length) = length {
+            let size = limit(
+                EVENT_SIZE,
+                b"ratelimiter_neteventsize_rate",
+                b"ratelimiter_neteventsize_burst",
+            );
+            if !self.bytes.consume(size, length as f64, now) {
+                return ResourceEventDecision::ByteLimit;
             }
-            self.overflow -= 1.0;
-            return ResourceEventDecision::Throttle;
         }
-        self.events -= 1.0;
-        let length = length as f64;
-        if self.bytes < length {
-            return ResourceEventDecision::ByteLimit;
-        }
-        self.bytes -= length;
         ResourceEventDecision::Accept
     }
 }
@@ -796,30 +816,74 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn distinguishes_resource_event_throttling_flood_and_size_rejection() {
+    fn resource_byte_rate_refills_separately_from_event_counts() {
+        let state = StartupState::new(&crate::config::ServerConfig::default());
+        let mut settings = StartupState::write(&state);
+        settings.set_convar(b"rateLimiter_netEventSize_burst", b"8");
+        settings.set_convar(b"rateLimiter_netEventSize_rate", b"2");
         let mut budget = EventBudget::default();
-        let now = budget.last;
-        for _ in 0..200 {
-            assert_eq!(budget.consume(now, 4), ResourceEventDecision::Accept);
-        }
-        for _ in 0..300 {
-            assert_eq!(budget.consume(now, 4), ResourceEventDecision::Throttle);
-        }
-        assert_eq!(budget.consume(now, 4), ResourceEventDecision::Flood);
-        let refill = now + Duration::from_secs(1);
-        assert_eq!(budget.consume(refill, 4), ResourceEventDecision::Accept);
-
-        let mut budget = EventBudget::default();
-        let now = budget.last;
+        let now = Instant::now();
         assert_eq!(
-            budget.consume(now, MAX_EVENT_PAYLOAD),
+            budget.consume(now, Some(8), Some(&settings)),
             ResourceEventDecision::Accept
         );
-        assert_eq!(budget.consume(now, 4), ResourceEventDecision::ByteLimit);
-        assert_eq!(budget.events, 198.0);
-        assert_eq!(budget.overflow, 300.0);
         assert_eq!(
-            budget.consume(now + Duration::from_secs(1), 4),
+            budget.consume(now, None, Some(&settings)),
+            ResourceEventDecision::Accept
+        );
+        assert_eq!(
+            budget.consume(now + Duration::from_millis(499), Some(1), Some(&settings)),
+            ResourceEventDecision::ByteLimit
+        );
+        assert_eq!(
+            budget.consume(now + Duration::from_millis(500), Some(1), Some(&settings)),
+            ResourceEventDecision::Accept
+        );
+        settings.set_convar(b"rateLimiter_netEventSize_burst", b"1");
+        assert_eq!(
+            budget.consume(now + Duration::from_secs(2), Some(2), Some(&settings)),
+            ResourceEventDecision::ByteLimit
+        );
+    }
+
+    #[test]
+    fn distinguishes_resource_event_throttling_flood_and_size_rejection() {
+        let mut budget = EventBudget::default();
+        let now = Instant::now();
+        for _ in 0..200 {
+            assert_eq!(
+                budget.consume(now, Some(4), None),
+                ResourceEventDecision::Accept
+            );
+        }
+        for _ in 0..300 {
+            assert_eq!(
+                budget.consume(now, Some(4), None),
+                ResourceEventDecision::Throttle
+            );
+        }
+        assert_eq!(
+            budget.consume(now, Some(4), None),
+            ResourceEventDecision::Flood
+        );
+        let refill = now + Duration::from_secs(1);
+        assert_eq!(
+            budget.consume(refill, Some(4), None),
+            ResourceEventDecision::Accept
+        );
+
+        let mut budget = EventBudget::default();
+        let now = Instant::now();
+        assert_eq!(
+            budget.consume(now, Some(MAX_EVENT_PAYLOAD), None),
+            ResourceEventDecision::Accept
+        );
+        assert_eq!(
+            budget.consume(now, Some(4), None),
+            ResourceEventDecision::ByteLimit
+        );
+        assert_eq!(
+            budget.consume(now + Duration::from_secs(1), Some(4), None),
             ResourceEventDecision::Accept
         );
     }

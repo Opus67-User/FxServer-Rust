@@ -97,7 +97,19 @@ impl OneSync {
         player_capacity: u16,
         extended_ids: bool,
     ) -> Self {
-        let state = StartupState::new(&crate::config::ServerConfig::default());
+        Self::for_test_with_state(
+            player_capacity,
+            extended_ids,
+            StartupState::new(&crate::config::ServerConfig::default()),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test_with_state(
+        player_capacity: u16,
+        extended_ids: bool,
+        state: SharedStartupState,
+    ) -> Self {
         Self {
             arrays: arrays::Arrays::default(),
             dictionary: Dictionary::for_test(),

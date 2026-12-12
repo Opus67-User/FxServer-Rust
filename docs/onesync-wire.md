@@ -116,8 +116,8 @@ player clones in 100 buckets of ten and builds one frame per observer.
 It checks 9,000 remote creates against slot announcements and script
 scope events, draining the event queue between observers. This does
 not measure sustained tick rate, queue pressure or live gameplay.
-Repeat the [stock comparison](#live-protocol-and-acknowledgment-comparison)
-with GTA V Legacy 3889 before claiming client parity.
+The [two-client Rust run](#live-rust-virtual-slot-check) covers a separate
+live session.
 
 ## Live protocol and acknowledgment comparison
 
@@ -155,6 +155,30 @@ pwsh -NoProfile -File tools/live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30145 -
 ```
 
 [Stock acknowledgment implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp)
+
+## Live Rust virtual slot check
+
+On 2026-12-12 Windows Rust release `3eb4307` ran two GTA V Legacy
+3889 clients on direct loopback. The server used NAK, 13-bit IDs,
+`local_onesync_big = true`, `local_onesync_population = false` and
+`max_clients = 2`. Follow the [Lua gameplay setup](onesync-lua-gameplay.md#reproduce-with-two-windows-clients)
+and run the pair helper with the virtual slot expectation.
+
+```powershell
+pwsh -NoProfile -File tools/live_fivem_pair.ps1 -ServerAddress 127.0.0.1:30148 -ExpectedGameBuild 3889 -ExpectedSlotMode Big -VerifyLuaGameplay
+```
+
+Players 1 and 2 each received local slot 128 in `connectOK`, spawned,
+and saw each other after reentry. Both clients received their targeted
+reply and the broadcast. Player 2 reported isolation while in bucket 7.
+Both reported the entity, player and global state values for the same
+vehicle after reentry. The server logged vehicle 2 with owner 1, then
+`canceled` and `removed-canceled` for the rejected creation. Neither
+client nor the server emitted an unexpected gameplay marker.
+
+These observations agree with the saved FXServer 38781 big-mode NAK
+run above. The Rust session did not inject loss, measure remote slot
+indices, test distance culling or exercise larger live populations.
 
 ## Client dictionary
 
@@ -327,5 +351,8 @@ The constants and outcomes follow the
 Local checks exercise the two count buckets, byte accounting and a
 two-peer ENet session where the over-limit peer is the only one removed.
 The [live FXServer 38781 comparison](latent-resource-events.md#live-resource-event-comparison)
-matches the overflow reason and records a difference in delivered Lua
-callbacks during a burst. Limiter convar overrides remain open.
+recorded a difference in callback counts before the queue change.
+The [live Rust retest](latent-resource-events.md#live-queue-retest)
+matched both the disconnect reason and the 200 callbacks. The
+[local override tests](latent-resource-events.md#event-limits-and-lua-delivery)
+use separate counters per peer.

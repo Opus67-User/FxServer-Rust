@@ -1093,6 +1093,28 @@ The limiter
 test separately verifies independent packet-format budgets and strict
 mode. Use `cargo test --locked state_bag` to run the local checks.
 
+### Live state bag limit override
+
+On 2026-12-12 Windows Rust release `3eb4307` ran `onesync-state-bags`
+with two GTA V Legacy 3889 clients, fixed slots 128 and 127, 13-bit IDs
+and population disabled on loopback. All 19 server records matched the
+[saved trace](../tests/fixtures/onesync-state-bags/live_expected.log)
+in order, including ten callbacks. The clients exercised non-owner
+writes, transfer of ownership and deletion.
+
+After `STATE-BAG-PROBE|complete|state`, run these server commands once.
+
+```text
+set rateLimiter_stateBag_burst 10
+set rateLimiter_stateBag_rate 0
+statebag_probe_rate 100
+```
+
+The five-second report was `STATE-BAG-PROBE|rate-accepted|100|10`.
+Both players remained connected in `dynamic.json`. This override was
+tested on Rust only. Check the captured server log with
+`python -B tools/onesync_delivery.py state-soft state.log`.
+
 ## Reproduce with two Windows clients
 
 Prepare the OneSync dictionary using the pinned source instructions in

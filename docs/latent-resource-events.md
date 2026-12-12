@@ -19,14 +19,83 @@ incoming fragments and outgoing transfers. A disabled Lua call issues the
 compatibility warning. Transfer state belongs to the individual connection,
 so disconnecting also releases partial reassembly and outstanding sends.
 
-The local server caps the MessagePack payload at 1 MiB and the name at 1,024
-bytes. Each direction has up to 16 concurrent transfers and a byte budget of
-twice the maximum encoded event size per connection. Incoming fragments
-reserve space based on their declared count and release it on completion or
-expiry. A bounded cache tracks completed IDs for two minutes after the last
-acknowledgement. Outbound scheduling checks for at most 16 sends per connection
-every 20 ms. These are local transport limits. Stock's larger payloads,
-configurable pending limits, and exact high-rate pacing remain open.
+## Local transfer limits and pacing
+
+The server reads `sv_netEventReassemblyMaxPendingEvents` at player
+admission. The default is 100 incoming transfers. Both packet formats
+share this count. Zero rejects new transfers. Values from 1 through
+254 set a finite count. Invalid values fall back to 100 at startup
+and leave the previous setting unchanged at runtime.
+`sv_netEventReassemblyUnlimitedPendingEvents` disables the count limit
+for new connections. The local memory and cache limits remain active.
+See [target registration](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp#L442-L467).
+
+Each direction has a per-peer byte budget of twice the maximum encoded
+event size. The payload cap remains 1 MiB and the name cap is 1,024
+bytes. The outgoing queue holds up to 16 events per peer. Incoming
+fragments reserve space based on the fragment count and release it on
+completion or expiry. The receiver tracks up to 8,192 transfer IDs.
+Completed IDs expire after two minutes without another acknowledgment.
+
+V2 sends use the full 2,047-byte fragment size to calculate the interval
+in whole milliseconds, with a minimum of one millisecond. Each tick
+allows up to 100 ms of catch-up, 64 fragments per transfer and 1,024
+across peers on that transport. The scheduler rotates through peers
+and transfers when the budget runs out. At the end of a pass it waits
+250 ms before retrying unacknowledged fragments. The no-progress
+timeout is the greater of 120 seconds and four fragment intervals.
+See [pinned scheduling](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/EventReassemblyComponent.cpp#L550-L785).
+
+Run `cargo test --locked server::latent_events` for deterministic checks.
+With a simulated 10 ms gap between input fragments, legacy and V2
+delivered 1,048,576 bytes on the final fragment and withheld a payload
+one byte larger. With a 10,000,000 B/s request, the simulated V2 sender
+emitted 19, 64 and 1 fragments at 20, 120 and 140 ms, totaling 171,948
+bytes. It resumed at 392 ms after a tick at 390 ms. These are local
+scheduler tests. Stock allows larger packets and Rust only sends V2.
+A timed stock transfer and disconnect comparison remains open.
+
+## Event limits and Lua delivery
+
+The following live settings use the prefix `rateLimiter_` and the
+suffixes `_rate` and `_burst`. For example, `rateLimiter_netEvent_burst`
+sets the number of immediately available ordinary event tokens.
+Each peer has separate budgets for ordinary and completed latent events.
+
+| Setting family | Rate per second | Burst | Applies to |
+| --- | ---: | ---: | --- |
+| netEvent | 50 | 200 | Ordinary events and completed latent events |
+| netEventFlood | 75 | 300 | Events over the count limit |
+| netEventSize | 131072 | 393216 | Ordinary event name and payload bytes |
+| latentEventFlood | 150 | 175 | Incoming V2 data fragments |
+| latentEventAckAbuse | 100 | 200 | Unrecognized V2 acknowledgments |
+| latentEventAckAbuseFlood | 500 | 1000 | Excess unrecognized V2 acknowledgments |
+| stateBag | 75 | 125 | State bag writes |
+| stateBagFlood | 150 | 175 | Every state bag attempt |
+| stateBagSize | 131072 | 262144 | Accepted state bag bytes |
+
+Rust keeps a separate local legacy fragment budget of 150/s with a
+burst of 175. Only V2 writes enter the Lua state bag handler.
+See the pinned [ordinary event](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/ServerEventPacketHandler.cpp#L20-L54),
+[V2 fragment](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/ReassembledEventPacketHandler.cpp#L127-L183)
+and [state bag](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/StateBagPacketHandler.cpp#L201-L315)
+handlers.
+
+Run `cargo test --locked server::transport::tests::event_limits`.
+Three two-peer tests change the limits after admission, disable refill
+and send four distinct values. Lua observes values 1 and 2. Values 3
+and 4 are throttled. The fifth attempt disconnects only the sender.
+The observer delivers one value before and one after that disconnect.
+Each case checks four ordered Lua callbacks.
+
+A fourth test holds Lua processing until the sender disconnects after
+a 540-event burst. With the default burst sizes and refill disabled,
+the 64-entry queue delivered 64 callbacks. The 256-entry queue delivered
+200 callbacks before `playerDropped` with the expected overflow reason.
+This test controls the timing independently of the earlier live run.
+The shared queue can still fill during simultaneous bursts. Larger
+queued payloads can consume more memory. Fresh live comparisons with
+FXServer 38781 remain open.
 
 ## Verification
 
@@ -72,7 +141,55 @@ also includes the startup and completion markers.
   with `Reliable network event overflow.` Stock delivered 200 callbacks
   to Lua while Rust delivered 128 in each of two runs. Rust uses a bounded
   network-to-Lua queue in addition to the packet-rate budget. The
-  recorded Lua callback count measures delivery after queuing.
+  recorded Lua callback count predates the [queue change](#event-limits-and-lua-delivery).
+
+### Live queue retest
+
+On 2026-12-12 the Windows release build of `3eb4307` ran
+`onesync_network_events` on loopback with two GTA V Legacy 3889
+clients, population disabled, 13-bit IDs and fixed slots 128 and 127.
+The clients spawned and saw one another. All 12 normalized records
+matched the saved capture, including ten case results and the two
+markers. The 12,288-byte binary value was checked on upload, targeted
+download and both broadcast recipients.
+
+After completion, `network_probe_rate` sent 540 ordinary events with
+default limits. The Lua counter reported 200 after five seconds. The
+server drop callback and sender log reported
+`Reliable network event overflow.`. The roster count fell from two to
+one. The count and reason match the earlier FXServer 38781 observation.
+This was a new Rust run against saved evidence. The earlier 128-callback
+result still describes the old queue.
+
+For the override, start a fresh server and wait for
+`NETWORK-PROBE|complete|true` before entering these commands.
+
+```text
+set rateLimiter_netEvent_burst 10
+set rateLimiter_netEvent_rate 0
+set rateLimiter_netEventFlood_burst 600
+set rateLimiter_netEventFlood_rate 0
+network_probe_rate
+```
+
+Both override sessions matched all 12 baseline records. The first
+reported zero accepted events after five seconds. A fresh run reported
+ten. Both rosters still contained two players at measurement time.
+The fixture has no client marker for dispatch of the 540 sends, so
+the first count alone cannot identify where delivery stopped. Repeat
+with sender instrumentation before claiming reliable override behavior.
+
+Check one UTF-8 server log per run with the following commands.
+
+```sh
+python -B tools/onesync_delivery.py network-default default.log
+python -B tools/onesync_delivery.py network-soft override.log
+```
+
+The checker compares the network baseline as a multiset and the burst
+records in order. It rejects the zero count. After the soft result it
+allows one client exit or server quit marker. Check the roster separately
+before teardown. See also the [state bag override](onesync-lua-gameplay.md#live-state-bag-limit-override).
 
 Use `tests/network-event-probe.toml` for the fixture startup test.
 For the live run, enable local game and OneSync on Rust, supply the
