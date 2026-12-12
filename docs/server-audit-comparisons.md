@@ -41,6 +41,15 @@ outside the measured range.
 
 ## Signed providers and registration
 
+The local registration callback emits a structured trace on the
+`citizen-server-impl` channel when trace output is enabled. Its data contains
+`type = nucleus_connected` and the same HTTPS URL as the Lua event.
+[Stock notification](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerNucleusMock.cpp#L127-L145)
+and [Rust process logic](../src/scripting/lifecycle.rs) use a trailing slash.
+Run `cargo test --locked registration_dispatches_lua_callback_and_targeted_notices`
+to check the local provider, one exact trace payload, the Lua callback and notices.
+This fixture does not establish public registration or directory visibility.
+
 Run [audit_identity](../tests/fixtures/audit_identity/) with `sv_lan false`
 and public listing disabled. On the registered stock server, one signed
 client reached `playerConnecting`. The fixture observed license, Steam and

@@ -53,23 +53,54 @@ pub(crate) fn init() -> io::Result<()> {
 }
 
 pub(crate) fn script_event(resource: &str, payload: Value) {
-    let Some(output) = OUTPUT.get() else {
-        return;
-    };
+    if let Some(output) = OUTPUT.get() {
+        emit(
+            output,
+            "script_event",
+            json!({
+                "type": "script_structured_trace",
+                "payload": payload,
+                "resource": resource,
+            }),
+        );
+    }
+}
+
+pub(crate) fn nucleus_connected(url: &str) {
+    if let Some(output) = OUTPUT.get() {
+        emit(
+            output,
+            "nucleus_connected",
+            json!({
+                "type": "nucleus_connected",
+                "url": url,
+            }),
+        );
+    }
+}
+
+#[track_caller]
+fn emit(output: &SyncSender<Vec<u8>>, function: &str, data: Value) {
+    let source = std::panic::Location::caller();
     let record = json!({
         "channel": "citizen-server-impl",
-        "func": "script_event",
-        "file": file!(),
-        "line": line!(),
-        "data": {
-            "type": "script_structured_trace",
-            "payload": payload,
-            "resource": resource,
-        },
+        "func": function,
+        "file": source.file(),
+        "line": source.line(),
+        "data": data,
     });
     if let Ok(bytes) = serde_json::to_vec(&record)
         && bytes.len() <= MAX_RECORD_BYTES
     {
         let _ = output.try_send(bytes);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn capture() -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = sync_channel(QUEUE_CAPACITY);
+    OUTPUT
+        .set(sender)
+        .expect("only one process-wide trace listener");
+    receiver
 }
