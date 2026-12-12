@@ -24,7 +24,7 @@ def request(port, path, body=None, headers=None):
         connection.close()
 
 
-def probe(server, port, chat):
+def probe(server, port, chat, portable=False):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and server.poll() is None:
         try:
@@ -39,7 +39,8 @@ def probe(server, port, chat):
     if chat:
         expected.add("chat")
     resources = info["resources"]
-    if resources[:1] != ["hardcap"] or sorted(resources[1:]) != sorted(expected):
+    started = expected | {"monitor"} if portable else expected
+    if resources[:1] != ["hardcap"] or sorted(resources[1:]) != sorted(started):
         raise RuntimeError(f"Unexpected resources {info['resources']}")
     status = json.loads(request(port, "/dynamic.json"))
     if (status["gametype"], status["mapname"], status["sv_maxclients"]) != ("Freeroam", "fivem-map-hipster", "32"):
@@ -88,6 +89,11 @@ def main():
         for file in ("fxserver-rust.exe", "server.toml", "server.cfg", "run.cmd", "onesync-dictionary.bin"):
             shutil.copyfile(source / file, root / file)
         shutil.copytree(source / "resources", root / "resources")
+        portable = (source / "txAdmin.cmd").is_file()
+        if portable:
+            (root / "tools").mkdir()
+            shutil.copyfile(source / "tools/setup-server.ps1", root / "tools/setup-server.ps1")
+            shutil.copyfile(source / "vcruntime140.dll", root / "vcruntime140.dll")
         cfg = root / "server.cfg"
         configuration = cfg.read_text(encoding="utf-8")
         use_chat = "ensure chat" in configuration.splitlines()
@@ -114,7 +120,7 @@ end)
             creationflags=subprocess.CREATE_NO_WINDOW,
         ) as server:
             try:
-                probe(server, port, use_chat)
+                probe(server, port, use_chat, portable)
             finally:
                 commands = b"say setup-message\r\n" if use_chat else b""
                 output, _ = server.communicate(commands + b"quit setup-check\r\n", timeout=15)

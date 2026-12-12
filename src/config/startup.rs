@@ -181,7 +181,6 @@ pub(super) fn configure(
                 .context("startup command arguments must be UTF-8")
         })
         .collect::<Result<_>>()?;
-    let tokens: Vec<_> = tokens.into_iter().filter(|arg| !arg.is_empty()).collect();
     ensure!(
         tokens
             .first()
@@ -358,6 +357,7 @@ pub(crate) fn private_convar(name: &str) -> bool {
             "sv_tebexSecret",
             "steam_webApiKey",
             "rcon_password",
+            "txAdmin-luaComToken",
         ]
         .iter()
         .any(|entry| entry.eq_ignore_ascii_case(name))
@@ -695,6 +695,38 @@ mod tests {
         assert_eq!(config.max_clients(), 8);
         assert!(!config.use_system_chat());
         assert_eq!(config.startup_convars()["sv_hostname"], "CLI server");
+        Ok(())
+    }
+
+    #[test]
+    fn txadmin_child_hides_monitor_credentials() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut config = ServerConfig::default();
+        let args = [
+            "+set",
+            "sv_allowlistInstructions",
+            "",
+            "+sets",
+            "txAdmin-version",
+            "8.1.2",
+            "+set",
+            "txAdmin-luaComToken",
+            "test-token",
+            "+set",
+            "txAdminServerMode",
+            "true",
+        ]
+        .map(OsString::from);
+        configure(&mut config, &args, root.path())?;
+        let vars = config.startup_convars();
+        assert_eq!(vars["txadminservermode"], "true");
+        assert_eq!(vars["sv_allowlistinstructions"], "");
+        assert!(matches!(
+            config.startup_commands.as_slice(),
+            [StartupCommand::Set { name, value, .. }]
+                if name.eq_ignore_ascii_case("txadmin-version") && value == "8.1.2"
+        ));
+        assert!(!vars.contains_key("txadmin-luacomtoken"));
         Ok(())
     }
 }

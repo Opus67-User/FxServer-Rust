@@ -631,10 +631,18 @@ impl ServerConfig {
                 .context("cannot read the working directory")?
                 .canonicalize()
                 .context("cannot resolve the working directory")?;
-            let mut config = Self {
-                server_root: root.clone(),
-                resources_dir: root.join("resources"),
-                ..Self::default()
+            let toml = root.join("server.toml");
+            let tx_child = args.windows(3).any(|args| {
+                args[0] == "+set" && args[1] == "txAdminServerMode" && args[2] == "true"
+            });
+            let mut config = if tx_child && toml.try_exists()? {
+                Self::load(&toml)?
+            } else {
+                Self {
+                    server_root: root.clone(),
+                    resources_dir: root.join("resources"),
+                    ..Self::default()
+                }
             };
             startup::configure(&mut config, args, &root)?;
             return Ok(config);
