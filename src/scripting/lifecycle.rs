@@ -56,6 +56,7 @@ pub(super) struct ResourceLifecycle {
     notifications: RefCell<VecDeque<(&'static [u8], String)>>,
     resource_revision: Cell<u64>,
     managed: Option<crate::config::ManagedConfig>,
+    database_url: crate::config::DatabaseUrl,
     local_oxmysql: bool,
     node_executable: Option<std::path::PathBuf>,
     node_versions: BTreeMap<String, std::path::PathBuf>,
@@ -126,6 +127,7 @@ impl ScriptRuntime {
             notifications: RefCell::default(),
             resource_revision: Cell::default(),
             managed: config.managed.clone(),
+            database_url: config.database_url.clone(),
             local_oxmysql: config.local_oxmysql,
             node_executable: config.node_executable.clone(),
             node_versions: config.node_versions.clone(),
@@ -863,6 +865,12 @@ impl ResourceLifecycle {
         let state = Arc::clone(&self.state);
         let admission = Admission::new(self.local_onesync, &state, natives::supports_hash);
         for dependency in metadata.dependencies() {
+            if dependency == b"/assetpacks" {
+                ensure!(
+                    !resource.definition.root.join(".fxap").try_exists()?,
+                    "Encrypted asset packs require Cfx entitlement support"
+                );
+            }
             let Some(dependency) = admission
                 .dependency(dependency)
                 .map_err(anyhow::Error::msg)?
@@ -906,6 +914,7 @@ impl ResourceLifecycle {
                 .map(|default| super::node::Runtime {
                     default,
                     versions: &self.node_versions,
+                    database_url: self.database_url.0.as_deref(),
                 }),
             self.node_module_sha256.get(name).map(String::as_str),
             self.local_oxmysql,
@@ -1116,6 +1125,31 @@ mod tests {
         assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 2);
         runtime.tick(&crate::metrics::Metrics::default());
         assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn plain_assetpacks_start_but_protected_files_require_entitlement() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        for name in ["plain", "protected"] {
+            let resource = root.join(name);
+            std::fs::create_dir(&resource)?;
+            std::fs::write(
+                resource.join("fxmanifest.lua"),
+                "fx_version 'cerulean'\ngame 'gta5'\ndependency '/assetpacks'",
+            )?;
+        }
+        std::fs::write(root.join("protected/.fxap"), "")?;
+        let catalog = ResourceCatalog::discover(root)?;
+        let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;
+        runtime.lifecycle.start_one("plain", 0)?;
+        let error = runtime
+            .lifecycle
+            .start_one("protected", 0)
+            .err()
+            .context("unexpected protected start")?;
+        assert!(error.to_string().contains("entitlement"));
         Ok(())
     }
 

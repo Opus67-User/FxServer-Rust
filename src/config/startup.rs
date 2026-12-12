@@ -21,6 +21,8 @@ const MAX_EXEC_DEPTH: usize = 32;
 const MAX_COMMANDS: usize = 16_384;
 
 const EARLY_CONVARS: &[&str] = &[
+    "sv_filterrequestcontrol",
+    "sv_filterrequestcontrolsettletimer",
     "onesync",
     "onesync_enabled",
     "onesync_population",
@@ -159,6 +161,7 @@ impl ConsoleInput {
 
 enum Command {
     Exec(String),
+    Database(String),
     Action(StartupCommand),
 }
 
@@ -204,7 +207,9 @@ pub(super) fn configure(
             && let [name, value, tail @ ..] = remaining
         {
             let name = name.to_ascii_lowercase();
-            if name == "sv_playerstoken" {
+            if name == "mysql_connection_string" {
+                config.database_url.0 = Some((*value).to_owned());
+            } else if name == "sv_playerstoken" {
                 config.players_token = PlayersToken::new(value);
             } else if crate::metrics::Credentials::field(&name).is_some() {
                 config.convars.insert(name, (*value).to_owned());
@@ -251,6 +256,7 @@ pub(super) fn configure(
         &mut Vec::new(),
         &mut remaining,
         &mut replay,
+        &mut config.database_url,
     )?;
     early_pass(config, &commands, &files, &mut known);
     for action in &replay {
@@ -265,6 +271,39 @@ pub(super) fn configure(
                 config.udp_endpoints.push(parsed);
             }
         }
+    }
+    if config.external_profile {
+        let mode = config
+            .convars
+            .get("onesync")
+            .map(|s| s.to_ascii_lowercase());
+        config.local_onesync = !matches!(mode.as_deref(), Some("off" | "false" | "0"));
+        config.local_onesync_big = config.local_onesync
+            && (matches!(mode.as_deref(), Some("on" | "true" | "1"))
+                || config.max_clients() > super::MAX_LOCAL_ONESYNC_CLIENTS);
+        config.local_onesync_extended_ids = config.local_onesync_big;
+        config.local_onesync_population = config.local_onesync
+            && config
+                .convars
+                .get("onesync_population")
+                .is_none_or(|value| super::console_bool(value));
+        for address in config
+            .tcp_endpoints
+            .iter_mut()
+            .chain(&mut config.udp_endpoints)
+        {
+            if address.ip().is_unspecified() {
+                eprintln!("Portable preview limits wildcard endpoint {address} to loopback");
+                address.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+            }
+        }
+    }
+    if config.external_profile && config.database_url.0.is_some() {
+        config.local_oxmysql = true;
+        config
+            .node_module_sha256
+            .entry("oxmysql".into())
+            .or_insert_with(|| super::OXMYSQL_HASH.into());
     }
     config.startup_commands = replay;
     config.validate().context("invalid startup configuration")
@@ -350,6 +389,7 @@ fn early_convar(name: &str) -> bool {
 pub(crate) fn private_convar(name: &str) -> bool {
     crate::metrics::Credentials::field(name).is_some()
         || [
+            "mysql_connection_string",
             "sv_licensekey",
             "sv_licensekeytoken",
             "sv_playersToken",
@@ -367,7 +407,7 @@ fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
     fn exec_names(commands: &[Command]) -> impl Iterator<Item = &String> {
         commands.iter().filter_map(|command| match command {
             Command::Exec(name) => Some(name),
-            Command::Action(_) => None,
+            Command::Action(_) | Command::Database(_) => None,
         })
     }
 
@@ -442,11 +482,13 @@ fn expand<'a>(
     stack: &mut Vec<&'a Path>,
     remaining: &mut usize,
     replay: &mut Vec<StartupCommand>,
+    database: &mut super::DatabaseUrl,
 ) -> Result<()> {
     for command in commands {
         ensure!(*remaining > 0, "startup command limit exceeded");
         *remaining -= 1;
         match command {
+            Command::Database(url) => database.0 = Some(url.clone()),
             Command::Action(action) => replay.push(action.clone()),
             Command::Exec(name) => {
                 let Some(file) = &files[name] else {
@@ -462,7 +504,7 @@ fn expand<'a>(
                 );
                 ensure!(!stack.contains(&file.path.as_path()), "cyclic exec: {name}");
                 stack.push(&file.path);
-                expand(&file.commands, files, stack, remaining, replay)?;
+                expand(&file.commands, files, stack, remaining, replay, database)?;
                 stack.pop();
             }
         }
@@ -472,6 +514,11 @@ fn expand<'a>(
 
 fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command> {
     let lower = name.to_ascii_lowercase();
+    if let ("set", [key, url]) = (lower.as_str(), args)
+        && key.eq_ignore_ascii_case("mysql_connection_string")
+    {
+        return Some(Command::Database((*url).to_owned()));
+    }
     if let ("set", [name, value]) = (lower.as_str(), args)
         && name.eq_ignore_ascii_case("sv_playersToken")
     {
@@ -627,6 +674,49 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        fs::write(path.join("node.exe"), "")?;
+        fs::write(
+            path.join("server.cfg"),
+            "endpoint_add_tcp 0.0.0.0:30120\nendpoint_add_udp 0.0.0.0:30120\nsv_filterRequestControl 2\nexec sql.cfg\n",
+        )?;
+        fs::write(
+            path.join("sql.cfg"),
+            "set mysql_connection_string \"mysql://user:private_test@localhost/schema\"\n",
+        )?;
+        for mode in ["on", "legacy", "off"] {
+            let mut config = ServerConfig::default();
+            config.portable_profile(path, true);
+            configure(
+                &mut config,
+                &["+set", "onesync", mode, "+exec", "server.cfg"].map(OsString::from),
+                path,
+            )?;
+            assert_eq!(config.local_onesync, mode != "off");
+            assert_eq!(config.startup_convars()["onesync"], mode);
+            assert!(config.tcp_endpoints[0].ip().is_loopback());
+            assert!(config.udp_endpoints[0].ip().is_loopback());
+            assert!(config.local_oxmysql);
+            assert_eq!(config.json_decode_bytes["es_extended"], 1_200_000);
+            assert_eq!(
+                config.node_module_sha256["oxmysql"],
+                crate::config::OXMYSQL_HASH
+            );
+            assert!(!format!("{config:?}").contains("private_test"));
+            let state = StartupState::new(&config);
+            for command in &config.startup_commands {
+                assert!(command.apply(&state).is_none());
+            }
+            let state = StartupState::read(&state);
+            assert_eq!(state.text_convar("sv_filterRequestControl"), "2");
+            assert!(state.convar(b"mysql_connection_string").is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn resolves_cli_sets_before_cfg_and_ignores_private_convars() -> Result<()> {
