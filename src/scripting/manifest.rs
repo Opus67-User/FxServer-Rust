@@ -215,7 +215,7 @@ pub(super) fn script_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
 
 pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
     let path = relative_path(name)?;
-    if !name.contains(['*', '?']) && !name.contains(".lua") {
+    if !name.contains(['*', '?']) && !name.contains(".lua") && !super::managed::assembly(name) {
         return Err(Error::runtime(format!(
             "script {name:?} must be a .lua file"
         )));
