@@ -1448,7 +1448,38 @@ distinct integers written before the flush was checked after process
 termination and restart, yielding a checksum of 2,001,000. The updated
 Rust release passed the same restart sequence with its first phase run
 by the previous SQLite-based release. Power loss and live resource restart
-remain untested. Existing stock RocksDB files require a separate migration.
+remain untested.
+
+#### Stock KVP import
+
+Stop both servers. Copy the entire stock database directory containing
+`CURRENT`, including its logs, and back up the Rust destination. If Rust
+was interrupted with pending redo records, access KVP once in Rust and
+shut down cleanly before importing. From the repository root, run these
+commands with an isolated Python environment:
+
+```sh
+python -m pip install rocksdict==0.3.29
+python tools/import_stock_kvp.py <stock-copy> <rust-root>/db/<sv_kvsName>
+```
+
+The importer opens the copy read-only and copies each default-family
+`res:` key and its stored bytes into SQLite in one transaction. Other
+namespaces are skipped. Existing identical pairs are counted. A differing
+value for the same key aborts the transaction and leaves the existing
+store intact. The optional Python dependency is only used for import.
+
+On Windows, install the [probe](../tests/fixtures/stock-kvp-import) as
+both `import_alpha` and `import_beta`. On FXServer 38781 start both
+with `set kvp_import_seed 1`, then stop stock and copy its store.
+The first import inserted eight keys. Start both resources on Rust with
+the seed convar unset. Both Lua output records matched stock, including
+the distinct resource names read from the same key, bytes 128 and 255,
+integer -321, float 1.25, and all four prefix results in order. Stop
+Rust and repeat the import and readback. The second import inserted zero
+keys, found eight identical pairs and again matched both records. A
+conflict introduced after deleting the first key rolled back the attempted
+reinsertion and retained the seven destination keys.
 
 #### Live resource KVP lifecycle
 
