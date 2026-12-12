@@ -1,4 +1,5 @@
 #include <lua.h>
+#include <stdint.h>
 
 static int has_string_conversion(lua_State *state) {
     if (!lua_getmetatable(state, 1))
@@ -31,6 +32,46 @@ static int string_getter(lua_State *state) {
     if (lua_type(state, 1) == LUA_TSTRING && !has_string_conversion(state))
         return call_with_first_argument(state, lua_upvalueindex(2));
     return call_with_first_argument(state, lua_upvalueindex(1));
+}
+
+static int finish_numeric_getter(lua_State *state, int status, lua_KContext context) {
+    (void)state;
+    (void)status;
+    (void)context;
+    return 1;
+}
+
+static int numeric_getter(lua_State *state) {
+    lua_settop(state, 2);
+    if (lua_type(state, 1) == LUA_TSTRING && !has_string_conversion(state)) {
+        lua_Integer value;
+        if (lua_isinteger(state, 2)) {
+            value = lua_tointeger(state, 2);
+            if (value < INT32_MIN || value > INT32_MAX)
+                goto fallback;
+        } else if (lua_isboolean(state, 2) || lua_isnil(state, 2)) {
+            value = lua_toboolean(state, 2);
+        } else {
+            goto fallback;
+        }
+        lua_pushvalue(state, lua_upvalueindex(2));
+        lua_pushvalue(state, 1);
+        lua_pushinteger(state, value);
+        lua_call(state, 2, 1);
+        return 1;
+    }
+fallback:
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_insert(state, 1);
+    lua_callk(state, 2, 1, 0, finish_numeric_getter);
+    return 1;
+}
+
+int fxserver_new_numeric_getter(lua_State *state) {
+    lua_settop(state, 2);
+    lua_pushliteral(state, "__tostring");
+    lua_pushcclosure(state, numeric_getter, 3);
+    return 1;
 }
 
 int fxserver_new_cached_hash(lua_State *state) {

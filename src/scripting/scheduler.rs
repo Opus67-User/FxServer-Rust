@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeSet, HashMap},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -15,7 +15,8 @@ use super::{InstructionBudget, MAX_INSTRUCTIONS, instruction_hook, instruction_t
 #[derive(Default)]
 struct Pending {
     last_sequence: i64,
-    entries: BTreeMap<i64, Scheduled>,
+    entries: HashMap<i64, Scheduled>,
+    deadlines: BTreeSet<(Instant, i64, i64)>,
 }
 
 type Resume = Box<dyn Fn(&Thread) -> mlua::Result<MultiValue>>;
@@ -23,6 +24,7 @@ type Completion = Box<dyn FnOnce(mlua::Result<MultiValue>)>;
 
 struct Scheduled {
     id: i64,
+    sequence: i64,
     deadline: Option<Instant>,
     thread: Thread,
     resume: Option<Resume>,
@@ -64,17 +66,35 @@ impl Pending {
             .checked_add(1)
             .ok_or_else(|| Error::runtime("scheduler ID limit reached"))?;
         self.last_sequence = sequence;
+        entry.sequence = sequence;
         if entry.id == 0 {
             entry.id = sequence;
         }
+        if let Some(deadline) = entry.deadline {
+            self.deadlines.insert((deadline, sequence, entry.id));
+        }
         let id = entry.id;
-        self.entries.insert(sequence, entry);
+        self.entries.insert(id, entry);
         Ok(id)
     }
 
     fn remove(&mut self, id: i64) -> Option<Scheduled> {
-        let (&sequence, _) = self.entries.iter().find(|(_, entry)| entry.id == id)?;
-        self.entries.remove(&sequence)
+        let entry = self.entries.remove(&id)?;
+        if let Some(deadline) = entry.deadline {
+            self.deadlines.remove(&(deadline, entry.sequence, id));
+        }
+        Some(entry)
+    }
+
+    fn due(&self, now: Instant) -> Vec<(i64, i64)> {
+        let mut due: Vec<_> = self
+            .deadlines
+            .iter()
+            .take_while(|(deadline, ..)| *deadline <= now)
+            .map(|&(_, sequence, id)| (sequence, id))
+            .collect();
+        due.sort_unstable();
+        due
     }
 }
 
@@ -82,6 +102,7 @@ impl Scheduled {
     fn new(thread: Thread, deadline: Option<Instant>) -> Self {
         Self {
             id: 0,
+            sequence: 0,
             deadline,
             thread,
             resume: None,
@@ -241,18 +262,18 @@ end
 
 pub(super) fn next_deadline(lua: &Lua) -> Option<Instant> {
     let pending = lua.app_data_ref::<RefCell<Pending>>()?;
-    let pending = pending.borrow();
-    pending
-        .entries
-        .values()
-        .filter_map(|entry| entry.deadline)
-        .min()
+    pending.borrow().deadlines.first().map(|&(time, ..)| time)
 }
 
 pub(super) fn cancel_all(lua: &Lua) {
     if let Some(pending) = lua.app_data_ref::<RefCell<Pending>>() {
-        let entries = std::mem::take(&mut pending.borrow_mut().entries);
-        for (_, entry) in entries {
+        let mut entries: Vec<_> = {
+            let mut pending = pending.borrow_mut();
+            pending.deadlines.clear();
+            std::mem::take(&mut pending.entries).into_values().collect()
+        };
+        entries.sort_unstable_by_key(|entry| entry.sequence);
+        for entry in entries {
             entry.cancel();
         }
     }
@@ -271,23 +292,16 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
     let Some(budget) = lua.app_data_ref::<InstructionBudget>() else {
         return false;
     };
-    let due: Vec<_> = pending
-        .borrow()
-        .entries
-        .iter()
-        .filter_map(|(&sequence, entry)| {
-            entry
-                .deadline
-                .filter(|&deadline| deadline <= now)
-                .map(|_| sequence)
-        })
-        .collect();
-    let resumed = !due.is_empty() && budget.0.get() != 0;
-    for sequence in due {
+    if budget.0.get() == 0 {
+        return false;
+    }
+    let due = pending.borrow().due(now);
+    let resumed = !due.is_empty();
+    for (_, id) in due {
         if budget.0.get() == 0 {
             break;
         }
-        let entry = pending.borrow_mut().entries.remove(&sequence);
+        let entry = pending.borrow_mut().remove(id);
         if let Some(entry) = entry
             && let Err(error) = resume(lua, entry, now)
         {
@@ -369,6 +383,36 @@ Citizen.SetTimeout(0, function() steps[#steps + 1] = 'timeout' end)
             ["before wait", "timeout", "after wait"]
         );
         assert!(next_deadline(&lua).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn cancels_yielded_and_due_tasks_only_by_their_original_ids() -> Result<()> {
+        let lua = super::super::new_vm()?;
+        lua.globals().set("Citizen", lua.create_table()?)?;
+        register(&lua)?;
+        lua.load(
+            r#"
+local sleeper = CreateThread(function() Wait(20000) end)
+local victim
+SetTimeout(0, function()
+    assert(ClearTimeout(victim))
+    assert(not ClearTimeout(victim))
+    assert(not ClearTimeout(victim + 1))
+    assert(ClearTimeout(sleeper))
+    done = true
+end)
+victim = SetTimeout(0, function() ran = true end)
+"#,
+        )
+        .exec()?;
+        run_tick(&lua, "probe", Instant::now());
+        assert!(lua.globals().get::<bool>("done")?);
+        assert!(!lua.globals().get::<bool>("ran")?);
+        assert!(next_deadline(&lua).is_none());
+        let pending = lua.app_data_ref::<RefCell<Pending>>().unwrap();
+        assert!(pending.borrow().deadlines.is_empty());
+        assert!(pending.borrow().entries.is_empty());
         Ok(())
     }
 

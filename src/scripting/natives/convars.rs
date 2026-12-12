@@ -1,6 +1,6 @@
 use std::{rc::Rc, sync::Arc};
 
-use mlua::{Function, Lua, LuaString, Table, Value};
+use mlua::{Function, Lua, LuaString, Table, Value, ffi};
 
 use super::arguments::{c_string, scalar_argument, string_argument};
 use super::{convar_listeners::Listeners, references::References};
@@ -8,6 +8,10 @@ use crate::config::{ConvarMode, SharedStartupState, StartupState, console_decima
 
 const WINDOWS_DECIMAL_SIGNIFICAND_DIGITS: usize = 768;
 const WINDOWS_DECIMAL_EXPONENT_LIMIT: i32 = 5200;
+
+unsafe extern "C-unwind" {
+    fn fxserver_new_numeric_getter(state: *mut ffi::lua_State) -> std::ffi::c_int;
+}
 
 pub(super) struct FloatWordBindings {
     pub(super) direct: Function,
@@ -121,7 +125,7 @@ pub(super) fn register(
     let (get_string, get_int, get_bool, get_float, wrapped_float_word) = lua
         .load(
             r#"
-local get_string, get_int, get_bool, get_float, get_float_word, native_string, native_int, native_bool, native_float = ...
+local get_string, get_int, get_bool, get_float, get_float_word, native_string, native_int, native_bool, native_float, numeric = ...
 local fail = error
 
 local function wrap(getter, hash, convert_default)
@@ -135,9 +139,9 @@ local function wrap(getter, hash, convert_default)
 end
 
 return wrap(get_string, "000000006ccd2564", native_string),
-    wrap(get_int, "00000000935c0ab2", native_int),
-    wrap(get_bool, "000000007e8ebfe5", native_bool),
-    wrap(get_float, "00000000009e666d", native_float),
+    numeric(wrap(get_int, "00000000935c0ab2", native_int), get_int),
+    numeric(wrap(get_bool, "000000007e8ebfe5", native_bool), get_bool),
+    numeric(wrap(get_float, "00000000009e666d", native_float), get_float),
     wrap(get_float_word, "00000000009e666d", native_float)
 "#,
         )
@@ -152,6 +156,7 @@ return wrap(get_string, "000000006ccd2564", native_string),
             scalar_argument(lua, 0x935c_0ab2)?,
             scalar_argument(lua, 0x7e8e_bfe5)?,
             scalar_argument(lua, 0x009e_666d)?,
+            unsafe { lua.create_c_function(fxserver_new_numeric_getter)? },
         ))?;
 
     globals.raw_set("GetConvar", get_string)?;
@@ -658,8 +663,26 @@ assert(GetConvarInt("overflow", 5) == 5)
 assert(GetConvarInt("invalid", 5) == 5)
 assert(GetConvarInt("hex", 5) == 0)
 assert(GetConvarInt("missing", {__data = 0x100000001}) == 1)
+assert(GetConvarInt("missing", 0x100000001) == 1)
+assert(GetConvarInt("missing", -2147483648, {}) == -2147483648)
+assert(GetConvarInt("missing", true) == 1)
+assert(GetConvarInt("missing", "value") == 0x7fedcafe)
 assert(GetConvarInt("missing", 1.0) == 1065353216)
 assert(GetConvarInt("missing") == 0)
+local strings = getmetatable("")
+strings.__tostring = function() return "prefix" end
+local converted = GetConvarInt("missing", 5)
+strings.__tostring = nil
+assert(converted == -22)
+local thread = coroutine.create(function()
+    return GetConvarInt("missing", setmetatable({}, {
+        __data = function() return coroutine.yield(42) end
+    }))
+end)
+local ok, value = coroutine.resume(thread)
+assert(ok and value == 42)
+ok, value = coroutine.resume(thread, 99)
+assert(ok and value == 99 and coroutine.status(thread) == "dead")
 
 assert(GetConvarBool("yes", false) == 1)
 assert(GetConvarBool("no", true) == false)
