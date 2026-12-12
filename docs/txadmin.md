@@ -2,6 +2,22 @@
 
 ## Portable Windows preview
 
+Preview 2 replaces the PowerShell launch scripts with a Rust executable.
+If preview 1 fails with `UnauthorizedAccess` while loading `setup-server.ps1`,
+extract the new ZIP into a separate directory and use the new launchers.
+Keep existing resources and configuration backed up. No execution policy
+change is needed. The bootstrap uses the Windows copies of curl.exe and
+tar.exe, checks the pinned downloads and keeps existing resource files.
+The source build and packaging commands below are for maintainers.
+
+The Windows regression test ran both releases with the process environment
+`PSExecutionPolicyPreference=Restricted`. Preview 1 returned
+`UnauthorizedAccess`. Preview 2 started twice from an extracted path with
+spaces and reused the installed files on restart. The dashboard returned
+HTTP 200 and host status reported ONLINE with 32 slots. A separate copy
+preserved an edited spawnmanager script and rejected a corrupt dictionary
+without overwriting it. The ZIP contains no PowerShell scripts.
+
 Extract the entire release into a new writable directory. Run either
 `run.cmd` for direct play or `txAdmin.cmd` for the dashboard. The latter
 downloads the pinned stock Windows 38781 artifact once and checks its SHA-256

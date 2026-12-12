@@ -24,8 +24,6 @@ try {
     $stage = Join-Path $dest 'package'
     $files = @{
         'LICENSE' = 'LICENSE'
-        'tools/setup-server.ps1' = 'tools/setup-server.ps1'
-        'tools/portable/txadmin.ps1' = 'tools/txadmin.ps1'
         'tools/portable/run.cmd' = 'run.cmd'
         'tools/portable/txAdmin.cmd' = 'txAdmin.cmd'
         'tools/portable/README.txt' = 'README.txt'
@@ -44,6 +42,7 @@ try {
     [IO.File]::AppendAllText("$stage/server.toml", [Environment]::NewLine + "start_resources = ['monitor']" + [Environment]::NewLine)
     [IO.File]::Copy($crt.FullName, "$stage/vcruntime140.dll")
     [IO.File]::Copy((Join-Path $metadata.target_directory 'release/fxserver-rust.exe'), "$stage/fxserver-rust.exe")
+    [IO.File]::Copy((Join-Path $metadata.target_directory 'release/portable-setup.exe'), "$stage/portable-setup.exe")
     $notices = foreach ($pkg in $metadata.packages) {
         "$($pkg.name) $($pkg.version) - $($pkg.license) $($pkg.repository)"
         $folder = Split-Path -Parent $pkg.manifest_path

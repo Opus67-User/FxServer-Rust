@@ -1,5 +1,6 @@
 [package]
 name = "fxserver-rust"
+default-run = "fxserver-rust"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
