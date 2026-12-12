@@ -2,6 +2,58 @@
 
 ## Portable Windows preview
 
+### External server data in Preview 3
+
+Use a separate copy of trusted server data. Back up the database before
+starting framework code. In txAdmin select the folder containing server.cfg
+and resources. Both endpoints must use 127.0.0.1 and the same free port.
+The dashboard rejects wildcard addresses before launching the server.
+With no server.toml in that folder, the packaged child supplies local game,
+voice, the OneSync dictionary and a server-only monitor from the release.
+Select OneSync in txAdmin. Explicit off disables OneSync. The default is
+legacy for up to 55 slots. Larger profiles use big mode when enabled.
+An existing server.toml keeps control of the transport and resource paths.
+
+The dashboard launcher downloads the pinned Windows x64 Node 26.14.0
+executable and verifies its SHA-256 before launch. The child uses this
+runtime unless TOML specifies another. Only run trusted resources.
+[Node API limits](node-runtime.md) still apply. Use the reviewed
+[OxMySQL 2.14.4 release](local-mysql.md) and a local database.
+Set mysql_connection_string in a private CFG before starting oxmysql.
+Use a dedicated account. Never publish the CFG. Start oxmysql and ox_lib
+before dependent ESX scripts and inventory. Install each framework's schema
+and dependencies separately. The package does not include them.
+
+Unencrypted resources with the /assetpacks dependency can enter the normal
+resource pipeline. Protected .fxap resources require Cfx entitlement
+support and cannot be loaded by this preview.
+
+### External profile verification
+
+A separate directory with spaces, server.cfg and resources, without a TOML
+file, ran under txAdmin 8.1.2 on Windows. The test used matching loopback
+endpoints on 30197, 32 slots, legacy OneSync, sv_filterRequestControl 2
+and inventory:framework esx. Import es_extended.sql in a disposable local
+MySQL 8.4.13 database and install the vehicle and license schemas needed by
+the inventory bridge. The test used minimal owned_vehicles and licenses
+tables and restarted after ESX migrations. The test CFG allowed command.add_ace
+for the trusted ox_lib and es_extended resources before they started.
+Review those permissions for your own installation. The launcher grants none.
+
+Start oxmysql 2.14.4, ox_lib 3.36.4, esx_lib, es_extended 1.16.3 and
+ox_inventory 2.48.2. The test added a JavaScript log marker at dist/dummy.js
+to ox_lib to exercise the older manifest pattern. A separate resource with
+/onesync and /assetpacks dependencies loaded a JS marker and a Lua probe.
+The probe read the ESX shared object, checked the filter value and verified
+that the connection string was private. SELECT 40 + 2 returned 42 with
+both URL and semicolon CFG formats. After schema setup and restart the
+unemployed job and water item exports returned tables. ESX initialized,
+inventory reported 218 items and txAdmin reported ONLINE. ESX used its
+direct export fallback for inventory. Node reported an experimental network
+permission warning. No original private server pack or game client was used.
+
+### Earlier previews
+
 Preview 2 replaces the PowerShell launch scripts with a Rust executable.
 If preview 1 fails with `UnauthorizedAccess` while loading `setup-server.ps1`,
 extract the new ZIP into a separate directory and use the new launchers.
