@@ -95,7 +95,7 @@ claiming an item.
 ### Network events and voice
 
 - [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. V2 forwarding matched the tested convars, administrative blocking and per-entity request-control scenarios with admitted peers. The clear-ped-tasks event matched Lua arguments, forwarding and cancellation. Verify further callbacks and real GTA client effects. [Game-event verification](docs/onesync-game-events.md)
-- [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Channel membership and proximity-setting readback matched. Verify UDP media, audible proximity, whispers, listeners, and external voice-server coexistence. [Two-client voice evidence](docs/local-mumble-voice.md#embedded-client-transport) · [Voice server natives][upstream-voice]
+- [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Both Rust clients negotiated UDP. All five stored transport observations matched. Compare audible proximity, whisper and listener playback, fallback timing under loss and external voice-server coexistence. [Two-client voice evidence](docs/local-mumble-voice.md#embedded-client-transport) · [Voice server natives][upstream-voice]
 
 ## Script HTTP, public status, and diagnostics
 

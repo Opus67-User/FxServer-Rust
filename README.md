@@ -88,8 +88,12 @@ See the [driving probe and results](docs/local-onesync.md#vehicle-control-and-we
 The [Lua gameplay probe](docs/onesync-lua-gameplay.md) verifies client/server events,
 vehicle creation, routing buckets and server-written state bags with two clients.
 See [event limits and delivery](docs/latent-resource-events.md#event-limits-and-lua-delivery) for rate settings, pending transfers and local burst results.
-Set `local_voice = true` to enable the experimental loopback Mumble voice
-listener. [Configuration and automated checks](docs/local-mumble-voice.md)
+
+The Windows starter enables [local Mumble voice](docs/local-mumble-voice.md)
+on the game port, with encrypted UDP and a TLS fallback. For other local
+presets set `local_game = true` and `local_voice = true`. Two GTA V Legacy
+3889 clients negotiated UDP. The [Opus check](docs/mumble-audio-test.md)
+decoded test tones in both directions over each transport.
 
 ### Run with Cargo
 

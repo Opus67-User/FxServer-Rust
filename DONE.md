@@ -221,6 +221,8 @@ claiming an item.
 
 ### Network events and voice
 
+- [x] Relay encrypted Mumble UDP voice and tunneled Opus on the game port with channel listeners, direct targets and nonce recovery. Both GTA V Legacy 3889 clients switched to UDP. [Five saved stock observations matched](docs/local-mumble-voice.md#embedded-client-transport) · [100 decoded Opus packets](docs/mumble-audio-test.md)
+
 - [x] Run opt-in local TLS Mumble control and tunneled channel audio for admitted players. Verify channels, mute changes, and reconnect cleanup. [Local voice evidence](docs/local-mumble-voice.md)
 
 - [x] Compare registered client and server Lua events with Windows FXServer 38781 and two 3889 clients. Six cases matched for MessagePack, sender and recipient selection, registration, and ordering. The rate trial matched the disconnect reason and exposed a difference in Lua callback delivery. [Live event comparison](docs/latent-resource-events.md#live-resource-event-comparison)

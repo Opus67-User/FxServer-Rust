@@ -22,28 +22,60 @@ Channels created by Lua survive the departure of their users. An embedded
 client can create a temporary `Game Channel N`, which is removed after its
 last user leaves.
 
-Opus packets sent through the Mumble TCP tunnel are forwarded within the
-sender's voice channel or returned to the sender for a loopback target.
-The server inserts the authenticated Mumble session ID before relaying
-audio and honors mute and self-deafen state. It limits incoming control
-frames to 8 KiB, individual voice packets to 1 KiB, and tunneled audio to
-72,000 bits per second per sender.
+## Media transport
+
+The [Windows starter configuration](../tools/server-data/server.toml)
+enables voice. Other local presets can enable it explicitly. The embedded
+client negotiates a session key and separate nonces over TLS. Its UDP
+socket uses the same server port as discovery and game traffic. The first
+authenticated datagram establishes the voice endpoint for that session.
+Unknown traffic continues through normal discovery and ENet processing.
+The server echoes encrypted pings and reports the count of accepted UDP
+packets in its TLS ping replies.
+
+Receivers can use different transports. Each receives UDP after a valid
+datagram, or the TLS tunnel before that, after five seconds without valid
+UDP, after sending tunneled voice, or when the UDP write fails. The
+five-second idle fallback is local policy. TLS also handles nonce
+resynchronization in either direction. UDP and TLS share a per-sender
+audio budget of 72,000 bits per second. Control frames are limited to
+8 KiB. UDP datagrams, including their four-byte header, and incoming
+tunneled voice payloads are each limited to 1 KiB.
+
+The [packet codec](../src/server/voice/crypt.rs) uses the legacy Mumble
+AES-OCB2 format with a three-byte tag and accepts reordered packets up
+to 29 positions behind the latest authenticated packet. Its reserved
+block handling follows [Mumble's OCB2 implementation](https://github.com/mumble-voip/mumble/blob/master/src/crypto/CryptStateOCB2.cpp).
+For a penultimate block starting with fifteen zero bytes, encryption
+flips a bit in that block. Decryption rejects reserved final blocks.
+These safeguards differ from the older pinned implementation. Local
+roster matching and the loopback restriction still apply.
+
+## Routing
+
+The [relay](../src/server/voice/routing.rs) inserts the sender's Mumble
+session ID. Normal speech reaches other users of the channel and its
+listeners. Targets 1 through 30 select sessions or channels, with one
+copy per receiver even when targets overlap. Replacing a target with an
+empty list clears it. Target 31 echoes only to the sender. Muted senders
+and self-deafened recipients are excluded. Disconnects remove the
+departing session from other users' targets.
 
 The embedded client appends three position floats and a sending distance to
 each Opus frame. Rust accepts that 16-byte suffix, the older three-float
-12-byte suffix, and frames without positions. The relay preserves the bytes
-for the receiver.
-[Pinned Opus framing](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-mumble/src/MumbleAudioInput.cpp#L404-L448)
-
-The local server sends the legacy crypt setup and reports zero UDP packets
-in ping responses so a compatible client can select TCP fallback. The
-stock build also transports encrypted UDP media and has voice targets,
-channel listeners, and proximity controls. Those paths and the embedded
-client's fallback timing require a live comparison. The local server's
-exact game-roster name/IP check and loopback restriction are stricter than
-the stock net-ID check.
+12-byte suffix, and frames without positions. The relay preserves position
+for loopback or matching plugin contexts and removes it for other listeners.
+The receiving client applies the spatial attenuation.
+[Pinned Opus framing](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-mumble/src/MumbleAudioInput.cpp#L404-L448) ·
+[Pinned voice relay](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/client.cpp#L810-L1033)
 
 ## Verification
+
+Run `cargo test --locked --bin fxserver-rust server::voice` for the
+codec, shared game socket, mixed UDP and TLS routing, nonce recovery,
+mute, replay rejection and channel tests. The optional
+[two-client audio test](mumble-audio-test.md) checks independent Opus
+encoding and decoding over both transports.
 
 `cargo test --locked multiplexes_http_and_tunnels_voice_for_admitted_players`
 runs a normal Lua resource with admitted local game-roster entries. Two
@@ -63,8 +95,7 @@ that validity interval. Two clients reported successful Mumble connection
 and membership in channel 450 on both Rust and Windows FXServer 38781,
 for four matching records. The stock client log also showed the switch
 to UDP. Local HTTP multiplexing and tunneled audio pass the TLS regression
-test. Voice media, proximity, whispers, listeners, and external voice
-coexistence remain open.
+test. The transport retest below covers encrypted UDP negotiation.
 
 For the connection check, start the resource with `local_game = true`
 and `local_voice = true` on Rust. For Windows FXServer 38781, use the
@@ -97,11 +128,22 @@ UDP disabled and switches after successful UDP traffic in both directions.
 [Rust transport records](../tests/fixtures/onesync_voice_transport/rust.log) ·
 [Pinned client transport](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-mumble/src/MumbleClient.cpp#L935-L965)
 
-The proximity getter checks the client setting. A transport-mode message
-checks the Mumble client's negotiation. Measuring delivery requires a
-controlled audio source and an independent receiving client. The
-Rust-only TLS regression uses synthetic Opus packets and verifies receipt
-in the same channel, isolation after changing channels, and server mute.
+On 2026-12-12, a release build with the voice implementation from
+`bc505c224` ran the Windows starter resources, local system chat and
+`voice_probe` on port 30128. The primary GTA V Legacy 3889 process
+reconnected from an earlier session. The second started with
+`-cl2 -b3889`. Both joined channel 450, reported 450 for their peer,
+read back 15 m and logged a switch to UDP. The
+[new Rust capture](../tests/fixtures/onesync_voice_transport/rust-udp.log)
+contains all five saved stock observations plus one UDP switch for
+the second client. The earlier capture remains available above.
+The stock log was reused. No new stock run was made.
+
+The proximity getter measures the client setting. The mode messages
+verify bidirectional UDP negotiation. The separate audio tests decoded
+100 synthetic packets across two transports. Live microphone playback,
+distance attenuation, live whisper and listener playback, and external
+voice-server coexistence still need direct comparison.
 
 Pinned references [server transport](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/server.cpp),
 [legacy message declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/Mumble.proto),
