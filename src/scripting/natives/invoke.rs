@@ -682,7 +682,7 @@ fn invoker_chunk(lua: &Lua) -> mlua::Result<Function> {
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
-    direct_bindings: &Table,
+    direct_bindings: &[(i64, Function)],
     float_word: FloatWordBindings,
     raw_bindings: &[(i64, Function)],
 ) -> mlua::Result<()> {
@@ -692,7 +692,7 @@ pub(super) fn register(
     let natives = lua.create_table_with_capacity(0, count)?;
     let signatures = lua.create_table_with_capacity(0, count)?;
     let mut layouts = HashMap::new();
-    let fast = lua.create_table()?;
+    let fast = lua.create_table_with_capacity(0, count)?;
     let markers = lua.create_sequence_from(
         (0..7)
             .map(|_| lua.create_userdata(ResultMarker))
@@ -706,7 +706,7 @@ pub(super) fn register(
         } else {
             globals.raw_get::<Function>(name)?
         };
-        let direct = direct_bindings.raw_get::<Option<Function>>(hash)?;
+        let direct = direct_bindings.iter().find(|(key, _)| *key == hash);
         let shape = match argument_types {
             "" => Some(0),
             "s" => Some(1),
@@ -721,9 +721,9 @@ pub(super) fn register(
             _ => None,
         };
         if let (Some(shape), Some(result)) = (shape, result) {
-            let handler = direct.unwrap_or_else(|| binding.clone());
+            let handler = direct.map_or(&binding, |(_, function)| function);
             let key = hash * 32 + shape;
-            fast.raw_set(key + result, &handler)?;
+            fast.raw_set(key + result, handler)?;
             if result_type == "float_bits" {
                 fast.raw_set(key, &float_word.direct)?;
                 fast.raw_set(key + 24, &float_word.direct)?;

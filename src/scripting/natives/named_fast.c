@@ -28,16 +28,53 @@ static int cached_hash(lua_State *state) {
     return call_with_first_argument(state, lua_upvalueindex(1));
 }
 
-static int string_getter(lua_State *state) {
+static int single_string_getter(lua_State *state) {
     if (lua_type(state, 1) == LUA_TSTRING && !has_string_conversion(state))
         return call_with_first_argument(state, lua_upvalueindex(2));
     return call_with_first_argument(state, lua_upvalueindex(1));
 }
 
-static int finish_numeric_getter(lua_State *state, int status, lua_KContext context) {
+static int finish_getter(lua_State *state, int status, lua_KContext context) {
     (void)state;
     (void)status;
     (void)context;
+    return 1;
+}
+
+static int string_getter(lua_State *state) {
+    const int count = (int)lua_tointeger(state, lua_upvalueindex(4));
+    lua_settop(state, count);
+    int direct = lua_type(state, 1) == LUA_TSTRING &&
+        lua_type(state, 2) == LUA_TSTRING &&
+        !has_string_conversion(state);
+    if (direct && count == 3) {
+        direct = lua_isinteger(state, 3) &&
+            lua_tointeger(state, 3) >= INT32_MIN && lua_tointeger(state, 3) <= INT32_MAX;
+    }
+    lua_pushvalue(state, lua_upvalueindex(direct ? 2 : 1));
+    lua_insert(state, 1);
+    lua_callk(state, count, 1, 0, finish_getter);
+    return 1;
+}
+
+static int resource_state(lua_State *state) {
+    if (lua_type(state, 1) == LUA_TSTRING &&
+        lua_rawequal(state, 1, lua_upvalueindex(2)) && !has_string_conversion(state)) {
+        lua_rawgeti(state, lua_upvalueindex(4), 1);
+        return 1;
+    }
+    lua_settop(state, 1);
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_insert(state, 1);
+    lua_callk(state, 1, 1, 0, finish_getter);
+    return 1;
+}
+
+int fxserver_new_resource_state(lua_State *state) {
+    lua_settop(state, 3);
+    lua_pushliteral(state, "__tostring");
+    lua_insert(state, 3);
+    lua_pushcclosure(state, resource_state, 4);
     return 1;
 }
 
@@ -63,7 +100,7 @@ static int numeric_getter(lua_State *state) {
 fallback:
     lua_pushvalue(state, lua_upvalueindex(1));
     lua_insert(state, 1);
-    lua_callk(state, 2, 1, 0, finish_numeric_getter);
+    lua_callk(state, 2, 1, 0, finish_getter);
     return 1;
 }
 
@@ -82,8 +119,14 @@ int fxserver_new_cached_hash(lua_State *state) {
 }
 
 int fxserver_new_string_getter(lua_State *state) {
+    const lua_Integer count = lua_tointeger(state, 3);
     lua_settop(state, 2);
     lua_pushliteral(state, "__tostring");
-    lua_pushcclosure(state, string_getter, 3);
+    if (count == 2 || count == 3) {
+        lua_pushinteger(state, count);
+        lua_pushcclosure(state, string_getter, 4);
+    } else {
+        lua_pushcclosure(state, single_string_getter, 3);
+    }
     return 1;
 }

@@ -14,7 +14,7 @@ use crate::{
     scripting::{MAX_LUA_MEMORY, ScriptResources},
 };
 
-use super::arguments::{c_string, scalar_argument, string_argument};
+use super::arguments::{c_string, scalar_argument, string_argument, string_getter};
 
 pub(super) const REGISTER_ASSET: i64 = 0x9862_b266;
 
@@ -180,7 +180,7 @@ return named, raw
     let bindings = lua
         .load(
             r#"
-local exists, count, metadata, get_path, load_file, save_file, str, metadata_index, data_length = ...
+local exists, count, metadata, get_path, load_file, save_file, str, metadata_index, data_length, strings = ...
 local fail = error
 
 local function check(value, hash, index)
@@ -190,31 +190,31 @@ local function check(value, hash, index)
 end
 
 return {
-    GetNumResourceMetadata = function(name, key)
+    GetNumResourceMetadata = strings(function(name, key)
         name, key = str(name), str(key)
         check(name, "000000000776e864", 0)
         if key == nil and not exists(name) then return 0 end
         check(key, "000000000776e864", 1)
         return count(name, key)
-    end,
-    GetResourceMetadata = function(name, key, index)
+    end, count, 2),
+    GetResourceMetadata = strings(function(name, key, index)
         name, key, index = str(name), str(key), metadata_index(index)
         check(name, "00000000964bab1d", 0)
         if key == nil and not exists(name) then return nil end
         check(key, "00000000964bab1d", 1)
         return metadata(name, key, index)
-    end,
-    GetResourcePath = function(name)
+    end, metadata, 3),
+    GetResourcePath = strings(function(name)
         name = str(name)
         check(name, "0000000061dcf017", 0)
         return get_path(name)
-    end,
-    LoadResourceFile = function(name, path)
+    end, get_path, 1),
+    LoadResourceFile = strings(function(name, path)
         name, path = str(name), str(path)
         check(path, "0000000076a9ee1f", 1)
         check(name, "0000000076a9ee1f", 0)
         return load_file(name, path)
-    end,
+    end, load_file, 2),
     SaveResourceFile = function(name, path, data, length)
         name, path, data, length = str(name), str(path), str(data), data_length(length)
         check(name, "00000000a09e7e7b", 0)
@@ -238,6 +238,7 @@ return {
             string_argument(lua)?,
             scalar_argument(lua, 0x964b_ab1d)?,
             scalar_argument(lua, 0xa09e_7e7b)?,
+            string_getter(lua)?,
         ))?;
     for entry in bindings.pairs::<LuaString, Function>() {
         let (name, function) = entry?;
@@ -356,6 +357,19 @@ assert(GetNumResourceMetadata(current, "tag") == 3)
 assert(GetNumResourceMetadata(current, "TAG") == 0)
 assert(GetNumResourceMetadata("unknown", nil) == 0)
 assert(GetResourceMetadata(current, "tag", 0) == "one")
+assert(GetResourceMetadata(current, "tag", 0x100000001) == "two")
+assert(GetResourceMetadata(current, "tag", {__data = 2}) == "three")
+assert(select('#', GetResourceMetadata(current, "tag", 3, "extra")) == 1)
+local strings = getmetatable("")
+strings.__tostring = function(value)
+    if value == current then return "unknown" end
+    return value
+end
+local redirected = GetResourceState(current)
+local missing = GetResourceMetadata(current, "tag", 0)
+strings.__tostring = nil
+assert(redirected == "missing" and missing == nil)
+assert(GetResourceState(current) == "starting")
 assert(GetResourceMetadata("probe_alias", "tag", 2) == "three")
 assert(GetResourceMetadata(current, "tag", -1) == nil)
 assert(GetResourceMetadata(current, "tag", 3) == nil)

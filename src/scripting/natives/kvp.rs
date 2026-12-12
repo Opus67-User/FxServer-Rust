@@ -10,17 +10,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use mlua::{Function, Lua, LuaString, Table, Value, ffi};
+use mlua::{Function, Lua, LuaString, Table, Value};
 use rusqlite::{Connection, params, types::ValueRef};
 
-use super::arguments::{c_string, scalar_argument, string_argument};
+use super::arguments::{c_string, scalar_argument, string_argument, string_getter};
 use crate::config::{SharedStartupState, StartupState};
 
 use journal::Journal;
-
-unsafe extern "C-unwind" {
-    fn fxserver_new_string_getter(state: *mut ffi::lua_State) -> std::ffi::c_int;
-}
 
 const UPSERT: &str = "INSERT INTO kvp (key, value) VALUES (?1, ?2)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value";
@@ -761,9 +757,7 @@ pub(super) fn register(
         ),
         ("native_find_int", scalar_argument(lua, 0xbd7b_ebc5)?),
         ("native_end_find_int", scalar_argument(lua, 0xb321_0203)?),
-        ("make_string_getter", unsafe {
-            lua.create_c_function(fxserver_new_string_getter)?
-        }),
+        ("make_string_getter", string_getter(lua)?),
     ])?;
     let (set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush) = lua.load(
         r#"

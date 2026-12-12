@@ -1,4 +1,12 @@
-use mlua::{Function, Lua, Table, Value};
+use mlua::{Function, Lua, Table, Value, ffi};
+
+unsafe extern "C-unwind" {
+    fn fxserver_new_string_getter(state: *mut ffi::lua_State) -> std::ffi::c_int;
+}
+
+pub(super) fn string_getter(lua: &Lua) -> mlua::Result<Function> {
+    unsafe { lua.create_c_function(fxserver_new_string_getter) }
+}
 
 fn argument_factory(
     lua: &Lua,
@@ -26,9 +34,8 @@ end
 "#,
         )
         .set_name(name)
-        .into_function()
-    })?
-    .call(())
+        .call(())
+    })
 }
 
 pub(super) fn c_string(bytes: &[u8]) -> &[u8] {

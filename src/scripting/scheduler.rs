@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -17,6 +17,7 @@ struct Pending {
     last_sequence: i64,
     entries: HashMap<i64, Scheduled>,
     deadlines: BTreeSet<(Instant, i64, i64)>,
+    next_tick: VecDeque<(Instant, i64, i64)>,
 }
 
 type Resume = Box<dyn Fn(&Thread) -> mlua::Result<MultiValue>>;
@@ -60,7 +61,7 @@ impl Awaited {
 }
 
 impl Pending {
-    fn enqueue(&mut self, mut entry: Scheduled) -> mlua::Result<i64> {
+    fn enqueue(&mut self, mut entry: Scheduled, immediate: bool) -> mlua::Result<i64> {
         let sequence = self
             .last_sequence
             .checked_add(1)
@@ -71,7 +72,12 @@ impl Pending {
             entry.id = sequence;
         }
         if let Some(deadline) = entry.deadline {
-            self.deadlines.insert((deadline, sequence, entry.id));
+            let key = (deadline, sequence, entry.id);
+            if immediate && self.next_tick.back().is_none_or(|last| *last < key) {
+                self.next_tick.push_back(key);
+            } else {
+                self.deadlines.insert(key);
+            }
         }
         let id = entry.id;
         self.entries.insert(id, entry);
@@ -81,19 +87,37 @@ impl Pending {
     fn remove(&mut self, id: i64) -> Option<Scheduled> {
         let entry = self.entries.remove(&id)?;
         if let Some(deadline) = entry.deadline {
-            self.deadlines.remove(&(deadline, entry.sequence, id));
+            let key = (deadline, entry.sequence, id);
+            if self.next_tick.front() == Some(&key) {
+                self.next_tick.pop_front();
+            } else if !self.deadlines.remove(&key) {
+                let index = self.next_tick.binary_search(&key).expect("queued wakeup");
+                self.next_tick.remove(index);
+            }
         }
         Some(entry)
     }
 
     fn due(&self, now: Instant) -> Vec<(i64, i64)> {
         let mut due: Vec<_> = self
-            .deadlines
+            .next_tick
             .iter()
             .take_while(|(deadline, ..)| *deadline <= now)
             .map(|&(_, sequence, id)| (sequence, id))
             .collect();
-        due.sort_unstable();
+        if self
+            .deadlines
+            .first()
+            .is_some_and(|&(time, ..)| time <= now)
+        {
+            due.extend(
+                self.deadlines
+                    .iter()
+                    .take_while(|(deadline, ..)| *deadline <= now)
+                    .map(|&(_, sequence, id)| (sequence, id)),
+            );
+            due.sort_unstable();
+        }
         due
     }
 }
@@ -134,8 +158,8 @@ fn wake_time(now: Instant, delay: i64) -> Option<Instant> {
     now.checked_add(Duration::from_millis(delay.max(0) as u64))
 }
 
-fn resume_deadline(now: Instant, values: &MultiValue) -> mlua::Result<Instant> {
-    let delay = match values.back() {
+fn resume_deadline(now: Instant, value: Option<&Value>) -> mlua::Result<Instant> {
+    let delay = match value {
         Some(Value::Integer(delay)) => *delay,
         Some(Value::Number(delay)) => *delay as i64,
         Some(Value::Nil) | None => 0,
@@ -150,11 +174,11 @@ pub(super) fn new_thread(lua: &Lua, callback: Function) -> mlua::Result<Thread> 
     Ok(task)
 }
 
-fn enqueue(lua: &Lua, entry: Scheduled) -> mlua::Result<i64> {
+fn enqueue(lua: &Lua, entry: Scheduled, immediate: bool) -> mlua::Result<i64> {
     lua.app_data_ref::<RefCell<Pending>>()
         .expect("scheduler")
         .borrow_mut()
-        .enqueue(entry)
+        .enqueue(entry, immediate)
 }
 
 fn schedule(lua: &Lua, callback: Function, delay: i32) -> mlua::Result<i64> {
@@ -163,11 +187,12 @@ fn schedule(lua: &Lua, callback: Function, delay: i32) -> mlua::Result<i64> {
     enqueue(
         lua,
         Scheduled::new(new_thread(lua, callback)?, Some(deadline)),
+        false,
     )
 }
 
-fn defer(lua: &Lua, mut entry: Scheduled, values: &MultiValue, now: Instant) -> mlua::Result<()> {
-    if let Some(Value::UserData(value)) = values.back()
+fn defer(lua: &Lua, mut entry: Scheduled, value: Option<&Value>, now: Instant) -> mlua::Result<()> {
+    if let Some(Value::UserData(value)) = value
         && let Ok(awaited) = value.borrow::<Awaited>()
     {
         let mut waiter = awaited.0.borrow_mut();
@@ -178,17 +203,18 @@ fn defer(lua: &Lua, mut entry: Scheduled, values: &MultiValue, now: Instant) -> 
             )));
         }
         entry.deadline = None;
-        let id = enqueue(lua, entry)?;
+        let id = enqueue(lua, entry, false)?;
         *waiter = Some(WaitingThread {
             owner: lua.weak(),
             id,
         });
     } else {
-        match resume_deadline(now, values) {
+        match resume_deadline(now, value) {
             Ok(deadline) => entry.deadline = Some(deadline),
             Err(error) => return entry.finish(Err(error)),
         }
-        enqueue(lua, entry)?;
+        let immediate = entry.deadline == Some(now);
+        enqueue(lua, entry, immediate)?;
     }
     Ok(())
 }
@@ -203,14 +229,19 @@ pub(super) fn schedule_resume(
     let mut entry = Scheduled::new(thread, None);
     entry.resume = Some(Box::new(on_resume));
     entry.complete = Some(Box::new(on_done));
-    defer(lua, entry, &first_values, Instant::now())
+    defer(lua, entry, first_values.back(), Instant::now())
 }
 
 pub(super) fn run_immediate(lua: &Lua, callback: Function) -> mlua::Result<()> {
     let thread = new_thread(lua, callback)?;
-    let values = thread.resume::<MultiValue>(())?;
+    let value = thread.resume::<Value>(())?;
     if thread.status() == ThreadStatus::Resumable {
-        defer(lua, Scheduled::new(thread, None), &values, Instant::now())?;
+        defer(
+            lua,
+            Scheduled::new(thread, None),
+            Some(&value),
+            Instant::now(),
+        )?;
     }
     Ok(())
 }
@@ -262,7 +293,14 @@ end
 
 pub(super) fn next_deadline(lua: &Lua) -> Option<Instant> {
     let pending = lua.app_data_ref::<RefCell<Pending>>()?;
-    pending.borrow().deadlines.first().map(|&(time, ..)| time)
+    let pending = pending.borrow();
+    pending
+        .deadlines
+        .first()
+        .into_iter()
+        .chain(pending.next_tick.front())
+        .min()
+        .map(|&(time, ..)| time)
 }
 
 pub(super) fn cancel_all(lua: &Lua) {
@@ -270,6 +308,7 @@ pub(super) fn cancel_all(lua: &Lua) {
         let mut entries: Vec<_> = {
             let mut pending = pending.borrow_mut();
             pending.deadlines.clear();
+            pending.next_tick.clear();
             std::mem::take(&mut pending.entries).into_values().collect()
         };
         entries.sort_unstable_by_key(|entry| entry.sequence);
@@ -317,16 +356,21 @@ fn resume(lua: &Lua, mut entry: Scheduled, now: Instant) -> mlua::Result<()> {
         .is_some_and(|budget| budget.0.get() == 0)
     {
         entry.deadline = Some(now);
-        enqueue(lua, entry)?;
+        enqueue(lua, entry, true)?;
         return Ok(());
     }
-    let result = match &entry.resume {
-        Some(resume) => resume(&entry.thread),
-        None => entry.thread.resume::<MultiValue>(()),
+    let Some(resume) = &entry.resume else {
+        let value = entry.thread.resume::<Value>(())?;
+        return if entry.thread.status() == ThreadStatus::Resumable {
+            defer(lua, entry, Some(&value), Instant::now().max(now))
+        } else {
+            Ok(())
+        };
     };
+    let result = resume(&entry.thread);
     match result {
         Ok(values) if entry.thread.status() == ThreadStatus::Resumable => {
-            defer(lua, entry, &values, Instant::now().max(now))
+            defer(lua, entry, values.back(), Instant::now().max(now))
         }
         result => entry.finish(result),
     }
@@ -413,6 +457,54 @@ victim = SetTimeout(0, function() ran = true end)
         let pending = lua.app_data_ref::<RefCell<Pending>>().unwrap();
         assert!(pending.borrow().deadlines.is_empty());
         assert!(pending.borrow().entries.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn interleaves_repeated_wakes_with_delayed_and_cancelled_tasks() -> Result<()> {
+        let lua = super::super::new_vm()?;
+        lua.globals().set("Citizen", lua.create_table()?)?;
+        register(&lua)?;
+        lua.load(
+            r#"
+steps = {}
+local cancel
+CreateThread(function()
+    Wait(0)
+    steps[#steps + 1] = 'first'
+    assert(ClearTimeout(cancel))
+    Wait(0)
+    steps[#steps + 1] = 'last'
+end)
+CreateThread(function()
+    Wait(20)
+    steps[#steps + 1] = 'delayed'
+end)
+CreateThread(function()
+    Wait(0)
+    steps[#steps + 1] = 'second'
+end)
+cancel = CreateThread(function()
+    Wait(0)
+    steps[#steps + 1] = 'cancelled'
+end)
+"#,
+        )
+        .exec()?;
+        let now = Instant::now() + Duration::from_secs(5);
+        run_tick(&lua, "probe", now);
+        assert_eq!(next_deadline(&lua), Some(now));
+        run_tick(&lua, "probe", now + Duration::from_millis(25));
+        assert_eq!(
+            lua.globals().get::<Vec<String>>("steps")?,
+            ["first", "delayed", "second"]
+        );
+        run_tick(&lua, "probe", now + Duration::from_secs(1));
+        assert_eq!(
+            lua.globals().get::<Vec<String>>("steps")?,
+            ["first", "delayed", "second", "last"]
+        );
+        assert!(next_deadline(&lua).is_none());
         Ok(())
     }
 

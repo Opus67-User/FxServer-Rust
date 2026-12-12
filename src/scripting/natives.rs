@@ -57,7 +57,7 @@ pub(super) fn register(
         Rc::clone(&resources.convar_listeners),
         Rc::clone(&resources.references),
     );
-    let (direct, float_word) = convars::register(lua, &globals, writes)?;
+    let (mut direct, float_word) = convars::register(lua, &globals, writes)?;
     passwords::register(lua, &globals)?;
     deprecated_commerce::register(lua, &globals)?;
     events::register(
@@ -103,8 +103,7 @@ pub(super) fn register(
     kvp::register(lua, &globals, resource, kvp_store)?;
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
     let structured_trace_raw = structured_trace::register(lua, &globals, resource)?;
-    direct.raw_set(0x98ef_f6f1_i64, hash_text)?;
-    direct.raw_set(0x4039_b485_i64, resource_state)?;
+    direct.extend([(0x98ef_f6f1, hash_text), (0x4039_b485, resource_state)]);
     let definition = resources.exact(resource).expect("registered resource");
     let manifest = &definition.definition.metadata;
     let reference_helpers = references::register(
