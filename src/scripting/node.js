@@ -33,7 +33,7 @@ function bridge(input) {
         return null;
     }
 }
-function commonJS(entries) {
+function commonJS(entries, compile) {
     const files = new Map(entries);
     const cache = new Map();
     const builtin = globalThis.require;
@@ -56,8 +56,7 @@ function commonJS(entries) {
         if (direct) return direct;
         const info = files.get(base + '/package.json');
         if (info) {
-            const {main, type, exports} = JSON.parse(info);
-            if (type === 'module' || exports !== undefined) throw Error('Unsupported package metadata: ' + base);
+            const {main} = JSON.parse(info);
             if (typeof main === 'string') {
                 const entry = normalize(base + '/' + main);
                 const found = fileAt(entry) || fileAt(entry + '/index');
@@ -66,14 +65,78 @@ function commonJS(entries) {
         }
         return fileAt(base + '/index');
     }
+    function condition(entry, match) {
+        if (typeof entry === 'string') return match === undefined ? entry : entry.replaceAll('*', () => match);
+        if (!entry || typeof entry !== 'object') return null;
+        if (Array.isArray(entry)) {
+            for (const candidate of entry) {
+                const value = condition(candidate, match);
+                if (value) return value;
+            }
+            return null;
+        }
+        for (const [name, candidate] of Object.entries(entry)) {
+            if (['node', 'require', 'default'].includes(name)) {
+                const value = condition(candidate, match);
+                if (value !== undefined) return value;
+            }
+        }
+    }
+    function exported(map, subpath) {
+        if (!map || typeof map !== 'object' || !Object.keys(map).some(key => key.startsWith('.'))) {
+            if (subpath === '.') return condition(map);
+            return;
+        }
+        if (Object.hasOwn(map, subpath)) return condition(map[subpath]);
+        let best;
+        for (const key of Object.keys(map)) {
+            const star = key.indexOf('*');
+            if (star < 0 || key.lastIndexOf('*') !== star || subpath.length < key.length) continue;
+            const prefix = key.slice(0, star);
+            const suffix = key.slice(star + 1);
+            if (!subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue;
+            if (!best || star > best.star || (star === best.star && key.length > best.key.length)) {
+                best = {key, star, match: subpath.slice(star, subpath.length - suffix.length)};
+            }
+        }
+        if (best) return condition(map[best.key], best.match);
+    }
+    function packageFile(root, name, tail) {
+        const base = root + name;
+        const info = files.get(base + '/package.json');
+        if (info) {
+            const map = JSON.parse(info).exports;
+            if (map != null) {
+                const target = exported(map, tail ? './' + tail : '.');
+                if (!target) {
+                    const error = Error('Package subpath is not exported: ' + name + '/' + tail);
+                    error.code = 'ERR_PACKAGE_PATH_NOT_EXPORTED';
+                    throw error;
+                }
+                if (!target.startsWith('./') || /[\\:%\0]/.test(target) ||
+                    target.slice(2).split('/').some(part => !part || ['.', '..', 'node_modules'].includes(part))) {
+                    const error = Error('Invalid package target for ' + name);
+                    error.code = 'ERR_INVALID_PACKAGE_TARGET';
+                    throw error;
+                }
+                const file = base + target.slice(1);
+                if (files.has(file)) return file;
+                throw Error('Missing package export: ' + file);
+            }
+        }
+        return find(base + (tail ? '/' + tail : ''));
+    }
     function resolve(id, parent) {
         if (typeof id !== 'string' || !id || /[\\:\0]/.test(id) || id.startsWith('/')) return;
         let dir = directory(parent);
         if (/^\.\.?($|\/)/.test(id)) return find(normalize(dir + id));
         if (id.split('/').some(part => !part || part === '.' || part === '..')) return;
+        const parts = id.split('/');
+        const name = parts.splice(0, id.startsWith('@') ? 2 : 1).join('/');
+        const tail = parts.join('/');
         for (;;) {
             if (!dir.endsWith('node_modules/')) {
-                const found = find(dir + 'node_modules/' + id);
+                const found = packageFile(dir + 'node_modules/', name, tail);
                 if (found) return found;
             }
             if (!dir) return;
@@ -89,9 +152,13 @@ function commonJS(entries) {
             const module = {exports: {}, filename: key, loaded: false};
             cache.set(key, module);
             try {
-                const source = files.get(key);
-                if (typeof source === 'string') module.exports = JSON.parse(source);
-                else source.call(module.exports, module.exports, loader(key), module, key, directory(key).slice(0, -1) || '.');
+                if (key.endsWith('.json')) {
+                    module.exports = JSON.parse(files.get(key));
+                } else {
+                    const factory = compile(key);
+                    if (!factory) throw SyntaxError('Invalid CommonJS module: ' + key);
+                    factory.call(module.exports, module.exports, loader(key), module, key, directory(key).slice(0, -1) || '.');
+                }
                 module.loaded = true;
                 return module.exports;
             } catch (error) {
@@ -104,6 +171,9 @@ function commonJS(entries) {
 }
 
 function main() {
+    if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
+        throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
+    }
     const [name, scripts, modules, convars, version, sources] = JSON.parse(read());
     const context = vm.createContext({ resourceName: name }, {
         codeGeneration: { strings: false, wasm: false },
@@ -287,14 +357,16 @@ function main() {
     }
     if (modules) run('(' + isolatedModules.toString() + ')()');
     if (Object.keys(sources).length) {
-        const entries = Object.entries(sources).map(([key, source]) => {
-            if (key.endsWith('.json')) return [key, source];
-            const factory = vm.compileFunction(source, ['exports', 'require', 'module', '__filename', '__dirname'],
-                { parsingContext: context, filename: key });
-            return [key, factory];
-        });
         const loader = run('(' + commonJS.toString() + ')');
-        context.loadModule = loader(entries);
+        context.loadModule = loader(Object.entries(sources), key => {
+            if (typeof key !== 'string' || !Object.hasOwn(sources, key)) return null;
+            try {
+                return vm.compileFunction(sources[key], ['exports', 'require', 'module', '__filename', '__dirname'],
+                    { parsingContext: context, filename: key });
+            } catch {
+                return null;
+            }
+        });
     }
     for (const [filename, source] of scripts) {
         if (context.loadModule) run('globalThis.require = loadModule(' + JSON.stringify(filename.replaceAll('\\', '/')) + ')');

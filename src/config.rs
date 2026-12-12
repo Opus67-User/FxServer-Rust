@@ -533,6 +533,7 @@ pub(crate) struct ServerConfig {
     pub(crate) json_decode_bytes: BTreeMap<String, usize>,
     pub(crate) local_oxmysql: bool,
     pub(crate) node_executable: Option<PathBuf>,
+    pub(crate) node_versions: BTreeMap<String, PathBuf>,
     pub(crate) node_module_sha256: BTreeMap<String, String>,
     pub(crate) start_resources: Vec<String>,
     #[serde(skip)]
@@ -610,6 +611,7 @@ impl Default for ServerConfig {
             json_decode_bytes: BTreeMap::new(),
             local_oxmysql: false,
             node_executable: None,
+            node_versions: BTreeMap::new(),
             node_module_sha256: BTreeMap::new(),
             start_resources: Vec::new(),
             startup_commands: Vec::new(),
@@ -723,6 +725,14 @@ impl ServerConfig {
             }
         }
         if self.local_game {
+            let mode = if self.local_onesync_big {
+                "on"
+            } else if self.local_onesync {
+                "legacy"
+            } else {
+                "off"
+            };
+            variables.insert("onesync".into(), mode.into());
             variables.insert("onesync_enabled".into(), self.local_onesync.to_string());
             variables.insert("onesync_big".into(), self.local_onesync_big.to_string());
         }
@@ -838,6 +848,17 @@ impl ServerConfig {
             anyhow::ensure!(
                 path.is_absolute() && path.is_file(),
                 "node_executable must be an absolute path to a file"
+            );
+        }
+        for (version, path) in &self.node_versions {
+            ensure!(
+                self.node_executable.is_some()
+                    && version
+                        .parse::<u16>()
+                        .is_ok_and(|major| major >= 22 && major.to_string() == *version)
+                    && path.is_absolute()
+                    && path.is_file(),
+                "node_versions requires node_executable, a major version of 22 or later and an absolute executable file path for {version:?}"
             );
         }
         for (resource, hash) in &self.node_module_sha256 {
@@ -1126,6 +1147,22 @@ mod tests {
     }
 
     #[test]
+    fn local_onesync_mode_tracks_the_enabled_transport() -> Result<()> {
+        for (enabled, big, mode) in [
+            (false, false, "off"),
+            (true, false, "legacy"),
+            (true, true, "on"),
+        ] {
+            let config: ServerConfig = toml::from_str(&format!(
+                "local_game = true\nlocal_onesync = {enabled}\nlocal_onesync_big = {big}\nonesync_dictionary = 'dictionary.bin'"
+            ))?;
+            config.validate()?;
+            assert_eq!(config.startup_convars()["onesync"], mode);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn big_mode_capacity_and_id_width_are_independent() -> Result<()> {
         for (capacity, extended, allowed) in [
             (1000, false, true),
@@ -1150,6 +1187,10 @@ mod tests {
         let path = directory.path().join("server.toml");
 
         for (contents, field) in [
+            (
+                "[node_versions]\n'22' = 'relative'",
+                "node_versions requires node_executable",
+            ),
             (
                 "local_oxmysql = true",
                 "local_oxmysql requires a pinned oxmysql Node module",

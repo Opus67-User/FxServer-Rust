@@ -70,15 +70,61 @@ No live network event comparison has been run. GetConvar and GetConvarInt
 read a startup snapshot of replicated convars available to this resource.
 GetResourceMetadata supports its own version at index zero.
 
-Other resource states appear as missing. Automatic package discovery, Node socket access,
-version selection via node_version and general native dispatch are unsupported.
+Other resource states appear as missing. Node socket access and general native dispatch are unsupported.
 Explicit .mjs and .cjs server scripts fail startup. The [managed host](mono-runtime.md)
 handles classic DLLs independently. Client-only scripts do not require a
 server runtime.
 
+## Node version selection
+
+The default `node_executable` still enables JavaScript. Optionally map
+manifest `node_version` values to absolute executable paths. Example:
+
+```toml
+node_executable = 'C:\Program Files\nodejs\node.exe'
+
+[node_versions]
+"22" = 'C:\runtimes\node22\node.exe'
+```
+
+The general host selects an exact configured major version. It checks the
+child's reported major before running resource code. Mismatches fail the
+resource. Missing or unmapped versions use the default. The separate
+`local_oxmysql` profile always uses the default executable because it needs
+the network permission switch. Only trusted executables supporting the
+host's permission flags are suitable. The tested mapping used Node 22.24.0
+and the default was 26.14.0. Setting the 22 path to the version 26 binary
+failed startup as expected.
+
+## Installed CommonJS packages
+
+For unpinned JS resources with no explicit `node_module` entries the
+host now discovers JS, CJS and JSON files in the resource's own
+`node_modules` tree. It takes a snapshot during startup and compiles
+dependency code only on first use. Unused ESM files can coexist with
+CommonJS. Source limits apply to the snapshot, including unused files.
+The glob walker also limits matches to 4096. Use explicit declarations
+for larger trees. Dependencies must already be installed.
+
+The [npm probe](../tests/fixtures/npm_probe) covers a scoped package,
+nested node and require conditions, exact and single-star subpaths,
+JSON, blocked subpaths, invalid targets and an unused ESM entry.
+The implementation covers a subset of Node resolution. It does not
+support all exports precedence rules, package imports, ESM execution,
+install scripts or a general npm CLI. The stock and Rust comparison also
+loaded an unmodified local copy of `balanced-match` 4.0.4. To reproduce
+the extra marker, copy that package to the fixture's `node_modules` in
+a temporary resource directory and append this to the entry file.
+
+```js
+const {balanced} = require('balanced-match');
+if (balanced('{', '}', 'a{b{c}}d').body !== 'b{c}') throw Error('Installed package failed');
+console.log('NPM|installed');
+```
+
 ## Resource-local CommonJS
 
-Declare each dependency source in the manifest using the port's
+To limit the snapshot to explicit files, declare dependency sources using the port's
 `node_module` metadata. This lists private server inputs without publishing
 them as client files. Install dependencies before launching the server.
 The [executable example](../tests/fixtures/commonjs_probe/fxmanifest.lua)
@@ -97,8 +143,7 @@ indexes, JavaScript and JSON. Dependencies get their own module wrapper and
 relative require function. The resource cache exposes partial exports during
 cycles and drops failed entries. Files must resolve under the resource root
 and share the existing source size and count limits. The pinned module
-profile rejects extra dependencies. General npm installation, ESM, package
-exports maps and native addons remain unsupported. The global require used
+profile rejects extra dependencies. General npm installation, ESM and native addons remain unsupported. The global require used
 by top-level scripts is relative to the most recently evaluated entry script.
 Capture it locally for deferred calls from an earlier entry script.
 
