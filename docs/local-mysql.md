@@ -36,7 +36,10 @@ activates the reviewed OxMySQL profile automatically. Use a private file
 outside resources, restrict file access and exclude it from version control.
 The password above is a placeholder. The environment value takes precedence.
 The alternative form `server=localhost;port=3306;user=user;password=password;database=schema`
-also works with simple values. Prefer a percent-encoded URL for special
+also works with simple values. Preview 5 also accepts User Id, Username
+and Initial Catalog. An empty password is accepted for local development
+accounts on loopback. Prefer a dedicated password-protected account.
+Run `node tests/local_database.cjs` to check URL and option parsing. Prefer a percent-encoded URL for special
 characters. Do not use sets or setr. SQL credentials never become script
 convars. The server rejects unreviewed OxMySQL bundles.
 
@@ -157,7 +160,7 @@ The [normalized marker streams](observations/2026-12-12/mysql-interop.txt)
 compare these four scenarios. Each marker follows the fixture assertions.
 The duplicate key and missing column are intentional negative cases.
 
-Missing URL, missing password, remote host and URL options each prevented
+In the original test, missing URL, missing password, remote host and URL options each prevented
 the provider from starting. A closed local port left readiness false and
 rejected the wait. The disconnected profile still passed the real bundle
 test. The framework runs retained restricted ACE permissions and reported

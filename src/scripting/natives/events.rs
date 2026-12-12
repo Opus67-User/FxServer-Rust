@@ -640,10 +640,17 @@ pub(super) fn register(
         Ok(())
     })?;
     let network_names = lua.create_table()?;
-    let (add, remove, deliver, net): (Function, Function, Function, Function) = lua
+    let (add, remove, deliver, net, resolve_export): (
+        Function,
+        Function,
+        Function,
+        Function,
+        Function,
+    ) = lua
         .load(include_str!("events.lua"))
         .set_name("Local event handlers")
         .call((run_handler, register_event, &network_names))?;
+    lua.set_named_registry_value("resolve_event_export", resolve_export)?;
     globals.raw_set("AddEventHandler", add)?;
     globals.raw_set("RemoveEventHandler", remove)?;
     globals.raw_set("RegisterNetEvent", &net)?;
