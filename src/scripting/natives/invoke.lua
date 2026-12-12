@@ -39,6 +39,14 @@ local function float_bits(value)
     return (unpack_bytes("<I4", pack_bytes("<f", value)))
 end
 
+local function scalar_word(value)
+    if value == nil or value == false then return 0 end
+    if value == true then return 1 end
+    if kind(value) == "string" then return 0x7fedcafe end
+    if number_kind(value) == "integer" then return value & 0xffffffff end
+    return float_bits(value)
+end
+
 local function string_argument(value, hash, index)
     if kind(value) == "string" then return value end
     if value == nil or value == false then return nil end
@@ -147,6 +155,10 @@ local function invoke_general(hash, ...)
         local expected = sub(argument_types, index, index)
         if expected == "s" then
             args[index] = string_argument(args[index], hash, index - 1)
+        elseif expected == "i" then
+            args[index] = scalar_word(args[index])
+        elseif expected == "f" then
+            args[index] = unpack_bytes("<f", pack_bytes("<I4", scalar_word(args[index])))
         elseif expected == "p" then
             if args[index] == nil or kind(args[index]) ~= "table" then
                 native_error(hash, format("arg[%d]: expected pointer", index - 1))

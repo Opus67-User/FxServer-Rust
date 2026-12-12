@@ -196,13 +196,18 @@ mod tests {
     #[test]
     fn startup_native_bindings_match_the_canonical_checklist() -> Result<()> {
         let mut aliases = Vec::new();
+        let mut hash_bindings = BTreeSet::new();
         let inventory = include_str!("../../docs/server-native-inventory.csv")
             .lines()
             .skip(1)
             .map(|row| {
                 let mut fields = row.split(',');
                 let name = fields.next().context("missing native name")?;
-                let exported_aliases = fields.nth(1).context("missing native alias field")?;
+                let hash = fields.next().context("missing native hash")?;
+                if super::supports_hash(u64::from_str_radix(hash.trim_start_matches("0x"), 16)?) {
+                    hash_bindings.insert(name.to_owned());
+                }
+                let exported_aliases = fields.next().context("missing native alias field")?;
                 aliases.extend(
                     exported_aliases
                         .split('|')
@@ -281,6 +286,12 @@ mod tests {
             "checked but missing startup functions: {:?}\nregistered but unchecked startup functions: {:?}",
             checked.difference(&registered).collect::<Vec<_>>(),
             registered.difference(&checked).collect::<Vec<_>>()
+        );
+        ensure!(
+            registered == hash_bindings,
+            "named only: {:?}, hash only: {:?}",
+            registered.difference(&hash_bindings).collect::<Vec<_>>(),
+            hash_bindings.difference(&registered).collect::<Vec<_>>()
         );
         for (alias, name) in aliases {
             let canonical: Function = globals
