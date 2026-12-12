@@ -27,6 +27,7 @@ const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Default)]
 pub(crate) struct CustomResources {
+    pub(super) custom_only: bool,
     packages: Vec<(String, Arc<Resource>)>,
     streams: BTreeMap<String, Arc<Streams>>,
     stream_revision: u64,
@@ -67,8 +68,9 @@ struct ResourceHeader {
 }
 
 impl CustomResources {
-    pub(crate) fn new(server_root: &Path) -> Self {
+    pub(crate) fn new(server_root: &Path, local_builtin_resources: bool) -> Self {
         Self {
+            custom_only: !local_builtin_resources,
             stream_index_root: Some(Arc::from(server_root)),
             ..Self::default()
         }
@@ -614,7 +616,7 @@ mod tests {
         let catalog = ResourceCatalog::discover(directory.path())?;
         let definition = catalog.resource("clothes").unwrap();
         let start = || -> Result<CustomResources> {
-            let mut custom = CustomResources::new(directory.path());
+            let mut custom = CustomResources::new(directory.path(), true);
             custom.start("clothes", definition)?;
             Ok(custom)
         };

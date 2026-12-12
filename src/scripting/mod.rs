@@ -241,7 +241,10 @@ impl ScriptResources {
         Self {
             lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
-            client_packages: RefCell::new(CustomResources::new(&config.server_root)),
+            client_packages: RefCell::new(CustomResources::new(
+                &config.server_root,
+                config.local_builtin_resources,
+            )),
             snapshot: RefCell::default(),
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),
@@ -677,6 +680,17 @@ assert(GetCurrentResourceName() == 'first')
 assert(IsDuplicityVersion() == 1)
 assert(GetGameName() == 'fxserver')
 assert(GetHashKey('ADDER') == -1216765807)
+assert(GetPlayerEP == GetPlayerEndpoint)
+assert(#GetPlayers() == 0 and #GetPlayerIdentifiers('1') == 0)
+assert(GetPlayers() ~= GetPlayers())
+GetNumPlayerIndices = function() return 2 end
+GetPlayerFromIndex = function(index) return tostring(index + 11) end
+GetNumPlayerIdentifiers = function(player) assert(player == '11') return 2 end
+GetPlayerIdentifier = function(player, index) return player .. ':' .. index end
+local players = GetPlayers()
+assert(#players == 2 and players[1] == '11' and players[2] == '12')
+local ids = GetPlayerIdentifiers(players[1])
+assert(#ids == 2 and ids[1] == '11:0' and ids[2] == '11:1')
 sequence = 'shared'",
         )?;
         fs::write(

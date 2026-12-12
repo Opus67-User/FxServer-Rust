@@ -86,6 +86,7 @@ pub(super) fn configuration(
     ];
     let resources = packaged
         .into_iter()
+        .filter(|_| !custom.custom_only)
         .filter(|(name, _)| *name != PISTOL_RESOURCE || onesync)
         .filter(|(name, _)| requested.is_empty() || requested.contains(name))
         .map(|(name, archive)| {
@@ -113,7 +114,7 @@ pub(super) fn download(resource: &str, file: &str, custom: &CustomResources) -> 
     if let Some(content) = custom.download(resource, file) {
         return Some(content);
     }
-    if file != ARCHIVE_NAME {
+    if custom.custom_only || file != ARCHIVE_NAME {
         return None;
     }
     match resource {
@@ -237,6 +238,18 @@ fn rpf2<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_game_mode_omits_local_demo_packages_and_downloads() {
+        let custom = CustomResources::new(std::path::Path::new("."), false);
+        let mappings = crate::config::FileServers::default();
+        for filter in [None, Some(SPAWN_RESOURCE)] {
+            let response =
+                configuration("http://127.0.0.1/files", filter, true, &custom, &mappings);
+            assert_eq!(response["resources"], json!([]));
+        }
+        assert!(download(SPAWN_RESOURCE, ARCHIVE_NAME, &custom).is_none());
+    }
 
     #[tokio::test]
     async fn configuration_hash_matches_the_archive_and_filters_use_stock_empty_segments() {

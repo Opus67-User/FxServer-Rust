@@ -117,13 +117,15 @@ impl StatusResponses {
         sessions: Option<Sessions>,
     ) -> (Self, Discovery) {
         let shared_state = state.clone();
-        let resources = std::iter::once("hardcap")
-            .chain(sessions.as_ref().map(|_| SPAWN_RESOURCE))
-            .chain(started_resources.iter().copied().filter(|&name| {
-                name != "hardcap" && !(sessions.is_some() && name == SPAWN_RESOURCE)
-            }))
-            .collect::<Vec<_>>();
         let state = StartupState::read(&state);
+        let include_spawn = sessions.is_some() && state.local_builtin_resources;
+        let resources =
+            std::iter::once("hardcap")
+                .chain(include_spawn.then_some(SPAWN_RESOURCE))
+                .chain(started_resources.iter().copied().filter(|&name| {
+                    name != "hardcap" && !(include_spawn && name == SPAWN_RESOURCE)
+                }))
+                .collect::<Vec<_>>();
         let mut info = json!({
             "server": concat!("FxServer-Rust ", env!("CARGO_PKG_VERSION")),
             "enhancedHostSupport": true,
