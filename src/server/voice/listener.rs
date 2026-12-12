@@ -427,6 +427,53 @@ mod tests {
         }
     }
 
+    async fn exercise_user_deltas(
+        first: &mut Client,
+        first_session: u32,
+        second: &mut Client,
+        second_session: u32,
+    ) -> Result<()> {
+        second
+            .write(
+                USER_STATE,
+                UserState {
+                    session: Some(first_session),
+                    self_mute: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        for deaf in [true, false] {
+            second
+                .write(
+                    USER_STATE,
+                    UserState {
+                        actor: Some(first_session),
+                        name: Some("Other player".into()),
+                        mute: Some(true),
+                        self_deaf: deaf.then_some(true),
+                        self_mute: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            for client in [&mut *first, &mut *second] {
+                let delta = UserState::decode(client.next(USER_STATE).await?.as_slice())?;
+                assert_eq!(
+                    delta,
+                    UserState {
+                        session: Some(second_session),
+                        actor: Some(second_session),
+                        self_deaf: Some(deaf),
+                        self_mute: Some(deaf),
+                        ..Default::default()
+                    }
+                );
+            }
+        }
+        Ok(())
+    }
+
     async fn exercise_targets(
         first: &mut Client,
         first_session: u32,
@@ -468,7 +515,16 @@ mod tests {
             .await?;
         second.next(USER_STATE).await?;
         let listener = UserState::decode(first.next(USER_STATE).await?.as_slice())?;
-        assert_eq!(listener.listening_channel_add, [1]);
+        assert_eq!(
+            listener,
+            UserState {
+                session: Some(second_session),
+                actor: Some(second_session),
+                listening_channel_add: vec![1, 1, 999],
+                ..Default::default()
+            }
+        );
+        exercise_user_deltas(first, first_session, second, second_session).await?;
         first.targeted_audio(30, 13).await?;
         assert_eq!(second.next(AUDIO).await?[2], 13);
         first.audio(14).await?;
@@ -771,9 +827,34 @@ end, true)
             sessions.disconnect(first_game, 1);
             let removed = UserRemove::decode(second.next(USER_REMOVE).await?.as_slice())?;
             assert_eq!(removed.session, first_session);
+            second
+                .write(
+                    USER_STATE,
+                    UserState {
+                        listening_channel_add: vec![0, 0, 999],
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            second.next(USER_STATE).await?;
             assert_eq!(admit(&sessions, first_game, 103, "Replacement")?, 1);
             let mut replacement = Client::connect(address, &connector, "[1] Replacement").await?;
-            assert_ne!(replacement.sync().await?, first_session);
+            let snapshot = UserState::decode(replacement.next(USER_STATE).await?.as_slice())?;
+            assert_eq!(
+                snapshot,
+                UserState {
+                    session: Some(second_session),
+                    name: Some("[2] Second".into()),
+                    channel_id: Some(1),
+                    mute: Some(false),
+                    self_mute: Some(false),
+                    self_deaf: Some(false),
+                    listening_channel_add: vec![0],
+                    ..Default::default()
+                }
+            );
+            let sync = ServerSync::decode(replacement.next(SERVER_SYNC).await?.as_slice())?;
+            assert_ne!(sync.session, first_session);
             second.next(USER_STATE).await?;
             second
                 .write(

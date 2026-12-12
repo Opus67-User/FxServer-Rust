@@ -7,13 +7,37 @@ updates and tunneled Opus frames to the Rust server.
 
 ## Control messages
 
-The pinned [UserState handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/messagehandler.cpp#L509-L633)
+The pinned [UserState handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/messagehandler.cpp#L435-L633)
 applies self-deaf and self-mute before checking a requested channel. A missing
 destination ends processing before listener changes or plugin context changes.
 A valid update with a plugin context applies channel and listener changes
 before it stores the context privately. It skips the UserState broadcast, including
 the echo to the sender. The test checks the next queued packet on both
 connections and verifies that matching contexts preserve position and distance.
+
+## Ordinary UserState changes
+
+For the supported client fields, the relay forwards the edited request.
+Session and actor (protobuf fields 1 and 2) come from the authenticated
+connection. The relay strips the name and ignores requests for another
+session. Self-deafening forces self-mute on. Clearing self-mute also clears
+self-deaf. Both corrections are included in the outgoing change. Joining a
+channel that the player already listens to appends its listener removal.
+
+The transmitted listener lists preserve order, repeated IDs and unknown IDs.
+Only existing channels enter the stored subscription set. A subsequent mute
+change omits those lists. A new connection still receives the full stored
+state, including the authenticated name and the unique valid subscriptions.
+
+Two intentional limits apply to these changes.
+
+- The [reference mute handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/messagehandler.cpp#L491-L508)
+  accepts a mute field for the selected user. Rust keeps server mute under
+  server control and strips the client-supplied field. Self-mute remains a
+  separate client setting.
+- Rust drops a request if either listener list exceeds 257 entries, counting
+  duplicates. This allows one entry per supported channel plus the root and
+  bounds the size of the repeated fields sent to every recipient.
 
 ## Radio and proximity
 
@@ -32,7 +56,6 @@ Loopback packets share the outgoing queue with relayed speech and state
 updates, so unexpected earlier packets fail the check.
 
 This is local protocol coverage. No pma-voice client scripts, game clients or
-stock 38781 comparison ran for these cases. Rust still sends normalized
-listener snapshots for ordinary updates, while the reference forwards the
-edited request. See [local Mumble voice](local-mumble-voice.md) for prior
-transport evidence and limits.
+stock 38781 comparison ran for these cases. See
+[local Mumble voice](local-mumble-voice.md) for prior transport evidence
+and limits.
