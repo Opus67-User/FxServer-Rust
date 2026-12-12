@@ -12,6 +12,7 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 ## Server contract regressions
 
+- [x] Explain the [vehicle displacement after scope exit](docs/onesync-scope.md#live-comparison-on-2026-12-12). Trace the first stale transform through culling and re-entry after the [two-client control comparison](docs/onesync-scope.md#client-transforms-before-the-handoff). [Earlier comparison](docs/server-audit-comparisons.md#two-client-replication) and [vehicle re-entry and ownership](docs/onesync-scope.md#vehicle-re-entry-and-ownership).
 - [x] Run the [ordinary scope exit probe](docs/onesync-scope.md) with two clients on each server and compare the empty vehicle and driver positions and ownership. [Earlier two-client observations](docs/server-audit-comparisons.md#two-client-replication) and [97 live samples across three runs](docs/onesync-scope.md#live-comparison-on-2026-12-12).
 - [x] Check [JS and managed execution markers and real upstream framework startup](docs/runtime-verification.md). [Integrated checks](docs/runtime-verification.md#integrated-runtime-follow-up) cover six successful primary probes, a disconnected OxMySQL export and the classic constructor. Database-backed scenarios remain open.
 - [x] Probe installed txAdmin 8.1.2 mode selection and launch two successive Rust game-server children with status and clean shutdown checks. [Monitor probe](docs/txadmin.md)
