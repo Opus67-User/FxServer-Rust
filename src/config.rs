@@ -17,6 +17,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+pub(crate) const POOL_SIZES: &str = "sv_poolSizesIncrease";
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
@@ -59,7 +60,7 @@ pub(crate) const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
     ("sv_enhancedHostSupport", "false"),
     ("sv_lan", "false"),
     ("sv_maxClients", "30"),
-    ("sv_poolSizesIncrease", ""),
+    (POOL_SIZES, ""),
     ("sv_pureLevel", "0"),
     ("sv_replaceExeToSwitchBuilds", "false"),
     ("sv_scriptHookAllowed", "false"),
@@ -411,6 +412,10 @@ impl StartupState {
         value: &[u8],
         mode: ConvarMode,
     ) -> Option<Vec<u8>> {
+        if name.eq_ignore_ascii_case(POOL_SIZES.as_bytes()) {
+            eprintln!("'{POOL_SIZES}' is an internal ConVar and cannot be changed.");
+            return None;
+        }
         if std::str::from_utf8(name).is_ok_and(private_convar) {
             return None;
         }
@@ -678,6 +683,7 @@ impl ServerConfig {
                 .iter()
                 .map(|(name, value)| (name.to_ascii_lowercase(), value.clone())),
         );
+        variables.insert(POOL_SIZES.to_ascii_lowercase(), String::new());
         variables.entry("sv_icon".into()).or_default();
         variables.entry(CLIENT_ENDPOINTS.into()).or_default();
         let request_size = variables

@@ -72,7 +72,7 @@ impl StartupCommand {
                 let value = &input.args[0];
                 let mut state = StartupState::write(state);
                 if state.convar(name.as_bytes()).is_some() || early_convar(name) {
-                    state.set_convar(name.as_bytes(), value.as_bytes());
+                    state.update_convar(name.as_bytes(), value.as_bytes(), ConvarMode::Plain);
                 } else {
                     eprintln!("No such command {name}.");
                 }

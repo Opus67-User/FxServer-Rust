@@ -98,7 +98,7 @@ impl Registration {
     }
 }
 
-fn download(url: &str, body: Option<&str>) -> Option<Vec<u8>> {
+pub(crate) fn download(url: &str, body: Option<&str>) -> Option<Vec<u8>> {
     let mut request = Easy::new();
     request.url(url).ok()?;
     request.timeout(REQUEST_TIMEOUT).ok()?;
