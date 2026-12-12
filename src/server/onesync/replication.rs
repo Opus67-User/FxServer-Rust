@@ -1,9 +1,10 @@
 use std::{
     cmp::{Ordering, Reverse},
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    sync::Arc,
 };
 
-use crate::config::{MAX_LOCAL_ONESYNC_CLIENTS, StartupState};
+use crate::config::{MAX_BIG_CLIENTS, MAX_LOCAL_ONESYNC_CLIENTS, StartupState};
 use crate::hash::rage_hash;
 
 use super::{
@@ -86,6 +87,8 @@ impl ReplicationSettings {
 
 #[derive(Default)]
 pub(super) struct Replication {
+    pub(super) big: bool,
+    pub(super) names: BTreeMap<u16, Arc<str>>,
     pub(super) settings: ReplicationSettings,
     players: BTreeMap<u16, Player>,
     entities: BTreeMap<u16, Entity>,
@@ -95,8 +98,17 @@ pub(super) struct Replication {
     extended_ids: bool,
 }
 
+pub(in crate::server) struct SlotEvent {
+    pub(in crate::server) player: u16,
+    pub(in crate::server) name: Arc<str>,
+    pub(in crate::server) slot: u8,
+    pub(in crate::server) entered: bool,
+}
+
 #[derive(Default)]
 struct Player {
+    assigned_slots: u128,
+    slot_events: Vec<SlotEvent>,
     timestamp: u32,
     client_frame: Option<u32>,
     server_frame: u64,
@@ -162,6 +174,7 @@ impl Recipient {
 }
 
 struct StreamScope<'a> {
+    big: bool,
     settings: ReplicationSettings,
     world: Option<&'a World>,
     population: Option<&'a Population>,
@@ -222,7 +235,7 @@ impl StreamScope<'_> {
         }
         let player = entity.entity_type == PLAYER_TYPE;
         let occupied = self.occupied.contains(&object);
-        (player || occupied && !self.settings.vehicle_culling).then_some(true)
+        (!self.big && (player || occupied && !self.settings.vehicle_culling)).then_some(true)
     }
 
     fn sync_delay(
@@ -291,6 +304,7 @@ impl Entity {
 
 #[derive(Default)]
 struct Visibility {
+    slot: Option<u8>,
     uniqifier: u16,
     sent_frame: u64,
     sent_revision: u64,
@@ -327,6 +341,22 @@ impl PendingRemoval {
 }
 
 impl Player {
+    fn leave_scope(&mut self, object: u16, owner: u16, names: &BTreeMap<u16, Arc<str>>) -> bool {
+        let Some(known) = self.visible.remove(&object) else {
+            return false;
+        };
+        if let Some(slot) = known.slot {
+            self.assigned_slots &= !(1_u128 << slot);
+            self.slot_events.push(SlotEvent {
+                player: owner,
+                name: names[&owner].clone(),
+                slot,
+                entered: false,
+            });
+        }
+        true
+    }
+
     fn has_pending_removal(&self, id: u16) -> bool {
         self.pending_removals
             .range((id, 0)..=(id, u16::MAX))
@@ -543,12 +573,24 @@ impl Replication {
         self.trace_enabled = enabled;
     }
     pub(super) fn add_peer(&mut self, net_id: u16) {
-        if self.players.len() < usize::from(MAX_LOCAL_ONESYNC_CLIENTS) {
+        let limit = if self.big {
+            MAX_BIG_CLIENTS
+        } else {
+            MAX_LOCAL_ONESYNC_CLIENTS
+        };
+        if self.players.len() < usize::from(limit) {
             self.players.entry(net_id).or_default();
             if let Some(world) = &self.script_world {
                 world.add_player(net_id);
             }
         }
+    }
+
+    pub(super) fn take_slot_events(&mut self, net_id: u16) -> Vec<SlotEvent> {
+        self.players
+            .get_mut(&net_id)
+            .map(|p| std::mem::take(&mut p.slot_events))
+            .unwrap_or_default()
     }
 
     pub(super) fn remove_peer(&mut self, net_id: u16) -> Vec<(u16, u16)> {
@@ -995,7 +1037,7 @@ impl Replication {
             world.remove_entity(object_id);
         }
         for (&observer, player) in &mut self.players {
-            if player.visible.remove(&object_id).is_some() {
+            if player.leave_scope(object_id, entity.owner, &self.names) {
                 player.queue_removal(object_id, entity.uniqifier, false);
                 if entity.entity_type == PLAYER_TYPE
                     && let Some(world) = &self.script_world
@@ -1012,7 +1054,7 @@ impl Replication {
         }
     }
 
-    pub(super) fn queue_state_bag_write(&self, player: u16, slot: u8, packet: StateBagPacket<'_>) {
+    pub(super) fn queue_state_bag_write(&self, player: u16, slot: u16, packet: StateBagPacket<'_>) {
         if let Some(world) = &self.script_world {
             world.queue_client_state_bag_write(player, slot, packet);
         }
@@ -1064,6 +1106,7 @@ impl Replication {
         let occupied = self.occupied_vehicles();
         let recipient = self.recipient(net_id, bucket);
         let scope = StreamScope {
+            big: self.big,
             settings: self.settings,
             world: world.as_deref(),
             population,
@@ -1097,7 +1140,7 @@ impl Replication {
                 }
                 _ => {
                     if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
-                        player.visible.remove(&object_id);
+                        player.leave_scope(object_id, entity.owner, &self.names);
                         player.queue_removal(object_id, entity.uniqifier, true);
                         if entity.entity_type == PLAYER_TYPE {
                             scope_events.push((entity.owner, false));
@@ -1171,6 +1214,7 @@ impl Replication {
         }
         candidates
             .sort_unstable_by_key(|&(last_frame, priority, id, _, _)| (last_frame, priority, id));
+        let mut free_slots = !player.assigned_slots & !(1_u128 << control::RESERVED_SLOT);
         let mut written = Vec::new();
         let mut payload_size = 0;
         for (_, _, object_id, entity, creating) in candidates {
@@ -1192,13 +1236,26 @@ impl Replication {
             if create.is_none() && update.is_none() {
                 continue;
             }
+            let slot = if self.big
+                && entity.entity_type == PLAYER_TYPE
+                && !player.visible.contains_key(&object_id)
+            {
+                if create.is_none() || free_slots == 0 || !self.names.contains_key(&entity.owner) {
+                    continue;
+                }
+                let slot = (127 - free_slots.leading_zeros()) as u8;
+                free_slots &= !(1_u128 << slot);
+                Some(slot)
+            } else {
+                None
+            };
             payload_size += size;
-            written.push((object_id, entity, create, update));
+            written.push((object_id, entity, create, update, slot));
             if written.len() == 16 {
                 break;
             }
         }
-        for (object_id, entity, create, update) in &written {
+        for (object_id, entity, create, update, _) in &written {
             if let Some(payload) = create {
                 records.push(ServerClone::Create {
                     object_id: *object_id,
@@ -1235,11 +1292,21 @@ impl Replication {
                 pending.record_send(frame);
             }
         }
-        for (object_id, entity, create, _) in written {
+        for (object_id, entity, create, _, slot) in written {
+            if let Some(slot) = slot {
+                player.assigned_slots |= 1_u128 << slot;
+                player.slot_events.push(SlotEvent {
+                    player: entity.owner,
+                    name: self.names[&entity.owner].clone(),
+                    slot,
+                    entered: true,
+                });
+            }
             let (known, entered_scope) = match player.visible.entry(object_id) {
                 Entry::Occupied(entry) => (entry.into_mut(), false),
                 Entry::Vacant(entry) => (
                     entry.insert(Visibility {
+                        slot,
                         uniqifier: entity.uniqifier,
                         ..Visibility::default()
                     }),
@@ -1426,6 +1493,7 @@ impl Replication {
         let world = self.script_world.as_ref().map(ScriptWorld::read);
         let occupied = self.occupied_vehicles();
         let scope = StreamScope {
+            big: self.big,
             settings: self.settings,
             world: world.as_deref(),
             population,
@@ -4074,6 +4142,149 @@ assert(select('#', SetEntityDistanceCullingRadius(entity, -120.0)) == 0)
             512,
             true,
         );
+    }
+
+    fn big_world(count: u16) -> (Replication, ScriptWorld) {
+        let world = ScriptWorld::default();
+        let mut sync = Replication {
+            big: true,
+            ..Replication::default()
+        };
+        sync.set_script_world(world.clone());
+        for id in 1..=count {
+            sync.names.insert(id, Arc::from(format!("Player {id}")));
+            near_player(&mut sync, &world, id, id);
+        }
+        (sync, world)
+    }
+
+    fn slot_changes(sync: &mut Replication, recipient: u16) -> Vec<(u16, u8, bool)> {
+        sync.take_slot_events(recipient)
+            .into_iter()
+            .map(|event| {
+                assert_eq!(event.name.as_ref(), format!("Player {}", event.player));
+                (event.player, event.slot, event.entered)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn big_mode_scopes_slots_per_recipient_and_keeps_them_through_naks() {
+        let (mut sync, world) = big_world(3);
+        world.set_player_bucket(1, 7);
+        sync.frame(2, 20).unwrap();
+        assert_eq!(slot_changes(&mut sync, 2), [(3, 127, true)]);
+        world.set_player_bucket(1, 0);
+        sync.frame(2, 40).unwrap();
+        sync.frame(1, 40).unwrap();
+        assert_eq!(slot_changes(&mut sync, 2), [(1, 126, true)]);
+        assert_eq!(slot_changes(&mut sync, 1), [(2, 127, true), (3, 126, true)]);
+        assert!(sync.handle_nak(2, &missing_frames(2, 1, 2)));
+        sync.frame(2, 60).unwrap();
+        assert!(slot_changes(&mut sync, 2).is_empty());
+        world.set_player_bucket(3, 7);
+        sync.frame(2, 80).unwrap();
+        assert_eq!(slot_changes(&mut sync, 2), [(3, 127, false)]);
+        world.set_player_bucket(3, 0);
+        sync.frame(2, 100).unwrap();
+        assert!(slot_changes(&mut sync, 2).is_empty());
+        sync.handle(
+            2,
+            ClientPacket::Acks(vec![Ack::Remove {
+                object_id: 3,
+                uniqifier: 14,
+            }]),
+            |_| false,
+        );
+        sync.frame(2, 120).unwrap();
+        assert_eq!(slot_changes(&mut sync, 2), [(3, 127, true)]);
+        sync.remove_peer(3);
+        assert_eq!(slot_changes(&mut sync, 2), [(3, 127, false)]);
+        assert_eq!(slot_changes(&mut sync, 1), [(3, 126, false)]);
+        sync.frame(2, 140).unwrap();
+        assert!(slot_changes(&mut sync, 2).is_empty());
+    }
+
+    #[test]
+    fn big_mode_reuses_only_vacant_slots_and_skips_the_reserved_slot() {
+        let (mut sync, world) = big_world(130);
+        for frame in 1..=9 {
+            sync.frame(1, frame * 20).unwrap();
+        }
+        let changes = slot_changes(&mut sync, 1);
+        let slots: Vec<_> = changes.iter().map(|&(_, slot, _)| slot).collect();
+        assert_eq!(
+            slots,
+            (0..128)
+                .rev()
+                .filter(|&slot| slot != 31)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(sync.players[&1].visible.len(), 127);
+        world.set_player_bucket(2, 4);
+        sync.frame(1, 200).unwrap();
+        assert_eq!(
+            slot_changes(&mut sync, 1),
+            [(2, 127, false), (129, 127, true)]
+        );
+        assert_eq!(sync.players[&1].visible.len(), 127);
+        assert!(!sync.players[&1].visible.contains_key(&130));
+    }
+
+    #[test]
+    fn big_mode_culls_distant_players() {
+        let (mut sync, _world) = big_world(2);
+        sync.frame(1, 20).unwrap();
+        assert_eq!(slot_changes(&mut sync, 1), [(2, 127, true)]);
+        set_position(
+            &mut sync.entities.get_mut(&2).unwrap().tree,
+            28,
+            29,
+            540,
+            true,
+        );
+        sync.frame(1, 40).unwrap();
+        assert_eq!(slot_changes(&mut sync, 1), [(2, 127, false)]);
+    }
+
+    #[test]
+    #[ignore = "simulates 1000 player clones and builds one frame per observer"]
+    fn big_mode_thousand_player_replication() {
+        let (mut sync, world) = big_world(1000);
+        for id in 1..=1000 {
+            world.set_player_bucket(id, i32::from((id - 1) / 10));
+        }
+        while !world.events().is_empty() {}
+        for id in 1..=1000 {
+            let frame = sync.frame(id, 20).unwrap();
+            let start = (id - 1) / 10 * 10 + 1;
+            let expected: Vec<_> = (start..start + 10).filter(|other| *other != id).collect();
+            let changes = slot_changes(&mut sync, id);
+            assert_eq!(
+                changes.iter().map(|change| change.0).collect::<Vec<_>>(),
+                expected
+            );
+            let creates: Vec<_> = frame
+                .iter()
+                .flat_map(|packet| outbound_records(packet))
+                .filter_map(|record| {
+                    if let WireRecord::Create(object, _) = record {
+                        Some(object)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(creates, expected);
+            let scopes = scope_events(&world);
+            assert_eq!(
+                scopes,
+                expected
+                    .iter()
+                    .map(|&other| (id, other, true))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

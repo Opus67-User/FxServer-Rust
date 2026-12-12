@@ -27,8 +27,10 @@ admission, broader OneSync support, and general resource packaging remain on the
 For the local GTA V Legacy 3889 multiplayer test, use the separate
 [local OneSync configuration](docs/local-onesync.md). It requires the
 reference clone dictionary as a local file. It supports local clothing and
-vehicle asset downloads and up to 55 loopback sessions. The asset downloads
-and 55-session admission have automated coverage.
+vehicle asset downloads and up to 55 fixed-slot loopback sessions.
+The opt-in [virtual slot mode](docs/onesync-wire.md#local-virtual-player-slots)
+has separate tests for 1,000 loopback ENet connections and simulated
+player replication. Live gameplay at that scale remains unverified.
 Two live 3889 clients verified vehicle control handoff and mounted cannon
 damage with 200 ms nominal round-trip delay and 1% configured UDP loss.
 See the [driving probe and results](docs/local-onesync.md#vehicle-control-and-weapons-under-delay).

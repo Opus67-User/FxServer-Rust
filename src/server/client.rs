@@ -429,7 +429,7 @@ impl Admission {
                 "sH": self.script_hook_allowed,
                 "enhancedHostSupport": self.enhanced_host_support,
                 "onesync": self.onesync.is_some(),
-                "onesync_big": false,
+                "onesync_big": self.onesync.is_some_and(|settings| settings.big),
                 "onesync_lh": self.onesync.is_some_and(|settings| settings.extended_ids),
                 "onesync_population": self.onesync.is_some_and(|settings| settings.population),
                 "token": token,

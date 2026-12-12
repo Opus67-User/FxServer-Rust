@@ -7,6 +7,7 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 | Rust behavior | Local regression evidence |
 | --- | --- |
+| Local OneSync big mode assigns and reuses virtual slots per observer across distance and bucket transitions. | [Loopback admission and simulated replication](docs/onesync-wire.md#local-virtual-player-slots) cover 1,000 peers and 1,000 simulated players separately. [Mode evidence](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison) · [Admission reply](src/server/client.rs) |
 | `getEndpoints` reads the live `sv_endpoints` list for an authorized session. The client POST limit reads `sv_maxClientEndpointRequestSize` at the start of the upload and defaults to 100 KiB. | The HTTP process fixture reuses a token across configuration changes and checks 128- and 129-byte bodies with a 128-byte limit. [HTTP tests](tests/native_startup.rs) |
 | LAN admission applies the Steam requirement, minimum trust and maximum variance to the peer's verified IP provider. | The process fixture changes policy between joins and checks rejection of client-supplied identity claims. [Admission tests](tests/native_startup.rs) |
 | Clone admission inherits `sv_entityLockdown` unless the bucket has an explicit mode, including inactive. | The clone fixture tests inherited and overridden policies. [Replication tests](src/server/onesync/replication.rs) |

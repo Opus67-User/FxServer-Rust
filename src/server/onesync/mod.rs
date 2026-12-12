@@ -63,6 +63,7 @@ impl OneSync {
             .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
             .unwrap_or(3889);
         let mut replication = Replication::new(settings.extended_ids);
+        replication.big = settings.big;
         replication.set_trace(
             std::env::var("FXSERVER_RUST_LOG_TRANSPORT").is_ok_and(|value| value == "1"),
         );
@@ -79,6 +80,11 @@ impl OneSync {
             game_build,
             last_scene_denial: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn enable_big_for_test(&mut self) {
+        self.replication.big = true;
     }
 
     #[cfg(test)]
@@ -150,12 +156,27 @@ impl OneSync {
         self.replication.peers_share_bucket(sender, target)
     }
 
+    pub(super) fn big(&self) -> bool {
+        self.replication.big
+    }
+
+    pub(super) fn set_player_name(&mut self, player: u16, name: &str) {
+        if self.big() {
+            self.replication.names.insert(player, Arc::from(name));
+        }
+    }
+
+    pub(super) fn take_slot_events(&mut self, player: u16) -> Vec<replication::SlotEvent> {
+        self.replication.take_slot_events(player)
+    }
+
     pub(super) fn add_peer(&mut self, player: u16) {
         self.replication.add_peer(player);
     }
 
     pub(super) fn remove_peer(&mut self, player: u16) {
         let transfers = self.replication.remove_peer(player);
+        self.replication.names.remove(&player);
         let mut objects = self.objects.lock().expect("OneSync object ID lock");
         for (vehicle, owner) in transfers {
             objects.transfer(vehicle, player, owner);
@@ -303,7 +324,7 @@ impl OneSync {
     pub(super) fn receive_state_bag(
         &self,
         player: u16,
-        slot: u8,
+        slot: u16,
         budget: &mut PeerBudget,
         legacy: bool,
         body: &[u8],

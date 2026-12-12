@@ -83,10 +83,41 @@ checks the MessagePack arguments generated for Lua from an extended
 vehicle-component request and reply.
 [Pinned event readers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L5097)
 
-Big mode still requires per-recipient player slot and name announcements,
-scoped slot reuse, and larger capacity verification in Rust. See the
-[live mode results](#live-protocol-and-acknowledgment-comparison) for stock
-FXServer 38781 and GTA V Legacy 3889.
+## Local virtual player slots
+
+`local_onesync_big = true` enables per-recipient slots on loopback.
+The default remains fixed. Big mode accepts a configured maximum of
+2,048 sessions. The 13-bit pool holds at most 2,047 initial grants of
+four IDs each, so the last capacity step requires extended IDs. Later
+object requests compete for the same pool.
+
+Each client sees itself at 128. Other players receive slots from 127
+down to 0, skipping 31, for at most 127 remote players per observer.
+A player outside the bucket or distance scope releases its slot.
+A retransmitted create keeps the original slot. The server queues the
+name and slot announcement before sending the corresponding clone.
+See the pinned [connection reply](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp#L730-L756),
+[self announcement](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ClientRegistry.cpp#L213-L236),
+[distance rules](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L1130-L1170)
+and [virtual slot allocation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L1658-L1708).
+
+Reproduce the local checks without GTA or a registration key.
+
+```sh
+cargo test --locked --bin fxserver-rust uses_the_advertised_clone_width
+cargo test --release --locked --bin fxserver-rust big_mode -- --include-ignored --test-threads=1
+```
+
+Two HTTP/ENet peers exercise all four combinations of fixed or virtual
+slots and 13- or 16-bit IDs. The larger transport test admits sessions
+directly and holds 1,000 ENet peers on loopback, checks 4,000 distinct
+initial IDs and rejects session 1,001. A separate simulation puts 1,000
+player clones in 100 buckets of ten and builds one frame per observer.
+It checks 9,000 remote creates against slot announcements and script
+scope events, draining the event queue between observers. This does
+not measure sustained tick rate, queue pressure or live gameplay.
+Repeat the [stock comparison](#live-protocol-and-acknowledgment-comparison)
+with GTA V Legacy 3889 before claiming client parity.
 
 ## Live protocol and acknowledgment comparison
 

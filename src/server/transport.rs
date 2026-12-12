@@ -300,7 +300,7 @@ struct Player {
     id: u16,
     identity: PlayerSnapshot,
     name: String,
-    slot: Option<u8>,
+    slot: Option<u16>,
 }
 
 #[derive(Default)]
@@ -346,7 +346,7 @@ impl GameHost {
                 receive_budget: 0,
             },
             HostSettings {
-                peer_limit: 64,
+                peer_limit: usize::from(sessions.capacity()).max(64),
                 channel_limit: 2,
                 time: Box::new(|| SERVER_START.elapsed()),
                 ..HostSettings::default()
@@ -1029,8 +1029,9 @@ impl GameHost {
         };
 
         let id = identity.net_id();
+        let big = self.onesync.as_ref().is_some_and(OneSync::big);
         let slot = if self.onesync.is_some() {
-            let Some(slot) = control::slot_id(slot_index) else {
+            let Some(slot) = control::slot_id(slot_index, big) else {
                 self.sessions.disconnect(state.address, id);
                 self.reject(peer, "No OneSync player slot.");
                 return;
@@ -1039,7 +1040,7 @@ impl GameHost {
         } else {
             None
         };
-        state.player = Some(Player {
+        let player = state.player.insert(Player {
             id,
             identity,
             name,
@@ -1050,7 +1051,14 @@ impl GameHost {
         self.sessions
             .update_player_peer_statistics([(id, state.address, statistics)]);
         let response = match slot {
-            Some(slot) => Packet::reliable(control::connect_ok(id, slot, control::clock_millis())),
+            Some(slot) => {
+                let local_slot = if big {
+                    u16::from(control::HIGHEST_SLOT)
+                } else {
+                    slot
+                };
+                Packet::reliable(control::connect_ok(id, local_slot, control::clock_millis()))
+            }
             None => connect_ok(id, self.host_player.as_ref()),
         };
         if self
@@ -1064,6 +1072,7 @@ impl GameHost {
         }
         if let Some(onesync) = &mut self.onesync {
             onesync.add_peer(id);
+            onesync.set_player_name(id, &player.name);
         }
         if self.trace_enabled {
             let host = self.host_player.as_ref().map(|host| host.net_id);
@@ -1083,8 +1092,11 @@ impl GameHost {
                 previous,
             });
         }
-        self.announce_join(peer);
-        self.send_object_ids(peer, id, control::INITIAL_OBJECT_IDS);
+        if !self.announce_join(peer) {
+            self.disconnect(peer);
+            return;
+        }
+        self.send_object_ids(peer, id, if big { 4 } else { control::INITIAL_OBJECT_IDS });
     }
 
     fn reject(&mut self, peer: PeerID, reason: &str) {
@@ -1134,6 +1146,9 @@ impl GameHost {
                     };
                     let args = rmp_serde::to_vec(&(current.id, old_name, &name, resource))
                         .expect("player fields serialize to MessagePack");
+                    if let Some(sync) = &mut self.onesync {
+                        sync.set_player_name(current.id, &name);
+                    }
                     current.name = name;
                     self.broadcast(&client_event(b"onPlayerNameChanged\0", &args));
                 }
@@ -1189,14 +1204,23 @@ impl GameHost {
         }
     }
 
-    fn announce_join(&mut self, peer: PeerID) {
+    fn announce_join(&mut self, peer: PeerID) -> bool {
         let Some(joining) = self
             .peers
             .get(&peer)
             .and_then(|state| state.player.as_ref())
         else {
-            return;
+            return false;
         };
+        if self.onesync.as_ref().is_some_and(OneSync::big) {
+            let packet = slot_event(
+                true,
+                joining.id,
+                &joining.name,
+                u32::from(control::HIGHEST_SLOT),
+            );
+            return self.host.peer_mut(peer).send(GAME_CHANNEL, &packet).is_ok();
+        }
         self.broadcast(&player_event(b"onPlayerJoining\0", joining));
         let recipient = self.host.peer_mut(peer);
         for player in self
@@ -1206,6 +1230,7 @@ impl GameHost {
         {
             let _ = recipient.send(GAME_CHANNEL, &player_event(b"onPlayerJoining\0", player));
         }
+        true
     }
 
     fn elect_host(&mut self, peer: PeerID, body: &[u8]) {
@@ -1301,6 +1326,7 @@ impl GameHost {
         if let Some(metrics) = metrics {
             metrics.observe_loop(crate::metrics::Loop::Network, started.elapsed());
         }
+        let mut failed_announcements = Vec::new();
         if let Some(onesync) = &mut self.onesync {
             let _watch = crate::watchdog::sync();
             let started = Instant::now();
@@ -1329,7 +1355,25 @@ impl GameHost {
                     continue;
                 };
                 let connection = self.host.peer_mut(peer);
-                if let Some(fragments) = onesync.frame(player.id, now) {
+                let fragments = onesync.frame(player.id, now);
+                if onesync.big()
+                    && onesync
+                        .take_slot_events(player.id)
+                        .into_iter()
+                        .any(|change| {
+                            let packet = slot_event(
+                                change.entered,
+                                change.player,
+                                &change.name,
+                                u32::from(change.slot),
+                            );
+                            connection.send(GAME_CHANNEL, &packet).is_err()
+                        })
+                {
+                    failed_announcements.push(peer);
+                    continue;
+                }
+                if let Some(fragments) = fragments {
                     for data in fragments {
                         let _ = connection.send(DATA_CHANNEL, &Packet::always_unreliable(data));
                     }
@@ -1349,6 +1393,9 @@ impl GameHost {
             if let Some(metrics) = metrics {
                 metrics.observe_loop(crate::metrics::Loop::Sync, started.elapsed());
             }
+        }
+        for peer in failed_announcements {
+            self.disconnect(peer);
         }
         for _ in 0..self.deferred_entity_rpcs.len() {
             if let Some(rpc) = self.deferred_entity_rpcs.pop_front() {
@@ -1408,7 +1455,9 @@ impl GameHost {
             self.host_player = None;
             self.broadcast(&host_change(u16::MAX, u32::from(u16::MAX)));
         }
-        self.broadcast(&player_event(b"onPlayerDropped\0", &player));
+        if !self.onesync.as_ref().is_some_and(OneSync::big) {
+            self.broadcast(&player_event(b"onPlayerDropped\0", &player));
+        }
     }
 
     fn flush_player_drops(&mut self) {
@@ -1638,12 +1687,26 @@ fn host_change(id: u16, base: u32) -> Packet {
 }
 
 fn player_event(event: &[u8], player: &Player) -> Packet {
-    let args = rmp_serde::to_vec(&(
+    player_slot_event(
+        event,
         player.id,
         &player.name,
         player.slot.map_or(u32::MAX, u32::from),
-    ))
-    .expect("player fields serialize to MessagePack");
+    )
+}
+
+fn slot_event(entered: bool, id: u16, name: &str, slot: u32) -> Packet {
+    let event: &[u8] = if entered {
+        b"onPlayerJoining\0"
+    } else {
+        b"onPlayerDropped\0"
+    };
+    player_slot_event(event, id, name, slot)
+}
+
+fn player_slot_event(event: &[u8], id: u16, name: &str, slot: u32) -> Packet {
+    let args =
+        rmp_serde::to_vec(&(id, name, slot)).expect("player fields serialize to MessagePack");
     client_event(event, &args)
 }
 
@@ -1773,6 +1836,10 @@ mod tests {
     }
 
     fn assert_player_event(packet: &Packet, event: &[u8], id: u16, name: &str) {
+        assert_slot_event(packet, event, id, name, u32::MAX);
+    }
+
+    fn assert_slot_event(packet: &Packet, event: &[u8], id: u16, name: &str, slot: u32) {
         let (kind, body) = read_message(packet.data()).unwrap();
         assert_eq!(kind, packet_type("msgNetEvent"));
         assert_eq!(&body[..2], &u16::MAX.to_le_bytes());
@@ -1780,7 +1847,7 @@ mod tests {
         assert_eq!(&body[4..4 + event.len()], event);
         assert_eq!(
             rmp_serde::from_slice::<(u16, String, u32)>(&body[4 + event.len()..]).unwrap(),
-            (id, name.into(), u32::MAX)
+            (id, name.into(), slot)
         );
     }
 
@@ -3242,6 +3309,80 @@ assert(SetPedHairColor(1, 7, 8) == false)
     }
 
     #[tokio::test]
+    #[ignore = "opens 1000 simultaneous loopback ENet connections"]
+    async fn big_mode_thousand_enet_connections() -> Result<()> {
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await?;
+        let address = server.local_addr()?;
+        let capacity = 1000_u16;
+        let sessions = Sessions::new(capacity);
+        let mut sync = OneSync::for_test_with_id_width(capacity, true);
+        sync.enable_big_for_test();
+        let task = tokio::spawn(
+            Transport::new(sessions.clone())
+                .with_onesync(Some(sync))
+                .run(
+                    server,
+                    Discovery::new("OneSync", "", "", capacity.to_string(), 0),
+                ),
+        );
+        let mut clients = tokio::task::JoinSet::new();
+        let (ready, mut grants) = mpsc::channel(20);
+        let mut objects = std::collections::BTreeSet::new();
+        for batch in 0..50_u64 {
+            for guid in (batch * 20 + 1)..=(batch + 1) * 20 {
+                let name = format!("Client {guid}");
+                let token = sessions
+                    .admit(local.into(), guid, name.clone())
+                    .map_err(anyhow::Error::msg)?;
+                let ready = ready.clone();
+                clients.spawn(async move {
+                    let (mut client, _) = connect_client(address, &token, guid).await;
+                    let (_, response) = next_kind(&mut client, HANDSHAKE).await;
+                    let fields = std::str::from_utf8(read_message(response.data()).unwrap().1)
+                        .unwrap()
+                        .split_whitespace()
+                        .collect::<Vec<_>>();
+                    assert_eq!(&fields[1..4], ["-1", "-1", "128"]);
+                    let id = fields[0].parse().unwrap();
+                    let (_, event) = next_kind(&mut client, packet_type("msgNetEvent")).await;
+                    assert_slot_event(&event, b"onPlayerJoining\0", id, &name, 128);
+                    let (_, grant) = next_kind(&mut client, packet_type("msgObjectIds")).await;
+                    let bytes = read_message(grant.data()).unwrap().1;
+                    assert_eq!(&bytes[..2], &[1, 0]);
+                    assert_eq!(&bytes[4..], &[3, 0]);
+                    let first = u16::from_le_bytes([bytes[2], bytes[3]]) + 1;
+                    ready.send(first).await.unwrap();
+                    loop {
+                        assert!(!matches!(
+                            client.service().unwrap(),
+                            Some(rusty_enet::Event::Disconnect { .. })
+                        ));
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                });
+            }
+            for _ in 0..20 {
+                tokio::select! {
+                    first = tokio::time::timeout(Duration::from_secs(10), grants.recv()) => {
+                        let first = first?.context("missing initial grant")?;
+                        for object in first..first + 4 {
+                            assert!(objects.insert(object));
+                        }
+                    }
+                    result = clients.join_next() => anyhow::bail!("unexpected peer exit: {result:?}"),
+                }
+            }
+        }
+        assert_eq!(sessions.connected_count(), 1000);
+        assert_eq!(objects.len(), 4000);
+        assert!(sessions.admit(local.into(), 1001, "Extra".into()).is_err());
+        task.abort();
+        clients.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn admits_all_local_onesync_slots_and_grants_distinct_objects() {
         let capacity = crate::config::MAX_LOCAL_ONESYNC_CLIENTS;
         let local = Ipv4Addr::LOCALHOST;
@@ -3461,7 +3602,7 @@ assert(SetPedHairColor(1, 7, 8) == false)
             Ok(())
         }
 
-        for extended in [false, true] {
+        for (extended, big) in [(false, false), (true, false), (false, true), (true, true)] {
             let local = Ipv4Addr::LOCALHOST;
             let socket = UdpSocket::bind((local, 0)).await?;
             let game_address = socket.local_addr()?;
@@ -3469,6 +3610,9 @@ assert(SetPedHairColor(1, 7, 8) == false)
             let http_address = listener.local_addr()?;
             let sessions = Sessions::new(2);
             let mut onesync = OneSync::for_test_with_id_width(2, extended);
+            if big {
+                onesync.enable_big_for_test();
+            }
             let world = onesync.create_script_world();
             if extended {
                 for _ in 0..128 {
@@ -3481,6 +3625,7 @@ assert(SetPedHairColor(1, 7, 8) == false)
                 Some(sessions.clone()),
                 http_address,
                 Some(OneSyncSettings {
+                    big,
                     extended_ids: extended,
                     population: false,
                 }),
@@ -3503,7 +3648,7 @@ assert(SetPedHairColor(1, 7, 8) == false)
             let second_init = admit(http_address, 43).await?;
             for init in [&first_init, &second_init] {
                 assert_eq!(init["onesync"], true);
-                assert_eq!(init["onesync_big"], false);
+                assert_eq!(init["onesync_big"], big);
                 assert_eq!(init["onesync_lh"], extended);
                 assert_eq!(init["maxClients"], 2);
             }
@@ -3523,11 +3668,23 @@ assert(SetPedHairColor(1, 7, 8) == false)
                 read_message(response.data())
                     .unwrap()
                     .1
-                    .starts_with(b" 2 -1 -1 127 ")
+                    .starts_with(if big {
+                        b" 2 -1 -1 128 "
+                    } else {
+                        b" 2 -1 -1 127 "
+                    })
             );
 
             let first_object = if extended { 8193_u16 } else { 1 };
-            let second_object = first_object + 64;
+            let grant_size = if big { 4 } else { 64 };
+            let second_object = first_object + grant_size;
+            if big {
+                for (client, id, name) in [(&mut first, 1, "Probe42"), (&mut second, 2, "Probe43")]
+                {
+                    let (_, event) = next_kind(client, packet_type("msgNetEvent")).await;
+                    assert_slot_event(&event, b"onPlayerJoining\0", id, name, 128);
+                }
+            }
             let width = if extended { 16 } else { 13 };
             for (client, peer, object) in [
                 (&mut first, first_peer, first_object),
@@ -3537,7 +3694,7 @@ assert(SetPedHairColor(1, 7, 8) == false)
                 let [low, high] = (object - 1).to_le_bytes();
                 assert_eq!(
                     read_message(grant.data()).unwrap().1,
-                    [1, 0, low, high, 63, 0]
+                    [1, 0, low, high, (grant_size - 1) as u8, 0]
                 );
                 send_player(client, peer, object, width)?;
                 let (channel, ack) = next_kind(client, packet_type("msgPackedAcks")).await;
@@ -3557,6 +3714,11 @@ assert(SetPedHairColor(1, 7, 8) == false)
                     .context("missing player creation")?;
                 assert_eq!(world.entity_for_handle(handle).unwrap().object_id, object);
                 assert!(world.resolve_creation(handle, true));
+            }
+
+            if big {
+                let (_, event) = next_kind(&mut first, packet_type("msgNetEvent")).await;
+                assert_slot_event(&event, b"onPlayerJoining\0", 2, "Probe43", 127);
             }
 
             tokio::time::timeout(Duration::from_secs(3), async {
@@ -3594,6 +3756,11 @@ assert(SetPedHairColor(1, 7, 8) == false)
                 }
             })
             .await??;
+            if big {
+                world.set_player_bucket(2, 9);
+                let (_, event) = next_kind(&mut first, packet_type("msgNetEvent")).await;
+                assert_slot_event(&event, b"onPlayerDropped\0", 2, "Probe43", 127);
+            }
             game.abort();
             http.abort();
         }

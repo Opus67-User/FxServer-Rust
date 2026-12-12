@@ -20,6 +20,7 @@ use subtle::ConstantTimeEq;
 const MAX_CLIENTS: u16 = 2049;
 const MAX_LEGACY_CLIENTS: u16 = 32;
 pub(crate) const MAX_LOCAL_ONESYNC_CLIENTS: u16 = 55;
+pub(crate) const MAX_BIG_CLIENTS: u16 = 2048;
 const PROXY_IP_RANGES: &str = "sv_proxyipranges";
 const DEFAULT_PROXY_IP_RANGES: &str = "10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12";
 const ENTITY_LOCKDOWN: &str = "sv_entitylockdown";
@@ -487,6 +488,7 @@ pub(crate) struct ServerConfig {
     pub(crate) local_voice: bool,
     pub(crate) local_onesync: bool,
     pub(crate) local_onesync_population: bool,
+    local_onesync_big: bool,
     local_onesync_extended_ids: bool,
     pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
@@ -537,6 +539,7 @@ impl WatchdogSettings {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct OneSyncSettings {
+    pub(crate) big: bool,
     pub(crate) population: bool,
     pub(crate) extended_ids: bool,
 }
@@ -553,6 +556,7 @@ impl Default for ServerConfig {
             local_voice: false,
             local_onesync: false,
             local_onesync_population: false,
+            local_onesync_big: false,
             local_onesync_extended_ids: false,
             onesync_dictionary: None,
             hostname: String::from("default FXServer"),
@@ -675,6 +679,7 @@ impl ServerConfig {
         }
         if self.local_game {
             variables.insert("onesync_enabled".into(), self.local_onesync.to_string());
+            variables.insert("onesync_big".into(), self.local_onesync_big.to_string());
         }
         if self.local_onesync {
             variables.insert(
@@ -745,6 +750,7 @@ impl ServerConfig {
 
     pub(crate) fn onesync_settings(&self) -> Option<OneSyncSettings> {
         self.local_onesync.then_some(OneSyncSettings {
+            big: self.local_onesync_big,
             population: self.local_onesync_population,
             extended_ids: self.local_onesync_extended_ids,
         })
@@ -800,7 +806,23 @@ impl ServerConfig {
             "max_clients must be between 1 and {MAX_CLIENTS}"
         );
         ensure!(
-            !self.local_onesync || self.max_clients() <= MAX_LOCAL_ONESYNC_CLIENTS,
+            !self.local_onesync_big || self.local_onesync,
+            "local_onesync_big requires local_onesync"
+        );
+        ensure!(
+            !self.local_onesync_big || self.max_clients() <= MAX_BIG_CLIENTS,
+            "local_onesync_big max_clients must be at most {MAX_BIG_CLIENTS}"
+        );
+        ensure!(
+            !self.local_onesync_big
+                || self.local_onesync_extended_ids
+                || self.max_clients() < MAX_BIG_CLIENTS,
+            "2048 players require local_onesync_extended_ids for four initial object IDs each"
+        );
+        ensure!(
+            !self.local_onesync
+                || self.local_onesync_big
+                || self.max_clients() <= MAX_LOCAL_ONESYNC_CLIENTS,
             "local_onesync max_clients must be at most {MAX_LOCAL_ONESYNC_CLIENTS}"
         );
         ensure!(
@@ -983,6 +1005,25 @@ mod tests {
     }
 
     #[test]
+    fn big_mode_capacity_and_id_width_are_independent() -> Result<()> {
+        for (capacity, extended, allowed) in [
+            (1000, false, true),
+            (1000, true, true),
+            (2048, false, false),
+            (2048, true, true),
+            (2049, true, false),
+        ] {
+            let config: ServerConfig = toml::from_str(&format!(
+                "local_game = true\nlocal_onesync = true\nlocal_onesync_big = true\nlocal_onesync_extended_ids = {extended}\nonesync_dictionary = 'dictionary.bin'\nmax_clients = {capacity}"
+            ))?;
+            assert_eq!(config.validate().is_ok(), allowed);
+            assert!(config.onesync_settings().unwrap().big);
+            assert_eq!(config.startup_convars()["onesync_big"], "true");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rejects_invalid_settings() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("server.toml");
@@ -995,6 +1036,10 @@ mod tests {
             (
                 "local_game = true\nmax_clients = 33",
                 "local_game max_clients must be at most",
+            ),
+            (
+                "local_onesync_big = true",
+                "local_onesync_big requires local_onesync",
             ),
             ("local_onesync = true", "local_onesync requires local_game"),
             (
