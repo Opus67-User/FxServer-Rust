@@ -33,8 +33,78 @@ function bridge(input) {
         return null;
     }
 }
+function commonJS(entries) {
+    const files = new Map(entries);
+    const cache = new Map();
+    const builtin = globalThis.require;
+    const directory = file => file.slice(0, file.lastIndexOf('/') + 1);
+    function normalize(path) {
+        const result = [];
+        for (const part of path.split('/')) {
+            if (!part || part === '.') continue;
+            if (part === '..') {
+                if (!result.pop()) throw Error('Module outside resource');
+            } else result.push(part);
+        }
+        return result.join('/');
+    }
+    function fileAt(base) {
+        return [base, base + '.js', base + '.json'].find(key => files.has(key));
+    }
+    function find(base) {
+        const direct = fileAt(base);
+        if (direct) return direct;
+        const info = files.get(base + '/package.json');
+        if (info) {
+            const {main, type, exports} = JSON.parse(info);
+            if (type === 'module' || exports !== undefined) throw Error('Unsupported package metadata: ' + base);
+            if (typeof main === 'string') {
+                const entry = normalize(base + '/' + main);
+                const found = fileAt(entry) || fileAt(entry + '/index');
+                if (found) return found;
+            }
+        }
+        return fileAt(base + '/index');
+    }
+    function resolve(id, parent) {
+        if (typeof id !== 'string' || !id || /[\\:\0]/.test(id) || id.startsWith('/')) return;
+        let dir = directory(parent);
+        if (/^\.\.?($|\/)/.test(id)) return find(normalize(dir + id));
+        if (id.split('/').some(part => !part || part === '.' || part === '..')) return;
+        for (;;) {
+            if (!dir.endsWith('node_modules/')) {
+                const found = find(dir + 'node_modules/' + id);
+                if (found) return found;
+            }
+            if (!dir) return;
+            dir = directory(dir.slice(0, -1));
+        }
+    }
+    function loader(parent) {
+        return function require(id) {
+            if (id === 'path' || id.startsWith('node:')) return builtin(id);
+            const key = resolve(id, parent);
+            if (!key) return builtin(id);
+            if (cache.has(key)) return cache.get(key).exports;
+            const module = {exports: {}, filename: key, loaded: false};
+            cache.set(key, module);
+            try {
+                const source = files.get(key);
+                if (typeof source === 'string') module.exports = JSON.parse(source);
+                else source.call(module.exports, module.exports, loader(key), module, key, directory(key).slice(0, -1) || '.');
+                module.loaded = true;
+                return module.exports;
+            } catch (error) {
+                cache.delete(key);
+                throw error;
+            }
+        };
+    }
+    return loader;
+}
+
 function main() {
-    const [name, scripts, modules, convars, version] = JSON.parse(read());
+    const [name, scripts, modules, convars, version, sources] = JSON.parse(read());
     const context = vm.createContext({ resourceName: name }, {
         codeGeneration: { strings: false, wasm: false },
         microtaskMode: 'afterEvaluate'
@@ -216,7 +286,20 @@ function main() {
         if (typeof output === 'string' && output) console.error('[%s] %s', name, output);
     }
     if (modules) run('(' + isolatedModules.toString() + ')()');
-    for (const [filename, source] of scripts) run(source, filename);
+    if (Object.keys(sources).length) {
+        const entries = Object.entries(sources).map(([key, source]) => {
+            if (key.endsWith('.json')) return [key, source];
+            const factory = vm.compileFunction(source, ['exports', 'require', 'module', '__filename', '__dirname'],
+                { parsingContext: context, filename: key });
+            return [key, factory];
+        });
+        const loader = run('(' + commonJS.toString() + ')');
+        context.loadModule = loader(entries);
+    }
+    for (const [filename, source] of scripts) {
+        if (context.loadModule) run('globalThis.require = loadModule(' + JSON.stringify(filename.replaceAll('\\', '/')) + ')');
+        run(source, filename);
+    }
     run('host.start()');
     for (;;) {
         flush();

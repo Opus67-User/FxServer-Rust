@@ -1,0 +1,8 @@
+fx_version 'cerulean'
+game 'gta5'
+node_version '22'
+node_module 'node_modules/probe/package.json'
+node_module 'node_modules/probe/lib/*.js'
+node_module 'node_modules/probe/lib/data.json'
+node_module 'node_modules/probe/node_modules/nested/index.js'
+server_script 'server/main.js'

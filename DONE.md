@@ -3,6 +3,10 @@
 Completed milestones and available Lua bindings for Windows FXServer 38781.
 See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compatibility.md).
 
+## Resource runtime extensions
+
+- [x] Compare declared CommonJS package resolution, classic C# Tick and Delay, function-based OxMySQL transactions and pool recovery after a single lost connection against build 38781. [Host checks](docs/runtime-verification.md#resource-runtime-comparisons-on-2026-12-12) · [Node](docs/node-runtime.md) · [Managed](docs/mono-runtime.md) · [Database](docs/local-mysql.md)
+
 ## Local database integration
 
 - [x] Run real MySQL queries and asynchronous Lua callbacks with the [opt-in Node host](docs/node-runtime.md). Compare the pinned OxMySQL release, QBCore offline saves, ESX job loading and Qbox inventory persistence with 38781. [Host checks](docs/runtime-verification.md#integrated-runtime-follow-up) · [Setup and comparison](docs/local-mysql.md) · [Observed markers](docs/observations/2026-12-12/mysql-interop.txt)

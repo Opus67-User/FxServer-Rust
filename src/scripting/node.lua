@@ -41,18 +41,45 @@ local new, await = promise.new, Citizen.Await
 local function reference(value)
     return type(value) == "function" or type(value) == "table" and value.__cfx_functionReference ~= nil
 end
+local transactions = {}
+local function submit(name, args)
+    local response = decode(dispatch(encode({name, args}), request))
+    if response.error then error(response.error) end
+    return response
+end
+local function waitFor(ticket)
+    local result = new()
+    pending[ticket] = result
+    return await(result)
+end
+local function runTransaction(ticket)
+    local callback = transactions[ticket]
+    transactions[ticket] = nil
+    Citizen.CreateThreadNow(function()
+        local ok, value = pcall(callback, function(sql, parameters)
+            local response = submit("transactionQuery", {id = ticket, query = sql, parameters = parameters})
+            return waitFor(response.ticket)
+        end)
+        if not stopped then
+            submit("finishTransaction", {id = ticket, commit = ok and value ~= false})
+        end
+    end)
+end
 local function databaseRequest(name, query, parameters, callback, _, returnErrors)
+    if name == "startTransaction" then
+        if not reference(query) then error("Expected transaction callback") end
+        local response = submit(name, {caller = GetInvokingResource() or owner})
+        transactions[response.ticket] = query
+        return waitFor(response.ticket)
+    end
     if reference(parameters) then
         callback, parameters = parameters, nil
     end
     local args = {query = query, parameters = parameters, caller = GetInvokingResource() or owner}
-    local response = decode(dispatch(encode({name, args}), request))
-    if response.error then error(response.error) end
+    local response = submit(name, args)
     if not response.ticket then return response.value end
     if name == "awaitConnection" or name:match("_async$") or name:match("Sync$") then
-        local result = new()
-        pending[response.ticket] = result
-        return await(result)
+        return waitFor(response.ticket)
     end
     if reference(callback) then
         pending[response.ticket] = function(value, err)
@@ -79,9 +106,7 @@ for _, name in ipairs(startup.exports) do
         local response = decode(dispatch(encode({name, {...}}), request))
         if response.error then error(response.error) end
         if response.ticket then
-            local result = new()
-            pending[response.ticket] = result
-            return await(result)
+            return waitFor(response.ticket)
         end
         return response.value
     end)
@@ -92,6 +117,7 @@ for index, event in ipairs(startup.events) do
     end)
 end
 local function finish(ticket, value, err)
+    transactions[ticket] = nil
     local result = pending[ticket]
     pending[ticket] = nil
     if type(result) == "function" then
@@ -111,7 +137,11 @@ local function settle(input)
         return
     end
     for _, entry in ipairs(decode(input)) do
-        finish(entry.ticket, entry.value, entry.error)
+        if entry.opened then
+            runTransaction(entry.ticket)
+        else
+            finish(entry.ticket, entry.value, entry.error)
+        end
     end
 end
 return request, settle
