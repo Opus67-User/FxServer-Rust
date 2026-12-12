@@ -67,29 +67,36 @@ disabled, the reference dictionary, no CFX environment variables, and
 
 Start oxmysql before qb-core. Start oxmysql and esx_lib before es_extended.
 Start oxmysql and ox_lib before qbx_core or ox_inventory. The other
-three targets had no extra providers. Start an observer resource last
-and issue `quit` after startup. Count the server's `could not load script`
-lines by resource, excluding dependencies. These checks cover immediate
-availability. No database or player sessions were connected during the
-framework tests.
+three targets had no extra providers. Count the server's
+`could not load script` lines by resource, excluding dependencies.
+No database or player sessions were connected during the framework tests.
 
-```lua
-local calls = {
-    ['pma-voice'] = function() return type(exports['pma-voice']:getPlayersInRadioChannel(9999)) == 'table' end,
-    ['qb-core'] = function() local c=exports['qb-core']:GetCoreObject() return type(c.Functions.GetPlayer)=='function' end,
-    oxmysql = function() return exports.oxmysql:isReady() end,
-    ox_lib = function() return exports.ox_lib:hasLoaded() end,
-    es_extended = function() return type(exports.es_extended:getSharedObject())=='table' end,
-    ox_inventory = function() return type(exports.ox_inventory:Items())=='table' end,
-    qbx_core = function() return type(exports.qbx_core:GetPlayersData())=='table' end
-}
-for name,fn in pairs(calls) do
-    if GetResourceState(name) == 'started' then
-        local ok, value = pcall(fn)
-        print('PROBE', name, ok, tostring(value))
-    end
-end
+### Repeat after startup
+
+Copy the [observer](../tests/fixtures/framework_exports/) to the temporary
+resources directory. Set `audit_framework` to the exact target name, start
+`framework_exports` last and wait for `FRAMEWORK|done` before issuing
+`quit`. Capture output continuously or redirect it to a file. For example,
+use these entries in a test configuration with the settings above.
+
+```toml
+start_resources = ["oxmysql", "qb-core", "framework_exports"]
+
+[convars]
+audit_framework = "qb-core"
+"inventory:versioncheck" = "false"
 ```
+
+The observer checks the target export immediately and after a 2,000 ms
+Lua wait. It reports `pass` when the expected shape or readiness check
+succeeds, `false` on a failed condition and `error` when the call raises.
+The final marker means both samples are complete, even on failure.
+
+All [nine runs](observations/2026-12-12/framework-exports.txt) completed.
+On main the same two of seven first checks passed at both samples.
+The additional ESX function check returned false twice. On the Node
+branch both tested resources stayed stopped. This short interval cannot
+establish eventual database readiness.
 
 With the Node host enabled, pma-voice stopped at `server/mute.js:4`
 because `RegisterCommand` was undefined. oxmysql stopped before JS
