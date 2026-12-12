@@ -1,4 +1,4 @@
-![FxServer-Rust — a local FiveM server written in Rust](docs/images/skyline.svg)
+![FxServer-Rust — a local FiveM server written in Rust](docs/images/skyline.png)
 
 Run a **local FiveM Freeroam server** with OneSync, Mumble voice and Lua resources.
 This experimental port targets GTA V Legacy build 3889. Public server listing and
@@ -17,10 +17,12 @@ Edit `server-data\server.cfg` to change settings. Start the server again with `s
 
 ## Performance benchmark
 
-Windows release builds on a Ryzen 5 5500. Both Rust revisions produced matching checksums across 13 Lua workloads.
+Windows · FXServer 38781 vs Rust · Intel Core i7-13700H
 
-![Median Lua batch times, before and after. GetConvarInt 11.436 to 6.514 ms, named calls 1.245 to 1.037 ms, hash calls 0.937 to 0.983 ms.](docs/images/lua.svg)
+Rust finished **16 of 18 Lua workloads faster in both launch orders**. All checksums matched. The resource registry took 24.5% longer.
 
-With eight HTTP workers and keep-alive, throughput fell from **7,095 to 7,030 requests/s** and p95 latency rose from **2.105 to 2.169 ms**.
+![Selected Lua results. Rust cut KVP read time by 68.4%, integer setting reads by 52.2% and resource file reads by 33.8%.](docs/images/benchmarks.png)
 
-[Reproduce the measurements](docs/runtime-performance.md) · [Stock FXServer comparison](docs/readme-benchmark-audit.md) · [Benchmark commands](docs/guide.md#performance-benchmark)
+At eight HTTP workers with keep-alive, Rust served **11,963 vs 6,483 requests/s** with **1.37 vs 2.02 ms p95**. Stock closed some connections. With 32 workers and fresh TCP, stock led.
+
+[All results and reproduction steps](docs/stock-vs-rust.md) · [Raw data](docs/observations/2026-12-12/stock-vs-rust.json) · [Earlier benchmarks](docs/guide.md#performance-benchmark)
