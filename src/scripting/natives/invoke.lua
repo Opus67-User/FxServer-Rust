@@ -20,10 +20,9 @@ local function scalar(value)
     return value_type == "string" or value_type == "number" or value_type == "boolean"
 end
 
-local function argument(value, hash)
-    if value == nil or scalar(value) then return value end
-    if kind(value) ~= "table" then
-        native_error(hash, "invalid lua type: " .. kind(value))
+local function argument(value, value_type, hash)
+    if value_type ~= "table" then
+        native_error(hash, "invalid lua type: " .. value_type)
     end
 
     local data = raw_field(value, "__data")
@@ -116,9 +115,10 @@ local function invoke_general(hash, ...)
         else
             count = count + 1
             if count > 32 then native_error(hash, "too many arguments") end
-            if pointers[value] ~= nil then
+            local pointer = pointers[value]
+            if pointer ~= nil then
                 outputs = outputs or {}
-                outputs[#outputs + 1] = {count, pointers[value]}
+                outputs[#outputs + 1] = {count, pointer}
             else
                 local components
                 local value_type = kind(value)
@@ -133,8 +133,10 @@ local function invoke_general(hash, ...)
                         args[count + component - 1] = components[component]
                     end
                     count = count + components.n - 1
+                elseif value == nil or value_type == "number" or value_type == "string" or value_type == "boolean" then
+                    args[count] = value
                 else
-                    args[count] = argument(value, hash)
+                    args[count] = argument(value, value_type, hash)
                 end
             end
         end
@@ -192,16 +194,14 @@ local function invoke_general(hash, ...)
             end
         end
     end
-    local returned = {}
+    local output_count = #outputs
+    for index = 1, output_count do
+        outputs[index] = outputs[index][2]
+    end
     if return_result or requested_type ~= nil then
-        returned[1] = convert_result(hash, result, result_type, requested_type)
+        return convert_result(hash, result, result_type, requested_type), unpack_args(outputs, 1, output_count)
     end
-    local return_count = (return_result or requested_type ~= nil) and 1 or 0
-    for _, output in iterate(outputs) do
-        return_count = return_count + 1
-        returned[return_count] = output[2]
-    end
-    return unpack_args(returned, 1, return_count)
+    return unpack_args(outputs, 1, output_count)
 end
 
 return {

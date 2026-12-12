@@ -806,6 +806,20 @@ mod tests {
             lua.globals().get::<bool>("hash_dispatch_passed")?,
             "hash probe did not finish"
         );
+        lua.load(
+            r#"
+local invoke = Citizen.InvokeNative
+local first = Citizen.PointerValueIntInitialized(-7)
+local second = Citizen.PointerValueFloatInitialized(1.25)
+local values = table.pack(invoke(0x804b9f7b, first, second, first))
+assert(values.n == 3 and values[1] == -7 and values[2] == 1.25 and values[3] == -7)
+values = table.pack(invoke(0x804b9f7b, first, Citizen.ReturnResultAnyway(), second))
+assert(values.n == 3 and values[1] == false and values[2] == -7 and values[3] == 1.25)
+values = table.pack(invoke(0x387246b7, -1, first, Citizen.ResultAsString(), second))
+assert(values.n == 3 and values[1] == nil and values[2] == -7 and values[3] == 1.25)
+"#,
+        )
+        .exec()?;
 
         for (call, error) in [
             (
