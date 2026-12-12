@@ -95,6 +95,25 @@ fn managed_resource_lifecycle() -> Result<()> {
     let (probe, log) = crate::scripting::managed::Host::launch(&host, fs::read(&dll)?)?;
     assert_eq!(log, "managed-start\n");
     drop(probe);
+    let tick = resource.join("TickProbe.net.dll");
+    compile(
+        r"tests\fixtures\mono_tick\TickProbe.cs",
+        &tick,
+        Some(&reference),
+    )?;
+    let (mut probe, log) = crate::scripting::managed::Host::launch(&host, fs::read(&tick)?)?;
+    assert_eq!(log, "MANAGED|start\n");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut output = String::new();
+    while Instant::now() < deadline && !output.contains("MANAGED|removed") {
+        if let Some(log) = probe.tick()? {
+            output.push_str(&log);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(output, "MANAGED|first\nMANAGED|removed\n");
+    assert!(probe.tick()?.is_none());
+    drop(probe);
     let config = config_for_image()?;
     let catalog = ResourceCatalog::discover(directory.path())?;
     let mut runtime = ScriptRuntime::start(&catalog, &config)?;

@@ -223,3 +223,50 @@ Each of the TLS and encrypted UDP runs delivered 25 Opus packets and
 99.5 percent of power at 500 Hz and 98.3 percent at 1000 Hz respectively.
 These were two protocol clients with generated audio. In-game microphone
 capture and pma-voice radio playback were not measured.
+
+## Resource runtime comparisons on 2026-12-12
+
+The [marker sequences](observations/2026-12-12/runtime-extensions.txt)
+matched FXServer 38781 on Windows in five release comparisons. They cover
+26 markers including fixture completion, not general runtime equivalence.
+
+| Fixture | Matched markers | Checks |
+| --- | ---: | --- |
+| [commonjs_probe](../tests/fixtures/commonjs_probe) | 3 | Package main, nested dependency, JSON data, module identity, a cycle and retry after a failed load |
+| [mono_tick](../tests/fixtures/mono_tick) | 3 | Constructor, delayed first tick and removal at the second tick |
+| [transaction_probe](../tests/fixtures/transaction_probe) | 3 | Read within a function transaction, commit, explicit rollback, external row count and cleanup |
+| [recovery_probe](../tests/fixtures/recovery_probe) | 3 | Failed in-flight query followed by a successful query on the same pool |
+| [mysql_probe](../tests/fixtures/mysql_probe) | 14 | Repeat of the existing SQL regression suite |
+
+Use separate loopback instances with the same fixture directories.
+Start commonjs_probe with [Node enabled](node-runtime.md) and build mono_tick
+against the stock classic reference as described in [managed setup](mono-runtime.md).
+For the SQL fixtures use a disposable schema and
+[local OxMySQL setup](local-mysql.md). Start oxmysql first. Run one SQL
+fixture at a time. The transaction probe requires the name
+`fx_callback_probe` to be free.
+
+For the recovery probe, interrupt only the isolated test user's connection
+running exactly `SELECT SLEEP(8) AS fx_recovery_probe` after the connected
+marker. The test administrator selected this single session from
+`information_schema.processlist` by schema, user and exact query text.
+The connection was terminated while the server and pool stayed running.
+The next query returned 42. A preliminary check assumed that the connection
+ID before the sleep must change. Stock reused a healthy pool member with the
+original ID, so the final fixture checks the query results instead.
+This does not test a full database restart or retrying failed writes.
+
+### Live SQL round trip
+
+The [client SQL fixture](../tests/fixtures/client_sql_probe) matched three
+additional markers with one real GTA V Legacy 3889 client per server.
+Use loopback OneSync with population off. Start oxmysql then client_sql_probe.
+Include the Rust [spawn helper](../src/server/client_resources/spawn.lua)
+before the client fixture in the temporary stock resource. The Rust debug
+server supplied it automatically. After network session startup the client
+sent a ready event. The server queried the local MySQL database with a bound
+parameter. The client received 42 and acknowledged the value to the server.
+A secondary client launch failed game session authentication before joining.
+Both successful runs used the primary client sequentially. This checks
+transport through the database callback, not a framework character login
+or multiple simultaneous players.

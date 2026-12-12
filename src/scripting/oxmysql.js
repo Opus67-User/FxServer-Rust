@@ -8,6 +8,20 @@ const methods = new Map(operations.flatMap(name => [
     [name, name + '_async'], [name + '_async', name + '_async'], [name + 'Sync', name + '_async']
 ]));
 const completed = [];
+const transactions = new Map();
+
+function openTransaction(ticket, query) {
+    return new Promise(resolve => {
+        const finish = commit => {
+            clearTimeout(timer);
+            transactions.delete(ticket);
+            resolve(commit);
+        };
+        const timer = setTimeout(() => finish(false), 30000);
+        transactions.set(ticket, {query, finish});
+        complete(ticket, {opened: true});
+    });
+}
 let pending = 0;
 let sequence = 0;
 
@@ -58,7 +72,7 @@ function start(source, connection) {
         stream: () => net.createConnection({ host: '127.0.0.1', port }),
         disableEval: true, connectionLimit: 8, queueLimit: 64, connectTimeout: 5000
     });
-    for (const name of [...methods.values(), 'isReady', 'awaitConnection']) {
+    for (const name of [...methods.values(), 'startTransaction', 'isReady', 'awaitConnection']) {
         if (!api.has(name)) throw Error('Missing database export');
     }
     return api;
@@ -80,24 +94,37 @@ function dispatch(api, input) {
         const batch = [];
         let size = 0;
         while (completed.length && (size += Buffer.byteLength(completed[0]) + 1) < 768 * 1024) {
-            batch.push(JSON.parse(completed.shift()));
-            pending--;
+            const entry = JSON.parse(completed.shift());
+            batch.push(entry);
+            if (!entry.opened) pending--;
         }
         return batch;
     }
     const [method, args] = input;
     if (method === 'isReady') return { value: api.get(method)() };
+    if (method === 'finishTransaction') {
+        transactions.get(args.id)?.finish(args.commit);
+        return {};
+    }
     if (pending >= 64) return { error: 'Database request limit exceeded' };
-    if (method !== 'awaitConnection' && !methods.has(method)) return { error: 'Unknown database operation' };
+    if (!['awaitConnection', 'startTransaction', 'transactionQuery'].includes(method) && !methods.has(method)) return { error: 'Unknown database operation' };
     const ticket = ++sequence;
     pending++;
     const run = async () => {
+        if (method === 'transactionQuery') {
+            const transaction = transactions.get(args.id);
+            if (!transaction) throw Error('Transaction is closed');
+            return transaction.query(args.query, args.parameters);
+        }
         const deadline = Date.now() + 10000;
         while (!api.get('isReady')()) {
             if (Date.now() >= deadline) throw Error('Database connection unavailable');
             await new Promise(resolve => setTimeout(resolve, 50));
         }
         if (method === 'awaitConnection') return api.get(method)();
+        if (method === 'startTransaction') {
+            return api.get(method)(query => openTransaction(ticket, query), args.caller);
+        }
         return api.get(methods.get(method))(args.query, args.parameters, args.caller);
     };
     run().then(value => complete(ticket, { value }), err => complete(ticket, { error: String(err?.message || 'Database request failed').slice(0, 2048) }));
@@ -116,7 +143,7 @@ lines.on('line', line => {
     let response;
     if (!api) {
         api = start(...input);
-        response = { database: true, commands: [], events: [], exports: ['isReady', 'awaitConnection', ...methods.keys()] };
+        response = { database: true, commands: [], events: [], exports: ['isReady', 'awaitConnection', 'startTransaction', ...methods.keys()] };
     } else response = dispatch(api, input);
     process.stdout.write(JSON.stringify(['ready', response, pending > 0]) + '\n');
 });

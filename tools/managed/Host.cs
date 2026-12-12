@@ -31,7 +31,19 @@ public sealed class Runner : MarshalByRefObject
         }
         if (scripts.Count == 0)
             throw new InvalidDataException("No public classic BaseScript found");
-        return Debug.StartupLog();
+        return Reply();
+    }
+
+    public string Tick()
+    {
+        BaseScript.RunTick(scripts);
+        return Reply();
+    }
+
+    private string Reply()
+    {
+        string prefix = BaseScript.NeedsTick(scripts) ? "TICK " : "OK ";
+        return prefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(Debug.Drain()));
     }
 }
 
@@ -53,9 +65,9 @@ internal static class Host
             grants.AddPermission(new SecurityPermission(SecurityPermissionFlag.Execution));
             var domain = AppDomain.CreateDomain("Resource", null, setup, grants);
             var runner = (Runner)domain.CreateInstanceAndUnwrap(typeof(Runner).Assembly.FullName, typeof(Runner).FullName);
-            var log = runner.Start(image);
-            Console.WriteLine("OK " + Convert.ToBase64String(Encoding.UTF8.GetBytes(log)));
-            input.Read();
+            Console.WriteLine(runner.Start(image));
+            while (input.BaseStream.ReadByte() == 1)
+                Console.WriteLine(runner.Tick());
             GC.KeepAlive(runner);
             return 0;
         }
