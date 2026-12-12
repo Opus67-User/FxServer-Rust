@@ -253,6 +253,7 @@ async fn connected(
                         let pong = encode(PING, Ping { timestamp: ping.timestamp, good: Some(0) });
                         timeout(IO_TIMEOUT, send(&mut writer, &pong)).await??;
                     }
+                    VOICE_TARGET => lease.voice_target(VoiceTarget::decode(body.as_slice())?),
                     USER_STATE => lease.update(UserState::decode(body.as_slice())?),
                     CHANNEL_STATE => lease.temporary_channel(ChannelState::decode(body.as_slice())?),
                     AUDIO => {
@@ -346,6 +347,16 @@ mod tests {
             Ok(send(&mut self.stream, &frame).await?)
         }
 
+        async fn target(&mut self, targets: Vec<Target>) -> Result<()> {
+            self.write(VOICE_TARGET, VoiceTarget { id: 30, targets })
+                .await
+        }
+
+        async fn targeted_audio(&mut self, id: u8, sequence: u8) -> Result<()> {
+            let frame = [0, 1, 0, 0, 0, 6, 0x80 | id, sequence, 3, 0xf8, 0xff, 0xfe];
+            Ok(send(&mut self.stream, &frame).await?)
+        }
+
         async fn next(&mut self, target: u16) -> Result<Vec<u8>> {
             timeout(Duration::from_secs(3), async {
                 loop {
@@ -397,6 +408,62 @@ mod tests {
             );
             Ok(())
         }
+    }
+
+    async fn exercise_targets(
+        first: &mut Client,
+        first_session: u32,
+        second: &mut Client,
+        second_session: u32,
+    ) -> Result<()> {
+        let user = Target {
+            session: vec![second_session],
+            ..Default::default()
+        };
+        let channel = Target {
+            channel_id: Some(1),
+            ..Default::default()
+        };
+        first.targeted_audio(31, 8).await?;
+        assert_eq!(
+            first.next(AUDIO).await?,
+            [0x80, first_session as u8, 8, 3, 0xf8, 0xff, 0xfe]
+        );
+        first.targeted_audio(30, 9).await?;
+        first.target(vec![user.clone()]).await?;
+        first.targeted_audio(30, 10).await?;
+        assert_eq!(
+            second.next(AUDIO).await?,
+            [0x83, first_session as u8, 10, 3, 0xf8, 0xff, 0xfe]
+        );
+        first.target(vec![channel.clone()]).await?;
+        first.targeted_audio(30, 11).await?;
+        first.targeted_audio(31, 12).await?;
+        assert_eq!(first.next(AUDIO).await?[2], 12);
+        second
+            .write(
+                USER_STATE,
+                UserState {
+                    listening_channel_add: vec![1, 1, 999],
+                    ..Default::default()
+                },
+            )
+            .await?;
+        second.next(USER_STATE).await?;
+        let listener = UserState::decode(first.next(USER_STATE).await?.as_slice())?;
+        assert_eq!(listener.listening_channel_add, [1]);
+        first.targeted_audio(30, 13).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 13);
+        first.audio(14).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 14);
+        first.target(vec![user, channel]).await?;
+        first.targeted_audio(30, 15).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 15);
+        first.target(vec![]).await?;
+        first.targeted_audio(30, 16).await?;
+        first.audio(17).await?;
+        assert_eq!(second.next(AUDIO).await?[2], 17);
+        Ok(())
     }
 
     fn admit(sessions: &Sessions, peer: SocketAddr, guid: u64, name: &str) -> Result<u16> {
@@ -508,8 +575,27 @@ end, true)
             first.audio(1).await?;
             assert_eq!(
                 second.next(AUDIO).await?,
-                [0x80, first_session as u8, 1, 3, 0xf8, 0xff, 0xfe]
+                [0x83, first_session as u8, 1, 3, 0xf8, 0xff, 0xfe]
             );
+            first.audio_with_position(7, &[0; 16]).await?;
+            assert_eq!(
+                second.next(AUDIO).await?,
+                [0x83, first_session as u8, 7, 3, 0xf8, 0xff, 0xfe]
+            );
+            for client in [&mut first, &mut second] {
+                client
+                    .write(
+                        USER_STATE,
+                        UserState {
+                            plugin_context: Some(b"Manual placement\0".to_vec()),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                client.next(USER_STATE).await?;
+            }
+            first.next(USER_STATE).await?;
+            second.next(USER_STATE).await?;
             let position = [1.5_f32, 2.5, 3.5].map(f32::to_le_bytes).concat();
             let distance = 15_f32.to_le_bytes();
             let positioned_audio = [position.as_slice(), distance.as_slice()].concat();
@@ -517,7 +603,7 @@ end, true)
             {
                 first.audio_with_position(sequence, trailer).await?;
                 let expected = [
-                    &[0x80, first_session as u8, sequence, 3, 0xf8, 0xff, 0xfe],
+                    &[0x83, first_session as u8, sequence, 3, 0xf8, 0xff, 0xfe],
                     trailer,
                 ]
                 .concat();
@@ -531,8 +617,11 @@ end, true)
                     .await
                     .is_err()
             );
+            exercise_targets(&mut first, first_session, &mut second, second_session).await?;
             second.join(second_session, 1).await?;
-            first.next(USER_STATE).await?;
+            let joined = UserState::decode(first.next(USER_STATE).await?.as_slice())?;
+            assert_eq!(joined.listening_channel_remove, [1]);
+            assert!(joined.listening_channel_add.is_empty());
 
             commands
                 .send(CommandRequest::Terminal("voice_mute yes".into()))
