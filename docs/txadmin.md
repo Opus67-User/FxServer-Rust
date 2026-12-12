@@ -1,4 +1,52 @@
-# txAdmin child lifecycle probe
+# txAdmin
+
+## Portable Windows preview
+
+Extract the entire release into a new writable directory. Run either
+`run.cmd` for direct play or `txAdmin.cmd` for the dashboard. The latter
+downloads the pinned stock Windows 38781 artifact once and checks its SHA-256
+before extraction. Its unmodified host launches as `txRuntime/txAdmin.exe`.
+The managed child at `txRuntime/FXServer.exe` is a copy of the Rust executable.
+The host runs locally on [port 40120](http://127.0.0.1:40120). Use the PIN
+from the console to create the first administrator, then start the server.
+Keep the generated `txData` directory private. See the [launcher guide](../tools/portable/README.txt).
+
+In child mode, the server reads the working directory's `server.toml` before
+applying the command line and CFG. It preserves empty arguments and excludes
+the intercom token from script convars. The server-only monitor starts from
+TOML and sends a structured heartbeat every three seconds on descriptor 3.
+The panel validates HTTP health separately. The monitor reports joins and
+drops with numeric session IDs, names and empty identifier and hardware
+token lists. Player administration, bans,
+resource controls, in-game menus and HTTP intercom are not implemented.
+Windows without WMIC can report unavailable process statistics.
+
+To package from a clean checkout, run PowerShell 7 with the MSVC Rust
+toolchain and the x64 Visual Studio runtime redistributable installed.
+Set `$crt` to the full path of the signed x64 Microsoft.VC143.CRT
+vcruntime140.dll in the Visual Studio Redist directory.
+
+```powershell
+./tools/package-windows.ps1 -Destination "$env:TEMP/fx-build" -RuntimeDll $crt
+```
+
+For the December 12, 2026 Windows check, the extracted package started twice
+from a path containing spaces using a free game port. The second launch
+reused the downloaded data. With the original port settings and downloaded
+assets, `python -B tools/check_server_setup.py PATH` checked Freeroam, status,
+UDP discovery, 32 synthetic pending admissions, refusal of the 33rd and six
+resource archive hashes. These are not 32 game clients.
+The txAdmin 8.1.2 run used a disposable test administrator through the host's
+environment configuration. Its authenticated host status reported ONLINE
+with 32 slots. The dashboard returned HTTP 200 and the child binary matched
+the extracted executable. Neither test credentials nor the downloaded
+official artifact are packaged. A GTA V Legacy 3889 client mounted all six
+client resources and started spawnmanager. Both the authenticated panel
+status and the Rust status endpoint reported one player and returned to
+zero after client shutdown and peer timeout. The same Rust child stayed
+online beyond the 45-second boot timeout.
+
+## Child lifecycle probe
 
 Run from the checkout with Node.js and a trusted, unmodified Windows FXServer
 38781 monitor directory. The probe executes its JavaScript entry point, so

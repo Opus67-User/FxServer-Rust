@@ -2,7 +2,8 @@
 param(
     [string]$Destination,
     [string]$DictionaryPath,
-    [string]$SystemResourcesDir
+    [string]$SystemResourcesDir,
+    [switch]$AssetsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -114,6 +115,11 @@ if ($SystemResourcesDir) {
 }
 
 $bytes = Get-VerifiedDictionary
+if ($AssetsOnly) {
+    Install-BaseResources
+    if (![IO.File]::Exists($dictionary)) { [IO.File]::WriteAllBytes($dictionary, $bytes) }
+    return
+}
 Push-Location -LiteralPath $repository
 try {
     cargo build --release --locked
