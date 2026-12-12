@@ -58,6 +58,7 @@ pub(super) struct ResourceLifecycle {
     managed: Option<crate::config::ManagedConfig>,
     local_oxmysql: bool,
     node_executable: Option<std::path::PathBuf>,
+    node_versions: BTreeMap<String, std::path::PathBuf>,
     node_module_sha256: BTreeMap<String, String>,
     local_game: bool,
     local_onesync: bool,
@@ -127,6 +128,7 @@ impl ScriptRuntime {
             managed: config.managed.clone(),
             local_oxmysql: config.local_oxmysql,
             node_executable: config.node_executable.clone(),
+            node_versions: config.node_versions.clone(),
             node_module_sha256: config.node_module_sha256.clone(),
             local_game: config.local_game,
             local_onesync: config.local_onesync,
@@ -899,7 +901,12 @@ impl ResourceLifecycle {
             &self.registry,
         )?;
         let mut node = super::node::start(
-            self.node_executable.as_deref(),
+            self.node_executable
+                .as_deref()
+                .map(|default| super::node::Runtime {
+                    default,
+                    versions: &self.node_versions,
+                }),
             self.node_module_sha256.get(name).map(String::as_str),
             self.local_oxmysql,
             &self.state,
@@ -1414,6 +1421,10 @@ mod tests {
             }
             Ok(())
         }
+        copy_tree(
+            std::path::Path::new("tests/fixtures/npm_probe"),
+            &root.join("packages"),
+        )?;
         copy_tree(fixture, &demo)?;
         let mut config = ServerConfig::default();
         config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
@@ -1421,6 +1432,9 @@ mod tests {
         let catalog = ResourceCatalog::discover(root)?;
         let runtime = ScriptRuntime::start(&catalog, &config)?;
         assert_eq!(runtime.names().collect::<Vec<_>>(), ["demo"]);
+        runtime.lifecycle.start_one("packages", 0)?;
+        assert!(runtime.names().any(|name| name == "packages"));
+        runtime.lifecycle.stop_one("packages")?;
         runtime.lifecycle.stop_one("demo")?;
         std::fs::write(root.join("private.json"), "42")?;
         std::fs::write(demo.join("server/main.js"), "require('../../private.json')")?;

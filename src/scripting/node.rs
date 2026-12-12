@@ -66,8 +66,13 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
     Ok(())
 }
 
+pub(super) struct Runtime<'a> {
+    pub(super) default: &'a Path,
+    pub(super) versions: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
+}
+
 pub(super) fn start(
-    executable: Option<&Path>,
+    runtime: Option<Runtime<'_>>,
     digest: Option<&str>,
     local_oxmysql: bool,
     state: &SharedStartupState,
@@ -92,7 +97,7 @@ pub(super) fn start(
         for relative in paths {
             let filename = relative.to_string_lossy();
             if script.contains(['*', '?']) {
-                check_runtime(executable.is_some(), name, definition.system, &filename)?;
+                check_runtime(runtime.is_some(), name, definition.system, &filename)?;
             }
             if !javascript(&filename) {
                 continue;
@@ -111,24 +116,38 @@ pub(super) fn start(
         }
     }
     let mut modules = std::collections::BTreeMap::new();
-    for declaration in definition.metadata.entries(b"node_module") {
+    let declarations = definition.metadata.entries(b"node_module");
+    let discover = declarations.is_empty() && !scripts.is_empty() && digest.is_none();
+    let mut patterns = declarations
+        .iter()
+        .map(|value| std::str::from_utf8(value).context("invalid Node module path"))
+        .collect::<Result<Vec<_>>>()?;
+    if discover {
+        patterns.push("node_modules/**/*");
+    }
+    for pattern in patterns {
         ensure!(
             digest.is_none(),
             "pinned Node resources cannot load additional modules"
         );
-        let pattern = std::str::from_utf8(declaration).context("invalid Node module path")?;
         let root = &definition.root;
         let paths = super::manifest::file_paths(root, pattern)?;
-        ensure!(!paths.is_empty(), "no modules matched {pattern}");
+        ensure!(
+            discover || !paths.is_empty(),
+            "no modules matched {pattern}"
+        );
         for relative in paths {
             let key = relative
                 .to_str()
                 .context("invalid module filename")?
                 .replace('\\', "/");
-            ensure!(
-                key.ends_with(".js") || key.ends_with(".json"),
-                "unsupported Node module {key}"
-            );
+            if ![".js", ".cjs", ".json"]
+                .iter()
+                .any(|suffix| key.ends_with(suffix))
+            {
+                ensure!(discover, "unsupported Node module {key}");
+                continue;
+            }
             if modules.contains_key(&key) {
                 continue;
             }
@@ -184,7 +203,15 @@ pub(super) fn start(
     } else {
         serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version, modules))?
     };
-    let executable = executable.context("missing node_executable")?;
+    let runtime = runtime.context("missing node_executable")?;
+    let selected = definition
+        .metadata
+        .entries(b"node_version")
+        .first()
+        .filter(|_| !database)
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .and_then(|version| runtime.versions.get_key_value(version));
+    let executable = selected.map_or(runtime.default, |(_, path)| path.as_path());
     ensure!(executable.is_absolute(), "node_executable must be absolute");
     let mut command = Command::new(executable);
     command.env_clear();
@@ -200,8 +227,11 @@ pub(super) fn start(
     } else {
         include_str!("node.js")
     };
+    command.args(["-e", runner]);
+    if let Some((version, _)) = selected {
+        command.arg(version);
+    }
     let child = command
-        .args(["-e", runner])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
