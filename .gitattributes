@@ -1,1 +1,2 @@
 tests/fixtures/native_parity/probe-data.txt -text
+tests/fixtures/json_layout_probe/*.records text eol=lf

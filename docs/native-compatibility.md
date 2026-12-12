@@ -112,18 +112,14 @@ The runtime facilities below have their own compatibility status.
 
 ### CfxLua host probe
 
-The [host fixture](../tests/fixtures/cfxlua_host_probe/) ran on Windows
-FXServer 38781 and the Rust startup executable. Both produced all 23
-observations. Four matched and 19 reflected the runtime differences below.
-
-| Area | Stock observation | Rust observation |
-| --- | --- | --- |
-| Manifest scripts | Shared code ran before server code and the native reported the current resource name. | Both observations matched. |
-| Vectors | `vector3` was available, reported its Cfx type, and supported component arithmetic. | The constructor was absent. |
-| JSON | The runtime module round-tripped a boolean, an integer, and a string. | The module was absent in the resource VM. |
-| MessagePack | The runtime module round-tripped an integer, `false`, and a string containing a NUL byte. | The module was absent in the resource VM. |
-| Loading | `load` evaluated a text chunk. `loadfile` and `dofile` were absent. | All three functions were absent. The two file-loader observations matched. |
-| Errors | `xpcall` caught the original message and `debug.traceback` included the stack heading and the script name. | `xpcall` and `debug` were absent. |
+The [host fixture](../tests/fixtures/cfxlua_host_probe/) now matches all
+23 saved Windows FXServer 38781 records in a Rust resource VM. The original
+run matched four. Coverage includes script order and resource identity,
+vector arithmetic, JSON and MessagePack round trips, text compilation,
+the absence of file loaders, and protected errors. The last five records
+verify that `xpcall` returns the original error and that `debug.traceback`
+includes a stack heading and the resource script name. This does not
+compare full stack formatting or Lua source positions.
 
 Run `cargo run --locked -- tests/cfxlua-host-probe.toml` locally. For the
 stock comparison, put the same `cfxlua_host_probe` directory under
@@ -135,21 +131,28 @@ observations.
 
 #### Bounded resource text loading
 
-The resource VM supports `load` for text strings, including chunk names,
-explicit environments, and syntax errors returned as `nil` and a diagnostic.
-Each source is capped at 1 MiB. Compilation charges one unit of the VM's
-instruction budget per 16 source bytes, rounded up with a minimum of one.
-The same VM memory limit and instruction hook apply to the resulting
-function. The resource VM rejects binary chunks and reader functions.
-The five protected-call and traceback observations remain open.
+The resource VM accepts source strings and reader functions with optional
+chunk names, text mode and explicit environments. A reader can return
+successive fragments until nil or an empty string. Reader failures return
+nil and the error value. Binary chunks are rejected. The 1 MiB source cap
+applies across fragments. Each fragment costs one instruction per 16 bytes
+rounded up, with a minimum of one. Execution uses the same VM and budget.
 
-The current fixture matches 18 of 23 observations from the saved Windows
-FXServer 38781 capture, including successful compilation and execution and
-the absence of the two file loaders. Run
-`cargo test --locked compares_resource_text_loading_with_stock_records`
-to check those records and the local limits, including execution and
-compilation budget exhaustion. The reference capture predates this change.
-[Stock records](../tests/fixtures/cfxlua_host_probe/stock.records)
+`pcall` and `xpcall` preserve result counts and nil slots. The wrappers
+check the remaining instruction budget after protected execution and
+before entering a custom error handler. The loader also checks it after
+calling readers and returning from the Lua parser. Native runtime errors
+reach the handler as strings. Arbitrary Lua error objects retain their
+identity. Only `traceback` is exposed in the debug table. File loaders,
+debug hooks, local variables and registry access remain unavailable.
+
+Run `cargo test --locked compares_resource_text_loading_with_stock_records`
+for the [23 reference observations](../tests/fixtures/cfxlua_host_probe/stock.records)
+and local reader, mode, size and result checks. Run
+`cargo test --locked protected_calls_cannot_resume_after_budget_exhaustion`
+for nested calls, handlers, infinite readers and repeated compilation.
+Reader behavior and exact traceback text still need independent stock runs.
+
 ### Resource vector operations
 
 Three resource fixtures matched 414 ordered observations on Windows
@@ -163,9 +166,9 @@ fixture compares three decimal places. Only the x86-64 path was tested.
 
 Run `cargo run --locked -- tests/cfx-vector-ops.toml` on Rust. On stock,
 start the same three resources listed in that configuration. Compare the
-ordered marker lines with each resource's `stock.records`. An isolated
-VM test also checks 44 invalid index reads and writes by diagnostic
-category, excluding stock's variable annotations. Seven math argument
+ordered marker lines with each resource's `stock.records`. The startup
+test separately matches 44 [invalid index reads and writes](../tests/fixtures/cfx_vector_index/stock-errors.records)
+after the fixture removes source positions and variable annotations. Seven math argument
 checks compare the diagnostic text within the VM error. Constructor
 overloads, concatenation, iterator behavior and custom operand
 metamethod dispatch still need independent comparison.
@@ -174,10 +177,8 @@ metamethod dispatch still need independent comparison.
 
 The resource VM registers `msgpack.pack` and `msgpack.unpack`. On Windows
 FXServer 38781 the two resource fixtures matched Rust on 20 encoder and
-26 decoder observations. An isolated Lua test matched 26 stock error
-records. All five MessagePack observations in the host fixture above now
-match, bringing the full host comparison to 16 of 23. The seven remaining
-differences involve text loading and protected error handling.
+26 decoder observations. Both the isolated test and the startup resource now
+match all 26 [stock unpack errors](../tests/fixtures/msgpack_unpack_probe/stock-errors.records).
 
 The default encoder concatenates the supplied values. A single array is
 encoded as one value. The fixtures exercise integer width boundaries,
@@ -189,8 +190,7 @@ on the running resource.
 The decoder accepts concatenated values, an optional starting position,
 a result limit and an ending position. The fixture checks Lua result
 counts, including nil values, numeric coercion, binary strings and
-malformed records. Protected error calls run in a test VM because the
-resource sandbox restricts `pcall`. Rust bounds payloads to 1 MiB and
+malformed records. Rust bounds payloads to 1 MiB and
 limits resource unpacking to 4,096 results per call.
 
 To reproduce the comparison, start the
@@ -972,8 +972,7 @@ eight error messages, one startup marker, two authenticated configuration
 responses, and nine download status and size records. The Lua cases include RSC7 metadata,
 an opaque file containing a NUL byte, duplicate names, argument conversion,
 missing files and resources, a raw header companion, and late registration.
-Stock caught the errors with `pcall`. Rust exercised the same calls through
-separate console handlers and compared the native error text.
+Both runtimes now capture all eight errors directly with `pcall`.
 The Rust test verifies the exact bytes for each successful download. The
 stock file filter transforms the response bodies.
 [Lua records](../tests/fixtures/resource-asset/stock.log) · [Cold and warm HTTP records](../tests/fixtures/resource-asset/stock-http.json)
@@ -1874,8 +1873,8 @@ The initial loopback captures recorded zero loss and loss variance.
 A later Rust release run recorded loss 282 and variance 564 during shared-host
 tests. The process test checks the live counters against the ENet scale. It
 compares both invocation paths, checks the RTT aliases against
-`GetPlayerPing`, and verifies both epochs advance. Stock captures errors
-with `pcall`, while Rust compares diagnostics from isolated callbacks.
+`GetPlayerPing`, and verifies both epochs advance. Both runtimes capture errors
+with `pcall` and compare their types and exact native diagnostics.
 [Stock capture](../tests/fixtures/peer-statistics/stock.log)
 
 The transport extends the existing batched ping update at admission and

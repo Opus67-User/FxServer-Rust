@@ -291,6 +291,10 @@ fn matches_resource_messagepack_records() -> Result<()> {
             "[msgpack-unpack]",
             include_str!("fixtures/msgpack_unpack_probe/stock.records"),
         ),
+        (
+            "[msgpack-unpack-error]",
+            include_str!("fixtures/msgpack_unpack_probe/stock-errors.records"),
+        ),
     ] {
         check_reference_records("resource-msgpack.toml", marker, records, &[])?;
     }
@@ -307,6 +311,10 @@ fn matches_cfx_vector_operations() -> Result<()> {
         (
             "[vector-index]",
             include_str!("fixtures/cfx_vector_index/stock.records"),
+        ),
+        (
+            "[vector-index-error]",
+            include_str!("fixtures/cfx_vector_index/stock-errors.records"),
         ),
         (
             "[vector-math]",
@@ -1484,19 +1492,9 @@ fn registers_streamed_assets_through_named_and_hash_natives() -> Result<()> {
     }
     download("late.bin", Some(files[7].1))?;
     assert_eq!(client_configuration()?, stock["cold"]["late_config"]);
-    let mut expected = Vec::new();
-    for record in include_str!("fixtures/resource-asset/stock.log").lines() {
-        let Some((label, error)) = record.split_once("|1|string|native ") else {
-            expected.push(record);
-            continue;
-        };
-        let label = label.trim_start_matches("RESOURCE-ASSET|");
-        writeln!(input, "asset_error_{label}")?;
-        let marker = format!(
-            "RESOURCE-ASSET-ERROR|{label}\nConsole command callback failed: runtime error: native {error}"
-        );
-        wait_for_startup_listener(&mut server.0, &log_path, &[&marker])?;
-    }
+    let expected = include_str!("fixtures/resource-asset/stock.log")
+        .lines()
+        .collect::<Vec<_>>();
     let records = output
         .lines()
         .filter(|line| line.starts_with("RESOURCE-ASSET|"))

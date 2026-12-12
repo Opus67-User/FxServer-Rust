@@ -1221,19 +1221,6 @@ fn snapshots_peer_statistics_for_lua_over_an_admitted_enet_peer() -> Result<()> 
         verify_peer_statistics_records(&log)?,
         verify_peer_statistics_records(stock)?
     );
-    for (label, error) in peer_statistics_records(stock) {
-        let Some(error) = error.strip_prefix("1|string|native ") else {
-            continue;
-        };
-        let reporter = if label == "pending_invalid" {
-            "resource \"peer_stats_probe\" local event handler failed"
-        } else {
-            server.send(&format!("peer_stats_err_{label}"))?;
-            "Console command callback failed"
-        };
-        let expected = format!("PEER-STATS-ERR|{label}\n{reporter}: runtime error: native {error}");
-        server.wait_for(root, &expected)?;
-    }
     server.send("quit")?;
     assert!(server.exit()?.success());
     Ok(())
@@ -1280,7 +1267,6 @@ fn verify_peer_statistics_records(log: &str) -> Result<BTreeMap<&str, &str>> {
     }
     assert!(epochs[1].0 - epochs[0].0 >= 10_000);
     assert!(epochs[1].1 - epochs[0].1 >= 1_000);
-    records.retain(|_, record| !record.starts_with("1|string|native "));
     Ok(records)
 }
 
