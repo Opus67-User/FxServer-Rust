@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="210" viewBox="0 0 1080 210">
+  <title>Median Lua batch times in milliseconds, lower is better</title>
+  <rect width="1080" height="210" rx="16" fill="#101a30"/>
+  <g font-family="Arial, sans-serif" fill="#f3f7ff" font-size="21">
+    <text x="30" y="39" font-weight="bold">Lua batches · ms</text>
+    <text x="290" y="39" fill="#b9c9de">22a4733</text>
+    <text x="451" y="39" fill="#b9c9de">6e39d26</text>
+    <text x="624" y="39" fill="#b9c9de">Time change</text>
+    <path d="M30 57h1020M934 65v130" stroke="#455372"/>
+    <g transform="translate(0 91)">
+      <text x="30">GetConvarInt × 25k</text><text x="290">11.436</text><text x="451">6.514</text>
+      <text x="624" fill="#78e4d4">-43.0%</text>
+      <rect x="762" y="-15" width="172" height="16" rx="3" fill="#78e4d4"/>
+    </g>
+    <g transform="translate(0 134)">
+      <text x="30">Named calls</text><text x="290">1.245</text><text x="451">1.037</text>
+      <text x="624" fill="#78e4d4">-16.7%</text>
+      <rect x="867.2" y="-15" width="66.8" height="16" rx="3" fill="#78e4d4"/>
+    </g>
+    <g transform="translate(0 177)">
+      <text x="30">Hash calls</text><text x="290">0.937</text><text x="451">0.983</text>
+      <text x="624" fill="#ff9969">+4.9%</text>
+      <rect x="934" y="-15" width="19.6" height="16" rx="3" fill="#ff9969"/>
+    </g>
+  </g>
+</svg>

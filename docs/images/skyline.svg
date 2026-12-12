@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="232" viewBox="0 0 1080 232">
+  <title>FxServer-Rust</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#172348"/><stop offset=".52" stop-color="#954469"/><stop offset="1" stop-color="#ff995e"/>
+    </linearGradient>
+    <linearGradient id="shade">
+      <stop stop-color="#0b1528"/><stop offset=".36" stop-color="#0b1528" stop-opacity=".96"/><stop offset=".78" stop-color="#0b1528" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="lights" width="15" height="14" patternUnits="userSpaceOnUse">
+      <path d="M1 3h7" stroke="#fea96e" stroke-width="3"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1080" height="232" rx="18"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M0 0h1080v232H0z"/>
+    <circle cx="850" cy="127" r="95" fill="#ffb16b" opacity=".12"/>
+    <circle cx="850" cy="127" r="77" fill="#ffda91"/>
+    <path d="M763 98h177m-180 13h176m-180 16h180m-180 19h180" stroke="#ed8a6c" stroke-width="5"/>
+    <path fill="#623653" d="M426 181l125-80 68 27 93-46 60 41 92 44 131-79 85 32v112H426z"/>
+    <path fill="#282748" d="M482 219v-63h55v-31h23v26h68v-44h56v57h49v-36h39v47h30v-22h39v39h36v-52h37v-19h24V92h57v57h85v83H482z"/>
+    <path fill="#101a30" d="M405 232v-49h161v-32h32V89h45v87h39V78h9V61h12V38h3v23h13v17h9v117h22v-52h34v37h35v15h51v-28h29V97h42v84h18v-64h28V67h50v94h43v71z"/>
+    <path fill="url(#lights)" d="M608 95h26v49h-26zM690 85h31v71h-31zM755 149h21v22h-21zM906 109h23v46h-23zM995 76h37v58h-37z"/>
+    <path d="M549 219Q701 201 815 211T1090 171" stroke="#fc845c" stroke-width="4" fill="none"/>
+    <path d="M566 231Q719 208 823 220T1090 186" stroke="#58daca" stroke-width="2" fill="none"/>
+    <path fill="url(#shade)" d="M0 0h1080v232H0z"/>
+    <g font-family="Arial, sans-serif" font-weight="bold">
+      <text x="53" y="136" fill="#f3f7ff" font-size="75" letter-spacing="-3">FxServer<tspan fill="#ff9969">-Rust</tspan></text>
+      <text x="58" y="175" font-size="17" letter-spacing="4" fill="#78e4d4">LOCAL FIVEM SERVER</text>
+    </g>
+  </g>
+</svg>
