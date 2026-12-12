@@ -150,6 +150,25 @@ the absence of the two file loaders. Run
 to check those records and the local limits, including execution and
 compilation budget exhaustion. The reference capture predates this change.
 [Stock records](../tests/fixtures/cfxlua_host_probe/stock.records)
+### Resource vector operations
+
+Three resource fixtures matched 414 ordered observations on Windows
+FXServer 38781 and Rust. The 293 indexing cases cover numeric and named
+components, aliases, swizzles and quaternion axis and angle. The 96
+arithmetic cases cover component operations, scalar operand order,
+integer and bitwise operations, quaternion products and rotations. The
+25 math records cover `dot`, `cross`, `inv`, `norm`, `slerp` and
+vector and quaternion formatting. The four-component normalization
+fixture compares three decimal places. Only the x86-64 path was tested.
+
+Run `cargo run --locked -- tests/cfx-vector-ops.toml` on Rust. On stock,
+start the same three resources listed in that configuration. Compare the
+ordered marker lines with each resource's `stock.records`. An isolated
+VM test also checks 44 invalid index reads and writes by diagnostic
+category, excluding stock's variable annotations. Seven math argument
+checks compare the diagnostic text within the VM error. Constructor
+overloads, concatenation, iterator behavior and custom operand
+metamethod dispatch still need independent comparison.
 
 ### Resource MessagePack
 
