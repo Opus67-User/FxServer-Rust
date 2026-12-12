@@ -2,6 +2,8 @@
 
 ## Portable Windows preview
 
+For Ox Core 1.5.14 on Preview 4 see the [MariaDB setup](ox-core.md).
+
 ### External server data in Preview 3
 
 Use a separate copy of trusted server data. Back up the database before

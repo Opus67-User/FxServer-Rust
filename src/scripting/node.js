@@ -170,23 +170,27 @@ function commonJS(entries, compile) {
     return loader;
 }
 
-function main() {
+async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, modules, convars, version, sources] = JSON.parse(read());
+    const [name, scripts, modules, convars, version, sources, connection] = JSON.parse(read());
+    const core = typeof initOx === "function";
     const context = vm.createContext({ resourceName: name }, {
         codeGeneration: { strings: false, wasm: false },
-        microtaskMode: 'afterEvaluate'
+        microtaskMode: core ? undefined : 'afterEvaluate'
     });
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename, timeout: 500 });
     }
     context.bridge = bridge;
+    context.pump = core;
     context.settings = JSON.stringify([convars, version]);
     run(`
         const host = ((invoke) => {
             delete globalThis.bridge;
+            const keepAlive = pump;
+            delete globalThis.pump;
             const commands = [];
             const [convars, version] = JSON.parse(settings);
             delete globalThis.settings;
@@ -271,11 +275,14 @@ function main() {
                 MumbleIsPlayerMuted: id => call('muted', id),
                 MumbleSetPlayerMuted: (id, value) => call('mute', id, value),
                 Player: id => ({ state: new Proxy({}, {
-                    get: (_, key) => call('get', id, key),
+                    get: (_, key) => key === 'set'
+                        ? (field, value, replicate) => call('set', id, field, value, replicate)
+                        : call('get', id, key),
                     set: (_, key, value) => { call('set', id, key, value); return true; }
                 }) }),
                 console: { log, info: log, warn: log, error: log },
                 GetCurrentResourceName: () => name,
+                GetGameName: () => "fxserver",
                 GetResourceState: target => target === name ? state : 'missing',
                 IsDuplicityVersion: () => true,
                 on, emit, AddEventHandler: on, TriggerEvent: emit,
@@ -298,6 +305,11 @@ function main() {
                     state = 'started';
                     emit('onServerResourceStart', name);
                 },
+                dropped(id, reason) {
+                    globalThis.source = id;
+                    try { for (const fn of listeners.get('playerDropped') || []) fn(reason); }
+                    finally { delete globalThis.source; }
+                },
                 stop() { active = false; emit('onResourceStop', name); },
                 ready() {
                     if (response.tick) {
@@ -311,11 +323,13 @@ function main() {
                     };
                     response = {};
                     active = true;
-                    return stringify(['ready', registered, timers.size > 0 || completed.length > 0]);
+                    return stringify(['ready', registered, keepAlive || timers.size > 0 || completed.length > 0]);
                 },
                 command(input) {
                     const [index, source, args, raw] = parse(input);
-                    if (typeof index === 'string') {
+                    if (index === 0) {
+                        this.dropped(source, args);
+                    } else if (typeof index === 'string') {
                         try {
                             if (pending >= 64) throw Error('Node pending export limit exceeded');
                             const value = registeredExports.get(index)(...source);
@@ -368,13 +382,16 @@ function main() {
             }
         });
     }
+    const prepare = core && initOx(context, connection, bridge);
     for (const [filename, source] of scripts) {
         if (context.loadModule) run('globalThis.require = loadModule(' + JSON.stringify(filename.replaceAll('\\', '/')) + ')');
         run(source, filename);
     }
+    if (core) await prepare();
     run('host.start()');
     for (;;) {
         flush();
+        if (core) await new Promise(resolve => setImmediate(resolve));
         const ready = run('host.ready()');
         if (typeof ready !== 'string') throw Error('Invalid response');
         write(ready);

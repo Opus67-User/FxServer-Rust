@@ -20,7 +20,8 @@ use sha2::{Digest, Sha256};
 pub(super) struct Host {
     child: Child,
     pipe: Rc<Pipe>,
-    registrations: String,
+    initial: Option<Vec<u8>>,
+    registrations: Option<String>,
     callbacks: Option<(Function, Function)>,
 }
 
@@ -29,6 +30,7 @@ struct Pipe {
     output: mpsc::Receiver<Vec<u8>>,
     timers: Cell<bool>,
     failed: Cell<bool>,
+    started: Cell<bool>,
     busy: Cell<bool>,
 }
 
@@ -116,6 +118,17 @@ pub(super) fn start(
             ));
         }
     }
+    let core = local_oxmysql && name == "ox_core";
+    let digest = if core {
+        const CORE_HASH: &str = "8b459e8452aa7f82da9166b01d73ffdca77c90dca226701cff34d68568ddb3d6";
+        ensure!(
+            digest.is_none_or(|pin| pin.eq_ignore_ascii_case(CORE_HASH)),
+            "Ox Core requires the reviewed 1.5.14 bundle"
+        );
+        Some(CORE_HASH)
+    } else {
+        digest
+    };
     let mut modules = std::collections::BTreeMap::new();
     let declarations = definition.metadata.entries(b"node_module");
     let discover = declarations.is_empty() && !scripts.is_empty() && digest.is_none();
@@ -172,7 +185,7 @@ pub(super) fn start(
             "local_oxmysql requires the reviewed OxMySQL 2.14.4 bundle"
         );
     }
-    if scripts.is_empty() && !database {
+    if scripts.is_empty() && !database && !core {
         return Ok(None);
     }
     if let Some(expected) = digest {
@@ -189,18 +202,29 @@ pub(super) fn start(
     let state = StartupState::read(state);
     let mut convars = state.replicated_convars();
     convars.retain(|key, _| state.can_read_convar(Some(name), key.as_bytes()));
+    if core {
+        ensure!(
+            state.text_convar("sv_lan") == "true",
+            "Ox Core requires local LAN mode"
+        );
+        convars.insert("sv_lan".into(), "1".into());
+    }
     drop(state);
     let version = definition
         .metadata
         .entries(b"version")
         .first()
         .and_then(|value| std::str::from_utf8(value).ok());
-    let input = if database {
+    let input = if database || core {
         let url = std::env::var("FXSERVER_OXMYSQL_URL")
             .ok()
             .or_else(|| runtime.as_ref()?.database_url.map(str::to_owned))
             .context("local_oxmysql requires FXSERVER_OXMYSQL_URL or mysql_connection_string")?;
-        serde_json::to_vec(&(&scripts[0].1, url))?
+        if core {
+            serde_json::to_vec(&(name, scripts, false, convars, version, modules, url))?
+        } else {
+            serde_json::to_vec(&(&scripts[0].1, url))?
+        }
     } else {
         serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version, modules))?
     };
@@ -209,7 +233,7 @@ pub(super) fn start(
         .metadata
         .entries(b"node_version")
         .first()
-        .filter(|_| !database)
+        .filter(|_| !database && !core)
         .and_then(|value| std::str::from_utf8(value).ok())
         .and_then(|version| runtime.versions.get_key_value(version));
     let executable = selected.map_or(runtime.default, |(_, path)| path.as_path());
@@ -224,7 +248,17 @@ pub(super) fn start(
     command.args(["--permission", "--max-old-space-size=64", "--no-addons"]);
     let runner = if database {
         command.arg("--allow-net");
-        include_str!("oxmysql.js")
+        concat!(
+            include_str!("local_database.js"),
+            include_str!("oxmysql.js")
+        )
+    } else if core {
+        command.arg("--allow-net");
+        concat!(
+            include_str!("local_database.js"),
+            include_str!("oxcore.js"),
+            include_str!("node.js")
+        )
     } else {
         include_str!("node.js")
     };
@@ -246,9 +280,11 @@ pub(super) fn start(
             output: output_rx,
             timers: Cell::new(false),
             failed: Cell::new(false),
+            started: Cell::new(false),
             busy: Cell::new(false),
         }),
-        registrations: String::new(),
+        registrations: None,
+        initial: None,
         callbacks: None,
     };
     let mut stdin = host.child.stdin.take().context("missing Node input")?;
@@ -276,10 +312,15 @@ pub(super) fn start(
             }
         }
     })?;
-    host.registrations = host
-        .pipe
-        .exchange(input, None)
-        .context("Node failed during startup")?;
+    if core {
+        host.initial = Some(input);
+    } else {
+        host.registrations = Some(
+            host.pipe
+                .exchange(input, None)
+                .context("Node failed during startup")?,
+        );
+    }
     Ok(Some(host))
 }
 
@@ -296,7 +337,7 @@ impl Pipe {
     }
 
     fn run(&self, mut message: Vec<u8>, handler: Option<&Function>) -> Result<String> {
-        let deadline = Instant::now() + Duration::from_secs(if handler.is_some() { 1 } else { 5 });
+        let deadline = Instant::now() + Duration::from_secs(if self.started.get() { 1 } else { 5 });
         for _ in 0..256 {
             self.input.try_send(message).context("sending Node input")?;
             let response = self
@@ -305,6 +346,7 @@ impl Pipe {
                 .context("waiting for Node response")?;
             let json: serde_json::Value = serde_json::from_slice(&response)?;
             if json[0] == "ready" {
+                self.started.set(true);
                 self.timers
                     .set(json[2].as_bool().context("invalid Node timer state")?);
                 return Ok(json[1].to_string());
@@ -321,17 +363,19 @@ impl Pipe {
 impl Host {
     pub(super) fn bind(&mut self, lua: &Lua) -> Result<()> {
         let pipe = Rc::downgrade(&self.pipe);
+        let initial = Cell::new(self.initial.take());
         let dispatch = lua.create_function(move |_, (message, request): (String, Function)| {
             let pipe = pipe
                 .upgrade()
                 .ok_or_else(|| mlua::Error::runtime("Node host stopped"))?;
-            pipe.exchange(message.into_bytes(), Some(&request))
+            let message = initial.take().unwrap_or_else(|| message.into_bytes());
+            pipe.exchange(message, Some(&request))
                 .map_err(mlua::Error::external)
         })?;
         self.callbacks = Some(
             lua.load(include_str!("node.lua"))
                 .set_name("Node bridge")
-                .call((dispatch, self.registrations.as_str()))?,
+                .call((dispatch, self.registrations.as_deref()))?,
         );
         Ok(())
     }
