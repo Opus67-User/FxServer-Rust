@@ -53,6 +53,23 @@ function main() {
             const registeredExports = new Map();
             const network = [];
             let response = {};
+            let nextTicket = 0;
+            let pending = 0;
+            const completed = [];
+            function reason(error) {
+                try { return String(error); }
+                catch { return 'Node export failed'; }
+            }
+            function complete(ticket, result) {
+                try {
+                    const encoded = stringify({ticket, ...result});
+                    if (encoded.length <= 4096) {
+                        completed.push(parse(encoded));
+                        return;
+                    }
+                } catch {}
+                completed.push({ticket, error: 'Invalid or oversized Node promise result'});
+            }
             function register(key, handler) {
                 if (active || typeof key !== 'string' || typeof handler !== 'function' || registeredExports.size >= 256)
                     throw Error('Invalid startup export');
@@ -143,6 +160,10 @@ function main() {
                 },
                 stop() { active = false; emit('onResourceStop', name); },
                 ready() {
+                    if (response.tick) {
+                        pending -= completed.length;
+                        response = completed.splice(0);
+                    }
                     const registered = active ? response : {
                         commands: commands.map(([key, restricted]) => [key, restricted]),
                         exports: [...registeredExports.keys()],
@@ -150,20 +171,25 @@ function main() {
                     };
                     response = {};
                     active = true;
-                    return stringify(['ready', registered, timers.size > 0]);
+                    return stringify(['ready', registered, timers.size > 0 || completed.length > 0]);
                 },
                 command(input) {
                     const [index, source, args, raw] = parse(input);
                     if (typeof index === 'string') {
                         try {
+                            if (pending >= 64) throw Error('Node pending export limit exceeded');
                             const value = registeredExports.get(index)(...source);
-                            if (value?.then) {
-                                Promise.resolve(value).catch(log);
-                                throw Error('Asynchronous exports are unsupported');
-                            }
-                            response = { value };
+                            if (typeof value?.then === 'function') {
+                                const ticket = ++nextTicket;
+                                pending++;
+                                response = { ticket };
+                                Promise.resolve(value).then(
+                                    value => complete(ticket, { value }),
+                                    error => complete(ticket, { error: reason(error) })
+                                );
+                            } else response = { value };
                         } catch (error) {
-                            response = { error: String(error) };
+                            response = { error: reason(error) };
                         }
                     } else if (index < 0) {
                         globalThis.source = source;
@@ -173,6 +199,7 @@ function main() {
                 },
                 flush() { return messages.splice(0).join('\\n'); },
                 tick() {
+                    response = { tick: true };
                     const now = Date.now();
                     for (const [key, timer] of [...timers]) {
                         if (timer.due > now || !timers.has(key)) continue;
