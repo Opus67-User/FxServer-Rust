@@ -139,7 +139,9 @@ Trusted JavaScript and classic C# server scripts require explicit host
 configuration. See [Node setup](docs/node-runtime.md) and
 [Windows managed setup](docs/mono-runtime.md). The managed host runs
 a pinned classic assembly with Tick and Delay support. The Node host
-supports selected commands, events, exports and declared CommonJS modules.
+supports selected commands, events, exports, installed CommonJS packages
+and [Node version selection](docs/node-runtime.md#node-version-selection).
+For QBCore and ESX see the [character checks](docs/runtime-verification.md#package-and-character-checks-on-2026-12-12).
 See the [runtime comparisons](docs/runtime-verification.md#resource-runtime-comparisons-on-2026-12-12). The optional [local MySQL profile](docs/local-mysql.md)
 uses a pinned OxMySQL 2.14.4 bundle, `local_oxmysql = true` and a private
 `FXSERVER_OXMYSQL_URL` environment variable. See the [framework

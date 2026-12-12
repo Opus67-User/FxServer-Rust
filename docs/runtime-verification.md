@@ -270,3 +270,81 @@ A secondary client launch failed game session authentication before joining.
 Both successful runs used the primary client sequentially. This checks
 transport through the database callback, not a framework character login
 or multiple simultaneous players.
+
+## Package and character checks on 2026-12-12
+
+Use the [pinned framework revisions](../tools/framework_manifests.py)
+and [private local MySQL setup](local-mysql.md). The temporary server
+used MySQL 8.4.13 and the verified OxMySQL 2.14.4 release. Use one fresh
+schema per framework and one resource directory per dependency set.
+Framework probes modify synthetic characters. Never enable the test
+configuration on a shared or production server.
+
+For ESX and QBCore the test used a real GTA V Legacy 3889 client, one
+connection at a time, and the frameworks' own developer identity mode
+(`sv_fxdkMode` set to `1` on both servers). Use only on isolated loopback.
+This setting is not an authenticated player identity or a test of the
+FxDK launcher. Enable local game, OneSync, big mode and extended IDs with
+the dictionary on Rust. Use `+set onesync on` on stock, population off and
+the same [spawn script](../src/server/client_resources/spawn.lua) before
+the client probe. Wait for a clean join and the final marker, then close
+the client and server.
+
+### Why ESX initially rejected the client
+
+ESX reads `GetConvar("onesync", "off")` at startup. The Rust listener
+already enabled big mode but only published boolean flags, so ESX saw
+`off`. The transport now supplies the mode for local game startup.
+The [mode probe](../tests/fixtures/onesync_mode_probe) matched the stock
+values `off`, `legacy` and `on` for disabled, fixed-slot and big mode
+respectively. This compares the script-visible mode, not replication.
+
+### Framework fixtures
+
+* **ESX Legacy 1.16.3**. Start oxmysql, esx_lib, es_extended,
+  skinchanger and [es_character_probe](../tests/fixtures/es_character_probe).
+  Import es_extended.sql, [esx_identity.sql](https://github.com/esx-framework/esx_core/blob/03c3fc7cf41c91663d24b55b7989bc12e39ebc98/%5Bcore%5D/esx_identity/esx_identity.sql)
+  and [esx_skin.sql](https://github.com/esx-framework/esx_core/blob/03c3fc7cf41c91663d24b55b7989bc12e39ebc98/%5Bcore%5D/esx_skin/esx_skin.sql).
+  Allow migrations to finish and restart. Keep the ESX JSON limit from
+  the [startup checks](#repeat-the-integrated-checks). The base schema
+  lacks the identity and skin columns. The stock skinchanger resource
+  completes spawn before ESX allows a final save. A stopped ox_inventory
+  in this directory causes ESX to select the external bridge anyway.
+  For default inventory keep that resource outside discovery.
+  The fixture waits for spawn, sets bank to 8123, logs out, checks the
+  row directly and requests another login in the same game session.
+* **QBCore 1.3.0**. Start oxmysql, qb-core and
+  [qb_character_probe](../tests/fixtures/qb_character_probe).
+  Import qbcore.sql. The fixture uses the real connection source and
+  creates FXTEST001, sets cash to 81, logs out and reads the saved
+  character back through Login. Remove the disposable character after
+  shutdown before repeating.
+* **Qbox 1.24.1**. Use the [fresh MySQL patch](local-mysql.md#qbox-1241-on-mysql-84)
+  and the documented ox_lib, vehicle and inventory dependencies. Start
+  [qbx_character_probe](../tests/fixtures/qbx_character_probe) last.
+  This separate offline check loads the synthetic character, changes
+  cash from 12 to 81 through SetMoney, checks the bank remains 150 and
+  removes the row. Live Qbox admission requires a verified license.
+  No license was fabricated for this test.
+
+
+### Node and chat checks
+
+Run [npm_probe](../tests/fixtures/npm_probe) with the
+[Node version map](node-runtime.md#node-version-selection). The seven
+markers agreed with stock for both the configured Node 22.24.0 and
+the default Node 26.14.0. Mapping 22 to the Node 26 binary failed before
+the probe ran. The seventh marker requires the installed balanced-match 4.0.4
+package and the additional lines documented in the Node guide.
+
+For a separate chat run start oxmysql, the stock build 38781 system chat
+and [system_chat_probe](../tests/fixtures/system_chat_probe) in that order.
+Use the same client and spawn setup as above. The probe waits for both
+the network session and the chat resource's NUI loaded callback via
+`chat:init`, then calls the server chat export with a targeted message.
+The client listener checks both message arguments and acknowledges delivery.
+This tests initialization and network delivery. Visible rendering, keyboard
+input and resource refresh still require separate checks.
+
+[Recorded marker streams](observations/2026-12-12/packages-frameworks.txt)
+include completion markers, not counts of independent test cases.
