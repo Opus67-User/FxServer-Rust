@@ -26,7 +26,14 @@ let pending = 0;
 let sequence = 0;
 
 function start(source, connection) {
-    const { port, database, user, password } = localDatabase(connection);
+    let settings;
+    try {
+        settings = localDatabase(connection);
+    } catch {
+        console.error('Invalid mysql_connection_string. Use mysql://user:password@127.0.0.1:3306/database?charset=utf8mb4 or local server, user, password and database fields. Encode special URL characters.');
+        process.exit(1);
+    }
+    const { port, database, user, password } = settings;
     const api = new Map();
     const modules = new Set(['buffer', 'crypto', 'events', 'perf_hooks', 'stream', 'stream/web',
         'string_decoder', 'timers', 'url', 'util', 'zlib', 'diagnostics_channel']);
@@ -35,7 +42,7 @@ function start(source, connection) {
     function status(message) {
         if (typeof message !== 'string') return;
         if (message.includes('Database server connection established!')) console.error('OxMySQL connected');
-        if (message.startsWith('^3Unable to establish a connection')) console.error('OxMySQL connection failed');
+        if (message.startsWith('^3Unable to establish a connection')) console.error('OxMySQL connection failed. Check the local port, database name and account grants.');
     }
     const context = vm.createContext({
         Buffer, TextEncoder, TextDecoder, URL, URLSearchParams, AbortController, AbortSignal,

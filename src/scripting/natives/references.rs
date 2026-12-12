@@ -84,13 +84,20 @@ impl Runtime {
     fn export(&self, lua: &Lua, name: &[u8]) -> mlua::Result<Option<Function>> {
         let key = lua.create_string(name)?;
         let registered = self.runtime_exports.raw_get::<Option<Function>>(&key)?;
-        if registered.is_some() || !self.manifest_exports.contains(name) {
+        if registered.is_some() {
             return Ok(registered);
         }
-        Ok(match lua.globals().raw_get::<Value>(key)? {
-            Value::Function(callback) => Some(callback),
-            _ => None,
-        })
+        if self.manifest_exports.contains(name)
+            && let Value::Function(callback) = lua.globals().raw_get::<Value>(&key)?
+        {
+            return Ok(Some(callback));
+        }
+        let Some(resolver) =
+            lua.named_registry_value::<Option<Function>>("resolve_event_export")?
+        else {
+            return Ok(None);
+        };
+        resolver.call((self.name.as_ref(), key))
     }
 }
 
