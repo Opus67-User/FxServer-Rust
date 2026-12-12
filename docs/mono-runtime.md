@@ -96,3 +96,21 @@ runs the resource in an execution-only AppDomain. A five-second startup
 deadline bounds the handshake. Stop kills and reaps the child. These controls
 assume trusted code. They provide no OS sandbox or ongoing CPU and memory
 quotas. Never approve untrusted code.
+
+## Classic Tick and Delay
+
+Rebuild both the compatibility assembly and the host using the commands
+above. For the [tick fixture](../tests/fixtures/mono_tick), compile
+`TickProbe.cs` against the same stock classic reference as the starter,
+name it `TickProbe.net.dll`, and pin that DLL under `mono_tick`.
+Use the identical resource DLL on FXServer 38781. The test schedules an
+async handler with a 50 ms delay, checks that the handler never overlaps
+itself and removes it on the second invocation. The constructor and both
+tick markers matched. See the [runtime checks](runtime-verification.md#resource-runtime-comparisons-on-2026-12-12).
+
+While handlers or timers remain, the Rust server sends one tick request at
+a time and polls replies on subsequent server ticks. It stops the resource
+if a request remains unanswered for one second. Delays resume on a later
+managed tick after their elapsed time. This is a cooperative subset.
+Exact cadence, arbitrary background tasks, dependency resolution and the
+general CitizenFX event and native APIs remain open.
