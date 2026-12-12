@@ -1,4 +1,4 @@
-![FxServer-Rust — a local FiveM server written in Rust](docs/images/skyline.png)
+![FxServer-Rust — a local FiveM server written in Rust](docs/images/header.png)
 
 Run a **local FiveM Freeroam server** with OneSync, Mumble voice and Lua resources.
 This experimental port targets GTA V Legacy build 3889. Public server listing and
