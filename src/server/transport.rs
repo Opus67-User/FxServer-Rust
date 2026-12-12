@@ -207,6 +207,8 @@ struct GameHost {
     convars: Option<ReplicatedConvars>,
     trace_enabled: bool,
     next_latent_event: u64,
+    latent_cursor: usize,
+    last_latent_tick: Instant,
 }
 
 #[derive(Default)]
@@ -368,6 +370,8 @@ impl GameHost {
             convars,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
             next_latent_event: 0,
+            latent_cursor: 0,
+            last_latent_tick: Instant::now(),
         })
     }
 
@@ -702,10 +706,15 @@ impl GameHost {
         let Some(state) = self.peers.get_mut(&peer) else {
             return;
         };
-        match state
-            .script_budget
-            .consume(Instant::now(), name.len() + payload.len())
-        {
+        let decision = state.script_budget.consume(
+            Instant::now(),
+            Some(name.len() + payload.len()),
+            self.script_events
+                .as_ref()
+                .map(|events| StartupState::read(&events.state))
+                .as_deref(),
+        );
+        match decision {
             ResourceEventDecision::Accept => {}
             ResourceEventDecision::Throttle => return,
             ResourceEventDecision::Flood => {
@@ -767,32 +776,38 @@ impl GameHost {
         version: LatentVersion,
         body: &[u8],
     ) {
-        if !self.latent_events_enabled() {
-            return;
-        }
-        let Some(state) = self.peers.get_mut(&peer) else {
+        let (Some(events), Some(state)) = (&self.script_events, self.peers.get_mut(&peer)) else {
             return;
         };
-        match state.latent.receive(version, body, Instant::now()) {
+        let settings = StartupState::read(&events.state);
+        if !settings.latent_events_enabled() {
+            return;
+        }
+        let now = Instant::now();
+        match state.latent.receive(&settings, version, body, now) {
             LatentReceive::Ignored => {}
-            LatentReceive::Overflow(reason) => self.reject(peer, reason),
+            LatentReceive::Overflow(reason) => {
+                drop(settings);
+                self.reject(peer, reason);
+            }
             LatentReceive::Data { ack, complete } => {
                 let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &ack);
                 let Some((name, payload)) = complete else {
                     return;
                 };
-                match state.latent_script_budget.consume(Instant::now(), 0) {
+                let decision = state
+                    .latent_script_budget
+                    .consume(now, None, Some(&settings));
+                drop(settings);
+                match decision {
                     ResourceEventDecision::Accept => {
-                        if let Some(events) = &self.script_events {
-                            let _ =
-                                events
-                                    .incoming
-                                    .try_send(IncomingEvent::Resource(ClientEvent {
-                                        source,
-                                        name,
-                                        payload,
-                                    }));
-                        }
+                        let _ = events
+                            .incoming
+                            .try_send(IncomingEvent::Resource(ClientEvent {
+                                source,
+                                name,
+                                payload,
+                            }));
                     }
                     ResourceEventDecision::Flood => {
                         self.reject(peer, "Unreliable network event overflow.");
@@ -1028,6 +1043,11 @@ impl GameHost {
             return;
         };
 
+        if let Some(events) = &self.script_events {
+            state
+                .latent
+                .set_pending_limit(StartupState::read(&events.state).latent_pending_limit());
+        }
         let id = identity.net_id();
         let big = self.onesync.as_ref().is_some_and(OneSync::big);
         let slot = if self.onesync.is_some() {
@@ -1312,15 +1332,28 @@ impl GameHost {
         }
         if self.latent_events_enabled() {
             let now = Instant::now();
-            for (&peer, state) in self
+            let elapsed = now.duration_since(self.last_latent_tick);
+            self.last_latent_tick = now;
+            let mut budget = super::latent_events::MAX_SEND_PER_TICK;
+            let mut peers: Vec<_> = self
                 .peers
                 .iter_mut()
-                .filter(|(_, state)| state.player.is_some())
-            {
-                let connection = self.host.peer_mut(peer);
-                state.latent.tick(now, |packet| {
-                    let _ = connection.send(DATA_CHANNEL, &packet);
-                });
+                .filter(|(_, state)| state.player.is_some() && state.latent.has_transfers())
+                .collect();
+            let count = peers.len();
+            if count > 0 {
+                self.latent_cursor %= count;
+                peers.rotate_left(self.latent_cursor);
+                for (offset, (&peer, state)) in peers.into_iter().enumerate() {
+                    let connection = self.host.peer_mut(peer);
+                    state.latent.tick(now, elapsed, &mut budget, |packet| {
+                        let _ = connection.send(DATA_CHANNEL, &packet);
+                    });
+                    if budget == 0 {
+                        self.latent_cursor += offset + 1;
+                        break;
+                    }
+                }
             }
         }
         if let Some(metrics) = metrics {
@@ -1730,6 +1763,7 @@ mod tests {
     mod entity_attachment;
     mod entity_creation;
     mod entity_physics;
+    mod event_limits;
     mod ped_animation;
     mod ped_combat;
     mod ped_equipment;

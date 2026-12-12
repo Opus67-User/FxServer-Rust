@@ -30,6 +30,9 @@ const FILE_SERVER_PROXY_ONLY: &str = "sv_httpfileserverproxyonly";
 const CLIENT_ENDPOINTS: &str = "sv_endpoints";
 const MAX_CLIENT_ENDPOINT_REQUEST_SIZE: &str = "sv_maxclientendpointrequestsize";
 const DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE: i32 = 100 * 1024;
+const LATENT_PENDING: &str = "sv_neteventreassemblymaxpendingevents";
+const LATENT_UNLIMITED: &str = "sv_neteventreassemblyunlimitedpendingevents";
+pub(crate) const DEFAULT_LATENT_PENDING: usize = 100;
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
 const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 4] = [
     ("onesync_distanceculling", true),
@@ -231,6 +234,15 @@ impl StartupState {
                 .contains(&crate::hash::rage_hash(name.bytes()))
     }
 
+    pub(crate) fn latent_pending_limit(&self) -> usize {
+        if self.convar(LATENT_UNLIMITED.as_bytes()) == Some(b"true") {
+            return usize::MAX;
+        }
+        self.convar(LATENT_PENDING.as_bytes())
+            .and_then(latent_pending_count)
+            .unwrap_or(DEFAULT_LATENT_PENDING)
+    }
+
     pub(crate) fn latent_events_enabled(&self) -> bool {
         self.convar(LATENT_EVENTS_ENABLED.as_bytes()) == Some(b"true")
     }
@@ -295,6 +307,7 @@ impl StartupState {
             | b"sv_statebagstrictmode"
             | b"sv_httpfileserverproxyonly"
             | b"resources_usesystemchat"
+            | b"sv_neteventreassemblyunlimitedpendingevents"
             | b"sv_enableneteventreassembly"
             | b"sv_enablenetworkedsounds"
             | b"sv_enablenetworkedphoneexplosions"
@@ -314,6 +327,9 @@ impl StartupState {
                 auth_threshold(value)?.to_string().into_bytes()
             }
             b"sv_requestparanoia" => request_paranoia_setting(value)?.to_string().into_bytes(),
+            name if name == LATENT_PENDING.as_bytes() => {
+                latent_pending_count(value)?.to_string().into_bytes()
+            }
             b"sv_maxclients" => {
                 let clients = console_decimal(value)?;
                 if !(1..=i32::from(MAX_CLIENTS)).contains(&clients) {
@@ -723,6 +739,12 @@ impl ServerConfig {
             .get("sv_statebagstrictmode")
             .is_some_and(|value| console_bool(value));
         variables.insert("sv_statebagstrictmode".into(), strict.to_string());
+        let pending = variables.entry(LATENT_PENDING.into()).or_default();
+        *pending = latent_pending_count(pending.as_bytes())
+            .unwrap_or(DEFAULT_LATENT_PENDING)
+            .to_string();
+        let unlimited = variables.entry(LATENT_UNLIMITED.into()).or_default();
+        *unlimited = console_bool(unlimited).to_string();
         let latent_events = variables
             .entry(LATENT_EVENTS_ENABLED.into())
             .or_insert_with(|| "true".into());
@@ -909,6 +931,11 @@ pub(crate) fn console_decimal(value: &[u8]) -> Option<i32> {
     console_decimal_prefix(value)?.parse().ok()
 }
 
+fn latent_pending_count(value: &[u8]) -> Option<usize> {
+    let count = console_decimal(value)?;
+    (0..=254).contains(&count).then_some(count as usize)
+}
+
 fn auth_threshold(value: &[u8]) -> Option<i32> {
     console_decimal(value).filter(|level| (1..=5).contains(level))
 }
@@ -932,6 +959,33 @@ pub(crate) fn console_decimal_prefix(value: &[u8]) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latent_pending_limits_use_the_admission_settings() -> Result<()> {
+        let config: ServerConfig = toml::from_str(
+            "[convars]\nsv_netEventReassemblyMaxPendingEvents = '2'\nsv_netEventReassemblyUnlimitedPendingEvents = 'false'",
+        )?;
+        let state = StartupState::new(&config);
+        let mut settings = StartupState::write(&state);
+        assert_eq!(settings.latent_pending_limit(), 2);
+        for count in [0, 1, 254] {
+            settings.set_convar(LATENT_PENDING.as_bytes(), count.to_string().as_bytes());
+            assert_eq!(settings.latent_pending_limit(), count);
+        }
+        for invalid in [b"255".as_slice(), b"-1", b"bad"] {
+            assert!(
+                settings
+                    .set_convar(LATENT_PENDING.as_bytes(), invalid)
+                    .is_none()
+            );
+            assert_eq!(settings.latent_pending_limit(), 254);
+        }
+        settings.set_convar(LATENT_UNLIMITED.as_bytes(), b"1");
+        assert_eq!(settings.latent_pending_limit(), usize::MAX);
+        settings.set_convar(LATENT_UNLIMITED.as_bytes(), b"false");
+        assert_eq!(settings.latent_pending_limit(), 254);
+        Ok(())
+    }
 
     #[test]
     fn resolves_resources_relative_to_the_configuration() -> Result<()> {

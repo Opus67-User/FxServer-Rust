@@ -2,6 +2,7 @@ mod client;
 mod client_resources;
 mod discovery;
 mod endpoints;
+mod event_limits;
 mod latent_events;
 mod listing;
 mod onesync;
@@ -49,6 +50,8 @@ use crate::{
     watchdog::{Lane, Monitor},
 };
 
+const INCOMING_EVENT_CAPACITY: usize = 256;
+
 #[cfg(test)]
 pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
     let mut onesync = onesync::OneSync::for_test(8);
@@ -88,7 +91,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     let sessions = config
         .local_game
         .then(|| Sessions::new(config.max_clients()).with_voice(voice.clone()));
-    let (incoming, mut client_events) = mpsc::channel(64);
+    let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
     let (server_events, outgoing) = mpsc::channel(64);
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
         incoming: incoming.clone(),

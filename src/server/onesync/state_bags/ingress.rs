@@ -1,3 +1,4 @@
+use crate::server::event_limits::{Bucket, Limit};
 use std::time::Instant;
 
 use crate::config::{SharedStartupState, StartupState};
@@ -105,44 +106,6 @@ impl Budget {
         } else {
             PacketDecision::Disconnect
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Limit {
-    rate: f64,
-    burst: f64,
-}
-
-impl Limit {
-    fn with_convars(self, state: &StartupState, rate: &[u8], burst: &[u8]) -> Self {
-        let setting = |name| {
-            std::str::from_utf8(state.convar(name)?)
-                .ok()?
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite() && *value >= 0.0)
-        };
-        Self {
-            rate: setting(rate).unwrap_or(self.rate),
-            burst: setting(burst).unwrap_or(self.burst),
-        }
-    }
-}
-
-#[derive(Default)]
-struct Bucket(Option<(f64, Instant)>);
-
-impl Bucket {
-    fn consume(&mut self, limit: Limit, cost: f64, now: Instant) -> bool {
-        let tokens = self.0.map_or(limit.burst, |(tokens, updated)| {
-            (tokens + now.saturating_duration_since(updated).as_secs_f64() * limit.rate)
-                .min(limit.burst)
-        });
-        let allowed = tokens >= cost;
-        self.0 = Some((if allowed { tokens - cost } else { tokens }, now));
-        allowed
     }
 }
 
