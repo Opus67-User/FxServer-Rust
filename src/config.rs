@@ -531,6 +531,7 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
     pub(crate) json_decode_bytes: BTreeMap<String, usize>,
+    pub(crate) local_oxmysql: bool,
     pub(crate) node_executable: Option<PathBuf>,
     pub(crate) node_module_sha256: BTreeMap<String, String>,
     pub(crate) start_resources: Vec<String>,
@@ -607,6 +608,7 @@ impl Default for ServerConfig {
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
             json_decode_bytes: BTreeMap::new(),
+            local_oxmysql: false,
             node_executable: None,
             node_module_sha256: BTreeMap::new(),
             start_resources: Vec::new(),
@@ -847,6 +849,10 @@ impl ServerConfig {
                 "node_module_sha256 requires node_executable and a SHA-256 digest for resource {resource:?}"
             );
         }
+        ensure!(
+            !self.local_oxmysql || self.node_module_sha256.contains_key("oxmysql"),
+            "local_oxmysql requires a pinned oxmysql Node module"
+        );
         self.watchdog.validate()?;
         ensure!(
             !self.local_onesync_population || self.local_onesync,
@@ -1144,6 +1150,10 @@ mod tests {
         let path = directory.path().join("server.toml");
 
         for (contents, field) in [
+            (
+                "local_oxmysql = true",
+                "local_oxmysql requires a pinned oxmysql Node module",
+            ),
             (
                 "local_game = true\nbind = '0.0.0.0:30120'",
                 "local_game requires a loopback bind address",

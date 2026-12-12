@@ -139,7 +139,9 @@ Trusted JavaScript and classic C# server scripts require explicit host
 configuration. See [Node setup](docs/node-runtime.md) and
 [Windows managed setup](docs/mono-runtime.md). The managed host runs
 a pinned starter assembly. The Node host supports selected commands,
-events and exports with no database connectivity. See the [framework
+events and exports. The optional [local MySQL profile](docs/local-mysql.md)
+uses a pinned OxMySQL 2.14.4 bundle, `local_oxmysql = true` and a private
+`FXSERVER_OXMYSQL_URL` environment variable. See the [framework
 checks](docs/runtime-verification.md#integrated-runtime-follow-up)
 for dependency versions and the per-resource JSON setting.
 

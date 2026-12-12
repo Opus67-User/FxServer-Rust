@@ -201,6 +201,15 @@ denied add_ace commands from the frameworks. No permissions were granted
 to the resources on the live server. Full SQL callbacks, database writes,
 privileged command setup and client login are outside these results.
 
+### Local MySQL follow-up
+
+With the dedicated database profile, the same OxMySQL bundle connected
+to a temporary MySQL 8.4.13 server. The [database checks](local-mysql.md)
+cover SQL callbacks, rollback and error recovery, QBCore offline saves,
+ESX job loading and Qbox inventory persistence. Only the Qbox setup used
+the optional MySQL DDL patch on both servers. The earlier restricted
+profile remains available.
+
 ### Isolated server and voice checks
 
 A loopback copy of the seven resources from the local setup started on

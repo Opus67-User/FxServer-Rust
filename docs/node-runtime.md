@@ -1,5 +1,9 @@
 # Node resource host
 
+For real SQL connections with the pinned OxMySQL release, see
+[local MySQL setup and tests](local-mysql.md). The general host and
+restricted module profile below operate without that option.
+
 JavaScript server execution is disabled by default. To enable it for trusted
 resources, set an absolute path to the Node executable at the top level of the
 server TOML file. The setting applies to every resource on this server.
@@ -128,8 +132,9 @@ Both results were false. The bundle reported ERR_ACCESS_DENIED and its update
 check failed. Its awaitConnection export remained pending across ticks and
 the waiting Lua thread observed an error on resource stop. No credentials or
 external services were used. This verifies disconnected startup, readiness
-and a pending connection wait. Database connectivity,
-query callbacks, update checks and successful pool creation remain unsupported.
+and a pending connection wait in the restricted profile. The dedicated
+database profile supports pool creation and query callbacks with update
+checks disabled.
 
 Without OXMYSQL_JS, the same test uses a small fixture whose readiness changes
 from false to true on a timer. It also checks a two-argument export and denied
