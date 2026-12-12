@@ -658,6 +658,16 @@ impl ResourceLifecycle {
         if !resource.active.get() {
             return;
         }
+        let tick = resource
+            .node
+            .borrow()
+            .as_ref()
+            .and_then(super::node::Host::tick);
+        if let Some(tick) = tick
+            && let Err(error) = tick()
+        {
+            eprintln!("Node tick failed for {:?}: {error:#}", resource.name);
+        }
         if resource
             .node
             .borrow_mut()
@@ -856,7 +866,7 @@ impl ResourceLifecycle {
             return Ok(StartOutcome::Deferred);
         }
 
-        let node = super::node::start(
+        let mut node = super::node::start(
             self.node_executable.as_deref(),
             name,
             &resource.definition,
@@ -870,6 +880,9 @@ impl ResourceLifecycle {
             Rc::clone(&self.write_permissions),
             Rc::clone(&self.kvp_store),
         )?;
+        if let Some(host) = &mut node {
+            host.bind(&lua)?;
+        }
         if self.local_game {
             self.registry
                 .client_packages
@@ -1069,6 +1082,78 @@ mod tests {
 
     #[test]
     #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+    fn node_resource_command() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resource = directory.path().join("voice");
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'mute.js', 'probe.lua'}",
+        )?;
+        let command = match std::env::var_os("PMA_MUTE_JS") {
+            Some(path) => std::fs::read_to_string(path)?,
+            None => r#"
+                RegisterCommand('muteply', (source, args, raw) => {
+                    if (raw !== 'muteply 7 1') throw Error('command text');
+                    const id = Number(args[0]);
+                    if (!exports[GetCurrentResourceName()].isValidPlayer(id)) return;
+                    const mute = !MumbleIsPlayerMuted(id);
+                    Player(id).state.muted = mute;
+                    MumbleSetPlayerMuted(id, mute);
+                    emit('pma-voice:playerMuted', id, source, mute, Number(args[1]));
+                    setTimeout(() => { MumbleSetPlayerMuted(id, false); }, 1);
+                }, true);
+            "#
+            .to_owned(),
+        };
+        std::fs::write(resource.join("mute.js"), " ".repeat(1024 * 1024) + &command)?;
+        std::fs::write(
+            resource.join("probe.lua"),
+            r#"
+            local set_mute = MumbleSetPlayerMuted
+            function MumbleSetPlayerMuted(id, value)
+                if id == 7 then lastMute = value end
+                return set_mute(id, value)
+            end
+            exports('isValidPlayer', function(id)
+                if id == 7 then return {radio = 1} end
+            end)
+            AddEventHandler('pma-voice:playerMuted', function(id, caller, muted, seconds)
+                received = id == 7 and caller == 0 and muted == true and seconds == 1
+            end)
+        "#,
+        )?;
+        let config_path = directory.path().join("server.toml");
+        let executable = std::env::var("NODE_EXECUTABLE")?;
+        std::fs::write(
+            &config_path,
+            format!("node_executable = '{executable}'\nstart_resources = ['voice']"),
+        )?;
+        let config = ServerConfig::load(&config_path)?;
+        let mut runtime =
+            ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+        let old = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+        for input in ConsoleInput::line("muteply 7 1") {
+            runtime.registry.admin.terminal(input);
+        }
+        runtime.apply_commands(&config, false);
+        old._lua
+            .load("assert(received); assert(lastMute == true)")
+            .exec()?;
+        let metrics = crate::metrics::Metrics::default();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            runtime.tick(&metrics);
+            if old._lua.load("return lastMute == false").eval::<bool>()? {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("timed unmute did not reach MumbleSetPlayerMuted")
+    }
+
+    #[test]
+    #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
     fn node_resource_lifecycle() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let resource = directory.path().join("demo");
@@ -1085,8 +1170,14 @@ mod tests {
         std::fs::write(
             &server,
             r#"
-            if (typeof process !== 'undefined' || typeof require !== 'undefined') throw Error('host access');
+            if (typeof process !== 'undefined' || typeof bridge !== 'undefined') throw Error('host access');
             if (GetCurrentResourceName() !== 'demo' || !IsDuplicityVersion()) throw Error('identity');
+            for (const id of ['node:fs', 'process', 'net', 'child_process']) {
+                try { require(id); throw Error('host access'); } catch (error) {
+                    if (!error.message.startsWith('Unsupported Node module')) throw error;
+                }
+            }
+            if (require('path').basename('folder/example.js') !== 'example.js') throw Error('path');
             emit('add', 3);
             on('onResourceStart', name => {
                 if (GetResourceState(name) !== 'starting' || count !== 3) throw Error('startup');

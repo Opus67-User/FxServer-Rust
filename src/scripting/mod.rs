@@ -513,7 +513,7 @@ fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
 }
 
 fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
-    let source = read_source(path, "Lua")?;
+    let source = read_source(path, "Lua", MAX_SOURCE_BYTES)?;
 
     let chunk_name = match reference {
         Some(reference) => format!("@{reference}"),
@@ -527,7 +527,7 @@ fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
         .with_context(|| format!("could not execute Lua file {}", path.display()))
 }
 
-fn read_source(path: &Path, language: &str) -> Result<Vec<u8>> {
+fn read_source(path: &Path, language: &str, limit: u64) -> Result<Vec<u8>> {
     let metadata = fs::metadata(path)
         .with_context(|| format!("could not inspect {language} file {}", path.display()))?;
     ensure!(
@@ -538,12 +538,12 @@ fn read_source(path: &Path, language: &str) -> Result<Vec<u8>> {
     let file = File::open(path)
         .with_context(|| format!("could not open {language} file {}", path.display()))?;
     let mut source = Vec::new();
-    file.take(MAX_SOURCE_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut source)
         .with_context(|| format!("could not read {language} file {}", path.display()))?;
     ensure!(
-        source.len() as u64 <= MAX_SOURCE_BYTES,
-        "{language} source {} exceeds {MAX_SOURCE_BYTES} bytes",
+        source.len() as u64 <= limit,
+        "{language} source {} exceeds {limit} bytes",
         path.display()
     );
 
