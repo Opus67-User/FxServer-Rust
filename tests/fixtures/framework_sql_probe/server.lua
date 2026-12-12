@@ -24,9 +24,34 @@ local function stash()
     assert(MySQL.update.await('DELETE FROM ox_inventory WHERE owner = ? AND name = ?', args) == 1)
 end
 
+local function ox()
+    local core = exports.ox_core
+    assert(GetResourceState('ox_core') == 'started')
+    assert(GetConvar('mysql_connection_string', '') == '')
+    assert(next(core:GetPlayerCalls()))
+    assert(next(core:GetAccountCalls()))
+    assert(next(core:GetVehicleCalls()))
+    print('FWSQL|methods')
+    local licenses = core:GetLicenses()
+    assert(#licenses > 0 and #licenses == MySQL.scalar.await('SELECT COUNT(*) FROM ox_licenses'))
+    assert(core:GetLicense(licenses[1].name).label == licenses[1].label)
+    print('FWSQL|licenses')
+    local name = 'fxrustprobe'
+    local query = 'SELECT label FROM ox_groups WHERE name = ?'
+    assert(not MySQL.scalar.await(query, {name}))
+    core:CreateGroup({name = name, label = 'Test group', type = 'probe', colour = 1, grades = {{label = 'Member'}}})
+    assert(MySQL.scalar.await(query, {name}) == 'Test group')
+    assert(GlobalState['group.' .. name].label == 'Test group')
+    core:DeleteGroup(name)
+    assert(not MySQL.scalar.await(query, {name}))
+    assert(GlobalState['group.' .. name] == nil)
+    print('FWSQL|group')
+    stash()
+end
+
 MySQL.ready(function()
     Wait(2500)
-    local probe = ({ es_extended = jobs, qbx_core = stash })[GetConvar('audit_framework', '')]
+    local probe = ({ es_extended = jobs, qbx_core = stash, ox_core = ox })[GetConvar('audit_framework', '')]
     local ok, err = pcall(probe)
     if ok then print('FWSQL|done') else print('FWSQL|error|' .. tostring(err)) end
 end)

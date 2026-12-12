@@ -4,11 +4,11 @@ Run a **local FiveM Freeroam server** with OneSync, Mumble voice and Lua resourc
 This experimental port targets GTA V Legacy build 3889. Public server listing and
 full FXServer compatibility are still in development.
 
-[Setup guide](docs/guide.md) · [Node.js](docs/node-runtime.md) · [MySQL](docs/local-mysql.md) · [Compatibility](docs/native-compatibility.md) · [Roadmap](TODO.md)
+[Setup guide](docs/guide.md) · [Node.js](docs/node-runtime.md) · [MySQL](docs/local-mysql.md) · [Ox Core](docs/ox-core.md) · [Compatibility](docs/native-compatibility.md) · [Roadmap](TODO.md)
 
 ## Set up a local FiveM server on Windows
 
-1. [Download release.zip](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.3/release.zip) and extract it to a new writable folder on Windows 11 x64.
+1. [Download release.zip](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.4/release.zip) and extract it to a new writable folder on Windows 11 x64.
 2. Start `run.cmd` or [`txAdmin.cmd`](docs/txadmin.md#portable-windows-preview) for the local dashboard. First launch needs internet. No PowerShell scripts are required.
 3. Open FiveM, press **F8** and enter `connect 127.0.0.1:30120`.
 
