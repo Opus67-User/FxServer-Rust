@@ -5,6 +5,7 @@ pub(crate) mod manifest;
 mod messagepack;
 mod msgpack;
 mod natives;
+mod runtime_helpers;
 mod scheduler;
 
 use std::{
@@ -346,6 +347,7 @@ fn start_resource(
         kvp_store,
     )?;
     scheduler::register(&lua)?;
+    runtime_helpers::register(&lua)?;
     json::register(&lua)?;
     msgpack::register(&lua)?;
     for script in definition.metadata.scripts() {
@@ -660,6 +662,51 @@ fixture_verified = true
         assert!(runtime.names().eq(catalog.registry_names()));
         verify_resource_assertions(&runtime)?;
         Ok(())
+    }
+
+    #[test]
+    fn runtime_helpers_support_framework_startup_and_promise_waiters() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let resource = root.path().join("helper");
+        fs::create_dir(&resource)?;
+        write_manifest(
+            resource.join("fxmanifest.lua"),
+            "server_script 'server.lua'",
+        )?;
+        fs::write(
+            resource.join("server.lua"),
+            r#"
+assert(joaat('ADDER') == -1216765807 and joaat('abc') == -317513893)
+assert(joaat('a'..string.char(0)..'b') == 1528948502)
+assert(joaat(string.char(195,169)) == 26298542)
+assert(joaat(true) == 1 and joaat(false) == 0 and joaat(1.9) == 0)
+assert(joaat(4294967295) == 4294967295 and not pcall(joaat, {}))
+local function inspect()
+    local frame = debug.getinfo(1, 'Sl')
+    assert(frame.short_src == '@helper/server.lua' and frame.source == '@@helper/server.lua', frame.source)
+    assert(frame.what == 'Lua' and frame.currentline > 0 and frame.func == nil)
+    assert(debug.getinfo(999, 'S') == nil and debug.getlocal == nil and debug.getregistry == nil)
+end
+inspect()
+local p, first, second = promise.new()
+assert(p.state == 0)
+assert(Citizen.CreateThreadNow(function() first = Citizen.Await(p) end))
+assert(Citizen.CreateThreadNow(function() second = Citizen.Await(p) end))
+assert(first == nil and second == nil)
+local child = p:next(function(v) return v + 1 end)
+assert(p:resolve(42) == p and p.state == 3 and p.value == 42)
+assert(first == 42 and second == 42 and Citizen.Await(child) == 43)
+assert(p:reject('late').value == 42)
+local rejected = promise.new():reject('failure')
+assert(rejected.state == 4 and not pcall(Citizen.Await, rejected))
+assert(rejected:next(nil, function(e) return e end).value == 'failure')
+assert(not Citizen.CreateThreadNow(function() first = 0 end) and first == 0)
+fixture_verified = true
+"#,
+        )?;
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let runtime = start_scripts(&catalog, &["helper"])?;
+        verify_resource_assertions(&runtime)
     }
 
     #[test]
