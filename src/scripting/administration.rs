@@ -1,5 +1,6 @@
 mod acl;
 mod icon;
+mod pools;
 
 use std::{
     cell::RefCell,
@@ -33,6 +34,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("fileserver_list", 0),
     ("fileserver_remove", 1),
     ("heartbeat", 0),
+    ("increase_pool_size", 2),
     ("list_aces", 0),
     ("list_principals", 0),
     ("load_server_icon", 1),
@@ -79,6 +81,7 @@ pub(super) struct Administration {
     references: Rc<References>,
     listeners: Rc<Listeners>,
     acl: RefCell<Acl>,
+    pools: RefCell<pools::PoolSizes>,
     registered: RefCell<BTreeMap<String, Registered>>,
     contexts: RefCell<Vec<Vec<String>>>,
     effects: RefCell<VecDeque<Effect>>,
@@ -103,6 +106,7 @@ impl Administration {
             references,
             listeners,
             acl: RefCell::new(acl),
+            pools: RefCell::default(),
             registered: RefCell::default(),
             contexts: RefCell::default(),
             effects: RefCell::default(),
@@ -470,6 +474,7 @@ impl Administration {
                     }
                 }
             }
+            ("increase_pool_size", [pool, amount]) => self.increase_pool_size(pool, amount, caller),
             ("heartbeat", []) => {
                 StartupState::read(&self.state)
                     .listing_refresh
