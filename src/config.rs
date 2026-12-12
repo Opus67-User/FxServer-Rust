@@ -523,6 +523,7 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
     pub(crate) node_executable: Option<PathBuf>,
+    pub(crate) node_module_sha256: BTreeMap<String, String>,
     pub(crate) start_resources: Vec<String>,
     #[serde(skip)]
     pub(crate) startup_commands: Vec<StartupCommand>,
@@ -596,6 +597,7 @@ impl Default for ServerConfig {
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
             node_executable: None,
+            node_module_sha256: BTreeMap::new(),
             start_resources: Vec::new(),
             startup_commands: Vec::new(),
             resource_write_permissions: BTreeMap::new(),
@@ -804,6 +806,15 @@ impl ServerConfig {
             anyhow::ensure!(
                 path.is_absolute() && path.is_file(),
                 "node_executable must be an absolute path to a file"
+            );
+        }
+        for (resource, hash) in &self.node_module_sha256 {
+            ensure!(
+                self.node_executable.is_some()
+                    && !resource.is_empty()
+                    && hash.len() == 64
+                    && hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "node_module_sha256 requires node_executable and a SHA-256 digest for resource {resource:?}"
             );
         }
         self.watchdog.validate()?;
