@@ -90,7 +90,7 @@ pub(super) fn relay_audio(session: u32, data: &[u8]) -> Option<(u8, Packet)> {
     }
     let length = (length & 0x1fff) as usize;
     let rest = audio.get(length..)?;
-    if !matches!(rest.len(), 0 | 12) {
+    if !matches!(rest.len(), 0 | 12 | 16) {
         return None;
     }
     let mut bytes = vec![OPUS];

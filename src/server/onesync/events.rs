@@ -10,6 +10,7 @@ use scene::SceneEvent;
 pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
 
 const VEHICLE_COMPONENT_CONTROL: &str = "VEHICLE_COMPONENT_CONTROL_EVENT";
+const CLEAR_PED_TASKS: &str = "NETWORK_CLEAR_PED_TASKS_EVENT";
 
 pub(in crate::server) struct GameEvent<'a> {
     targets: &'a [[u8; 2]],
@@ -17,6 +18,7 @@ pub(in crate::server) struct GameEvent<'a> {
     pub(in crate::server) name: &'static str,
     pub(super) vehicle: Option<u16>,
     vehicle_control: Option<VehicleControl>,
+    clear_ped_tasks: Option<ClearPedTasks>,
     scene: Option<SceneEvent>,
 }
 
@@ -40,6 +42,7 @@ impl<'a> GameEvent<'a> {
             "EXPLOSION_EVENT",
             "FIRE_EVENT",
             VEHICLE_COMPONENT_CONTROL,
+            CLEAR_PED_TASKS,
             "NETWORK_PLAY_SOUND_EVENT",
             "REQUEST_PHONE_EXPLOSION_EVENT",
             "SCRIPT_ENTITY_STATE_CHANGE_EVENT",
@@ -63,6 +66,15 @@ impl<'a> GameEvent<'a> {
         } else {
             None
         };
+        let clear_ped_tasks = if name == CLEAR_PED_TASKS && is_reply == 0 {
+            let mut bits = BitReader::new(data);
+            Some(ClearPedTasks {
+                ped_id: bits.read(object_id_bits)? as u16,
+                immediately: bits.read(1)? != 0,
+            })
+        } else {
+            None
+        };
         let scene = if matches!(
             name,
             scene::REQUEST | scene::START | scene::UPDATE | scene::STOP
@@ -80,6 +92,7 @@ impl<'a> GameEvent<'a> {
             name,
             vehicle,
             vehicle_control,
+            clear_ped_tasks,
             scene,
         })
     }
@@ -93,6 +106,9 @@ impl<'a> GameEvent<'a> {
     }
 
     pub(in crate::server) fn enabled(&self, state: Option<&StartupState>) -> bool {
+        if state.is_some_and(|state| state.game_event_blocked(self.name)) {
+            return false;
+        }
         let (convar, default) = match self.name {
             "NETWORK_PLAY_SOUND_EVENT" => (b"sv_enablenetworkedsounds".as_slice(), true),
             "REQUEST_PHONE_EXPLOSION_EVENT" => {
@@ -111,6 +127,13 @@ impl<'a> GameEvent<'a> {
     pub(in crate::server) fn lua_callback(&self, sender: u16) -> Option<(&'static [u8], Vec<u8>)> {
         if let Some(scene) = &self.scene {
             return Some(scene.lua_callback(&sender.to_string()));
+        }
+        if let Some(clear) = &self.clear_ped_tasks {
+            return Some((
+                b"clearPedTasksEvent",
+                rmp_serde::to_vec_named(&(sender.to_string(), clear))
+                    .expect("serializable clear-ped-tasks event"),
+            ));
         }
         let vehicle = self.vehicle_control.as_ref()?;
         let sender = sender.to_string();
@@ -131,6 +154,13 @@ impl<'a> GameEvent<'a> {
     pub(super) fn scene_participants(&self) -> Option<impl Iterator<Item = u16> + '_> {
         self.scene.as_ref()?.participants()
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClearPedTasks {
+    ped_id: u16,
+    immediately: bool,
 }
 
 enum VehicleControl {

@@ -111,7 +111,7 @@ pub(super) async fn scene_notice(host: &mut Host<StdUdpSocket>, event: &[u8]) ->
     }
 }
 
-fn packed_bits(fields: &[(usize, u64)]) -> Vec<u8> {
+pub(super) fn packed_bits(fields: &[(usize, u64)]) -> Vec<u8> {
     let bits = fields.iter().flat_map(|&(width, value)| {
         (0..width)
             .rev()

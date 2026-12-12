@@ -80,15 +80,14 @@ claiming an item.
 
 ### Entity creation, ownership, and scope
 
-- [ ] Compare boat, aircraft, trailer, train, object and door clones with stock clients. Check linked train carriages, controller changes and removal. [Implemented clone schemas](docs/onesync-server-entities.md)
 - [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
-- [ ] Compare GTA V network array updates with stock clients. Local ENet tests covered late join, binary payloads, bucket isolation and release on disconnect. [Wire format and limits](docs/onesync-wire.md#synchronized-arrays)
+- [ ] Compare GTA V network array updates with stock clients. Twelve admitted-peer wire records matched stock. Real GTA array production and consumption still need verification. [Wire and GTA client evidence](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Expand the OneSync RPC bridge beyond entity transforms and `CreateVehicle`. [Transform payload and owner tests](docs/onesync-transform-rpc.md) Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
 
 ### Network events and voice
 
-- [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. Compare additional callback families, request-control policy and blocking options with stock clients. [Local cancellable event verification](docs/onesync-game-events.md)
-- [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Verify UDP media, proximity, whispers, listeners, and external voice-server coexistence. [Voice server natives][upstream-voice]
+- [ ] Expand stock OneSync game-event coverage beyond vehicle component control request and reply. V2 forwarding matched the tested convars, administrative blocking and per-entity request-control scenarios with admitted peers. The clear-ped-tasks event matched Lua arguments, forwarding and cancellation. Verify further callbacks and real GTA client effects. [Game-event verification](docs/onesync-game-events.md)
+- [ ] Compare built-in Mumble voice against FXServer 38781 with two GTA V Legacy 3889 clients. Channel membership and proximity-setting readback matched. Verify UDP media, audible proximity, whispers, listeners, and external voice-server coexistence. [Two-client voice evidence](docs/local-mumble-voice.md#embedded-client-transport) · [Voice server natives][upstream-voice]
 
 ## Script HTTP, public status, and diagnostics
 

@@ -120,6 +120,13 @@ impl OneSync {
 
     pub(super) fn process_world(&mut self, now: u64) {
         self.replication.process_world(now);
+        let transfers = self.replication.reassign_trains_outside_owner_bucket();
+        if !transfers.is_empty() {
+            let mut objects = self.objects.lock().expect("OneSync object ID lock");
+            for (object, previous, owner) in transfers {
+                objects.transfer(object, previous, owner);
+            }
+        }
     }
 
     pub(super) fn player_ped(&self, player: u16) -> Option<i32> {

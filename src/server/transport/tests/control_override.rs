@@ -1,5 +1,5 @@
 use super::{
-    remote_scene::{ScenePeer, scene_notice},
+    remote_scene::{ScenePeer, packed_bits, scene_notice},
     *,
 };
 use anyhow::ensure;
@@ -163,5 +163,119 @@ async fn drives_control_override_comparison() -> Result<()> {
         println!("{row}");
     }
     assert_eq!(rows, CAPTURE.lines().collect::<Vec<_>>());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated loopback stock or Rust game-event policy fixture"]
+async fn drives_game_event_policy_comparison() -> Result<()> {
+    let address: SocketAddr = std::env::var("FX_GAME_EVENT_POLICY_ADDRESS")?.parse()?;
+    ensure!(address.ip().is_loopback(), "fixture is loopback-only");
+    let guid = u64::from(getrandom::u32()?);
+    let mut sender = ScenePeer::connect(address, guid).await?;
+    let mut receiver = ScenePeer::connect(address, guid + 1).await?;
+    for peer in [&mut sender, &mut receiver] {
+        peer.add_clone(peer.object, 11, &[(peer.width, 5), (5, 0b11001), (14, 0)])
+            .await;
+    }
+    for peer in [&mut sender, &mut receiver] {
+        next_kind(&mut peer.host, packet_type("msgPackedClones")).await;
+    }
+    let receiver_id = receiver.player.to_le_bytes();
+    let config_event = b"game_event_policy:set\0";
+    for (index, (name, stage, expected)) in [
+        ("NETWORK_PLAY_SOUND_EVENT", "default", true),
+        ("SCRIPT_ENTITY_STATE_CHANGE_EVENT", "default", true),
+        ("NETWORK_PLAY_SOUND_EVENT", "off", false),
+        ("SCRIPT_ENTITY_STATE_CHANGE_EVENT", "off", false),
+        ("NETWORK_PLAY_SOUND_EVENT", "on", true),
+        ("SCRIPT_ENTITY_STATE_CHANGE_EVENT", "on", true),
+        ("NETWORK_PLAY_SOUND_EVENT", "block", false),
+        ("SCRIPT_ENTITY_STATE_CHANGE_EVENT", "block", true),
+        ("NETWORK_PLAY_SOUND_EVENT", "unblock", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let args = rmp_serde::to_vec(&(stage,))?;
+        sender.host.peer_mut(sender.peer).send(
+            GAME_CHANNEL,
+            &message(
+                pistol::SERVER_EVENT,
+                &[
+                    &(config_event.len() as u16).to_le_bytes(),
+                    config_event,
+                    &args,
+                ],
+            ),
+        )?;
+        sender.host.flush();
+        let (ack,): (String,) = rmp_serde::from_slice(
+            &scene_notice(&mut sender.host, b"game_event_policy:settled").await,
+        )?;
+        assert_eq!(ack, stage);
+        let packet = game_datagram(
+            &[1, receiver_id[0], receiver_id[1]],
+            name,
+            index as u16,
+            false,
+            &[],
+        );
+        sender
+            .host
+            .peer_mut(sender.peer)
+            .send(DATA_CHANNEL, &packet)?;
+        sender.host.flush();
+        let relay = tokio::time::timeout(
+            Duration::from_millis(if expected { 2000 } else { 350 }),
+            next_kind(&mut receiver.host, packet_type(GAME_EVENT_MESSAGE)),
+        )
+        .await;
+        println!("GAME-EVENT-POLICY|{name}|{stage}|{}", relay.is_ok());
+        assert_eq!(relay.is_ok(), expected, "{name} {stage}");
+        if let Ok((_, relay)) = relay {
+            assert_eq!(&relay.data()[4..6], &sender.player.to_le_bytes());
+            assert_eq!(&relay.data()[6..], &packet.data()[7..]);
+        }
+    }
+    for immediately in [false, true] {
+        let payload = packed_bits(&[
+            (sender.width, u64::from(sender.object)),
+            (1, u64::from(immediately)),
+        ]);
+        let packet = game_datagram(
+            &[1, receiver_id[0], receiver_id[1]],
+            "NETWORK_CLEAR_PED_TASKS_EVENT",
+            20 + u16::from(immediately),
+            false,
+            &payload,
+        );
+        sender
+            .host
+            .peer_mut(sender.peer)
+            .send(DATA_CHANNEL, &packet)?;
+        sender.host.flush();
+        let (source, ped, immediate): (String, u16, bool) = rmp_serde::from_slice(
+            &scene_notice(&mut sender.host, b"game_event_policy:clear").await,
+        )?;
+        assert_eq!(
+            (source, ped, immediate),
+            (sender.player.to_string(), sender.object, immediately)
+        );
+        let relay = tokio::time::timeout(
+            Duration::from_millis(if immediately { 350 } else { 2000 }),
+            next_kind(&mut receiver.host, packet_type(GAME_EVENT_MESSAGE)),
+        )
+        .await;
+        println!(
+            "GAME-EVENT-POLICY|clear-ped-tasks|{immediately}|{}",
+            relay.is_ok()
+        );
+        assert_eq!(relay.is_ok(), !immediately);
+        if let Ok((_, relay)) = relay {
+            assert_eq!(&relay.data()[4..6], &sender.player.to_le_bytes());
+            assert_eq!(&relay.data()[6..], &packet.data()[7..]);
+        }
+    }
     Ok(())
 }

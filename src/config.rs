@@ -95,6 +95,7 @@ pub(crate) struct StartupState {
     pub(crate) profiler: crate::profiler::Profiler,
     pub(crate) server_root: PathBuf,
     pub(crate) file_servers: FileServers,
+    blocked_game_events: HashSet<u32>,
 }
 
 impl StartupState {
@@ -137,6 +138,7 @@ impl StartupState {
             profiler: crate::profiler::Profiler::default(),
             server_root: config.server_root.clone(),
             file_servers: FileServers::default(),
+            blocked_game_events: HashSet::new(),
         }))
     }
 
@@ -159,6 +161,22 @@ impl StartupState {
             self.convars.get(name)
         };
         value.map(Vec::as_slice)
+    }
+
+    pub(crate) fn set_game_event_blocked(&mut self, name: &str, blocked: bool) {
+        let hash = crate::hash::rage_hash(name.bytes().map(|byte| byte.to_ascii_uppercase()));
+        if blocked {
+            self.blocked_game_events.insert(hash);
+        } else {
+            self.blocked_game_events.remove(&hash);
+        }
+    }
+
+    pub(crate) fn game_event_blocked(&self, name: &str) -> bool {
+        !self.blocked_game_events.is_empty()
+            && self
+                .blocked_game_events
+                .contains(&crate::hash::rage_hash(name.bytes()))
     }
 
     pub(crate) fn latent_events_enabled(&self) -> bool {

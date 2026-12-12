@@ -1661,6 +1661,7 @@ fn client_event(event: &[u8], args: &[u8]) -> Packet {
 
 #[cfg(test)]
 mod tests {
+    mod array_comparison;
     mod blips;
     mod control_override;
     mod entity_attachment;

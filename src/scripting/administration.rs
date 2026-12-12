@@ -27,6 +27,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("add_ace", 3),
     ("add_convar_permission", 3),
     ("add_principal", 2),
+    ("block_net_game_event", 1),
     ("ensure", 1),
     ("fileserver_add", 2),
     ("fileserver_list", 0),
@@ -49,6 +50,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("start", 1),
     ("stop", 1),
     ("test_ace", 2),
+    ("unblock_net_game_event", 1),
 ];
 
 pub(crate) enum CommandRequest {
@@ -365,6 +367,15 @@ impl Administration {
             return;
         }
         match (name.as_str(), args.as_slice()) {
+            ("block_net_game_event" | "unblock_net_game_event", [event]) => {
+                let blocked = name == "block_net_game_event";
+                if event.is_empty() {
+                    let action = if blocked { "block" } else { "unblock" };
+                    self.diagnostic(&format!("You must specify an event name to {action}.\n"));
+                } else {
+                    StartupState::write(&self.state).set_game_event_blocked(event, blocked);
+                }
+            }
             ("profiler", arguments) => {
                 let report = {
                     let mut state = StartupState::write(&self.state);
