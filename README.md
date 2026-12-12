@@ -36,7 +36,10 @@ and resource edits.
 - The [TOML preset](tools/server-data/server.toml) sets
   `local_builtin_resources = false` so the supplied `spawnmanager` and
   `basic-gamemode` own player spawning. Other presets keep the built-ins.
-- For optional system chat, set `system_resources_dir` in the TOML to the
+- For [system chat on a fresh install](docs/base-resources.md), pass
+  `-SystemResourcesDir "C:\FXServer\citizen\system_resources"` to
+  `tools/setup-server.ps1`. For an existing folder, set
+  `system_resources_dir` in the TOML to the
   absolute path of an FXServer installation's `citizen/system_resources`
   directory. Change `resources_useSystemChat` to `1` in the CFG and add
   `ensure chat`.
@@ -82,6 +85,7 @@ has separate tests for 1,000 loopback ENet connections and simulated
 player replication. [Two live 3889 clients](docs/onesync-wire.md#live-rust-virtual-slot-check)
 verified virtual slots, bucket isolation and reentry. Live gameplay at
 1,000 players remains unverified.
+OneSync defaults to NAK recovery. Enable [positive acknowledgments](docs/onesync-wire.md#local-arq-recovery) with `onesync_automaticResend`.
 Two live 3889 clients verified vehicle control handoff and mounted cannon
 damage with 200 ms nominal round-trip delay and 1% configured UDP loss.
 See the [driving probe and results](docs/local-onesync.md#vehicle-control-and-weapons-under-delay).
@@ -200,6 +204,24 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 `FXSERVER_PLAYERS_TOKEN` to check the exact player IDs when a token is configured.
 
 ## Performance benchmark
+
+On December 12 two Windows release builds ran the same 13 Lua workloads
+with matching checksums. The median for 25,000 `GetConvarInt` calls fell
+from 11.436 to 6.514 ms. The mixed named batch fell from 1.245 to 1.037 ms.
+The mixed hash batch rose from 0.937 to 0.983 ms. Eight-worker keep-alive
+throughput moved from 7,095 to 7,030 req/s and p95 from 2.105 to 2.169 ms.
+
+With 10,000 sleeping timers the server used 76.4% fewer process cycles
+over 200 observer resumptions. With 1,000 active coroutines it used 7.2%
+more. Reverse cancellation fell from 138 to 4 ms and registration increased
+from 20 to 23 ms. In 12 alternating pairs the single 32 MiB download fell
+from 81.31 to 56.06 ms. The 128-file median rose from 50.68 to 58.67 ms.
+Large reads can use up to 768 KiB more buffer space each.
+
+Build the baseline at `22a4733` and the candidate with
+`cargo build --release --locked` and keep separate binaries. Run
+`python -B tools/timer_benchmark.py base.exe new.exe timers.json`.
+[Full measurements and Lua, HTTP and asset reproduction steps](docs/runtime-performance.md)
 
 The 3.85 GB clothing pack started in 29.22 s on stock FXServer under
 txAdmin and 3.47 s on the Rust release with an empty server cache. See the

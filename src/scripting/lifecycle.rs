@@ -215,6 +215,7 @@ impl ScriptRuntime {
             }
         }
         let url = format!("https://{host}/");
+        crate::structured_trace::nucleus_connected(&url);
         if let Err(error) = self
             .registry
             .events

@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$Destination,
-    [string]$DictionaryPath
+    [string]$DictionaryPath,
+    [string]$SystemResourcesDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,6 +98,21 @@ function Install-BaseResources {
     }
 }
 
+$configureChat = $false
+if ($SystemResourcesDir) {
+    $systemRoot = (Resolve-Path -LiteralPath $SystemResourcesDir).ProviderPath
+    foreach ($asset in 'fxmanifest.lua', 'cl_chat.lua', 'sv_chat.lua', 'dist/ui.html', 'dist/index.css', 'dist/chat.js') {
+        $path = Join-Path $systemRoot "chat/$asset"
+        if (![IO.File]::Exists($path)) { throw "Missing system chat file $path." }
+    }
+    if ([IO.File]::Exists((Join-Path $destinationPath 'server.cfg')) -or
+        [IO.File]::Exists((Join-Path $destinationPath 'server.toml'))) {
+        Write-Warning 'Preserving existing configuration. Configure system_resources_dir and ensure chat manually.'
+    } else {
+        $configureChat = $true
+    }
+}
+
 $bytes = Get-VerifiedDictionary
 Push-Location -LiteralPath $repository
 try {
@@ -127,7 +143,16 @@ try {
         $target = Join-Path $destinationPath $file
         if (![IO.File]::Exists($target)) {
             $base = if ($file.StartsWith('resources\')) { $repository } else { Join-Path $PSScriptRoot 'server-data' }
-            [IO.File]::Copy((Join-Path $base $file), $target)
+            $template = Join-Path $base $file
+            if ($configureChat -and $file -eq 'server.toml') {
+                $path = $systemRoot.Replace('\', '/')
+                [IO.File]::WriteAllText($target, [IO.File]::ReadAllText($template) + "`nsystem_resources_dir = `"$path`"`n")
+            } elseif ($configureChat -and $file -eq 'server.cfg') {
+                $cfg = [IO.File]::ReadAllText($template).Replace('set resources_useSystemChat 0', 'set resources_useSystemChat 1')
+                [IO.File]::WriteAllText($target, $cfg.Replace('ensure example', "ensure chat`nensure example"))
+            } else {
+                [IO.File]::Copy($template, $target)
+            }
         }
     }
     Write-Host "Ready. Start with $(Join-Path $destinationPath 'run.cmd')"
