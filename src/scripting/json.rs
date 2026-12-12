@@ -7,6 +7,8 @@ use std::{
     rc::Rc,
 };
 
+pub(super) struct DecodeLimit(pub(super) usize);
+
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 const SPARSE_ARRAY_INDEX_CUTOFF: i64 = 11;
@@ -213,7 +215,11 @@ fn decode(
     };
     let bytes = input.as_ref().map(mlua::LuaString::as_bytes);
     let bytes = bytes.as_deref().unwrap_or_default();
-    if bytes.len() > MAX_BYTES {
+    if bytes.len()
+        > lua
+            .app_data_ref::<DecodeLimit>()
+            .map_or(MAX_BYTES, |limit| limit.0)
+    {
         return Err(Error::runtime("JSON input exceeds the byte limit"));
     }
     let start = position.unwrap_or(1);

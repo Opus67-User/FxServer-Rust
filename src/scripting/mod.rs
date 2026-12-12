@@ -57,6 +57,7 @@ struct StartedResource {
 }
 
 struct ScriptResources {
+    json_decode_bytes: BTreeMap<String, usize>,
     lifecycle: RefCell<Weak<lifecycle::ResourceLifecycle>>,
     registry: RefCell<ResourceRegistry>,
     client_packages: RefCell<CustomResources>,
@@ -244,6 +245,7 @@ impl ScriptResources {
             Rc::clone(&convar_listeners),
         ));
         Self {
+            json_decode_bytes: config.json_decode_bytes.clone(),
             lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
             client_packages: RefCell::new(CustomResources::new(
@@ -352,6 +354,9 @@ fn start_resource(
     )?;
     scheduler::register(&lua)?;
     runtime_helpers::register(&lua, definition)?;
+    if let Some(&limit) = resources.json_decode_bytes.get(name) {
+        lua.set_app_data(json::DecodeLimit(limit));
+    }
     json::register(&lua)?;
     msgpack::register(&lua)?;
     for script in definition.metadata.scripts() {
@@ -1021,6 +1026,33 @@ assert(debug.traceback("hello", 1):find("hello\nstack traceback:", 1, true))
             0xc3
         );
         Ok(())
+    }
+
+    #[test]
+    fn catalog_decode_limit_is_local_to_the_configured_resource() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for name in ["catalog", "default"] {
+            let resource = root.path().join(name);
+            fs::create_dir(&resource)?;
+            write_manifest(resource.join("fxmanifest.lua"), "server_script 'test.lua'")?;
+            fs::write(
+                resource.join("test.lua"),
+                r#"
+local ok, result = pcall(json.decode, '[]' .. string.rep(' ', 1145657))
+assert(ok == (GetCurrentResourceName() == 'catalog'))
+assert(not ok or type(result) == 'table')
+assert(not pcall(json.decode, string.rep(' ', 1200001)))
+fixture_verified = true
+"#,
+            )?;
+        }
+        let catalog = ResourceCatalog::discover(root.path())?;
+        let mut config = ServerConfig::default();
+        config
+            .start_resources
+            .extend(["catalog".into(), "default".into()]);
+        config.json_decode_bytes.insert("catalog".into(), 1200000);
+        verify_resource_assertions(&ScriptRuntime::start(&catalog, &config)?)
     }
 
     #[test]
