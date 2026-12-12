@@ -209,10 +209,12 @@ pub(super) struct ChannelState {
     pub(super) temporary: Option<bool>,
 }
 
-#[derive(Message)]
+#[derive(Message, PartialEq)]
 pub(super) struct UserState {
     #[prost(uint32, optional, tag = "1")]
     pub(super) session: Option<u32>,
+    #[prost(uint32, optional, tag = "2")]
+    pub(super) actor: Option<u32>,
     #[prost(string, optional, tag = "3")]
     pub(super) name: Option<String>,
     #[prost(uint32, optional, tag = "5")]
