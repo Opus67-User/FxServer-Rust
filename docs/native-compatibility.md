@@ -1478,6 +1478,7 @@ commands with an isolated Python environment:
 
 ```sh
 python -m pip install rocksdict==0.3.29
+python -B -m unittest discover -s tests -p test_stock_kvp_import.py
 python tools/import_stock_kvp.py <stock-copy> <rust-root>/db/<sv_kvsName>
 ```
 
@@ -1486,6 +1487,13 @@ The importer opens the copy read-only and copies each default-family
 namespaces are skipped. Existing identical pairs are counted. A differing
 value for the same key aborts the transaction and leaves the existing
 store intact. The optional Python dependency is only used for import.
+
+The four optional tests use temporary RocksDB stores. They check raw
+resource bytes, namespace filtering, repeated imports, conflict rollback,
+pending journal preservation and destination containment. On 2026-12-12
+a separate Rust-only round trip copied eight Lua-seeded SQLite records
+through RocksDB into a fresh store. Both resources reproduced the same
+two output lines after each import (eight inserted, then eight unchanged).
 
 On Windows, install the [probe](../tests/fixtures/stock-kvp-import) as
 both `import_alpha` and `import_beta`. On FXServer 38781 start both
