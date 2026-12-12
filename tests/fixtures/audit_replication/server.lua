@@ -39,6 +39,8 @@ local function traceExit()
             viewer.x, viewer.y, viewer.z))
         return stage == 'after'
     end
+    TriggerClientEvent('replication:traceVehicle', -1, NetworkGetNetworkIdFromEntity(vehicle))
+    Wait(250)
     sample('before')
     TriggerClientEvent('replication:exit', owner)
     repeat
@@ -144,4 +146,8 @@ RegisterNetEvent('replication:created', function(car, prop)
         DeleteEntity(object)
         print('AUDIT|done')
     end)
+end)
+
+RegisterNetEvent('replication:sample', function(id, t, state)
+    print(('VTRACE|%s|%d|%d|%s'):format(source, id, t, state))
 end)
