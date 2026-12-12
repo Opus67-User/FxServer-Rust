@@ -42,7 +42,7 @@ library and a malformed image.
 The [pinned v2 handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-mono-v2/src/MonoScriptRuntime.cpp#L248-L300)
 requires `mono_rt2` metadata and skips loading after its 2026-06-30
 preview deadline. The starter manifest targets classic. The v2 test only
-checks compilation and metadata. No stock launch comparison was run.
+checks compilation and metadata. See [later startup results](runtime-verification.md#host-execution) for the stock comparison.
 
 Use a trusted, stationary resource directory. The tool takes the relative
 script name explicitly, rejects links beneath the root and limits inspection

@@ -42,5 +42,39 @@ wait. Changes between samples can be missed. These are server observations
 and do not establish when the client lost scope.
 
 Successful analysis means the trace passed structural checks. It does
-not certify agreement between servers. No new live comparison has been
-recorded. The earlier difference remains open.
+not certify agreement between servers.
+
+## Live comparison on 2026-12-12
+
+One run per executable used the two Windows GTA V Legacy 3889 clients
+above. The Rust executable used the code in `a08574d71`. The two stock
+servers also loaded a server-only JavaScript and a classic C# startup
+marker. Neither registers gameplay handlers. The clients spawned at
+Legion Square. The server observed two players and an unseated driver
+throughout each trace. Each row below links to the filtered output.
+
+| Runtime | Samples | Largest gap | Owner before / crossing / final | First observed return to 2 | Final car X |
+| --- | ---: | ---: | --- | ---: | ---: |
+| [FXServer 38781](observations/2026-12-12/fxserver-38781.txt) | 31 | 128 ms | 2 / 1 / 2 | +250 ms | 900 |
+| [FXServer 38435](observations/2026-12-12/fxserver-38435.txt) | 31 | 127 ms | 2 / 1 / 2 | +123 ms | 900 |
+| [Rust](observations/2026-12-12/rust.txt) | 35 | 112 ms | 2 / 1 / 1 | Unobserved | 197 |
+
+All three runs had the car at (197, -936, 40) when the driver first
+crossed X = 850. The observer stayed at (195.16, -933.77, 30.68).
+The driver's sampled position changed from (217.09, -936.08, 29.79)
+to (900, -936, 40). Both stock servers next reported the vehicle at
+the new driver position in the same sample as the return to owner 2.
+Rust reported zero vehicle displacement through +3530 ms. Timings
+are relative to the first crossing sample on each server.
+
+Across the eight common AUDIT stages with an owner, seven owners agreed
+between Rust and 38781. The mismatch is `after-exit`. This shorter run
+does not repeat the loss and stale-owner stages of the earlier comparison.
+The traces cannot distinguish a client correction from a server-side
+state change. Capture the vehicle's network ID, driver seat, transform
+updates and ownership acknowledgments on both sides before changing
+migration logic.
+
+```sh
+python -B tools/onesync_scope.py docs/observations/2026-12-12/fxserver-38781.txt docs/observations/2026-12-12/rust.txt docs/observations/2026-12-12/fxserver-38435.txt
+```
