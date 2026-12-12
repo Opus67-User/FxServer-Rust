@@ -3,6 +3,10 @@
 Completed milestones and available Lua bindings for Windows FXServer 38781.
 See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compatibility.md).
 
+## Windows release preview
+
+- [x] Package a prebuilt local server and verify txAdmin 8.1.2 launch, heartbeat, HTTP status and one real client. [Setup and test scope](docs/txadmin.md#portable-windows-preview)
+
 ## Node packages and character persistence
 
 - [x] Support [Node version selection and installed CommonJS packages](docs/node-runtime.md#node-version-selection) and compare conditional package exports with stock build 38781.
