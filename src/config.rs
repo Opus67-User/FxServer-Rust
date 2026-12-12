@@ -35,7 +35,8 @@ const LATENT_PENDING: &str = "sv_neteventreassemblymaxpendingevents";
 const LATENT_UNLIMITED: &str = "sv_neteventreassemblyunlimitedpendingevents";
 pub(crate) const DEFAULT_LATENT_PENDING: usize = 100;
 const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
-const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 4] = [
+const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 5] = [
+    ("onesync_automaticresend", false),
     ("onesync_distanceculling", true),
     ("onesync_distancecullvehicles", false),
     ("onesync_radiusfrequency", true),
@@ -318,6 +319,7 @@ impl StartupState {
             | b"onesync_distanceculling"
             | b"onesync_distancecullvehicles"
             | b"onesync_radiusfrequency"
+            | b"onesync_automaticresend"
             | b"onesync_forcemigration" => {
                 let boolean = console_bool(&String::from_utf8_lossy(value));
                 boolean.to_string().into_bytes()

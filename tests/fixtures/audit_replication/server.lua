@@ -17,6 +17,36 @@ local function record(stage, entity, value)
         NetworkGetEntityOwner(entity), tostring(value)))
 end
 
+local function traceExit()
+    local started = GetGameTimer()
+    local crossed
+    local function sample(stage)
+        local ped = GetPlayerPed(tostring(owner))
+        local driver = GetEntityCoords(ped)
+        local car = GetEntityCoords(vehicle)
+        local viewer = GetEntityCoords(GetPlayerPed(tostring(observer)))
+        local now = GetGameTimer()
+        if not crossed and driver.x > 850 then
+            assert(stage ~= 'before', 'driver already distant')
+            crossed = now
+            stage = 'crossed'
+        elseif crossed and now - crossed >= 3500 then
+            stage = 'after'
+        end
+        print(('SCOPE|%s|%d|%d|%d|%d|%d|%d|%.2f,%.2f,%.2f|%.2f,%.2f,%.2f|%.2f,%.2f,%.2f|end'):format(
+            stage, now, owner, observer, NetworkGetEntityOwner(vehicle), GetNumPlayerIndices(),
+            GetVehiclePedIsIn(ped, false), car.x, car.y, car.z, driver.x, driver.y, driver.z,
+            viewer.x, viewer.y, viewer.z))
+        return stage == 'after'
+    end
+    sample('before')
+    TriggerClientEvent('replication:exit', owner)
+    repeat
+        Wait(100)
+        assert(crossed or GetGameTimer() - started <= 10000, 'driver exit timeout')
+    until sample('tick')
+end
+
 RegisterNetEvent('replication:ready', function()
     local id = tonumber(source)
     if not observer then
@@ -80,10 +110,21 @@ RegisterNetEvent('replication:created', function(car, prop)
         SetConvar('onesync_radiusFrequency', 'true')
         observe('returned', prop, object, false)
         record('before-exit', vehicle, GetNumPlayerIndices())
-        TriggerClientEvent('replication:exit', owner)
-        waitFor(function() return GetEntityCoords(GetPlayerPed(tostring(owner))).x > 850 end, 10000)
-        Wait(3500)
+        local scopeOnly = GetConvar('audit_scope_only', '0') == '1'
+        if scopeOnly then
+            traceExit()
+        else
+            TriggerClientEvent('replication:exit', owner)
+            waitFor(function() return GetEntityCoords(GetPlayerPed(tostring(owner))).x > 850 end, 10000)
+            Wait(3500)
+        end
         record('after-exit', vehicle, GetEntityCoords(GetPlayerPed(tostring(owner))).x)
+        if scopeOnly then
+            DeleteEntity(vehicle)
+            DeleteEntity(object)
+            print('AUDIT|done')
+            return
+        end
         TriggerClientEvent('replication:park', owner)
         local stale
         waitFor(function()

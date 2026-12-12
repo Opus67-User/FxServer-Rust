@@ -12,10 +12,18 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 ## Server contract regressions
 
+- [x] Probe installed txAdmin 8.1.2 mode selection and launch two successive Rust game-server children with status and clean shutdown checks. [Monitor probe](docs/txadmin.md)
+- [x] Handle private Mumble context updates and rejected channel changes. Exercise listener removal, radio target replacement and resubscription over two TLS streams. [Voice checks](docs/voice-parity.md)
+- [x] Check seven pinned framework manifests and run three isolated Lua startup probes. [Framework checks](docs/framework-tests.md)
+- [x] Compile and inspect a starter against classic and v2 CitizenFX assemblies without executing managed code. [Assembly checks](docs/mono-runtime.md)
+- [x] Emit the registration URL through the structured trace channel and verify one notification alongside the Lua callback and notices. [Local provider test](docs/server-audit-comparisons.md#signed-providers-and-registration)
+- [x] Install optional system chat on a fresh Windows starter, verify the resource packages, check the difference between HTTP and Lua `hardcap` state and exercise the 32-slot pending admission limit. [Setup and verification](docs/base-resources.md)
+
 | Rust behavior | Local regression evidence |
 | --- | --- |
 | Two live Rust clients verified default event overflow and the state bag override. | [200 callbacks from the 540-event burst](docs/latent-resource-events.md#live-queue-retest) and [10 of 100 state writes](docs/onesync-lua-gameplay.md#live-state-bag-limit-override) |
 | Two live GTA V Legacy 3889 clients received virtual slot 128, observed each other and verified isolation and state after reentry. | [Rust results](docs/onesync-wire.md#live-rust-virtual-slot-check) and [stock mode evidence](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison) |
+| OneSync supports selectable positive acknowledgments for local replication. | [ARQ wire tests](docs/onesync-wire.md#local-arq-recovery) cover mode changes, retries, old reports and scope stability. [Acknowledgment evidence](docs/onesync-wire.md#local-nak-recovery) |
 | Local OneSync big mode assigns and reuses virtual slots per observer across distance and bucket transitions. | [Loopback admission and simulated replication](docs/onesync-wire.md#local-virtual-player-slots) cover 1,000 peers and 1,000 simulated players separately. [Mode evidence](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison) · [Admission reply](src/server/client.rs) |
 | Latent transfers share a configurable pending count across protocols and use bounded V2 pacing and retries. | [Transfer limits, byte boundaries and scheduler checks](docs/latent-resource-events.md#local-transfer-limits-and-pacing) |
 | Per-peer resource, latent and state bag limits isolate bursts. The bounded Lua queue holds one default ordinary burst. | [Two-peer ENet and Lua checks](docs/latent-resource-events.md#event-limits-and-lua-delivery) verify four ordered callbacks per protocol and 200 accepted events before the drop notice. [Wire evidence](docs/onesync-wire.md) |

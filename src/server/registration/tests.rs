@@ -14,6 +14,7 @@ use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptR
 
 #[tokio::test]
 async fn registration_dispatches_lua_callback_and_targeted_notices() -> Result<()> {
+    let traces = crate::structured_trace::capture();
     let notices = json!({
         "a_match": {
             "enabled": true,
@@ -168,6 +169,20 @@ end)
     provider.abort();
     result?;
     registration.await?;
+    let registrations = traces
+        .try_iter()
+        .map(|record| serde_json::from_slice::<serde_json::Value>(&record).unwrap())
+        .filter(|record| record["data"]["type"] == "nucleus_connected")
+        .collect::<Vec<_>>();
+    assert_eq!(registrations.len(), 1);
+    assert_eq!(registrations[0]["channel"], "citizen-server-impl");
+    assert_eq!(
+        registrations[0]["data"],
+        json!({
+            "type": "nucleus_connected",
+            "url": "https://fixture.invalid/"
+        })
+    );
     assert_eq!(
         StartupState::read(&state).convar(b"fixture_callback"),
         Some(b"1".as_slice())

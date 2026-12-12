@@ -565,6 +565,8 @@ impl GameHost {
                 }
             } else if kind == packet_type("gameStateNAck") {
                 onesync.nack(source, packet);
+            } else if kind == packet_type("gameStateAck") {
+                onesync.ack(source, packet);
             } else if kind == packet_type(ARRAY_UPDATE_MESSAGE) {
                 onesync.receive_array_update(source, body);
             } else if (kind == packet_type(state_bag_ingress::LEGACY)
@@ -1217,7 +1219,8 @@ impl GameHost {
     }
 
     fn send_frame(&mut self, peer: PeerID) {
-        let frame = message("msgFrame", &[&[0; 6]]);
+        let style = u8::from(self.onesync.as_ref().is_some_and(OneSync::arq));
+        let frame = message("msgFrame", &[&[0; 5], &[style]]);
         let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &frame);
         if let Some(state) = self.peers.get_mut(&peer) {
             state.last_frame = Instant::now();
@@ -1296,6 +1299,7 @@ impl GameHost {
                 }
             }
         }
+        let style_changed = self.onesync.as_mut().is_some_and(OneSync::refresh_settings);
         let mut expired = Vec::new();
         let mut frames = Vec::new();
         for (&peer, state) in &self.peers {
@@ -1305,7 +1309,9 @@ impl GameHost {
                 .is_some_and(|waiting| waiting.started.elapsed() >= HOST_WAIT_TIMEOUT);
             if waiting_timed_out || state.last_packet.elapsed() >= PEER_TIMEOUT {
                 expired.push((peer, waiting_timed_out));
-            } else if state.player.is_some() && state.last_frame.elapsed() >= FRAME_INTERVAL {
+            } else if state.player.is_some()
+                && (style_changed || state.last_frame.elapsed() >= FRAME_INTERVAL)
+            {
                 frames.push(peer);
             }
         }
@@ -2034,6 +2040,37 @@ mod tests {
         .unwrap();
         assert_eq!(sessions.connected_count(), 1);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn arq_style_changes_reach_an_admitted_peer() -> Result<()> {
+        let local = Ipv4Addr::LOCALHOST;
+        let server = UdpSocket::bind((local, 0)).await?;
+        let address = server.local_addr()?;
+        let sessions = Sessions::new(1);
+        let token = sessions.admit(local.into(), 42, "First".into()).unwrap();
+        let sync = OneSync::for_test(1);
+        let state = sync.test_state();
+        let task = tokio::spawn(
+            Transport::new(sessions)
+                .with_onesync(Some(sync))
+                .run(server, Discovery::new("OneSync", "", "", "1".into(), 0)),
+        );
+        let (mut client, _) = connect_client(address, &token, 42).await;
+        for style in [0, 1, 0] {
+            let (channel, frame) = next_kind(&mut client, packet_type("msgFrame")).await;
+            assert_eq!(channel, GAME_CHANNEL);
+            assert_eq!(
+                read_message(frame.data()).unwrap().1,
+                [0, 0, 0, 0, 0, style]
+            );
+            StartupState::write(&state).set_convar(
+                b"onesync_automaticResend",
+                if style == 0 { b"true" } else { b"false" },
+            );
+        }
+        task.abort();
+        Ok(())
     }
 
     #[tokio::test]
@@ -3551,6 +3588,12 @@ assert(SetPedHairColor(1, 7, 8) == false)
         Ok(())
     }
 
+    fn read_bits(bytes: &[u8], offset: usize, width: usize) -> u64 {
+        (offset..offset + width).fold(0, |value, index| {
+            (value << 1) | u64::from((bytes[index / 8] >> (7 - index % 8)) & 1)
+        })
+    }
+
     #[tokio::test]
     async fn uses_the_advertised_clone_width_in_admitted_onesync_sessions() -> Result<()> {
         use crate::config::OneSyncSettings;
@@ -3573,12 +3616,6 @@ assert(SetPedHairColor(1, 7, 8) == false)
                 }
             }
             bits
-        }
-
-        fn read_bits(bytes: &[u8], offset: usize, width: usize) -> u64 {
-            (offset..offset + width).fold(0, |value, index| {
-                (value << 1) | u64::from((bytes[index / 8] >> (7 - index % 8)) & 1)
-            })
         }
 
         async fn admit(address: SocketAddr, guid: u64) -> Result<serde_json::Value> {
