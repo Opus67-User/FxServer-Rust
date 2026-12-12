@@ -36,10 +36,18 @@ for index, command in ipairs(startup.commands) do
         dispatch(encode({index, source, args, raw}), request)
     end, command[2])
 end
+local pending, stopped = {}, false
+local new, await = promise.new, Citizen.Await
 for _, name in ipairs(startup.exports) do
     exports(name, function(...)
+        if stopped then error("Node resource stopped") end
         local response = decode(dispatch(encode({name, {...}}), request))
         if response.error then error(response.error) end
+        if response.ticket then
+            local result = new()
+            pending[response.ticket] = result
+            return await(result)
+        end
         return response.value
     end)
 end
@@ -48,4 +56,23 @@ for index, event in ipairs(startup.events) do
         dispatch(encode({-index, source or 0, {...}}), request)
     end)
 end
-return request
+local function settle(input)
+    if not input then
+        stopped = true
+        for ticket, result in pairs(pending) do
+            pending[ticket] = nil
+            result:reject("Node resource stopped")
+        end
+        return
+    end
+    for _, entry in ipairs(decode(input)) do
+        local result = pending[entry.ticket]
+        pending[entry.ticket] = nil
+        if entry.error then
+            result:reject(entry.error)
+        else
+            result:resolve(entry.value)
+        end
+    end
+end
+return request, settle

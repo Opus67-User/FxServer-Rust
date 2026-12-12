@@ -21,7 +21,7 @@ pub(super) struct Host {
     child: Child,
     pipe: Rc<Pipe>,
     registrations: String,
-    handler: Option<Function>,
+    callbacks: Option<(Function, Function)>,
 }
 
 struct Pipe {
@@ -166,7 +166,7 @@ pub(super) fn start(
             busy: Cell::new(false),
         }),
         registrations: String::new(),
-        handler: None,
+        callbacks: None,
     };
     let mut stdin = host.child.stdin.take().context("missing Node input")?;
     let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
@@ -245,7 +245,7 @@ impl Host {
             pipe.exchange(message.into_bytes(), Some(&request))
                 .map_err(mlua::Error::external)
         })?;
-        self.handler = Some(
+        self.callbacks = Some(
             lua.load(include_str!("node.lua"))
                 .set_name("Node bridge")
                 .call((dispatch, self.registrations.as_str()))?,
@@ -258,8 +258,17 @@ impl Host {
             return None;
         }
         let pipe = Rc::clone(&self.pipe);
-        let handler = self.handler.clone()?;
-        Some(move || pipe.exchange(b"null".to_vec(), Some(&handler)).map(drop))
+        let (handler, settle) = self.callbacks.clone()?;
+        Some(move || {
+            let completed = pipe.exchange(b"null".to_vec(), Some(&handler))?;
+            if completed != "[]"
+                && let Err(error) = settle.call::<()>(completed)
+            {
+                pipe.failed.set(true);
+                return Err(error.into());
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn exited(&mut self) -> bool {
@@ -269,6 +278,13 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        self.pipe.failed.set(true);
+        if let Some((_, settle)) = self.callbacks.take()
+            && let Some(_owner) = settle.weak_lua().try_upgrade()
+            && let Err(error) = settle.call::<()>(())
+        {
+            eprintln!("Could not cancel pending Node exports: {error:#}");
+        }
         if self.pipe.input.try_send(Vec::new()).is_ok() {
             let deadline = Instant::now() + Duration::from_millis(250);
             while Instant::now() < deadline {
