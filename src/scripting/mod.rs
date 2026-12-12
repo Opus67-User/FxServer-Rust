@@ -1735,6 +1735,60 @@ fixture_verified = true
     }
 
     #[test]
+    fn cfxlua_syntax_in_server_files_and_loaded_chunks() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("syntax");
+        fs::create_dir(&directory)?;
+        write_manifest(directory.join("fxmanifest.lua"), "server_script 'test.lua'")?;
+        fs::write(
+            directory.join("test.lua"),
+            r#"
+assert(`ADDER` == -1216765807 and `adder` == GetHashKey("adder"))
+assert(`` == 0 and `a\0b` ~= `a`)
+assert(type `adder` == "number" and "`a`" == [[`a`]])
+local calls, t = 0, { count = 3, [1] = 4 }
+local function key()
+    calls += 1
+    return "count"
+end
+local function receiver()
+    calls += 1
+    return t
+end
+receiver()[key()] *= 1 + 2
+assert(t.count == 9 and calls == 2)
+receiver()[1] -= 2
+receiver().count /= 3
+assert(t.count == 3 and t[1] == 2 and calls == 4)
+local missing, disabled = nil, false
+missing?[key()].value += receiver()
+disabled?:method(key())
+assert(missing?.field.sub == nil and disabled?.field == false and calls == 4)
+assert(receiver()?[key()] == 3 and calls == 6)
+assert(t?.missing?.field == nil)
+assert(not pcall(function() return t?.missing.field end))
+local chunk = assert(load([[
+    local flags = 3
+    flags <<= 2
+    flags |= 1
+    flags >>= 1
+    flags &= 5
+    flags ^= 3
+    return (...)?.count, flags, `ADDER`
+]], "=syntax", "t", {}))
+local count, flags, hash = chunk(t)
+assert(count == 3 and flags == 7 and hash == -1216765807)
+assert(not load("local x <const> = 1 x += 2"))
+assert(not load("return x?"))
+assert(not load("return `unterminated"))
+fixture_verified = true
+"#,
+        )?;
+        let catalog = ResourceCatalog::discover(root.path())?;
+        verify_resource_assertions(&start_scripts(&catalog, &["syntax"])?)
+    }
+
+    #[test]
     fn continues_with_later_scripts_after_a_lua_failure() -> Result<()> {
         let root = tempfile::tempdir()?;
         let directory = root.path().join("broken");
