@@ -44,6 +44,7 @@ struct Receiver {
 
 #[derive(Default)]
 pub(in crate::scripting) struct Events {
+    clients_disconnected: Cell<bool>,
     routes: RefCell<HashMap<Vec<u8>, Vec<Route>>>,
     frames: RefCell<Vec<bool>>,
     last_canceled: Cell<bool>,
@@ -52,6 +53,10 @@ pub(in crate::scripting) struct Events {
 }
 
 impl Events {
+    pub(in crate::scripting) fn disconnect_clients(&self) {
+        self.clients_disconnected.set(true);
+    }
+
     fn register(&self, lua: &Lua, resource: &Rc<str>, event: &[u8]) -> mlua::Result<()> {
         let receiver = lua
             .app_data_ref::<Receiver>()
@@ -521,6 +526,7 @@ pub(super) fn register(
         })?,
     )?;
 
+    let bus = Rc::clone(events);
     let transmit = server_events.clone();
     let stringify = string_argument(lua)?;
     let length_slot = scalar_argument(lua, TRIGGER_CLIENT)?;
@@ -539,7 +545,9 @@ pub(super) fn register(
                     Error::runtime("client event payload length exceeds its input")
                 })?;
                 send_client_event(
-                    transmit.as_ref(),
+                    transmit
+                        .as_ref()
+                        .filter(|_| !bus.clients_disconnected.get()),
                     c_string(&name),
                     c_string(&target),
                     payload,
@@ -550,6 +558,7 @@ pub(super) fn register(
         )?,
     )?;
     let stringify = string_argument(lua)?;
+    let bus = Rc::clone(events);
     let transmit = server_events.clone();
     globals.raw_set(
         "TriggerClientEvent",
@@ -559,7 +568,9 @@ pub(super) fn register(
                 let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
                 let payload = messagepack::pack_for(lua, args)?;
                 send_client_event(
-                    transmit.as_ref(),
+                    transmit
+                        .as_ref()
+                        .filter(|_| !bus.clients_disconnected.get()),
                     c_string(&name.as_bytes()),
                     c_string(&target.as_bytes()),
                     &payload,
@@ -572,6 +583,7 @@ pub(super) fn register(
 
     let stringify = string_argument(lua)?;
     let scalar = scalar_argument(lua, TRIGGER_LATENT_CLIENT)?;
+    let bus = Rc::clone(events);
     let latent = lua.create_function(
         move |_, (event, target, payload, length, bps): (Value, Value, Value, Value, Value)| {
             if !StartupState::read(&state).latent_events_enabled() {
@@ -588,7 +600,7 @@ pub(super) fn register(
                 Error::runtime("latent client event payload length exceeds its input")
             })?;
             send_client_event(
-                server_events.as_ref(),
+                server_events.as_ref().filter(|_| !bus.clients_disconnected.get()),
                 c_string(&name.as_bytes()),
                 c_string(&target.as_bytes()),
                 data,
@@ -718,6 +730,31 @@ mod tests {
         )?;
         lua.load(source).exec()?;
         Ok(lua)
+    }
+
+    #[test]
+    fn client_events_validate_payloads_after_final_disconnect() -> anyhow::Result<()> {
+        let lua = crate::scripting::new_vm()?;
+        let globals = lua.globals();
+        globals.raw_set("Citizen", lua.create_table()?)?;
+        scheduler::register(&lua)?;
+        let events = Rc::new(Events::default());
+        let (sender, receiver) = mpsc::channel(1);
+        register(
+            &lua,
+            &globals,
+            "probe",
+            &events,
+            Some(sender),
+            StartupState::new(&crate::config::ServerConfig::default()),
+        )?;
+        drop(receiver);
+        lua.load("assert(not pcall(TriggerClientEvent, 'close', -1))")
+            .exec()?;
+        events.disconnect_clients();
+        lua.load("TriggerClientEvent('close', -1)\nassert(not pcall(TriggerClientEvent, '', -1))")
+            .exec()?;
+        Ok(())
     }
 
     #[test]
