@@ -14,6 +14,7 @@ pub(super) const CHANNEL_STATE: u16 = 7;
 pub(super) const USER_REMOVE: u16 = 8;
 pub(super) const USER_STATE: u16 = 9;
 pub(super) const CRYPT_SETUP: u16 = 15;
+pub(super) const VOICE_TARGET: u16 = 19;
 pub(super) const CODEC_VERSION: u16 = 21;
 
 const HEADER_SIZE: usize = 6;
@@ -77,10 +78,16 @@ pub(super) async fn send(stream: &mut (impl AsyncWrite + Unpin), packet: &[u8]) 
     stream.flush().await
 }
 
-pub(super) fn relay_audio(session: u32, data: &[u8]) -> Option<(u8, Packet)> {
+pub(super) struct RelayAudio {
+    pub(super) target: u8,
+    pub(super) full: Packet,
+    pub(super) unpositioned: Packet,
+}
+
+pub(super) fn relay_audio(session: u32, data: &[u8]) -> Option<RelayAudio> {
     let (&header, payload) = data.split_first()?;
     let target = header & 0x1f;
-    if header & 0xe0 != OPUS || !matches!(target, 0 | 31) || data.len() > MAX_AUDIO {
+    if header & 0xe0 != OPUS || data.len() > MAX_AUDIO {
         return None;
     }
     let (_, audio) = read_int(payload)?;
@@ -93,10 +100,20 @@ pub(super) fn relay_audio(session: u32, data: &[u8]) -> Option<(u8, Packet)> {
     if !matches!(rest.len(), 0 | 12 | 16) {
         return None;
     }
-    let mut bytes = vec![OPUS];
+    let mut bytes = vec![if target == 31 { OPUS } else { OPUS | 3 }];
     write_int(&mut bytes, session);
     bytes.extend_from_slice(payload);
-    Some((target, frame(AUDIO, &bytes)))
+    let full = frame(AUDIO, &bytes);
+    let unpositioned = if rest.is_empty() || target == 31 {
+        Arc::clone(&full)
+    } else {
+        frame(AUDIO, &bytes[..bytes.len() - rest.len()])
+    };
+    Some(RelayAudio {
+        target,
+        full,
+        unpositioned,
+    })
 }
 
 fn read_int(data: &[u8]) -> Option<(u64, &[u8])> {
@@ -201,6 +218,30 @@ pub(super) struct UserState {
     pub(super) self_mute: Option<bool>,
     #[prost(bool, optional, tag = "10")]
     pub(super) self_deaf: Option<bool>,
+    #[prost(bytes, optional, tag = "12")]
+    pub(super) plugin_context: Option<Vec<u8>>,
+    #[prost(uint32, repeated, packed = "false", tag = "21")]
+    pub(super) listening_channel_add: Vec<u32>,
+    #[prost(uint32, repeated, packed = "false", tag = "22")]
+    pub(super) listening_channel_remove: Vec<u32>,
+}
+
+#[derive(Message)]
+pub(super) struct VoiceTarget {
+    #[prost(uint32, tag = "1")]
+    pub(super) id: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub(super) targets: Vec<Target>,
+}
+
+#[derive(Clone, Message)]
+pub(super) struct Target {
+    #[prost(uint32, repeated, packed = "false", tag = "1")]
+    pub(super) session: Vec<u32>,
+    #[prost(uint32, optional, tag = "2")]
+    pub(super) channel_id: Option<u32>,
+    #[prost(bool, tag = "5")]
+    pub(super) children: bool,
 }
 
 #[derive(Message)]

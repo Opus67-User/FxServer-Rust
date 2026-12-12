@@ -2,9 +2,10 @@
 mod crypt;
 mod listener;
 mod protocol;
+mod routing;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -43,6 +44,9 @@ struct Member {
     mute: bool,
     self_mute: bool,
     self_deaf: bool,
+    plugin_context: Option<Vec<u8>>,
+    listeners: BTreeSet<u32>,
+    targets: BTreeMap<u8, routing::Whisper>,
     outgoing: mpsc::Sender<Packet>,
     closing: watch::Sender<bool>,
 }
@@ -189,6 +193,9 @@ impl Voice {
             mute: false,
             self_mute: false,
             self_deaf: false,
+            plugin_context: None,
+            listeners: BTreeSet::new(),
+            targets: BTreeMap::new(),
             outgoing: send,
             closing: close,
         };
@@ -225,7 +232,7 @@ impl Lease {
             .is_some_and(|member| member.session == self.session && member.identity.id().is_some())
     }
 
-    fn update(&self, update: UserState) {
+    fn update(&self, mut update: UserState) {
         if update
             .session
             .is_some_and(|session| session != self.session)
@@ -236,6 +243,9 @@ impl Lease {
         let proposed_channel = update
             .channel_id
             .filter(|id| *id == 0 || state.channels.contains_key(id));
+        update
+            .listening_channel_add
+            .retain(|id| *id == 0 || state.channels.contains_key(id));
         let Some(member) = state.players.get_mut(&self.player) else {
             return;
         };
@@ -245,14 +255,42 @@ impl Lease {
         let old_channel = member.channel;
         if let Some(channel) = proposed_channel {
             member.channel = channel;
-        }
-        if let Some(mute) = update.self_mute {
-            member.self_mute = mute;
+            if member.listeners.contains(&channel) {
+                update.listening_channel_remove.push(channel);
+            }
         }
         if let Some(deaf) = update.self_deaf {
             member.self_deaf = deaf;
+            if deaf {
+                update.self_mute = Some(true);
+            }
         }
-        let changed = member.state_packet();
+        if let Some(mute) = update.self_mute {
+            member.self_mute = mute;
+            if !mute {
+                member.self_deaf = false;
+            }
+        }
+        if let Some(mut context) = update.plugin_context.take() {
+            if let Some(end) = context.iter().position(|byte| *byte == 0) {
+                context.truncate(end);
+            }
+            member.plugin_context = Some(context);
+        }
+        member.listeners.extend(update.listening_channel_add);
+        let mut removed = Vec::new();
+        for channel in update.listening_channel_remove {
+            if member.listeners.remove(&channel) {
+                removed.push(channel);
+            }
+        }
+        let changed = encode(
+            USER_STATE,
+            UserState {
+                listening_channel_remove: removed,
+                ..member.user_state()
+            },
+        );
         state.broadcast(&changed);
         state.remove_empty_channel(old_channel);
     }
@@ -283,31 +321,7 @@ impl Lease {
     }
 
     fn audio(&self, data: &[u8]) {
-        let state = self.voice.state();
-        let Some(sender) = state.players.get(&self.player) else {
-            return;
-        };
-        if sender.session != self.session
-            || sender.mute
-            || sender.self_mute
-            || sender.self_deaf
-            || sender.identity.id().is_none()
-        {
-            return;
-        }
-        let Some((target, packet)) = relay_audio(self.session, data) else {
-            return;
-        };
-        for (&id, receiver) in &state.players {
-            let addressed = if target == 31 {
-                id == self.player
-            } else {
-                id != self.player && receiver.channel == sender.channel
-            };
-            if addressed && !receiver.self_deaf && receiver.identity.id().is_some() {
-                let _ = receiver.outgoing.try_send(Arc::clone(&packet));
-            }
-        }
+        self.voice.state().audio(self.player, self.session, data);
     }
 }
 
@@ -344,6 +358,11 @@ impl State {
     fn remove(&mut self, player: u16) {
         if let Some(member) = self.players.remove(&player) {
             member.closing.send_replace(true);
+            for other in self.players.values_mut() {
+                for target in other.targets.values_mut() {
+                    target.sessions.remove(&member.session);
+                }
+            }
             self.broadcast(&encode(
                 USER_REMOVE,
                 UserRemove {
@@ -362,6 +381,12 @@ impl State {
             && !self.players.values().any(|member| member.channel == id)
         {
             self.channels.remove(&id);
+            for member in self.players.values_mut() {
+                member.listeners.remove(&id);
+                for target in member.targets.values_mut() {
+                    target.channels.remove(&id);
+                }
+            }
             self.broadcast(&encode(CHANNEL_REMOVE, ChannelRemove { channel_id: id }));
         }
     }
@@ -369,17 +394,20 @@ impl State {
 
 impl Member {
     fn state_packet(&self) -> Packet {
-        encode(
-            USER_STATE,
-            UserState {
-                session: Some(self.session),
-                name: Some(self.name.clone()),
-                channel_id: Some(self.channel),
-                mute: Some(self.mute),
-                self_mute: Some(self.self_mute),
-                self_deaf: Some(self.self_deaf),
-            },
-        )
+        encode(USER_STATE, self.user_state())
+    }
+
+    fn user_state(&self) -> UserState {
+        UserState {
+            session: Some(self.session),
+            name: Some(self.name.clone()),
+            channel_id: Some(self.channel),
+            mute: Some(self.mute),
+            self_mute: Some(self.self_mute),
+            self_deaf: Some(self.self_deaf),
+            listening_channel_add: self.listeners.iter().copied().collect(),
+            ..Default::default()
+        }
     }
 }
 
