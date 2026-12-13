@@ -456,3 +456,22 @@ cargo test --locked drives_ped_combat_comparison_peers -- --ignored --nocapture
 
 Compare ordered `PED-COMBAT|` lines with the
 [stock capture](../tests/fixtures/onesync-ped-combat/stock.log).
+
+## Vehicle and object creation at different heights
+
+On 2026-12-13 two GTA V Legacy 3889 clients ran the
+[focus fixture](../tests/fixtures/onesync_rpc_focus/) on Windows 38781
+and Rust. Start a fresh server with OneSync, population disabled and
+normal player spawning. Join as IDs 1 and 2. Repeat with fixed slots
+and Infinity. Compare the six CHECK lines with the saved stock log.
+
+Players stand at (210, -938, 50) and (230, -938, 150). Each creation
+shares X with one player and height with the other. The upper car and
+object started with owner 2 and the lower pair with owner 1. First and
+current owners agreed in all four cases per mode. Both servers produced
+six matching lines per mode including the position and finish markers.
+
+Vehicle creation now uses the same three-dimensional player focus as
+object creation, consistent with the [creation routing code](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerRPC.cpp#L277-L327).
+This case does not cover ties, changes of owner during creation or
+disconnected recipients.

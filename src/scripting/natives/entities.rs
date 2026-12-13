@@ -1284,7 +1284,7 @@ pub(super) fn register(
                 let model = model_hash(&slot, model)?;
                 let networked = slot.call::<i32>(networked)? != 0;
                 let mission = slot.call::<i32>(mission)? != 0;
-                let Some((token, handle, target)) = world.reserve_vehicle([x, y]) else {
+                let Some((token, handle, target)) = world.reserve_vehicle([x, y, z]) else {
                     return Ok(0);
                 };
                 if send
