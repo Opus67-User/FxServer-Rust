@@ -4,6 +4,7 @@ import random
 import sys
 
 from clone_wire import CloneWire
+from vehicle_probe import VehicleProbe
 
 
 HOST = "127.0.0.1"
@@ -41,6 +42,8 @@ class Proxy(asyncio.DatagramProtocol):
         self.burst_dropped = 0
         self.burst_ends = 0
         self.clone_wire = CloneWire() if settings.clone_wire else None
+        if settings.vehicle_probe:
+            self.clone_wire = VehicleProbe(settings.vehicle_probe)
         self.clone_fragments_dropped = 0
 
     def connection_made(self, transport):
@@ -164,7 +167,9 @@ parser.add_argument("--loss", type=float, default=1)
 parser.add_argument("--burst-every-ms", type=int, default=0)
 parser.add_argument("--burst-duration-ms", type=int, default=0)
 parser.add_argument("--burst-on-stdin", action="store_true")
-parser.add_argument("--clone-wire", action="store_true")
+probes = parser.add_mutually_exclusive_group()
+probes.add_argument("--clone-wire", action="store_true")
+probes.add_argument("--vehicle-probe", choices=("observe", "drop"))
 parser.add_argument("--seed", type=int, default=3889)
 args = parser.parse_args()
 if not 0 <= args.jitter <= args.delay or not 0 <= args.loss <= 100:

@@ -499,12 +499,13 @@ impl ScriptRuntime {
                         eprintln!("could not dispatch player scope event: {error:#}");
                     }
                 }
-                WorldEvent::Removed(handle) => {
-                    if let Err(error) = self
-                        .registry
-                        .events
-                        .trigger_args(b"entityRemoved", [mlua::Value::Integer(i64::from(handle))])
-                    {
+                WorldEvent::Removed(removed) => {
+                    if let Err(error) = world.with_removed_entity(removed, |handle| {
+                        self.registry.events.trigger_args(
+                            b"entityRemoved",
+                            [mlua::Value::Integer(i64::from(handle))],
+                        )
+                    }) {
                         eprintln!("could not dispatch entityRemoved: {error:#}");
                     }
                 }
@@ -1816,15 +1817,44 @@ assert(GetEntityRoutingBucket(car) == 9)
 assert(CreateVehicleServerSetter('blista', 'automobile', 1e99, 0, 0, 0) == 0)
 assert(observed == 0)
 
+local removed = 0
+
+AddEventHandler('entityRemoved', function(handle)
+    assert(handle == bike)
+    local id = NetworkGetNetworkIdFromEntity(handle)
+    assert(id > 0 and NetworkGetEntityFromNetworkId(id) == 0)
+    assert(DoesEntityExist(handle) == false)
+    assert(GetEntityType(handle) == 2 and GetEntityModel(handle) == 0x5C23C867)
+    assert(NetworkGetEntityOwner(handle) == -1 and NetworkGetFirstEntityOwner(handle) == -1)
+    assert(GetEntityCoords(handle).x == 25.25)
+    assert(HasEntityBeenMarkedAsNoLongerNeeded(handle) == 1)
+    assert(GetEntityFromStateBagName('entity:' .. id) == handle)
+    assert(Entity(handle).state.last == 'seen')
+    removed = removed + 1
+end)
+
 function finish_spawn_test()
     assert(observed == 9)
     local id = NetworkGetNetworkIdFromEntity(bike)
+    Entity(bike).state:set('last', 'seen', true)
     assert(DeleteEntity(bike) == nil)
     assert(DoesEntityExist(bike) == 1)
+    assert(HasEntityBeenMarkedAsNoLongerNeeded(bike) == false)
+    local found = false
+    for _, entity in ipairs(GetAllVehicles()) do
+        if entity == bike then found = true end
+    end
+    assert(found)
     return id
 end
 
 function verify_vehicle_removed(id)
+    assert(removed == 1)
+    assert(not pcall(GetEntityModel, bike))
+    assert(GetEntityCoords(bike).x == 0)
+    assert(Citizen.InvokeNative(0x1647F1CB, bike, Citizen.ResultAsVector()).x == 0)
+    assert(GetEntityFromStateBagName('entity:' .. id) == 0)
+    assert(GetStateBagValue('entity:' .. id, 'last') == nil)
     assert(DoesEntityExist(bike) == false)
     assert(Citizen.InvokeNative(0x3ac90869, bike) == false)
     assert(Citizen.InvokeNative(0x3ac90869, bike, Citizen.ResultAsInteger()) == 0)
@@ -1917,7 +1947,11 @@ assert(get(handle) == false)
         let id = globals
             .get::<mlua::Function>("finish_spawn_test")?
             .call::<i32>(())?;
+        globals
+            .get::<mlua::Function>("SetEntityOrphanMode")?
+            .call::<()>((valid, 2))?;
         process_world();
+        runtime.dispatch_world_events();
         globals
             .get::<mlua::Function>("verify_vehicle_removed")?
             .call::<()>(id)?;

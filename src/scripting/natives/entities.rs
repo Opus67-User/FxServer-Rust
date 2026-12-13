@@ -73,7 +73,7 @@ pub(super) const VEHICLE_COLOURS: &[(u32, &str, &str, ColourQuery)] = &[
 fn entity(world: Option<&ScriptWorld>, handle: i32) -> mlua::Result<Option<ScriptEntity>> {
     match (world, handle) {
         (Some(world), handle) if handle != 0 => world
-            .entity_for_handle(handle)
+            .script_entity(handle)
             .map(Some)
             .ok_or_else(|| Error::runtime(format!("Tried to access invalid entity: {handle}"))),
         _ => Ok(None),
@@ -755,15 +755,10 @@ pub(super) fn register(
         "GetEntityCoords",
         lua.create_function(move |_, handle: Value| {
             let handle = slot.call::<i32>(handle)?;
-            let position = if handle == 0 {
-                [0.0; 3]
-            } else {
-                read.as_ref()
-                    .and_then(|world| world.entity_coordinates(handle))
-                    .ok_or_else(|| {
-                        Error::runtime(format!("Tried to access invalid entity: {handle}"))
-                    })?
-            };
+            let position = read
+                .as_ref()
+                .and_then(|world| world.entity_coordinates(handle))
+                .unwrap_or_default();
             Ok(Vector::xyz(position))
         })?,
     )?;
