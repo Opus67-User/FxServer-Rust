@@ -242,6 +242,31 @@ fn node_runtime(root: &Path) -> Result<()> {
 }
 
 fn dashboard_resources(runtime: &Path) -> Result<()> {
+    const MENU: &[&str] = &[
+        "resource/cl_playerlist.lua",
+        "resource/menu/client/cl_webpipe.lua",
+        "resource/menu/client/cl_instructional_ui.lua",
+        "resource/menu/client/cl_main_page.lua",
+        "resource/menu/client/cl_vehicle.lua",
+        "resource/menu/client/cl_player_ids.lua",
+        "resource/menu/client/cl_ptfx.lua",
+        "resource/menu/client/cl_player_mode.lua",
+        "resource/menu/client/cl_spectate.lua",
+        "resource/menu/client/cl_trollactions.lua",
+        "resource/menu/client/cl_freeze.lua",
+        "resource/menu/vendor/freecam/utils.lua",
+        "resource/menu/vendor/freecam/config.lua",
+        "resource/menu/vendor/freecam/main.lua",
+        "resource/menu/vendor/freecam/camera.lua",
+        "resource/menu/server/sv_functions.lua",
+        "resource/menu/server/sv_main_page.lua",
+        "resource/menu/server/sv_vehicle.lua",
+        "resource/menu/server/sv_freeze_player.lua",
+        "resource/menu/server/sv_trollactions.lua",
+        "resource/menu/server/sv_player_modal.lua",
+        "resource/menu/server/sv_spectate.lua",
+        "resource/menu/server/sv_player_mode.lua",
+    ];
     const ASSETS: &[&str] = &[
         "monitor/resource/shared.lua",
         "monitor/resource/cl_main.lua",
@@ -284,6 +309,27 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
         source.starts_with(runtime.canonicalize()?),
         "Invalid dashboard resources path"
     );
+    let monitor = source.join("monitor");
+    let script_hash = |name: &str| -> Result<String> {
+        let path = monitor.join(name).canonicalize()?;
+        ensure!(
+            path.starts_with(&monitor) && path.metadata()?.len() <= 256 * 1024,
+            "Invalid monitor script {name}"
+        );
+        Ok(hex(&Sha256::digest(
+            fs::read_to_string(path)?.replace("\r\n", "\n"),
+        )))
+    };
+    let upgrade = existing
+        && script_hash("fxmanifest.lua")?
+            == "8f52cad4654a52ef3539d20b3200e6cd9721fb543d1a4d4a55b83a9cfb632c00";
+    if upgrade {
+        ensure!(
+            script_hash("server.lua")?
+                == "21caca55450a0d8b73d639defd1bf1bda1e3e1d60f03703a7a25404ccd275d35",
+            "Modified monitor server script"
+        );
+    }
     let stage = tempfile::tempdir_in(runtime)?;
     let mut sha = Sha256::new();
     for file in ASSETS {
@@ -297,7 +343,7 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
         sha.update([0]);
         sha.update(&bytes);
         sha.update([0]);
-        if !existing {
+        if !existing || (upgrade && file.starts_with("monitor/")) {
             install(&stage.path().join(file), &bytes)?;
         }
     }
@@ -305,27 +351,73 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
         hex(&sha.finalize()) == SHA256,
         "Dashboard client or system chat failed SHA-256 validation"
     );
+    let menu_root = if upgrade {
+        runtime
+            .join("citizen/system_resources/monitor")
+            .canonicalize()?
+    } else {
+        monitor.canonicalize()?
+    };
+    ensure!(
+        menu_root.starts_with(runtime.canonicalize()?),
+        "Invalid monitor path"
+    );
+    let mut sha = Sha256::new();
+    for file in MENU {
+        let path = menu_root.join(file).canonicalize()?;
+        ensure!(
+            path.starts_with(&menu_root) && path.metadata()?.len() <= 256 * 1024,
+            "Invalid menu asset {file}"
+        );
+        let bytes = fs::read(&path)?;
+        sha.update(file.as_bytes());
+        sha.update([0]);
+        sha.update(&bytes);
+        sha.update([0]);
+        if !existing || upgrade {
+            install(&stage.path().join("monitor").join(file), &bytes)?;
+        }
+    }
+    ensure!(
+        hex(&sha.finalize()) == "7840bba3684683b935a7a45ab0a87eaa9d5c219176c106b3d7610876a81d94b8",
+        "Unexpected txAdmin menu assets"
+    );
     for (name, data) in [
         (
-            "monitor/fxmanifest.lua",
+            "fxmanifest.lua",
             include_bytes!("../../tools/portable/dashboard-monitor.lua").as_slice(),
         ),
         (
-            "monitor/server.lua",
+            "server.lua",
             include_bytes!("../../tools/portable/monitor/server.lua").as_slice(),
         ),
+        (
+            "menu.lua",
+            include_bytes!("../../tools/portable/monitor/menu.lua").as_slice(),
+        ),
     ] {
-        if existing {
-            let path = source.join(name).canonicalize()?;
+        if existing && !upgrade {
             ensure!(
-                path.starts_with(&source) && digest(&path)? == hex(&Sha256::digest(data)),
+                script_hash(name)?
+                    == hex(&Sha256::digest(
+                        std::str::from_utf8(data)?.replace("\r\n", "\n")
+                    )),
                 "Unexpected dashboard resource {name}"
             );
         } else {
-            install(&stage.path().join(name), data)?;
+            install(&stage.path().join("monitor").join(name), data)?;
         }
     }
-    if !existing {
+    if upgrade {
+        let replacement = stage.path().join("monitor");
+        let backup = runtime.join("monitor-before-menu");
+        ensure!(!backup.try_exists()?, "Monitor backup already exists");
+        fs::rename(&monitor, &backup)?;
+        if let Err(error) = fs::rename(replacement, &monitor) {
+            fs::rename(backup, &monitor)?;
+            return Err(error.into());
+        }
+    } else if !existing {
         fs::rename(stage.path(), target)?;
     }
     Ok(())
@@ -370,7 +462,7 @@ fn dashboard(root: &Path, port: u16) -> Result<()> {
             "version": 2,
             "server": {"dataPath":root, "autoStart":true, "onesync":"legacy"},
             "general": {"serverName":"FxServer-Rust"},
-            "gameFeatures": {"menuEnabled":false}
+            "gameFeatures": {"menuEnabled":true}
         });
         install(&config, &serde_json::to_vec_pretty(&settings)?)?;
     }
@@ -400,6 +492,9 @@ fn main() -> Result<()> {
         root.join("fxserver-rust.exe").is_file(),
         "Run from the extracted release directory"
     );
+    if mode.as_deref() == Some("dashboard-resources".as_ref()) {
+        return dashboard_resources(&root.join("txRuntime"));
+    }
     dictionary(&root).context("Failed to prepare the OneSync dictionary")?;
     resources(&root).context("Failed to install base resources")?;
     node_runtime(&root).context("Failed to prepare the portable Node runtime")?;
