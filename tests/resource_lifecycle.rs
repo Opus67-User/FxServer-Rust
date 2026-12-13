@@ -162,6 +162,16 @@ fn node_resource_stock_contract() -> Result<()> {
 }
 
 #[test]
+fn configured_filesystem_permissions_match_stock() -> Result<()> {
+    check_stock_fixture("resource_grants", false)
+}
+
+#[test]
+fn virtual_resource_files_match_stock() -> Result<()> {
+    check_stock_fixture("resource_io", false)
+}
+
+#[test]
 fn startup_state_bags_match_stock() -> Result<()> {
     check_stock_fixture("startup_bags", false)
 }
@@ -780,18 +790,41 @@ AddEventHandler('onResourceListRefresh', function()
         GetResourceState('fresh'), GetResourceState('blocked')
     ))
 end)
+local previousFile
 RegisterCommand('observe_mount', function(_, args)
     local phase = args[1]
     assert(LoadResourceFile('moving', 'data.txt') == phase)
-    assert(LoadResourceFile('moving_alias', 'data.txt') == phase)
-    assert(SaveResourceFile('moving_alias', 'written.txt', phase, #phase) == 1)
+    assert(GetResourcePath('moving_alias'):find('former', 1, true))
+    assert(GetResourceMetadata('moving_alias', 'provide', 0) == 'moving_alias')
+    if phase == 'before' then
+        assert(not SaveResourceFile('gone', 'late.txt', phase, #phase))
+        assert(not io.open('@gone/late.txt', 'wb'))
+        assert(LoadResourceFile('moving_alias', 'data.txt') == phase)
+        assert(SaveResourceFile('moving_alias', 'written.txt', phase, #phase) == 1)
+    else
+        assert(GetResourceState('moving_alias') == 'uninitialized')
+        assert(LoadResourceFile('moving_alias', 'data.txt') == nil)
+        assert(SaveResourceFile('moving_alias', 'written.txt', phase, #phase) == false)
+        assert(SaveResourceFile('moving', 'written.txt', phase, #phase) == 1)
+        assert(not io.open(GetResourcePath('moving_alias') .. '/data.txt'))
+    end
+    if previousFile then
+        assert(not previousFile:write('stale'))
+        assert(previousFile:close())
+    end
+    assert(not io.open('@moving_alias/data.txt'))
+    local file = assert(io.open('@moving/data.txt', 'rb'))
+    assert(file:read('a') == phase and file:close())
+    previousFile = assert(io.open(GetResourcePath('moving') .. '/io.txt', 'wb'))
+    assert(previousFile:write(phase) and previousFile:flush())
+    assert(LoadResourceFile('moving', 'io.txt') == phase)
     print('mount|files|' .. phase)
 end, false)
 "#,
     )?;
     fs::write(
         resources.join("observer/fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nshared_script '@moving_alias/shared.lua'\nserver_script 'probe.lua'\n",
+        "fx_version 'cerulean'\ngame 'gta5'\nshared_script '@moving_alias/alias.lua'\nshared_script '@moving/shared.lua'\nserver_script 'probe.lua'\n",
     )?;
     let script = r#"
 local current = GetCurrentResourceName()
@@ -816,6 +849,7 @@ end)
         former.join("fxmanifest.lua"),
         "fx_version 'cerulean'\ngame 'gta5'\nprovide 'moving_alias'\nserver_script 'probe.lua'\n",
     )?;
+    fs::write(former.join("alias.lua"), "print('mount|alias|before')")?;
     fs::write(former.join("shared.lua"), "print('mount|script|before')")?;
     fs::write(former.join("data.txt"), "before")?;
 
@@ -827,6 +861,8 @@ end)
     let address = listener(&log)?;
     assert!(list_resources(address)?.iter().any(|name| name == "moving"));
     assert!(log.contains("mount|script|before"), "{log}");
+    assert!(log.contains("mount|alias|before"), "{log}");
+    writeln!(input, "add_filesystem_permission observer write gone")?;
     writeln!(input, "observe_mount before")?;
     wait_for_log(&mut server, &log_path, |log| {
         log.contains("mount|files|before")
@@ -894,6 +930,8 @@ end)
     })?;
     assert_eq!(fs::read_to_string(relocated.join("written.txt"))?, "after");
     assert!(!former.join("written.txt").exists());
+    assert_eq!(fs::read_to_string(relocated.join("io.txt"))?, "after");
+    assert!(!former.join("io.txt").exists());
 
     writeln!(input, "start [new]; start fresh")?;
     wait_for_log(&mut server, &log_path, |log| {
@@ -903,9 +941,10 @@ end)
     assert!(names.iter().any(|name| name == "moving"));
     assert!(names.iter().any(|name| name == "fresh"));
     writeln!(input, "restart observer")?;
-    wait_for_log(&mut server, &log_path, |log| {
+    let log = wait_for_log(&mut server, &log_path, |log| {
         log.contains("mount|script|after")
     })?;
+    assert_eq!(log.matches("mount|alias|before").count(), 1);
     Ok(())
 }
 

@@ -27,6 +27,7 @@ const MAX_PLAYER_OUTPUT: usize = 64 * 1024;
 const BUILTINS: &[(&str, i32)] = &[
     ("add_ace", 3),
     ("add_convar_permission", 3),
+    ("add_filesystem_permission", 3),
     ("add_principal", 2),
     ("block_net_game_event", 1),
     ("ensure", 1),
@@ -514,6 +515,9 @@ impl Administration {
             }
             ("list_aces", []) => self.acl.borrow().list_entries(),
             ("list_principals", []) => self.acl.borrow().list_principals(),
+            ("add_filesystem_permission", [_, _, _]) => {
+                self.diagnostic("add_filesystem_permission is only executable before the server finished execution.\n");
+            }
             ("add_convar_permission", [resource, operation, variable]) => {
                 if *operation == "read" && !private_convar(variable) {
                     StartupState::write(&self.state)

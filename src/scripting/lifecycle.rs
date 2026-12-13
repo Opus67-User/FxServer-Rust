@@ -49,7 +49,6 @@ pub(super) struct ResourceLifecycle {
     pub(super) resources: RefCell<Vec<Rc<StartedResource>>>,
     registry: Rc<ScriptResources>,
     state: SharedStartupState,
-    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
     kvp_store: Rc<KvpStore>,
     dependencies: RefCell<Dependencies>,
     pending_builds: RefCell<BTreeSet<String>>,
@@ -120,7 +119,6 @@ impl ScriptRuntime {
             resources: RefCell::default(),
             registry: Rc::clone(&registry),
             state: Arc::clone(&state),
-            write_permissions: Rc::new(config.resource_write_permissions.clone()),
             kvp_store: Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state))),
             dependencies: RefCell::default(),
             pending_builds: RefCell::default(),
@@ -170,6 +168,14 @@ impl ScriptRuntime {
                 command => command.apply(&runtime.state),
             };
             if let Some(input) = input {
+                if input.name == "add_filesystem_permission"
+                    && let [source, operation, target] = input.args.as_slice()
+                {
+                    runtime
+                        .registry
+                        .set_file_permission(source, operation, target);
+                    continue;
+                }
                 runtime.registry.admin.terminal(input.clone());
                 runtime.apply_commands(config, false);
                 if runtime.quit_reason.is_some() {
@@ -933,7 +939,6 @@ impl ResourceLifecycle {
             &resource.definition,
             Rc::clone(&self.registry),
             Arc::clone(&self.state),
-            Rc::clone(&self.write_permissions),
             Rc::clone(&self.kvp_store),
             node.as_mut().filter(|host| !host.after_lua),
         )?;

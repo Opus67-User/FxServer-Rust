@@ -58,15 +58,18 @@ pub(super) fn register(
         .status
         .bind_own_lua_slot(lua)?;
     let states = Rc::clone(&resources);
-    let get_state = lua.create_function(move |_, name: LuaString| {
-        let state = std::str::from_utf8(c_string(&name.as_bytes()))
-            .ok()
-            .and_then(|name| states.find(name))
-            .map_or("missing", |(_, resource)| {
-                resource.status.state.get().as_str()
+    let get_state =
+        lua.create_function(move |_, name: LuaString| {
+            let registry = states.registry.borrow();
+            let state = std::str::from_utf8(c_string(&name.as_bytes())).map_or("missing", |name| {
+                match registry.find(name) {
+                    Some((_, resource)) => resource.status.state.get().as_str(),
+                    None if registry.retired_providers.contains_key(name) => "uninitialized",
+                    None => "missing",
+                }
             });
-        Ok(state)
-    })?;
+            Ok(state)
+        })?;
 
     let enumeration = Rc::clone(&resources);
     globals.raw_set(

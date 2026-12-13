@@ -58,6 +58,7 @@ struct StartedResource {
 }
 
 struct ScriptResources {
+    write_permissions: RefCell<BTreeMap<String, Vec<String>>>,
     json_decode_bytes: BTreeMap<String, usize>,
     lifecycle: RefCell<Weak<lifecycle::ResourceLifecycle>>,
     registry: RefCell<ResourceRegistry>,
@@ -82,6 +83,7 @@ struct ScriptResources {
 struct ResourceRegistry {
     entries: HashMap<Rc<str>, Rc<ScriptResource>>,
     providers: HashMap<String, Vec<Rc<str>>>,
+    retired_providers: HashMap<String, Rc<ResourceDefinition>>,
     discovery_names: Vec<Rc<str>>,
     order: RegistryOrder,
 }
@@ -162,6 +164,7 @@ impl ResourceRegistry {
         let mut registry = Self {
             entries,
             providers: HashMap::new(),
+            retired_providers: HashMap::new(),
             discovery_names,
             order: catalog.registry_order.clone(),
         };
@@ -179,6 +182,18 @@ impl ResourceRegistry {
                     Rc::clone(&resource.status)
                 }
                 _ => {
+                    if let Some(previous) = previous {
+                        for alias in previous.definition.metadata.entries(b"provide") {
+                            if let Ok(alias) = std::str::from_utf8(alias)
+                                && self.providers.get(alias).and_then(|names| names.first())
+                                    == Some(&name)
+                            {
+                                self.retired_providers
+                                    .entry(alias.into())
+                                    .or_insert_with(|| Rc::clone(&previous.definition));
+                            }
+                        }
+                    }
                     self.order.remove(&name);
                     self.order.insert(name.to_string());
                     self.discovery_names.retain(|entry| entry != &name);
@@ -209,6 +224,9 @@ impl ResourceRegistry {
 
     fn find(&self, name: &str) -> Option<(Rc<str>, Rc<ScriptResource>)> {
         let exact = self.entries.get_key_value(name);
+        if exact.is_none() && self.retired_providers.contains_key(name) {
+            return None;
+        }
         if exact.is_none_or(|(_, resource)| resource.status.state.get() == ResourceState::Stopped)
             && let Some(providers) = self.providers.get(name)
         {
@@ -247,6 +265,7 @@ impl ScriptResources {
             Rc::clone(&convar_listeners),
         ));
         Self {
+            write_permissions: RefCell::new(config.resource_write_permissions.clone()),
             json_decode_bytes: config.json_decode_bytes.clone(),
             lifecycle: RefCell::default(),
             registry: RefCell::new(ResourceRegistry::new(catalog)),
@@ -273,6 +292,33 @@ impl ScriptResources {
             txadmin: config.txadmin.clone(),
             admin,
         }
+    }
+
+    fn set_file_permission(&self, caller: &str, operation: &str, target: &str) {
+        let mut grants = self.write_permissions.borrow_mut();
+        match operation {
+            "write" => {
+                let targets = grants.entry(caller.into()).or_default();
+                if !targets.iter().any(|name| name == target) {
+                    targets.push(target.into());
+                }
+            }
+            "read" => {
+                if let Some(targets) = grants.get_mut(caller) {
+                    targets.retain(|name| name != target);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn write_granted(&self, caller: &str, target: &str) -> bool {
+        target == caller
+            || self
+                .write_permissions
+                .borrow()
+                .get(caller)
+                .is_some_and(|targets| targets.iter().any(|name| name == target))
     }
 
     fn find(&self, name: &str) -> Option<(Rc<str>, Rc<ScriptResource>)> {
@@ -340,7 +386,6 @@ fn start_resource(
     definition: &ResourceDefinition,
     resources: Rc<ScriptResources>,
     state: SharedStartupState,
-    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
     kvp_store: Rc<KvpStore>,
     node: Option<&mut node::Host>,
 ) -> Result<Lua> {
@@ -348,16 +393,9 @@ fn start_resource(
     lua.set_app_data(state.clone());
     let _watch = crate::watchdog::resource(name, || "start".into());
     let _span = crate::profiler::resource(&state, name, "start");
-    natives::register(
-        &lua,
-        name,
-        Rc::clone(&resources),
-        state.clone(),
-        write_permissions,
-        kvp_store,
-    )?;
+    natives::register(&lua, name, Rc::clone(&resources), state.clone(), kvp_store)?;
     scheduler::register(&lua)?;
-    runtime_helpers::register(&lua, definition)?;
+    runtime_helpers::register(&lua)?;
     if let Some(&limit) = resources.json_decode_bytes.get(name) {
         lua.set_app_data(json::DecodeLimit(limit));
     }
@@ -712,7 +750,7 @@ fixture_verified = true
         fs::write(
             resource.join("server.lua"),
             r#"
-assert(os.getenv('PATH') == nil and os.execute == nil and os.remove == nil and io.open == nil)
+assert(os.getenv('PATH') == nil and os.execute == nil and os.remove == nil and not io.open("C:/Windows/win.ini"))
 assert(type(os.time()) == 'number' and type(os.date('%Y')) == 'string')
 local root = GetResourcePath('helper'):gsub('//', '/'):gsub('\\', '/')
 local dir = assert(io.popen('ls "'..root..'/locales/"'))
@@ -822,7 +860,7 @@ AddEventHandler('__cfx_export_second_fromEvent', function(set)
 end)
 local removed = AddEventHandler('__cfx_export_second_removed', function(set) set(function() end) end)
 RemoveEventHandler(removed)
-assert(io.open == nil and os.execute == nil and package == nil and debug.getregistry == nil)
+assert(not io.open('../server.cfg') and os.execute == nil and package == nil and debug.getregistry == nil)
 assert(type(load) == 'function' and dofile == nil and loadfile == nil and coroutine == nil)
 fixture_verified = true",
         )?;
