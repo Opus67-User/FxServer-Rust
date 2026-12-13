@@ -50,3 +50,31 @@ AddEventHandler('ptFxEvent', function(sender, event)
     end
     TriggerClientEvent('game_event_policy:extra', tonumber(sender), sender, table.concat(fields, ','))
 end)
+
+local function describe(value)
+    if type(value) ~= 'table' then
+        return math.type(value) == 'float' and ('%.5f'):format(value) or tostring(value)
+    end
+    local fields = {}
+    for key, entry in pairs(value) do
+        fields[#fields + 1] = tostring(key) .. '=' .. describe(entry)
+    end
+    table.sort(fields)
+    return '{' .. table.concat(fields, ',') .. '}'
+end
+
+for _, name in ipairs({'giveWeaponEvent', 'removeWeaponEvent', 'removeAllWeaponsEvent',
+    'weaponDamageEvent', 'weaponDamageReply', 'startProjectileEvent', 'fireEvent', 'explosionEvent'}) do
+    AddEventHandler(name, function(sender, event)
+        if name == 'removeAllWeaponsEvent' or name == 'weaponDamageReply' or name == 'fireEvent' then
+            CancelEvent()
+        end
+        if name == 'fireEvent' then
+            for _, fire in ipairs(event[1]) do
+                assert(type(fire.v4) == 'boolean' and type(fire.v12) == 'boolean')
+                fire.v4, fire.v12 = 'boolean', 'boolean'
+            end
+        end
+        TriggerClientEvent('game_event_policy:extra', tonumber(sender), sender, name .. describe(event))
+    end)
+end
