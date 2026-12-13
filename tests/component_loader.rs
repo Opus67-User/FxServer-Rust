@@ -145,6 +145,21 @@ fn initializes_native_graph_before_rust_startup() -> Result<()> {
         "{diagnostics}"
     );
     assert!(diagnostics.contains("remain inactive"));
+    let registration = if diagnostics.contains("Windows 38781:") {
+        44
+    } else {
+        45
+    };
+    assert!(
+        diagnostics.contains(&format!(
+            "Subscribed to native OnServerCreate (registration {registration})."
+        )),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("Disconnected from native OnServerCreate (0 notifications)."),
+        "{diagnostics}"
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
         stdout.matches("INIT_STARTED_system_fixture").count(),
@@ -174,6 +189,7 @@ fn starts_rust_after_constructing_native_components() -> Result<()> {
     assert!(output.status.success(), "{diagnostics}");
     assert!(diagnostics.contains("verified 29 component manifests"));
     assert!(diagnostics.contains("Created 18 native components including svadhesive"));
+    assert!(!diagnostics.contains("native OnServerCreate"));
     assert!(diagnostics.contains("remain inactive"));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("FxServer-Rust HTTP status listening")

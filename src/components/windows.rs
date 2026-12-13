@@ -2,13 +2,14 @@ use std::{
     collections::BTreeSet,
     ffi::c_void,
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
     ptr::{self, NonNull},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -33,8 +34,51 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const EXECUTABLE_LIBRARY: u32 = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
 
 pub(crate) struct ProcessComponents {
+    _creation: Option<ServerCreateSubscription>,
     _instances: Vec<NonNull<c_void>>,
     _artifact: Artifact,
+}
+
+static NATIVE_CREATIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct ServerCreateSubscription {
+    module: HMODULE,
+    cookie: usize,
+}
+
+extern "C" fn native_server_created() {
+    NATIVE_CREATIONS.fetch_add(1, Ordering::Relaxed);
+    let _ = writeln!(
+        io::stderr(),
+        "Received native OnServerCreate in the Rust host."
+    );
+}
+
+impl ServerCreateSubscription {
+    fn connect(artifact: &Artifact) -> Result<Self> {
+        let module = artifact.library("citizen:server:instance", EXECUTABLE_LIBRARY)?;
+        let cookie = unsafe { cfx_connect_server_create(module, native_server_created) };
+        if cookie == usize::MAX {
+            unsafe { FreeLibrary(module) };
+            bail!("cannot subscribe to citizen-server-instance OnServerCreate");
+        }
+        eprintln!("Subscribed to native OnServerCreate (registration {cookie}).");
+        Ok(Self { module, cookie })
+    }
+}
+
+impl Drop for ServerCreateSubscription {
+    fn drop(&mut self) {
+        unsafe {
+            cfx_disconnect_server_create(self.module, self.cookie);
+            FreeLibrary(self.module);
+        }
+        let _ = writeln!(
+            io::stderr(),
+            "Disconnected from native OnServerCreate ({} notifications).",
+            NATIVE_CREATIONS.swap(0, Ordering::Relaxed)
+        );
+    }
 }
 
 struct Artifact {
@@ -209,6 +253,8 @@ struct Initialization<'a> {
 }
 
 unsafe extern "C" {
+    fn cfx_connect_server_create(module: HMODULE, observer: extern "C" fn()) -> usize;
+    fn cfx_disconnect_server_create(module: HMODULE, cookie: usize);
     fn cfx_initialize(
         core: HMODULE,
         state: *mut c_void,
@@ -298,6 +344,7 @@ pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponen
     if initialize {
         initialize_all(&artifact, &components)?;
         return Ok(ProcessComponents {
+            _creation: Some(ServerCreateSubscription::connect(&artifact)?),
             _instances: Vec::new(),
             _artifact: artifact,
         });
@@ -312,6 +359,7 @@ pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponen
         order.len()
     );
     Ok(ProcessComponents {
+        _creation: None,
         _instances: instances,
         _artifact: artifact,
     })

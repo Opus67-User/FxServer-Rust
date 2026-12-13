@@ -26,7 +26,7 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 
 ### Additional server contracts from the source audit
 
-- [ ] Connect Cfx licensing and resource authorization to [Rust server creation](docs/svadhesive.md#rust-server-creation). The 27 native initializers and Rust lifecycle are separate. The original C++ event also constructs the native game server. Obtain a provider interface that accepts the Rust host and verify license authentication, Adhesive client checks and authorized Asset Escrow delivery independently.
+- [ ] Connect Cfx licensing and resource authorization to Rust server creation. The [C++ bridge](docs/svadhesive.md#c-bridge-for-native-onservercreate) receives native notifications, but Rust startup does not fire the native event. The populated C++ event also constructs the native game server. Obtain a provider interface that accepts the Rust host and verify license authentication, Adhesive client checks and authorized Asset Escrow delivery independently.
 
 See the [completed comparisons](DONE.md#additional-server-contracts-from-the-source-audit) and [local regressions](DONE.md#server-contract-regressions). The remaining live checks require provider access.
 
