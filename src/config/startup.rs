@@ -205,6 +205,11 @@ pub(super) fn configure(
         let Some(command) = token.strip_prefix('+').filter(|name| !name.is_empty()) else {
             continue;
         };
+        if let Some(count) = license_arguments(command, remaining) {
+            commands.push(license_notice());
+            remaining = &remaining[count..];
+            continue;
+        }
         if command == "set"
             && let [name, value, tail @ ..] = remaining
         {
@@ -520,7 +525,29 @@ fn expand<'a>(
     Ok(())
 }
 
+fn license_arguments(name: &str, args: &[&str]) -> Option<usize> {
+    let (key, count) = if ["set", "sets", "setr"]
+        .iter()
+        .any(|verb| name.eq_ignore_ascii_case(verb))
+    {
+        (*args.first()?, 2)
+    } else {
+        (name, 1)
+    };
+    (args.len() >= count && key.eq_ignore_ascii_case("sv_licenseKey")).then_some(count)
+}
+
+fn license_notice() -> Command {
+    Command::Action(StartupCommand::Notice {
+        message: "sv_licenseKey ignored: svadhesive is not active in Rust. No Cfx server license authentication, Adhesive anti-cheat or Asset Escrow verification.".into(),
+        early: false,
+    })
+}
+
 fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command> {
+    if license_arguments(name, args).is_some() {
+        return Some(license_notice());
+    }
     let lower = name.to_ascii_lowercase();
     if let ("set", [key, url]) = (lower.as_str(), args)
         && key.eq_ignore_ascii_case("mysql_connection_string")
@@ -790,6 +817,30 @@ mod tests {
         assert_eq!(config.convars["sv_master1"], "");
         assert_eq!(config.convars["sv_registermulticastdns"], "false");
         assert!(!format!("{config:?}").contains("private-dsn"));
+        Ok(())
+    }
+
+    #[test]
+    fn license_settings_warn_without_replaying_secrets() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join("server.cfg"),
+            "set sv_licenseKey private_fixture",
+        )?;
+        for args in [
+            vec!["+exec", "server.cfg"],
+            vec!["+set", "SV_LICENSEKEY", "+private_fixture"],
+            vec!["+sv_licenseKey", "private_fixture"],
+        ] {
+            let mut config = ServerConfig::default();
+            let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            configure(&mut config, &args, root.path())?;
+            assert!(!format!("{config:?}").contains("private_fixture"));
+            assert!(matches!(
+                config.startup_commands.as_slice(),
+                [StartupCommand::Notice { message, early: false }] if message.contains("svadhesive")
+            ));
+        }
         Ok(())
     }
 
