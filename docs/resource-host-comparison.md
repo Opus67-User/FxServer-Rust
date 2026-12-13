@@ -40,6 +40,13 @@ integration tests and run the following command.
 cargo test --locked --test resource_lifecycle node_resource_stock -- --include-ignored
 ```
 
+The final paired replay on December 13 matched all 181 ordered records
+from the eight [Node fixtures](node-runtime.md#stock-windows-38781-comparison),
+including one completion marker each. The runs used fresh directories,
+one fixture at a time. Two earlier optional tests timed out under concurrent
+compilation at the existing 500 ms VM limit. Serial reruns and two further
+parallel reruns of that suite passed without increasing the timeout.
+
 The extended and pending fixtures cover the following cases.
 
 - [node_extended](../tests/fixtures/node_extended) matched 14/14 records.
@@ -63,12 +70,19 @@ This covers argument trees. Cycles, callback-bearing return values and
 live network delivery remain outside these checks.
 
 The [module graph fixture](../tests/fixtures/node_graph) matched seven
-records on Windows 38781 and Node 22.23.3. Direct, transitive and repeated
+observations and a completion marker on Windows 38781 and Node 22.23.3.
+Direct, transitive and repeated
 `require` calls on a module with top-level await raised
 `ERR_REQUIRE_ASYNC_MODULE` before any side effect. Two synchronous loads of
 a module containing an async function returned 42. Dynamic import from the
 resource script failed with `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` on both
-runtimes. Direct .mjs and .cjs manifest scripts remain unverified.
+runtimes.
+
+The [direct script fixture](../tests/fixtures/node_direct) matched five
+records including completion. All three resources reached `started`.
+Only the .js file printed its marker, with module, exports and require
+all reporting type function. Neither the .cjs nor the .mjs declaration
+ran its file. Resolution through require remains a separate loader path.
 
 The host checks `hasAsyncGraph()` after instantiation. On Node 22.23.3 it
 uses the private `kWrap.isGraphAsync()` query on the host's VM module because

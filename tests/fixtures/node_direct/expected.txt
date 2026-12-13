@@ -1,0 +1,5 @@
+CHECK|js|function|function|function
+CHECK|state|js|started
+CHECK|state|cjs|started
+CHECK|state|mjs|started
+CHECK|DONE
