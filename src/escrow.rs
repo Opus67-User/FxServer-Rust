@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsString,
     fmt, io,
     io::{Read, Write},
@@ -74,7 +74,11 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
             Some(_) => "legacy",
         },
     });
-    let service = Service::launch(key, settings)?;
+    let service = Service::launch(
+        key,
+        settings,
+        std::mem::take(&mut config.escrow_lua_resources),
+    )?;
     config.escrow = Some(service);
     Ok(config)
 }
@@ -185,6 +189,7 @@ impl Drop for Process {
 
 #[derive(Clone)]
 pub(crate) struct Service {
+    trusted: Arc<HashSet<String>>,
     process: Arc<Process>,
     active: Arc<Mutex<BTreeMap<String, String>>>,
     pub(crate) public_info: BTreeMap<String, String>,
@@ -207,11 +212,47 @@ impl Service {
             if !running {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            if self.trusted.is_empty() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            } else {
+                if !matches!(
+                    self.call(json!({"op":"tick"})).await,
+                    Ok((Value::Bool(true), _))
+                ) {
+                    self.process.terminate();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     }
 
-    fn launch(key: Zeroizing<String>, settings: Value) -> Result<Self> {
+    pub(crate) fn runs_lua(&self, name: &str) -> bool {
+        self.trusted.contains(name)
+    }
+
+    pub(crate) fn export(
+        &self,
+        name: &str,
+        method: &str,
+        count: usize,
+        args: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        ensure!(
+            self.runs_lua(name) && !method.is_empty() && method.len() <= 256,
+            "invalid Cfx export"
+        );
+        let (reply, _) = self.process.request(json!({
+            "op":"export","name":name.replace(' ', "_"),"method":method,"count":count,"args":args
+        }))?;
+        ensure!(
+            reply.is_array(),
+            "Cfx export {name}.{method} did not return synchronously"
+        );
+        Ok(serde_json::from_value(reply)?)
+    }
+
+    fn launch(key: Zeroizing<String>, settings: Value, trusted: HashSet<String>) -> Result<Self> {
         let root = tempfile::Builder::new().prefix("fx-resource-").tempdir()?;
         let mut command = Command::new(std::env::current_exe()?);
         #[cfg(windows)]
@@ -272,27 +313,45 @@ impl Service {
             })?;
         let info = process.receive(result)?;
         Ok(Self {
+            trusted: Arc::new(trusted),
             process,
             active: Arc::default(),
             public_info: info,
         })
     }
 
-    pub(crate) fn start(&self, source: &str, name: &str, path: &Path) -> Result<Asset> {
+    pub(crate) fn start(
+        &self,
+        source: &str,
+        name: &str,
+        path: &Path,
+        protected: bool,
+        publish: bool,
+    ) -> Result<Asset> {
         ensure!(
             !self.contains(name),
             "duplicate protected client resource name"
         );
         let (result, _) = self.process.request(json!({
             "op": "start",
+            "protected": protected,
+            "lua": self.runs_lua(source),
             "name": name,
             "source": path.to_str().context("invalid resource path")?,
         }))?;
         if result["error"] == "staging" {
             bail!(
-                "cannot safely stage the protected resource. Check its local files, manifest and supported client-only format"
+                "cannot safely stage the Cfx resource. Check local files, dependencies and allowed Lua scripts"
             );
         }
+        ensure!(
+            result["error"] != "script",
+            "Cfx reported a Lua script loading error"
+        );
+        ensure!(
+            result["error"] != "runtime",
+            "Cfx did not confirm a Lua runtime"
+        );
         ensure!(
             result.is_boolean(),
             "Cfx failed to process the protected resource"
@@ -301,10 +360,12 @@ impl Service {
             result == true,
             "Cfx rejected the protected package or its manifest"
         );
-        self.active
-            .lock()
-            .unwrap()
-            .insert(name.into(), source.into());
+        if publish {
+            self.active
+                .lock()
+                .unwrap()
+                .insert(name.into(), source.into());
+        }
         if source != name {
             eprintln!("Cfx maps resource {source:?} to client mount {name:?}");
         }
