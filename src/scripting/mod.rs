@@ -263,6 +263,7 @@ impl ScriptResources {
             world.clone(),
             Rc::clone(&references),
             Rc::clone(&convar_listeners),
+            config.txadmin.is_some(),
         ));
         Self {
             write_permissions: RefCell::new(config.resource_write_permissions.clone()),
