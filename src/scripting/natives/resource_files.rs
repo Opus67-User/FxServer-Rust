@@ -143,6 +143,9 @@ return named, raw
             let Some((output, create)) = output else {
                 return Ok(Value::Boolean(false));
             };
+            if resources.open_writers.borrow().contains(&output) {
+                return Ok(Value::Boolean(false));
+            }
             let Some(data) = data else {
                 return Ok(Value::Nil);
             };
