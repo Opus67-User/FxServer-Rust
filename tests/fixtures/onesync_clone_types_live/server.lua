@@ -114,6 +114,35 @@ local function compareTrain()
     row('train', 'linked', engineExists, carriageExists, linked, roles[owner] == 1,
         trainResponses[1] == true, trainResponses[2] == true)
     if not engineExists then return end
+    if GetConvar('train_handoff', '0') == '1' then
+        local function view(phase)
+            local function controller(handle)
+                return exists(handle) and roles[tonumber(NetworkGetEntityOwner(handle))] or 0
+            end
+            print(('CHECK|%s|%d|%d'):format(phase, controller(engine), controller(carriage)))
+        end
+        view('linked')
+        for role, id in ipairs({secondId, firstId}) do
+            TriggerClientEvent('cloneTypes:takeTrain', players[3 - role], id)
+            Wait(4200)
+            view(role == 1 and 'carriage' or 'engine')
+        end
+        local departing = roles[tonumber(NetworkGetEntityOwner(engine))]
+        assert(departing, 'train owner missing')
+        print('PROBE|disconnect|' .. departing)
+        assert(waitUntil(function() return GetNumPlayerIndices() == 1 end, 45000), 'disconnect train owner')
+        Wait(3000)
+        view('survivor')
+        local survivor = 3 - departing
+        trainResponses = {}
+        TriggerClientEvent('cloneTypes:inspectTrain', players[survivor], firstId, secondId, false)
+        waitUntil(function() return trainResponses[survivor] ~= nil end, 15000)
+        print('CHECK|visible|' .. tostring(trainResponses[survivor] == true))
+        if exists(engine) then DeleteTrain(engine) end
+        Wait(2000)
+        view('deleted')
+        return
+    end
     row('owner', 'train', changeController(engine, owner, carriage))
     DeleteTrain(engine)
     local gone = waitUntil(function() return not exists(entityFor(firstId)) and not exists(entityFor(secondId)) end, 13000)
@@ -124,6 +153,12 @@ local function compareTrain()
 end
 
 local function compare()
+    if GetConvar('train_handoff', '0') == '1' then
+        Wait(2500)
+        compareTrain()
+        print('CHECK|done')
+        return
+    end
     local model = GetHashKey('dinghy')
     for _, player in ipairs(players) do TriggerClientEvent('cloneTypes:mutual', player) end
     if not waitUntil(function() return mutual[1] and mutual[2] end, 18000) then
@@ -170,6 +205,7 @@ RegisterNetEvent('cloneTypes:ready', function()
     players[#players + 1] = player
     roles[player] = #players
     row('client-ready', roles[player])
+    if #players == 1 and GetConvar('train_handoff', '0') == '1' then print('PROBE|primary') end
     if #players == 2 then CreateThread(compare) end
 end)
 

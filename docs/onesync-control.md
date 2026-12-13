@@ -5,6 +5,136 @@ Both game processes ran on the server host. The server and both clients
 reported their observations separately. Each match is limited to the recorded
 transition, client build and traffic conditions.
 
+## Handoff under repeated control requests
+
+Windows FXServer 38781 marks each relevant recipient for a forced update
+[at the point of reassignment](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L2615-L2638).
+Rust previously used a single flag to hold RPCs until the new owner synced
+and to schedule its owner notification. An early sync could unblock the
+RPC and suppress the outgoing control update in the same tick. The two
+decisions are now separate. A recipient retains the notification through
+a missed NAK frame or an ignored ARQ response. An old acknowledgment
+cannot retire a new assignment. The new owner receives an empty update
+instead of an old transform.
+
+### Two GTA clients
+
+Run [onesync_handoff_live](../tests/fixtures/onesync_handoff_live/)
+with the fixed-slot ARQ settings below. Connect the observer first, then
+the creator after `PROBE|primary`. Wait for `CHECK|done` on a fresh
+server. Both game clients use build 3889. Run the comparator on each log.
+
+```sh
+python -B tools/onesync_control.py handoff stock.log
+python -B tools/onesync_control.py handoff rust.log
+```
+
+The clients exchange the same frozen cone 16 times. Each new controller
+writes a numbered state value. The server issues a move after either
+100 or 850 ms, waits 1100 ms, requests both views, then waits for both
+replies before requesting another pair. Each client tracks changes in
+local control and remote ownership every rendered frame. The replies
+include that change counter. Client clocks are local to each process.
+The comparator requires 64 distinct ordered samples, a stable counter
+across each pair, the expected server and client owners, position and
+state. It rejects missing replies and disagreement.
+
+The ownership change alone matched all 16 stock steps with 64 samples.
+No pair spanned a frame-observed change or showed two controllers.
+These observations do not prove which transition produced the earlier
+one-off report or exclude changes between sampled frames.
+
+### Four admitted peers
+
+On a fresh loopback server start [onesync_owner_group](../tests/fixtures/onesync_owner_group/)
+alone with eight slots, population off and NAK. Use a disposable server.
+The resource drops its fourth test peer. Set `FX_OWNER_GROUP_ADDRESS`
+to its loopback IP and port in the test process and run the following
+commands once with fixed slots and once with big mode.
+
+```sh
+cargo test --locked --bin fxserver-rust drives_four_peer_ownership_comparison -- --ignored
+python -B tools/onesync_control.py group server.log
+```
+
+The first peer creates a vehicle before three other peers join. All four
+supply player clones. After 1 transfers to 2, a request by former owner 1
+to hand the vehicle to 3 leaves it with 2. Peer 2 transfers to 3 and
+3 transfers to 4. After 4 disconnects, three candidates remain and 1
+regains ownership. The original owner stays 1. All six rows matched stock
+in each mode. These are ENet clients with controlled inputs. This test
+does not measure four running GTA instances or all distance ties.
+
+### Live train
+
+Use [onesync_clone_types_live](../tests/fixtures/onesync_clone_types_live/)
+with fixed slots, ARQ and `set train_handoff 1`. Connect the second
+player after `PROBE|primary`. Disconnect only the indicated player at
+`PROBE|disconnect`. Compare with `python -B tools/onesync_control.py train server.log`.
+
+All six observations matched. Both players saw the linked engine and first
+carriage. A request on the carriage left both with player 1. After player
+1 disconnected both moved to player 2. That client still saw the link and
+server deletion removed both handles. No successful voluntary carriage
+takeover was observed in this run.
+
+### ARQ retry cadence
+
+The 38781 [sync tick](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L885-L914)
+has a nominal 20 Hz cadence with ordinary sends. Rust now schedules
+unconfirmed creates, unchanged updates and removals by elapsed time
+with a 50 ms interval. This is independent of the number of network
+polls. Changed payloads retain the existing distance gates. A test polls
+at one-millisecond intervals and checks both sides of each deadline.
+
+In the fixed-slot ARQ control fixture the first create replacement took
+203 ms on the pre-change binary, 62 ms after the change and 47 ms on
+stock. Removal replacements took 109, 63 and 47 ms respectively. These
+are single loopback traces from the observer proxy. The three
+intentional losses were verified and all 65 control rows matched after
+the change. The different poll intervals and frame numbering remain
+observable. The per-recipient delivery frame and the upstream source
+frame can still diverge.
+
+### Returning to a routing bucket
+
+The [audit resource](../tests/fixtures/audit_onesync/) isolates the
+two extra occupied IDs in the [earlier rectangle comparison](server-audit-comparisons.md#rectangle-and-object-counts).
+In a new paired run with lifetime logging, vehicles from attempts 1 and
+3 stayed in buckets 101 and 103 on stock. After the player left,
+the stock client no longer had a local copy. The Rust client retained
+control long enough for the fixture's delayed cleanup to delete both
+vehicles. The two denied attempts created no lasting vehicles.
+
+Rust now culls a non-player owner's copy across buckets, retaining the
+server entity and its reservation. The culled owner cannot send clone
+writes, deletes or transfers for it. Returning to the original bucket
+recreates the clone, including ARQ retries until creation is acknowledged.
+See [stock owner relevance](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L1216-L1241)
+and [out-of-scope removal](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L1498-L1539).
+
+Set `audit_lifetimes 1` before starting the resource. Use one fresh
+client per server and follow the private-server setup below. At
+`AUDIT|bounds`, issue `onesync_showObjectIds` and then
+`onesync_clearArea` with the four printed coordinates within four seconds.
+At `AUDIT|remaining` issue `onesync_showObjectIds` once more. Wait for
+`AUDIT|done` and run `python -B tools/onesync_control.py lifetimes server.log`.
+
+All 25 fixed-slot NAK observations matched. The counters went from
+8/64 to 5/64 on both servers. The five object handles produced 00110
+in fixture order. The player regained both vehicles in their original
+buckets and final cleanup left both pools empty.
+
+For Infinity with ARQ use the same commands and compare with
+`python -B tools/onesync_control.py lifetimes-big server.log`.
+The first Rust run had 8/36 and 5/36 against 8/16 and 5/16 on stock.
+The [stock request handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/RequestObjectIdsPacketHandler.cpp)
+grants six IDs per refill in big mode and 32 with fixed slots. The
+initial allocations remain four and 64 respectively. With the corrected
+refill size all 25 Infinity observations matched, including both totals.
+The transport test requests another range after the initial allocation
+and checks its encoded size in both modes.
+
 ## Control and scope
 
 The initial fixed-slot run matched 26 of 34 stock rows before disconnect
@@ -117,11 +247,13 @@ clients were restarted for the complete run.
 
 Rust tests exercise the [one-second previous owner window](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L3510-L3525),
 stale reports, reused peer IDs, linked train transfers and delayed ARQ
-responses. The live captures do not establish the cutoff or train behavior.
+responses. The live captures do not establish the one-second cutoff. The later
+[live train run](#live-train) checks migration on disconnect.
 
 ## Verification boundaries
 
-The debug and release suites each passed 368 tests with 54 ignored.
+The debug and release suites each passed 371 tests with 55 ignored.
+The four-peer comparison is opt-in and ran separately.
 The 13-bit and 16-bit admitted-peer replays matched 956 records in
 each acknowledgment mode. Both runs reported the existing differences
 in three timing-sensitive pending-deletion getters at each width.
