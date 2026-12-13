@@ -71,7 +71,7 @@ running non-big OneSync with game build 3889. Grant
 `FX_GAME_EVENT_POLICY_ADDRESS` at that server's loopback address and run
 `cargo test --locked drives_game_event_policy_comparison -- --ignored --nocapture`.
 Repeat with equivalent settings on the second runtime and compare the
-110 `GAME-EVENT-POLICY` rows.
+133 `GAME-EVENT-POLICY` rows.
 For the extended-ID repeat, use stock OneSync On with Infinity and
 Beyond enabled, and enable `local_onesync_extended_ids` in the Rust
 configuration.
@@ -81,7 +81,7 @@ configuration.
 
 On 2026-12-13 two admitted local ENet peers per server compared
 Windows FXServer 38781 with Rust. Fixed slots and Infinity share the
-same normalized 110-line capture. The probe verifies the sending player,
+same normalized 133-line capture. The probe verifies the sending player,
 cancellation and the entire forwarded packet body.
 
 Nine additional calls exercise eight Lua callbacks.
@@ -115,6 +115,15 @@ same five-decimal float formatting and Boolean-only checks for v4 and
 v12 apply. The test compares every serialized field and verifies
 forwarding or cancellation separately. Earlier 97-line runs did not
 include these thirteen cases.
+
+The next 23 records cover all 14 remaining combinations of attachment,
+optional integer, RGB and opacity for particle effects, the seven other
+respawn flag triples, and two scripted task boundaries. Both stock
+runs agreed. Before the fix all 14 new particle rows differed in Lua
+numeric types. Stock emits integer 10 for maximum scale and integers
+0 and 1 for the opacity endpoints. The Lua fixture checks math.type
+before formatting fractional values. The shared gameplay scalar
+serializer preserves that distinction for particle fields too.
 
 The final 69 records exercise 67 relay-only names and two denied
 events. The 67 include 64 newly recognized names and three previously

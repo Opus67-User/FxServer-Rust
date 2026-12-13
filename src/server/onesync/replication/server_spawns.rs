@@ -44,7 +44,7 @@ impl SyncTree {
                 (1, 0),
                 (32, 0x87bf_f09a),
                 (3, 0b010),
-                (13, 200),
+                (super::codec::id_width(extended_ids), 200),
                 (1, 0),
             ]));
             let heading = (heading / 360.0 * 127.0).clamp(-127.0, 127.0) as i32;
