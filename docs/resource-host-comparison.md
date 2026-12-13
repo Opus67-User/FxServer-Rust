@@ -133,7 +133,28 @@ A resource may have up to 16 local dependency filenames, each at most
 1 MiB. Rust checks the bytes and creates a private directory for the
 child's assembly search path. The execution-only AppDomain still
 requires trusted code. The local event queue holds up to 256 events.
-It does not connect to other VMs or the network.
+Rebuild both host files for the cross-resource event protocol. Classic
+hosts forward local events to other running classic hosts. These packets
+do not reach Lua, JavaScript or the network. The supported arguments are
+null, string, Boolean, signed 32- and 64-bit integers, single and double.
+Other argument types stay in the originating VM. Each event accepts up
+to 64 forwarded arguments. The encoded outgoing events are capped at
+32 KiB per reply and the pending input batch at 64 KiB per host.
+
+Compile [Cross.cs](../tests/fixtures/mono_cross/Cross.cs) as Cross.net.dll
+against the stock classic reference. Copy the DLL and the fixture manifest
+to managed_sender and managed_receiver and pin the same digest for each.
+Start the receiver first. Let the first background task complete, restart
+the sender, restart again after the second reply and stop it after the
+third. Wait three seconds. The ten lines matched Windows 38781 in order.
+The three requests reported `GetHashKey("adder") == -1216765807`,
+sender `managed_sender` with arguments sample, 21, True, and a response
+from `managed_receiver` with 42. Only the uninterrupted sender reported
+the delayed background result 42. The test uses Task.Run, Task.Delay
+and BaseScript.Delay without a Tick handler. It covers termination of
+the owning process, not general synchronization of arbitrary CLR threads.
+Run `cargo test --locked managed_ -- --include-ignored` with
+`FX_CLASSIC_REFERENCE` set on Windows.
 
 The resource name, game name, library result 42, event arguments
 `sample, 42, true`, 12 ticks with one delivery and completion matched
