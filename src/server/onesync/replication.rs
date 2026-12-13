@@ -1253,9 +1253,9 @@ impl Replication {
                             .is_some_and(|record| record.create_frame.is_some())
                 })
         };
-        world.state_bag_updates(sent, |bag| match bag {
+        world.state_bag_updates(sent, (!self.big).then_some(player), |bag| match bag {
             BagId::Global => true,
-            BagId::Player(id) if id == player => true,
+            BagId::Player(id) if !self.big || id == player => true,
             BagId::Player(id) => self
                 .players
                 .get(&id)
@@ -4740,6 +4740,30 @@ assert(Citizen.InvokeNative(0xd3a183a3, entity, -120.0) == 0x7fedcafe)
                 (event.player, event.slot, event.entered)
             })
             .collect()
+    }
+
+    #[test]
+    fn fixed_slots_only_receive_initial_player_bag_values_and_live_global_updates() {
+        let world = ScriptWorld::default();
+        let mut sync = Replication::default();
+        sync.set_script_world(world.clone());
+        sync.add_peer(1);
+        assert!(world.set_state_bag(b"player:1", b"before", &[1], true));
+        sync.add_peer(2);
+        assert!(world.set_state_bag(b"player:1", b"after", &[2], true));
+        assert!(
+            sync.state_bag_updates(1, &mut SentBags::default())
+                .is_empty()
+        );
+        let mut sent = SentBags::default();
+        let mut initial = sync.state_bag_updates(2, &mut sent);
+        assert_eq!(initial.len(), 1);
+        assert!(initial[0].payload.ends_with(b"before\0\x01"));
+        initial.pop().unwrap().mark_sent(&mut sent);
+        assert!(world.set_state_bag(b"player:1", b"before", &[3], true));
+        assert!(sync.state_bag_updates(2, &mut sent).is_empty());
+        assert!(world.set_state_bag(b"global", b"live", &[4], true));
+        assert_eq!(sync.state_bag_updates(2, &mut sent).len(), 1);
     }
 
     #[test]

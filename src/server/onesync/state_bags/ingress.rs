@@ -1,5 +1,5 @@
 use crate::server::event_limits::{Bucket, Limit};
-use std::time::Instant;
+use std::{sync::OnceLock, time::Instant};
 
 use crate::config::{SharedStartupState, StartupState};
 
@@ -21,11 +21,17 @@ const SIZE: Limit = Limit {
 
 pub(in crate::server) struct StateBagIngress {
     state: SharedStartupState,
+    legacy: OnceLock<[Limit; 3]>,
+    v2: OnceLock<[Limit; 3]>,
 }
 
 impl StateBagIngress {
     pub(in crate::server) fn new(state: SharedStartupState) -> Self {
-        Self { state }
+        Self {
+            state,
+            legacy: OnceLock::new(),
+            v2: OnceLock::new(),
+        }
     }
 
     pub(in crate::server) fn check(
@@ -39,26 +45,29 @@ impl StateBagIngress {
         if state.convar(b"sv_statebagstrictmode") == Some(b"true") {
             return PacketDecision::Ignore;
         }
-        let tokens = if legacy {
-            &mut budget.legacy
+        let (tokens, settings) = if legacy {
+            (&mut budget.legacy, &self.legacy)
         } else {
-            &mut budget.v2
+            (&mut budget.v2, &self.v2)
         };
-        let count = COUNT.with_convars(
-            &state,
-            b"ratelimiter_statebag_rate",
-            b"ratelimiter_statebag_burst",
-        );
-        let flood = FLOOD.with_convars(
-            &state,
-            b"ratelimiter_statebagflood_rate",
-            b"ratelimiter_statebagflood_burst",
-        );
-        let size = SIZE.with_convars(
-            &state,
-            b"ratelimiter_statebagsize_rate",
-            b"ratelimiter_statebagsize_burst",
-        );
+        let &[count, flood, size] = settings.get_or_init(|| {
+            let count = COUNT.with_convars(
+                &state,
+                b"ratelimiter_statebag_rate",
+                b"ratelimiter_statebag_burst",
+            );
+            let flood = FLOOD.with_convars(
+                &state,
+                b"ratelimiter_statebagflood_rate",
+                b"ratelimiter_statebagflood_burst",
+            );
+            let size = SIZE.with_convars(
+                &state,
+                b"ratelimiter_statebagsize_rate",
+                b"ratelimiter_statebagsize_burst",
+            );
+            [count, flood, size]
+        });
         tokens.check(count, flood, size, bytes, now)
     }
 }
@@ -183,12 +192,48 @@ mod tests {
         StartupState::write(&state).set_convar(b"sv_stateBagStrictMode", b"0");
         StartupState::write(&state).set_convar(b"rateLimiter_stateBagSize_burst", b"64");
         assert_eq!(
+            ingress.check(&mut peer, false, 65, now),
+            PacketDecision::Accept
+        );
+        let ingress = StateBagIngress::new(state);
+        let mut peer = PeerBudget::default();
+        assert_eq!(
             ingress.check(&mut peer, false, 64, now),
             PacketDecision::Accept
         );
         assert_eq!(
             ingress.check(&mut peer, false, 1, now),
             PacketDecision::Disconnect
+        );
+    }
+
+    #[test]
+    fn state_bag_limits_are_initialized_once_per_protocol_across_peers() {
+        let state = StartupState::new(&ServerConfig::default());
+        let ingress = StateBagIngress::new(state.clone());
+        let now = Instant::now();
+        let mut owner = PeerBudget::default();
+        assert_eq!(
+            ingress.check(&mut owner, false, 32, now),
+            PacketDecision::Accept
+        );
+        StartupState::write(&state).set_convar(b"rateLimiter_stateBag_burst", b"10");
+        let mut other = PeerBudget::default();
+        for _ in 0..100 {
+            assert_eq!(
+                ingress.check(&mut other, false, 32, now),
+                PacketDecision::Accept
+            );
+        }
+        for _ in 0..10 {
+            assert_eq!(
+                ingress.check(&mut other, true, 32, now),
+                PacketDecision::Accept
+            );
+        }
+        assert_eq!(
+            ingress.check(&mut other, true, 32, now),
+            PacketDecision::Ignore
         );
     }
 

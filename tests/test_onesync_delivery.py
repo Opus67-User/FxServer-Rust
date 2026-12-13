@@ -44,12 +44,22 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rate-accepted.*0"):
             verify("network-soft", rows)
 
+    def test_fixed_slot_join_snapshot_and_startup_rate(self):
+        rows = baseline("onesync_bag_scope")
+        self.assertEqual(verify("state-fixed", rows + ["OBS|count|10"]), (3, 1))
+        with self.assertRaises(ValueError):
+            verify("state-fixed", rows + ["OBS|count|100"])
+        with self.assertRaises(ValueError):
+            verify("state-fixed", rows[:2] + ["OBS|observer|visible|nil|nil", "OBS|count|10"])
+
     def test_preserves_state_bag_callback_order_and_input_count(self):
         rows = baseline("onesync-state-bags")
-        result = "STATE-BAG-PROBE|rate-accepted|100|10"
+        result = "STATE-BAG-PROBE|rate-accepted|100|100"
         self.assertEqual(verify("state-soft", rows + [result]), (19, 1))
         with self.assertRaises(ValueError):
             verify("state-soft", rows + ["STATE-BAG-PROBE|rate-accepted|10|10"])
+        with self.assertRaises(ValueError):
+            verify("state-soft", rows + ["STATE-BAG-PROBE|rate-accepted|100|10"])
         rows[1], rows[2] = rows[2], rows[1]
         with self.assertRaises(ValueError):
             verify("state-soft", rows + [result])
