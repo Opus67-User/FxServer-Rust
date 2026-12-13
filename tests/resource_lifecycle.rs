@@ -251,6 +251,9 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
         end)
         ExecuteCommand('txaEvent "announcement" "{\\"message\\":\\"forbidden\\"}"')
         print("PANEL|probe")
+        print("^2PANEL|color", "across arguments^7")
+        assert(GetConsoleBuffer():find("^2PANEL|color\tacross arguments^7", 1, true))
+        print("PANEL|buffer|raw")
     "#,
     )?;
     fs::write(
@@ -277,8 +280,9 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     )?;
     let log_file = root.join("server.log");
     let log = wait_for_log(&mut server, &log_file, |log| {
-        log.contains("PANEL|probe") && log.contains("HTTP status listening")
+        log.contains("PANEL|buffer|raw") && log.contains("HTTP status listening")
     })?;
+    assert!(log.contains("\x1b[32mPANEL|color\tacross arguments\x1b[0m\n"));
     let server_address = listener(&log)?;
     intercom_request(
         &http,

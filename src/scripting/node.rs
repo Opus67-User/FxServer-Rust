@@ -11,7 +11,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{ResourceDefinition, ScriptResources, read_source, resolve_file, startup_script_paths};
+use super::{
+    ResourceDefinition, ScriptResources, natives::console_output::terminal_text, read_source,
+    resolve_file, startup_script_paths,
+};
 
 use crate::{
     config::{SharedStartupState, StartupState},
@@ -38,6 +41,7 @@ struct Pipe {
     deadline: Cell<Instant>,
     requests: Cell<usize>,
     modules: Option<ModuleTree>,
+    color_console: bool,
 }
 
 const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -457,6 +461,7 @@ pub(super) fn start(
             deadline: Cell::new(Instant::now()),
             requests: Cell::new(0),
             modules: module_tree,
+            color_console: resources.txadmin.is_some(),
         }),
         after_lua: core || library,
         initial: Some(input),
@@ -576,6 +581,8 @@ impl Pipe {
                 if let Some(messages) = json[3].as_array() {
                     for entry in messages {
                         if let Some(message) = entry[1].as_str() {
+                            let text = terminal_text(message.as_bytes(), self.color_console);
+                            let message = String::from_utf8_lossy(&text);
                             match entry[0].as_str() {
                                 Some("info") => println!("{message}"),
                                 Some("warn") => eprintln!("[WARN] {message}"),
