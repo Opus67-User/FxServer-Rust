@@ -59,12 +59,16 @@ fn main() -> Result<()> {
     let config = ServerConfig::load_args(args, package.as_deref())?;
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let _components = directory
-        .map(|path| components::windows::load(&path, initialize))
+        .as_deref()
+        .map(|path| components::windows::load(path, initialize))
         .transpose()?;
-    run(config)
+    let citizen = directory
+        .filter(|_| initialize)
+        .map(|path| path.join("citizen"));
+    run(config, citizen)
 }
 
 #[tokio::main]
-async fn run(config: ServerConfig) -> Result<()> {
-    server::run(&config).await
+async fn run(config: ServerConfig, citizen: Option<std::path::PathBuf>) -> Result<()> {
+    server::run(config, citizen.as_deref()).await
 }

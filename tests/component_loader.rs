@@ -11,19 +11,26 @@ use std::{
 fn launch(artifact: &Path) -> Result<Output> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fxserver-rust"));
     command.arg("--cfx-components").arg(artifact);
-    run(command)
+    run(command, false)
 }
 
-fn run(mut command: Command) -> Result<Output> {
+fn run(mut command: Command, initialize: bool) -> Result<Output> {
     let directory = tempfile::tempdir()?;
     fs::create_dir(directory.path().join("resources"))?;
     fs::write(
         directory.path().join("server.toml"),
         "bind = '127.0.0.1:0'\nresources_dir = 'resources'\n",
     )?;
+    command.arg("server.toml");
+    if initialize {
+        fs::write(
+            directory.path().join("server.cfg"),
+            "ensure system_fixture\nensure system_fixture\nensure protected_fixture\n",
+        )?;
+        command.args(["+exec", "server.cfg"]);
+    }
     let mut child = command
         .current_dir(directory.path())
-        .arg("server.toml")
         .env_remove("CFX_BENCH_LICENSE_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -33,8 +40,12 @@ fn run(mut command: Command) -> Result<Output> {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"quit verification\n");
-    Ok(child.wait_with_output()?)
+        .write_all(b"refresh\nensure system_fixture\nquit verification\n");
+    let result = child.wait_with_output()?;
+    if result.status.success() {
+        assert_eq!(directory.path().join("cache/files").is_dir(), initialize);
+    }
+    Ok(result)
 }
 
 fn initialize(directory: &Path) -> Result<Output> {
@@ -42,7 +53,7 @@ fn initialize(directory: &Path) -> Result<Output> {
     fs::copy(env!("CARGO_BIN_EXE_fxserver-rust"), &executable)?;
     let mut command = Command::new(executable);
     command.arg("--cfx-init");
-    run(command)
+    run(command, true)
 }
 
 fn copy_runtime(source: &Path, destination: &Path) -> Result<()> {
@@ -105,6 +116,20 @@ fn initializes_native_graph_before_rust_startup() -> Result<()> {
         &Path::new(&artifact).join("citizen/clr2"),
         &folder.path().join("citizen/clr2"),
     )?;
+    let system = folder.path().join("citizen/system_resources");
+    for name in ["system_fixture", "protected_fixture"] {
+        let resource = system.join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\ndependency '/assetpacks'\nserver_script 'test.lua'",
+        )?;
+        fs::write(
+            resource.join("test.lua"),
+            "assert(GetConvar('citizen_dir', '') ~= '')\nprint('INIT_STARTED_' .. GetCurrentResourceName())",
+        )?;
+    }
+    fs::write(system.join("protected_fixture/.fxap"), "invalid-test")?;
     let output = initialize(folder.path())?;
     let diagnostics = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -120,6 +145,17 @@ fn initializes_native_graph_before_rust_startup() -> Result<()> {
         "{diagnostics}"
     );
     assert!(diagnostics.contains("remain inactive"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.matches("INIT_STARTED_system_fixture").count(),
+        2,
+        "{stdout} {diagnostics}"
+    );
+    assert!(!stdout.contains("INIT_STARTED_protected_fixture"));
+    assert!(
+        diagnostics.contains("requires Cfx entitlement"),
+        "{diagnostics}"
+    );
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("FxServer-Rust HTTP status listening")
     );

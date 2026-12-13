@@ -37,8 +37,7 @@ In this factory-only mode both builds returned 18 non-null
 objects from 29 manifests. The live Rust process had CoreRT, the server
 implementation, Lua scripting and svadhesive mapped while serving HTTP.
 The plain fixture started. The authorized protected ped remained stopped.
-The Rust resource registry does not implement the Cfx server instance or
-its configuration and resource events.
+The Rust resource registry is separate from the Cfx native instance.
 
 ## Initializing the native graph on Windows
 
@@ -74,6 +73,38 @@ initializer stops startup. Both builds completed 27 calls including
 `svadhesive`, served Rust HTTP requests and exited normally on `quit`.
 No native game loop was run.
 
+## Rust server creation
+
+The Rust host dispatches its own one-shot `OnServerCreate` before binding
+endpoints or starting scripts. As in the public [event implementation](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/shared/EventCore.h),
+the lower order runs first and handlers at the same order keep registration
+order. A handler error stops dispatch and aborts Rust startup.
+
+The order 0 handler creates the configured Rust game sessions, voice and
+OneSync state. At order 50, `--cfx-init` uses the executable's `citizen`
+directory unless the startup configuration sets `citizen_dir`. Relative
+overrides resolve against the Rust server data root. The host creates
+`cache/files` there and checks both directories before continuing.
+Existing cache contents are preserved. An explicit `system_resources_dir`
+has priority over the installed `citizen/system_resources`. Initial
+discovery and `refresh` share the selected directory. Factory-only
+and default launches retain their original resource paths.
+
+Each Rust script runtime finishes its initial configuration after
+processing the startup command list. Repeated `ensure` commands during
+configuration keep a running resource alive. After configuration,
+`ensure` restarts it. The opt-in integration test exercises both phases,
+refreshes the catalog and checks that a protected fixture stays stopped.
+
+The Rust dispatcher calls Rust handlers only. The DLLs subscribe to the
+separate C++ event on [ServerInstanceBase](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-instance/include/ServerInstanceBase.h).
+The public [licensing component](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/ServerLicensingComponent.h)
+stores credentials and tokens. It exposes no operation for authenticating
+a license, checking a connected client or authorizing a protected resource.
+The native resource manager also subscribes to the native game server's
+tick. Dispatching the complete native event would construct that game
+server. No native event callbacks have been removed or replaced.
+
 **Service activation is still open.** An isolated probe also created the
 manual `citizen:server:main` component with empty arguments on both builds.
 The Rust host deliberately stops before that step. In the stock
@@ -86,20 +117,29 @@ The plain resource ran with `--cfx-init`. The two invalid fixtures and
 the protected ped stayed out of `info.json`. The Rust startup guard stopped
 these resources before any provider entitlement request.
 
-On 2026-12-13 both debug and release builds passed 398 standard tests
+On 2026-12-13 both debug and release builds passed 401 standard tests
 each with 62 ignored. Both opt-in tests passed for each build and profile.
 For each of those four combinations the live Rust process returned HTTP
 200 for `info.json` with the plain script active and exited with code 0.
-With each artifact, the debug Lua smoke test produced all 69 baseline
-Rust fixture lines in order.
+The script checked that the synthetic license value was invisible to Lua,
+`citizen_dir` was present and the installed chat resource was stopped.
+The first debug smoke comparison after adding the Rust creation event
+counted 105 resources with automatic discovery and 101 without it.
+The extra four were chat, monitor, webpack and yarn. With the same
+`system_resources_dir` explicitly selected in the baseline, all 69 Lua
+fixture lines matched in order for each artifact. Both comparisons used
+the Rust executable. A relative `set citizen_dir runtime` in the startup
+CFG selected a separate fixture directory on both builds, including after
+`refresh`. Neither the main stock executable nor a real license key was
+used for these checks.
 
 To repeat both opt-in tests from the checkout, set `CFX_COMPONENT_DIR` to
 one extracted artifact directory and run
 `cargo test --locked --test component_loader -- --ignored`. Repeat with
 `--release` before the test separator. The initialization test copies the
 Rust executable, component set and Mono files into a temporary directory.
-The default tests exercise invalid
-component sets and the dependency resolver without vendor binaries.
+The default tests exercise invalid component sets, the dependency resolver,
+event ordering and cache handling without vendor binaries.
 
 ## Windows x64 checks on 2026-12-13
 

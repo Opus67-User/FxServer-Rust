@@ -42,6 +42,7 @@ pub(crate) struct ScriptRuntime {
     state: SharedStartupState,
     outbound_replies: mpsc::UnboundedReceiver<natives::outbound_http::Completed>,
     quit_reason: Option<String>,
+    configured: bool,
     next_colshape_tick: Instant,
 }
 
@@ -143,12 +144,13 @@ impl ScriptRuntime {
             state,
             outbound_replies,
             quit_reason: None,
+            configured: false,
             next_colshape_tick: Instant::now(),
         };
 
         for name in &config.start_resources {
             runtime.lifecycle.start_requested(name);
-            runtime.apply_commands(config, false);
+            runtime.apply_commands(config);
             if runtime.quit_reason.is_some() {
                 return Ok(runtime);
             }
@@ -177,14 +179,19 @@ impl ScriptRuntime {
                     continue;
                 }
                 runtime.registry.admin.terminal(input.clone());
-                runtime.apply_commands(config, false);
+                runtime.apply_commands(config);
                 if runtime.quit_reason.is_some() {
                     break;
                 }
             }
         }
-        runtime.registry.state_bags.finish_startup();
+        runtime.on_initial_configuration();
         Ok(runtime)
+    }
+
+    fn on_initial_configuration(&mut self) {
+        self.registry.state_bags.finish_startup();
+        self.configured = true;
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = String> {
@@ -345,7 +352,7 @@ impl ScriptRuntime {
                             self.lifecycle.reset_budgets();
                             for input in ConsoleInput::line(&line) {
                                 self.registry.admin.terminal(input);
-                                self.apply_commands(config, true);
+                                self.apply_commands(config);
                                 if self.quit_reason.is_some() {
                                     break;
                                 }
@@ -356,7 +363,7 @@ impl ScriptRuntime {
                             if let Some(output) = self.registry.admin.player(&player, &line) {
                                 let _ = command_output.try_send((player, output));
                             }
-                            self.apply_commands(config, true);
+                            self.apply_commands(config);
                         }
                         None => console_open = false,
                     }
@@ -385,7 +392,7 @@ impl ScriptRuntime {
                                 }
                             }
                         }
-                        self.apply_commands(config, true);
+                        self.apply_commands(config);
                     } else {
                         network_open = false;
                     }
@@ -398,7 +405,7 @@ impl ScriptRuntime {
                         if let Err(error) = self.registry.http.start(request, &self.registry.references, started) {
                             eprintln!("Resource HTTP request could not be dispatched: {error:#}");
                         }
-                        self.apply_commands(config, true);
+                        self.apply_commands(config);
                     } else {
                         http_open = false;
                     }
@@ -408,12 +415,12 @@ impl ScriptRuntime {
                         if let Err(error) = self.registry.outbound_http.complete(reply, &self.registry.events) {
                             eprintln!("Outbound script HTTP response could not be delivered: {error:#}");
                         }
-                        self.apply_commands(config, true);
+                        self.apply_commands(config);
                     }
                 }
                 () = wait_for_world(self.registry.world.as_ref()) => {
                     self.dispatch_world_events();
-                    self.apply_commands(config, true);
+                    self.apply_commands(config);
                     tokio::task::yield_now().await;
                 }
                 () = std::future::ready(()), if self.lifecycle.resources.borrow().iter().any(|resource| resource.status.tick_requested.get()) => {
@@ -425,14 +432,14 @@ impl ScriptRuntime {
                     for resource in requested {
                         self.lifecycle.tick_resource(&resource, now, &metrics);
                     }
-                    self.apply_commands(config, true);
+                    self.apply_commands(config);
                     tokio::task::yield_now().await;
                 }
                 () = wait_for_tick(deadline) => {
                     let started = Instant::now();
                     self.tick(&metrics);
                     self.registry.http.poll(&self.registry.references, Instant::now());
-                    self.apply_commands(config, true);
+                    self.apply_commands(config);
                     metrics.observe_loop(crate::metrics::Loop::Main, started.elapsed());
                     let finished = Instant::now();
                     next_tick = finished + TICK;
@@ -441,7 +448,7 @@ impl ScriptRuntime {
                 }
             }
             if self.registry.events.dispatch_player_renames() {
-                self.apply_commands(config, true);
+                self.apply_commands(config);
             }
             if self.lifecycle.resource_revision.get() != revision
                 || self.registry.client_packages.borrow().stream_revision() != stream_revision
@@ -518,11 +525,11 @@ impl ScriptRuntime {
         }
     }
 
-    fn apply_commands(&mut self, config: &ServerConfig, configured: bool) {
+    fn apply_commands(&mut self, config: &ServerConfig) {
         for _ in 0..1024 {
             match self.registry.admin.take_effect() {
                 Some(Effect::Resource(command)) => {
-                    if let Err(error) = self.lifecycle.command(config, &command, configured) {
+                    if let Err(error) = self.lifecycle.command(config, &command, self.configured) {
                         eprintln!("{error:#}");
                     }
                 }
@@ -1597,7 +1604,7 @@ exports('complete', () => success === 42 && failure === 'rejected');
         for input in ConsoleInput::line("muteply 7 1") {
             runtime.registry.admin.terminal(input);
         }
-        runtime.apply_commands(&config, false);
+        runtime.apply_commands(&config);
         old._lua
             .load("assert(received); assert(lastMute == true)")
             .exec()?;
@@ -1757,7 +1764,7 @@ exports('complete', () => success === 42 && failure === 'rejected');
             for input in ConsoleInput::line(command) {
                 runtime.registry.admin.terminal(input);
             }
-            runtime.apply_commands(&config, false);
+            runtime.apply_commands(&config);
             assert!(old.node.borrow().is_none());
         }
         assert_eq!(runtime.names().collect::<Vec<_>>(), ["provider"]);
@@ -1836,7 +1843,7 @@ exports('complete', () => success === 42 && failure === 'rejected');
         for input in ConsoleInput::line("refresh; restart chat") {
             runtime.registry.admin.terminal(input);
         }
-        runtime.apply_commands(&config, false);
+        runtime.apply_commands(&config);
         assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
         assert_eq!(
             runtime.lifecycle.resources.borrow()[0]
@@ -1864,7 +1871,7 @@ exports('complete', () => success === 42 && failure === 'rejected');
         for input in ConsoleInput::line("stop chat") {
             runtime.registry.admin.terminal(input);
         }
-        runtime.apply_commands(&config, false);
+        runtime.apply_commands(&config);
         assert!(runtime.lifecycle.resources.borrow().is_empty());
         assert_eq!(
             runtime
