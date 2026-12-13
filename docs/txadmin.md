@@ -104,6 +104,21 @@ from JavaScript and compiled TypeScript with empty stderr.
 The optional Node stock bridge fixture reproduced the same callback log
 ordering difference in three runs each on the previous and updated releases.
 
+### Ubuntu virtual machine verification
+
+On 2026-12-13, the `FxServer-Rust` VirtualBox guest ran Ubuntu 26.04.1 LTS
+on x86-64 with Rust 1.100.1. Install `build-essential`, `pkg-config` and
+`libssl-dev` on a fresh Ubuntu server before building the Rust host.
+
+Revision `90c14fd` passed formatting, Clippy, 380 tests in each profile,
+the loopback txAdmin intercom test, and the Lua startup smoke. The VM ran
+the test suites with `RUST_TEST_THREADS=2` after a watchdog timeout during
+the initial parallel release run. The updated ENet fixture compares the
+unmarked result against the live loss sample. The Linux server started
+with WMIC absent. A separate release startup returned HTTP 200 from
+`/info.json` and `/dynamic.json`, reported zero players, logged zero errors
+and warnings, and exited cleanly on `quit`.
+
 ### ESX with ox_lib in Preview 5
 
 Use the original [ox_lib 3.43.2 release](https://github.com/overextended/ox/releases/tag/v3.43.2).
