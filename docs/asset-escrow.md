@@ -146,8 +146,24 @@ Both returned three arguments for a four-argument echo ending in nil,
 preserving the interior nil. The [fixtures](../tests/fixtures/escrow_lua)
 also checked shared initialization before server code, a timer, restricted
 convars and rejection of a broken script. The HUD excludes its shared
-Lua from encryption. Encrypted shared files and live HUD behavior remain
-unverified.
+Lua from encryption. Live HUD behavior remains unverified.
+
+### Encrypted shared Lua
+
+On Windows 38781 the licensed RoadPhone Pro 2.9.4 test copy retained
+its marker and original shared declarations, including six encrypted
+Lua files. The temporary xsound manifest declared config.lua once as
+a shared script because staging rejected its duplicate client and server
+declarations. The full phone then failed staging with the import
+`@mysql-async/lib/MySQL.lua` unavailable.
+
+For the isolated check, omit the phone's client and server script lists
+and exports in a temporary copy. Keep the shared list and start require,
+ox_lib and xsound first. A server probe checked server context, the
+Config table and at least seven shared metadata entries. A separate Rust
+Lua caller received true from the probe export. This checks startup of
+the shared set. Individual script effects, database access and gameplay
+remain unverified. The original packages were left untouched.
 
 ## Boundaries and failure behavior
 
