@@ -265,7 +265,7 @@ mod tests {
             .first()
             .cloned()
             .context("native checklist probe resource did not start")?
-            ._lua
+            .test_lua()
             .globals();
         let mut registered = BTreeSet::new();
         for name in inventory {

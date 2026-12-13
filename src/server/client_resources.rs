@@ -1,9 +1,14 @@
 mod custom;
 
-use std::{collections::BTreeMap, fmt::Write, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    fmt::Write,
+    sync::{Arc, LazyLock},
+};
 
 use axum::body::Bytes;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::value::RawValue;
 use sha1::{Digest, Sha1};
 
 pub(crate) use custom::{Content, CustomResources};
@@ -59,21 +64,53 @@ static PROBE_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
 });
 
 fn archive<const N: usize>(files: [(&str, &[u8]); N]) -> (Bytes, String) {
-    package(files)
+    package(BTreeMap::from(files))
 }
 
-fn package<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> (Bytes, String) {
+fn package<K: AsRef<str>, V: AsRef<[u8]>>(files: BTreeMap<K, V>) -> (Bytes, String) {
     let archive = rpf2(files);
     let hash = sha1_hex(&archive);
     (Bytes::from(archive), hash)
 }
 
 fn sha1_hex(bytes: &[u8]) -> String {
+    digest_hex(&Sha1::digest(bytes))
+}
+
+fn digest_hex(digest: &[u8]) -> String {
     let mut hash = String::with_capacity(40);
-    for byte in Sha1::digest(bytes) {
+    for byte in digest {
         write!(&mut hash, "{byte:02x}").expect("writing to a String never fails");
     }
     hash
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Configuration {
+    file_server: String,
+    resources: Vec<Package>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Package {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_server: Option<String>,
+    files: BTreeMap<&'static str, String>,
+    name: String,
+    stream_files: Arc<RawValue>,
+}
+
+impl Package {
+    fn new(name: &str, hash: String, streams: Box<RawValue>) -> Self {
+        Self {
+            file_server: None,
+            files: BTreeMap::from([(ARCHIVE_NAME, hash)]),
+            name: name.to_owned(),
+            stream_files: streams.into(),
+        }
+    }
 }
 
 pub(super) fn configuration(
@@ -82,7 +119,7 @@ pub(super) fn configuration(
     onesync: bool,
     custom: &CustomResources,
     mappings: &crate::config::FileServers,
-) -> Value {
+) -> Configuration {
     let requested = filter
         .unwrap_or_default()
         .split(';')
@@ -104,24 +141,22 @@ pub(super) fn configuration(
         })
         .filter(|(name, _)| requested.is_empty() || requested.contains(name))
         .map(|(name, archive)| {
-            json!({
-                "name": name,
-                "files": { (ARCHIVE_NAME): &archive.1 },
-                "streamFiles": {},
-            })
+            Package::new(
+                name,
+                archive.1.clone(),
+                RawValue::from_string("{}".into()).expect("empty stream map"),
+            )
         })
         .chain(custom.configuration(&requested))
         .map(|mut resource| {
-            if let Some(url) = resource["name"]
-                .as_str()
-                .and_then(|name| mappings.url(name))
-            {
-                resource["fileServer"] = Value::String(url.to_owned());
-            }
+            resource.file_server = mappings.url(&resource.name).map(str::to_owned);
             resource
         })
-        .collect::<Vec<_>>();
-    json!({ "fileServer": file_server, "resources": resources })
+        .collect();
+    Configuration {
+        file_server: file_server.to_owned(),
+        resources,
+    }
 }
 
 pub(super) fn download(resource: &str, file: &str, custom: &CustomResources) -> Option<Content> {
@@ -205,12 +240,12 @@ fn lay_out_entries<'a>(entries: &mut Vec<ArchiveEntry<'a>>, names: &mut Vec<u8>,
     }
 }
 
-fn rpf2<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
-    let files: BTreeMap<_, _> = files.into_iter().collect();
+fn rpf2<K: AsRef<str>, V: AsRef<[u8]>>(files: BTreeMap<K, V>) -> Vec<u8> {
     let mut directory = BTreeMap::new();
     let mut offset = 0;
     for (name, contents) in &files {
-        insert_file(&mut directory, name, contents.len(), offset);
+        let contents = contents.as_ref();
+        insert_file(&mut directory, name.as_ref(), contents.len(), offset);
         offset += contents.len().next_multiple_of(SECTOR_SIZE);
     }
     let root = ArchiveNode::Directory(directory);
@@ -222,7 +257,8 @@ fn rpf2<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
     let files_offset =
         (SECTOR_SIZE + entry_count * entry_size + names.len()).next_multiple_of(SECTOR_SIZE);
 
-    let mut archive = b"RPF2".to_vec();
+    let mut archive = Vec::with_capacity(files_offset + offset);
+    archive.extend_from_slice(b"RPF2");
     for word in [files_offset as u32, entry_count as u32, 0, 0] {
         archive.extend_from_slice(&word.to_le_bytes());
     }
@@ -246,7 +282,7 @@ fn rpf2<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
     archive.extend_from_slice(&names);
     archive.resize(files_offset, 0);
     for contents in files.into_values() {
-        archive.extend_from_slice(contents);
+        archive.extend_from_slice(contents.as_ref());
         archive.resize(archive.len().next_multiple_of(SECTOR_SIZE), 0);
     }
     archive
@@ -255,6 +291,24 @@ fn rpf2<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
+    fn configuration(
+        file_server: &str,
+        filter: Option<&str>,
+        onesync: bool,
+        custom: &CustomResources,
+        mappings: &crate::config::FileServers,
+    ) -> Value {
+        serde_json::to_value(super::configuration(
+            file_server,
+            filter,
+            onesync,
+            custom,
+            mappings,
+        ))
+        .unwrap()
+    }
 
     #[test]
     fn blip_client_keeps_coincident_markers_separate_across_replays() -> mlua::Result<()> {

@@ -822,7 +822,7 @@ mod tests {
             .first()
             .cloned()
             .context("hash probe did not start")?;
-        let lua = &resource._lua;
+        let lua = resource.test_lua();
         ensure!(
             lua.globals().get::<bool>("hash_dispatch_passed")?,
             "hash probe did not finish"
@@ -920,7 +920,7 @@ assert(not pcall(Citizen.PointerValueIntInitialized, 1.25))
             .first()
             .cloned()
             .context("entity hash probe did not start")?;
-        let lua = &resource._lua;
+        let lua = resource.test_lua();
         lua.load(
             r#"
 local car, object = verify_hash_entities()
@@ -1005,7 +1005,7 @@ assert(invoke(0xfaa3d236, 0) == false)
             .context("extended hash probe did not start")?;
         ensure!(
             resource
-                ._lua
+                .test_lua()
                 .globals()
                 .get::<bool>("hash_extended_passed")?,
             "extended hash probe did not finish"

@@ -316,7 +316,7 @@ impl ScriptRuntime {
                 .borrow()
                 .iter()
                 .filter_map(|resource| {
-                    let lua = scheduler::next_deadline(&resource._lua);
+                    let lua = resource.lua.as_ref().and_then(scheduler::next_deadline);
                     let managed = resource
                         .managed
                         .borrow()
@@ -802,10 +802,22 @@ impl ResourceLifecycle {
             }
             return;
         }
+        let lua = resource.lua.as_ref();
+        if lua
+            .and_then(scheduler::next_deadline)
+            .is_none_or(|deadline| deadline > now)
+            && !crate::config::StartupState::read(&self.state)
+                .profiler
+                .recording()
+        {
+            return;
+        }
         let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
         let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
         let started = Instant::now();
-        if scheduler::tick(&resource._lua, &resource.name, now) {
+        if let Some(lua) = lua
+            && scheduler::tick(lua, &resource.name, now)
+        {
             metrics.observe_resource(&resource.name, started.elapsed());
         }
     }
@@ -1014,17 +1026,28 @@ impl ResourceLifecycle {
             &resource.definition,
             &self.registry,
         )?;
-        let lua = start_resource(
-            name,
-            &resource.definition,
-            Rc::clone(&self.registry),
-            Arc::clone(&self.state),
-            Rc::clone(&self.kvp_store),
-            node.as_mut().filter(|host| !host.after_lua),
-        )?;
-        if let Some(host) = node.as_mut().filter(|host| host.after_lua) {
-            host.bind(&lua, &self.registry.state_bags.world)?;
-        }
+        let lua = if metadata.scripts().next().is_some()
+            || !metadata.entries(b"server_export").is_empty()
+            || name == "monitor"
+            || node.is_some()
+            || managed.is_some()
+        {
+            let lua = start_resource(
+                name,
+                &resource.definition,
+                Rc::clone(&self.registry),
+                Arc::clone(&self.state),
+                Rc::clone(&self.kvp_store),
+                node.as_mut().filter(|host| !host.after_lua),
+            )?;
+            if let Some(host) = node.as_mut().filter(|host| host.after_lua) {
+                host.bind(&lua, &self.registry.state_bags.world)?;
+            }
+            Some(lua)
+        } else {
+            let _span = crate::profiler::resource(&self.state, name, "start");
+            None
+        };
         if self.local_game {
             self.registry
                 .client_packages
@@ -1035,7 +1058,7 @@ impl ResourceLifecycle {
             managed: RefCell::new(managed),
             active: Cell::new(true),
             name: name.to_owned(),
-            _lua: lua,
+            lua,
             node: RefCell::new(node),
             status: Rc::clone(&resource.status),
         }));
@@ -1107,7 +1130,9 @@ impl ResourceLifecycle {
             stopped.active.set(false);
             stopped.managed.take();
             stopped.node.take();
-            scheduler::cancel_all(&stopped._lua);
+            if let Some(lua) = &stopped.lua {
+                scheduler::cancel_all(lua);
+            }
             self.unregister(name);
             resource.status.set(ResourceState::Stopped)?;
             resource.status.own_lua_state.borrow_mut().take();
@@ -1154,6 +1179,7 @@ impl ResourceLifecycle {
             self.registry.client_packages.borrow_mut().stop(&name);
         }
         self.registry.registry.borrow_mut().refresh(&catalog);
+        self.registry.snapshot_current.set(false);
         self.registry
             .events
             .trigger_empty(b"onResourceListRefresh")?;
@@ -1169,7 +1195,9 @@ impl ResourceLifecycle {
 
     fn reset_budgets(&self) {
         for resource in self.resources.borrow().iter() {
-            scheduler::reset_budget(&resource._lua);
+            if let Some(lua) = &resource.lua {
+                scheduler::reset_budget(lua);
+            }
         }
     }
 }
@@ -1195,6 +1223,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn refresh_preserves_enumeration_and_activates_new_server_scripts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let mut config = ServerConfig::default();
+        config.resources_dir = root.to_owned();
+        config.start_resources = vec!["client".into(), "exporter".into()];
+        let manifest = "fx_version 'cerulean'\ngame 'gta5'\n";
+        for (name, declaration) in [
+            ("client", "client_script 'main.lua'"),
+            ("exporter", "server_export 'GetCurrentResourceName'"),
+        ] {
+            let path = root.join(name);
+            std::fs::create_dir(&path)?;
+            std::fs::write(
+                path.join("fxmanifest.lua"),
+                format!("{manifest}{declaration}"),
+            )?;
+        }
+        let runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+        let resources = runtime.lifecycle.resources.borrow().clone();
+        assert!(resources[0].lua.is_none());
+        let lua = resources[1].test_lua();
+        lua.load("assert(GetNumResources()==2) first=GetResourceByFindIndex(0) assert(GetNumResources()==2)").exec()?;
+        std::fs::create_dir(root.join("added"))?;
+        std::fs::write(root.join("added/fxmanifest.lua"), manifest)?;
+        std::fs::write(
+            root.join("client/fxmanifest.lua"),
+            format!("{manifest}server_script 'main.lua'"),
+        )?;
+        std::fs::write(
+            root.join("client/main.lua"),
+            "answer=exports.exporter:GetCurrentResourceName()",
+        )?;
+        runtime.lifecycle.stop_one("client")?;
+        runtime.lifecycle.refresh(&config)?;
+        lua.load("assert(GetResourceByFindIndex(0)==first and GetResourceByFindIndex(2)==nil) assert(GetNumResources()==3 and GetResourceByFindIndex(2)~=nil)").exec()?;
+        runtime.lifecycle.start_one("client", 0)?;
+        let active = runtime.lifecycle.resources.borrow();
+        assert_eq!(
+            active
+                .last()
+                .unwrap()
+                .test_lua()
+                .globals()
+                .get::<String>("answer")?,
+            "exporter"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn startup_wait_resumes_after_the_other_scripts_have_started() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
@@ -1213,9 +1292,9 @@ mod tests {
         config.start_resources.push("waiter".into());
         let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
         let waiter = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
-        assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 2);
+        assert_eq!(waiter.test_lua().globals().get::<i64>("stage")?, 2);
         runtime.tick(&crate::metrics::Metrics::default());
-        assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 3);
+        assert_eq!(waiter.test_lua().globals().get::<i64>("stage")?, 3);
         Ok(())
     }
 
@@ -1258,7 +1337,10 @@ mod tests {
         let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
         runtime.tick(&crate::metrics::Metrics::default());
         let resources = runtime.lifecycle.resources.borrow();
-        resources[0]._lua.load("assert(early and ready)").exec()?;
+        resources[0]
+            .test_lua()
+            .load("assert(early and ready)")
+            .exec()?;
         Ok(())
     }
 
@@ -1303,7 +1385,7 @@ mod tests {
         let resources = runtime.lifecycle.resources.borrow();
         let consumer = resources.iter().find(|r| r.name == "consumer").unwrap();
         consumer
-            ._lua
+            .test_lua()
             .load("assert(loaded and not imported)")
             .exec()?;
         Ok(())
@@ -1467,7 +1549,7 @@ mod tests {
         assert_eq!(runtime.names().collect::<Vec<_>>(), ["oxmysql", "probe"]);
         let probe = Rc::clone(&runtime.lifecycle.resources.borrow()[1]);
         probe
-            ._lua
+            .test_lua()
             .load(
                 r#"
             assert(ready() == false)
@@ -1481,7 +1563,7 @@ mod tests {
             .exec()?;
         if bundle.is_none() {
             probe
-                ._lua
+                .test_lua()
                 .load(
                     r#"
                 Citizen.CreateThreadNow(function()
@@ -1505,15 +1587,15 @@ mod tests {
         if bundle.is_some() {
             std::thread::sleep(Duration::from_millis(1200));
             runtime.tick(&metrics);
-            probe._lua.load("assert(ready() == false)").exec()?;
+            probe.test_lua().load("assert(ready() == false)").exec()?;
         } else {
             probe
-                ._lua
+                .test_lua()
                 .load("assert(ready() == true); assert(total == 8); assert(success == false); assert(immediate == false)")
                 .exec()?;
             runtime.tick(&metrics);
             probe
-                ._lua
+                .test_lua()
                 .load(
                     r#"
                 assert(next_result == 12)
@@ -1532,13 +1614,13 @@ mod tests {
                 .exec()?;
             runtime.tick(&metrics);
             probe
-                ._lua
+                .test_lua()
                 .load("assert(received == 63 and ready())")
                 .exec()?;
         }
-        probe._lua.load("assert(connected == nil)").exec()?;
+        probe.test_lua().load("assert(connected == nil)").exec()?;
         runtime.lifecycle.stop_one("oxmysql")?;
-        probe._lua.load("assert(connected == false)").exec()?;
+        probe.test_lua().load("assert(connected == false)").exec()?;
         std::fs::write(resource.join("build.js"), "throw Error('wrong digest')")?;
         let error = runtime
             .lifecycle
@@ -1601,7 +1683,7 @@ exports('complete', () => success === 42 && failure === 'rejected');
         for _ in 0..10 {
             runtime.tick(&metrics);
             if lua
-                ._lua
+                .test_lua()
                 .load("return exports.probe:complete()")
                 .eval::<bool>()?
             {
@@ -1674,7 +1756,7 @@ exports('complete', () => success === 42 && failure === 'rejected');
             runtime.registry.admin.terminal(input);
         }
         runtime.apply_commands(&config);
-        old._lua
+        old.test_lua()
             .load("assert(received); assert(lastMute == true)")
             .exec()?;
         let metrics = crate::metrics::Metrics::default();
@@ -1682,9 +1764,13 @@ exports('complete', () => success === 42 && failure === 'rejected');
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             runtime.tick(&metrics);
-            if old._lua.load("return lastMute == false").eval::<bool>()? {
+            if old
+                .test_lua()
+                .load("return lastMute == false")
+                .eval::<bool>()?
+            {
                 if std::env::var_os("PMA_MUTE_JS").is_none() {
-                    old._lua
+                    old.test_lua()
                         .load("assert(GlobalState.muteProbe[1] == 7 and GlobalState.muteProbe[2]); assert(GlobalState.immediateProbe == 7)")
                         .exec()?;
                 }
@@ -1900,13 +1986,13 @@ exports('complete', () => success === 42 && failure === 'rejected');
         assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
         assert_eq!(
             runtime.lifecycle.resources.borrow()[0]
-                ._lua
+                .test_lua()
                 .globals()
                 .get::<u32>("runs")?,
             1
         );
         runtime.lifecycle.resources.borrow()[0]
-            ._lua
+            .test_lua()
             .globals()
             .set("runs", 9)?;
         for input in ConsoleInput::line("refresh; restart chat") {
@@ -1916,7 +2002,7 @@ exports('complete', () => success === 42 && failure === 'rejected');
         assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
         assert_eq!(
             runtime.lifecycle.resources.borrow()[0]
-                ._lua
+                .test_lua()
                 .globals()
                 .get::<u32>("runs")?,
             1
@@ -2070,7 +2156,7 @@ end
             Some(world),
         )?;
         runtime.dispatch_world_events();
-        let globals = runtime.lifecycle.resources.borrow()[0]._lua.globals();
+        let globals = runtime.lifecycle.resources.borrow()[0].test_lua().globals();
         let invalid_type = globals
             .get::<mlua::Function>("CreateVehicleServerSetter")?
             .call::<i32>((1, "spaceship", 0, 0, 0, 0))
@@ -2084,7 +2170,7 @@ end
             .get::<mlua::Function>("CreateVehicleServerSetter")?
             .call::<i32>((1, "automobile", 0, 0, 0, 0))?;
         let resource = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
-        let lua = &resource._lua;
+        let lua = resource.test_lua();
         let verify_remote_scene = lua.load(
             r#"
 local handle = ...
