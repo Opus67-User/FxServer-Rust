@@ -35,7 +35,7 @@ async fn drives_entity_release_comparison_peer() -> Result<()> {
     Ok(())
 }
 
-async fn spawn_group_player(
+pub(super) async fn spawn_group_player(
     client: &mut Host<StdUdpSocket>,
     peer: PeerID,
     width: usize,
@@ -56,7 +56,12 @@ async fn spawn_group_player(
     Ok(player)
 }
 
-fn vehicle_record(object: u16, width: usize, population: u64, offset: u16) -> Vec<(usize, u64)> {
+pub(super) fn vehicle_record(
+    object: u16,
+    width: usize,
+    population: u64,
+    offset: u16,
+) -> Vec<(usize, u64)> {
     let mut payload = vec![
         (width, 110),
         (32, rage_hash("blista".bytes()).into()),

@@ -24,6 +24,69 @@ continue to reflect the latest received sync tree. Hash invocation, the
 experimental OAL calling convention, and the remaining RPC families are
 tracked separately.
 
+## Full RPC inventory comparison
+
+On 2026-12-13 the [inventory fixture](../tests/fixtures/rpc_inventory/)
+ran every one of the 78 inventory entries by Lua name and by server
+hash. Each run admits one loopback ENet peer with a player ped and
+a vehicle. Start the resource under the exact name `rpc_inventory` on
+a fresh OneSync server with game build 3889. Set
+`FX_RPC_INVENTORY_ADDRESS` to the loopback endpoint and run
+`cargo test --locked drives_rpc_inventory_comparison -- --ignored --nocapture`.
+Repeat with both ID widths. The stock capture uses Windows 38781.
+
+Each row records invocation form, native, return count, result and
+normalized packet bytes. The driver validates the channel, resource and
+client hash, translates assigned entity IDs to 1 and 2, assigns blips
+their creation index and checks distinct creation tokens within a pass.
+The result distinguishes false, a temporary or blip handle and a live
+entity. CreatePed and CreateObjectNoOffset create live server entities
+without a creation RPC. The comparison groups by native and does not
+test delivery order between different natives.
+
+Both widths matched 77 named and 77 hash calls. The remaining two
+rows intentionally keep working RemoveBlip behavior. In the stock
+capture ffffffff denotes a token that matched no created blip. Raw
+pointer-derived values are never stored. Rust sends the radius blip
+token, normalized to 02000000. The replay checks both differences
+explicitly and excludes them from match totals. See the
+[HUD observations](onesync-lua-gameplay.md#two-client-minimap-probe).
+
+One input per invocation form establishes coverage of the inventory.
+Client effects, missing owners, migration, unusual arguments and other
+builds require their own scenarios.
+
+## Two-client RPC effects
+
+Start [the effects resource](../tests/fixtures/onesync_rpc_effects/) with
+normal spawning on a fresh Infinity server with population disabled.
+Join as IDs 1 and 2 on GTA V Legacy 3889. Compare the CHECK lines
+with stock.log. The player columns are server ID, local armour,
+invincibility, vehicle primary and secondary colours, plate, lock status
+and marker presence.
+
+On Windows 38781 and Rust player 1 reported 67 armour and invincibility.
+Player 2 reported 0 and false. Both clients saw colours 27 and 38,
+plate RPC3889, lock state 2 and a marker. A client-generated particle
+effect reached the server's ptFxEvent handler, which called CancelEvent.
+This confirms callback delivery. The packet probe separately checks
+cancellation. Rendering was not measured.
+
+The two processes joined stock first and then Rust. In this sequence
+both clients still reported the marker handle two seconds after removal
+on both servers. The [pinned client](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/gta-net-five/src/ClientRPC.cpp#L475-L481)
+uses a function-local static for the object deletion argument. Its
+initializer runs only once per process. Test first removal in a fresh
+process separately from later removals after reconnecting.
+
+The [dedicated HUD probe](../tests/fixtures/onesync-blip-hud/) on Rust
+confirmed this distinction on 2026-12-13. Both reused processes still
+showed one sprite 162 and a valid handle after removal. After quitting
+both clients and starting two new processes against a fresh Rust server,
+both reported zero matches and invalid handles. The server continues
+to send the matching token in either case. Repeated removal in one
+process remains a client-side limitation.
+
 ## Evidence
 
 `cargo test --locked routes_lua_transform_alias_and_vehicle_rpcs_over_enet`

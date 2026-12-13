@@ -513,12 +513,12 @@ impl Replication {
         })
     }
 
+    pub(super) fn player_entity_id(&self, id: u16) -> Option<u16> {
+        self.players.get(&id)?.entity_id
+    }
+
     pub(super) fn player_relevant_to(&self, sender: u16, target: u16) -> bool {
-        let Some(entity_id) = self
-            .players
-            .get(&sender)
-            .and_then(|player| player.entity_id)
-        else {
+        let Some(entity_id) = self.player_entity_id(sender) else {
             return false;
         };
         self.players.get(&target).is_some_and(|player| {
