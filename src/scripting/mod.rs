@@ -339,6 +339,7 @@ fn start_resource(
     state: SharedStartupState,
     write_permissions: Rc<BTreeMap<String, Vec<String>>>,
     kvp_store: Rc<KvpStore>,
+    node: Option<&mut node::Host>,
 ) -> Result<Lua> {
     let lua = new_vm()?;
     lua.set_app_data(state.clone());
@@ -359,6 +360,9 @@ fn start_resource(
     }
     json::register(&lua)?;
     msgpack::register(&lua)?;
+    if let Some(host) = node {
+        host.bind(&lua, &resources.state_bags.world)?;
+    }
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
