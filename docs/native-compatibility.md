@@ -724,8 +724,7 @@ connection refusal, and exercises the JSON hash and named object
 binding. Both servers sent only the bytes preceding the POST's embedded NUL.
 The stopped resource received no callback from a request held open by the
 fixture. The HTTP error text matched and the connection check records
-the presence of an error. TLS scenarios and Cfx.re relay URL rewriting
-still need stock comparisons.
+the presence of an error. Cfx.re relay URL rewriting remains open.
 [Lua fixture and ordered records](../tests/fixtures/outbound-http/)
 
 The Rust startup test also contacts a loopback HTTPS fixture with an
@@ -733,6 +732,15 @@ untrusted certificate. The awaiting Lua resource receives status zero,
 a nil body, an empty header table, and a certificate diagnostic. The
 test uses a temporary certificate and the runtime's normal verification
 settings. Run `cargo test --locked --test native_startup delivers_outbound_http_responses_to_the_requesting_resource`.
+
+On Windows 38781 and Rust, `PerformHttpRequestAwait` returned 200, a
+string containing Object and a populated header table for the trusted
+FiveM pool limits URL in [server pools](server-pools.md). For an independent
+loopback HTTPS server with a fresh self-signed RSA certificate including
+127.0.0.1 in its subject alternative names, stock returned 200 and the
+fixture body. Rust reported the certificate failure above. A second check
+against each server's own HTTPS info endpoint showed the same difference.
+Rust keeps certificate verification enabled.
 
 ## Resource-scoped HTTP handlers
 
@@ -755,9 +763,22 @@ requests. The fixture checks an escaped path with a query string, the method
 and peer address, two cookies, text containing NUL, binary bytes including
 `ff`, the callback after an interrupted upload, and the 404 after resource
 stop. Rust exposes lowercase request header keys. FXServer preserves the
-sent spelling, so the comparison uses a lowercase request header. The
-stock per-peer request-rate limit and monitor routing are still open.
+sent spelling, so the comparison uses a lowercase request header. Monitor
+routing remains open.
 [Lua fixture and ordered records](../tests/fixtures/resource-http/)
+
+For the rate comparison, register two Lua handlers named probe and
+observer that send `ok`. Use a persistent HTTP/1.1 connection and empty
+`sv_proxyIPRanges`. Windows 38781 and Rust both accepted 31 of 32 rapid
+requests to probe at default settings. A separate observer GET and all
+four probe GETs 250 ms later succeeded. With `rateLimiter_http_probe_burst`
+set to 3 and `rateLimiter_http_probe_rate` to 1, the first six requests
+returned 200, 200, 200, 429, 200, 200. The other handler returned 200.
+After 1150 ms three of four requests succeeded. Each denial sent
+`Rate limit exceeded.` as `text/plain; charset=utf-8`. Repeating both
+trials with `127.0.0.1/32` trusted returned 200 throughout. Token refill
+depends on elapsed time. These counts describe the observed bursts only.
+Run `cargo test --locked limits_script_http` for deterministic clock inputs.
 
 ## Live server metrics
 
@@ -2962,6 +2983,16 @@ form-encoded POST to `/client` with
 Compare the integer and boolean types as well as their values. The OneSync
 reply flag was false in the first three runs and true in the fourth on
 both servers. Enforcement in the GTA client remains open.
+
+Two additional fresh eight-slot LAN runs used build 3889, pure level 2,
+enhanced host support, OneSync off, population off and ScriptHook first
+disabled and then enabled. Both replies had protocol 5, bitVersion
+35343302721536, netlibVersion 2, gamename gta5, maxClients 8, empty
+handover, a nonempty token, the requested sH and pure values, enhanced
+host support enabled and both onesync and onesync_population false.
+Stock also sent onesync_big and onesync_lh true while Rust sent false.
+These flags select client wire layouts. Rust continues to advertise
+its implemented modes pending an actual joining-client comparison.
 
 ### ScriptHook admission flag
 

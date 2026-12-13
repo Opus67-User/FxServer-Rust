@@ -391,7 +391,7 @@ impl ScriptRuntime {
                         let started = self.registry.exact(&request.resource).is_some_and(|resource| {
                             resource.status.state.get() == ResourceState::Started
                         });
-                        if let Err(error) = self.registry.http.start(request, &self.registry.references, started) {
+                        if let Err(error) = self.registry.http.start(request, &self.registry.references, started, &self.state) {
                             eprintln!("Resource HTTP request could not be dispatched: {error:#}");
                         }
                         self.apply_commands(config, true);
