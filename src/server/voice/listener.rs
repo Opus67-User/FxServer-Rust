@@ -5,11 +5,18 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use crate::server::wait_for_shutdown;
 use anyhow::{Context, Result};
 use axum::serve::Listener;
+use hyper_util::{
+    rt::{TokioExecutor, TokioIo, TokioTimer},
+    server::conn::auto::Builder,
+    service::TowerToHyperService,
+};
 use prost::Message;
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    sync::{Semaphore, watch},
     task::JoinSet,
     time::{interval, timeout},
 };
@@ -21,6 +28,7 @@ use tokio_rustls::{
     },
     server::TlsStream,
 };
+use tower_service::Service;
 
 use crate::server::{
     Sessions,
@@ -33,10 +41,10 @@ const MAX_CONNECTIONS: usize = 96;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(in crate::server) fn tls() -> Result<(TlsAcceptor, CertificateDer<'static>)> {
+pub(in crate::server) fn tls(http2: bool) -> Result<(TlsAcceptor, CertificateDer<'static>)> {
     let mut params =
         rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into(), "::1".into()])
-            .context("could not configure the local Mumble certificate")?;
+            .context("could not configure the local listener certificate")?;
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .context("system clock predates the Unix epoch")?;
@@ -45,90 +53,155 @@ pub(in crate::server) fn tls() -> Result<(TlsAcceptor, CertificateDer<'static>)>
     params.not_before = now - day;
     params.not_after = now + 3650 * day;
     let signing_key =
-        rcgen::KeyPair::generate().context("could not generate the Mumble TLS key")?;
+        rcgen::KeyPair::generate().context("could not generate the listener TLS key")?;
     let cert = params
         .self_signed(&signing_key)
-        .context("could not create the local Mumble certificate")?
+        .context("could not create the local listener certificate")?
         .der()
         .clone();
-    let config = ServerConfig::builder()
+    let mut config = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![cert.clone()],
             PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
         )
-        .context("could not configure Mumble TLS")?;
+        .context("could not configure listener TLS")?;
+    if http2 {
+        config.alpn_protocols.push(b"h2".to_vec());
+    }
+    config.alpn_protocols.push(b"http/1.1".to_vec());
     Ok((TlsAcceptor::from(Arc::new(config)), cert))
 }
 
 pub(in crate::server) struct MixedListener {
     tcp: FilteredTcp,
-    sessions: Sessions,
-    voice: Voice,
+    voice: Option<(Sessions, Voice)>,
     tls: TlsAcceptor,
-    tasks: JoinSet<Option<(FilteredStream, SocketAddr)>>,
 }
 
 impl MixedListener {
     pub(in crate::server) fn new(
         tcp: FilteredTcp,
-        sessions: Sessions,
-        voice: Voice,
+        voice: Option<(Sessions, Voice)>,
         tls: TlsAcceptor,
     ) -> Self {
-        Self {
-            tcp,
-            sessions,
-            voice,
-            tls,
-            tasks: JoinSet::new(),
+        Self { tcp, voice, tls }
+    }
+
+    pub(in crate::server) async fn run(
+        mut self,
+        app: axum::Router,
+        shutdown: watch::Receiver<Option<String>>,
+    ) -> io::Result<()> {
+        let mut service = app.into_make_service_with_connect_info::<SocketAddr>();
+        let mut connections = JoinSet::new();
+        let handshakes = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let stopping = wait_for_shutdown(shutdown.clone());
+        tokio::pin!(stopping);
+        loop {
+            tokio::select! {
+                () = &mut stopping => break,
+                (permit, (stream, address)) = async {
+                    let permit = handshakes.clone().acquire_owned().await.expect("listener owns the semaphore");
+                    (permit, self.tcp.accept().await)
+                } => {
+                    let wait = self.tcp.connection_timeout();
+                    let tls = self.tls.clone();
+                    let voice = self.voice.clone();
+                    let shutdown = shutdown.clone();
+                    let Ok(app) = service.call(address).await;
+                    connections.spawn(async move {
+                        let mut first = [0];
+                        tokio::select! {
+                            () = wait_for_shutdown(shutdown.clone()) => return,
+                            result = timeout(wait, stream.peek(&mut first)) => {
+                                if !matches!(result, Ok(Ok(1))) { return; }
+                            }
+                        }
+                        if first[0] != 0x16 {
+                            drop(permit);
+                            serve_http(stream, app, false, wait, shutdown).await;
+                            return;
+                        }
+                        if !address.ip().to_canonical().is_loopback() {
+                            return;
+                        }
+                        let stream = tokio::select! {
+                            () = wait_for_shutdown(shutdown.clone()) => return,
+                            result = timeout(wait, tls.accept(stream)) => match result {
+                                Ok(Ok(stream)) => stream,
+                                _ => return,
+                            }
+                        };
+                        let mut stream = BufReader::new(stream);
+                        let protocol = stream.get_ref().get_ref().1.alpn_protocol();
+                        let h2 = protocol == Some(b"h2");
+                        if protocol.is_none() && let Some((sessions, voice)) = voice {
+                            match timeout(Duration::from_millis(150), stream.fill_buf()).await {
+                                Ok(Ok([])) | Ok(Err(_)) => return,
+                                Ok(Ok(bytes)) if bytes[0].is_ascii_uppercase() => {}
+                                _ => {
+                                    tokio::select! {
+                                        () = wait_for_shutdown(shutdown) => {}
+                                        _ = serve(stream, address, sessions, voice) => {}
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                        drop(permit);
+                        serve_http(stream, app, h2, wait, shutdown).await;
+                    });
+                }
+                Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            }
         }
+        while connections.join_next().await.is_some() {}
+        Ok(())
+    }
+
+    #[cfg(test)]
+    async fn test_server(self, app: axum::Router) -> io::Result<()> {
+        let (_sender, shutdown) = watch::channel(None);
+        self.run(app, shutdown).await
     }
 }
 
-impl Listener for MixedListener {
-    type Io = FilteredStream;
-    type Addr = SocketAddr;
+type PeerRouter = <axum::extract::connect_info::IntoMakeServiceWithConnectInfo<
+    axum::Router,
+    SocketAddr,
+> as Service<SocketAddr>>::Response;
 
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        loop {
-            tokio::select! {
-                (stream, address) = self.tcp.accept(), if self.tasks.len() < MAX_CONNECTIONS => {
-                    let voice = self.voice.clone();
-                    let sessions = self.sessions.clone();
-                    let tls = self.tls.clone();
-                    self.tasks.spawn(async move {
-                        let mut first = [0];
-                        match timeout(IO_TIMEOUT, stream.peek(&mut first)).await {
-                            Ok(Ok(1)) if first[0] == 0x16 => {
-                                if address.ip().to_canonical().is_loopback()
-                                    && let Ok(Ok(stream)) = timeout(IO_TIMEOUT, tls.accept(stream)).await
-                                {
-                                    let _ = serve(stream, address, sessions, voice).await;
-                                }
-                                None
-                            }
-                            Ok(Ok(1)) => Some((stream, address)),
-                            _ => None,
-                        }
-                    });
-                }
-                result = self.tasks.join_next(), if !self.tasks.is_empty() => {
-                    if let Some(Ok(Some(http))) = result {
-                        return http;
-                    }
-                }
-            }
+async fn serve_http(
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    app: PeerRouter,
+    h2: bool,
+    wait: Duration,
+    shutdown: watch::Receiver<Option<String>>,
+) {
+    let builder = Builder::new(TokioExecutor::new());
+    let mut builder = if h2 {
+        builder.http2_only()
+    } else {
+        builder.http1_only()
+    };
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(wait);
+    let connection = builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
+    tokio::pin!(connection);
+    tokio::select! {
+        _ = &mut connection => {}
+        () = wait_for_shutdown(shutdown) => {
+            connection.as_mut().graceful_shutdown();
+            let _ = connection.await;
         }
-    }
-
-    fn local_addr(&self) -> io::Result<Self::Addr> {
-        self.tcp.local_addr()
     }
 }
 
 async fn serve(
-    mut stream: TlsStream<FilteredStream>,
+    mut stream: BufReader<TlsStream<FilteredStream>>,
     address: SocketAddr,
     sessions: Sessions,
     voice: Voice,
@@ -200,7 +273,7 @@ fn split_player(username: &str) -> Option<(u16, &str)> {
 }
 
 async fn connected(
-    mut stream: TlsStream<FilteredStream>,
+    mut stream: BufReader<TlsStream<FilteredStream>>,
     mut frames: Frames,
     connection: Connection,
 ) -> Result<()> {
@@ -283,7 +356,7 @@ mod tests {
         resources::ResourceCatalog,
         scripting::{CommandRequest, ScriptRuntime},
     };
-    use axum::{Router, extract::ConnectInfo, routing::get, serve::ListenerExt};
+    use axum::{Router, extract::ConnectInfo, routing::get};
     use std::{fs, net::Ipv4Addr};
     use tokio::{
         io::AsyncReadExt,
@@ -612,7 +685,7 @@ mod tests {
         let local = Ipv4Addr::LOCALHOST;
         let listener = TcpListener::bind((local, 0)).await?;
         let port = listener.local_addr()?.port();
-        let (acceptor, certificate) = tls()?;
+        let (acceptor, certificate) = tls(false)?;
         let directory = tempfile::tempdir()?;
         let cert_path = directory.path().join("listener.der");
         fs::write(&cert_path, certificate.as_ref())?;
@@ -627,8 +700,8 @@ mod tests {
         let socket = tokio::net::UdpSocket::bind((local, port)).await?;
         let discovery = Discovery::new("audio", "", "", "2".into(), 1);
         let game = tokio::spawn(Transport::new(sessions.clone()).run(socket, discovery));
-        let mixed = MixedListener::new(listener, sessions, voice, acceptor);
-        let server = tokio::spawn(async move { axum::serve(mixed, Router::new()).await });
+        let mixed = MixedListener::new(listener, Some((sessions, voice)), acceptor);
+        let server = tokio::spawn(async move { mixed.test_server(Router::new()).await });
         let result = tokio::task::spawn_blocking(move || {
             std::process::Command::new("python")
                 .args(["-B", "tools/mumble_audio.py"])
@@ -645,11 +718,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn negotiates_tls_http_versions_with_and_without_voice() -> Result<()> {
+        for (http2, with_voice) in [(false, false), (true, false), (true, true)] {
+            let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let address = tcp.local_addr()?;
+            let listener = crate::server::endpoints::PeerBlocks::default()
+                .listener(tcp, StartupState::new(&GameConfig::default()));
+            let (acceptor, certificate) = tls(http2)?;
+            let mut roots = RootCertStore::empty();
+            roots.add(certificate)?;
+            let mut client = ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let voice = with_voice.then(|| (Sessions::new(1), Voice::default()));
+            let listener = MixedListener::new(listener, voice, acceptor);
+            let app = Router::new().route("/", get(|| async { "secure" }));
+            let server = tokio::spawn(listener.test_server(app));
+            for offered in [
+                vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+                vec![b"http/1.1".to_vec()],
+                Vec::new(),
+            ] {
+                client.alpn_protocols = offered.clone();
+                let connector = TlsConnector::from(Arc::new(client.clone()));
+                let mut stream = connector
+                    .connect(
+                        ServerName::try_from("localhost")?,
+                        TcpStream::connect(address).await?,
+                    )
+                    .await?;
+                let protocol = stream.get_ref().1.alpn_protocol();
+                if http2 && offered.len() == 2 {
+                    assert_eq!(protocol, Some(b"h2".as_slice()));
+                    stream
+                        .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
+                        .await?;
+                    let mut frame = [0; 9];
+                    timeout(IO_TIMEOUT, stream.read_exact(&mut frame)).await??;
+                    assert_eq!(frame[3], 4);
+                } else {
+                    assert_eq!(
+                        protocol,
+                        (!offered.is_empty()).then_some(b"http/1.1".as_slice())
+                    );
+                    stream
+                        .write_all(
+                            b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                        )
+                        .await?;
+                    let mut response = Vec::new();
+                    timeout(IO_TIMEOUT, stream.read_to_end(&mut response)).await??;
+                    assert!(response.starts_with(b"HTTP/1.1 200") && response.ends_with(b"secure"));
+                }
+            }
+            server.abort();
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn multiplexes_http_and_tunnels_voice_for_admitted_players() -> Result<()> {
         let local = Ipv4Addr::LOCALHOST;
         let listener = TcpListener::bind((local, 0)).await?;
         let address = listener.local_addr()?;
-        let (acceptor, certificate) = tls()?;
+        let (acceptor, certificate) = tls(false)?;
         let mut roots = RootCertStore::empty();
         roots.add(certificate)?;
         let connector = TlsConnector::from(Arc::new(
@@ -701,7 +833,7 @@ end, true)
         let (_event_tx, mut event_rx) = mpsc::channel(1);
         let listener = crate::server::endpoints::PeerBlocks::default()
             .listener(listener, StartupState::new(&config));
-        let mixed = MixedListener::new(listener, sessions.clone(), voice, acceptor);
+        let mixed = MixedListener::new(listener, Some((sessions.clone(), voice)), acceptor);
         let server = tokio::spawn(async move {
             let app = Router::new().route(
                 "/",
@@ -710,11 +842,7 @@ end, true)
                     "plain HTTP"
                 }),
             );
-            axum::serve(
-                mixed.tap_io(|_| {}),
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
+            mixed.test_server(app).await
         });
 
         let exercise = async {

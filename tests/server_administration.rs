@@ -630,6 +630,29 @@ fn renames_and_drops_admitted_players_through_lua() -> Result<()> {
 }
 
 #[test]
+fn closes_idle_and_partial_requests_then_accepts_a_reconnect() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    fs::create_dir(root.join("resources"))?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\n[convars]\nsv_tcpConnectionTimeoutSeconds = '1'\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "HTTP status listening on ")?;
+    let address = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let mut idle = TcpStream::connect(address)?;
+    let mut partial = TcpStream::connect(address)?;
+    partial.write_all(b"GET /info.json HTTP/1.1\r\nHost: localhost\r\n")?;
+    for socket in [&mut idle, &mut partial] {
+        socket.set_read_timeout(Some(Duration::from_secs(4)))?;
+        assert_eq!(socket.read(&mut [0; 1])?, 0);
+    }
+    assert_eq!(info(address, "/dynamic.json", "")?["clients"], 0);
+    Ok(())
+}
+
+#[test]
 fn caps_tcp_connections_by_source_across_listeners() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
