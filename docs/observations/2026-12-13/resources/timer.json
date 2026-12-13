@@ -1,0 +1,170 @@
+{
+  "cancel": {
+    "base": [
+      {
+        "setup_ms": 22,
+        "cancel_ms": 4
+      },
+      {
+        "setup_ms": 24,
+        "cancel_ms": 4
+      },
+      {
+        "setup_ms": 24,
+        "cancel_ms": 4
+      },
+      {
+        "setup_ms": 24,
+        "cancel_ms": 3
+      },
+      {
+        "setup_ms": 23,
+        "cancel_ms": 4
+      },
+      {
+        "setup_ms": 23,
+        "cancel_ms": 4
+      },
+      {
+        "setup_ms": 22,
+        "cancel_ms": 4
+      }
+    ],
+    "new": [
+      {
+        "setup_ms": 24,
+        "cancel_ms": 4
+      },
+      {
+        "setup_ms": 27,
+        "cancel_ms": 3
+      },
+      {
+        "setup_ms": 32,
+        "cancel_ms": 3
+      },
+      {
+        "setup_ms": 25,
+        "cancel_ms": 3
+      },
+      {
+        "setup_ms": 25,
+        "cancel_ms": 4
+      },
+      {
+        "setup_ms": 26,
+        "cancel_ms": 4
+      },
+      {
+        "setup_ms": 26,
+        "cancel_ms": 4
+      }
+    ]
+  },
+  "sleeping": {
+    "base": [
+      {
+        "setup_ms": 23,
+        "cycles": 123588798
+      },
+      {
+        "setup_ms": 23,
+        "cycles": 116801948
+      },
+      {
+        "setup_ms": 28,
+        "cycles": 116104200
+      },
+      {
+        "setup_ms": 24,
+        "cycles": 110012983
+      },
+      {
+        "setup_ms": 25,
+        "cycles": 117297086
+      }
+    ],
+    "new": [
+      {
+        "setup_ms": 34,
+        "cycles": 120389931
+      },
+      {
+        "setup_ms": 23,
+        "cycles": 116912995
+      },
+      {
+        "setup_ms": 23,
+        "cycles": 114469758
+      },
+      {
+        "setup_ms": 39,
+        "cycles": 116493680
+      },
+      {
+        "setup_ms": 23,
+        "cycles": 117507987
+      }
+    ]
+  },
+  "empty": {
+    "base": [
+      {
+        "setup_ms": 0,
+        "cycles": 114051535
+      },
+      {
+        "setup_ms": 0,
+        "cycles": 109778374
+      },
+      {
+        "setup_ms": 0,
+        "cycles": 123187445
+      }
+    ],
+    "new": [
+      {
+        "setup_ms": 0,
+        "cycles": 112161243
+      },
+      {
+        "setup_ms": 0,
+        "cycles": 112964984
+      },
+      {
+        "setup_ms": 0,
+        "cycles": 122371823
+      }
+    ]
+  },
+  "active": {
+    "base": [
+      {
+        "setup_ms": 0,
+        "cycles": 1961497744
+      },
+      {
+        "setup_ms": 0,
+        "cycles": 1940958715
+      },
+      {
+        "setup_ms": 0,
+        "cycles": 2006387966
+      }
+    ],
+    "new": [
+      {
+        "setup_ms": 0,
+        "cycles": 1967455625
+      },
+      {
+        "setup_ms": 0,
+        "cycles": 1915182568
+      },
+      {
+        "setup_ms": 1,
+        "cycles": 2037391243
+      }
+    ]
+  }
+}

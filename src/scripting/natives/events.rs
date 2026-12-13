@@ -45,7 +45,7 @@ struct Receiver {
 #[derive(Default)]
 pub(in crate::scripting) struct Events {
     clients_disconnected: Cell<bool>,
-    routes: RefCell<HashMap<Vec<u8>, Vec<Route>>>,
+    routes: RefCell<HashMap<Vec<u8>, Rc<Vec<Route>>>>,
     frames: RefCell<Vec<bool>>,
     last_canceled: Cell<bool>,
     connecting: RefCell<Vec<Rc<RefCell<connection::Connection>>>>,
@@ -73,16 +73,13 @@ impl Events {
             return Ok(());
         }
         receiver.subscriptions.raw_set(name, true)?;
-        self.routes
-            .borrow_mut()
-            .entry(event.to_vec())
-            .or_default()
-            .push(Route {
-                resource: Rc::clone(resource),
-                handler: receiver.deliver.clone(),
-                network_names: receiver.network_names.clone(),
-                active: Rc::clone(&receiver.active),
-            });
+        let mut routes = self.routes.borrow_mut();
+        Rc::make_mut(routes.entry(event.to_vec()).or_default()).push(Route {
+            resource: Rc::clone(resource),
+            handler: receiver.deliver.clone(),
+            network_names: receiver.network_names.clone(),
+            active: Rc::clone(&receiver.active),
+        });
         Ok(())
     }
 
@@ -91,7 +88,7 @@ impl Events {
             connection.borrow_mut().remove_card_callback(resource);
         }
         self.routes.borrow_mut().retain(|_, entries| {
-            entries.retain(|entry| {
+            Rc::make_mut(entries).retain(|entry| {
                 if entry.resource.as_ref() != resource {
                     return true;
                 }
@@ -316,15 +313,17 @@ impl Events {
             let deliveries = {
                 let routes = self.routes.borrow();
                 [local.then_some(b"*".as_slice()), Some(event)]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|name| routes.get(name))
-                    .flat_map(|entries| entries.iter().rev().cloned())
-                    .filter(|entry| owner.is_none_or(|owner| owner == entry.resource.as_ref()))
-                    .collect::<Vec<_>>()
+                    .map(|name| name.and_then(|name| routes.get(name).cloned()))
             };
-            for entry in deliveries {
-                if let Err(error) = deliver(&entry) {
+            for entry in deliveries
+                .iter()
+                .flatten()
+                .flat_map(|entries| entries.iter().rev())
+            {
+                if owner.is_some_and(|owner| owner != entry.resource.as_ref()) {
+                    continue;
+                }
+                if let Err(error) = deliver(entry) {
                     eprintln!(
                         "resource {:?} could not deliver an event: {error:#}",
                         entry.resource
