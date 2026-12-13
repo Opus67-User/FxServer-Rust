@@ -341,15 +341,10 @@ impl ScriptRuntime {
             tokio::select! {
                 command = commands.recv(), if console_open => {
                     match command {
-                        Some(CommandRequest::Terminal(line)) => {
-                            self.lifecycle.reset_budgets();
-                            for input in ConsoleInput::line(&line) {
-                                self.registry.admin.terminal(input);
-                                self.apply_commands(config, true);
-                                if self.quit_reason.is_some() {
-                                    break;
-                                }
-                            }
+                        Some(CommandRequest::Terminal(line)) => self.console_line(config, &line),
+                        Some(CommandRequest::Rcon(line, reply)) => {
+                            let admin = Rc::clone(&self.registry.admin);
+                            reply(admin.capture_console(|| self.console_line(config, &line)));
                         }
                         Some(CommandRequest::Player(player, line)) => {
                             self.lifecycle.reset_budgets();
@@ -514,6 +509,17 @@ impl ScriptRuntime {
                         eprintln!("could not dispatch client state bag write: {error:#}");
                     }
                 }
+            }
+        }
+    }
+
+    fn console_line(&mut self, config: &ServerConfig, line: &str) {
+        self.lifecycle.reset_budgets();
+        for input in ConsoleInput::line(line) {
+            self.registry.admin.terminal(input);
+            self.apply_commands(config, true);
+            if self.quit_reason.is_some() {
+                break;
             }
         }
     }
