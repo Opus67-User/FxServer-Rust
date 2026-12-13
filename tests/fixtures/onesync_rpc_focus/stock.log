@@ -1,0 +1,6 @@
+CHECK|positioned|true
+CHECK|upper-car|2|2
+CHECK|lower-car|1|1
+CHECK|upper-object|2|2
+CHECK|lower-object|1|1
+CHECK|done

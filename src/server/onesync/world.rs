@@ -136,7 +136,6 @@ struct Player {
     initial_bag_revision: u64,
     bucket: i32,
     ped: Option<u16>,
-    focus: Option<[f32; 2]>,
     culling_radius_squared: f32,
 }
 
@@ -867,32 +866,21 @@ impl ScriptWorld {
         }
     }
 
-    pub(super) fn update_player_focus(&self, id: u16, focus: Option<[f32; 2]>) {
-        if let Some(player) = self.read().players.get_mut(&id) {
-            player.focus = focus;
-        }
-    }
-
-    pub(crate) fn reserve_vehicle(&self, [x, y]: [f32; 2]) -> Option<(u32, i32, u16)> {
-        let (token, handle, target) = self.reserve_creation(CreationKind::Vehicle, |world| {
-            world
-                .players
-                .iter()
-                .min_by(|(_, first), (_, second)| {
-                    let distance = |player: &Player| {
-                        player
-                            .focus
-                            .map_or(f32::INFINITY, |[a, b]| (x - a).powi(2) + (y - b).powi(2))
-                    };
-                    distance(first).total_cmp(&distance(second))
-                })
-                .map(|(&id, _)| id)
-        })?;
+    pub(crate) fn reserve_vehicle(&self, position: [f32; 3]) -> Option<(u32, i32, u16)> {
+        let (token, handle, target) = self.reserve_near(CreationKind::Vehicle, position)?;
         Some((token, handle, target?))
     }
 
-    pub(crate) fn reserve_object(&self, [x, y, z]: [f32; 3]) -> Option<(u32, i32, Option<u16>)> {
-        self.reserve_creation(CreationKind::Object, |world| {
+    pub(crate) fn reserve_object(&self, position: [f32; 3]) -> Option<(u32, i32, Option<u16>)> {
+        self.reserve_near(CreationKind::Object, position)
+    }
+
+    fn reserve_near(
+        &self,
+        kind: CreationKind,
+        [x, y, z]: [f32; 3],
+    ) -> Option<(u32, i32, Option<u16>)> {
+        self.reserve_creation(kind, |world| {
             world.players.keys().copied().min_by(|first, second| {
                 let distance = |id| {
                     world
@@ -2066,6 +2054,8 @@ mod tests {
                 )
                 .unwrap();
         }
+        assert_eq!(world.reserve_vehicle([10.0, 10.0, 25.0]).unwrap().2, 2);
+        assert_eq!(world.reserve_vehicle([10.0, 10.0, 195.0]).unwrap().2, 1);
         let (token, handle, target) = world.reserve_object([10.0, 10.0, 25.0]).unwrap();
         assert_eq!(target, Some(2));
         assert!(world.entity_for_handle(handle).is_none());
