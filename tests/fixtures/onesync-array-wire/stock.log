@@ -10,3 +10,6 @@ ARRAY-COMPARISON|explicit-release|no-update
 ARRAY-COMPARISON|after-release|4|49|[110, 101, 119, 32, 111, 119, 110, 101, 114]
 ARRAY-COMPARISON|disconnect-release|no-update
 ARRAY-COMPARISON|after-disconnect|7|0|[110, 101, 119, 32, 111, 119, 110, 101, 114]
+ARRAY-COMPARISON|reused-slot-new-value|7|0|[110, 101, 119, 32, 111, 119, 110, 101, 114]
+ARRAY-COMPARISON|reused-slot-old-value|no-update
+ARRAY-COMPARISON|reused-slot-refresh|4|49|[102, 114, 101, 115, 104]

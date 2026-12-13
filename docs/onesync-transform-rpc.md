@@ -24,6 +24,244 @@ continue to reflect the latest received sync tree. Hash invocation, the
 experimental OAL calling convention, and the remaining RPC families are
 tracked separately.
 
+## Full RPC inventory comparison
+
+On 2026-12-13 the [inventory fixture](../tests/fixtures/rpc_inventory/)
+ran every one of the 78 inventory entries by Lua name and by server
+hash. Each run admits one loopback ENet peer with a player ped and
+a vehicle. Start the resource under the exact name `rpc_inventory` on
+a fresh OneSync server with game build 3889. Set
+`FX_RPC_INVENTORY_ADDRESS` to the loopback endpoint and run
+`cargo test --locked drives_rpc_inventory_comparison -- --ignored --nocapture`.
+Repeat with both ID widths. The stock capture uses Windows 38781.
+
+Each row records invocation form, native, return count, result and
+normalized packet bytes. The driver validates the channel, resource and
+client hash, translates assigned entity IDs to 1 and 2, assigns blips
+their creation index and checks distinct creation tokens within a pass.
+The result distinguishes false, a temporary or blip handle and a live
+entity. CreatePed and CreateObjectNoOffset create live server entities
+without a creation RPC. The comparison groups by native and does not
+test delivery order between different natives.
+
+Both widths matched 77 named and 77 hash calls. The remaining two
+rows intentionally keep working RemoveBlip behavior. In the stock
+capture ffffffff denotes a token that matched no created blip. Raw
+pointer-derived values are never stored. Rust sends the radius blip
+token, normalized to 02000000. The replay checks both differences
+explicitly and excludes them from match totals. See the
+[HUD observations](onesync-lua-gameplay.md#two-client-minimap-probe).
+
+One input per invocation form establishes coverage of the inventory.
+Client effects, missing owners, migration, unusual arguments and other
+builds require their own scenarios.
+
+## RPC inventory by content build
+
+On 2026-12-13 Windows 38781 and Rust each ran the inventory on fresh
+loopback servers at both 13 and 16 bits for 1604, 2060, 2189, 2372,
+2545, 2612, 2699, 2802, 2944, 3095, 3258, 3407, 3570, 3751, 3788 and
+3889. These are the numeric targets in the manifest build alias table.
+The advertised enforced build matched the request in all 32 pairs.
+Both servers advertised default executable 3889 and replacement off.
+
+Every stock run reproduced the [156 reference rows](../tests/fixtures/rpc_inventory/stock.log).
+Each Rust run matched 154 and returned the two intentional RemoveBlip
+tokens. The totals are 4,928 matches and 64 expected differences.
+The probe uses a synthetic admitted ENet peer with matching gameBuild.
+It measures Lua returns and packets independently of GTA rendering.
+
+For a stock capture, set sv_enforceGameBuild on the server and
+FX_RPC_INVENTORY_BUILD on the driver to the same decimal number.
+Use the inventory procedure above for both widths. To replay two
+builds against the common reference on Rust, run
+`python -B tools/onesync_replay.py DICTIONARY --rpc-build 3258 --rpc-build 3751`.
+Repeat the flag for other builds. The option selects the RPC case
+alone and sets the build on both sides of the simulated connection.
+
+## Two-client RPC effects
+
+Start [the effects resource](../tests/fixtures/onesync_rpc_effects/) with
+normal spawning on a fresh Infinity server with population disabled.
+Join as IDs 1 and 2 on GTA V Legacy 3889. Compare the CHECK lines
+with stock.log. The player columns are server ID, local armour,
+invincibility, vehicle primary and secondary colours, plate, lock status
+and marker presence.
+
+On Windows 38781 and Rust player 1 reported 67 armour and invincibility.
+Player 2 reported 0 and false. Both clients saw colours 27 and 38,
+plate RPC3889, lock state 2 and a marker. A client-generated particle
+effect reached the server's ptFxEvent handler, which called CancelEvent.
+This confirms callback delivery. The packet probe separately checks
+cancellation. Rendering was not measured.
+
+The two processes joined stock first and then Rust. In this sequence
+both clients still reported the marker handle two seconds after removal
+on both servers. The [pinned client](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/gta-net-five/src/ClientRPC.cpp#L475-L481)
+uses a function-local static for the object deletion argument. Its
+initializer runs only once per process. Test first removal in a fresh
+process separately from later removals after reconnecting.
+
+The [dedicated HUD probe](../tests/fixtures/onesync-blip-hud/) on Rust
+confirmed this distinction on 2026-12-13. Both reused processes still
+showed one sprite 162 and a valid handle after removal. After quitting
+both clients and starting two new processes against a fresh Rust server,
+both reported zero matches and invalid handles. The server continues
+to send the matching token in either case. Repeated removal in one
+process remains a limitation of that native packet path.
+
+## Repeated blip removal after reconnect
+
+The server now supplies a small `rust_blips` client resource on OneSync
+connections, including servers that disable the local demo packages.
+It starts automatically. The name is reserved. The client announces
+readiness once and receives reliable creation, sprite and deletion
+events with a server token. Each token owns one local blip handle.
+An identical creation replay keeps the existing handle. Deleting a
+token removes only its handle and cancels any pending entity lookup.
+The client cleans up its own handles when the resource stops. Peers
+without the readiness event still receive the original native packets
+and retain their client-side deletion limitation.
+
+Run the [cycle fixture](../tests/fixtures/onesync_blip_cycles/) with two
+GTA V Legacy 3889 processes and normal spawning. Use fresh Infinity
+servers with population disabled. First join Windows 38781, then join
+Rust without quitting either client. Disconnect both, restart just the
+test resource and reconnect both to the same Rust process. Compare
+the ten phase observations and final marker, excluding the armed line.
+
+| Phase | Stock coordinate markers per client | Rust on both joins |
+| --- | ---: | ---: |
+| Two creations at one point | 2 | 2 |
+| Named removal | 2 | 1 |
+| Hash removal | 2 | 0 |
+| New creation | 3 | 1 |
+| Final removal | 3 | 0 |
+
+On 2026-12-13 the same processes rejoined as IDs 3 and 4 and repeated
+all 11 Rust rows. Both clients also observed the vehicle marker and
+its removal. On stock only the second client initially saw the vehicle
+marker and it persisted through the final sample.
+
+The first two values after the player index are the coordinate count
+and vehicle marker presence. Creation also samples both custom colours,
+body health and dirt. Player 1 additionally samples heading proximity
+on creation, then armour, control, config flag 184 and hands-up task
+status throughout. Both Rust runs matched stock on these non-marker
+fields. The hands-up task moved from status 7 to 1 and returned to 7
+after clearing. This is a local two-player comparison.
+
+## Motion and seat changes in GTA V
+
+On 2026-12-13 two GTA V Legacy 3889 clients ran the
+[motion fixture](../tests/fixtures/onesync_rpc_motion/) on Windows
+38781 and Rust. Start a fresh Infinity server for each run with normal
+spawning and population disabled. Join as IDs 1 and 2. Compare the
+CHECK lines in [stock.log](../tests/fixtures/onesync_rpc_motion/stock.log)
+and [rust.log](../tests/fixtures/onesync_rpc_motion/rust.log). The first
+value comes from the actor and the second from the observer.
+
+All nine paired observations matched. Both clients saw the player within
+one unit on each horizontal axis after teleporting and walking, saw the
+salute start and stop, and found the player in the driver seat after a
+warp and then in seat 0 after a separate placement. Both exit checks
+found the player outside all vehicles. At 1.8 seconds only the actor
+reported ragdoll on either server. These samples do not establish frame
+timing, other builds or behavior during an ownership change.
+
+## Additional two-client effects on build 3889
+
+The [extra fixture](../tests/fixtures/onesync_rpc_extra/) calls 56
+inventory entries. Of these, 48 were absent from the effects, blip
+cycles and motion scripts. Together the four server scripts now call
+all 78 names. A call can have no visible effect on either runtime.
+
+Run on fresh Windows 38781 and Rust Infinity servers with population
+disabled and normal spawning. Load spawn.lua before client.lua. Join
+with two GTA V Legacy 3889 processes. Compare CHECK lines by stage,
+with player 1 first and the observer second. OBS rows contain dynamic
+network and owner IDs and are diagnostic only.
+
+| Stages | What the clients sample |
+| --- | --- |
+| model, base, style | Freemode model, default hair and blend completion, then drawable, hat, eyes, face feature, hair colours, overlay data, decoration count and reset flag |
+| wanted, random | Cleared hat and wanted level, then validity of random hair and hat indices and wanted level after clearing |
+| markers, removed | Presence of the area and radius sprites at separate coordinates |
+| objects, velocity, force | Object type and presence, frozen position and rotation, then whether the second object exceeds Z 32 in each two-second window |
+| actor, vehicle | Ped type and model, then colour combination, alarm, damaged door, matching passenger and ped presence |
+| enter, everyone, approach, any | Driver identity, seat availability and proximity to the destination |
+| advanced, secondary, immediate, fall | Salute animation after each operation and whether ragdoll was observed within two seconds |
+| inventory, component, item, empty | Possession, selected item, reported count and component presence |
+| combat, coord-task, entity-task, vehicle-task, flee | Combat and flee flags and three script task statuses |
+
+On 2026-12-13 [stock](../tests/fixtures/onesync_rpc_extra/stock.log) and
+[Rust](../tests/fixtures/onesync_rpc_extra/rust.log) matched 28 of 29
+paired stage rows, excluding the completion line. The sole difference
+was deliberate. After removal both area and radius sprites disappeared
+on Rust and remained on stock. Both clients saw the correct actor
+model after the [creation fix](onesync-wire.md). The Rust actor had
+owner 1 at the first check and owner 2 at the vehicle check. Both
+clients then saw the player approach the actor. These observations
+come from one completed pair with the final fixture. An earlier
+single-frame force sample and the passenger check varied across runs.
+
+The wanted level was already zero before clearing. A valid random
+variation does not establish a change. Task status 7 does not prove a
+task ran. Head blend completion does not verify each face parameter.
+
+## Observed task outcomes
+
+On 2026-12-13 two real GTA V Legacy clients ran the
+[outcome fixture](../tests/fixtures/onesync_rpc_outcomes/) on Windows
+38781 and Rust. Use loopback Infinity with population off. Include the
+normal spawn.lua before client.lua, join as IDs 1 and 2, and compare
+the nine CHECK stages between the build report and completion marker.
+For each stage the two columns are the clients in server ID order.
+The clients sample every frame while both network entities exist.
+These checks do not use GetScriptTaskStatus.
+
+| Content build | Reference | Rust | Paired stages matched |
+| --- | --- | --- | ---: |
+| 3258 | [38781](../tests/fixtures/onesync_rpc_outcomes/stock-3258.log) | [First run](../tests/fixtures/onesync_rpc_outcomes/rust-3258.log) | 9/9 |
+| 3751 | [38781](../tests/fixtures/onesync_rpc_outcomes/stock-3751.log) | [First run](../tests/fixtures/onesync_rpc_outcomes/rust-3751.log) | 8/9 |
+| 3751 | Same reference | [Fresh clients](../tests/fixtures/onesync_rpc_outcomes/rust-3751-repeat.log) | 9/9 |
+| 3889 | [38781](../tests/fixtures/onesync_rpc_outcomes/stock-3889.log) | [First run](../tests/fixtures/onesync_rpc_outcomes/rust-3889.log) | 8/9 |
+| 3889 | Same reference | [Fresh clients](../tests/fixtures/onesync_rpc_outcomes/rust-3889-repeat.log) | 9/9 |
+
+Both clients saw both hands rise above bone 0x9995 during TaskHandsUp
+and return below the threshold after ClearPedTasksImmediately. The idle
+control was negative. Both observed IsPedShooting during TaskShootAtCoord
+and TaskShootAtEntity. Both confirmed the passenger seat. During the
+5.5 second TaskDriveBy window the actor remained seated and neither
+IsPedDoingDriveby nor IsPedShooting was observed on either server.
+This is a matched negative result. A successful moving vehicle case
+remains unverified.
+
+The first 3751 and 3889 Rust runs differed at TaskCombatPed. Neither client saw
+firing in 4.5 seconds. Both fresh pairs and the 3258 run agreed with
+stock. To isolate the task after the normal sequence, replace the
+temporary resource's server.lua with repeat.lua and restart it with
+both clients still connected. The [three additional Rust trials](../tests/fixtures/onesync_rpc_outcomes/rust-3889-isolated.log)
+record health, owner and position on the server as well as both clients'
+observations. Target health fell from 200 to 191, 191 and 184. Both
+clients observed firing in the first two trials only. A
+[stock repeat](../tests/fixtures/onesync_rpc_outcomes/stock-3889-isolated.log)
+used the same three trials on a fresh server, waiting for both
+outcome:ready messages before starting. Both clients again observed
+firing only in trials one and two. The three targets ended at 174,
+191 and 156 health. The actor moved in all six trials. An idle sample
+alone cannot determine whether the task ran. Health and position
+are variable. No repeatable packet or dispatch fault was identified.
+
+The game processes were named b3889. Start FiveM with -b3258,
+-b3751 or -b3889, adding -cl2 on the second instance. Set the same
+content build with sv_enforceGameBuild. Leave executable replacement
+off. Both clients reported the selected content via GetGameBuildNumber.
+These runs do not establish parity for separate older game executables.
+For 3751 the first launcher needed to finish preparing its cached update
+before starting the second instance. The other 13 builds have wire
+evidence only.
+
 ## Evidence
 
 `cargo test --locked routes_lua_transform_alias_and_vehicle_rpcs_over_enet`
@@ -456,3 +694,22 @@ cargo test --locked drives_ped_combat_comparison_peers -- --ignored --nocapture
 
 Compare ordered `PED-COMBAT|` lines with the
 [stock capture](../tests/fixtures/onesync-ped-combat/stock.log).
+
+## Vehicle and object creation at different heights
+
+On 2026-12-13 two GTA V Legacy 3889 clients ran the
+[focus fixture](../tests/fixtures/onesync_rpc_focus/) on Windows 38781
+and Rust. Start a fresh server with OneSync, population disabled and
+normal player spawning. Join as IDs 1 and 2. Repeat with fixed slots
+and Infinity. Compare the six CHECK lines with the saved stock log.
+
+Players stand at (210, -938, 50) and (230, -938, 150). Each creation
+shares X with one player and height with the other. The upper car and
+object started with owner 2 and the lower pair with owner 1. First and
+current owners agreed in all four cases per mode. Both servers produced
+six matching lines per mode including the position and finish markers.
+
+Vehicle creation now uses the same three-dimensional player focus as
+object creation, consistent with the [creation routing code](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerRPC.cpp#L277-L327).
+This case does not cover ties, changes of owner during creation or
+disconnected recipients.

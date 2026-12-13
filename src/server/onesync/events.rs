@@ -1,6 +1,8 @@
+mod gameplay;
+mod particles;
 mod scene;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::{config::StartupState, hash::rage_hash};
 
@@ -10,6 +12,9 @@ use scene::SceneEvent;
 pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
 
 const VEHICLE_COMPONENT_CONTROL: &str = "VEHICLE_COMPONENT_CONTROL_EVENT";
+const PED_TASK: &str = "GIVE_PED_SCRIPTED_TASK_EVENT";
+const PARTICLES: &str = "NETWORK_PTFX_EVENT";
+const RESPAWN: &str = "RESPAWN_PLAYER_PED_EVENT";
 const CLEAR_PED_TASKS: &str = "NETWORK_CLEAR_PED_TASKS_EVENT";
 
 pub(in crate::server) struct GameEvent<'a> {
@@ -19,10 +24,81 @@ pub(in crate::server) struct GameEvent<'a> {
     pub(super) vehicle: Option<u16>,
     vehicle_control: Option<VehicleControl>,
     clear_ped_tasks: Option<ClearPedTasks>,
+    extra: Option<ExtraEvent>,
     scene: Option<SceneEvent>,
 }
 
 impl<'a> GameEvent<'a> {
+    pub(in crate::server) const RELAY_ONLY: &'static [&'static str] = &[
+        "OBJECT_ID_FREED_EVENT",
+        "OBJECT_ID_REQUEST_EVENT",
+        "ARRAY_DATA_VERIFY_EVENT",
+        "SCRIPT_ARRAY_DATA_VERIFY_EVENT",
+        "GIVE_CONTROL_EVENT",
+        "REQUEST_PICKUP_EVENT",
+        "REQUEST_MAP_PICKUP_EVENT",
+        "GAME_CLOCK_EVENT",
+        "GAME_WEATHER_EVENT",
+        "ALTER_WANTED_LEVEL_EVENT",
+        "CHANGE_RADIO_STATION_EVENT",
+        "RAGDOLL_REQUEST_EVENT",
+        "PLAYER_TAUNT_EVENT",
+        "PLAYER_CARD_STAT_EVENT",
+        "DOOR_BREAK_EVENT",
+        "SCRIPTED_GAME_EVENT",
+        "REMOTE_SCRIPT_INFO_EVENT",
+        "REMOTE_SCRIPT_LEAVE_EVENT",
+        "MARK_AS_NO_LONGER_NEEDED_EVENT",
+        "CONVERT_TO_SCRIPT_ENTITY_EVENT",
+        "SCRIPT_WORLD_STATE_EVENT",
+        "CLEAR_AREA_EVENT",
+        "CLEAR_RECTANGLE_AREA_EVENT",
+        "INCIDENT_ENTITY_EVENT",
+        "GIVE_PED_SEQUENCE_TASK_EVENT",
+        "NETWORK_START_PED_ARREST_EVENT",
+        "NETWORK_START_PED_UNCUFF_EVENT",
+        "NETWORK_SOUND_CAR_HORN_EVENT",
+        "NETWORK_ENTITY_AREA_STATUS_EVENT",
+        "NETWORK_GARAGE_OCCUPIED_STATUS_EVENT",
+        "PED_CONVERSATION_LINE_EVENT",
+        "NETWORK_STOP_SOUND_EVENT",
+        "NETWORK_PLAY_AIRDEFENSE_FIRE_EVENT",
+        "NETWORK_AUDIO_BARK_EVENT",
+        "NETWORK_BANK_REQUEST_EVENT",
+        "REQUEST_DOOR_EVENT",
+        "NETWORK_TRAIN_REPORT_EVENT",
+        "NETWORK_TRAIN_REQUEST_EVENT",
+        "NETWORK_INCREMENT_STAT_EVENT",
+        "MODIFY_VEHICLE_LOCK_WORD_STATE_DATA",
+        "MODIFY_PTFX_WORD_STATE_DATA_SCRIPTED_EVOLVE_EVENT",
+        "REQUEST_DETACHMENT_EVENT",
+        "KICK_VOTES_EVENT",
+        "GIVE_PICKUP_REWARDS_EVENT",
+        "NETWORK_CRC_HASH_CHECK_EVENT",
+        "NETWORK_SPECIAL_FIRE_EQUIPPED_WEAPON",
+        "NETWORK_RESPONDED_TO_THREAT_EVENT",
+        "NETWORK_SHOUT_TARGET_POSITION",
+        "VOICE_DRIVEN_MOUTH_MOVEMENT_FINISHED_EVENT",
+        "PICKUP_DESTROYED_EVENT",
+        "UPDATE_PLAYER_SCARS_EVENT",
+        "NETWORK_CHECK_EXE_SIZE_EVENT",
+        "NETWORK_PED_SEEN_DEAD_PED_EVENT",
+        "REMOVE_STICKY_BOMB_EVENT",
+        "NETWORK_CHECK_CODE_CRCS_EVENT",
+        "INFORM_SILENCED_GUNSHOT_EVENT",
+        "PED_PLAY_PAIN_EVENT",
+        "CACHE_PLAYER_HEAD_BLEND_DATA_EVENT",
+        "REMOVE_PED_FROM_PEDGROUP_EVENT",
+        "REPORT_MYSELF_EVENT",
+        "REPORT_CASH_SPAWN_EVENT",
+        "ACTIVATE_VEHICLE_SPECIAL_ABILITY_EVENT",
+        "BLOCK_WEAPON_SELECTION",
+        "NETWORK_CHECK_CATALOG_CRC",
+        "UPDATE_PROJECTILE_TARGET_EVENT",
+        "REMOVE_PROJECTILE_ENTITY_EVENT",
+        "BREAK_PROJECTILE_TARGET_LOCK_EVENT",
+    ];
+
     pub(super) fn read(body: &'a [u8], object_id_bits: usize, game_build: u16) -> Option<Self> {
         let (&count, body) = body.split_first()?;
         let (targets, event) = body.split_at_checked(usize::from(count) * 2)?;
@@ -32,27 +108,36 @@ impl<'a> GameEvent<'a> {
         if is_reply > 1 || data.len() > 1025 {
             return None;
         }
-        let name = [
-            "REQUEST_CONTROL_EVENT",
-            "WEAPON_DAMAGE_EVENT",
-            "START_PROJECTILE_EVENT",
-            "UPDATE_PROJECTILE_TARGET_EVENT",
-            "REMOVE_PROJECTILE_ENTITY_EVENT",
-            "BREAK_PROJECTILE_TARGET_LOCK_EVENT",
-            "EXPLOSION_EVENT",
-            "FIRE_EVENT",
-            VEHICLE_COMPONENT_CONTROL,
-            CLEAR_PED_TASKS,
-            "NETWORK_PLAY_SOUND_EVENT",
-            "REQUEST_PHONE_EXPLOSION_EVENT",
-            "SCRIPT_ENTITY_STATE_CHANGE_EVENT",
-            scene::REQUEST,
-            scene::START,
-            scene::UPDATE,
-            scene::STOP,
-        ]
-        .into_iter()
-        .find(|name| rage_hash(name.bytes()) == hash)?;
+        static NAMES: std::sync::LazyLock<std::collections::HashMap<u32, &'static str>> =
+            std::sync::LazyLock::new(|| {
+                [
+                    "REQUEST_CONTROL_EVENT",
+                    "GIVE_WEAPON_EVENT",
+                    "REMOVE_WEAPON_EVENT",
+                    "REMOVE_ALL_WEAPONS_EVENT",
+                    "WEAPON_DAMAGE_EVENT",
+                    "START_PROJECTILE_EVENT",
+                    "EXPLOSION_EVENT",
+                    "FIRE_EVENT",
+                    VEHICLE_COMPONENT_CONTROL,
+                    CLEAR_PED_TASKS,
+                    RESPAWN,
+                    PED_TASK,
+                    PARTICLES,
+                    "NETWORK_PLAY_SOUND_EVENT",
+                    "REQUEST_PHONE_EXPLOSION_EVENT",
+                    "SCRIPT_ENTITY_STATE_CHANGE_EVENT",
+                    scene::REQUEST,
+                    scene::START,
+                    scene::UPDATE,
+                    scene::STOP,
+                ]
+                .into_iter()
+                .chain(GameEvent::RELAY_ONLY.iter().copied())
+                .map(|name| (rage_hash(name.bytes()), name))
+                .collect()
+            });
+        let name = *NAMES.get(&hash)?;
         let vehicle = if name == "REQUEST_CONTROL_EVENT" {
             if is_reply != 0 {
                 return None;
@@ -93,8 +178,53 @@ impl<'a> GameEvent<'a> {
             vehicle,
             vehicle_control,
             clear_ped_tasks,
+            extra: match (name, is_reply) {
+                ("WEAPON_DAMAGE_EVENT", _)
+                | (
+                    "GIVE_WEAPON_EVENT"
+                    | "REMOVE_WEAPON_EVENT"
+                    | "REMOVE_ALL_WEAPONS_EVENT"
+                    | "FIRE_EVENT"
+                    | "EXPLOSION_EVENT"
+                    | "START_PROJECTILE_EVENT",
+                    0,
+                ) => Some(ExtraEvent::Gameplay(gameplay::Gameplay::read(
+                    name,
+                    is_reply != 0,
+                    data,
+                    object_id_bits,
+                    game_build,
+                )?)),
+                (RESPAWN, _) => Some(ExtraEvent::Respawn(Respawn::read(
+                    is_reply != 0,
+                    data,
+                    object_id_bits,
+                )?)),
+                (PED_TASK, 0) => {
+                    let mut bits = BitReader::new(data);
+                    Some(ExtraEvent::PedTask {
+                        entity_net_id: bits.read(16)? as u16,
+                        task_id: bits.read(10)? as u16,
+                    })
+                }
+                (PARTICLES, 0) => Some(ExtraEvent::Particles(particles::Effect::read(
+                    data,
+                    object_id_bits,
+                )?)),
+                _ => None,
+            },
             scene,
         })
+    }
+
+    pub(super) fn resolve_targets(&mut self, ped: impl Fn(u16) -> Option<u16>) {
+        if let Some(ExtraEvent::Gameplay(event)) = &mut self.extra {
+            event.resolve(
+                self.targets
+                    .iter()
+                    .filter_map(|id| ped(u16::from_le_bytes(*id))),
+            );
+        }
     }
 
     pub(super) fn targets(&self, player: u16) -> bool {
@@ -128,6 +258,20 @@ impl<'a> GameEvent<'a> {
         if let Some(scene) = &self.scene {
             return Some(scene.lua_callback(&sender.to_string()));
         }
+        if let Some(event) = &self.extra {
+            let name: &[u8] = match event {
+                ExtraEvent::Respawn(Respawn::Request(_)) => b"respawnPlayerPedEvent",
+                ExtraEvent::Respawn(Respawn::Reply { .. }) => b"respawnPlayerPedReply",
+                ExtraEvent::PedTask { .. } => b"givePedScriptedTaskEvent",
+                ExtraEvent::Gameplay(event) => event.callback(),
+                ExtraEvent::Particles(_) => b"ptFxEvent",
+            };
+            return Some((
+                name,
+                rmp_serde::to_vec_named(&(sender.to_string(), event))
+                    .expect("serializable game event"),
+            ));
+        }
         if let Some(clear) = &self.clear_ped_tasks {
             return Some((
                 b"clearPedTasksEvent",
@@ -156,11 +300,115 @@ impl<'a> GameEvent<'a> {
     }
 }
 
+#[derive(Default)]
+struct Scalar(f32);
+
+impl Serialize for Scalar {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0.fract() == 0.0 {
+            serializer.serialize_i64(self.0 as i64)
+        } else {
+            serializer.serialize_f32(self.0)
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClearPedTasks {
     ped_id: u16,
     immediately: bool,
+}
+
+fn unsigned_float(bits: &mut BitReader<'_>, width: usize, scale: f32) -> Option<f32> {
+    let value = bits.read(width)? as f32;
+    Some((value / ((1_u32 << width) - 1) as f32) * scale)
+}
+
+fn signed_float(bits: &mut BitReader<'_>, width: usize, scale: f32) -> Option<f32> {
+    let negative = bits.read(1)? != 0;
+    let value = unsigned_float(bits, width - 1, scale)?;
+    Some(if negative && value != 0.0 {
+        -value
+    } else {
+        value
+    })
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ExtraEvent {
+    Gameplay(gameplay::Gameplay),
+    Respawn(Respawn),
+    PedTask {
+        #[serde(rename = "entityNetId")]
+        entity_net_id: u16,
+        #[serde(rename = "taskId")]
+        task_id: u16,
+    },
+    Particles(particles::Effect),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Respawn {
+    Request(RespawnRequest),
+    Reply {
+        #[serde(rename = "respawnFailedResult")]
+        failed: bool,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RespawnRequest {
+    pos_x: i32,
+    pos_y: i32,
+    pos_z: i32,
+    f64: i32,
+    f70: u16,
+    f72: i32,
+    f92: i32,
+    f96: bool,
+    f97: bool,
+    f99: bool,
+    f100: bool,
+    f80: i32,
+    f84: i32,
+    f88: i32,
+}
+
+impl Respawn {
+    fn read(reply: bool, data: &[u8], object_id_bits: usize) -> Option<Self> {
+        let mut bits = BitReader::new(data);
+        if reply {
+            return Some(Self::Reply {
+                failed: bits.read(1)? != 0,
+            });
+        }
+        let mut event = RespawnRequest {
+            pos_x: signed_float(&mut bits, 19, 27648.0)? as i32,
+            pos_y: signed_float(&mut bits, 19, 27648.0)? as i32,
+            pos_z: (unsigned_float(&mut bits, 19, 4416.0)? - 1700.0) as i32,
+            f64: bits.read(32)? as i32,
+            f70: bits.read(object_id_bits)? as u16,
+            f72: bits.read(32)? as i32,
+            f92: bits.read(32)? as i32,
+            f96: bits.read(1)? != 0,
+            f97: bits.read(1)? != 0,
+            f99: bits.read(1)? != 0,
+            f100: bits.read(1)? != 0,
+            f80: 0,
+            f84: 0,
+            f88: 0,
+        };
+        if event.f100 {
+            event.f80 = bits.read(32)? as i32;
+            event.f84 = bits.read(32)? as i32;
+            event.f88 = bits.read(32)? as i32;
+        }
+        Some(Self::Request(event))
+    }
 }
 
 enum VehicleControl {
@@ -237,6 +485,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn particle_callback_preserves_integral_lua_values() {
+        for width in [13, 16] {
+            for (byte, scale, opacity) in [(0, 0, -1), (255, 10, 1)] {
+                let mut wire = vec![1, 7, 0];
+                wire.extend(rage_hash(PARTICLES.bytes()).to_le_bytes());
+                wire.extend([1, 0, 0]);
+                wire.extend([byte; 48]);
+                let event = GameEvent::read(&wire, width, 3889).unwrap();
+                let (name, data) = event.lua_callback(42).unwrap();
+                assert_eq!(name, b"ptFxEvent");
+                let (_, values): (String, serde_json::Value) =
+                    rmp_serde::from_slice(&data).unwrap();
+                assert_eq!(values["scale"].as_i64(), Some(scale));
+                assert_eq!(values["f100"].as_i64(), Some(opacity));
+                if byte == 0 {
+                    assert_eq!(values["rotX"].as_i64(), Some(0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gameplay_callbacks_require_complete_fixed_and_optional_fields() {
+        for (name, reply) in [
+            ("WEAPON_DAMAGE_EVENT", 0),
+            ("WEAPON_DAMAGE_EVENT", 1),
+            ("GIVE_WEAPON_EVENT", 0),
+            ("REMOVE_WEAPON_EVENT", 0),
+            ("REMOVE_ALL_WEAPONS_EVENT", 0),
+            ("FIRE_EVENT", 0),
+            ("EXPLOSION_EVENT", 0),
+            ("START_PROJECTILE_EVENT", 0),
+        ] {
+            for width in [13, 16] {
+                let mut wire = vec![1, 7, 0];
+                wire.extend(rage_hash(name.bytes()).to_le_bytes());
+                wire.extend([1, 0, reply, 255]);
+                assert!(GameEvent::read(&wire, width, 3889).is_none(), "{name}");
+                wire.extend([255; 256]);
+                assert!(GameEvent::read(&wire, width, 3889).is_some(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn damage_falls_back_to_addressed_player_entities_in_wire_order() {
+        let mut wire = vec![4, 4, 0, 7, 0, 6, 0, 4, 0];
+        wire.extend(rage_hash("WEAPON_DAMAGE_EVENT".bytes()).to_le_bytes());
+        wire.extend([1, 0, 0, 0b11000000]);
+        wire.extend([0; 16]);
+        let mut event = GameEvent::read(&wire, 16, 3889).unwrap();
+        event.resolve_targets(|id| match id {
+            4 => Some(60000),
+            6 => Some(9000),
+            _ => None,
+        });
+        let (name, args) = event.lua_callback(7).unwrap();
+        assert_eq!(name, b"weaponDamageEvent");
+        let (_, values): (String, serde_json::Value) = rmp_serde::from_slice(&args).unwrap();
+        assert_eq!(values["hitGlobalId"], 60000);
+        assert_eq!(values["hitGlobalIds"], serde_json::json!([60000, 9000]));
+    }
+
+    #[test]
+    fn respawn_callbacks_preserve_reply_flags_and_require_complete_payloads() {
+        let mut bytes = vec![1, 7, 0];
+        bytes.extend(rage_hash(RESPAWN.bytes()).to_le_bytes());
+        bytes.extend([1, 0, 1]);
+        assert!(GameEvent::read(&bytes, 13, 3889).is_none());
+        bytes.push(128);
+        let reply = GameEvent::read(&bytes, 13, 3889).unwrap();
+        let (name, data) = reply.lua_callback(42).unwrap();
+        assert_eq!(name, b"respawnPlayerPedReply");
+        let (source, values): (String, std::collections::BTreeMap<String, bool>) =
+            rmp_serde::from_slice(&data).unwrap();
+        assert_eq!(source, "42");
+        assert!(values["respawnFailedResult"]);
+        bytes[9] = 0;
+        bytes.resize(10 + 22, 255);
+        assert!(GameEvent::read(&bytes, 16, 3889).is_none());
+        bytes.resize(10 + 34, 255);
+        let event = GameEvent::read(&bytes, 16, 3889).unwrap();
+        assert_eq!(event.lua_callback(42).unwrap().0, b"respawnPlayerPedEvent");
+    }
+
+    #[test]
     fn keeps_v2_event_header_and_payload_and_checks_the_control_target() {
         let mut bytes = vec![2, 20, 0, 20, 0];
         bytes.extend(rage_hash("REQUEST_CONTROL_EVENT".bytes()).to_le_bytes());
@@ -259,7 +593,7 @@ mod tests {
         wire.extend(rage_hash(VEHICLE_COMPONENT_CONTROL.bytes()).to_le_bytes());
         wire.extend([31, 0, 0]);
         wire.extend([0x20, 0x01, 0x80, 0x02, 0x3f, 0xff, 0xfc]);
-        let request = onesync.read_game_event(&wire).unwrap();
+        let request = onesync.read_game_event(1, &wire).unwrap();
         let (callback, args) = request.lua_callback(1).unwrap();
         assert_eq!(callback, b"vehicleComponentControlEvent");
         assert_eq!(
@@ -280,7 +614,7 @@ mod tests {
         wire.truncate(10);
         wire[9] = 1;
         wire.extend([0xe0, 0x00, 0x80]);
-        let reply = onesync.read_game_event(&wire).unwrap();
+        let reply = onesync.read_game_event(1, &wire).unwrap();
         let (callback, args) = reply.lua_callback(1).unwrap();
         assert_eq!(callback, b"vehicleComponentControlReply");
         assert_eq!(

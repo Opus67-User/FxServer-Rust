@@ -102,5 +102,22 @@ async fn drives_stock_array_comparison() -> Result<()> {
     expect_silence(&mut observer, "disconnect-release").await?;
     update(&mut late, late_peer, 7, 0, b"new owner")?;
     ensure!(expect_update(&mut observer, "after-disconnect", 7, 0, b"new owner").await? == second);
+    let (mut replacement, _, _) = connect_rpc_comparison_peer(address, guid + 4).await?;
+    ensure!(
+        expect_update(
+            &mut replacement,
+            "reused-slot-new-value",
+            7,
+            0,
+            b"new owner"
+        )
+        .await?
+            == second
+    );
+    expect_silence(&mut replacement, "reused-slot-old-value").await?;
+    update(&mut late, late_peer, 4, 49, b"fresh")?;
+    ensure!(
+        expect_update(&mut replacement, "reused-slot-refresh", 4, 49, b"fresh").await? == second
+    );
     Ok(())
 }

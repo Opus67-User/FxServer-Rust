@@ -57,6 +57,7 @@ pub(super) struct World {
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
     lockdown: BTreeMap<i32, EntityLockdown>,
+    pending_removed_handles: BTreeSet<i32>,
     events: VecDeque<WorldEvent>,
     removing: Option<Box<RemovedEntity>>,
     pending_client_bag_writes: usize,
@@ -82,6 +83,7 @@ impl Default for World {
             players: BTreeMap::new(),
             disabled_population: BTreeSet::new(),
             lockdown: BTreeMap::new(),
+            pending_removed_handles: BTreeSet::new(),
             events: VecDeque::new(),
             removing: None,
             pending_client_bag_writes: 0,
@@ -133,9 +135,9 @@ pub(super) enum EntityAdmissionError {
 #[derive(Default)]
 struct Player {
     generation: u64,
+    initial_bag_revision: u64,
     bucket: i32,
     ped: Option<u16>,
-    focus: Option<[f32; 2]>,
     culling_radius_squared: f32,
 }
 
@@ -740,9 +742,15 @@ impl World {
     pub(super) fn state_bag_updates(
         &self,
         sent: &mut SentBags,
+        initial_player_bags_for: Option<u16>,
         visible: impl Fn(BagId) -> bool,
     ) -> Vec<BagUpdate> {
-        self.bags.updates(sent, visible)
+        let limit = initial_player_bags_for.map_or(u64::MAX, |id| {
+            self.players
+                .get(&id)
+                .map_or(0, |player| player.initial_bag_revision)
+        });
+        self.bags.updates(sent, limit, visible)
     }
 
     fn has_bag(&self, id: BagId) -> bool {
@@ -818,9 +826,11 @@ impl ScriptWorld {
     pub(super) fn add_player(&self, id: u16) {
         let mut world = self.read();
         let generation = world.next_player_generation;
+        let initial_bag_revision = world.bags.revision();
         if let std::collections::btree_map::Entry::Vacant(entry) = world.players.entry(id) {
             entry.insert(Player {
                 generation,
+                initial_bag_revision,
                 ..Player::default()
             });
             world.next_player_generation += 1;
@@ -858,32 +868,21 @@ impl ScriptWorld {
         }
     }
 
-    pub(super) fn update_player_focus(&self, id: u16, focus: Option<[f32; 2]>) {
-        if let Some(player) = self.read().players.get_mut(&id) {
-            player.focus = focus;
-        }
-    }
-
-    pub(crate) fn reserve_vehicle(&self, [x, y]: [f32; 2]) -> Option<(u32, i32, u16)> {
-        let (token, handle, target) = self.reserve_creation(CreationKind::Vehicle, |world| {
-            world
-                .players
-                .iter()
-                .min_by(|(_, first), (_, second)| {
-                    let distance = |player: &Player| {
-                        player
-                            .focus
-                            .map_or(f32::INFINITY, |[a, b]| (x - a).powi(2) + (y - b).powi(2))
-                    };
-                    distance(first).total_cmp(&distance(second))
-                })
-                .map(|(&id, _)| id)
-        })?;
+    pub(crate) fn reserve_vehicle(&self, position: [f32; 3]) -> Option<(u32, i32, u16)> {
+        let (token, handle, target) = self.reserve_near(CreationKind::Vehicle, position)?;
         Some((token, handle, target?))
     }
 
-    pub(crate) fn reserve_object(&self, [x, y, z]: [f32; 3]) -> Option<(u32, i32, Option<u16>)> {
-        self.reserve_creation(CreationKind::Object, |world| {
+    pub(crate) fn reserve_object(&self, position: [f32; 3]) -> Option<(u32, i32, Option<u16>)> {
+        self.reserve_near(CreationKind::Object, position)
+    }
+
+    fn reserve_near(
+        &self,
+        kind: CreationKind,
+        [x, y, z]: [f32; 3],
+    ) -> Option<(u32, i32, Option<u16>)> {
+        self.reserve_creation(kind, |world| {
             world.players.keys().copied().min_by(|first, second| {
                 let distance = |id| {
                     world
@@ -1474,6 +1473,9 @@ impl ScriptWorld {
                 player.ped = None;
             }
             if world.events.len() < MAX_PENDING_EVENTS {
+                if entity.state == CloneState::Removed {
+                    world.pending_removed_handles.insert(entity.handle);
+                }
                 let bags = world.bags.detach(BagId::Entity(object_id));
                 world
                     .events
@@ -1494,7 +1496,11 @@ impl ScriptWorld {
         dispatch: impl FnOnce(i32) -> T,
     ) -> T {
         let handle = removed.entity.handle;
-        let previous = self.read().removing.replace(removed);
+        let previous = {
+            let mut world = self.read();
+            world.pending_removed_handles.remove(&handle);
+            world.removing.replace(removed)
+        };
         let result = dispatch(handle);
         self.read().removing = previous;
         result
@@ -1572,7 +1578,12 @@ impl ScriptWorld {
 
     pub(crate) fn entity_marked_as_no_longer_needed(&self, handle: i32) -> Option<bool> {
         let world = self.read();
-        let entity = world.script_entity(handle)?;
+        if world.pending_removed_handles.contains(&handle) {
+            return Some(true);
+        }
+        let entity = world
+            .script_entity(handle)
+            .or_else(|| world.entities.get(world.handles.get(&handle)?))?;
         Some(entity.state == CloneState::Removed || entity.population == 5)
     }
 
@@ -2057,6 +2068,8 @@ mod tests {
                 )
                 .unwrap();
         }
+        assert_eq!(world.reserve_vehicle([10.0, 10.0, 25.0]).unwrap().2, 2);
+        assert_eq!(world.reserve_vehicle([10.0, 10.0, 195.0]).unwrap().2, 1);
         let (token, handle, target) = world.reserve_object([10.0, 10.0, 25.0]).unwrap();
         assert_eq!(target, Some(2));
         assert!(world.entity_for_handle(handle).is_none());
@@ -2108,6 +2121,34 @@ mod tests {
         assert!(world.allows_scene_entities(2, [3, 4].into_iter()));
         world.add_entity(4, 1, 6, 0, EntityData::default()).unwrap();
         assert!(!world.allows_scene_entities(2, [3, 4].into_iter()));
+    }
+
+    #[test]
+    fn deletion_flag_survives_detachment_until_its_own_removal_callback() {
+        let world = ScriptWorld::default();
+        world.add_player(1);
+        world.add_entity(3, 1, 0, 0, EntityData::default()).unwrap();
+        let handle = world.entity_for_object(3).unwrap().handle;
+        assert!(world.resolve_creation(handle, true));
+        world.events();
+        let marked = || world.entity_marked_as_no_longer_needed(handle);
+        world.request_entity_deletion(handle);
+        assert_eq!(marked(), Some(false));
+        assert_eq!(world.take_script_removals(), [3]);
+        assert_eq!(marked(), Some(true));
+        world.remove_entity(3);
+        assert!(world.rpc_target(handle).is_none());
+        assert!(world.script_entity(handle).is_none());
+        assert_eq!(marked(), Some(true));
+        let WorldEvent::Removed(snapshot) = world.events().remove(0) else {
+            panic!("missing removal");
+        };
+        world.add_entity(3, 1, 0, 0, EntityData::default()).unwrap();
+        let new = world.entity_for_object(3).unwrap().handle;
+        assert_eq!(world.entity_marked_as_no_longer_needed(new), Some(false));
+        assert_eq!(marked(), Some(true));
+        world.with_removed_entity(snapshot, |_| assert_eq!(marked(), Some(true)));
+        assert_eq!(marked(), None);
     }
 
     #[test]

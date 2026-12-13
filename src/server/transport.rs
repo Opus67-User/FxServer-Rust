@@ -1,3 +1,5 @@
+mod blips;
+use blips::BlipPackets;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     io::{self, ErrorKind},
@@ -27,9 +29,9 @@ use super::{
         state_bags::{SentBags, ingress as state_bag_ingress},
     },
     script_events::{
-        BlipOperation, ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay,
-        GameEvents, IncomingEvent, MAX_BLIP_ENTRIES, PlayerDrop, ResourceEventDecision,
-        ServerEvent, split_client_event,
+        BlipOperation, BlipRpc, ClientEvent, EntityRpc, EventBudget, EventLimits, GameEventBudget,
+        GameEventRelay, GameEvents, IncomingEvent, MAX_BLIP_ENTRIES, PlayerDrop,
+        ResourceEventDecision, ServerEvent, split_client_event,
     },
     sessions::{ConnectedPlayer, PeerStatistics, PlayerSnapshot, PlayerUpdate, Sessions},
 };
@@ -198,11 +200,13 @@ struct GameHost {
     sessions: Sessions,
     onesync: Option<OneSync>,
     script_events: Option<GameEvents>,
+    reliable_limits: Option<EventLimits>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
     pending_drops: VecDeque<PlayerDrop>,
     deferred_entity_rpcs: VecDeque<EntityRpc>,
     blip_replays: BTreeMap<u32, BlipReplay>,
+    pending_blips: BTreeMap<u32, i32>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     convars: Option<ReplicatedConvars>,
     trace_enabled: bool,
@@ -213,8 +217,8 @@ struct GameHost {
 
 #[derive(Default)]
 struct BlipReplay {
-    creation: Option<Packet>,
-    sprite: Option<Packet>,
+    creation: Option<BlipPackets>,
+    sprite: Option<BlipPackets>,
 }
 
 struct ReplicatedConvars {
@@ -255,6 +259,7 @@ struct GamePeer {
     script_budget: EventBudget,
     latent_script_budget: EventBudget,
     latent: LatentPeer,
+    managed_blips: bool,
     game_event_budget: GameEventBudget,
     sent_bags: SentBags,
     state_bag_budget: state_bag_ingress::PeerBudget,
@@ -361,11 +366,13 @@ impl GameHost {
             sessions,
             onesync,
             script_events,
+            reliable_limits: None,
             host_player: None,
             waiting_order: VecDeque::new(),
             pending_drops: VecDeque::new(),
             deferred_entity_rpcs: VecDeque::new(),
             blip_replays: BTreeMap::new(),
+            pending_blips: BTreeMap::new(),
             commands,
             convars,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
@@ -401,6 +408,7 @@ impl GameHost {
                             script_budget: EventBudget::default(),
                             latent_script_budget: EventBudget::default(),
                             latent: LatentPeer::default(),
+                            managed_blips: false,
                             game_event_budget: GameEventBudget::default(),
                             sent_bags: SentBags::default(),
                             state_bag_budget: state_bag_ingress::PeerBudget::default(),
@@ -524,7 +532,12 @@ impl GameHost {
         packet: &[u8],
     ) {
         if kind == packet_type("msgRequestObjectIds") && body.is_empty() {
-            self.send_object_ids(peer, source, control::REQUEST_OBJECT_IDS);
+            let count = if self.onesync.as_ref().is_some_and(OneSync::big) {
+                6
+            } else {
+                control::REQUEST_OBJECT_IDS
+            };
+            self.send_object_ids(peer, source, count);
         } else if kind == packet_type("msgTimeSyncReq") {
             if let Some(response) = control::time_sync(body, control::clock_millis() as u32) {
                 let packet = message("msgTimeSync", &[&response]);
@@ -557,11 +570,7 @@ impl GameHost {
                     && let Some(ped) = onesync.player_ped(source)
                     && previous_ped != Some(ped)
                 {
-                    for replay in self.blip_replays.values() {
-                        for packet in replay.creation.iter().chain(&replay.sprite) {
-                            let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, packet);
-                        }
-                    }
+                    self.replay_blips(peer);
                 }
             } else if kind == packet_type("gameStateNAck") {
                 onesync.nack(source, packet);
@@ -635,26 +644,8 @@ impl GameHost {
                 return;
             }
             ServerEvent::Blip(rpc) => {
-                let packet = message("msgRpcNative", &[&rpc.encode()]);
-                let token = rpc.token;
-                match rpc.operation {
-                    BlipOperation::Sprite(_) => {
-                        if self.blip_replays.len() < MAX_BLIP_ENTRIES
-                            || (1..=MAX_BLIP_ENTRIES as u32).contains(&token)
-                            || self.blip_replays.contains_key(&token)
-                        {
-                            self.blip_replays.entry(token).or_default().sprite =
-                                Some(packet.clone());
-                        }
-                    }
-                    BlipOperation::Remove => {
-                        self.blip_replays.remove(&token);
-                    }
-                    _ => {
-                        self.blip_replays.entry(token).or_default().creation = Some(packet.clone())
-                    }
-                }
-                (None, packet)
+                self.send_blip(rpc);
+                return;
             }
             ServerEvent::CreateEntity(rpc) => {
                 (rpc.target, message("msgRpcNative", &[&rpc.encode()]))
@@ -708,14 +699,18 @@ impl GameHost {
         let Some(state) = self.peers.get_mut(&peer) else {
             return;
         };
-        let decision = state.script_budget.consume(
-            Instant::now(),
-            Some(name.len() + payload.len()),
-            self.script_events
-                .as_ref()
-                .map(|events| StartupState::read(&events.state))
-                .as_deref(),
-        );
+        let limits = self.reliable_limits.get_or_insert_with(|| {
+            EventLimits::read(
+                self.script_events
+                    .as_ref()
+                    .map(|events| StartupState::read(&events.state))
+                    .as_deref(),
+            )
+        });
+        let decision =
+            state
+                .script_budget
+                .consume(Instant::now(), Some(name.len() + payload.len()), *limits);
         match decision {
             ResourceEventDecision::Accept => {}
             ResourceEventDecision::Throttle => return,
@@ -731,6 +726,13 @@ impl GameHost {
                 );
                 return;
             }
+        }
+        if name == b"rust_blips:ready" {
+            if !state.managed_blips && self.onesync.is_some() {
+                state.managed_blips = true;
+                self.replay_blips(peer);
+            }
+            return;
         }
         if name == b"rustPistol:impact" {
             self.route_pistol_impact(peer, source, body);
@@ -797,9 +799,11 @@ impl GameHost {
                 let Some((name, payload)) = complete else {
                     return;
                 };
-                let decision = state
-                    .latent_script_budget
-                    .consume(now, None, Some(&settings));
+                let decision = state.latent_script_budget.consume(
+                    now,
+                    None,
+                    EventLimits::read(Some(&settings)),
+                );
                 drop(settings);
                 match decision {
                     ResourceEventDecision::Accept => {
@@ -861,7 +865,7 @@ impl GameHost {
         let Some(onesync) = &mut self.onesync else {
             return;
         };
-        let Some(event) = onesync.read_game_event(body) else {
+        let Some(event) = onesync.read_game_event(source, body) else {
             return;
         };
         let config = self
@@ -1436,6 +1440,7 @@ impl GameHost {
         for peer in failed_announcements {
             self.disconnect(peer);
         }
+        self.resolve_pending_blips();
         for _ in 0..self.deferred_entity_rpcs.len() {
             if let Some(rpc) = self.deferred_entity_rpcs.pop_front() {
                 self.send_entity_rpc(rpc);
@@ -1796,6 +1801,7 @@ mod tests {
     mod entity_release;
     mod heli_health;
     mod remote_scene;
+    mod rpc_inventory;
     mod vehicle_lights;
 
     #[test]
@@ -3364,6 +3370,31 @@ assert(SetPedHairColor(1, 7, 8) == false)
         );
 
         expect_blips(&mut late, resource).await;
+        let ready = b"rust_blips:ready\0";
+        late.peer_mut(late_peer).send(
+            GAME_CHANNEL,
+            &message(
+                pistol::SERVER_EVENT,
+                &[&(ready.len() as u16).to_le_bytes(), ready, &[0x90]],
+            ),
+        )?;
+        late.flush();
+        for token in [1, 2] {
+            let args = loop {
+                let (channel, packet) = next_kind(&mut late, packet_type("msgNetEvent")).await;
+                let (_, body) = read_message(packet.data()).unwrap();
+                let (name, args) = split_client_event(&body[2..]).unwrap();
+                if name == b"rust_blips:apply" {
+                    assert_eq!(channel, GAME_CHANNEL);
+                    break args.to_vec();
+                }
+            };
+            let (id, kind, values): (u32, String, Vec<f32>) = rmp_serde::from_slice(&args)?;
+            assert_eq!(id, token);
+            assert_eq!(kind, "area");
+            assert_eq!(values.len(), 5);
+            assert_eq!(values[0], 9.0 + token as f32);
+        }
         expect_rpc(
             &mut owner,
             0x4cff_c654_54c9_3a49,
@@ -3837,6 +3868,14 @@ assert(SetPedHairColor(1, 7, 8) == false)
                 let (_, event) = next_kind(&mut first, packet_type("msgNetEvent")).await;
                 assert_slot_event(&event, b"onPlayerDropped\0", 2, "Probe43", 127);
             }
+            first
+                .peer_mut(first_peer)
+                .send(DATA_CHANNEL, &message("msgRequestObjectIds", &[]))?;
+            first.flush();
+            let (_, grant) = next_kind(&mut first, packet_type("msgObjectIds")).await;
+            let ranges = read_message(grant.data()).unwrap().1;
+            assert_eq!(ranges.len(), 6);
+            assert_eq!(&ranges[4..], &[if big { 5 } else { 31 }, 0]);
             game.abort();
             http.abort();
         }
@@ -4146,6 +4185,13 @@ end)
 
     #[tokio::test]
     async fn applies_admitted_v2_state_bag_writes_through_lua_and_replicates_them() -> Result<()> {
+        for big in [false, true] {
+            check_player_bag_delivery(big).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_player_bag_delivery(big: bool) -> Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},
             resources::ResourceCatalog,
@@ -4201,6 +4247,10 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
             Some(world.clone()),
         )?;
         let mut onesync = OneSync::for_test(1);
+        if big {
+            onesync.enable_big_for_test();
+        }
+        let source_slot = if big { 2048_u16 } else { 128 };
         onesync.set_script_world(world.clone());
         let transport = tokio::spawn(
             Transport::new(sessions)
@@ -4244,7 +4294,7 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
             let (event, bag_payload) = next_probe_event(&mut client).await;
             assert_eq!(event, b"probe:bag");
             assert_eq!(bag_payload, payload);
-            let fields: (String, String, String, u8, bool, Option<String>) =
+            let fields: (String, String, String, u16, bool, Option<String>) =
                 rmp_serde::from_slice(&payload)?;
             assert_eq!(
                 fields,
@@ -4252,18 +4302,27 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
                     "player:1".into(),
                     "key".into(),
                     "a\0b".into(),
-                    128,
+                    source_slot,
                     true,
                     None
                 )
             );
-            let (channel, packet) =
-                next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
-            assert_eq!(channel, DATA_CHANNEL);
-            assert_eq!(
-                read_message(packet.data()).unwrap().1,
-                b"\x00\x09player:1\0\x00\x04key\0\xc4\x03a\0b"
-            );
+            if big {
+                let (channel, packet) =
+                    next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
+                assert_eq!(channel, DATA_CHANNEL);
+                assert_eq!(
+                    read_message(packet.data()).unwrap().1,
+                    b"\x00\x09player:1\0\x00\x04key\0\xc4\x03a\0b"
+                );
+            } else {
+                let update = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY));
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(150), update)
+                        .await
+                        .is_err()
+                );
+            }
             assert_eq!(world.state_bag_value(b"global", b"key"), None);
             assert_eq!(world.state_bag_value(b"player:2", b"key"), None);
 
@@ -4277,7 +4336,7 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
             let (event, bag_payload) = next_probe_event(&mut client).await;
             assert_eq!(event, b"probe:bag");
             assert_eq!(bag_payload, payload);
-            let fields: (String, String, Option<String>, u8, bool, String) =
+            let fields: (String, String, Option<String>, u16, bool, String) =
                 rmp_serde::from_slice(&payload)?;
             assert_eq!(
                 fields,
@@ -4285,16 +4344,26 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
                     "player:1".into(),
                     "key".into(),
                     None,
-                    128,
+                    source_slot,
                     true,
                     "a\0b".into()
                 )
             );
-            let (_, packet) = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
-            assert_eq!(
-                read_message(packet.data()).unwrap().1,
-                b"\x00\x09player:1\0\x00\x04key\0\xc0"
-            );
+            if big {
+                let (_, packet) =
+                    next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
+                assert_eq!(
+                    read_message(packet.data()).unwrap().1,
+                    b"\x00\x09player:1\0\x00\x04key\0\xc0"
+                );
+            } else {
+                let update = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY));
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(150), update)
+                        .await
+                        .is_err()
+                );
+            }
             Ok::<(), anyhow::Error>(())
         };
         tokio::select! {
