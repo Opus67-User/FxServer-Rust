@@ -24,7 +24,7 @@ struct Budget {
 }
 
 impl Arrays {
-    pub(super) fn receive(&mut self, player: u16, bucket: i32, now: u64, body: &[u8]) {
+    pub(super) fn receive(&mut self, player: u16, slot: u16, bucket: i32, now: u64, body: &[u8]) {
         let budget = self.budgets.entry(player).or_insert(Budget {
             credit: BURST,
             updated_at: now,
@@ -72,17 +72,17 @@ impl Arrays {
             Element {
                 owner: player,
                 data: data.to_vec(),
-                delivered: BTreeSet::from([player]),
+                delivered: BTreeSet::from([slot]),
             },
         );
     }
 
-    pub(super) fn send(&mut self, player: u16, bucket: i32, mut send: impl FnMut(&[u8]) -> bool) {
+    pub(super) fn send(&mut self, slot: u16, bucket: i32, mut send: impl FnMut(&[u8]) -> bool) {
         let Some(elements) = self.buckets.get_mut(&bucket) else {
             return;
         };
         for (&(handler, index), element) in elements {
-            if element.delivered.contains(&player) {
+            if element.delivered.contains(&slot) {
                 continue;
             }
             let mut payload = Vec::with_capacity(11 + element.data.len());
@@ -92,16 +92,16 @@ impl Arrays {
             payload.extend_from_slice(&(element.data.len() as u32).to_le_bytes());
             payload.extend_from_slice(&element.data);
             if send(&payload) {
-                element.delivered.insert(player);
+                element.delivered.insert(slot);
             }
         }
     }
 
-    pub(super) fn remove_player(&mut self, player: u16) {
+    pub(super) fn remove_player(&mut self, player: u16, slot: u16) {
         self.budgets.remove(&player);
         for elements in self.buckets.values_mut() {
             elements.retain(|_, element| {
-                element.delivered.remove(&player);
+                element.delivered.insert(slot);
                 element.owner != player
             });
         }
@@ -122,14 +122,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reused_slot_only_receives_writes_after_departure() {
+        let mut arrays = Arrays::default();
+        arrays.receive(10, 4, 0, 0, &[4, 1, 0, 1, 0, 3]);
+        arrays.remove_player(11, 5);
+        arrays.send(5, 0, |_| panic!("old update replayed to recycled slot"));
+        arrays.receive(10, 4, 0, 1, &[4, 1, 0, 1, 0, 8]);
+        let mut received = Vec::new();
+        arrays.send(5, 0, |packet| {
+            received.push(packet[11]);
+            true
+        });
+        assert_eq!(received, [8]);
+    }
+
+    #[test]
     fn enforces_array_ownership_and_independent_ingress_bursts() {
         let mut arrays = Arrays::default();
         let first = [7, 0, 0, 1, 0, 10];
         let second = [7, 0, 0, 1, 0, 20];
         let clear = [7, 0, 0, 0, 0];
-        arrays.receive(1, 0, 0, &first);
-        arrays.receive(2, 0, 0, &second);
-        arrays.receive(2, 0, 0, &clear);
+        arrays.receive(1, 1, 0, 0, &first);
+        arrays.receive(2, 2, 0, 0, &second);
+        arrays.receive(2, 2, 0, 0, &clear);
         arrays.send(2, 0, |payload| {
             assert_eq!(payload[11], 10);
             false
@@ -142,20 +157,20 @@ mod tests {
         });
         arrays.send(2, 0, |_| panic!("already sent to peer"));
         assert_eq!(sent, 1);
-        arrays.receive(1, 0, 0, &clear);
+        arrays.receive(1, 1, 0, 0, &clear);
         arrays.send(3, 0, |_| panic!("cleared entry has no stock owner to send"));
         for _ in 2..125 {
-            arrays.receive(1, 0, 0, &[]);
+            arrays.receive(1, 1, 0, 0, &[]);
         }
-        arrays.receive(1, 0, 0, &first);
+        arrays.receive(1, 1, 0, 0, &first);
         arrays.send(3, 0, |_| panic!("first player exhausted their burst"));
-        arrays.receive(2, 0, 0, &second);
+        arrays.receive(2, 2, 0, 0, &second);
         arrays.send(3, 0, |payload| {
             assert_eq!(payload[11], 20);
             true
         });
-        arrays.receive(2, 0, 0, &clear);
-        arrays.receive(1, 0, 14, &first);
+        arrays.receive(2, 2, 0, 0, &clear);
+        arrays.receive(1, 1, 0, 14, &first);
         arrays.send(3, 0, |payload| {
             assert_eq!(payload[11], 10);
             true

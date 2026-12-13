@@ -459,6 +459,10 @@ impl Replication {
         self.script_world = Some(world);
     }
 
+    pub(super) fn player_slot(&self, player: u16) -> Option<u16> {
+        self.players.get(&player).map(|peer| peer.slot)
+    }
+
     pub(super) fn player_bucket(&self, player: u16) -> Option<i32> {
         self.players.contains_key(&player).then(|| {
             self.script_world

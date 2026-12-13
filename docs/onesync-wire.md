@@ -315,6 +315,14 @@ population disabled. Start both runtimes independently and set
 Compare the `ARRAY-COMPARISON|` output in order. The server fixture
 records the four peers' bucket assignments as `0, 7, 0, 0`.
 
+A follow-up added a fifth connection after the first left. Stock and
+Rust matched [15 ordered observations](../tests/fixtures/onesync-array-wire/stock.log)
+in both fixed and Infinity mode with NAK. The replacement received the
+handler 7 write after departure, no older handler 4 value during 350 ms,
+then the next handler 4 write. Delivery is tracked per server slot, while
+write ownership and the wire sender remain player IDs. A never-used slot
+still receives both existing values. These are admitted ENet peers.
+
 The separate real-client trial connected two GTA V Legacy 3889 processes
 to Rust through a passive loopback relay. Both players spawned. With
 population disabled, creating a dispatch incident returned false and
