@@ -552,6 +552,23 @@ impl Pipe {
         result
     }
 
+    fn print_messages(&self, entries: &serde_json::Value) {
+        if let Some(messages) = entries.as_array() {
+            for entry in messages {
+                if let Some(message) = entry[1].as_str() {
+                    let text = terminal_text(message.as_bytes(), self.color_console);
+                    let message = String::from_utf8_lossy(&text);
+                    match entry[0].as_str() {
+                        Some("info") => println!("{message}"),
+                        Some("warn") => eprintln!("[WARN] {message}"),
+                        Some("error") => eprintln!("[ERROR] {message}"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
     fn run(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
         let deadline = self.deadline.get();
         while self.requests.get() < 256 {
@@ -578,20 +595,7 @@ impl Pipe {
                 self.started.set(true);
                 self.timers
                     .set(json[2].as_bool().context("invalid Node timer state")?);
-                if let Some(messages) = json[3].as_array() {
-                    for entry in messages {
-                        if let Some(message) = entry[1].as_str() {
-                            let text = terminal_text(message.as_bytes(), self.color_console);
-                            let message = String::from_utf8_lossy(&text);
-                            match entry[0].as_str() {
-                                Some("info") => println!("{message}"),
-                                Some("warn") => eprintln!("[WARN] {message}"),
-                                Some("error") => eprintln!("[ERROR] {message}"),
-                                _ => {}
-                            }
-                        }
-                    }
-                }
+                self.print_messages(&json[3]);
                 return Ok(json[1].to_string());
             }
             if let Some(operation @ ("pack" | "unpack")) = json[0].as_str() {
@@ -600,7 +604,13 @@ impl Pipe {
                     .into_bytes();
                 continue;
             }
-            message = match handler.call::<String>(std::str::from_utf8(&response)?) {
+            let request = if json[0] == "logged" {
+                self.print_messages(&json[2]);
+                json[1].as_str().context("missing Node request")?
+            } else {
+                std::str::from_utf8(&response)?
+            };
+            message = match handler.call::<String>(request) {
                 Ok(reply) if !reply.is_empty() => reply.into_bytes(),
                 _ => b"!Resource callback failed".to_vec(),
             };

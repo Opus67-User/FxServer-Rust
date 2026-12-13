@@ -19,7 +19,7 @@ function write(line) {
     for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
 }
 let nested;
-function bridge(input) {
+function bridge(input, logs) {
     if (typeof input !== 'string' || input.length > 65536) return null;
     try {
         const [operation, method, ...args] = JSON.parse(input);
@@ -28,7 +28,7 @@ function bridge(input) {
             if (!['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse'].includes(method)) return null;
             return JSON.stringify(path[method](...args));
         }
-        write(input);
+        write(logs ? JSON.stringify(['logged', input, JSON.parse(logs)]) : input);
         let reply = read();
         while (reply?.startsWith('@')) {
             write(nested(reply.slice(1)));
@@ -92,7 +92,9 @@ async function main() {
             }
             const parse = JSON.parse, stringify = JSON.stringify;
             function call(...args) {
-                const result = invoke(stringify(args));
+                const input = stringify(args);
+                const forward = messages.length && input.length <= 65536 && !['now', 'path', 'pack', 'unpack'].includes(args[0]);
+                const result = invoke(input, forward ? stringify(messages.splice(0)) : undefined);
                 if (typeof result !== 'string') throw Error('Node bridge failure');
                 if (result.startsWith('!')) throw Error(result.slice(1));
                 return parse(result);
@@ -106,7 +108,7 @@ async function main() {
             const listeners = new Map();
             const timers = new Map();
             const messages = [];
-            let messageLength = 0;
+            let messageLength = 0, messageCount = 0;
             let state = 'starting';
             let id = 0;
             const remote = new Set();
@@ -282,8 +284,9 @@ async function main() {
                 return handle;
             }
             function log(level, args) {
-                if (messages.length >= 100 || messageLength >= 32768) return;
+                if (messageCount >= 100 || messageLength >= 32768) return;
                 const message = args.join(' ').slice(0, 4096);
+                messageCount++;
                 messageLength += message.length;
                 messages.push([level, '[' + name + '] ' + message]);
             }
@@ -447,9 +450,10 @@ async function main() {
                     } else commands[index - 1][2](source, args, raw);
                 },
                 flush() {
-                    messageLength = 0;
+                    messageCount = messageLength = 0;
                     return messages.splice(0);
                 },
+                remainingLogs() { return stringify(this.flush()); },
                 tick() {
                     response = { tick: true };
                     const now = Date.now();
@@ -490,28 +494,31 @@ async function main() {
             }
         });
     }
-    const prepare = core && initOx(context, connection, bridge);
-    if (library) await initLibrary(context, sources, run);
-    else for (const [filename, source] of scripts) {
-        run(source, filename);
-    }
-    if (core) await prepare();
-    run('host.start()');
-    for (;;) {
-        if (core || library || phone) await new Promise(resolve => setImmediate(resolve));
-        const ready = run('host.ready()');
-        if (typeof ready !== 'string') throw Error('Invalid response');
-        write(ready);
-        const input = read();
-        if (input === null) break;
-        context.input = input;
-        run(input.trim() === 'null' ? 'host.tick()' : 'host.command(input)');
-    }
-    run('host.stop()');
-    for (const [level, message] of run('host.flush()')) {
-        if (level === 'error') console.error('[ERROR] %s', message);
-        if (level === 'warn') console.error('[WARN] %s', message);
-        if (level === 'info') console.error('%s', message);
+    try {
+        const prepare = core && initOx(context, connection, bridge);
+        if (library) await initLibrary(context, sources, run);
+        else for (const [filename, source] of scripts) {
+            run(source, filename);
+        }
+        if (core) await prepare();
+        run('host.start()');
+        for (;;) {
+            if (core || library || phone) await new Promise(resolve => setImmediate(resolve));
+            const ready = run('host.ready()');
+            if (typeof ready !== 'string') throw Error('Invalid response');
+            write(ready);
+            const input = read();
+            if (input === null) break;
+            context.input = input;
+            run(input.trim() === 'null' ? 'host.tick()' : 'host.command(input)');
+        }
+        run('host.stop()');
+    } finally {
+        for (const [level, message] of JSON.parse(run('host.remainingLogs()'))) {
+            if (level === 'error') console.error('[ERROR] %s', message);
+            if (level === 'warn') console.error('[WARN] %s', message);
+            if (level === 'info') console.error('%s', message);
+        }
     }
 }
 main();

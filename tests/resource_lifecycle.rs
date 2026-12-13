@@ -145,6 +145,36 @@ fn check_stock_fixture(fixture: &str, with_node: bool) -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_logs_before_startup_failure() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let probe = root.join("resources/probe");
+    fs::create_dir_all(&probe)?;
+    let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
+    fs::write(
+        root.join("server.toml"),
+        format!("bind = '127.0.0.1:0'\nnode_executable = {node}\n"),
+    )?;
+    fs::write(
+        probe.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.js'",
+    )?;
+    fs::write(
+        probe.join("probe.js"),
+        "console.warn('before-' + (20 + 22));\nconsole.error('failure-' + (21 + 22));\nthrow Error('probe aborted');",
+    )?;
+    let (mut server, _input) = launch_with_args(root, &["+ensure", "probe"])?;
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains("Error: probe aborted")
+    })?;
+    for line in ["[WARN] [probe] before-42", "[ERROR] [probe] failure-43"] {
+        assert_eq!(log.matches(line).count(), 1, "{log}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_stock_bridge() -> Result<()> {
     check_stock_fixture("node_bridge", true)
 }

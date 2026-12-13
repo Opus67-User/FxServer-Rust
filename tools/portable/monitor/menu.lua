@@ -7,9 +7,12 @@ local sessions = {}
 local failed = {}
 local vehicleKinds = {automobile = 1, bike = 2, boat = 3, heli = 4, plane = 5, submarine = 6, trailer = 7, train = 8}
 
-local function replyWhenReady(id, session, poll, callback)
+local function replyWhenReady(id, session, poll, callback, waitForAuth)
     local function receive()
         if sessions[id] ~= session then return end
+        if waitForAuth and session.checking then
+            return SetTimeout(50, receive)
+        end
         local status, body = poll()
         if not status then
             SetTimeout(50, receive)
@@ -23,8 +26,10 @@ local function replyWhenReady(id, session, poll, callback)
 end
 
 local function reject(id, reason)
+    local pending = sessions[id].pending
     sessions[id], TX_ADMINS[id] = nil, nil
     failed[id] = GetGameTimer()
+    for _, respond in ipairs(pending) do respond(403, '{}') end
     TriggerClientEvent('txcl:setAdmin', tonumber(id), false, false, reason)
     TriggerEvent('txAdmin:events:adminAuth', {netid = tonumber(id), isAdmin = false})
 end
@@ -34,7 +39,8 @@ local function authenticate(id)
     if not src or not DoesPlayerExist(src) then return end
     if sessions[id] and sessions[id].checking then return end
     if failed[id] and GetGameTimer() - failed[id] < 15000 then return end
-    local session = {checking = true, pending = 0}
+    local session = sessions[id] or {pending = {}}
+    session.checking = true
     sessions[id], TX_ADMINS[id] = session, nil
     local poll = request and request(src, 'GET', '/auth/self', '')
     if not poll then
@@ -116,17 +122,22 @@ RegisterNetEvent('txsv:webpipe:req', function(callback, method, path, _, body)
     end
     local session = sessions[id]
     if not session or not TX_ADMINS[id] then return respond(403, '{}') end
-    if session.pending >= 4 then return respond(429, '{}') end
+    if #session.pending >= 4 then return respond(429, '{}') end
     if type(method) ~= 'string' or type(path) ~= 'string' or type(body) ~= 'string' or #path > 500 then
         return respond(400, '{}')
     end
     local poll = request(src, method, path, body)
     if not poll then return respond(403, '{}') end
-    session.pending = session.pending + 1
+    table.insert(session.pending, respond)
     replyWhenReady(id, session, poll, function(status, data)
-        session.pending = session.pending - 1
+        for i, pending in ipairs(session.pending) do
+            if pending == respond then
+                table.remove(session.pending, i)
+                break
+            end
+        end
         respond(status, data)
-    end)
+    end, true)
 end)
 
 AddEventHandler('txsv:logger:menuEvent', function(src, action, allowed)
