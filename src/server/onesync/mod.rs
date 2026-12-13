@@ -195,16 +195,21 @@ impl OneSync {
         self.replication.take_slot_events(player)
     }
 
+    #[cfg(test)]
     pub(super) fn add_peer(&mut self, player: u16) {
         self.replication.add_peer(player);
+    }
+
+    pub(super) fn add_peer_at(&mut self, player: u16, slot: u16) {
+        self.replication.add_peer_at(player, slot);
     }
 
     pub(super) fn remove_peer(&mut self, player: u16) {
         let transfers = self.replication.remove_peer(player);
         self.replication.names.remove(&player);
         let mut objects = self.objects.lock().expect("OneSync object ID lock");
-        for (vehicle, owner) in transfers {
-            objects.transfer(vehicle, player, owner);
+        for (entity, owner) in transfers {
+            objects.transfer(entity, player, owner);
         }
         objects.remove_player(player);
         drop(objects);
