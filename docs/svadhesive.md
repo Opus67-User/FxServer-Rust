@@ -130,10 +130,10 @@ event continues to other listeners. The Rust host retains the DLL and
 disconnects its own registration on shutdown. Factory-only mode does
 not subscribe.
 
-| Windows build | Rust listener registration ID | Notifications during Rust startup and shutdown | Isolated test deliveries |
-| --- | ---: | ---: | ---: |
-| 38781 | 44 | 0 | 1 |
-| 38790 | 45 | 0 | 1 |
+| Windows build | Rust listener registration ID | Notifications during Rust startup and shutdown |
+| --- | ---: | ---: |
+| 38781 | 44 | 0 |
+| 38790 | 45 | 0 |
 
 These are zero-based registration IDs, not client or entitlement counts.
 In a separate measurement, temporary observer registrations immediately
@@ -147,10 +147,22 @@ To repeat the delivery control in an x64 MSVC developer shell, run
 with 38790. The probe checks the two DLL hashes and copies only CoreRT
 and citizen-server-instance into a temporary directory. Mixed versions
 are rejected. In that separate process the event must be empty and the
-game implementation and svadhesive must be absent. The test subscribes
-one Rust callback, signals it with a null payload, disconnects, and
-signals the empty event again. No server instance, license, player or
-asset is involved. The production bridge never emits a synthetic event.
+game implementation and svadhesive must be absent. The test uses only
+its own listeners and a null payload. It registers a C++ listener and
+the Rust observer at order 0, then another C++ listener at 50.
+Both builds produced the following results on the exported event.
+
+| Test condition | Event result | Listeners reached, in order |
+| --- | --- | --- |
+| Stop at −1 | false | Stop |
+| Stop at 1 | false | First, Rust, stop |
+| No stop | true | First, Rust, last |
+| All disconnected | true | None |
+
+Returning false ends the entire dispatch. The [event loop](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/shared/EventCore.h#L395)
+offers no way to skip one listener and resume with the next. These orders
+are test inputs. The probe makes no assumption about svadhesive's listener
+priorities. The production bridge never emits a synthetic event.
 
 The subscription is one-way. Calling the populated event would require
 a valid native server instance and would also execute the native game
@@ -160,6 +172,26 @@ The registration ID returned by `Connect` is used for disconnection.
 It supplies neither a callable function nor a component identity. The
 three observed registrations do not establish three independent APIs
 for licensing, anti-cheat and escrow.
+
+### Can the host omit the game implementation?
+
+With `CFX_COMPONENT_DIR` set to each original Windows directory, run
+`cargo test --locked svadhesive_requires_server_impl_without_server_main -- --ignored`.
+This test reads the verified manifests as data. Both 38781 and 38790
+omit the manual `citizen:server:main` from the automatic plan but declare
+`citizen:server:impl` as a direct dependency of `svadhesive`. Removing the
+implementation from the in-memory catalog breaks dependency resolution.
+The files on disk stay intact.
+
+The [implementation's order 0 listener](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp#L1357)
+calls [NewGameServer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp#L1226)
+unconditionally when reached. An empty main-instance count alone cannot
+exclude this in-process object. Supplying a custom instance like the
+[upstream test fixture](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/tests/server/ServerInstance.cpp)
+would still use the same static event. The [resource listener at 50](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp#L842)
+uses the game server's tick directly. The [monitor](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-monitor/src/MonitorInstance.cpp#L265)
+sets up its own resource manager without dispatching this event.
+Neither path provides a separate service activation API.
 
 **Service activation is still open.** An isolated probe also created the
 manual `citizen:server:main` component with empty arguments on both builds.
@@ -174,7 +206,8 @@ the protected ped stayed out of `info.json`. The Rust startup guard stopped
 these resources before any provider entitlement request.
 
 On 2026-12-13 both debug and release builds passed 403 standard tests
-each with 62 ignored. Both opt-in tests passed for each build and profile.
+each with 63 ignored. The manifest test and both opt-in launch tests
+passed separately for each build and profile.
 For each of those four combinations the live Rust process returned HTTP
 200 for `info.json` with the plain script active and exited with code 0.
 The isolated runtime directory contained only one executable, the Rust
@@ -193,7 +226,7 @@ CFG selected a separate fixture directory on both builds, including after
 `refresh`. Neither the main stock executable nor a real license key was
 used for these checks.
 
-To repeat both opt-in tests from the checkout, set `CFX_COMPONENT_DIR` to
+To repeat both opt-in launch tests from the checkout, set `CFX_COMPONENT_DIR` to
 one extracted artifact directory and run
 `cargo test --locked --test component_loader -- --ignored`. Repeat with
 `--release` before the test separator. The initialization test copies the

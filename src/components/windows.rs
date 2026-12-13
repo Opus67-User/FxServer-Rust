@@ -221,6 +221,12 @@ impl Artifact {
         result
     }
 
+    fn catalog(&self) -> Result<Vec<Component>> {
+        let names: Vec<String> =
+            serde_json::from_slice(&fs::read(self.root.join("components.json"))?)?;
+        names.iter().map(|name| self.manifest(name)).collect()
+    }
+
     fn create(&self, name: &str) -> Result<NonNull<c_void>> {
         let module = self.library(name, EXECUTABLE_LIBRARY)?;
         let factory = unsafe { GetProcAddress(module, c"CreateComponent".as_ptr().cast()) }
@@ -340,12 +346,7 @@ pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponen
             .verify_mono()
             .context("expected original citizen/clr2 beside the Rust executable")?;
     }
-    let names: Vec<String> =
-        serde_json::from_slice(&fs::read(artifact.root.join("components.json"))?)?;
-    let components = names
-        .iter()
-        .map(|name| artifact.manifest(name))
-        .collect::<Result<Vec<_>>>()?;
+    let components = artifact.catalog()?;
     super::require_manual_server(&components)?;
     let order = plan(&components, "svadhesive")?;
     ensure!(
@@ -379,4 +380,35 @@ pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponen
         _instances: instances,
         _artifact: artifact,
     })
+}
+
+#[test]
+#[ignore = "requires an original Windows CFX_COMPONENT_DIR"]
+fn svadhesive_requires_server_impl_without_server_main() -> Result<()> {
+    let directory = std::env::var_os("CFX_COMPONENT_DIR").context("missing CFX_COMPONENT_DIR")?;
+    let artifact = Artifact::verify(Path::new(&directory))?;
+    let mut catalog = artifact.catalog()?;
+    super::require_manual_server(&catalog)?;
+    let order = plan(&catalog, "svadhesive")?;
+    assert!(!order.contains(&"citizen:server:main"));
+    assert!(order.contains(&"citizen:server:impl"));
+    assert_eq!(order.last(), Some(&"svadhesive"));
+    let adhesive = catalog
+        .iter()
+        .find(|item| item.manifest.name == "svadhesive")
+        .context("missing svadhesive")?;
+    assert!(
+        adhesive
+            .manifest
+            .dependencies
+            .iter()
+            .any(|name| name == "citizen:server:impl")
+    );
+    catalog.retain(|item| item.manifest.name != "citizen:server:impl");
+    let error = plan(&catalog, "svadhesive").unwrap_err();
+    assert!(
+        error.to_string().contains("needs citizen:server:impl"),
+        "{error}"
+    );
+    Ok(())
 }

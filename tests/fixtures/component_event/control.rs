@@ -11,13 +11,21 @@ unsafe extern "system" {
 }
 
 unsafe extern "C" {
-    fn test_native_event(module: usize, observer: extern "C" fn()) -> bool;
+    fn test_native_event(
+        module: usize,
+        observer: extern "C" fn(),
+        count: extern "C" fn() -> usize,
+    ) -> bool;
 }
 
 static RECEIVED: AtomicUsize = AtomicUsize::new(0);
 
 extern "C" fn receive() {
     RECEIVED.fetch_add(1, Ordering::Relaxed);
+}
+
+extern "C" fn count() -> usize {
+    RECEIVED.load(Ordering::Relaxed)
 }
 
 fn load(name: &str) -> io::Result<usize> {
@@ -34,8 +42,10 @@ fn main() -> io::Result<()> {
     assert_ne!(unsafe { SetDefaultDllDirectories(0xa00) }, 0);
     load("CoreRT.dll")?;
     let module = load("citizen-server-instance.dll")?;
-    assert!(unsafe { test_native_event(module, receive) });
-    assert_eq!(RECEIVED.load(Ordering::Relaxed), 1);
-    println!("Native OnServerCreate delivered once and unsubscribed");
+    assert!(unsafe { test_native_event(module, receive, count) });
+    assert_eq!(count(), 2);
+    println!(
+        "Native OnServerCreate passed early stop, partial delivery, full delivery and disconnect"
+    );
     Ok(())
 }
