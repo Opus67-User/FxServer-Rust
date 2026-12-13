@@ -94,6 +94,7 @@ impl ScriptRuntime {
         server_events: Option<mpsc::Sender<ServerEvent>>,
         world: Option<ScriptWorld>,
     ) -> Result<Self> {
+        super::trusted_builds::run(catalog, config)?;
         let (outbound_reply, outbound_replies) = mpsc::unbounded_channel();
         let registry = Rc::new(ScriptResources::new(
             catalog,

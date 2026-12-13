@@ -518,6 +518,14 @@ impl StartupState {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct TrustedBuild {
+    pub(crate) directory: PathBuf,
+    pub(crate) system_resources: PathBuf,
+    pub(crate) configs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ManagedConfig {
     pub(crate) host: PathBuf,
     pub(crate) assemblies: BTreeMap<String, String>,
@@ -560,6 +568,7 @@ pub(crate) struct ServerConfig {
     pub(crate) resources_dir: PathBuf,
     pub(crate) system_resources_dir: Option<PathBuf>,
     pub(crate) managed: Option<ManagedConfig>,
+    pub(crate) trusted_builds: BTreeMap<String, TrustedBuild>,
     pub(crate) watchdog: WatchdogSettings,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
@@ -646,6 +655,7 @@ impl Default for ServerConfig {
             resources_dir: PathBuf::from("resources"),
             system_resources_dir: None,
             managed: None,
+            trusted_builds: BTreeMap::new(),
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
             json_decode_bytes: BTreeMap::new(),

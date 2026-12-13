@@ -269,8 +269,38 @@ if ($LASTEXITCODE) { throw 'Build failed' }
 The [prebuild command](../tools/build_resource.cjs) verifies five pinned
 files then runs the upstream builders outside the server. Configurations,
 build scripts and packages execute with host permissions. Only run
-trusted inputs. Use independent build caches. An in-server Rust resource
-start does not perform this external step.
+trusted inputs. Use independent build caches.
+
+Rust can now run the same builder automatically at server startup.
+The following example assumes a writable isolated server data directory.
+Use absolute paths to reviewed copies of the entire project and toolchain.
+
+```toml
+node_executable = 'D:\tools\node.exe'
+start_resources = ['build_demo']
+
+[trusted_builds.build_demo]
+directory = 'D:\server-data\resources\build_demo'
+system_resources = 'D:\artifact\citizen\system_resources'
+configs = ['webpack.config.js']
+```
+
+Each configured project builds once after discovery and before the first
+script starts. The directory must match the discovered resource beneath
+`resources_dir`, and the ordered configuration list must match the manifest.
+The server rejects redirected paths and passes only system, executable
+search and temporary directory settings to the child. Review dependencies
+and their install scripts as well as the configuration. The five pins
+cover the builder inputs only. Keep these trees out of untrusted write
+paths. An ordinary manifest, live refresh or console restart cannot
+authorize another build. Restart the server to rebuild.
+
+With the same 38781 builders, the integrated startup replay produced
+three archives byte-identical to the stock captures below, including
+the preserved output timestamp on the second run. The downloaded SHA-1
+matched the advertisement. Both an unapproved configuration name and
+the invalid JavaScript stopped Rust before the resource ran. The repaired
+entry started with DEMO_73. The table describes the earlier manual run.
 
 | Input | Both runs | SHA-256 of the 10,240-byte resource.rpf |
 | --- | --- | --- |
