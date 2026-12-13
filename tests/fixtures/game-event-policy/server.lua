@@ -33,3 +33,20 @@ AddEventHandler('respawnPlayerPedReply', function(sender, event)
     if event.respawnFailedResult then CancelEvent() end
     TriggerClientEvent('game_event_policy:respawn', tonumber(sender), sender, tostring(event.respawnFailedResult))
 end)
+
+AddEventHandler('givePedScriptedTaskEvent', function(sender, event)
+    if event.taskId == 1023 then CancelEvent() end
+    TriggerClientEvent('game_event_policy:extra', tonumber(sender), sender, ('%d,%d'):format(event.entityNetId, event.taskId))
+end)
+
+AddEventHandler('ptFxEvent', function(sender, event)
+    if event.isOnEntity then CancelEvent() end
+    local fields = {}
+    for _, key in ipairs({'effectHash', 'assetHash', 'posX', 'posY', 'posZ', 'offsetX', 'offsetY', 'offsetZ',
+        'rotX', 'rotY', 'rotZ', 'scale', 'axisBitset', 'isOnEntity', 'entityNetId', 'f109', 'f92', 'f110',
+        'f105', 'f106', 'f107', 'f111', 'f100'}) do
+        local value = event[key]
+        fields[#fields + 1] = math.type(value) == 'float' and ('%.5f'):format(value) or tostring(value)
+    end
+    TriggerClientEvent('game_event_policy:extra', tonumber(sender), sender, table.concat(fields, ','))
+end)

@@ -14,6 +14,11 @@ Citizen.CreateThread(function()
     local car = CreateVehicleServerSetter(GetHashKey("adder"), "automobile", 10.0, 10.0, 20.0, 0.0)
     probe("created", car)
     DeleteEntity(car)
+    local deadline = GetGameTimer() + 100
+    for _ = 1, 150000 do
+        if not DoesEntityExist(car) or GetGameTimer() >= deadline then break end
+    end
+    assert(not DoesEntityExist(car), "replication did not process deletion before the deadline")
     probe("pending", car)
     print("ENTITY-RELEASE|ready")
 end)

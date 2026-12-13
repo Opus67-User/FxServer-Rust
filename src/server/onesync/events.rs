@@ -1,3 +1,4 @@
+mod particles;
 mod scene;
 
 use serde::Serialize;
@@ -10,6 +11,8 @@ use scene::SceneEvent;
 pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
 
 const VEHICLE_COMPONENT_CONTROL: &str = "VEHICLE_COMPONENT_CONTROL_EVENT";
+const PED_TASK: &str = "GIVE_PED_SCRIPTED_TASK_EVENT";
+const PARTICLES: &str = "NETWORK_PTFX_EVENT";
 const RESPAWN: &str = "RESPAWN_PLAYER_PED_EVENT";
 const CLEAR_PED_TASKS: &str = "NETWORK_CLEAR_PED_TASKS_EVENT";
 
@@ -20,7 +23,7 @@ pub(in crate::server) struct GameEvent<'a> {
     pub(super) vehicle: Option<u16>,
     vehicle_control: Option<VehicleControl>,
     clear_ped_tasks: Option<ClearPedTasks>,
-    respawn: Option<Respawn>,
+    extra: Option<ExtraEvent>,
     scene: Option<SceneEvent>,
 }
 
@@ -46,6 +49,8 @@ impl<'a> GameEvent<'a> {
             VEHICLE_COMPONENT_CONTROL,
             CLEAR_PED_TASKS,
             RESPAWN,
+            PED_TASK,
+            PARTICLES,
             "NETWORK_PLAY_SOUND_EVENT",
             "REQUEST_PHONE_EXPLOSION_EVENT",
             "SCRIPT_ENTITY_STATE_CHANGE_EVENT",
@@ -96,10 +101,24 @@ impl<'a> GameEvent<'a> {
             vehicle,
             vehicle_control,
             clear_ped_tasks,
-            respawn: if name == RESPAWN {
-                Some(Respawn::read(is_reply != 0, data, object_id_bits)?)
-            } else {
-                None
+            extra: match (name, is_reply) {
+                (RESPAWN, _) => Some(ExtraEvent::Respawn(Respawn::read(
+                    is_reply != 0,
+                    data,
+                    object_id_bits,
+                )?)),
+                (PED_TASK, 0) => {
+                    let mut bits = BitReader::new(data);
+                    Some(ExtraEvent::PedTask {
+                        entity_net_id: bits.read(16)? as u16,
+                        task_id: bits.read(10)? as u16,
+                    })
+                }
+                (PARTICLES, 0) => Some(ExtraEvent::Particles(particles::Effect::read(
+                    data,
+                    object_id_bits,
+                )?)),
+                _ => None,
             },
             scene,
         })
@@ -136,15 +155,17 @@ impl<'a> GameEvent<'a> {
         if let Some(scene) = &self.scene {
             return Some(scene.lua_callback(&sender.to_string()));
         }
-        if let Some(respawn) = &self.respawn {
-            let name: &[u8] = match respawn {
-                Respawn::Request(_) => b"respawnPlayerPedEvent",
-                Respawn::Reply { .. } => b"respawnPlayerPedReply",
+        if let Some(event) = &self.extra {
+            let name: &[u8] = match event {
+                ExtraEvent::Respawn(Respawn::Request(_)) => b"respawnPlayerPedEvent",
+                ExtraEvent::Respawn(Respawn::Reply { .. }) => b"respawnPlayerPedReply",
+                ExtraEvent::PedTask { .. } => b"givePedScriptedTaskEvent",
+                ExtraEvent::Particles(_) => b"ptFxEvent",
             };
             return Some((
                 name,
-                rmp_serde::to_vec_named(&(sender.to_string(), respawn))
-                    .expect("serializable respawn event"),
+                rmp_serde::to_vec_named(&(sender.to_string(), event))
+                    .expect("serializable game event"),
             ));
         }
         if let Some(clear) = &self.clear_ped_tasks {
@@ -195,6 +216,19 @@ fn signed_float(bits: &mut BitReader<'_>, width: usize, scale: f32) -> Option<f3
     } else {
         value
     })
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ExtraEvent {
+    Respawn(Respawn),
+    PedTask {
+        #[serde(rename = "entityNetId")]
+        entity_net_id: u16,
+        #[serde(rename = "taskId")]
+        task_id: u16,
+    },
+    Particles(particles::Effect),
 }
 
 #[derive(Serialize)]

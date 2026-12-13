@@ -4,7 +4,7 @@ ENTITY-RELEASE|zero.int|number=0
 ENTITY-RELEASE|created.named|boolean=false
 ENTITY-RELEASE|created.hash|boolean=false
 ENTITY-RELEASE|created.int|number=0
-ENTITY-RELEASE|pending.named|boolean=false
+ENTITY-RELEASE|pending.named|number=1
 ENTITY-RELEASE|pending.hash|number=1
 ENTITY-RELEASE|pending.int|number=1
 ENTITY-RELEASE|ready

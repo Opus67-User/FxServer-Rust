@@ -252,6 +252,13 @@ responses. The live captures do not establish the one-second cutoff. The later
 
 ## Verification boundaries
 
+The 2026-12-13 event, RPC focus and deletion update passed 377 tests
+per profile with 55 ignored. NAK and ARQ each matched 984 records.
+Each width adds four game event rows and restores three release reads
+using the [pending phase](onesync-server-entities.md#entity-release-state-query).
+The [two-client creation check](onesync-transform-rpc.md#vehicle-and-object-creation-at-different-heights)
+and eight-vehicle phase trace ran separately.
+
 The original handoff revision passed 371 tests in each profile with
 55 ignored. The subsequent array, game event and state bag revision
 passed 376 per profile with 55 ignored. The expanded NAK and ARQ
