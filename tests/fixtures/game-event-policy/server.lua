@@ -19,3 +19,17 @@ AddEventHandler('clearPedTasksEvent', function(sender, event)
     end
     TriggerClientEvent('game_event_policy:clear', tonumber(sender), sender, event.pedId, event.immediately)
 end)
+
+AddEventHandler('respawnPlayerPedEvent', function(sender, event)
+    if event.f100 then CancelEvent() end
+    local values = {}
+    for _, key in ipairs({'posX', 'posY', 'posZ', 'f64', 'f70', 'f72', 'f92', 'f96', 'f97', 'f99', 'f100', 'f80', 'f84', 'f88'}) do
+        values[#values + 1] = tostring(event[key])
+    end
+    TriggerClientEvent('game_event_policy:respawn', tonumber(sender), sender, table.concat(values, ','))
+end)
+
+AddEventHandler('respawnPlayerPedReply', function(sender, event)
+    if event.respawnFailedResult then CancelEvent() end
+    TriggerClientEvent('game_event_policy:respawn', tonumber(sender), sender, tostring(event.respawnFailedResult))
+end)

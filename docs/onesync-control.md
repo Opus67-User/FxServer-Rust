@@ -252,9 +252,16 @@ responses. The live captures do not establish the one-second cutoff. The later
 
 ## Verification boundaries
 
-The debug and release suites each passed 371 tests with 55 ignored.
+The original handoff revision passed 371 tests in each profile with
+55 ignored. The subsequent array, game event and state bag revision
+passed 376 per profile with 55 ignored. The expanded NAK and ARQ
+replays each matched 970 records, including 15 array and 15 game-event
+records per width. The pending deletion name returned false on both.
+The two subsequent hash and integer checks still returned false and
+zero on Rust versus 1 and 1 in the saved capture. These three probes
+per width are outside the replay totals.
 The four-peer comparison is opt-in and ran separately.
-The 13-bit and 16-bit admitted-peer replays matched 956 records in
+The earlier 13-bit and 16-bit admitted-peer replays matched 956 records in
 each acknowledgment mode. Both runs reported the existing differences
 in three timing-sensitive pending-deletion getters at each width.
 Those getters are outside the 956 total. Reproduce with the pinned

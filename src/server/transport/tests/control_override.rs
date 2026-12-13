@@ -319,5 +319,61 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
             assert_eq!(&relay.data()[6..], &packet.data()[7..]);
         }
     }
+    for (index, (reply, cancel)) in [(false, false), (false, true), (true, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut fields = vec![
+            (19, 12345),
+            (19, (1 << 18) + 54321),
+            (19, 222222),
+            (32, 0xffff_fffe),
+            (sender.width, 4097),
+            (32, 23),
+            (32, 56),
+            (1, 1),
+            (1, 0),
+            (1, 1),
+            (1, u64::from(cancel)),
+        ];
+        if cancel {
+            fields.extend([(32, 88), (32, 33), (32, 0x8000_0000)]);
+        }
+        let payload = if reply {
+            packed_bits(&[(1, u64::from(cancel))])
+        } else {
+            packed_bits(&fields)
+        };
+        let packet = game_datagram(
+            &[1, receiver_id[0], receiver_id[1]],
+            "RESPAWN_PLAYER_PED_EVENT",
+            30 + index as u16,
+            reply,
+            &payload,
+        );
+        sender
+            .host
+            .peer_mut(sender.peer)
+            .send(DATA_CHANNEL, &packet)?;
+        sender.host.flush();
+        let (source, values): (String, String) = rmp_serde::from_slice(
+            &scene_notice(&mut sender.host, b"game_event_policy:respawn").await,
+        )?;
+        assert_eq!(source, sender.player.to_string());
+        let relay = tokio::time::timeout(
+            Duration::from_millis(if cancel { 350 } else { 2000 }),
+            next_kind(&mut receiver.host, packet_type(GAME_EVENT_MESSAGE)),
+        )
+        .await;
+        println!(
+            "GAME-EVENT-POLICY|respawn|{reply}|{values}|{}",
+            relay.is_ok()
+        );
+        assert_eq!(relay.is_ok(), !cancel);
+        if let Ok((_, relay)) = relay {
+            assert_eq!(&relay.data()[4..6], &sender.player.to_le_bytes());
+            assert_eq!(&relay.data()[6..], &packet.data()[7..]);
+        }
+    }
     Ok(())
 }

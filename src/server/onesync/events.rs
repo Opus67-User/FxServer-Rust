@@ -10,6 +10,7 @@ use scene::SceneEvent;
 pub(in crate::server) const MESSAGE: &str = "msgNetGameEventV2";
 
 const VEHICLE_COMPONENT_CONTROL: &str = "VEHICLE_COMPONENT_CONTROL_EVENT";
+const RESPAWN: &str = "RESPAWN_PLAYER_PED_EVENT";
 const CLEAR_PED_TASKS: &str = "NETWORK_CLEAR_PED_TASKS_EVENT";
 
 pub(in crate::server) struct GameEvent<'a> {
@@ -19,6 +20,7 @@ pub(in crate::server) struct GameEvent<'a> {
     pub(super) vehicle: Option<u16>,
     vehicle_control: Option<VehicleControl>,
     clear_ped_tasks: Option<ClearPedTasks>,
+    respawn: Option<Respawn>,
     scene: Option<SceneEvent>,
 }
 
@@ -43,6 +45,7 @@ impl<'a> GameEvent<'a> {
             "FIRE_EVENT",
             VEHICLE_COMPONENT_CONTROL,
             CLEAR_PED_TASKS,
+            RESPAWN,
             "NETWORK_PLAY_SOUND_EVENT",
             "REQUEST_PHONE_EXPLOSION_EVENT",
             "SCRIPT_ENTITY_STATE_CHANGE_EVENT",
@@ -93,6 +96,11 @@ impl<'a> GameEvent<'a> {
             vehicle,
             vehicle_control,
             clear_ped_tasks,
+            respawn: if name == RESPAWN {
+                Some(Respawn::read(is_reply != 0, data, object_id_bits)?)
+            } else {
+                None
+            },
             scene,
         })
     }
@@ -128,6 +136,17 @@ impl<'a> GameEvent<'a> {
         if let Some(scene) = &self.scene {
             return Some(scene.lua_callback(&sender.to_string()));
         }
+        if let Some(respawn) = &self.respawn {
+            let name: &[u8] = match respawn {
+                Respawn::Request(_) => b"respawnPlayerPedEvent",
+                Respawn::Reply { .. } => b"respawnPlayerPedReply",
+            };
+            return Some((
+                name,
+                rmp_serde::to_vec_named(&(sender.to_string(), respawn))
+                    .expect("serializable respawn event"),
+            ));
+        }
         if let Some(clear) = &self.clear_ped_tasks {
             return Some((
                 b"clearPedTasksEvent",
@@ -161,6 +180,83 @@ impl<'a> GameEvent<'a> {
 struct ClearPedTasks {
     ped_id: u16,
     immediately: bool,
+}
+
+fn unsigned_float(bits: &mut BitReader<'_>, width: usize, scale: f32) -> Option<f32> {
+    let value = bits.read(width)? as f32;
+    Some((value / ((1_u32 << width) - 1) as f32) * scale)
+}
+
+fn signed_float(bits: &mut BitReader<'_>, width: usize, scale: f32) -> Option<f32> {
+    let negative = bits.read(1)? != 0;
+    let value = unsigned_float(bits, width - 1, scale)?;
+    Some(if negative && value != 0.0 {
+        -value
+    } else {
+        value
+    })
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Respawn {
+    Request(RespawnRequest),
+    Reply {
+        #[serde(rename = "respawnFailedResult")]
+        failed: bool,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RespawnRequest {
+    pos_x: i32,
+    pos_y: i32,
+    pos_z: i32,
+    f64: i32,
+    f70: u16,
+    f72: i32,
+    f92: i32,
+    f96: bool,
+    f97: bool,
+    f99: bool,
+    f100: bool,
+    f80: i32,
+    f84: i32,
+    f88: i32,
+}
+
+impl Respawn {
+    fn read(reply: bool, data: &[u8], object_id_bits: usize) -> Option<Self> {
+        let mut bits = BitReader::new(data);
+        if reply {
+            return Some(Self::Reply {
+                failed: bits.read(1)? != 0,
+            });
+        }
+        let mut event = RespawnRequest {
+            pos_x: signed_float(&mut bits, 19, 27648.0)? as i32,
+            pos_y: signed_float(&mut bits, 19, 27648.0)? as i32,
+            pos_z: (unsigned_float(&mut bits, 19, 4416.0)? - 1700.0) as i32,
+            f64: bits.read(32)? as i32,
+            f70: bits.read(object_id_bits)? as u16,
+            f72: bits.read(32)? as i32,
+            f92: bits.read(32)? as i32,
+            f96: bits.read(1)? != 0,
+            f97: bits.read(1)? != 0,
+            f99: bits.read(1)? != 0,
+            f100: bits.read(1)? != 0,
+            f80: 0,
+            f84: 0,
+            f88: 0,
+        };
+        if event.f100 {
+            event.f80 = bits.read(32)? as i32;
+            event.f84 = bits.read(32)? as i32;
+            event.f88 = bits.read(32)? as i32;
+        }
+        Some(Self::Request(event))
+    }
 }
 
 enum VehicleControl {
@@ -235,6 +331,28 @@ impl VehicleControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn respawn_callbacks_preserve_reply_flags_and_require_complete_payloads() {
+        let mut bytes = vec![1, 7, 0];
+        bytes.extend(rage_hash(RESPAWN.bytes()).to_le_bytes());
+        bytes.extend([1, 0, 1]);
+        assert!(GameEvent::read(&bytes, 13, 3889).is_none());
+        bytes.push(128);
+        let reply = GameEvent::read(&bytes, 13, 3889).unwrap();
+        let (name, data) = reply.lua_callback(42).unwrap();
+        assert_eq!(name, b"respawnPlayerPedReply");
+        let (source, values): (String, std::collections::BTreeMap<String, bool>) =
+            rmp_serde::from_slice(&data).unwrap();
+        assert_eq!(source, "42");
+        assert!(values["respawnFailedResult"]);
+        bytes[9] = 0;
+        bytes.resize(10 + 22, 255);
+        assert!(GameEvent::read(&bytes, 16, 3889).is_none());
+        bytes.resize(10 + 34, 255);
+        let event = GameEvent::read(&bytes, 16, 3889).unwrap();
+        assert_eq!(event.lua_callback(42).unwrap().0, b"respawnPlayerPedEvent");
+    }
 
     #[test]
     fn keeps_v2_event_header_and_payload_and_checks_the_control_target() {

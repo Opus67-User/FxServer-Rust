@@ -45,7 +45,7 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 | Rust behavior | Local regression evidence |
 | --- | --- |
-| Two live Rust clients verified default event overflow and the state bag override. | [200 callbacks from the 540-event burst](docs/latent-resource-events.md#live-queue-retest) and [10 of 100 state writes](docs/onesync-lua-gameplay.md#live-state-bag-limit-override) |
+| Two live Rust clients verified default event overflow and the state bag override. | [200 callbacks from the 540-event burst](docs/latent-resource-events.md#live-queue-retest) and [historical state write count and corrected behavior](docs/onesync-lua-gameplay.md#live-state-bag-limit-override) |
 | Two live GTA V Legacy 3889 clients received virtual slot 128, observed each other and verified isolation and state after reentry. | [Rust results](docs/onesync-wire.md#live-rust-virtual-slot-check) and [stock mode evidence](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison) |
 | OneSync supports selectable positive acknowledgments for local replication. | [ARQ wire tests](docs/onesync-wire.md#local-arq-recovery) cover mode changes, retries, old reports and scope stability. [Acknowledgment evidence](docs/onesync-wire.md#local-nak-recovery) |
 | Local OneSync big mode assigns and reuses virtual slots per observer across distance and bucket transitions. | [Loopback admission and simulated replication](docs/onesync-wire.md#local-virtual-player-slots) cover 1,000 peers and 1,000 simulated players separately. [Mode evidence](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison) · [Admission reply](src/server/client.rs) |
@@ -221,6 +221,7 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Network events and OneSync
 
+- [x] Compare fixed-slot player bag initial and live values, startup burst limits and a late rate override against Windows 38781 with two GTA V Legacy clients. [Fixed slots](docs/onesync-lua-gameplay.md#fixed-slot-player-bag-visibility) and [Infinity](docs/onesync-lua-gameplay.md#live-state-bag-limit-override)
 - [x] Track the two additional used object IDs on stock after the four lockdown attempts and bucket changes. Compare vehicle lifetimes before attributing the difference to ID accounting. [Rectangle and object counts](docs/server-audit-comparisons.md#rectangle-and-object-counts) [Bucket return evidence](docs/onesync-control.md#returning-to-a-routing-bucket)
 
 - [x] Preserve the owner notification after early sync. Compare repeated object control, four admitted peers, stale transfer attempts and linked train disconnects. [Handoff evidence](docs/onesync-control.md#handoff-under-repeated-control-requests)
