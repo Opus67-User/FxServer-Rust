@@ -24,6 +24,7 @@ function openTransaction(ticket, query) {
 }
 let pending = 0;
 let sequence = 0;
+let connected = false;
 
 function start(source, connection) {
     let settings;
@@ -41,7 +42,7 @@ function start(source, connection) {
     const quiet = () => {};
     function status(message) {
         if (typeof message !== 'string') return;
-        if (message.includes('Database server connection established!')) console.error('OxMySQL connected');
+        if (message.includes('Database server connection established!')) connected = true;
         if (message.startsWith('^3Unable to establish a connection')) console.error('OxMySQL connection failed. Check the local port, database name and account grants.');
     }
     const context = vm.createContext({
@@ -167,6 +168,8 @@ lines.on('line', line => {
         api = start(...input);
         response = { database: true, commands: [], events: [], exports: ['isReady', 'awaitConnection', 'startTransaction', ...methods.keys()] };
     } else response = dispatch(api, input);
-    process.stdout.write(JSON.stringify(['ready', response, pending > 0]) + '\n');
+    const messages = connected ? [['info', 'OxMySQL connected']] : [];
+    connected = false;
+    process.stdout.write(JSON.stringify(['ready', response, pending > 0, messages]) + '\n');
 });
 lines.on('close', () => process.exit(0));
