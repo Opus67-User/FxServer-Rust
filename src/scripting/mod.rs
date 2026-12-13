@@ -51,6 +51,7 @@ pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
 
 struct StartedResource {
+    protected: RefCell<Option<crate::escrow::Asset>>,
     managed: RefCell<Option<managed::Host>>,
     active: Cell<bool>,
     name: String,
@@ -479,13 +480,11 @@ fn start_resource(
     Ok(lua)
 }
 
-fn require_unprotected_resource(resource: &ResourceDefinition) -> Result<()> {
+fn protected_resource(resource: &ResourceDefinition) -> Result<bool> {
     match std::fs::symlink_metadata(resource.root.join(".fxap")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error).context("could not check Asset Escrow metadata"),
-        Ok(_) => anyhow::bail!(
-            "Asset Escrow (.fxap) requires Cfx entitlement verification. The Rust host has no active svadhesive integration."
-        ),
+        Ok(_) => Ok(true),
     }
 }
 
@@ -512,8 +511,10 @@ fn startup_script_paths(
     let (_, target) = resources
         .find(target_name)
         .with_context(|| format!("referenced resource {target_name:?} was not found"))?;
-    require_unprotected_resource(&target.definition)
-        .with_context(|| format!("cannot import a script from {target_name}"))?;
+    ensure!(
+        !protected_resource(&target.definition)?,
+        "cannot import a script from {target_name}: Asset Escrow (.fxap) requires Cfx entitlement verification."
+    );
     Ok((target.definition.root.clone(), vec![path]))
 }
 

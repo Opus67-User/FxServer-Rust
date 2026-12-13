@@ -72,6 +72,44 @@ fn copy_runtime(source: &Path, destination: &Path) -> Result<()> {
 }
 
 #[test]
+fn escrow_refuses_unsafe_or_incomplete_startup_before_listening() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let executable = root.path().join("fxserver-rust.exe");
+    fs::copy(env!("CARGO_BIN_EXE_fxserver-rust"), &executable)?;
+    fs::create_dir(root.path().join("resources"))?;
+    for (cfg, expected) in [
+        ("", "expected a private sv_licenseKey"),
+        ("endpoint_add_tcp 0.0.0.0:0", "loopback"),
+        ("endpoint_add_udp 0.0.0.0:0", "loopback"),
+        (
+            "sv_licenseKey private_test_value",
+            "Cfx resource bootstrap failed",
+        ),
+    ] {
+        fs::write(root.path().join("server.cfg"), cfg)?;
+        let output = Command::new(&executable)
+            .current_dir(root.path())
+            .env_remove("CFX_BENCH_LICENSE_KEY")
+            .args(["--cfx-escrow", "+exec", "server.cfg"])
+            .output()?;
+        let console = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.status.success());
+        assert!(!console.contains("private_test_value"));
+        let expected = if cfg!(cfx_escrow_bridge) {
+            expected
+        } else {
+            "requires a Windows x64 build with the optional Cfx bridge"
+        };
+        assert!(console.contains(expected), "{console}");
+    }
+    Ok(())
+}
+
+#[test]
 fn component_modes_never_start_portable_setup_or_the_dashboard_host() -> Result<()> {
     let root = tempfile::tempdir()?;
     let executable = root.path().join("FXServer.exe");

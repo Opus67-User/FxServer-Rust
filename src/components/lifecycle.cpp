@@ -38,7 +38,16 @@ using GetLoader = void* (*)();
 using Initialize = void (*)(void*);
 using ForEach = void (*)(void*, const Visitor&);
 using Instances = const std::vector<Handle<Component>>& (*)(ComponentData*);
-using Accept = bool (*)(void*, const char*, size_t);
+enum class Action : unsigned char { Reject, Initialize, Skip };
+using Accept = Action (*)(void*, const char*, size_t, void*);
+}
+
+extern "C" bool cfx_activate(void* component) noexcept {
+    try {
+        return component && static_cast<Component*>(component)->Initialize();
+    } catch (...) {
+        return false;
+    }
 }
 
 extern "C" bool cfx_initialize(HMODULE core, void* state, Accept accept,
@@ -64,7 +73,12 @@ extern "C" bool cfx_initialize(HMODULE core, void* state, Accept accept,
             }
             auto name = item.value->GetName();
             for (const auto& instance : instances(item.value)) {
-                if (!instance.value || !accept(state, name.data(), name.size()) || !instance.value->Initialize()) {
+                if (!instance.value) {
+                    ok = false;
+                    return;
+                }
+                auto action = accept(state, name.data(), name.size(), instance.value);
+                if (action == Action::Reject || (action == Action::Initialize && !instance.value->Initialize())) {
                     ok = false;
                     return;
                 }

@@ -4,6 +4,7 @@
 ))]
 mod components;
 mod config;
+mod escrow;
 mod hash;
 mod metrics;
 mod portable;
@@ -20,17 +21,28 @@ use anyhow::Result;
 
 use crate::config::ServerConfig;
 
-const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init] [CONFIG_PATH] [+exec server.cfg] [+set NAME VALUE]...\nWithout arguments, loads server.toml.\n--cfx-components loads verified Windows x64 component factories only.\n--cfx-init initializes the verified components beside the Rust executable through CoreRT.\nBoth component modes run the Rust game host directly and skip portable setup and txAdmin.\nNeither mode activates license checks, anti-cheat or Asset Escrow.";
+const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init | --cfx-escrow] [CONFIG_PATH] [+exec server.cfg] [+set NAME VALUE]...\nWithout arguments, loads server.toml.\n--cfx-components loads verified Windows x64 component factories only.\n--cfx-init initializes the verified components beside the Rust executable through CoreRT.\nThese two modes leave licensing, anti-cheat and Asset Escrow inactive.\n--cfx-escrow uses the optional Windows bridge for licensing, signed admission and client assets on loopback.\nAll component modes run the Rust game host directly and skip portable setup and txAdmin.";
 static SERVER_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn main() -> Result<()> {
     LazyLock::force(&SERVER_START);
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if matches!(args.as_slice(), [flag] if flag == "--cfx-escrow-worker") {
+        return components::windows::worker();
+    }
     if matches!(args.as_slice(), [arg] if arg == "-h" || arg == "--help") {
         println!("{USAGE}");
         #[cfg(windows)]
         println!("-fxdk PIPE_SUFFIX starts the loopback FxDK resource controller.");
         return Ok(());
+    }
+
+    if let [flag, tail @ ..] = args.as_slice()
+        && flag == "--cfx-escrow"
+    {
+        let config = escrow::configure(tail)?;
+        return run(config, None);
     }
 
     #[cfg(windows)]

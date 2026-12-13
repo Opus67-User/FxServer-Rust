@@ -165,6 +165,7 @@ impl ConsoleInput {
 enum Command {
     Exec(String),
     Database(String),
+    License(zeroize::Zeroizing<String>),
     Action(StartupCommand),
 }
 
@@ -175,10 +176,16 @@ struct ConfigFile {
 
 type Files = HashMap<String, Option<ConfigFile>>;
 
-pub(super) fn configure(
+#[cfg(test)]
+fn configure(config: &mut ServerConfig, arguments: &[OsString], root: &Path) -> Result<()> {
+    configure_with_license(config, arguments, root, None)
+}
+
+pub(super) fn configure_with_license(
     config: &mut ServerConfig,
     arguments: &[OsString],
     root: &Path,
+    mut license: Option<&mut zeroize::Zeroizing<String>>,
 ) -> Result<()> {
     let tokens: Vec<_> = arguments
         .iter()
@@ -208,7 +215,11 @@ pub(super) fn configure(
             continue;
         };
         if let Some(count) = license_arguments(command, remaining) {
-            commands.push(license_notice());
+            ensure!(
+                license.is_none(),
+                "use an executed private CFG or CFX_BENCH_LICENSE_KEY for the Cfx license"
+            );
+            commands.push(Command::License(remaining[count - 1].to_owned().into()));
             remaining = &remaining[count..];
             continue;
         }
@@ -268,6 +279,7 @@ pub(super) fn configure(
         &mut remaining,
         &mut replay,
         &mut config.database_url,
+        &mut license,
     )?;
     early_pass(config, &commands, &files, &mut known);
     for action in &replay {
@@ -424,7 +436,7 @@ fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
     fn exec_names(commands: &[Command]) -> impl Iterator<Item = &String> {
         commands.iter().filter_map(|command| match command {
             Command::Exec(name) => Some(name),
-            Command::Action(_) | Command::Database(_) => None,
+            Command::Action(_) | Command::Database(_) | Command::License(_) => None,
         })
     }
 
@@ -500,12 +512,17 @@ fn expand<'a>(
     remaining: &mut usize,
     replay: &mut Vec<StartupCommand>,
     database: &mut super::DatabaseUrl,
+    license: &mut Option<&mut zeroize::Zeroizing<String>>,
 ) -> Result<()> {
     for command in commands {
         ensure!(*remaining > 0, "startup command limit exceeded");
         *remaining -= 1;
         match command {
             Command::Database(url) => database.0 = Some(url.clone()),
+            Command::License(value) => match license {
+                Some(key) => **key = value.clone(),
+                None => replay.push(license_notice()),
+            },
             Command::Action(action) => replay.push(action.clone()),
             Command::Exec(name) => {
                 let Some(file) = &files[name] else {
@@ -521,7 +538,15 @@ fn expand<'a>(
                 );
                 ensure!(!stack.contains(&file.path.as_path()), "cyclic exec: {name}");
                 stack.push(&file.path);
-                expand(&file.commands, files, stack, remaining, replay, database)?;
+                expand(
+                    &file.commands,
+                    files,
+                    stack,
+                    remaining,
+                    replay,
+                    database,
+                    license,
+                )?;
                 stack.pop();
             }
         }
@@ -541,16 +566,16 @@ fn license_arguments(name: &str, args: &[&str]) -> Option<usize> {
     (args.len() >= count && key.eq_ignore_ascii_case("sv_licenseKey")).then_some(count)
 }
 
-fn license_notice() -> Command {
-    Command::Action(StartupCommand::Notice {
+fn license_notice() -> StartupCommand {
+    StartupCommand::Notice {
         message: "sv_licenseKey ignored: svadhesive is not active in Rust. No Cfx server license authentication, Adhesive anti-cheat or Asset Escrow verification.".into(),
         early: false,
-    })
+    }
 }
 
 fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command> {
-    if license_arguments(name, args).is_some() {
-        return Some(license_notice());
+    if let Some(count) = license_arguments(name, args) {
+        return Some(Command::License(args[count - 1].to_owned().into()));
     }
     let lower = name.to_ascii_lowercase();
     if let ("set", [key, url]) = (lower.as_str(), args)
@@ -828,6 +853,40 @@ mod tests {
         assert_eq!(config.convars["sv_master1"], "");
         assert_eq!(config.convars["sv_registermulticastdns"], "false");
         assert!(!format!("{config:?}").contains("private-dsn"));
+        Ok(())
+    }
+
+    #[test]
+    fn escrow_uses_only_the_last_private_cfg_license_without_replay() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join("server.cfg"),
+            "sets SV_LICENSEKEY ignored_private_fixture\nexec inner.cfg\n",
+        )?;
+        fs::write(
+            root.path().join("inner.cfg"),
+            "sv_licenseKey \"last_private_fixture\"\nset sample ok\n",
+        )?;
+        let mut config = ServerConfig::default();
+        let mut key = zeroize::Zeroizing::new(String::new());
+        configure_with_license(
+            &mut config,
+            &["+exec", "server.cfg"].map(OsString::from),
+            root.path(),
+            Some(&mut key),
+        )?;
+        assert_eq!(key.as_str(), "last_private_fixture");
+        assert!(!format!("{config:?}").contains("private_fixture"));
+        assert!(!config.startup_convars().contains_key("sv_licensekey"));
+        for args in [
+            vec!["+set", "SV_LICENSEKEY", "+private_fixture"],
+            vec!["+sv_licenseKey", "private_fixture"],
+        ] {
+            let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            let error = configure_with_license(&mut config, &args, root.path(), Some(&mut key))
+                .expect_err("credentials in process arguments should be rejected");
+            assert!(!format!("{error:#}").contains("private_fixture"));
+        }
         Ok(())
     }
 
