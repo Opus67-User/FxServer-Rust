@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -12,6 +13,9 @@ const REVISION: &str = "bb4991a608977650e59c647961dcf39d7ea98599";
 const BASE_HASH: &str = "5f1b6d1196577e1678255b98eb3701ce17acec6e11fb2730166cefebf7809b33";
 const HOST_HASH: &str = "6fef8c145dfc190dbd5e7ec1d6c87921d45763afec8830276b69f98ea2ab0172";
 const ARCHIVE_HASH: &str = "f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624";
+const WMIC_URL: &str =
+    "https://download.microsoft.com/download/1f01d660-d821-49b3-b247-7bc2fe9f4561/wmic_dlc.zip";
+const WMIC_HASH: &str = "6b968f0ae8fbb166e7bbf28544099cc002c03c9138de3e25b7c02dc2853b1009";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -44,6 +48,8 @@ fn download(url: &str, path: &Path) -> Result<()> {
         .args([
             "-q",
             "--fail",
+            "--silent",
+            "--show-error",
             "--location",
             "--proto",
             "=https",
@@ -78,6 +84,61 @@ fn unpack(url: &str, hash: &str, target: &Path) -> Result<()> {
         "Extraction failed. Use Windows 11 with ZIP and 7z support."
     );
     Ok(())
+}
+
+fn powershell_encoded(script: &str) -> String {
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    STANDARD.encode(utf16)
+}
+
+fn ensure_wmic(wmic: &Path) -> Result<()> {
+    if wmic.is_file() {
+        return Ok(());
+    }
+
+    let temp = tempfile::tempdir()?;
+    let archive = temp.path().join("wmic_dlc.zip");
+    download(WMIC_URL, &archive)?;
+    ensure!(
+        digest(&archive)? == WMIC_HASH,
+        "WMIC archive SHA-256 mismatch"
+    );
+
+    let archive = archive
+        .to_str()
+        .context("Invalid path to the downloaded WMIC archive")?
+        .replace('\'', "''");
+    let install = powershell_encoded(&format!(
+        "$sourceArchive = '{archive}'\n$expectedHash = '{WMIC_HASH}'\n{}",
+        include_str!("../../tools/portable/install-wmic.ps1")
+    ));
+    let elevate = powershell_encoded(&format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $ProgressPreference = 'SilentlyContinue'\n\
+         $system = [Environment]::GetFolderPath('System')\n\
+         $powershell = Join-Path $system 'WindowsPowerShell\\v1.0\\powershell.exe'\n\
+         $process = Start-Process -FilePath $powershell -WorkingDirectory $system \
+             -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {install}' \
+             -Verb RunAs -WindowStyle Hidden -Wait -PassThru\n\
+         exit $process.ExitCode"
+    ));
+    println!("WMIC is missing. Windows may ask for administrator approval to install it.");
+    let status = system("WindowsPowerShell/v1.0/powershell.exe")?
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &elevate])
+        .status()
+        .context("Cannot start the WMIC installer")?;
+    ensure!(status.success(), "WMIC installation exited with {status}");
+    ensure!(
+        wmic.is_file(),
+        "WMIC executable is still missing after installation"
+    );
+    println!("WMIC is installed.");
+    Ok(())
+}
+
+fn prepare_wmic() -> Result<()> {
+    let command = system("wbem/wmic.exe")?;
+    ensure_wmic(Path::new(command.get_program()))
 }
 
 fn install(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -313,6 +374,11 @@ fn dashboard(root: &Path, port: u16) -> Result<()> {
         });
         install(&config, &serde_json::to_vec_pretty(&settings)?)?;
     }
+    if let Err(error) = prepare_wmic() {
+        println!(
+            "WMIC setup did not complete. Starting txAdmin with limited process statistics. {error:#}"
+        );
+    }
     println!("Open http://127.0.0.1:{port} to set up txAdmin.");
     let status = Command::new(host)
         .current_dir(runtime)
@@ -325,6 +391,10 @@ fn dashboard(root: &Path, port: u16) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let mode = env::args_os().nth(1);
+    if mode.as_deref() == Some("wmic".as_ref()) {
+        return prepare_wmic();
+    }
     let root = env::current_dir()?;
     ensure!(
         root.join("fxserver-rust.exe").is_file(),
@@ -333,7 +403,7 @@ fn main() -> Result<()> {
     dictionary(&root).context("Failed to prepare the OneSync dictionary")?;
     resources(&root).context("Failed to install base resources")?;
     node_runtime(&root).context("Failed to prepare the portable Node runtime")?;
-    if env::args_os().nth(1).as_deref() == Some("txadmin".as_ref()) {
+    if mode.as_deref() == Some("txadmin".as_ref()) {
         let port = env::args()
             .nth(2)
             .map(|value| value.parse::<u16>())
@@ -348,6 +418,16 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_download_for_an_existing_wmic_executable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("wmic.exe");
+        fs::write(&path, b"existing")?;
+        ensure_wmic(&path)?;
+        assert_eq!(fs::read(path)?, b"existing");
+        Ok(())
+    }
 
     #[test]
     fn refuses_corrupt_dictionary_and_preserves_user_files() -> Result<()> {
