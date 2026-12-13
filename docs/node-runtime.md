@@ -25,9 +25,10 @@ model are defense in depth. Only enable this for code you trust.
 
 Rust resolves explicit files, globs and explicit @resource/path references
 through the manifest loader and checks canonical paths against the provider
-root. Shared .js scripts run before server .js scripts in one context. Lua in
-the same resource runs separately after the JavaScript startup handshake.
-Startup fails if a JavaScript file cannot be loaded, the process fails, or the
+root. Shared `.js` scripts run before server `.js` scripts in one context.
+The regular Node host starts after Lua initialization in the same resource,
+so top-level JavaScript can call registered natives and Lua exports. Startup
+fails if a JavaScript file cannot be loaded, the process fails, or the
 handshake exceeds five seconds. Each JS source is limited to 4 MiB and the
 resource to 256 JavaScript files and 8 MiB total. Node gets a 64 MiB old-space
 limit and each VM invocation has a 500 ms timeout.
@@ -43,7 +44,7 @@ exit on its resource tick and stops the resource and dependants.
 
 Startup RegisterCommand calls install handlers through the owning Lua VM's
 command registry, including its access checks. During commands and ticks, JS
-can call its own resource's Lua exports, emit events to Lua, read or write
+can emit events to Lua, read or write
 Player(id).state properties, and call MumbleIsPlayerMuted or
 MumbleSetPlayerMuted. Values must be JSON-compatible. Only the first Lua
 export result is returned. Calls are synchronous. Each callback exchange
@@ -68,12 +69,55 @@ Startup onNet registrations use RegisterNetEvent in the same resource. The
 emitNet and IsPlayerAceAllowed bindings use the corresponding Lua handlers.
 No live network event comparison has been run. GetConvar and GetConvarInt
 read a startup snapshot of replicated convars available to this resource.
-GetResourceMetadata supports its own version at index zero.
-
-Other resource states appear as missing. Node socket access and general native dispatch are unsupported.
+`GetResourceMetadata` and `GetResourceState` can query other resources through
+the Lua registry. Node socket access remains restricted to its dedicated
+profiles.
 Explicit .mjs and .cjs server scripts fail startup. The [managed host](mono-runtime.md)
 handles classic DLLs independently. Client-only scripts do not require a
 server runtime.
+
+## Server natives and compiled TypeScript
+
+The general Node host installs named functions for implemented server natives
+with JSON-compatible arguments and results. Calls can run at startup, in
+commands and on ticks. For supported raw calls use `Citizen.invokeNative`
+with a numeric or hexadecimal string hash. `Citizen.invokeNativeByHash`
+accepts separate high and low 32-bit words. Result requests include integer,
+long, float, string, vector and object. Vector results become JavaScript
+arrays. Native errors reach the caller as JavaScript errors.
+
+The native bridge reuses the owning Lua resource's handlers and permissions.
+General native dispatch covers single results. Pointer arguments, native
+function references and binary payloads require dedicated adapters. The
+JavaScript convar getters continue to read the resource's replicated snapshot.
+The bridge excludes raw convar reads. `exports.resourceName.exportName(...)`
+uses the corresponding resource export and supports a synchronous,
+JSON-compatible result. Use `exports(name, handler)` to publish an export.
+
+Use the [official FiveM server typings](https://docs.fivem.net/docs/scripting-manual/runtimes/javascript/#typescript-support)
+from `@citizenfx/server` when compiling TypeScript. Set your resource manifest
+to the emitted `.js` entry point, for example `server_script 'dist/server.js'`.
+Use a CommonJS build when the source includes module imports.
+
+```js
+const model = GetHashKey('adder');
+const sameModel = Citizen.invokeNative('0x98eff6f1', 'adder', Citizen.resultAsInteger());
+const row = exports.ox_lib.dbFindOne('SELECT 41 + 1 AS answer');
+```
+
+For the SQLite example, add `dependency 'ox_lib'` to the resource manifest
+and follow the [ox_lib installation steps](txadmin.md#esx-with-ox_lib-in-preview-5).
+
+On 2026-12-13, an isolated Windows server with Node 26.13.1 started the
+original `ox_lib` 3.43.2 release and separately a copy of the local Aurum
+resource labeled 3.42.2. The latter uses the same server modules and schema.
+Its rebuilt entry module differs in build comments, and its reviewed bundle
+digest is checked independently. The JavaScript and TypeScript 6.0.3 probes
+each returned `42` through `ox_lib:dbFindOne`, and `GetAllObjects` returned an
+empty array on a tick. The JavaScript probe also verified named and hash native
+calls and a same-resource KVP round trip. The TypeScript probe type-checked
+against `@citizenfx/server` 2.0.38781-1 before execution. Both runs used new
+SQLite databases and loopback endpoints.
 
 ## Node version selection
 

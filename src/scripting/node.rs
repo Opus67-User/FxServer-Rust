@@ -11,7 +11,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{ResourceDefinition, ScriptResources, read_source, resolve_file, startup_script_paths};
+use super::{
+    ResourceDefinition, ScriptResources, natives, read_source, resolve_file, startup_script_paths,
+};
 
 use crate::config::{SharedStartupState, StartupState};
 use mlua::{Function, Lua};
@@ -23,6 +25,7 @@ pub(super) struct Host {
     initial: Option<Vec<u8>>,
     registrations: Option<String>,
     callbacks: Option<(Function, Function)>,
+    core: bool,
 }
 
 struct Pipe {
@@ -89,9 +92,12 @@ fn ox_lib_modules(root: &Path) -> Result<std::collections::BTreeMap<String, Stri
         modules.insert(format!("./{file}"), String::from_utf8(source)?);
     }
     ensure!(
-        script_digest(&bundle)
-            == "953af732d188b2d1095b0756e2799e5e52916f83bee04cdc8f32325d9b4b9d4f",
-        "Expected the original ox_lib 3.43.2 server modules"
+        matches!(
+            script_digest(&bundle).as_str(),
+            "953af732d188b2d1095b0756e2799e5e52916f83bee04cdc8f32325d9b4b9d4f"
+                | "0be8fa8815e2203f705762491c5090fd393e261be27a53786ea7dfe07498518d"
+        ),
+        "Expected a reviewed ox_lib server bundle"
     );
     let schema = resolve_file(root, &root.join("resource/db.sql"))?;
     let sql = read_source(&schema, "ox_lib schema", 64 * 1024)?;
@@ -274,7 +280,17 @@ pub(super) fn start(
             serde_json::to_vec(&(&scripts[0].1, url))?
         }
     } else {
-        serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version, modules))?
+        let native_names: Vec<_> = natives::node_bindings().collect();
+        serde_json::to_vec(&(
+            name,
+            scripts,
+            digest.is_some(),
+            convars,
+            version,
+            modules,
+            (),
+            native_names,
+        ))?
     };
     let runtime = runtime.context("missing node_executable")?;
     let selected = definition
@@ -354,6 +370,7 @@ pub(super) fn start(
         registrations: None,
         initial: None,
         callbacks: None,
+        core,
     };
     let mut stdin = host.child.stdin.take().context("missing Node input")?;
     let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
@@ -380,14 +397,14 @@ pub(super) fn start(
             }
         }
     })?;
-    if core || library {
-        host.initial = Some(input);
-    } else {
+    if database {
         host.registrations = Some(
             host.pipe
                 .exchange(input, None)
                 .context("Node failed during startup")?,
         );
+    } else {
+        host.initial = Some(input);
     }
     Ok(Some(host))
 }
@@ -443,7 +460,17 @@ impl Host {
         self.callbacks = Some(
             lua.load(include_str!("node.lua"))
                 .set_name("Node bridge")
-                .call((dispatch, self.registrations.as_deref()))?,
+                .call((dispatch, self.registrations.as_deref(), self.core, {
+                    let globals = lua.globals();
+                    let handlers = lua.create_table()?;
+                    for (hash, name, _) in natives::node_bindings() {
+                        if let Some(handler) = globals.raw_get::<Option<Function>>(name)? {
+                            handlers.raw_set(name, handler)?;
+                            handlers.raw_set(hash, true)?;
+                        }
+                    }
+                    handlers
+                }))?,
         );
         Ok(())
     }

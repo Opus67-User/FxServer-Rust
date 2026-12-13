@@ -174,7 +174,7 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, modules, convars, version, sources, connection] = JSON.parse(read());
+    const [name, scripts, modules, convars, version, sources, connection, natives = []] = JSON.parse(read());
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
     const context = vm.createContext({ resourceName: name }, {
@@ -186,14 +186,14 @@ async function main() {
     }
     context.bridge = bridge;
     context.pump = core;
-    context.settings = JSON.stringify([convars, version]);
+    context.settings = JSON.stringify([convars, version, natives]);
     run(`
         const host = ((invoke) => {
             delete globalThis.bridge;
             const keepAlive = pump;
             delete globalThis.pump;
             const commands = [];
-            const [convars, version] = JSON.parse(settings);
+            const [convars, version, natives] = JSON.parse(settings);
             delete globalThis.settings;
             const registeredExports = new Map();
             const network = [];
@@ -226,6 +226,18 @@ async function main() {
                 if (typeof result !== 'string') throw Error('Node bridge failure');
                 return parse(result);
             }
+            function callResult(...args) {
+                const result = call(...args);
+                if (Object.hasOwn(result, 'error')) throw Error(result.error);
+                return result.value;
+            }
+            const exports = new Proxy(register, {
+                get: (_, resource) => typeof resource === 'string' ? new Proxy(Object.create(null), {
+                    get: (_, key) => typeof key === 'string' && key !== 'then'
+                        ? (...args) => callResult('export', resource, key, args.length, args) ?? null
+                        : undefined
+                }) : undefined
+            });
             const path = { sep: String.fromCharCode(92), delimiter: ':' };
             for (const key of ['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse']) {
                 path[key] = (...args) => call('path', key, ...args);
@@ -269,10 +281,7 @@ async function main() {
                 global: globalThis,
                 GetConvar: (key, fallback) => Object.hasOwn(convars, key) ? convars[key] : fallback,
                 GetConvarInt: (key, fallback) => Object.hasOwn(convars, key) ? parseInt(convars[key], 10) || 0 : fallback,
-                GetResourceMetadata: (target, key, index) => target === name && key === 'version' && index === 0 ? version : null,
-                exports: Object.defineProperty(register, name, { value: new Proxy({}, {
-                    get: (_, key) => (...args) => call('export', key, ...args)
-                }) }),
+                exports,
                 MumbleIsPlayerMuted: id => call('muted', id),
                 MumbleSetPlayerMuted: (id, value) => call('mute', id, value),
                 Player: id => ({ state: new Proxy({}, {
@@ -284,7 +293,7 @@ async function main() {
                 console: { log, info: log, warn: log, error: log },
                 GetCurrentResourceName: () => name,
                 GetGameName: () => "fxserver",
-                GetResourceState: target => target === name ? state : 'missing',
+                GetResourceState: target => target === name ? state : callResult('native', 'GetResourceState', null, 1, [target]) ?? 'missing',
                 IsDuplicityVersion: () => true,
                 on, emit, AddEventHandler: on, TriggerEvent: emit,
                 onNet(event, fn) {
@@ -299,6 +308,45 @@ async function main() {
                 setTimeout: (fn, delay, ...args) => schedule(fn, delay, false, args),
                 clearTick: cancel, clearTimeout: cancel, clearInterval: cancel
             });
+            const hashes = new Set(natives.map(([hash]) => hash));
+            const markers = Object.create(null);
+            const citizen = Object.create(null);
+            for (const [suffix, mode] of Object.entries({
+                Integer: 'integer', Long: 'long', Float: 'float', String: 'string', Vector: 'vector', Object2: 'object'
+            })) {
+                const marker = Symbol(suffix);
+                markers[marker] = mode;
+                citizen['resultAs' + suffix] = () => marker;
+            }
+            const returnAnyway = Symbol('returnResultAnyway');
+            citizen.returnResultAnyway = () => returnAnyway;
+            citizen.invokeNative = (hash, ...args) => {
+                if (typeof hash === 'string' && !/^(?:0x)?[0-9a-f]{1,16}$/i.test(hash))
+                    throw Error('Invalid Node native hash');
+                if (typeof hash === 'string') hash = Number(hash.startsWith('0x') || hash.startsWith('0X') ? hash : '0x' + hash);
+                if (typeof hash === 'bigint') hash = Number(hash);
+                if (!Number.isSafeInteger(hash) || !hashes.has(hash)) throw Error('Unsupported Node native: ' + hash);
+                const values = [];
+                let result = null;
+                for (const arg of args) {
+                    if (arg === returnAnyway) continue;
+                    if (typeof arg === 'symbol' && Object.hasOwn(markers, arg)) result = markers[arg];
+                    else values.push(arg);
+                }
+                return callResult('native', hash, result, values.length, values);
+            };
+            citizen.invokeNativeByHash = (high, low, ...args) => {
+                if (!Number.isInteger(high) || !Number.isInteger(low)) throw Error('Invalid Node native hash');
+                return citizen.invokeNative((BigInt(high >>> 0) << 32n) | BigInt(low >>> 0), ...args);
+            };
+            globalThis.Citizen = Object.freeze(citizen);
+            for (const [, native, result] of natives) {
+                if (Object.hasOwn(globalThis, native)) continue;
+                globalThis[native] = (...args) => {
+                    const value = callResult('native', native, null, args.length, args);
+                    return result === 'void' ? undefined : value;
+                };
+            }
             return {
                 now: () => call('now'),
                 start() {
