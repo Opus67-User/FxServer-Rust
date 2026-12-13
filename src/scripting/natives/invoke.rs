@@ -649,6 +649,27 @@ fn bindings() -> impl Iterator<Item = (i64, &'static str, &'static str, &'static
     BINDINGS.iter().copied().chain(colours).chain(commerce)
 }
 
+pub(in crate::scripting) fn node_bindings()
+-> impl Iterator<Item = (i64, &'static str, &'static str)> {
+    bindings().filter_map(|(hash, name, args, result)| {
+        (!args.contains(['p', 'P'])
+            && !matches!(
+                name,
+                "AddStateBagChangeHandler"
+                    | "AddConvarChangeListener"
+                    | "GetConvar"
+                    | "GetConvarBool"
+                    | "GetConvarFloat"
+                    | "GetConvarInt"
+                    | "RegisterCommand"
+                    | "RegisterConsoleListener"
+                    | "RegisterResourceBuildTaskFactory"
+                    | "SetHttpHandler"
+            ))
+        .then_some((hash, name, result))
+    })
+}
+
 pub(in crate::scripting) fn supports_hash(hash: u64) -> bool {
     i64::try_from(hash).is_ok_and(|hash| bindings().any(|binding| binding.0 == hash))
 }

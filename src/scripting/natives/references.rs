@@ -497,7 +497,6 @@ pub(in crate::scripting) fn decode_callable(lua: &Lua, reference: &[u8]) -> mlua
     table.raw_set("__cfx_functionReference", lua.create_string(reference)?)?;
     let meta = lua.create_table()?;
     meta.raw_set("__call", wrap.call::<Function>(begin)?)?;
-    meta.raw_set("__metatable", false)?;
     let reject =
         lua.create_function(|_, ()| Err::<(), _>(Error::runtime("Cannot index a funcref")))?;
     meta.raw_set("__index", &reject)?;

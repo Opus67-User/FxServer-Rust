@@ -38,8 +38,44 @@ The launcher verifies the stock client scripts, NUI and chat files against
 a combined SHA-256 and prepares a separate txRuntime/rust-resources folder.
 In a dashboard profile use `set resources_useSystemChat 1` before
 `ensure chat` to select the official system chat. The monitor supplies
-notification handlers. Authenticated menu actions and persistent ban or
-whitelist enforcement still need real provider identities.
+notification handlers and the in-game menu. Persistent ban and whitelist
+enforcement are separate from menu authentication.
+
+### In-game menu on the Aurum branch
+
+Start through the dashboard with the in-game menu enabled. Use `/tx` or
+`/txadmin` in chat, or `tx` in the FiveM console. A dashboard browser login
+alone does not identify a game client. The server requires signed admission
+(`sv_lan false`, `CFX_SERVER_ID` and `CFX_TICKET_PUBLIC_KEY`) and a provider
+identity linked to an admin in txAdmin. See the [ticket setup](server-audit-comparisons.md).
+The default IP-only LAN session cannot open the menu.
+
+The system monitor passes server-owned identifiers to the loopback
+`/auth/self` endpoint. Only the account name and permissions reach the
+client. The monitor clears access on disconnect or an admin list update.
+The WebPipe bridge permits player lookup, messages, warnings, kicks, bans,
+notes, whitelisting and action revocation. It constructs its own headers.
+
+Run `portable-setup.exe dashboard-resources` in the portable installation
+to prepare the resources without launching the dashboard. The installer
+keeps the previous recognized monitor in `txRuntime/monitor-before-menu`.
+Restart the game server to load the updated binary and resource.
+
+The isolated startup check used the build 38781 scripts and a loopback
+dashboard fixture. The advertised SHA-1 matched the downloaded monitor
+archive. It included 19 client scripts and the NUI HTML, JS and CSS.
+The server scripts checked and the fixture token were absent. With a
+simulated account and captured client events, the shipped handlers denied
+healing before login, allowed it with `players.heal`, denied waypoint
+teleportation and revoked access on an admin update and disconnect.
+These checks do not establish a real signed login, in-game rendering or
+the effects of admin actions on live entities.
+
+On 2026-12-13 the portable update passed a clean installation, migration
+and repeat verification. A locally changed server script stopped migration
+and remained intact. After a dashboard restart the Aurum server on 30120
+listed 87 resources including monitor. Its 1,433,600-byte monitor archive
+passed the same download checks. No signed player was available.
 
 ### Preview 6 verification
 
@@ -78,6 +114,127 @@ cannot issue panel events, escaped semicolons survive and status replies
 exclude unexpected fields. The final check uses an initialized preset.
 It verifies Freeroam, six downloadable resource archives, UDP status,
 32 pending admissions, refusal of the next slot and a clean quit.
+
+### Aurum Resources page
+
+On 2026-12-13 the existing txAdmin 8.1.2 dashboard on loopback port 40120
+launched the updated Rust child on port 30120 with the server-only monitor.
+The child discovered 74 resources and reported 58 active resources.
+Opening the authenticated Resources page twice sent two
+`txaReportResources` commands. The page showed entries with versions for
+`es_extended`, `ox_lib`, `oxmysql` and `sd-phone`. The console slice starting
+before the first open contained zero errors, warnings and stderr lines.
+No players were connected during this check.
+
+The folder and color update at `5adadd7` was verified on the same dashboard
+with 58 active resources. Both visits to the Resources page issued
+`txaReportResources` and showed ten directory groups plus `root`, including
+`[core]`, `[aurum_addons]/[ox]` and `[cfx-default]/[gameplay]`. The startup
+and both page visits produced zero errors, warnings or stderr lines.
+
+The Live Console displayed green, yellow and cyan output from the running
+resources. Rust renders FiveM caret colors as ANSI in txAdmin mode, resets
+the terminal at each line boundary, and retains the original Lua bytes in
+`GetConsoleBuffer`. An isolated Node resource also verified ANSI output
+from JavaScript and compiled TypeScript with empty stderr.
+The optional Node stock bridge fixture reproduced the same callback log
+ordering difference in three runs each on the previous and updated releases.
+
+### Windows Aurum recovery after reinstall
+
+On 2026-12-13, an older Windows portable build in `D:\WORK\server-rust`
+rejected Aurum's installed ox_lib server modules and emitted a Node
+experimental warning. The clean reinstall also started the example
+profile until txAdmin was pointed back to the existing Aurum data folder.
+
+Replacing the root executables, portable setup, and txAdmin's Rust child
+with the current build restored the existing Aurum profile. OxMySQL
+connected, ESX initialized, and sd-phone reported ready. The child reached
+ONLINE with 60 active resources and zero players. Two authenticated
+Resources visits showed 16 groups and sent two `txaReportResources`
+commands. The measured startup and both visits recorded zero errors,
+warnings, and child stderr lines.
+
+### First Aurum start from the published Windows ZIP
+
+On 2026-12-13, the published `v0.1.0-preview.7-aurum.1` ZIP was downloaded
+and verified against its SHA-256 digest before extraction into an empty
+directory. The packaged launcher installed its own stock txAdmin 8.1.2
+host. An isolated profile used a copy of the enabled Aurum resources
+and a separate MariaDB 13.0.2 instance seeded with the schema and selected
+reference data. The dashboard and game ports were both different from the
+running Windows installation.
+
+The first txAdmin start reached ONLINE with 60 active resources. Two
+authenticated Resources visits sent two reports and showed 22 groups,
+including `root`, `[core]`, `[aurum_addons]/[ox]`, and
+`[aurum_addons]/[sd]`. The browser received ANSI colors from the real
+resource output, displayed the colored lines, and logged zero errors or
+warnings.
+
+The Rust child logged zero errors and one watchdog warning for a
+45,039 ms stall during the first startup. The txAdmin host logged two
+health-check timeouts, one Breakpad registration diagnostic, and a
+fallback for the isolated profile name. The host stderr file was empty.
+The same child stayed online through both successful Resources visits.
+
+### Ubuntu virtual machine verification
+
+On 2026-12-13, the `FxServer-Rust` VirtualBox guest ran Ubuntu 26.04.1 LTS
+on x86-64 with Rust 1.100.1. Install `build-essential`, `pkg-config` and
+`libssl-dev` on a fresh Ubuntu server before building the Rust host.
+
+Revision `90c14fd` passed formatting, Clippy, 380 tests in each profile,
+the loopback txAdmin intercom test, and the Lua startup smoke. The VM ran
+the test suites with `RUST_TEST_THREADS=2` after a watchdog timeout during
+the initial parallel release run. The updated ENet fixture compares the
+unmarked result against the live loss sample. The Linux server started
+with WMIC absent. A separate release startup returned HTTP 200 from
+`/info.json` and `/dynamic.json`, reported zero players, logged zero errors
+and warnings, and exited cleanly on `quit`.
+
+### Live txAdmin on Ubuntu
+
+On 2026-12-13, the same Ubuntu VM ran the official Linux FXServer build
+38781 and its txAdmin 8.1.2 dashboard with a Rust child built from
+`33ead65`. The isolated artifact retained the stock host and used a
+loader dispatcher to launch the Rust executable for the `+exec` child.
+The host bound to guest loopback and a VirtualBox NAT rule exposed the
+test dashboard through a relay at host loopback port 41420.
+
+The authenticated Resources page issued `txaReportResources` on both
+visits. It displayed `root_probe` under `root`, `group_probe` under
+`[base]`, and `nested_probe` under `[addons]/[nested]`. The Live Console
+rendered green, yellow, and cyan from the fixtures. Browser traffic
+contained the corresponding ANSI sequences and the browser emitted no
+errors or warnings.
+
+The host, Rust child, and relay logs contained zero errors and warnings
+from startup through both visits, and the host stderr file was empty.
+The dashboard remained ONLINE with the three fixtures and monitor
+running and zero players connected.
+
+### Live Aurum resources on Ubuntu
+
+On 2026-12-13, an isolated profile on the same VM ran the enabled Aurum
+resource configuration under txAdmin 8.1.2 with Rust revision `33ead65`.
+The guest used Node 26.14.0 and MariaDB 11.8.6. The database was initialized
+with the Aurum schema and selected reference rows. Foreign-key names were
+regenerated for the older MariaDB version. Player data and production
+credentials were excluded. The profile kept the Asset Escrow maps stopped.
+
+The first launch failed to initialize OxMySQL in the generic Node host.
+Enabling `local_oxmysql` with the reviewed digest and setting the same
+ESX JSON size limit as the Windows profile resolved the startup failures.
+The clean txAdmin restart reached ONLINE with 60 active resources and zero
+players. OxMySQL connected, ESX initialized, and sd-phone reported ready.
+
+Both authenticated visits to Resources triggered `txaReportResources` and
+showed the same 20 named folder groups, including `[core]`,
+`[aurum_addons]/[ox]`, and `[aurum_addons]/[sd]`. The Live Console
+rendered colored output from ESX, ox_inventory, and SD resources. The clean
+startup and both page visits produced zero errors, warnings, or child
+stderr lines. The browser also logged zero errors and warnings.
 
 ### ESX with ox_lib in Preview 5
 
@@ -150,6 +307,109 @@ on and the ESX identifier set to ip for an isolated local test. The ox_lib
 user table had one entry after admission. The default license identifier
 requires a real identity. Keep the development override out of public
 profiles. This check covered HTTP admission only.
+
+### Single-player Aurum admission on Windows
+
+On 2026-12-13 the local Aurum profile failed in ESX identity.lua for
+temporary IDs 65536 and 65537. LAN admission supplied only the peer IP.
+Stopping aurum_anticheat did not resolve the missing license.
+
+For this single-player profile both endpoints bind to 127.0.0.1. In its
+external server.cfg, place `setr esx:identifier "ip"` after
+`exec config/convars.cfg` and before `exec config/resources.cfg`.
+The external aurum_admin resource also required a license for its ban
+query. Its local key function keeps a license when present and otherwise
+accepts only `ip:127.0.0.1` when sv_lan is true and esx:identifier is ip.
+The database check still runs. All loopback users share this identity.
+Remove the override before using this data directory for signed or shared
+play. IP records are separate from license records.
+
+After restarting in txAdmin, wait for ESX and OxMySQL initialization.
+An early request failed the database readiness check. With 60 resources
+running, including aurum_admin and aurum_anticheat, two POST requests to
+`/client` with method initConnect, protocol 12, gameName gta5, gameBuild
+3889, a test name and distinct numeric GUIDs each returned three deferral
+messages and a connection token. No in-game spawn or stock comparison
+was tested. These changes are local to the external profile and resource.
+
+### Aurum map and clothing delivery on Windows
+
+On 2026-12-13 the external SLBK11_MissionRow manifest was corrected to
+load `client/main.lua`. Both paletopd declarations now reference
+`stream/interiorproxies.meta`. The external startup list enables the
+existing groups [mlo], [border], [vegetation], [vehicles] and [clothes].
+There is no [clothing] directory in this profile.
+
+The Rust server accepts up to 16,384 stream files per resource. The
+archive limit remains 4,096. Map layouts (.ymap) and map manifests (.ymf)
+are streamed and older indexes missing these files are rebuilt.
+
+Two isolated runs (cold and cached) and the restarted txAdmin server on
+port 30120 returned these counts through getConfiguration.
+
+| Resource | Stream files |
+| --- | ---: |
+| SLBK11_MissionRow | 48 |
+| paletopd | 29 |
+| zpack_01 | 6,233 |
+| zpack_02 | 9,016 |
+| zpack_03 | 6,781 |
+
+After initConnect, send the session token in X-CitizenFX-Token for
+getConfiguration and /files requests. For each run, 26 downloads matched
+the advertised SHA-1 hashes. These covered all five resource.rpf archives,
+five layouts and one map manifest per MLO, and the first, 4,097th and last
+stream entry per clothing pack. Both map archives contained the corrected
+source file bytes. The live server reported 87 resources. The initial
+isolated pack build and the full server restart each logged a watchdog
+warning around 45 seconds. A request before OxMySQL initialization failed
+and admission succeeded after startup. In-game rendering and stock parity
+were not tested.
+
+### FiveM visual checks for Aurum
+
+On 2026-12-13 an isolated loopback instance used the deployed Windows
+binary from e9ee88d and the original Aurum stream directory. It loaded
+SLBK11_MissionRow, paletopd, zaidersu_clothing_meta, zpack_01 through
+zpack_03, zpack_gov and zpack_repl with a temporary client probe.
+This excluded ESX, saved characters and the clothing menu.
+
+On GTA V Legacy 3889, the Mission Row lobby at (440.84, -983.14, 30.69)
+and Paleto reception at (-447.25, 6013.15, 31.72) had visible walls,
+desks, lighting and furnishings. GetInteriorAtCoords and
+GetInteriorFromEntity agreed (137473 and 273665 respectively).
+IsInteriorReady and HasCollisionLoadedAroundEntity succeeded at both
+points. Client cache entries matched the server hashes for the custom
+slb2k11_shell2 and v_47_sahp_shell models, both YTYPs, the police
+collision files, MRPD_SmokerBalkon.ymap and paleto_mlo.ymap.
+
+On local male and female freemode peds, select component 11, texture 0
+with SetPedCollectionComponentVariation. Check the collection name and
+local index after preloading. The 3889 client reported all six expected
+pairs and cached all twelve matching YDD and YTD hashes.
+
+| Pack | Male collection and local index | Female collection and local index |
+| --- | --- | --- |
+| zpack_01 | zaidersu_m_001 / 41 | zaidersu_f_001 / 125 |
+| zpack_02 | zaidersu_m_002 / 0 | zaidersu_f_002 / 0 |
+| zpack_03 | zaidersu_m_002 / 119 | zaidersu_f_002 / 120 |
+
+With the Aurum content setting of 3258 and executable 3889, both interiors
+again rendered with the same IDs and collision checks. The Mission Row
+shell and both Paleto shells reported loaded at their respective sites.
+All six collection checks passed again. Three additional female tops
+(zaidersu_f_001 / 146, zaidersu_f_002 / 76 and 235) also preloaded and
+returned the requested collection, local index and texture on 3258.
+
+Visible fit issues remain. With torso component 3 set to 15, the open
+male shirt at index 119 exposed part of the upper arm through a sleeve.
+Female index 125 showed substantial torso clipping on both runs. The
+lower part of index 120 overlapped the default jeans on 3889. The 3258
+test used female undershirt 14 and legs 15. All three additional outfits
+showed body clipping in this combination. The tests did not establish
+which torso and leg combinations the pack expects. They cover two
+interior viewpoints and nine distinct garments, not every room, garment
+or texture variant.
 
 ### External server data in Preview 3
 
@@ -236,7 +496,18 @@ The panel validates HTTP health separately. The monitor reports joins and
 drops with numeric session IDs, names and empty identifier and hardware
 token lists. Player administration, bans,
 resource controls, in-game menus and HTTP intercom are not implemented.
-Windows without WMIC can report unavailable process statistics.
+On Windows, the launcher checks the standard WMIC installation before
+starting txAdmin. If WMIC is missing, it downloads and verifies the
+[Microsoft WMIC compatibility package](https://support.microsoft.com/en-us/servicing/os/windows/docs/2025/09/windows-management-instrumentation-command-line-wmic-removal-from-windows).
+Windows may request administrator approval to install WMIC and register the
+aliases used for process statistics. The dashboard can still start if
+installation is declined or fails. Run `portable-setup.exe wmic` to retry the
+installation independently.
+
+On 2026-12-13, the installer downloaded and installed the pinned package on
+Windows 11 Pro with WMIC absent. The installed `PROCESS` alias returned the
+live Rust server's PID, parent PID and working set. The `OS` alias returned
+the Windows caption, and a second run skipped the download and installation.
 
 To package from a clean checkout, run PowerShell 7 with the MSVC Rust
 toolchain and the x64 Visual Studio runtime redistributable installed.

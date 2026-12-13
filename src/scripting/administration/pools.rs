@@ -161,6 +161,7 @@ mod tests {
             None,
             Default::default(),
             Default::default(),
+            false,
         );
         admin.pools.borrow_mut().limits = Some((
             FIVEM,

@@ -1264,6 +1264,15 @@ fn verify_peer_statistics_records(log: &str) -> Result<BTreeMap<&str, &str>> {
         for (field, index) in [("omitted", 0), ("float", 0), ("boolean", 1)] {
             assert_eq!(sample(field)?, fields[index]);
         }
+        let label = format!("{phase}_raw_integer_zero");
+        let raw_loss = records
+            .remove(label.as_str())
+            .with_context(|| format!("missing {label}"))?;
+        if fields[0] == 0 {
+            assert_eq!(raw_loss, "1|boolean|false");
+        } else {
+            assert_eq!(raw_loss, format!("1|integer|{}", fields[0]));
+        }
     }
     assert!(epochs[1].0 - epochs[0].0 >= 10_000);
     assert!(epochs[1].1 - epochs[0].1 >= 1_000);
