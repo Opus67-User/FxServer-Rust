@@ -12,7 +12,7 @@ from pathlib import Path
 
 import server_benchmark
 from resource_performance import running
-from startup_stream_benchmark import fixture, request
+from startup_stream_benchmark import fixture, measure, request
 from timer_benchmark import process_cycles
 
 
@@ -154,6 +154,22 @@ def measure_lua(binaries):
     return rows
 
 
+def measure_startup(binaries):
+    results = {}
+    with tempfile.TemporaryDirectory() as work:
+        for case in ("discover32", "start32", "server_only32", "one_script", "one_stream"):
+            prepared = fixture(Path(work) / case, case)
+            samples = results[case] = {p.stem: [] for p in binaries}
+            for i in range(49):
+                for binary in binaries if i % 2 == 0 else binaries[::-1]:
+                    sample = measure(binary, case, prepared, phases=True)
+                    if i:
+                        samples[binary.stem].append(sample)
+            for name, group in samples.items():
+                print(case, name, {k: statistics.median(r[k] for r in group) for k in group[0]}, flush=True)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description="Measure HTTP timings and concurrent pack downloads on Windows")
     parser.add_argument("output", type=Path)
@@ -162,11 +178,14 @@ def main():
     group.add_argument("--downloads", action="store_true")
     group.add_argument("--established", action="store_true", help="Reuse warmed connections across trials")
     group.add_argument("--lua-control", action="store_true", help="Repeat short Lua probes in isolated processes")
+    group.add_argument("--startup", action="store_true", help="Separate readiness, connection and request times")
     args = parser.parse_args()
     binaries = [p.resolve(strict=True) for p in args.binaries]
     if len(set(p.stem for p in binaries)) != len(binaries) or not __debug__:
         parser.error("Use distinct executable names and run without -O")
-    if args.lua_control:
+    if args.startup:
+        results = measure_startup(binaries)
+    elif args.lua_control:
         results = measure_lua(binaries)
     elif args.downloads:
         results = measure_downloads(binaries)
