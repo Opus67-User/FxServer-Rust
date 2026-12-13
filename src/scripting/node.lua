@@ -1,16 +1,10 @@
-local dispatch, registrations, core, nativeHandlers = ...
-local decode, encode, unpack = json.decode, json.encode, table.unpack
+local dispatch, readBag, extraNatives = ...
+local decode, jsonEncode, unpack, null = json.decode, json.encode, table.unpack, json.null
+local options = {pretty = false, vectorarray = true, empty_table_as_array = true}
+local function encode(value)
+    return jsonEncode(value, options)
+end
 local owner = GetCurrentResourceName()
-local nativeInvoker = Citizen.InvokeNative
-local resultMarkers = {
-    integer = Citizen.ResultAsInteger(),
-    long = Citizen.ResultAsLong(),
-    float = Citizen.ResultAsFloat(),
-    string = Citizen.ResultAsString(),
-    vector = Citizen.ResultAsVector(),
-    object = Citizen.ResultAsObject2(function() end),
-}
-local vectorOptions = {vectorarray = true}
 local playerNatives = {
     GetNumResourceMetadata = GetNumResourceMetadata,
     GetResourceMetadata = GetResourceMetadata,
@@ -30,11 +24,80 @@ local playerNatives = {
     GetPedArmour = GetPedArmour,
     GetResourceState = GetResourceState,
 }
-local tracked, departing, stopped = {}, nil, false
-local databaseMethods = {
-    query = true, single = true, scalar = true, insert = true, update = true,
-    prepare = true, rawExecute = true, transaction = true,
+local natives = {}
+for _, name in ipairs({
+    "GetConvar", "GetConvarInt", "GetConvarBool", "GetConvarFloat", "SetConvar",
+    "SetConvarReplicated", "SetConvarServerInfo", "GetCurrentResourceName", "GetInvokingResource",
+    "GetNumResources", "GetResourceByFindIndex", "GetResourcePath", "GetResourceState",
+    "GetResourceMetadata", "GetNumResourceMetadata", "LoadResourceFile", "SaveResourceFile",
+    "StartResource", "StopResource", "GetGameName", "GetGameTimer", "GetHashKey",
+    "IsDuplicityVersion", "GetNumPlayerIndices", "GetPlayerFromIndex",
+    "GetPlayerName", "GetPlayerEndpoint", "GetPlayerPed", "GetPlayerPing", "GetPlayerLastMsg",
+    "GetNumPlayerIdentifiers", "GetPlayerIdentifier", "GetPlayerIdentifierByType", "DoesPlayerExist",
+    "GetPlayerRoutingBucket", "SetPlayerRoutingBucket", "GetPlayerFromStateBagName", "DropPlayer",
+    "GetEntityRoutingBucket", "SetEntityRoutingBucket", "GetEntityFromStateBagName", "GetEntityCoords",
+    "GetEntityType", "GetEntityHeading", "GetEntityHealth", "DoesEntityExist", "GetEntityModel",
+    "NetworkGetEntityOwner", "NetworkGetNetworkIdFromEntity", "NetworkGetEntityFromNetworkId",
+    "EnsureEntityStateBag", "StateBagHasKey", "GetStateBagValue", "GetStateBagKeys", "IsPlayerAceAllowed", "IsPrincipalAceAllowed",
+    "IsAceAllowed", "ExecuteCommand", "CancelEvent", "WasEventCanceled",
+    "GetResourceKvpString", "GetResourceKvpInt", "GetResourceKvpFloat", "SetResourceKvp",
+    "SetResourceKvpInt", "SetResourceKvpFloat", "SetResourceKvpFloatNoSync", "DeleteResourceKvp", "StartFindKvp",
+    "FindKvp", "EndFindKvp", "SetGameType", "SetMapName", "GetRegisteredCommands"
+}) do
+    if type(_G[name]) == "function" then natives[name] = _G[name] end
+end
+for _, name in ipairs(extraNatives) do
+    if type(_G[name]) == "function" then natives[name] = _G[name] end
+end
+local markers = {
+    ResultAsInteger = Citizen.ResultAsInteger,
+    ResultAsLong = Citizen.ResultAsLong,
+    ResultAsString = Citizen.ResultAsString,
+    ResultAsFloat = Citizen.ResultAsFloat,
+    ResultAsObject2 = Citizen.ResultAsObject2,
+    ResultAsVector = Citizen.ResultAsVector,
+    ReturnResultAnyway = Citizen.ReturnResultAnyway,
+    PointerValueInt = Citizen.PointerValueInt,
+    PointerValueIntInitialized = Citizen.PointerValueIntInitialized,
+    PointerValueFloat = Citizen.PointerValueFloat,
+    PointerValueFloatInitialized = Citizen.PointerValueFloatInitialized,
 }
+local invoke = Citizen.InvokeNative
+local function invokeNative(hash, packet)
+    local args = packet.values
+    for _, spec in ipairs(packet.markers) do
+        args[spec[1]] = markers[spec[2]](spec[3])
+    end
+    local results = table.pack(invoke(tonumber(hash, 16), unpack(args, 1, packet.count)))
+    for i = 1, results.n do
+        local value = results[i]
+        if type(value) == "vector3" then results[i] = {value.x, value.y, value.z} end
+        if value == nil then results[i] = null end
+    end
+    if results.n == 1 then return encode(results[1]) end
+    results.n = nil
+    return encode(results)
+end
+local function nativeCall(key, ...)
+    local result
+    if key == "GetStateBagValue" then
+        local packed = readBag(...)
+        if packed then return packed end
+        result = GetStateBagValue(...)
+    elseif key == "SetResourceKvpFloat" or key == "SetResourceKvpFloatNoSync" then
+        local name, number = ...
+        result = natives[key](name, (number or 0) + 0.0)
+    elseif key == "GetConvarFloat" then
+        local name, fallback = ...
+        result = GetConvarFloat(name, (fallback or 0) + 0.0)
+    else
+        result = natives[key](...)
+    end
+    if result == nil then return "null" end
+    if type(result) == "vector3" then return encode({result.x, result.y, result.z}) end
+    return encode(result)
+end
+local tracked, departing = {}, nil
 local function rememberPed(entry)
     local ped = GetPlayerPed(entry.id)
     if ped == 0 or not DoesEntityExist(ped) then return end
@@ -46,73 +109,96 @@ local function rememberPed(entry)
         GetPedArmour = GetPedArmour(ped)
     }
 end
-local function reply(ok, value)
-    if not ok then return encode({error = tostring(value)}) end
-    local encoded, result = pcall(encode, {value = value}, vectorOptions)
-    if encoded then return result end
-    return encode({error = tostring(result)})
+local request
+local callbacks, nextCallback = {}, 0
+local function remember(fn)
+    nextCallback = nextCallback + 1
+    callbacks[nextCallback] = fn
+    callbacks[nextCallback - 512] = nil
+    return nextCallback
 end
-
-local function nativeCall(key, mode, count, args)
-    if type(args) ~= "table" or math.type(count) ~= "integer" or count < 0 or count > 32 then
-        error("Invalid Node native arguments")
-    end
-    local handler = nativeHandlers[key]
-    if type(key) == "string" and handler then
-        return handler(unpack(args, 1, count))
-    end
-    if type(key) == "number" and handler then
-        if mode ~= nil then
-            local marker = resultMarkers[mode]
-            if not marker then error("Invalid Node native result override") end
-            count = count + 1
-            args[count] = marker
+local function callable(value)
+    if type(value) == "function" then return value ~= null end
+    if type(value) ~= "table" or not rawget(value, "__cfx_functionReference") then return false end
+    local meta = getmetatable(value)
+    return type(meta) == "table" and type(rawget(meta, "__call")) == "function"
+end
+local function arguments(event, ...)
+    local values, refs = {}, {}
+    for i = 1, select("#", ...) do
+        local value = select(i, ...)
+        if callable(value) then
+            refs[#refs + 1] = {i, remember(value)}
+            value = nil
+        elseif event == "playerConnecting" and i == 3 and type(value) == "table" then
+            local methods = {}
+            for name, fn in pairs(value) do
+                if callable(fn) then methods[name] = remember(fn) end
+            end
+            refs[#refs + 1] = {i, methods}
+            value = nil
         end
-        return nativeInvoker(key, unpack(args, 1, count))
+        if value == nil then value = null end
+        values[i] = value
     end
-    error("Unsupported Node native: " .. tostring(key))
+    return values, refs
 end
-
-local function request(input)
-    local args = decode(input)
+local function incoming(packet)
+    local values = packet.values
+    for _, pair in ipairs(packet.callbacks) do
+        local index, id = pair[1], pair[2]
+        values[index] = function(...)
+            local data, refs = arguments(nil, ...)
+            local reply = decode(dispatch(encode({{callback = id}, data, refs}), request))
+            if reply.error then error(reply.error) end
+            return reply.value
+        end
+    end
+    return unpack(values, 1, packet.count)
+end
+local function bytes(hex)
+    if #hex % 2 ~= 0 or hex:find("[^0-9a-f]") then error("Invalid byte sequence") end
+    return (hex:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end))
+end
+request = function(input)
+    local args = decode(input, 1, nil)
     local op, key, value = args[1], args[2], args[3]
-    if op == "export" then
-        return reply(pcall(function()
-            local resource = exports[key]
-            return resource[value](resource, unpack(args[5], 1, args[4]))
-        end))
-    elseif op == "databaseCallback" then
-        return reply(pcall(function()
-            if not databaseMethods[key] then error("Unsupported OxMySQL callback export") end
-            local resource = exports.oxmysql
-            resource[key](resource, args[4], args[5], function(result, reason)
-                CreateThread(function()
-                    if not stopped then
-                        dispatch(encode({{database = value}, result, reason}), request)
-                    end
-                end)
-            end, owner, true)
-        end))
+    if op == "names" then
+        local names = {}
+        for name in pairs(natives) do names[#names + 1] = name end
+        return encode(names)
+    elseif op == "invoke" then
+        return invokeNative(key, value)
     elseif op == "native" then
-        return reply(pcall(nativeCall, key, value, args[4], args[5]))
-    elseif op == "globalGet" then
-        return reply(pcall(function() return GlobalState[key] end))
-    elseif op == "globalSet" then
-        return reply(pcall(function() GlobalState:set(key, value, args[4]) end))
-    elseif owner == "ox_lib" and op == "library" then
-        if key == "file" then
-            return encode(LoadResourceFile(owner, value))
-        elseif key == "state" then
-            local cookie = AddStateBagChangeHandler(value, args[4], function(...)
-                dispatch(encode({{state = args[5]}, {...}}), request)
+        local ok, response = pcall(nativeCall, key, unpack(args, 3))
+        if not ok then return "!" .. tostring(response) end
+        return response
+    elseif op == "listen" then
+        if value then RegisterNetEvent(key) end
+        if args[4] then
+            AddEventHandler(key, function(...)
+                local values, refs = arguments(key, ...)
+                dispatch(encode({{event = key}, source or "", values, refs}), request)
             end)
-            return encode(cookie)
-        elseif key == "remove" then
-            RemoveStateBagChangeHandler(value)
-        elseif key == "native" then
-            local result = playerNatives[value](unpack(args, 4))
-            if result ~= nil then return encode(result) end
         end
+    elseif op == "export" then
+        local resource = exports[key]
+        local result = resource[value](resource, incoming(args[4]))
+        if result ~= nil then return encode(result) end
+    elseif op == "callback" then
+        local fn = assert(callbacks[key], "Expired Lua callback")
+        local result = fn(incoming(value))
+        if result ~= nil then return encode(result) end
+    elseif op == "bag" then
+        SetStateBagValue(key, value, bytes(args[4]), args[5], args[6])
+    elseif op == "watch" then
+        local cookie = AddStateBagChangeHandler(key, value, function(...)
+            local data = arguments(nil, ...)
+            dispatch(encode({{state = args[4]}, data}), request)
+        end)
+        return encode(cookie)
+    elseif op == "unwatch" then
+        RemoveStateBagChangeHandler(key)
     elseif owner == "ox_core" and op == "ox" then
         if key == "file" then
             return encode(LoadResourceFile(owner, value))
@@ -156,29 +242,21 @@ local function request(input)
         return encode(not not MumbleIsPlayerMuted(key))
     elseif op == "mute" then
         MumbleSetPlayerMuted(key, value)
-    elseif op == "set" then
-        if args[5] ~= nil then
-            Player(key).state:set(value, args[4], args[5])
-        else
-            Player(key).state[value] = args[4]
-        end
-    elseif op == "get" then
-        local result = Player(key).state[value]
-        if result == nil then return "null" end
-        return encode(result)
     elseif op == "client" then
         TriggerClientEvent(unpack(args, 2))
+    elseif op == "latent" then
+        TriggerLatentClientEvent(unpack(args, 2))
     elseif op == "ace" then
         return encode(not not IsPlayerAceAllowed(key, value))
     elseif op == "emit" then
-        TriggerEvent(unpack(args, 2))
+        TriggerEvent(key, incoming(value))
     else
         error("Unsupported Node request")
     end
     return "null"
 end
-local startup = decode(registrations or dispatch("", request))
-if core then
+local startup = decode(dispatch("", request))
+if startup.core then
     CreateThread(function()
         while true do
             Wait(250)
@@ -198,13 +276,43 @@ for index, command in ipairs(startup.commands) do
         dispatch(encode({index, source, args, raw}), request)
     end, command[2])
 end
-local pending = {}
+local pending, stopped = {}, false
 local new, await = promise.new, Citizen.Await
 local function reference(value)
     return type(value) == "function" or type(value) == "table" and value.__cfx_functionReference ~= nil
 end
 local transactions = {}
+local function databaseStrings(value, seen)
+    if type(value) == 'string' and not utf8.len(value) then
+        return (value:gsub('[\128-\255]', function(byte) return utf8.char(byte:byte()) end))
+    end
+    if type(value) ~= 'table' or seen[value] then return value end
+    local copy = {}
+    seen[value] = true
+    for key, item in pairs(value) do copy[key] = databaseStrings(item, seen) end
+    return copy
+end
+
+local function databaseValue(entry)
+    for _, info in ipairs(entry.types or {}) do
+        local parent, key = entry, 'value'
+        for _, part in ipairs(info[2]) do
+            parent, key = parent[key], part
+        end
+        local value = parent[key]
+        if info[1] == 'bytes' then
+            local count = #value
+            for i = 1, count do value[i - 1] = value[i] end
+            value[count] = nil
+        elseif info[1] == 'double' then
+            parent[key] = value + 0.0
+        end
+    end
+    return entry.value
+end
+
 local function submit(name, args)
+    if args.parameters then args.parameters = databaseStrings(args.parameters, {}) end
     local response = decode(dispatch(encode({name, args}), request))
     if response.error then error(response.error) end
     return response
@@ -265,7 +373,8 @@ for _, name in ipairs(startup.exports) do
     exports(name, function(...)
         if stopped then error("Node resource stopped") end
         if startup.database then return databaseRequest(name, ...) end
-        local response = decode(dispatch(encode({name, {...}}), request))
+        local data, refs = arguments(nil, ...)
+        local response = decode(dispatch(encode({name, data, refs}), request))
         if response.error then error(response.error) end
         if response.ticket then
             return waitFor(response.ticket)
@@ -302,7 +411,7 @@ local function settle(input)
         if entry.opened then
             runTransaction(entry.ticket)
         else
-            finish(entry.ticket, entry.value, entry.error)
+            finish(entry.ticket, startup.database and databaseValue(entry) or entry.value, entry.error)
         end
     end
 end

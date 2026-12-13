@@ -1,0 +1,5 @@
+fx_version 'cerulean'
+game 'gta5'
+node_version '22'
+version '1.5'
+server_script 'main.js'

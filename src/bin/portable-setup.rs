@@ -161,7 +161,7 @@ fn resources(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn dashboard(root: &Path) -> Result<()> {
+fn node_runtime(root: &Path) -> Result<()> {
     let node = root.join("node.exe");
     const NODE_HASH: &str = "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623";
     if !node.try_exists()? {
@@ -177,6 +177,101 @@ fn dashboard(root: &Path) -> Result<()> {
         digest(&node)? == NODE_HASH,
         "Unexpected portable Node executable"
     );
+    Ok(())
+}
+
+fn dashboard_resources(runtime: &Path) -> Result<()> {
+    const ASSETS: &[&str] = &[
+        "monitor/resource/shared.lua",
+        "monitor/resource/cl_main.lua",
+        "monitor/resource/menu/client/cl_base.lua",
+        "monitor/resource/menu/client/cl_functions.lua",
+        "monitor/nui/index.html",
+        "monitor/nui/index.css",
+        "monitor/nui/index.js",
+        "monitor/nui/images/txadmin-redm.png",
+        "monitor/nui/images/txadmin.png",
+        "monitor/nui/sounds/announcement.mp3",
+        "monitor/nui/sounds/message.mp3",
+        "monitor/nui/sounds/warning_open.mp3",
+        "monitor/nui/sounds/warning_pulse.mp3",
+        "chat/fxmanifest.lua",
+        "chat/cl_chat.lua",
+        "chat/sv_chat.lua",
+        "chat/dist/chat.js",
+        "chat/dist/index.css",
+        "chat/dist/ui.html",
+        "chat/html/vendor/animate.3.5.2.min.css",
+        "chat/html/vendor/flexboxgrid.6.3.1.min.css",
+        "chat/html/vendor/latofonts.css",
+        "chat/html/vendor/fonts/LatoBold.woff2",
+        "chat/html/vendor/fonts/LatoBold2.woff2",
+        "chat/html/vendor/fonts/LatoLight.woff2",
+        "chat/html/vendor/fonts/LatoLight2.woff2",
+        "chat/html/vendor/fonts/LatoRegular.woff2",
+        "chat/html/vendor/fonts/LatoRegular2.woff2",
+    ];
+    const SHA256: &str = "effd03e0301b573c7210711a05f4b6b11c585c99ab7770134fdc9befa7dcb7ee";
+    let target = runtime.join("rust-resources");
+    let existing = target.try_exists()?;
+    let source = if existing {
+        target.canonicalize()?
+    } else {
+        runtime.join("citizen/system_resources").canonicalize()?
+    };
+    ensure!(
+        source.starts_with(runtime.canonicalize()?),
+        "Invalid dashboard resources path"
+    );
+    let stage = tempfile::tempdir_in(runtime)?;
+    let mut sha = Sha256::new();
+    for file in ASSETS {
+        let path = source.join(file).canonicalize()?;
+        ensure!(
+            path.starts_with(&source) && path.metadata()?.len() <= 4 * 1024 * 1024,
+            "Invalid system resource {file}"
+        );
+        let bytes = fs::read(&path)?;
+        sha.update(file.as_bytes());
+        sha.update([0]);
+        sha.update(&bytes);
+        sha.update([0]);
+        if !existing {
+            install(&stage.path().join(file), &bytes)?;
+        }
+    }
+    ensure!(
+        hex(&sha.finalize()) == SHA256,
+        "Dashboard client or system chat failed SHA-256 validation"
+    );
+    for (name, data) in [
+        (
+            "monitor/fxmanifest.lua",
+            include_bytes!("../../tools/portable/dashboard-monitor.lua").as_slice(),
+        ),
+        (
+            "monitor/server.lua",
+            include_bytes!("../../tools/portable/monitor/server.lua").as_slice(),
+        ),
+    ] {
+        if existing {
+            let path = source.join(name).canonicalize()?;
+            ensure!(
+                path.starts_with(&source) && digest(&path)? == hex(&Sha256::digest(data)),
+                "Unexpected dashboard resource {name}"
+            );
+        } else {
+            install(&stage.path().join(name), data)?;
+        }
+    }
+    if !existing {
+        fs::rename(stage.path(), target)?;
+    }
+    Ok(())
+}
+
+fn dashboard(root: &Path, port: u16) -> Result<()> {
+    ensure!(port > 0, "Invalid txAdmin port");
     let runtime = root.join("txRuntime");
     let host = runtime.join("txAdmin.exe");
     if !runtime.try_exists()? {
@@ -199,6 +294,7 @@ fn dashboard(root: &Path) -> Result<()> {
         digest(&host)? == HOST_HASH,
         "Unexpected txAdmin host executable"
     );
+    dashboard_resources(&runtime).context("Failed to prepare dashboard resources")?;
     let child = runtime.join("FXServer.exe");
     let binary = root.join("fxserver-rust.exe");
     if !child.try_exists()? || digest(&child)? != digest(&binary)? {
@@ -217,12 +313,12 @@ fn dashboard(root: &Path) -> Result<()> {
         });
         install(&config, &serde_json::to_vec_pretty(&settings)?)?;
     }
-    println!("Open http://127.0.0.1:40120 to set up txAdmin.");
+    println!("Open http://127.0.0.1:{port} to set up txAdmin.");
     let status = Command::new(host)
         .current_dir(runtime)
         .env("TXHOST_DATA_PATH", data)
         .env("TXHOST_INTERFACE", "127.0.0.1")
-        .env("TXHOST_TXA_PORT", "40120")
+        .env("TXHOST_TXA_PORT", port.to_string())
         .status()?;
     ensure!(status.success(), "txAdmin exited with {status}");
     Ok(())
@@ -236,8 +332,15 @@ fn main() -> Result<()> {
     );
     dictionary(&root).context("Failed to prepare the OneSync dictionary")?;
     resources(&root).context("Failed to install base resources")?;
+    node_runtime(&root).context("Failed to prepare the portable Node runtime")?;
     if env::args_os().nth(1).as_deref() == Some("txadmin".as_ref()) {
-        dashboard(&root).context("Failed to run txAdmin")?;
+        let port = env::args()
+            .nth(2)
+            .map(|value| value.parse::<u16>())
+            .transpose()
+            .context("Invalid txAdmin port")?
+            .unwrap_or(40120);
+        dashboard(&root, port).context("Failed to run txAdmin")?;
     }
     Ok(())
 }

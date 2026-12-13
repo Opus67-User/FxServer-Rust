@@ -1,0 +1,14 @@
+CHECK|before|2
+CHECK|kept|nil
+CHECK|other|nil
+CHECK|removednow|nil
+CHECK|start|nil
+CHECK|handler42|nil
+CHECK|serverStart|42
+CHECK|first|42
+CHECK|second|42
+CHECK|other2|3
+CHECK|removed2|4
+CHECK|handler50|42
+CHECK|after|50
+CHECK|DONE

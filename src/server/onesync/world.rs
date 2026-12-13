@@ -58,6 +58,7 @@ pub(super) struct World {
     disabled_population: BTreeSet<i32>,
     lockdown: BTreeMap<i32, EntityLockdown>,
     events: VecDeque<WorldEvent>,
+    removing: Option<Box<RemovedEntity>>,
     pending_client_bag_writes: usize,
     next_player_generation: u64,
     pending_script_deletions: Vec<i32>,
@@ -82,6 +83,7 @@ impl Default for World {
             disabled_population: BTreeSet::new(),
             lockdown: BTreeMap::new(),
             events: VecDeque::new(),
+            removing: None,
             pending_client_bag_writes: 0,
             next_player_generation: 0,
             pending_script_deletions: Vec::new(),
@@ -560,10 +562,15 @@ pub(in crate::server) enum RpcTarget {
     Ownerless,
 }
 
+pub(crate) struct RemovedEntity {
+    entity: Entity,
+    bags: Bags,
+}
+
 pub(crate) enum WorldEvent {
     Creating(i32),
     ServerCreated(i32),
-    Removed(i32),
+    Removed(Box<RemovedEntity>),
     Scope {
         observer: u16,
         player: u16,
@@ -674,9 +681,34 @@ impl World {
             })
     }
 
-    fn rpc_entity(&self, handle: i32) -> Option<Entity> {
-        self.entity(*self.handles.get(&handle)?)
+    fn script_entity(&self, handle: i32) -> Option<&Entity> {
+        if let Some(removed) = &self.removing
+            && removed.entity.handle == handle
+        {
+            return Some(&removed.entity);
+        }
+        self.live_entity(handle)
+    }
+
+    fn live_entity(&self, handle: i32) -> Option<&Entity> {
+        self.entities
+            .get(self.handles.get(&handle)?)
             .filter(|entity| entity.state != CloneState::Removed)
+    }
+
+    fn removing_bag(&self, id: BagId) -> Option<&RemovedEntity> {
+        self.removing
+            .as_deref()
+            .filter(|removed| id == BagId::Entity(removed.entity.object_id))
+    }
+
+    fn script_bags(&self, id: BagId) -> &Bags {
+        self.removing_bag(id)
+            .map_or(&self.bags, |removed| &removed.bags)
+    }
+
+    fn rpc_entity(&self, handle: i32) -> Option<Entity> {
+        self.live_entity(handle).copied()
     }
 
     fn rpc_pending_creation(&self, handle: i32) -> Option<(u32, &PendingCreation)> {
@@ -714,6 +746,9 @@ impl World {
     }
 
     fn has_bag(&self, id: BagId) -> bool {
+        if self.removing_bag(id).is_some() {
+            return false;
+        }
         match id {
             BagId::Global => true,
             BagId::Player(player) => self.players.contains_key(&player),
@@ -1347,10 +1382,7 @@ impl ScriptWorld {
 
     pub(crate) fn entity_coordinates(&self, handle: i32) -> Option<[f32; 3]> {
         let world = self.read();
-        let entity = world.entities.get(world.handles.get(&handle)?)?;
-        if entity.state == CloneState::Removed {
-            return None;
-        }
+        let entity = world.script_entity(handle)?;
         Some(world.entity_position(entity))
     }
 
@@ -1411,7 +1443,8 @@ impl ScriptWorld {
     pub(super) fn remove_entity(&self, object_id: u16) {
         let mut world = self.read();
         world.server_spawns.remove(&object_id);
-        if let Some(entity) = world.entities.remove(&object_id) {
+        if let Some(mut entity) = world.entities.remove(&object_id) {
+            entity.coordinates.position = world.entity_position(&entity);
             world.update_seat(entity.handle, entity.coordinates.seat, None);
             if entity.kind == 2 {
                 world
@@ -1435,27 +1468,49 @@ impl ScriptWorld {
                 }
             }
             world.handles.remove(&entity.handle);
-            world.bags.remove(BagId::Entity(object_id));
             if let Some(player) = world.players.get_mut(&entity.owner)
                 && player.ped == Some(object_id)
             {
                 player.ped = None;
             }
             if world.events.len() < MAX_PENDING_EVENTS {
-                world.events.push_back(WorldEvent::Removed(entity.handle));
+                let bags = world.bags.detach(BagId::Entity(object_id));
+                world
+                    .events
+                    .push_back(WorldEvent::Removed(Box::new(RemovedEntity {
+                        entity,
+                        bags,
+                    })));
                 self.0.changed.notify_one();
+            } else {
+                world.bags.remove(BagId::Entity(object_id));
             }
         }
+    }
+
+    pub(crate) fn with_removed_entity<T>(
+        &self,
+        removed: Box<RemovedEntity>,
+        dispatch: impl FnOnce(i32) -> T,
+    ) -> T {
+        let handle = removed.entity.handle;
+        let previous = self.read().removing.replace(removed);
+        let result = dispatch(handle);
+        self.read().removing = previous;
+        result
     }
 
     pub(crate) fn events(&self) -> Vec<WorldEvent> {
         let mut world = self.read();
         let count = world.events.len().min(EVENTS_PER_TICK);
         let events: Vec<_> = world.events.drain(..count).collect();
-        world.pending_client_bag_writes -= events
-            .iter()
-            .filter(|event| matches!(event, WorldEvent::StateBagWrite(_)))
-            .count();
+        for event in &events {
+            match event {
+                WorldEvent::StateBagWrite(_) => world.pending_client_bag_writes -= 1,
+                WorldEvent::Removed(removed) => world.bags.release(&removed.bags),
+                _ => {}
+            }
+        }
         if !world.events.is_empty() {
             self.0.changed.notify_one();
         }
@@ -1517,14 +1572,16 @@ impl ScriptWorld {
 
     pub(crate) fn entity_marked_as_no_longer_needed(&self, handle: i32) -> Option<bool> {
         let world = self.read();
-        let entity = world.entities.get(world.handles.get(&handle)?)?;
+        let entity = world.script_entity(handle)?;
         Some(entity.state == CloneState::Removed || entity.population == 5)
     }
 
     pub(crate) fn entity_for_handle(&self, handle: i32) -> Option<Entity> {
-        let world = self.read();
-        let entity = world.entity(*world.handles.get(&handle)?)?;
-        (entity.state != CloneState::Removed).then_some(entity)
+        self.read().rpc_entity(handle)
+    }
+
+    pub(crate) fn script_entity(&self, handle: i32) -> Option<Entity> {
+        self.read().script_entity(handle).copied()
     }
 
     pub(crate) fn ped_vehicle(&self, ped: Entity, last: bool) -> Option<i32> {
@@ -1739,16 +1796,25 @@ impl ScriptWorld {
 
     pub(crate) fn state_bag_value(&self, name: &[u8], key: &[u8]) -> Option<Vec<u8>> {
         let id = BagId::parse(name)?;
-        self.read().bags.get(id, key).map(<[u8]>::to_vec)
+        self.read().script_bags(id).get(id, key).map(<[u8]>::to_vec)
     }
 
     pub(crate) fn state_bag_keys(&self, name: &[u8]) -> Vec<Vec<u8>> {
-        BagId::parse(name).map_or_else(Vec::new, |id| self.read().bags.keys(id))
+        BagId::parse(name).map_or_else(Vec::new, |id| self.read().script_bags(id).keys(id))
     }
 
     pub(crate) fn entity_from_state_bag_name(&self, name: &[u8]) -> Option<Entity> {
         let id = crate::config::console_decimal(name.strip_prefix(b"entity:")?)?;
-        self.entity_for_object(u16::try_from(id).ok()?)
+        let id = u16::try_from(id).ok()?;
+        let world = self.read();
+        world
+            .removing_bag(BagId::Entity(id))
+            .map(|removed| removed.entity)
+            .or_else(|| {
+                world
+                    .entity(id)
+                    .filter(|entity| entity.state != CloneState::Removed)
+            })
     }
 
     pub(crate) fn can_set_state_bag(&self, name: &[u8], key: &[u8], value: &[u8]) -> bool {
@@ -2042,6 +2108,46 @@ mod tests {
         assert!(world.allows_scene_entities(2, [3, 4].into_iter()));
         world.add_entity(4, 1, 6, 0, EntityData::default()).unwrap();
         assert!(!world.allows_scene_entities(2, [3, 4].into_iter()));
+    }
+
+    #[test]
+    fn removal_callback_reads_only_the_old_generation_of_a_reused_network_id() {
+        let world = ScriptWorld::default();
+        world.add_player(1);
+        let create = || {
+            world.add_entity(3, 1, 0, 0, EntityData::default()).unwrap();
+            let entity = world.entity_for_object(3).unwrap();
+            assert!(world.resolve_creation(entity.handle, true));
+            entity.handle
+        };
+        let old = create();
+        world.events();
+        let bag = b"entity:3";
+        assert!(world.set_state_bag(bag, b"old", b"before", true));
+        world.remove_entity(3);
+        let new = create();
+        assert_ne!(old, new);
+        assert!(world.set_state_bag(bag, b"new", b"after", true));
+        let WorldEvent::Removed(snapshot) = world.events().remove(0) else {
+            panic!("expected removal first");
+        };
+        assert!(world.script_entity(old).is_none());
+        world.with_removed_entity(snapshot, |handle| {
+            assert_eq!(handle, old);
+            assert!(world.entity_for_handle(old).is_none());
+            assert!(world.rpc_target(old).is_none());
+            assert_eq!(world.entity_for_object(3).unwrap().handle, new);
+            assert_eq!(world.script_entity(old).unwrap().object_id, 3);
+            assert_eq!(world.entity_from_state_bag_name(bag).unwrap().handle, old);
+            assert_eq!(world.state_bag_keys(bag), [b"old".to_vec()]);
+            assert_eq!(world.state_bag_value(bag, b"old").unwrap(), b"before");
+            assert!(world.state_bag_value(bag, b"new").is_none());
+            assert!(!world.set_state_bag(bag, b"new", b"overwrite", true));
+        });
+        assert!(world.script_entity(old).is_none());
+        assert_eq!(world.entity_from_state_bag_name(bag).unwrap().handle, new);
+        assert_eq!(world.state_bag_keys(bag), [b"new".to_vec()]);
+        assert_eq!(world.state_bag_value(bag, b"new").unwrap(), b"after");
     }
 
     #[test]

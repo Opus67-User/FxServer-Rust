@@ -49,7 +49,6 @@ pub(super) struct ResourceLifecycle {
     pub(super) resources: RefCell<Vec<Rc<StartedResource>>>,
     registry: Rc<ScriptResources>,
     state: SharedStartupState,
-    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
     kvp_store: Rc<KvpStore>,
     dependencies: RefCell<Dependencies>,
     pending_builds: RefCell<BTreeSet<String>>,
@@ -120,7 +119,6 @@ impl ScriptRuntime {
             resources: RefCell::default(),
             registry: Rc::clone(&registry),
             state: Arc::clone(&state),
-            write_permissions: Rc::new(config.resource_write_permissions.clone()),
             kvp_store: Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state))),
             dependencies: RefCell::default(),
             pending_builds: RefCell::default(),
@@ -170,6 +168,14 @@ impl ScriptRuntime {
                 command => command.apply(&runtime.state),
             };
             if let Some(input) = input {
+                if input.name == "add_filesystem_permission"
+                    && let [source, operation, target] = input.args.as_slice()
+                {
+                    runtime
+                        .registry
+                        .set_file_permission(source, operation, target);
+                    continue;
+                }
                 runtime.registry.admin.terminal(input.clone());
                 runtime.apply_commands(config, false);
                 if runtime.quit_reason.is_some() {
@@ -177,6 +183,7 @@ impl ScriptRuntime {
                 }
             }
         }
+        runtime.registry.state_bags.finish_startup();
         Ok(runtime)
     }
 
@@ -484,12 +491,13 @@ impl ScriptRuntime {
                         eprintln!("could not dispatch player scope event: {error:#}");
                     }
                 }
-                WorldEvent::Removed(handle) => {
-                    if let Err(error) = self
-                        .registry
-                        .events
-                        .trigger_args(b"entityRemoved", [mlua::Value::Integer(i64::from(handle))])
-                    {
+                WorldEvent::Removed(removed) => {
+                    if let Err(error) = world.with_removed_entity(removed, |handle| {
+                        self.registry.events.trigger_args(
+                            b"entityRemoved",
+                            [mlua::Value::Integer(i64::from(handle))],
+                        )
+                    }) {
                         eprintln!("could not dispatch entityRemoved: {error:#}");
                     }
                 }
@@ -932,11 +940,11 @@ impl ResourceLifecycle {
             &resource.definition,
             Rc::clone(&self.registry),
             Arc::clone(&self.state),
-            Rc::clone(&self.write_permissions),
             Rc::clone(&self.kvp_store),
+            node.as_mut().filter(|host| !host.after_lua),
         )?;
-        if let Some(host) = &mut node {
-            host.bind(&lua)?;
+        if let Some(host) = node.as_mut().filter(|host| host.after_lua) {
+            host.bind(&lua, &self.registry.state_bags.world)?;
         }
         if self.local_game {
             self.registry
@@ -1129,6 +1137,49 @@ mod tests {
         assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 2);
         runtime.tick(&crate::metrics::Metrics::default());
         assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn delivers_watched_startup_writes_before_server_start_notifications() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let observer = root.join("observe");
+        std::fs::create_dir(&observer)?;
+        std::fs::write(
+            observer.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.lua'",
+        )?;
+        std::fs::write(
+            observer.join("test.lua"),
+            r#"
+            GlobalState.initial = 1
+            assert(GlobalState.initial == 1)
+            local called, observed = 0, false
+            AddStateBagChangeHandler("kept", "global", function(_, _, value)
+                called = called + 1
+                observed = GlobalState.kept == nil and value == 42
+            end)
+            GlobalState.kept = 42
+            local cookie = AddStateBagChangeHandler("removed", "global", function() called = -1 end)
+            GlobalState.removed = 4
+            RemoveStateBagChangeHandler(cookie)
+            GlobalState.other = 3
+            assert(not GlobalState.kept and not GlobalState.removed and not GlobalState.other)
+            AddEventHandler("onResourceStart", function()
+                early = GlobalState.kept == nil and called == 0
+            end)
+            AddEventHandler("onServerResourceStart", function()
+                ready = observed and GlobalState.kept == 42 and GlobalState.removed == 4 and GlobalState.other == 3 and called == 1
+            end)
+        "#,
+        )?;
+        let mut config = ServerConfig::default();
+        config.start_resources.push("observe".into());
+        let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+        runtime.tick(&crate::metrics::Metrics::default());
+        let resources = runtime.lifecycle.resources.borrow();
+        resources[0]._lua.load("assert(early and ready)").exec()?;
         Ok(())
     }
 
@@ -1432,11 +1483,11 @@ let success, failure;
 exports.oxmysql.query('valid', [42], (value, error) => {
     if (error) throw Error(error);
     success = value;
-});
-exports.oxmysql.query('invalid', (value, error) => {
+}, GetCurrentResourceName(), true);
+exports.oxmysql.query('invalid', null, (value, error) => {
     if (value != null) throw Error('unexpected database result');
     failure = error;
-});
+}, GetCurrentResourceName(), true);
 exports('complete', () => success === 42 && failure === 'rejected');
 "#,
         )?;
@@ -1567,6 +1618,8 @@ exports('complete', () => success === 42 && failure === 'rejected');
             &root.join("packages"),
         )?;
         copy_tree(fixture, &demo)?;
+        let unused = root.join("packages/node_modules/unused.js");
+        std::fs::File::create(unused)?.set_len(4 * 1024 * 1024 + 1)?;
         let mut config = ServerConfig::default();
         config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
         config.start_resources.push("demo".into());
@@ -1578,6 +1631,22 @@ exports('complete', () => success === 42 && failure === 'rejected');
         runtime.lifecycle.stop_one("packages")?;
         runtime.lifecycle.stop_one("demo")?;
         std::fs::write(root.join("private.json"), "42")?;
+        let entry = root.join("packages/server.js");
+        for invalid in [
+            "./node_modules/unused.js",
+            "../private.json",
+            "C:/private.json",
+        ] {
+            std::fs::write(&entry, format!("require('{invalid}');"))?;
+            assert!(runtime.lifecycle.start_one("packages", 0).is_err());
+        }
+        std::fs::write(root.join("packages/loaded.json"), "42")?;
+        std::fs::write(
+            entry,
+            "if (require('./loaded.json') !== 42) throw Error('restart');",
+        )?;
+        runtime.lifecycle.start_one("packages", 0)?;
+        runtime.lifecycle.stop_one("packages")?;
         std::fs::write(demo.join("server/main.js"), "require('../../private.json')")?;
         assert!(runtime.lifecycle.start_one("demo", 0).is_err());
         Ok(())
@@ -1621,8 +1690,7 @@ exports('complete', () => success === 42 && failure === 'rejected');
             if (JSON.stringify(GetEntityCoords(0)) !== '[0,0,0]') throw Error('vector native');
             try { GetGamePool(null); throw Error('missing native error'); }
             catch (error) { if (!error.message.includes('Argument at index 0 was null')) throw error; }
-            try { Citizen.invokeNative(0x6ccd2564, 'secret', 'fallback'); throw Error('private convar access'); }
-            catch (error) { if (!error.message.includes('Unsupported Node native')) throw error; }
+            if (Citizen.invokeNative(0x6ccd2564, 'sv_licensekey', 'fallback', Citizen.resultAsString()) !== 'fallback') throw Error('private convar access');
             for (const id of ['node:fs', 'process', 'net', 'child_process']) {
                 try { require(id); throw Error('host access'); } catch (error) {
                     if (!error.message.startsWith('Unsupported Node module')) throw error;
@@ -1841,15 +1909,44 @@ assert(GetEntityRoutingBucket(car) == 9)
 assert(CreateVehicleServerSetter('blista', 'automobile', 1e99, 0, 0, 0) == 0)
 assert(observed == 0)
 
+local removed = 0
+
+AddEventHandler('entityRemoved', function(handle)
+    assert(handle == bike)
+    local id = NetworkGetNetworkIdFromEntity(handle)
+    assert(id > 0 and NetworkGetEntityFromNetworkId(id) == 0)
+    assert(DoesEntityExist(handle) == false)
+    assert(GetEntityType(handle) == 2 and GetEntityModel(handle) == 0x5C23C867)
+    assert(NetworkGetEntityOwner(handle) == -1 and NetworkGetFirstEntityOwner(handle) == -1)
+    assert(GetEntityCoords(handle).x == 25.25)
+    assert(HasEntityBeenMarkedAsNoLongerNeeded(handle) == 1)
+    assert(GetEntityFromStateBagName('entity:' .. id) == handle)
+    assert(Entity(handle).state.last == 'seen')
+    removed = removed + 1
+end)
+
 function finish_spawn_test()
     assert(observed == 9)
     local id = NetworkGetNetworkIdFromEntity(bike)
+    Entity(bike).state:set('last', 'seen', true)
     assert(DeleteEntity(bike) == nil)
     assert(DoesEntityExist(bike) == 1)
+    assert(HasEntityBeenMarkedAsNoLongerNeeded(bike) == false)
+    local found = false
+    for _, entity in ipairs(GetAllVehicles()) do
+        if entity == bike then found = true end
+    end
+    assert(found)
     return id
 end
 
 function verify_vehicle_removed(id)
+    assert(removed == 1)
+    assert(not pcall(GetEntityModel, bike))
+    assert(GetEntityCoords(bike).x == 0)
+    assert(Citizen.InvokeNative(0x1647F1CB, bike, Citizen.ResultAsVector()).x == 0)
+    assert(GetEntityFromStateBagName('entity:' .. id) == 0)
+    assert(GetStateBagValue('entity:' .. id, 'last') == nil)
     assert(DoesEntityExist(bike) == false)
     assert(Citizen.InvokeNative(0x3ac90869, bike) == false)
     assert(Citizen.InvokeNative(0x3ac90869, bike, Citizen.ResultAsInteger()) == 0)
@@ -1942,7 +2039,11 @@ assert(get(handle) == false)
         let id = globals
             .get::<mlua::Function>("finish_spawn_test")?
             .call::<i32>(())?;
+        globals
+            .get::<mlua::Function>("SetEntityOrphanMode")?
+            .call::<()>((valid, 2))?;
         process_world();
+        runtime.dispatch_world_events();
         globals
             .get::<mlua::Function>("verify_vehicle_removed")?
             .call::<()>(id)?;

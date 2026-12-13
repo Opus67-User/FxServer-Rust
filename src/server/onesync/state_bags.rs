@@ -172,17 +172,33 @@ impl Bags {
         true
     }
 
-    pub(super) fn remove(&mut self, id: BagId) {
-        if let Some(bag) = self.entries.remove(&id) {
-            self.keys -= bag.len();
-            self.deletions.retain(|(bag, _)| *bag != id);
-            self.bytes -= bag
-                .values()
-                .map(|entry| {
-                    entry.local.len() + entry.replicated.as_ref().map_or(0, |(_, data)| data.len())
-                })
-                .sum::<usize>();
+    pub(super) fn detach(&mut self, id: BagId) -> Self {
+        let Some(entries) = self.entries.remove(&id) else {
+            return Self::default();
+        };
+        self.deletions.retain(|(bag, _)| *bag != id);
+        let bytes = entries
+            .values()
+            .map(|entry| {
+                entry.local.len() + entry.replicated.as_ref().map_or(0, |(_, data)| data.len())
+            })
+            .sum();
+        Self {
+            keys: entries.len(),
+            bytes,
+            entries: BTreeMap::from([(id, entries)]),
+            ..Self::default()
         }
+    }
+
+    pub(super) fn release(&mut self, detached: &Self) {
+        self.keys -= detached.keys;
+        self.bytes -= detached.bytes;
+    }
+
+    pub(super) fn remove(&mut self, id: BagId) {
+        let detached = self.detach(id);
+        self.release(&detached);
     }
 
     pub(super) fn reap_deletions<'a>(&mut self, recipients: impl Iterator<Item = &'a SentBags>) {

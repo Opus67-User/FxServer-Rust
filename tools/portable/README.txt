@@ -1,4 +1,4 @@
-FxServer-Rust • Windows x64 • 0.1.0 preview 5
+FxServer-Rust • Windows x64 • 0.1.0 preview 6
 
 Extract the entire ZIP into a new writable directory. Use one launcher at a time.
 No Rust, Cargo, Visual Studio or separate Node installation is needed for this preset.
@@ -7,13 +7,17 @@ Both launchers use portable-setup.exe and require no PowerShell scripts.
 
 RUN.CMD
   Double-click run.cmd. Allow the first start to download the pinned FiveM
-  base resources and OneSync dictionary from GitHub. Both are SHA-256 checked.
+  base resources, OneSync dictionary and Node 26.14.0. All downloads are
+  SHA-256 checked. The standalone command is FXServer.exe +exec server.cfg.
+  To use an existing server-data directory, open a terminal there and run
+  "C:\path to release\FXServer.exe" +exec server.cfg from that directory.
   In FiveM (GTA V Legacy build 3889), press F8 and type
   connect 127.0.0.1:30120
   Check http://127.0.0.1:30120/dynamic.json and type quit to stop.
 
 TXADMIN.CMD
-  Stop the standalone server first. Double-click txAdmin.cmd. The first run
+  Stop the standalone server first. Double-click txAdmin.cmd or FXServer.exe.
+  Use FXServer.exe +set txAdminPort 40121 to choose another port. First use
   downloads the official Windows artifact 38781 from Cfx.re and verifies it.
   The dashboard host runs in txRuntime and starts the Rust server as its
   FXServer.exe child. No existing FXServer installation is modified.
@@ -22,9 +26,11 @@ TXADMIN.CMD
   Keep txData private. If you move the folder, update the server data path
   in the panel. Use a fresh directory for upgrades and back up your data.
 
-EXTERNAL TXADMIN PROFILE
-  First dashboard launch also downloads verified Node 26.14.0 for trusted JS.
-  Select the directory containing server.cfg and resources in txAdmin.
+EXTERNAL SERVER DATA
+  Select the directory containing server.cfg and resources in txAdmin,
+  or launch from that directory with +exec. Only run trusted resources.
+  In dashboard mode, set resources_useSystemChat 1 and ensure chat to use
+  the official system chat from the verified dashboard installation.
   Use 127.0.0.1 for both endpoint_add_tcp and endpoint_add_udp.
   Without server.toml the portable host supplies OneSync, voice and monitor.
   For SQL use the reviewed OxMySQL 2.14.4 release and a local test schema.
@@ -39,11 +45,11 @@ EXTERNAL TXADMIN PROFILE
 
 SCOPE
   Local development only. No public listing or remote players. The panel
-  integration supports child startup, heartbeat and HTTP health reporting.
-  Full txAdmin player tools, bans, the in-game menu, announcements, resource
-  management and stock parity are not supported. Process graphs can be
-  unavailable on Windows without WMIC. No registration key is bundled.
-  Extra frameworks, a database and system chat are not included.
+  supports child controls, resource reports and controls, HTTP and trace
+  heartbeats, roster updates, announcement events and kicking players.
+  The authenticated in-game menu, persistent bans, signed admission and
+  full stock parity are still open. No registration key, extra frameworks
+  or database server are bundled.
 
 SETTINGS
   Edit server.cfg and server.toml together when changing port 30120.

@@ -7,7 +7,7 @@ local function load(name)
     return model
 end
 
-RegisterNetEvent('audit:create', function(index)
+RegisterNetEvent('audit:create', function(index, observe)
     local model = load('blista')
     local car = CreateVehicle(model, 195.0, -934.0, 100.0, 0.0, true, true)
     SetModelAsNoLongerNeeded(model)
@@ -15,7 +15,16 @@ RegisterNetEvent('audit:create', function(index)
     Wait(1800)
     TriggerServerEvent('audit:created', index, id)
     Wait(350)
-    if DoesEntityExist(car) then DeleteEntity(car) end
+    local seen = DoesEntityExist(car)
+    local controlled = seen and NetworkHasControlOfEntity(car)
+    if seen then DeleteEntity(car) end
+    if observe then TriggerServerEvent('audit:retired', index, seen, controlled) end
+end)
+
+RegisterNetEvent('audit:inspect', function(index, id)
+    local vehicle = id > 0 and NetworkDoesEntityExistWithNetworkId(id) and NetworkGetEntityFromNetworkId(id) or 0
+    local seen = vehicle ~= 0 and DoesEntityExist(vehicle)
+    TriggerServerEvent('audit:view', index, seen, seen and NetworkHasControlOfEntity(vehicle))
 end)
 
 RegisterNetEvent('audit:edges', function()

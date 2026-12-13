@@ -29,8 +29,8 @@ try {
         'tools/portable/README.txt' = 'README.txt'
         'tools/server-data/server.cfg' = 'server.cfg'
         'tools/server-data/server.toml' = 'server.toml'
-        'tools/portable/monitor/fxmanifest.lua' = 'resources/monitor/fxmanifest.lua'
-        'tools/portable/monitor/server.lua' = 'resources/monitor/server.lua'
+        'tools/portable/monitor/fxmanifest.lua' = 'system_resources/monitor/fxmanifest.lua'
+        'tools/portable/monitor/server.lua' = 'system_resources/monitor/server.lua'
         'resources/[local]/example/fxmanifest.lua' = 'resources/[local]/example/fxmanifest.lua'
         'resources/[local]/example/server.lua' = 'resources/[local]/example/server.lua'
     }
@@ -39,11 +39,10 @@ try {
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
         [IO.File]::Copy((Join-Path $root $entry.Key), $path)
     }
-    [IO.Directory]::CreateDirectory("$stage/system_resources") | Out-Null
-    Copy-Item -LiteralPath "$stage/resources/monitor" -Destination "$stage/system_resources/monitor" -Recurse
     [IO.File]::AppendAllText("$stage/server.toml", [Environment]::NewLine + "start_resources = ['monitor']" + [Environment]::NewLine)
     [IO.File]::Copy($crt.FullName, "$stage/vcruntime140.dll")
     [IO.File]::Copy((Join-Path $metadata.target_directory 'release/fxserver-rust.exe'), "$stage/fxserver-rust.exe")
+    [IO.File]::Copy("$stage/fxserver-rust.exe", "$stage/FXServer.exe")
     [IO.File]::Copy((Join-Path $metadata.target_directory 'release/portable-setup.exe'), "$stage/portable-setup.exe")
     $notices = foreach ($pkg in $metadata.packages) {
         "$($pkg.name) $($pkg.version) - $($pkg.license) $($pkg.repository)"
