@@ -34,8 +34,8 @@ resource to 256 JavaScript files and 8 MiB total. Node gets a 64 MiB old-space
 limit and each VM invocation has a 500 ms timeout.
 
 The current subset includes GetCurrentResourceName, IsDuplicityVersion,
-GetResourceState for the current resource, local on/emit and
-AddEventHandler/TriggerEvent, console output, setTick, setTimeout, setInterval
+resource state lookup, local on/emit and
+AddEventHandler/TriggerEvent, console output, setTick, setImmediate, setTimeout, setInterval
 and their clear functions. Timers run on resource ticks while scheduled. Own
 onResourceStart and onServerResourceStart run during startup. Closing stdin
 delivers onResourceStop with up to 250 ms for the process to exit before
@@ -45,7 +45,7 @@ exit on its resource tick and stops the resource and dependants.
 Startup RegisterCommand calls install handlers through the owning Lua VM's
 command registry, including its access checks. During commands and ticks, JS
 can emit events to Lua, read or write
-Player(id).state properties, and call MumbleIsPlayerMuted or
+Player(id).state and GlobalState properties, and call MumbleIsPlayerMuted or
 MumbleSetPlayerMuted. Values must be JSON-compatible. Only the first Lua
 export result is returned. Calls are synchronous. Each callback exchange
 has a one-second response deadline and allows up to 255 requests. A failed
@@ -89,10 +89,14 @@ arrays. Native errors reach the caller as JavaScript errors.
 The native bridge reuses the owning Lua resource's handlers and permissions.
 General native dispatch covers single results. Pointer arguments, native
 function references and binary payloads require dedicated adapters. The
-JavaScript convar getters continue to read the resource's replicated snapshot.
+JavaScript convar getters read the resource's replicated snapshot. The dedicated
+ox_lib host also reads the server convars used by its security advisories.
 The bridge excludes raw convar reads. `exports.resourceName.exportName(...)`
 uses the corresponding resource export and supports a synchronous,
 JSON-compatible result. Use `exports(name, handler)` to publish an export.
+The OxMySQL query, single, scalar, insert, update, prepare, rawExecute, and
+transaction exports also accept a JavaScript callback. Each resource can have
+up to 64 outstanding database callbacks.
 
 Use the [official FiveM server typings](https://docs.fivem.net/docs/scripting-manual/runtimes/javascript/#typescript-support)
 from `@citizenfx/server` when compiling TypeScript. Set your resource manifest
@@ -125,6 +129,13 @@ framework user system. The general Node host can discover other resources.
 Adding a discoverable `es_extended` manifest to the Aurum bundle probe
 previously raised `ReferenceError: setImmediate is not defined`. With the
 resource-local lookup restored, both probes returned `42` again.
+
+## sd-phone on the local server
+
+The reviewed sd-phone 1.1.4 startup scripts can load a restricted crypto
+module and their bundled bcrypt verifier. The profile keeps the Node process
+permission model and does not grant network access. The in-process media relay
+and Node HTTPS uploads are unavailable on this profile.
 
 ## Node version selection
 

@@ -30,7 +30,11 @@ local playerNatives = {
     GetPedArmour = GetPedArmour,
     GetResourceState = GetResourceState,
 }
-local tracked, departing = {}, nil
+local tracked, departing, stopped = {}, nil, false
+local databaseMethods = {
+    query = true, single = true, scalar = true, insert = true, update = true,
+    prepare = true, rawExecute = true, transaction = true,
+}
 local function rememberPed(entry)
     local ped = GetPlayerPed(entry.id)
     if ped == 0 or not DoesEntityExist(ped) then return end
@@ -77,8 +81,24 @@ local function request(input)
             local resource = exports[key]
             return resource[value](resource, unpack(args[5], 1, args[4]))
         end))
+    elseif op == "databaseCallback" then
+        return reply(pcall(function()
+            if not databaseMethods[key] then error("Unsupported OxMySQL callback export") end
+            local resource = exports.oxmysql
+            resource[key](resource, args[4], args[5], function(result, reason)
+                CreateThread(function()
+                    if not stopped then
+                        dispatch(encode({{database = value}, result, reason}), request)
+                    end
+                end)
+            end, owner, true)
+        end))
     elseif op == "native" then
         return reply(pcall(nativeCall, key, value, args[4], args[5]))
+    elseif op == "globalGet" then
+        return reply(pcall(function() return GlobalState[key] end))
+    elseif op == "globalSet" then
+        return reply(pcall(function() GlobalState:set(key, value, args[4]) end))
     elseif owner == "ox_lib" and op == "library" then
         if key == "file" then
             return encode(LoadResourceFile(owner, value))
@@ -178,7 +198,7 @@ for index, command in ipairs(startup.commands) do
         dispatch(encode({index, source, args, raw}), request)
     end, command[2])
 end
-local pending, stopped = {}, false
+local pending = {}
 local new, await = promise.new, Citizen.Await
 local function reference(value)
     return type(value) == "function" or type(value) == "table" and value.__cfx_functionReference ~= nil
