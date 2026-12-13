@@ -26,7 +26,7 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 
 ### Additional server contracts from the source audit
 
-- [ ] Extend the [local Cfx client asset integration](docs/asset-escrow.md) beyond the verified ped package. Verify entitlement denial with a valid unentitled account and test encrypted shared Lua with a licensed fixture. Verify live player and event delivery to the worker. Adhesive gameplay enforcement remains independently unverified. [Component initialization history](docs/svadhesive.md#c-bridge-for-native-onservercreate)
+- [ ] Extend the [local Cfx client asset integration](docs/asset-escrow.md) beyond the verified ped package. Verify entitlement denial with a valid unentitled account. Verify live player and event delivery to the worker. Adhesive gameplay enforcement remains independently unverified. [Component initialization history](docs/svadhesive.md#c-bridge-for-native-onservercreate)
 
 See the [completed comparisons](DONE.md#additional-server-contracts-from-the-source-audit) and [local regressions](DONE.md#server-contract-regressions). The remaining live checks require provider access.
 
