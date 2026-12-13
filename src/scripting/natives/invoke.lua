@@ -9,7 +9,10 @@ local zero_float_pointer = make_pointer()
 local zero_int_pointer = make_pointer()
 pointers[zero_float_pointer] = 0.0
 pointers[zero_int_pointer] = 0
-local to_number, iterate = tonumber, ipairs
+local zero_vector_pointer = make_pointer()
+local zero_vector = vector3(0, 0, 0)
+pointers[zero_vector_pointer] = zero_vector
+local to_number, iterate, select_args = tonumber, ipairs, select
 
 local function native_error(hash, message)
     fail(format("native %016x: %s", hash, message), 0)
@@ -65,6 +68,7 @@ local function convert_result(hash, result, declared_type, requested_type)
         return result
     end
     if requested_type == result_vector then
+        if declared_type == nil then return zero_vector end
         if declared_type ~= "vector" then native_error(hash, "result type is not a vector") end
         return result
     end
@@ -96,6 +100,31 @@ local function convert_result(hash, result, declared_type, requested_type)
     if low == 0 and requested_type ~= result_integer then return false end
     if low >= 0x80000000 then return low - 0x100000000 end
     return low
+end
+
+local function return_outputs(hash, result, result_type, requested_type, return_result, outputs)
+    if not outputs then return convert_result(hash, result, result_type, requested_type) end
+    local output_count = #outputs
+    for index = 1, output_count do
+        outputs[index] = outputs[index][2]
+    end
+    if return_result or requested_type ~= nil then
+        return convert_result(hash, result, result_type, requested_type), unpack_args(outputs, 1, output_count)
+    end
+    return unpack_args(outputs, 1, output_count)
+end
+
+local function pointer_number(...)
+    local value = ...
+    local value_type = kind(value)
+    if select_args("#", ...) == 0 then
+        value_type = "no value"
+    elseif value == nil or value_type == "userdata" then
+        return 0
+    elseif to_number(value) ~= nil then
+        return value
+    end
+    fail("bad argument #1 to '?' (number expected, got " .. value_type .. ")", 0)
 end
 
 local function invoke_general(hash, ...)
@@ -142,7 +171,9 @@ local function invoke_general(hash, ...)
         end
     end
 
-    if handler == nil then return convert_result(hash, nil, nil, requested_type) end
+    if handler == nil then
+        return return_outputs(hash, nil, nil, requested_type, return_result, outputs)
+    end
     local signature = signatures[hash]
     local argument_types, result_type = signature[1], signature[2]
     if outputs then
@@ -194,14 +225,7 @@ local function invoke_general(hash, ...)
             end
         end
     end
-    local output_count = #outputs
-    for index = 1, output_count do
-        outputs[index] = outputs[index][2]
-    end
-    if return_result or requested_type ~= nil then
-        return convert_result(hash, result, result_type, requested_type), unpack_args(outputs, 1, output_count)
-    end
-    return unpack_args(outputs, 1, output_count)
+    return return_outputs(hash, result, result_type, requested_type, return_result, outputs)
 end
 
 return {
@@ -215,17 +239,20 @@ return {
     ResultAsObject2 = function() return result_object end,
     ReturnResultAnyway = function() return return_anyway end,
     PointerValueInt = function() return zero_int_pointer end,
-    PointerValueIntInitialized = function(value)
+    PointerValueIntInitialized = function(...)
+        local word = to_integer(pointer_number(...))
+        if word == nil then fail("bad argument #1 to '?' (number has no integer representation)", 0) end
         local pointer = make_pointer()
-        local word = to_integer(value) or 0
         word = word & 0xffffffff
         pointers[pointer] = word >= 0x80000000 and word - 0x100000000 or word
         return pointer
     end,
     PointerValueFloat = function() return zero_float_pointer end,
-    PointerValueFloatInitialized = function(value)
+    PointerValueVector = function() return zero_vector_pointer end,
+    PointerValueFloatInitialized = function(...)
+        pointer_number(...)
         local pointer = make_pointer()
-        pointers[pointer] = to_number(value) or 0.0
+        pointers[pointer] = 0.0
         return pointer
     end,
 }

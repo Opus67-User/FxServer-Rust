@@ -2731,10 +2731,28 @@ Copy `tests/fixtures/native_bridge_rpc` to each server's resource directory,
 start it with OneSync enabled, and compare the ordered `BRIDGE-PROBE|` lines
 from the two server logs. The last line is the completion marker.
 
-A separate stock probe returned float zero for an initialized float pointer
-in `SetEntityHeading`'s scalar heading slot. Rust still echoes the pointer's
-initializer in that case. Live client effects and the original client hashes
-associated with the aliases remain open for this RPC family.
+### Original client hashes and pointer outputs
+
+The [alias fixture](../tests/fixtures/native_bridge_aliases/probe.lua)
+matched all 40 [stock records](../tests/fixtures/native_bridge_aliases/stock-38781.txt)
+on Windows build 38781. Run the same resource on each server with OneSync
+enabled and no clients. Compare the ordered `CHECK|` payloads through
+`CHECK|DONE`, excluding the final marker from the count.
+
+The three original client hashes for the four Lua aliases returned false
+for omitted and scalar arguments and zero for an explicit integer result.
+They still returned output slots. An explicit vector result for an unknown
+hash returned a zero vector, even with nonzero scalar inputs. These observations
+do not establish client execution or add handlers to the server inventory.
+
+The test includes integer and float initializer validation, nil and marker
+arguments, numeric strings, repeated pointers, vector outputs and result order
+with a false or nil primary value. An untouched initialized float returned
+0.0 even in the canonical heading and coordinate calls. The integer in the
+hair tint call retained 42. The [pinned Lua runtime](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
+checks the float argument and reads the zero-initialized storage. Error text
+was compared through `pcall` on the initializer itself. Direct caller locations
+and live client side effects remain unverified.
 
 ## Local player connection deferrals
 
