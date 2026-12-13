@@ -1,10 +1,13 @@
 # svadhesive and Asset Escrow
 
-The Rust game server does not authenticate a Cfx server license, enforce
-Adhesive client checks or authorize encrypted assets. Configuring
-`sv_licenseKey` in a startup CFG or command line produces a warning.
-The value is discarded. The dashboard host and signed ticket checks do
-not provide those services.
+Use [local Asset Escrow](asset-escrow.md) for the optional Windows
+`--cfx-escrow` build. It authenticates through the original Cfx
+components and serves licensed client assets to signed FiveM clients
+on the Rust game server. Gameplay anti-cheat enforcement is unverified.
+
+The default server and the two passive loader modes below discard the
+registration key with a warning and reject protected resources. The
+dashboard host and ticket checks alone cannot authorize an asset.
 
 ## Opt-in Rust component loader
 
@@ -193,14 +196,16 @@ uses the game server's tick directly. The [monitor](https://github.com/citizenfx
 sets up its own resource manager without dispatching this event.
 Neither path provides a separate service activation API.
 
-**Service activation is still open.** An isolated probe also created the
+**Passive initialization only.** An isolated probe also created the
 manual `citizen:server:main` component with empty arguments on both builds.
 The Rust host deliberately stops before that step. In the stock
 [server instance](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-main/src/ServerInstance.cpp),
 `Run` fires `OnServerCreate` and schedules configuration. That event installs
 both the [resource manager](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
 and the [native game server](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp).
-No standalone entitlement result for the Rust resource registry was found.
+This probe found no standalone entitlement API. The separate
+[resource worker](asset-escrow.md#resource-worker) uses the Cfx resource
+lifecycle for the decision.
 The plain resource ran with `--cfx-init`. The two invalid fixtures and
 the protected ped stayed out of `info.json`. The Rust startup guard stopped
 these resources before any provider entitlement request.
@@ -259,6 +264,9 @@ No vendor binary is included in this repository.
 
 ## Resource startup comparison
 
+This baseline uses Rust without `--cfx-escrow`. See the
+[licensed run](asset-escrow.md#observed-results) for the opt-in results.
+
 Use separate temporary server-data directories and loopback endpoints.
 Use a private temporary CFG with an authorized key for stock only.
 For Rust, use a synthetic value. Compare startup messages and active
@@ -273,7 +281,7 @@ resources in `info.json`. Keep keys and licensed assets outside the repo.
 
 Both stock servers reported license authentication success and loaded
 the module. The missing-key control on 38781 reported a license error.
-The three matching resource outcomes only cover startup. Rust refuses
+The three matching resource outcomes only cover startup. Default Rust refuses
 all root `.fxap` markers before starting scripts or building client
 packages. It also skips cross-resource startup script imports from marked
 resources, including potentially unprotected scripts. No in-game ped

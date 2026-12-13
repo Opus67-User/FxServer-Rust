@@ -949,7 +949,18 @@ impl ResourceLifecycle {
         resource: &super::ScriptResource,
         depth: usize,
     ) -> Result<StartOutcome> {
-        super::require_unprotected_resource(&resource.definition)?;
+        let escrow = if super::protected_resource(&resource.definition)? {
+            let service = crate::config::StartupState::read(&self.state).escrow.clone().context(
+                "Asset Escrow (.fxap) requires Cfx entitlement verification. The Rust host has no active svadhesive integration."
+            )?;
+            ensure!(
+                resource.definition.metadata.scripts().next().is_none(),
+                "the Cfx asset bridge cannot run protected server or shared scripts"
+            );
+            Some(service)
+        } else {
+            None
+        };
         ensure!(
             self.registry
                 .events
@@ -1001,6 +1012,16 @@ impl ResourceLifecycle {
             return Ok(StartOutcome::Deferred);
         }
 
+        let protected = if let Some(service) = escrow {
+            let mount = name.replace(' ', "_");
+            ensure!(
+                mount == name || self.registry.find(&mount).is_none(),
+                "protected client resource name {mount:?} is already in use"
+            );
+            Some(service.start(name, &mount, &resource.definition.root)?)
+        } else {
+            None
+        };
         let managed = super::managed::start(
             self.managed.as_ref(),
             name,
@@ -1048,13 +1069,14 @@ impl ResourceLifecycle {
             let _span = crate::profiler::resource(&self.state, name, "start");
             None
         };
-        if self.local_game {
+        if self.local_game && protected.is_none() {
             self.registry
                 .client_packages
                 .borrow_mut()
                 .start(name, &resource.definition)?;
         }
         self.resources.borrow_mut().push(Rc::new(StartedResource {
+            protected: RefCell::new(protected),
             managed: RefCell::new(managed),
             active: Cell::new(true),
             name: name.to_owned(),
@@ -1128,6 +1150,7 @@ impl ResourceLifecycle {
         };
         if let Some(stopped) = stopped {
             stopped.active.set(false);
+            stopped.protected.take();
             stopped.managed.take();
             stopped.node.take();
             if let Some(lua) = &stopped.lua {
@@ -1386,7 +1409,15 @@ mod tests {
         let consumer = resources.iter().find(|r| r.name == "consumer").unwrap();
         consumer
             .test_lua()
-            .load("assert(loaded and not imported)")
+            .load(
+                r#"
+                assert(loaded and not imported)
+                assert(LoadResourceFile("undeclared", ".fxap") == nil)
+                assert(LoadResourceFile("undeclared", "test.lua") == nil)
+                assert(not io.open("@undeclared/test.lua", "r"))
+                assert(not SaveResourceFile("consumer", ".FXAP", "blocked", -1))
+            "#,
+            )
             .exec()?;
         Ok(())
     }

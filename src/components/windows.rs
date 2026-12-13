@@ -29,6 +29,9 @@ use windows_sys::{
 
 use super::{Component, plan};
 
+mod escrow;
+pub(crate) use escrow::worker;
+
 const FILE_SHARE_READ: u32 = 1;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const EXECUTABLE_LIBRARY: u32 = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
@@ -99,11 +102,11 @@ fn runtime_files(root: &Path, directory: &Path, names: &mut Vec<String>) -> Resu
             .to_str()
             .context("non-Unicode runtime path")?;
         names.push(name.replace('\\', "/").to_ascii_lowercase());
-        ensure!(names.len() <= 207, "unexpected Mono files");
+        ensure!(names.len() <= 411, "unexpected runtime files");
     } else {
         ensure!(
             metadata.is_dir() && directory.strip_prefix(root)?.components().count() < 16,
-            "invalid Mono directory"
+            "invalid runtime directory"
         );
         for entry in fs::read_dir(directory)? {
             runtime_files(root, &entry?.path(), names)?;
@@ -256,6 +259,15 @@ fn read_manifest(module: HMODULE, name: &str) -> Result<Component> {
 struct Initialization<'a> {
     pending: BTreeSet<&'a str>,
     current: String,
+    resource_host: bool,
+    deferred: Option<NonNull<c_void>>,
+}
+
+#[repr(u8)]
+enum Action {
+    Reject,
+    Initialize,
+    Skip,
 }
 
 unsafe extern "C" {
@@ -264,25 +276,65 @@ unsafe extern "C" {
     fn cfx_initialize(
         core: HMODULE,
         state: *mut c_void,
-        accept: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool,
+        accept: unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut c_void) -> Action,
         inspect: *const std::ffi::c_char,
         instance_count: *mut usize,
     ) -> bool;
 }
 
-unsafe extern "C" fn accept_component(state: *mut c_void, name: *const u8, len: usize) -> bool {
+unsafe extern "C" fn accept_component(
+    state: *mut c_void,
+    name: *const u8,
+    len: usize,
+    instance: *mut c_void,
+) -> Action {
     let state = unsafe { &mut *state.cast::<Initialization<'_>>() };
     if name.is_null() || !(1..=256).contains(&len) {
-        return false;
+        return Action::Reject;
     }
     let Ok(name) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, len) }) else {
-        return false;
+        return Action::Reject;
     };
     name.clone_into(&mut state.current);
-    state.pending.remove(name)
+    if !state.pending.remove(name) || instance.is_null() {
+        return Action::Reject;
+    }
+    if !state.resource_host {
+        return Action::Initialize;
+    }
+    match name {
+        "citizen:server:impl" => {
+            state.deferred = NonNull::new(instance);
+            Action::Skip
+        }
+        "net:base"
+        | "net:packet"
+        | "net:tcp-server"
+        | "net:http-server"
+        | "citizen:server:instance"
+        | "citizen:server:net"
+        | "citizen:server:state:fivesv"
+        | "citizen:resources:core"
+        | "citizen:resources:metadata:lua"
+        | "scripting:server"
+        | "citizen:scripting:core"
+        | "citizen:scripting:lua"
+        | "citizen:scripting:mono"
+        | "conhost:server"
+        | "vfs:core"
+        | "vfs:impl:server"
+        | "pool-sizes-state"
+        | "http-client"
+        | "svadhesive" => Action::Initialize,
+        _ => Action::Skip,
+    }
 }
 
-fn initialize_all(artifact: &Artifact, components: &[Component]) -> Result<()> {
+fn initialize_graph(
+    artifact: &Artifact,
+    components: &[Component],
+    resource_host: bool,
+) -> Result<Option<NonNull<c_void>>> {
     ensure!(
         !cfg!(target_feature = "crt-static"),
         "CoreRT requires the shared MSVC runtime"
@@ -298,6 +350,8 @@ fn initialize_all(artifact: &Artifact, components: &[Component]) -> Result<()> {
             .map(|c| c.manifest.name.as_str())
             .collect(),
         current: "CoreRT".into(),
+        resource_host,
+        deferred: None,
     };
     let count = state.pending.len();
     ensure!(
@@ -333,10 +387,17 @@ fn initialize_all(artifact: &Artifact, components: &[Component]) -> Result<()> {
         "missing initializers: {:?}",
         state.pending
     );
+    if resource_host {
+        ensure!(
+            state.deferred.is_some(),
+            "missing deferred resource services"
+        );
+        return Ok(state.deferred);
+    }
     eprintln!(
         "Initialized {count} native components including svadhesive through CoreRT. Native citizen:server:main instances: {native_servers}. Licensing, anti-cheat and Asset Escrow remain inactive."
     );
-    Ok(())
+    Ok(None)
 }
 
 pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponents> {
@@ -359,7 +420,7 @@ pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponen
         components.len()
     );
     if initialize {
-        initialize_all(&artifact, &components)?;
+        initialize_graph(&artifact, &components, false)?;
         return Ok(ProcessComponents {
             _creation: Some(ServerCreateSubscription::connect(&artifact)?),
             _instances: Vec::new(),

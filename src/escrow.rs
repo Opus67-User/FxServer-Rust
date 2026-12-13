@@ -1,0 +1,529 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    fmt, io,
+    io::{Read, Write},
+    net::SocketAddr,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+use crate::config::ServerConfig;
+
+const MAX_REQUEST: usize = 8 * 1024 * 1024;
+const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(45);
+
+pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
+    ensure!(
+        cfg!(cfx_escrow_bridge),
+        "--cfx-escrow requires a Windows x64 build with the optional Cfx bridge. See docs/svadhesive.md"
+    );
+    let mut key = Zeroizing::new(String::new());
+    let mut config = ServerConfig::load_startup(args, None, Some(&mut key))?;
+    ensure!(
+        config.local_game
+            && config.bind.ip().is_loopback()
+            && config
+                .tcp_endpoints
+                .iter()
+                .chain(&config.udp_endpoints)
+                .all(|a| a.ip().is_loopback()),
+        "--cfx-escrow requires a loopback-only local_game profile"
+    );
+    if key.is_empty() {
+        key = std::env::var("CFX_BENCH_LICENSE_KEY")
+            .unwrap_or_default()
+            .into();
+    }
+    #[cfg(windows)]
+    unsafe {
+        std::env::remove_var("CFX_BENCH_LICENSE_KEY");
+    }
+    ensure!(
+        !key.is_empty() && key.len() <= 256 && key.bytes().all(|c| c.is_ascii_graphic()),
+        "expected a private sv_licenseKey in an executed CFG or CFX_BENCH_LICENSE_KEY"
+    );
+    let convars = config.startup_convars();
+    let settings = json!({
+        "build": convars["sv_enforcegamebuild"],
+        "capacity": config.max_clients(),
+        "population": config.local_onesync_population,
+        "pure": convars["sv_purelevel"],
+        "scriptHook": convars["sv_scripthookallowed"],
+        "hostSupport": convars["sv_enhancedhostsupport"],
+        "minTrust": convars["sv_authmintrust"],
+        "maxVariance": convars["sv_authmaxvariance"],
+        "steam": convars["sv_enforcesteamauth"],
+        "onesync": match config.onesync_settings() {
+            None => "off",
+            Some(settings) if settings.big => "on",
+            Some(_) => "legacy",
+        },
+    });
+    let service = Service::launch(key, settings)?;
+    config.escrow = Some(service);
+    Ok(config)
+}
+
+pub(crate) fn write_packet(writer: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    let len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+    writer.write_all(&len.to_le_bytes())?;
+    writer.write_all(bytes)?;
+    writer.flush()
+}
+
+pub(crate) fn read_packet(reader: &mut impl Read, limit: usize) -> io::Result<Vec<u8>> {
+    let mut len = [0; 4];
+    reader.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > limit {
+        return Err(io::Error::other("Cfx message too large"));
+    }
+    let mut bytes = vec![0; len];
+    reader.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn authenticate(
+    input: &mut impl Write,
+    output: &mut impl Read,
+    key: Zeroizing<String>,
+    settings: Value,
+) -> Result<BTreeMap<String, String>> {
+    let ready = read_packet(output, 64).context("Cfx resource bootstrap failed")?;
+    ensure!(
+        matches!(ready.as_slice(), b"38781" | b"38790"),
+        "Cfx artifact or bridge rejected"
+    );
+    write_packet(input, key.as_bytes())?;
+    write_packet(input, &serde_json::to_vec(&settings)?)?;
+    let data = read_packet(output, 8192).context("Cfx license authentication failed")?;
+    let vars: BTreeMap<String, String> = serde_json::from_slice(&data)?;
+    ensure!(
+        vars.get("sv_licenseKeyToken")
+            .is_some_and(|s| !s.is_empty())
+            && vars.iter().all(|(name, value)| {
+                matches!(name.as_str(), "sv_licenseKeyToken" | "sv_serverId")
+                    && !value.contains(key.as_str())
+            }),
+        "unexpected Cfx server metadata"
+    );
+    eprintln!(
+        "Windows {} Cfx license authentication succeeded. Rust owns the game transport.",
+        String::from_utf8_lossy(&ready)
+    );
+    Ok(vars)
+}
+
+type Reply = (Value, Vec<u8>);
+
+fn exchange(input: &mut impl Write, output: &mut impl Read, body: &[u8]) -> Result<Reply> {
+    write_packet(input, body)?;
+    let header = read_packet(output, MAX_RESPONSE)?;
+    let bytes = read_packet(output, MAX_FILE)?;
+    Ok((serde_json::from_slice(&header)?, bytes))
+}
+
+struct Request {
+    body: Vec<u8>,
+    reply: mpsc::SyncSender<Result<Reply>>,
+}
+
+struct Process {
+    child: Mutex<Child>,
+    requests: mpsc::SyncSender<Request>,
+    _root: tempfile::TempDir,
+}
+
+impl Process {
+    fn terminate(&self) {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    fn receive<T>(&self, receiver: mpsc::Receiver<Result<T>>) -> Result<T> {
+        match receiver.recv_timeout(TIMEOUT) {
+            Ok(result) => result,
+            Err(error) => {
+                self.terminate();
+                bail!("Cfx resource host did not respond ({error})")
+            }
+        }
+    }
+
+    fn request(&self, body: Value) -> Result<Reply> {
+        let body = serde_json::to_vec(&body)?;
+        ensure!(body.len() <= MAX_REQUEST, "Cfx request too large");
+        let (reply, result) = mpsc::sync_channel(1);
+        self.requests
+            .try_send(Request { body, reply })
+            .map_err(|_| anyhow::anyhow!("Cfx resource host is unavailable or busy"))?;
+        self.receive(result)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Service {
+    process: Arc<Process>,
+    active: Arc<Mutex<BTreeMap<String, String>>>,
+    pub(crate) public_info: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for Service {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CfxResourceHost")
+    }
+}
+
+impl Service {
+    pub(crate) async fn wait_for_exit(&self) {
+        loop {
+            let running = self
+                .process
+                .child
+                .lock()
+                .is_ok_and(|mut child| matches!(child.try_wait(), Ok(None)));
+            if !running {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    fn launch(key: Zeroizing<String>, settings: Value) -> Result<Self> {
+        let root = tempfile::Builder::new().prefix("fx-resource-").tempdir()?;
+        let mut command = Command::new(std::env::current_exe()?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command.env_clear();
+        for name in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "SYSTEMDRIVE",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMFILES",
+            "PROGRAMDATA",
+            "TMP",
+            "TEMP",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        let mut child = command
+            .arg("--cfx-escrow-worker")
+            .current_dir(root.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("starting the isolated Rust resource host")?;
+        let mut input = child.stdin.take().context("missing resource input")?;
+        let mut output = child.stdout.take().context("missing resource output")?;
+        let (requests, queue) = mpsc::sync_channel::<Request>(32);
+        let process = Arc::new(Process {
+            child: Mutex::new(child),
+            requests,
+            _root: root,
+        });
+        let (ready, result) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("cfx-resources".into())
+            .spawn(move || {
+                let init = authenticate(&mut input, &mut output, key, settings);
+                let failed = init.is_err();
+                if ready.send(init).is_err() || failed {
+                    return;
+                }
+                for request in queue {
+                    let answer = exchange(&mut input, &mut output, &request.body);
+                    let failed = answer.is_err();
+                    let _ = request.reply.send(answer);
+                    if failed {
+                        break;
+                    }
+                }
+            })?;
+        let info = process.receive(result)?;
+        Ok(Self {
+            process,
+            active: Arc::default(),
+            public_info: info,
+        })
+    }
+
+    pub(crate) fn start(&self, source: &str, name: &str, path: &Path) -> Result<Asset> {
+        ensure!(
+            !self.contains(name),
+            "duplicate protected client resource name"
+        );
+        let (result, _) = self.process.request(json!({
+            "op": "start",
+            "name": name,
+            "source": path.to_str().context("invalid resource path")?,
+        }))?;
+        if result["error"] == "staging" {
+            bail!(
+                "cannot safely stage the protected resource. Check its local files, manifest and supported client-only format"
+            );
+        }
+        ensure!(
+            result.is_boolean(),
+            "Cfx failed to process the protected resource"
+        );
+        ensure!(
+            result == true,
+            "Cfx rejected the protected package or its manifest"
+        );
+        self.active
+            .lock()
+            .unwrap()
+            .insert(name.into(), source.into());
+        if source != name {
+            eprintln!("Cfx maps resource {source:?} to client mount {name:?}");
+        }
+        Ok(Asset {
+            name: name.to_owned(),
+            service: self.clone(),
+        })
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.active.lock().unwrap().contains_key(name)
+    }
+
+    async fn call(&self, input: Value) -> Result<Reply> {
+        let worker = self.process.clone();
+        tokio::task::spawn_blocking(move || worker.request(input)).await?
+    }
+
+    pub(crate) async fn admit(&self, peer: SocketAddr, fields: Value) -> Result<Client> {
+        ensure!(
+            peer.ip().to_canonical().is_loopback(),
+            "expected local client"
+        );
+        let (mut result, _) = self
+            .call(json!({
+                "op": "client", "port": peer.port(), "fields": fields
+            }))
+            .await?;
+        if let Some(message) = result.get("error").and_then(Value::as_str) {
+            let reason = match message {
+                "No authentication ticket was specified."
+                | "public key request failed."
+                | "The server is starting up."
+                | "CitizenFX ticket authorization failed. (3)"
+                | "CitizenFX ticket authorization failed. (4)" => message,
+                _ if message.starts_with("Ticket authorization failed.") => {
+                    "Ticket authorization failed."
+                }
+                _ if message.contains("different game build") => {
+                    "The server requires a different game build."
+                }
+                _ => "Cfx rejected the client.",
+            };
+            bail!("{reason}");
+        }
+        let response = result
+            .get_mut("reply")
+            .context("Cfx admission did not complete")?
+            .take();
+        let token = response["token"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .context("missing Cfx session token")?
+            .to_owned();
+        ensure!(
+            response["protocol"] == 5 && response["netlibVersion"] == 2,
+            "unsupported Cfx protocol"
+        );
+        let identifiers = serde_json::from_value(result["identifiers"].take())?;
+        Ok(Client {
+            process: self.process.clone(),
+            token,
+            response,
+            identifiers,
+        })
+    }
+
+    pub(crate) async fn configuration(
+        &self,
+        peer: SocketAddr,
+        token: &str,
+        filter: Option<&str>,
+        mut base: Value,
+    ) -> Result<Value> {
+        let requested: BTreeSet<_> = filter
+            .unwrap_or_default()
+            .split(';')
+            .take_while(|n| !n.is_empty())
+            .collect();
+        let names: Vec<_> = self
+            .active
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, source)| {
+                requested.is_empty()
+                    || requested.contains(name.as_str())
+                    || requested.contains(source.as_str())
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if names.is_empty() {
+            return Ok(base);
+        }
+        let (mut value, _) = self
+            .call(json!({
+                "op": "client", "port": peer.port(), "token": token,
+                "fields": { "method": "getConfiguration", "resources": names.join(";") }
+            }))
+            .await?;
+        ensure!(
+            value.get("error").is_none(),
+            "Cfx refused the client configuration"
+        );
+        let assets = value
+            .get_mut("resources")
+            .and_then(Value::as_array_mut)
+            .context("missing Cfx configuration")?;
+        ensure!(
+            assets.len() == names.len()
+                && names.iter().all(|name| {
+                    assets
+                        .iter()
+                        .any(|entry| entry["name"].as_str() == Some(name))
+                }),
+            "incomplete Cfx resource selection"
+        );
+        base["resources"]
+            .as_array_mut()
+            .context("invalid Rust configuration")?
+            .append(assets);
+        value["resources"] = base["resources"].take();
+        value["fileServer"] = base["fileServer"].take();
+        Ok(value)
+    }
+
+    pub(crate) async fn download(
+        &self,
+        peer: SocketAddr,
+        token: &str,
+        name: &str,
+        file: &str,
+    ) -> Result<Vec<u8>> {
+        ensure!(self.contains(name), "resource is not active");
+        let (ok, bytes) = self
+            .call(json!({
+                "op": "download", "port": peer.port(), "token": token, "name": name, "file": file
+            }))
+            .await?;
+        ensure!(ok == true, "Cfx refused the file request");
+        Ok(bytes)
+    }
+}
+
+pub(crate) struct Client {
+    process: Arc<Process>,
+    pub(crate) token: String,
+    pub(crate) response: Value,
+    pub(crate) identifiers: Vec<String>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let (reply, _) = mpsc::sync_channel(1);
+        let body = json!({"op":"release","token":self.token})
+            .to_string()
+            .into_bytes();
+        let _ = self.process.requests.try_send(Request { body, reply });
+    }
+}
+
+pub(crate) struct Asset {
+    name: String,
+    service: Service,
+}
+
+impl Drop for Asset {
+    fn drop(&mut self) {
+        self.service.active.lock().unwrap().remove(&self.name);
+        let result = self
+            .service
+            .process
+            .request(json!({"op":"stop","name":self.name}));
+        if !matches!(result, Ok((Value::Bool(true), _))) {
+            eprintln!("Cfx could not stop protected resource {:?}", self.name);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framing_rejects_truncation_and_oversized_messages() -> Result<()> {
+        let mut data = Vec::new();
+        write_packet(&mut data, b"one\0two")?;
+        write_packet(&mut data, b"")?;
+        let mut bytes = &data[..];
+        assert_eq!(read_packet(&mut bytes, 7)?, b"one\0two");
+        assert!(read_packet(&mut bytes, 0)?.is_empty());
+        assert!(read_packet(&mut &data[..10], 7).is_err());
+        assert!(read_packet(&mut &data[..], 6).is_err());
+        assert!(read_packet(&mut &[255; 4][..], MAX_FILE).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn credentials_are_withheld_until_the_verified_bridge_is_ready() -> Result<()> {
+        let mut challenge = Vec::new();
+        write_packet(&mut challenge, b"wrong artifact")?;
+        let mut sent = Vec::new();
+        let key = Zeroizing::new("not-a-real-key".to_owned());
+        let result = authenticate(&mut sent, &mut &challenge[..], key, json!({}));
+        assert!(result.is_err());
+        assert!(sent.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn secret_or_missing_native_announcement_is_rejected() -> Result<()> {
+        for response in [
+            json!({}),
+            json!({"sv_licenseKeyToken":""}),
+            json!({"sv_licenseKeyToken":"not-a-real-key"}),
+            json!({"sv_licenseKeyToken":"metadata", "sv_licenseKey":"not-a-real-key"}),
+        ] {
+            let mut challenge = Vec::new();
+            write_packet(&mut challenge, b"38781")?;
+            write_packet(&mut challenge, &serde_json::to_vec(&response)?)?;
+            let key = Zeroizing::new("not-a-real-key".to_owned());
+            let error = authenticate(&mut io::sink(), &mut &challenge[..], key, json!({}))
+                .expect_err("unsafe public metadata");
+            assert!(!error.to_string().contains("not-a-real-key"));
+        }
+        Ok(())
+    }
+}

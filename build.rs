@@ -1,4 +1,6 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=CFX_ESCROW_BRIDGE");
+    println!("cargo:rustc-check-cfg=cfg(cfx_escrow_bridge)");
     let sources = [
         "src/scripting/natives/invoke_fast.c",
         "src/scripting/natives/named_fast.c",
@@ -12,6 +14,14 @@ fn main() {
         .include(std::env::var_os("DEP_LUA_INCLUDE").expect("vendored Lua headers"))
         .compile("fxserver_native_dispatch");
     if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
+        if let Some(path) = std::env::var_os("CFX_ESCROW_BRIDGE") {
+            let path = std::path::Path::new(&path)
+                .canonicalize()
+                .expect("compiled Cfx resource bridge");
+            println!("cargo:rerun-if-changed={}", path.display());
+            println!("cargo:rustc-env=CFX_ESCROW_BRIDGE={}", path.display());
+            println!("cargo:rustc-cfg=cfx_escrow_bridge");
+        }
         let bridge = "src/components/lifecycle.cpp";
         println!("cargo:rerun-if-changed={bridge}");
         println!("cargo:rerun-if-changed=src/components/server_create.cpp");

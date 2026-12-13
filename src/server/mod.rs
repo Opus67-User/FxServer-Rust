@@ -82,7 +82,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         && StartupState::read(&state)
             .convar(b"monitorMode")
             .is_some_and(|mode| mode != b"0");
-    let listing = listing::Listing::configured(&state);
+    let listing = listing::Listing::configured(&state).filter(|_| config.escrow.is_none());
     let onesync_settings = config.onesync_settings();
     let world = onesync
         .as_mut()
@@ -126,7 +126,9 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         .first()
         .map(TcpListener::local_addr)
         .transpose()?;
-    if let Some((registration, address)) = registration::Registration::configured().zip(primary_tcp)
+    if config.escrow.is_none()
+        && let Some((registration, address)) =
+            registration::Registration::configured().zip(primary_tcp)
     {
         let registration_shutdown = shutdown.subscribe();
         let state = state.clone();
@@ -229,7 +231,16 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             .await
     });
 
+    let mut resource_host_failed = false;
     let reason = tokio::select! {
+        () = async {
+            if let Some(service) = &config.escrow {
+                service.wait_for_exit().await;
+            }
+        }, if config.escrow.is_some() => {
+            resource_host_failed = true;
+            Some("Cfx resource host exited".to_owned())
+        }
         result = listeners.join_next(), if !listeners.is_empty() => {
             result.context("HTTP listener set ended")?.context("HTTP listener task failed")??;
             None
@@ -284,6 +295,9 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         }
     } else {
         watchdog.run(Lane::Main, || scripts.stop_all());
+    }
+    if resource_host_failed {
+        anyhow::bail!("Cfx resource host stopped unexpectedly");
     }
     Ok(())
 }

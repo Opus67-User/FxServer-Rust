@@ -265,6 +265,12 @@ fn find_resource(
     let name = std::str::from_utf8(c_string(&bytes)).ok()?;
     resources
         .find(name)
+        .filter(|(_, resource)| {
+            matches!(
+                crate::scripting::protected_resource(&resource.definition),
+                Ok(false)
+            )
+        })
         .map(|(name, resource)| (name, Rc::clone(&resource.definition)))
 }
 
@@ -280,6 +286,13 @@ fn resource_path(root: &Path, requested: &str) -> Option<PathBuf> {
         Cow::Owned(requested.replace('\\', "/"))
     };
     let relative = Path::new(requested.as_ref());
+    if relative.components().any(|part| {
+        part.as_os_str()
+            .to_str()
+            .is_some_and(|s| s.trim_end_matches([' ', '.']).eq_ignore_ascii_case(".fxap"))
+    }) {
+        return None;
+    }
     relative.is_relative().then(|| root.join(relative))
 }
 
