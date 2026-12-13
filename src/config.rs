@@ -161,7 +161,18 @@ impl StartupState {
         let convars: HashMap<_, _> = config
             .startup_convars()
             .into_iter()
-            .filter(|(name, _)| !private_convar(name))
+            .filter(|(name, value)| {
+                !private_convar(name)
+                    || (name == "mysql_connection_string"
+                        && value
+                            .strip_prefix("mysql://127.0.0.1/")
+                            .is_some_and(|schema| {
+                                !schema.is_empty()
+                                    && schema
+                                        .bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            }))
+            })
             .map(|(name, value)| (name.into_bytes(), value.into_bytes()))
             .collect();
         let server_info: HashMap<_, _> = SERVER_INFO_CONVARS
@@ -499,6 +510,25 @@ impl StartupState {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManagedConfig {
+    pub(crate) host: PathBuf,
+    pub(crate) assemblies: BTreeMap<String, String>,
+}
+
+pub(crate) const OXMYSQL_HASH: &str =
+    "510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c";
+
+#[derive(Clone, Default)]
+pub(crate) struct DatabaseUrl(pub(crate) Option<String>);
+
+impl std::fmt::Debug for DatabaseUrl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DatabaseUrl")
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
@@ -519,9 +549,21 @@ pub(crate) struct ServerConfig {
     pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
     pub(crate) system_resources_dir: Option<PathBuf>,
+    pub(crate) managed: Option<ManagedConfig>,
     pub(crate) watchdog: WatchdogSettings,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
+    pub(crate) json_decode_bytes: BTreeMap<String, usize>,
+    #[serde(skip)]
+    pub(crate) database_url: DatabaseUrl,
+    #[serde(skip)]
+    portable: bool,
+    #[serde(skip)]
+    pub(crate) txadmin: Option<crate::scripting::txadmin::Intercom>,
+    pub(crate) local_oxmysql: bool,
+    pub(crate) node_executable: Option<PathBuf>,
+    pub(crate) node_versions: BTreeMap<String, PathBuf>,
+    pub(crate) node_module_sha256: BTreeMap<String, String>,
     pub(crate) start_resources: Vec<String>,
     #[serde(skip)]
     pub(crate) startup_commands: Vec<StartupCommand>,
@@ -592,8 +634,17 @@ impl Default for ServerConfig {
             max_clients: None,
             resources_dir: PathBuf::from("resources"),
             system_resources_dir: None,
+            managed: None,
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
+            json_decode_bytes: BTreeMap::new(),
+            database_url: DatabaseUrl::default(),
+            portable: false,
+            txadmin: None,
+            local_oxmysql: false,
+            node_executable: None,
+            node_versions: BTreeMap::new(),
+            node_module_sha256: BTreeMap::new(),
             start_resources: Vec::new(),
             startup_commands: Vec::new(),
             resource_write_permissions: BTreeMap::new(),
@@ -603,7 +654,7 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
-    pub(crate) fn load_args(args: &[OsString]) -> Result<Self> {
+    pub(crate) fn load_args(args: &[OsString], package: Option<&Path>) -> Result<Self> {
         let Some((first, rest)) = args.split_first() else {
             return Self::load(Path::new("server.toml"));
         };
@@ -612,21 +663,67 @@ impl ServerConfig {
                 .context("cannot read the working directory")?
                 .canonicalize()
                 .context("cannot resolve the working directory")?;
-            let mut config = Self {
-                server_root: root.clone(),
-                resources_dir: root.join("resources"),
-                ..Self::default()
+            let toml = root.join("server.toml");
+            let tx_child = args.windows(3).any(|args| {
+                args[0] == "+set" && args[1] == "txAdminServerMode" && args[2] == "true"
+            });
+            let from_toml = (tx_child || package.is_some()) && toml.try_exists()?;
+            let mut config = if from_toml {
+                Self::load(&toml)?
+            } else {
+                Self {
+                    server_root: root.clone(),
+                    resources_dir: root.join("resources"),
+                    ..Self::default()
+                }
             };
+            if let Some(package) = package {
+                config.portable_profile(package, !from_toml, tx_child);
+            }
             startup::configure(&mut config, args, &root)?;
             return Ok(config);
         }
 
         let mut config = Self::load(Path::new(first))?;
+        if let Some(package) = package {
+            config.portable_profile(package, false, false);
+            config.validate()?;
+        }
         if !rest.is_empty() {
             let root = std::env::current_dir().context("cannot read the working directory")?;
             startup::configure(&mut config, rest, &root)?;
         }
         Ok(config)
+    }
+
+    fn portable_profile(&mut self, package: &Path, external: bool, dashboard: bool) {
+        self.node_executable
+            .get_or_insert_with(|| package.join("node.exe"));
+        self.portable = true;
+        let dashboard_root = package.join("txRuntime/rust-resources");
+        let system = if dashboard && dashboard_root.is_dir() {
+            dashboard_root
+        } else {
+            package.join("system_resources")
+        };
+        if system.is_dir() && self.system_resources_dir.is_none() {
+            self.system_resources_dir = Some(system);
+        }
+        if (external || dashboard) && !self.start_resources.iter().any(|name| name == "monitor") {
+            self.start_resources.insert(0, "monitor".into());
+        }
+        self.json_decode_bytes
+            .entry("es_extended".into())
+            .or_insert(1_200_000);
+        if external {
+            self.local_game = true;
+            self.local_onesync = true;
+            self.local_onesync_population = true;
+            self.local_voice = true;
+            self.local_builtin_resources = false;
+            self.onesync_dictionary = Some(package.join("onesync-dictionary.bin"));
+            self.max_clients = Some(32);
+        }
     }
 
     pub(crate) fn load(path: &Path) -> Result<Self> {
@@ -706,6 +803,14 @@ impl ServerConfig {
             }
         }
         if self.local_game {
+            let mode = if self.local_onesync_big {
+                "on"
+            } else if self.local_onesync {
+                "legacy"
+            } else {
+                "off"
+            };
+            variables.insert("onesync".into(), mode.into());
             variables.insert("onesync_enabled".into(), self.local_onesync.to_string());
             variables.insert("onesync_big".into(), self.local_onesync_big.to_string());
         }
@@ -798,6 +903,55 @@ impl ServerConfig {
     }
 
     fn validate(&self) -> Result<()> {
+        if let Some(managed) = &self.managed {
+            ensure!(cfg!(windows), "the classic managed host requires Windows");
+            ensure!(
+                managed.host.is_absolute() && managed.host.is_file(),
+                "managed.host must be an absolute path to a file"
+            );
+            for (resource, hash) in &managed.assemblies {
+                ensure!(
+                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "invalid managed SHA-256 for {resource}"
+                );
+            }
+        }
+        for (resource, bytes) in &self.json_decode_bytes {
+            ensure!(
+                (1..=2_097_152).contains(bytes),
+                "json_decode_bytes must be between 1 and 2097152 for {resource:?}"
+            );
+        }
+        if let Some(path) = &self.node_executable {
+            anyhow::ensure!(
+                path.is_absolute() && path.is_file(),
+                "node_executable must be an absolute path to a file"
+            );
+        }
+        for (version, path) in &self.node_versions {
+            ensure!(
+                self.node_executable.is_some()
+                    && version
+                        .parse::<u16>()
+                        .is_ok_and(|major| major >= 22 && major.to_string() == *version)
+                    && path.is_absolute()
+                    && path.is_file(),
+                "node_versions requires node_executable, a major version of 22 or later and an absolute executable file path for {version:?}"
+            );
+        }
+        for (resource, hash) in &self.node_module_sha256 {
+            ensure!(
+                self.node_executable.is_some()
+                    && !resource.is_empty()
+                    && hash.len() == 64
+                    && hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "node_module_sha256 requires node_executable and a SHA-256 digest for resource {resource:?}"
+            );
+        }
+        ensure!(
+            !self.local_oxmysql || self.node_module_sha256.contains_key("oxmysql"),
+            "local_oxmysql requires a pinned oxmysql Node module"
+        );
         self.watchdog.validate()?;
         ensure!(
             !self.local_onesync_population || self.local_onesync,
@@ -1071,6 +1225,22 @@ mod tests {
     }
 
     #[test]
+    fn local_onesync_mode_tracks_the_enabled_transport() -> Result<()> {
+        for (enabled, big, mode) in [
+            (false, false, "off"),
+            (true, false, "legacy"),
+            (true, true, "on"),
+        ] {
+            let config: ServerConfig = toml::from_str(&format!(
+                "local_game = true\nlocal_onesync = {enabled}\nlocal_onesync_big = {big}\nonesync_dictionary = 'dictionary.bin'"
+            ))?;
+            config.validate()?;
+            assert_eq!(config.startup_convars()["onesync"], mode);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn big_mode_capacity_and_id_width_are_independent() -> Result<()> {
         for (capacity, extended, allowed) in [
             (1000, false, true),
@@ -1095,6 +1265,14 @@ mod tests {
         let path = directory.path().join("server.toml");
 
         for (contents, field) in [
+            (
+                "[node_versions]\n'22' = 'relative'",
+                "node_versions requires node_executable",
+            ),
+            (
+                "local_oxmysql = true",
+                "local_oxmysql requires a pinned oxmysql Node module",
+            ),
             (
                 "local_game = true\nbind = '0.0.0.0:30120'",
                 "local_game requires a loopback bind address",

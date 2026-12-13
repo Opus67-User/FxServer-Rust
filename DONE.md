@@ -3,6 +3,26 @@
 Completed milestones and available Lua bindings for Windows FXServer 38781.
 See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compatibility.md).
 
+## Windows release preview
+
+- [x] Package a prebuilt local server and verify txAdmin 8.1.2 launch, heartbeat, HTTP status and one real client. [Setup and test scope](docs/txadmin.md#portable-windows-preview)
+
+## Node packages and character persistence
+
+- [x] Support [Node version selection and installed CommonJS packages](docs/node-runtime.md#node-version-selection) and compare conditional package exports with stock build 38781.
+- [x] Report the local OneSync mode at startup and compare single-client QBCore and ESX character save and reload plus Qbox offline persistence. [Dependencies, fixtures and results](docs/runtime-verification.md#package-and-character-checks-on-2026-12-12)
+- [x] Compare stock chat initialization and targeted delivery on a real client. [Chat fixture and results](docs/runtime-verification.md#node-and-chat-checks)
+
+## Resource runtime extensions
+
+- [x] Reconcile the stock resource filesystem with the port's canonical local roots. Compare supported mount names, explicit references, live remount after refresh, and read/write visibility across resources. Reuse the verified file grants and document intentionally restricted paths. [Stock VFS](https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/vfs-impl-server/src) · [Rust file bindings](src/scripting/natives/resource_files.rs) · [Stream, grant and remount evidence](docs/native-compatibility.md#resource-streams-and-live-mounts)
+
+- [x] Compare declared CommonJS package resolution, classic C# Tick and Delay, function-based OxMySQL transactions and pool recovery after a single lost connection against build 38781. [Host checks](docs/runtime-verification.md#resource-runtime-comparisons-on-2026-12-12) · [Node](docs/node-runtime.md) · [Managed](docs/mono-runtime.md) · [Database](docs/local-mysql.md)
+
+## Local database integration
+
+- [x] Run real MySQL queries and asynchronous Lua callbacks with the [opt-in Node host](docs/node-runtime.md). Compare the pinned OxMySQL release, QBCore offline saves, ESX job loading and Qbox inventory persistence with 38781. [Host checks](docs/runtime-verification.md#integrated-runtime-follow-up) · [Setup and comparison](docs/local-mysql.md) · [Observed markers](docs/observations/2026-12-12/mysql-interop.txt)
+
 ## Additional server contracts from the source audit
 
 - [x] Compare live `getEndpoints` replies for an empty list, one address, and multiple addresses before and after a configuration change using the same token. Compare adjacent request sizes around `sv_maxClientEndpointRequestSize` and a limit change during an upload. [Stock endpoint selection](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/InitConnectMethod.cpp) · [Rust HTTP tests](tests/native_startup.rs) · [Nine matching HTTP responses](docs/server-audit-comparisons.md#client-http)
@@ -12,6 +32,9 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 ## Server contract regressions
 
+- [x] Explain the [vehicle displacement after scope exit](docs/onesync-scope.md#live-comparison-on-2026-12-12). Trace the first stale transform through culling and re-entry after the [two-client control comparison](docs/onesync-scope.md#client-transforms-before-the-handoff). [Earlier comparison](docs/server-audit-comparisons.md#two-client-replication) and [vehicle re-entry and ownership](docs/onesync-scope.md#vehicle-re-entry-and-ownership).
+- [x] Run the [ordinary scope exit probe](docs/onesync-scope.md) with two clients on each server and compare the empty vehicle and driver positions and ownership. [Earlier two-client observations](docs/server-audit-comparisons.md#two-client-replication) and [97 live samples across three runs](docs/onesync-scope.md#live-comparison-on-2026-12-12).
+- [x] Check [JS and managed execution markers and real upstream framework startup](docs/runtime-verification.md). [Integrated checks](docs/runtime-verification.md#integrated-runtime-follow-up) cover six successful primary probes, a disconnected OxMySQL export and the classic constructor. Database-backed scenarios remain open.
 - [x] Probe installed txAdmin 8.1.2 mode selection and launch two successive Rust game-server children with status and clean shutdown checks. [Monitor probe](docs/txadmin.md)
 - [x] Handle private Mumble context updates and rejected channel changes. Exercise listener removal, radio target replacement and resubscription over two TLS streams. [Voice checks](docs/voice-parity.md)
 - [x] Check seven pinned framework manifests and run three isolated Lua startup probes. [Framework checks](docs/framework-tests.md)

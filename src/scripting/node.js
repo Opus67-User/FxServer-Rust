@@ -1,0 +1,585 @@
+'use strict';
+
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path').win32;
+const buffer = Buffer.alloc(65536);
+function read() {
+    const chunks = [];
+    let length;
+    do {
+        length = fs.readSync(0, buffer);
+        if (!length) return null;
+        chunks.push(Buffer.from(buffer.subarray(0, length)));
+    } while (buffer[length - 1] !== 10);
+    return Buffer.concat(chunks).toString();
+}
+function write(line) {
+    const data = Buffer.from(line + '\n');
+    for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
+}
+let nested;
+let label;
+function bridge(input) {
+    if (typeof input !== 'string' || input.length > 65536) return null;
+    try {
+        const [operation, method, ...args] = JSON.parse(input);
+        if (operation === 'log') {
+            console.error('[%s] %s', label, method);
+            return 'null';
+        }
+        if (operation === 'now') return JSON.stringify(performance.now());
+        if (operation === 'path') {
+            if (!['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse'].includes(method)) return null;
+            return JSON.stringify(path[method](...args));
+        }
+        write(input);
+        let reply = read();
+        while (reply?.startsWith('@')) {
+            write(nested(reply.slice(1)));
+            reply = read();
+        }
+        return reply;
+    } catch {
+        return null;
+    }
+}
+async function main() {
+    if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
+        throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
+    }
+    const [name, scripts, modules, sources, connection, discover] = JSON.parse(read());
+    const library = typeof initLibrary === "function";
+    const core = typeof initOx === "function";
+    const context = vm.createContext({ resourceName: name }, {
+        codeGeneration: { strings: false, wasm: false },
+        microtaskMode: core || library ? undefined : 'afterEvaluate'
+    });
+    function run(source, filename = 'resource-host') {
+        return vm.runInContext(source, context, { filename, timeout: 500 });
+    }
+    context.bridge = bridge;
+    context.pump = core;
+    label = name;
+    context.managed = core;
+    run(`
+        const host = ((invoke) => {
+            delete globalThis.bridge;
+            const keepAlive = pump;
+            delete globalThis.pump;
+            const commands = [];
+            const localOnly = managed;
+            delete globalThis.managed;
+            const registeredExports = new Map();
+            const network = [];
+            let response = {};
+            let nextTicket = 0;
+            let pending = 0;
+            const completed = [];
+            function reason(error) {
+                try { return String(error); }
+                catch { return 'Node export failed'; }
+            }
+            function complete(ticket, result) {
+                try {
+                    const encoded = stringify({ticket, ...result});
+                    if (encoded.length <= 4096) {
+                        completed.push(parse(encoded));
+                        return;
+                    }
+                } catch {}
+                completed.push({ticket, error: 'Invalid or oversized Node promise result'});
+            }
+            function register(key, handler) {
+                if (active || typeof key !== 'string' || typeof handler !== 'function' || registeredExports.size >= 256)
+                    throw Error('Invalid startup export');
+                registeredExports.set(key, handler);
+            }
+            const parse = JSON.parse, stringify = JSON.stringify;
+            function call(...args) {
+                const result = invoke(stringify(args));
+                if (typeof result !== 'string') throw Error('Node bridge failure');
+                if (result.startsWith('!')) throw Error(result.slice(1));
+                return parse(result);
+            }
+            const path = { sep: String.fromCharCode(92), delimiter: ':' };
+            for (const key of ['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse']) {
+                path[key] = (...args) => call('path', key, ...args);
+            }
+            let active = false;
+            const name = resourceName;
+            const listeners = new Map();
+            const timers = new Map();
+            let messages = 0;
+            let state = 'starting';
+            let id = 0;
+            const remote = new Set();
+            function subscribe(event, handler, net) {
+                if (typeof event !== 'string' || typeof handler !== 'function') throw Error('Invalid event registration');
+                const first = !listeners.has(event);
+                if (first && listeners.size >= 256) throw Error('Node listener limit exceeded');
+                if (!localOnly && (first || (net && !remote.has(event)))) call('listen', event, net, first);
+                if (net) remote.add(event);
+                if (first) listeners.set(event, []);
+                listeners.get(event).push(handler);
+            }
+            function on(event, handler, netSafe = false) {
+                subscribe(event, handler, netSafe);
+            }
+            function registerNetwork(event) {
+                if (typeof event !== 'string') throw Error('Invalid event name');
+                if (remote.has(event)) return;
+                if (remote.size >= 256) throw Error('Node listener limit exceeded');
+                if (!localOnly) call('listen', event, true, false);
+                remote.add(event);
+            }
+            function removeEventListener(event, handler) {
+                const list = listeners.get(event);
+                const index = list?.indexOf(handler);
+                if (index >= 0) list.splice(index, 1);
+            }
+            function deliver(event, source, args) {
+                const previous = globalThis.source;
+                globalThis.source = source;
+                try {
+                    for (const handler of [...(listeners.get(event) || [])]) {
+                        try {
+                            const result = handler(...args);
+                            if (result?.then) Promise.resolve(result).catch(error => log('Event failed', event, reason(error)));
+                        } catch (error) {
+                            log('Event failed', event, reason(error));
+                        }
+                    }
+                } finally {
+                    if (previous === undefined) delete globalThis.source;
+                    else globalThis.source = previous;
+                }
+            }
+            const callbacks = new Map();
+            let nextCallback = 0;
+            function outgoing(values) {
+                const packet = { values, callbacks: [], count: values.length };
+                for (let i = 0; i < values.length; i++) {
+                    if (typeof values[i] !== 'function') continue;
+                    callbacks.set(++nextCallback, values[i]);
+                    callbacks.delete(nextCallback - 512);
+                    packet.callbacks.push([i + 1, nextCallback]);
+                    values[i] = null;
+                }
+                return packet;
+            }
+            function incoming(values, refs) {
+                const invoke = id => (...args) => call('callback', id, outgoing(args));
+                for (const [index, ref] of refs || []) {
+                    values[index - 1] = typeof ref === 'number' ? invoke(ref)
+                        : Object.fromEntries(Object.entries(ref).map(([name, id]) => [name, invoke(id)]));
+                }
+                return values;
+            }
+            function emit(event, ...args) {
+                if (!localOnly || active) call('emit', event, outgoing(args));
+                if (localOnly) deliver(event, '', args);
+            }
+            const resourceExports = new Proxy(register, {
+                get(target, resource) {
+                    if (typeof resource !== 'string' || Object.hasOwn(target, resource)) return Reflect.get(target, resource);
+                    return new Proxy({}, {
+                        get: (_, key) => (...args) => {
+                            if (resource === name && registeredExports.has(key)) return registeredExports.get(key)(...args);
+                            return call('export', resource, key, outgoing(args));
+                        }
+                    });
+                }
+            });
+            const markers = new WeakMap();
+            let customTick;
+            const Citizen = {
+                trace: log,
+                getTickCount: () => Math.floor(call('now')),
+                getResourcePath: () => GetResourcePath(name),
+                setTickFunction(fn) {
+                    cancel(customTick);
+                    customTick = schedule(() => fn(Citizen.getTickCount()), 0, true, [], true);
+                },
+                invokeNative(hash, ...values) {
+                    const hex = typeof hash === 'string' ? hash.replace(/^0x/i, '') : hash.toString(16);
+                    if (!/^[a-f0-9]{1,16}$/i.test(hex)) throw TypeError('Invalid native hash');
+                    const packet = { values, count: values.length, markers: [] };
+                    for (let i = 0; i < values.length; i++) {
+                        const marker = markers.get(values[i]);
+                        if (marker) {
+                            packet.markers.push([i + 1, ...marker]);
+                            values[i] = null;
+                        }
+                    }
+                    return call('invoke', hex, packet);
+                },
+                invokeNativeByHash(high, low, ...args) {
+                    const hash = (BigInt(high >>> 0) << 32n) | BigInt(low >>> 0);
+                    return Citizen.invokeNative(hash, ...args);
+                }
+            };
+            for (const method of [
+                'ResultAsInteger', 'ResultAsLong', 'ResultAsString', 'ResultAsFloat', 'ResultAsObject2',
+                'ResultAsVector', 'ReturnResultAnyway', 'PointerValueInt', 'PointerValueIntInitialized',
+                'PointerValueFloat', 'PointerValueFloatInitialized'
+            ]) {
+                Citizen[method[0].toLowerCase() + method.slice(1)] = value => {
+                    const marker = Object.freeze({});
+                    markers.set(marker, [method, value]);
+                    return marker;
+                };
+            }
+            globalThis.Citizen = Citizen;
+            for (const native of call('names')) {
+                globalThis[native] = (...args) => call('native', native, ...args);
+            }
+            const str = value => value == null || value === false || value === 0 ? null : String(value);
+            globalThis.GetConvar = (key, fallback) => call('native', 'GetConvar', str(key), str(fallback));
+            const resourceState = GetResourceState;
+            const stateHandlers = new Map();
+            const cookies = new Map();
+            let nextStateHandler = 0;
+            function toHex(bytes) {
+                if (!(bytes instanceof Uint8Array) || bytes.length > 32000) throw Error('Invalid byte array');
+                return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+            }
+            function pack(value) {
+                const hex = call('pack', value);
+                return Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
+            }
+            function setState(bag, key, value, replicate) {
+                const bytes = pack(value);
+                call('bag', bag, key, toHex(bytes), bytes.length, !!replicate);
+            }
+            function newStateBag(bag) {
+                return new Proxy({}, {
+                    get: (_, key) => key === 'set'
+                        ? (field, value, replicate) => setState(bag, field, value, replicate)
+                        : GetStateBagValue(bag, key),
+                    set: (_, key, value) => { setState(bag, key, value, true); return true; }
+                });
+            }
+            function schedule(fn, delay, repeat, args, tick = false) {
+                if (typeof fn !== 'function') throw TypeError('Expected a timer callback');
+                const interval = Math.max(0, Number(delay) || 0);
+                const key = ++id;
+                const timer = {fn, interval, repeat, args, due: Date.now() + interval};
+                timers.set(key, timer);
+                if (tick) return key;
+                let referenced = true, closed = false;
+                const handle = {
+                    ref() { referenced = true; return handle; },
+                    unref() { referenced = false; return handle; },
+                    hasRef() { return referenced; },
+                    refresh() {
+                        if (!closed) {
+                            timer.due = Date.now() + interval;
+                            timers.set(key, timer);
+                        }
+                        return handle;
+                    },
+                    close() { closed = true; timers.delete(key); return handle; },
+                    [Symbol.toPrimitive]() { return key; }
+                };
+                timer.handle = handle;
+                return handle;
+            }
+            function log(...args) {
+                if (++messages <= 100) call('log', args.join(' ').slice(0, 4096));
+            }
+            function cancel(key) {
+                const handle = timers.get(Number(key))?.handle;
+                if (handle) handle.close();
+                else timers.delete(Number(key));
+            }
+            function emitNet(...args) { call('client', ...args); }
+            function onNet(event, fn) {
+                if (!localOnly) return subscribe(event, fn, true);
+                if (active || typeof event !== 'string' || typeof fn !== 'function' || network.length >= 256)
+                    throw Error('Invalid startup network event');
+                network.push([event, fn]);
+            }
+            Object.assign(globalThis, {
+                module: class Module {
+                    constructor(id, parent) { this.id = id; this.parent = parent; this.exports = {}; }
+                    require(id) { return require(id); }
+                },
+                require(module) {
+                    if (module === 'path' || module === 'node:path') return path;
+                    throw Error('Unsupported Node module: ' + module);
+                },
+                RegisterCommand(command, handler, restricted = false) {
+                    if (active || typeof command !== 'string' || typeof handler !== 'function' || commands.length >= 256)
+                        throw Error('Invalid startup command registration');
+                    commands.push([command, !!restricted, handler]);
+                },
+                global: globalThis,
+                exports: resourceExports,
+                getPlayers: () => Array.from({length: GetNumPlayerIndices()}, (_, i) => GetPlayerFromIndex(i)),
+                getPlayerTokens(player) {
+                    if (!DoesPlayerExist(player) || GetConvarBool('sv_lan', false)) return [];
+                    throw Error('Authenticated player tokens unavailable');
+                },
+                getPlayerIdentifiers: player => Array.from({length: GetNumPlayerIdentifiers(player)}, (_, i) => GetPlayerIdentifier(player, i)),
+                MumbleIsPlayerMuted: id => call('muted', id),
+                MumbleSetPlayerMuted: (id, value) => call('mute', id, value),
+                msgpack_pack: pack,
+                msgpack_unpack: bytes => call('unpack', toHex(bytes)),
+                SetStateBagValue: (bag, key, bytes, length, replicate) => call('bag', bag, key, toHex(bytes), length, replicate),
+                NewStateBag: newStateBag,
+                GlobalState: newStateBag('global'),
+                Player: id => typeof id === 'number' || typeof id === 'string'
+                    ? { get state() { return newStateBag('player:' + Number(id)); } } : id,
+                Entity: id => typeof id !== 'number' ? id : ({ get state() {
+                    EnsureEntityStateBag(id);
+                    return newStateBag('entity:' + NetworkGetNetworkIdFromEntity(id));
+                } }),
+                AddStateBagChangeHandler(key, bag, handler) {
+                    if (typeof handler !== 'function' || cookies.size >= 256) throw Error('Invalid state bag handler');
+                    const id = ++nextStateHandler;
+                    const cookie = call('watch', key, bag, id);
+                    stateHandlers.set(id, handler);
+                    cookies.set(cookie, id);
+                    return cookie;
+                },
+                RemoveStateBagChangeHandler(cookie) {
+                    if (!cookies.has(cookie)) return;
+                    call('unwatch', cookie);
+                    stateHandlers.delete(cookies.get(cookie));
+                    cookies.delete(cookie);
+                },
+                console: { log, info: log, warn: log, error: log },
+                GetCurrentResourceName: () => name,
+                GetResourceState: localOnly ? target => target === name ? state : 'missing' : resourceState,
+                on, emit, addEventListener: on, removeEventListener, AddEventHandler: on, TriggerEvent: emit,
+                RemoveEventHandler: removeEventListener, RegisterNetEvent: registerNetwork,
+                RegisterServerEvent: registerNetwork, addNetEventListener: onNet, onNet,
+                emitNet, TriggerClientEvent: emitNet,
+                TriggerLatentClientEvent(...args) { call('latent', ...args); },
+                IsPlayerAceAllowed: (...args) => call('ace', ...args),
+                setImmediate: (fn, ...args) => schedule(fn, 0, false, args),
+                clearImmediate: cancel,
+                setTick: fn => schedule(fn, 0, true, [], true),
+                setInterval: (fn, delay, ...args) => schedule(fn, delay, true, args),
+                setTimeout: (fn, delay, ...args) => schedule(fn, delay, false, args),
+                clearTick: cancel, clearTimeout: cancel, clearInterval: cancel
+            });
+            return {
+                now: () => call('now'),
+                start() {
+                    if (!localOnly) return;
+                    emit('onResourceStart', name);
+                    state = 'started';
+                    emit('onServerResourceStart', name);
+                },
+                dropped(id, reason) {
+                    globalThis.source = id;
+                    try { for (const fn of listeners.get('playerDropped') || []) fn(reason); }
+                    finally { delete globalThis.source; }
+                },
+                stop() { active = false; if (localOnly) emit('onResourceStop', name); },
+                ready() {
+                    if (response.tick) {
+                        pending -= completed.length;
+                        response = completed.splice(0);
+                    }
+                    const registered = active ? response : {
+                        core: keepAlive,
+                        commands: commands.map(([key, restricted]) => [key, restricted]),
+                        exports: [...registeredExports.keys()],
+                        events: network.map(([event]) => event)
+                    };
+                    response = {};
+                    active = true;
+                    return stringify(['ready', registered, keepAlive || timers.size > 0 || completed.length > 0]);
+                },
+                nested(input) {
+                    const previous = response;
+                    response = {};
+                    try {
+                        this.command(input);
+                        return stringify(['ready', response, keepAlive || timers.size > 0 || completed.length > 0]);
+                    } finally {
+                        response = previous;
+                    }
+                },
+                command(input) {
+                    const [index, source, args, raw] = parse(input);
+                    if (typeof index === 'object' && typeof index?.event === 'string') {
+                        deliver(index.event, source, incoming(args, raw));
+                    } else if (typeof index === 'object' && index?.callback) {
+                        try {
+                            const handler = callbacks.get(index.callback);
+                            if (!handler) throw Error('Expired Node callback');
+                            response = { value: handler(...incoming(source, args)) };
+                        } catch (error) {
+                            response = { error: reason(error) };
+                        }
+                    } else if (typeof index === 'object' && index?.state) {
+                        stateHandlers.get(index.state)(...source);
+                    } else if (index === 0) {
+                        this.dropped(source, args);
+                    } else if (typeof index === 'string') {
+                        try {
+                            if (pending >= 64) throw Error('Node pending export limit exceeded');
+                            const value = registeredExports.get(index)(...incoming(source, args));
+                            if (typeof value?.then === 'function') {
+                                const ticket = ++nextTicket;
+                                pending++;
+                                response = { ticket };
+                                Promise.resolve(value).then(
+                                    value => complete(ticket, { value }),
+                                    error => complete(ticket, { error: reason(error) })
+                                );
+                            } else response = { value };
+                        } catch (error) {
+                            response = { error: reason(error) };
+                        }
+                    } else if (index < 0) {
+                        globalThis.source = source;
+                        try { network[-index - 1][1](...args); }
+                        finally { delete globalThis.source; }
+                    } else commands[index - 1][2](source, args, raw);
+                },
+                flush() { messages = 0; },
+                tick() {
+                    response = { tick: true };
+                    const now = Date.now();
+                    for (const [key, timer] of [...timers]) {
+                        if (timer.due > now || !timers.has(key)) continue;
+                        if (timer.repeat) timer.due = now + timer.interval;
+                        else timers.delete(key);
+                        timer.fn.apply(timer.handle, timer.args);
+                    }
+                }
+            };
+        })(bridge);
+    `);
+    nested = input => {
+        context.input = input;
+        return run('host.nested(input)');
+    };
+    function flush() {
+        run('host.flush()');
+    }
+    if (modules) run('(' + isolatedModules.toString() + ')()');
+    if (!library && (discover || Object.keys(sources).length)) {
+        const loader = run('(' + commonJS.toString() + ')');
+        context.require = loader(key => {
+            if (typeof key !== 'string') return false;
+            if (Object.hasOwn(sources, key)) return sources[key];
+            if (!discover) return null;
+            const response = bridge(JSON.stringify(['module', key]));
+            if (!response || response.startsWith('!')) return false;
+            const source = JSON.parse(response);
+            if (source !== null) sources[key] = source;
+            return source;
+        }, key => {
+            if (typeof key !== 'string' || !Object.hasOwn(sources, key)) return null;
+            try {
+                return vm.compileFunction(sources[key], ['exports', 'require', 'module', '__filename', '__dirname'],
+                    { parsingContext: context, filename: key });
+            } catch {
+                return null;
+            }
+        });
+    }
+    const prepare = core && initOx(context, connection, bridge);
+    if (library) await initLibrary(context, sources, run);
+    else for (const [filename, source] of scripts) {
+        run(source, filename);
+    }
+    if (core) await prepare();
+    run('host.start()');
+    for (;;) {
+        flush();
+        if (core || library) await new Promise(resolve => setImmediate(resolve));
+        const ready = run('host.ready()');
+        if (typeof ready !== 'string') throw Error('Invalid response');
+        write(ready);
+        const input = read();
+        if (input === null) break;
+        context.input = input;
+        run(input.trim() === 'null' ? 'host.tick()' : 'host.command(input)');
+    }
+    run('host.stop()');
+    flush();
+}
+main();
+function isolatedModules() {
+    const original = require;
+    function denied() {
+        const error = Error('Operation denied by isolated Node host');
+        error.code = 'ERR_ACCESS_DENIED';
+        throw error;
+    }
+    class EventEmitter {
+        #listeners = new Map();
+        on(key, fn) {
+            const list = this.#listeners.get(key) || [];
+            list.push(fn);
+            this.#listeners.set(key, list);
+            return this;
+        }
+        once(key, fn) {
+            const once = (...args) => {
+                this.removeListener(key, once);
+                fn.apply(this, args);
+            };
+            return this.on(key, once);
+        }
+        removeListener(key, fn) {
+            const list = this.#listeners.get(key) || [];
+            const index = list.lastIndexOf(fn);
+            if (index >= 0) list.splice(index, 1);
+            return this;
+        }
+        emit(key, ...args) {
+            const list = [...(this.#listeners.get(key) || [])];
+            if (key === 'error' && !list.length) throw args[0];
+            for (const fn of list) fn.apply(this, args);
+            return list.length !== 0;
+        }
+    }
+    class Buffer extends Uint8Array {
+        static from(data, encoding = 'utf8') {
+            if (typeof data !== 'string') return new Buffer(data);
+            if (!/^utf-?8$/i.test(encoding)) return denied();
+            return new Buffer([...unescape(encodeURIComponent(data))].map(c => c.charCodeAt(0)));
+        }
+        static alloc(size, fill = 0) { return new Buffer(size).fill(fill); }
+        static allocUnsafe(size) { return new Buffer(size); }
+        static isBuffer(value) { return value instanceof Buffer; }
+    }
+    const process = Object.freeze({
+        env: Object.freeze(Object.create(null)),
+        nextTick: (fn, ...args) => Promise.resolve().then(() => fn(...args))
+    });
+    const modules = new Map(Object.entries({
+        perf_hooks: { performance: { now: host.now } },
+        process, buffer: { Buffer }, events: Object.assign(EventEmitter, { EventEmitter }),
+        timers: { setTimeout, clearTimeout, setInterval, clearInterval },
+        net: { connect: denied, createConnection: denied },
+        tls: { connect: denied, createSecureContext: denied },
+        fs: { promises: { stat: denied }, createReadStream: denied, readFile: denied, readFileSync: denied, stat: denied },
+        http: { request: denied }, https: { request: denied },
+        stream: { Readable: denied, pipeline: denied, PassThrough: denied },
+        url: { URL: denied }, crypto: { randomBytes: denied, createHash: denied },
+        zlib: { deflate: denied, inflate: denied },
+        string_decoder: { StringDecoder: denied },
+        util: {
+            deprecate: (fn, text) => function (...args) { console.warn(text); return fn.apply(this, args); },
+            promisify: fn => (...args) => new Promise((resolve, reject) => {
+                fn(...args, (error, value) => error ? reject(error) : resolve(value));
+            })
+        }
+    }));
+    Object.assign(globalThis, {
+        process, Buffer, URLSearchParams: denied,
+        require(id) {
+            const module = modules.get(id.replace(/^node:/, ''));
+            return module || original(id);
+        }
+    });
+}

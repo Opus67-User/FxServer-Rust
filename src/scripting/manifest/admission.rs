@@ -88,6 +88,7 @@ impl Admission {
                 }
                 return Err(format!("server needs to be {minimum} or higher"));
             }
+            ("assetpacks", None) => return Ok(None),
             ("onesync", _) if self.onesync => return Ok(None),
             ("onesync", _) => "OneSync needs to be enabled".to_owned(),
             ("gameBuild", value) => {

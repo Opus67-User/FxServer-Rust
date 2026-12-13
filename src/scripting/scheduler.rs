@@ -233,6 +233,10 @@ pub(super) fn schedule_resume(
 }
 
 pub(super) fn run_immediate(lua: &Lua, callback: Function) -> mlua::Result<()> {
+    start_immediate(lua, callback).map(|_| ())
+}
+
+fn start_immediate(lua: &Lua, callback: Function) -> mlua::Result<bool> {
     let thread = new_thread(lua, callback)?;
     let value = thread.resume::<Value>(())?;
     if thread.status() == ThreadStatus::Resumable {
@@ -242,8 +246,9 @@ pub(super) fn run_immediate(lua: &Lua, callback: Function) -> mlua::Result<()> {
             Some(&value),
             Instant::now(),
         )?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
@@ -279,6 +284,19 @@ end
         Ok(false)
     })?;
     let citizen: Table = globals.raw_get("Citizen")?;
+    citizen.raw_set(
+        "CreateThreadNow",
+        lua.create_function(
+            |lua, function: Function| match start_immediate(lua, function) {
+                Ok(yielded) => Ok(yielded),
+                Err(error) => {
+                    super::charge_instruction_budget(lua, 0)?;
+                    eprintln!("Lua thread failed during startup: {error:#}");
+                    Ok(false)
+                }
+            },
+        )?,
+    )?;
     for (name, function) in [
         ("Wait", wait),
         ("CreateThread", create_thread),

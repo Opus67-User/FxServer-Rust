@@ -31,7 +31,7 @@ pub(super) mod state_bags;
 mod structured_trace;
 pub(super) mod vectors;
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::rc::Rc;
 
 use mlua::{Lua, Table};
 
@@ -45,7 +45,6 @@ pub(super) fn register(
     resource: &str,
     resources: Rc<ScriptResources>,
     state: SharedStartupState,
-    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
     kvp_store: Rc<kvp::KvpStore>,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
@@ -93,13 +92,7 @@ pub(super) fn register(
         &resources.outbound_http,
         &resources.outbound_reply,
     )?);
-    let register_asset = resource_files::register(
-        lua,
-        &globals,
-        resource,
-        Rc::clone(&resources),
-        write_permissions,
-    )?;
+    let register_asset = resource_files::register(lua, &globals, resource, Rc::clone(&resources))?;
     kvp::register(lua, &globals, resource, kvp_store)?;
     let stack_trace_raw = stack_trace::register(lua, &globals)?;
     let structured_trace_raw = structured_trace::register(lua, &globals, resource)?;

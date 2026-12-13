@@ -1,6 +1,5 @@
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -16,6 +15,8 @@ use crate::{
 
 use super::arguments::{c_string, scalar_argument, string_argument, string_getter};
 
+mod vfs;
+
 pub(super) const REGISTER_ASSET: i64 = 0x9862_b266;
 
 pub(super) fn register(
@@ -23,17 +24,16 @@ pub(super) fn register(
     globals: &Table,
     resource: &str,
     resources: Rc<ScriptResources>,
-    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
 ) -> mlua::Result<Function> {
     let resource_exists = Rc::clone(&resources);
     let exists = lua.create_function(move |_, name: LuaString| {
-        Ok(find_resource(&resource_exists, &name).is_some())
+        Ok(find_metadata(&resource_exists, &name).is_some())
     })?;
     let resource_metadata = Rc::clone(&resources);
     let metadata_count = lua.create_function(move |_, (name, key): (LuaString, LuaString)| {
         let key = key.as_bytes();
         Ok(
-            find_resource(&resource_metadata, &name).map_or(0, |(_, resource)| {
+            find_metadata(&resource_metadata, &name).map_or(0, |resource| {
                 resource.metadata.entries(c_string(&key)).len()
             }),
         )
@@ -45,7 +45,7 @@ pub(super) fn register(
             usize::try_from(index)
                 .ok()
                 .and_then(|index| {
-                    let (_, resource) = find_resource(&resource_metadata, &name)?;
+                    let resource = find_metadata(&resource_metadata, &name)?;
                     resource
                         .metadata
                         .entries(c_string(&key))
@@ -57,8 +57,8 @@ pub(super) fn register(
     )?;
     let resource_paths = Rc::clone(&resources);
     let get_path = lua.create_function(move |lua, name: LuaString| {
-        find_resource(&resource_paths, &name)
-            .map(|(_, resource)| lua.create_string(&resource.display_path))
+        find_metadata(&resource_paths, &name)
+            .map(|resource| lua.create_string(&resource.display_path))
             .transpose()
     })?;
     let resource_paths = Rc::clone(&resources);
@@ -126,17 +126,14 @@ return named, raw
         .set_name("Resource asset registration")
         .call::<(Function, Function)>((register_asset, string_argument(lua)?))?;
     globals.raw_set("RegisterResourceAsset", asset_bindings.0)?;
+    vfs::register(lua, resource, Rc::clone(&resources))?;
     let caller = resource.to_owned();
     let save_file = lua.create_function(
         move |_, (name, path, data, length): (LuaString, LuaString, Option<LuaString>, i32)| {
             let Some((target, resource)) = find_resource(&resources, &name) else {
                 return Ok(Value::Boolean(false));
             };
-            let granted = target.as_ref() == caller
-                || write_permissions
-                    .get(&caller)
-                    .is_some_and(|targets| targets.iter().any(|name| name == target.as_ref()));
-            if !granted {
+            if !resources.write_granted(&caller, &target) {
                 return Ok(Value::Boolean(false));
             }
             let bytes = path.as_bytes();
@@ -245,6 +242,16 @@ return {
         globals.raw_set(name, function)?;
     }
     Ok(asset_bindings.1)
+}
+
+fn find_metadata(resources: &ScriptResources, name: &LuaString) -> Option<Rc<ResourceDefinition>> {
+    let bytes = name.as_bytes();
+    let name = std::str::from_utf8(c_string(&bytes)).ok()?;
+    let registry = resources.registry.borrow();
+    registry
+        .find(name)
+        .map(|(_, resource)| Rc::clone(&resource.definition))
+        .or_else(|| registry.retired_providers.get(name).cloned())
 }
 
 fn find_resource(
@@ -399,6 +406,27 @@ assert(SaveResourceFile(current, "../readonly/denied.bin", "data", -1) == false)
 assert(SaveResourceFile("peer", "granted.bin", "data", -1) == 1)
 assert(SaveResourceFile("peer_alias", "granted.bin", "x\0y", 3) == 1)
 assert(LoadResourceFile("peer", "granted.bin") == "x\0y")
+assert(not io.open('@probe/../readonly/seed.txt'))
+assert(not io.open('@probe/folder/../../readonly/seed.txt', 'w'))
+assert(not io.open('@probe/oversize.bin'))
+assert(not io.open('@probe/.fxap', 'w'))
+assert(not io.open('@probe/seed.bin:other', 'w'))
+assert(not io.open('@readonly/denied.bin', 'w'))
+assert(not io.open('@peer_alias/denied.bin', 'w'))
+assert(not io.open('../server.cfg', 'wb'))
+assert(not io.popen('ls "' .. GetResourcePath('readonly') .. '/"'))
+local granted = assert(io.open('@peer/io.bin', 'wb'))
+assert(granted:write('a\0b') and granted:close())
+assert(LoadResourceFile('peer', 'io.bin') == 'a\0b')
+local limited = assert(io.open('@probe/limit.bin', 'w'))
+assert(limited:seek('set', 16777216) and not limited:write('x'))
+assert(limited:close() and LoadResourceFile('probe', 'limit.bin') == '')
+local handles = {}
+for i = 1, 128 do handles[i] = assert(io.open('@probe/seed.bin')) end
+local denied, _, code = io.open('@probe/overflow.bin', 'w')
+assert(denied == nil and code == 24)
+for _,h in ipairs(handles) do assert(h:close()) end
+assert(io.open('@probe/seed.bin'):close())
 file_tests_done = true
 "#,
         )?;
@@ -416,6 +444,8 @@ file_tests_done = true
         assert_eq!(fs::read(resources.join("peer/granted.bin"))?, b"x\0y");
         assert!(!resources.join("readonly/denied.bin").exists());
         assert!(!resources.join("probe/invalid.bin").exists());
+        assert!(!resources.join("probe/overflow.bin").exists());
+        assert_eq!(fs::read(resources.join("peer/io.bin"))?, b"a\0b");
         Ok(())
     }
 }

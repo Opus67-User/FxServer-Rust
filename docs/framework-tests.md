@@ -1,5 +1,7 @@
 # Framework startup probes
 
+See also the [real resource startup checks](runtime-verification.md#actual-framework-startup).
+
 Run from the repository root in PowerShell with Python 3 and a built Rust server.
 
 ```powershell

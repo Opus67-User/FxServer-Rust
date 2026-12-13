@@ -41,7 +41,7 @@ async function cycle(binary, cwd, generation) {
         Object.entries(process.env).filter(([name]) => !/^CFX_/i.test(name))
     );
     const child = spawn(binary, [
-        'server.toml', '+set', 'txAdminServerMode', 'true', '+exec', 'server.cfg',
+        '+set', 'txAdminServerMode', 'true', '+exec', 'server.cfg',
     ], { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
     const output = createInterface({ input: child.stdout });
     const controller = new AbortController();

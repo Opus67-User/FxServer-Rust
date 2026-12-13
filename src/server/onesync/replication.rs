@@ -131,6 +131,7 @@ struct Entity {
     token: u32,
     timestamp: u32,
     revision: u64,
+    node_revisions: Option<Box<[u64; NODE_COUNT]>>,
     awaiting_owner: bool,
     last_received: u64,
     server_slot: bool,
@@ -313,15 +314,16 @@ struct Visibility {
     uniqifier: u16,
     sent_frame: u64,
     sent_revision: u64,
+    base_frame: u64,
     revision_start: u64,
     last_response: u64,
     confirmed: bool,
-    sent_millis: Option<u64>,
+    last_sync_millis: Option<u64>,
     create_frame: Option<u64>,
 }
 
 struct PendingRemoval {
-    still_alive: bool,
+    culled_type: Option<u8>,
     last_sent: Option<u64>,
     recent_sends: [u64; REMOVAL_SEND_ATTEMPTS],
     retry_now: bool,
@@ -330,14 +332,18 @@ struct PendingRemoval {
 
 impl PendingRemoval {
     fn awaits_send(&self) -> bool {
-        self.retry_now || self.recent_sends[REMOVAL_SEND_ATTEMPTS - 1] == 0
+        self.retry_now
+            || self.last_sent.is_none()
+            || (!self.culled_type.is_some_and(is_vehicle)
+                && self.recent_sends[REMOVAL_SEND_ATTEMPTS - 1] == 0)
     }
 
     fn blocks_creation(&self, frame: u64) -> bool {
         self.awaits_send()
-            || self
-                .last_sent
-                .is_some_and(|last| frame - last < REMOVAL_RETRY_FRAMES)
+            || (!self.culled_type.is_some_and(is_vehicle)
+                && self
+                    .last_sent
+                    .is_some_and(|last| frame - last < REMOVAL_RETRY_FRAMES))
     }
 
     fn record_send(&mut self, frame: u64) {
@@ -373,11 +379,11 @@ impl Player {
             })
     }
 
-    fn queue_removal(&mut self, object_id: u16, uniqifier: u16, still_alive: bool) {
+    fn queue_removal(&mut self, object_id: u16, uniqifier: u16, culled_type: Option<u8>) {
         self.pending_removals.insert(
             (object_id, uniqifier),
             PendingRemoval {
-                still_alive,
+                culled_type,
                 last_sent: None,
                 recent_sends: [0; REMOVAL_SEND_ATTEMPTS],
                 retry_now: false,
@@ -863,7 +869,7 @@ impl Replication {
                         {
                             return match error {
                                 EntityAdmissionError::Lockdown => {
-                                    player.queue_removal(object_id, uniqifier, false);
+                                    player.queue_removal(object_id, uniqifier, None);
                                     Err("bucket lockdown")
                                 }
                                 EntityAdmissionError::Unavailable => {
@@ -884,6 +890,9 @@ impl Replication {
                                     token: creation_token,
                                     timestamp: player.timestamp,
                                     revision: 1,
+                                    node_revisions: (is_vehicle(entity_type)
+                                        || entity_type == PLAYER_TYPE)
+                                        .then(|| Box::new([1; NODE_COUNT])),
                                     awaiting_owner: false,
                                     last_received: now,
                                     server_slot: false,
@@ -925,10 +934,16 @@ impl Replication {
                         let status = if payload.is_empty() {
                             entity.awaiting_owner = false;
                             "empty sync"
-                        } else if entity.tree.apply(UPDATE, &payload).is_some() {
+                        } else if let Some(mut changed) = entity.tree.apply(UPDATE, &payload) {
                             entity.awaiting_owner = false;
                             entity.timestamp = player.timestamp;
                             entity.revision += 1;
+                            if let Some(nodes) = &mut entity.node_revisions {
+                                while changed != 0 {
+                                    nodes[changed.trailing_zeros() as usize] = entity.revision;
+                                    changed &= changed - 1;
+                                }
+                            }
                             if let Some(world) = &self.script_world {
                                 world.update_entity(
                                     object_id,
@@ -1047,6 +1062,14 @@ impl Replication {
         entity.owner = target;
         entity.awaiting_owner = target != 0;
         entity.revision += 1;
+        if let Some(nodes) = &mut entity.node_revisions {
+            for player in self.players.values_mut() {
+                if let Some(known) = player.visible.get_mut(&id) {
+                    known.sent_frame = 0;
+                }
+            }
+            nodes.fill(entity.revision);
+        }
         if let Some(world) = &self.script_world {
             world.transfer_entity(id, target);
         }
@@ -1070,7 +1093,7 @@ impl Replication {
         }
         for (&observer, player) in &mut self.players {
             if player.leave_scope(object_id, entity.owner, &self.names) {
-                player.queue_removal(object_id, entity.uniqifier, false);
+                player.queue_removal(object_id, entity.uniqifier, None);
                 if entity.entity_type == PLAYER_TYPE
                     && let Some(world) = &self.script_world
                 {
@@ -1159,7 +1182,7 @@ impl Replication {
             {
                 continue;
             }
-            let known = player.visible.get(&object_id);
+            let known = player.visible.get_mut(&object_id);
             let position = entity.position_3d();
             let relevant = scope.relevant(recipient, object_id, entity, position, known.is_some());
             let player_or_vehicle = match relevant {
@@ -1173,7 +1196,7 @@ impl Replication {
                 _ => {
                     if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
                         player.leave_scope(object_id, entity.owner, &self.names);
-                        player.queue_removal(object_id, entity.uniqifier, true);
+                        player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
                         if entity.entity_type == PLAYER_TYPE {
                             scope_events.push((entity.owner, false));
                         }
@@ -1185,15 +1208,22 @@ impl Replication {
                 let creating = known.create_frame.is_none();
                 if known.sent_frame != 0 {
                     let delay = scope.sync_delay(recipient, entity, position, player_or_vehicle);
-                    if (self.settings.arq
-                        && known.confirmed
-                        && known.sent_revision == entity.revision)
-                        || (frame - known.sent_frame < RETRY_FRAMES
-                            && (creating || known.sent_revision == entity.revision))
-                        || (!creating
-                            && known
-                                .sent_millis
-                                .is_some_and(|sent| now_millis.saturating_sub(sent) < delay))
+                    let deltas = !self.settings.arq && entity.node_revisions.is_some();
+                    let unchanged = known.sent_revision == entity.revision;
+                    if !creating
+                        && known
+                            .last_sync_millis
+                            .is_some_and(|sent| now_millis.saturating_sub(sent) < delay)
+                    {
+                        continue;
+                    }
+                    if deltas {
+                        if unchanged && known.create_frame != Some(known.sent_frame) {
+                            known.last_sync_millis = Some(now_millis);
+                            continue;
+                        }
+                    } else if (self.settings.arq && known.confirmed && unchanged)
+                        || (frame - known.sent_frame < RETRY_FRAMES && (creating || unchanged))
                     {
                         continue;
                     }
@@ -1235,7 +1265,7 @@ impl Replication {
                         && pending
                             .last_sent
                             .is_none_or(|sent| frame - sent >= REMOVAL_RETRY_FRAMES)))
-                .then_some((pending.last_sent, key, pending.still_alive))
+                .then_some((pending.last_sent, key, pending.culled_type.is_some()))
             })
             .collect();
         removals.sort_unstable();
@@ -1247,8 +1277,9 @@ impl Replication {
                 still_alive,
             });
         }
-        candidates
-            .sort_unstable_by_key(|&(last_frame, priority, id, _, _)| (last_frame, priority, id));
+        candidates.sort_unstable_by_key(|&(last_frame, priority, id, _, creating)| {
+            (last_frame, priority, !creating, id)
+        });
         let mut free_slots = !player.assigned_slots & !(1_u128 << control::RESERVED_SLOT);
         let mut written = Vec::new();
         let mut payload_size = 0;
@@ -1256,8 +1287,24 @@ impl Replication {
             let create = creating
                 .then(|| entity.tree.encode(CREATE, false))
                 .flatten();
+            let baseline = player.visible.get(&object_id).filter(|known| {
+                !self.settings.arq
+                    && entity.node_revisions.is_some()
+                    && !entity.awaiting_owner
+                    && !creating
+                    && known.sent_frame != 0
+                    && known.create_frame != Some(known.sent_frame)
+            });
             let update = if entity.owner == net_id && !creating {
                 Some(Vec::new())
+            } else if let (Some(known), Some(nodes)) = (baseline, &entity.node_revisions) {
+                let mut selected = 0;
+                for (index, &revision) in nodes.iter().enumerate() {
+                    if revision > known.sent_revision {
+                        selected |= 1 << index;
+                    }
+                }
+                entity.tree.encode_nodes(UPDATE, false, selected)
             } else {
                 entity
                     .tree
@@ -1285,12 +1332,19 @@ impl Replication {
                 None
             };
             payload_size += size;
-            written.push((object_id, entity, create, update, slot));
+            written.push((
+                object_id,
+                entity,
+                create,
+                update,
+                slot,
+                baseline.map_or(0, |known| known.sent_frame),
+            ));
             if written.len() == 16 {
                 break;
             }
         }
-        for (object_id, entity, create, update, _) in &written {
+        for (object_id, entity, create, update, _, dependent_frame) in &written {
             if let Some(payload) = create {
                 records.push(ServerClone::Create {
                     object_id: *object_id,
@@ -1313,7 +1367,7 @@ impl Replication {
                     object_id: *object_id,
                     client_id: entity.owner,
                     uniqifier,
-                    dependent_frame: 0,
+                    dependent_frame: *dependent_frame,
                     timestamp,
                     payload,
                 });
@@ -1333,7 +1387,7 @@ impl Replication {
                 history.insert(frame, written.iter().map(|record| record.0).collect());
             }
         }
-        for (object_id, entity, create, _, slot) in written {
+        for (object_id, entity, create, _, slot, dependency) in written {
             if let Some(slot) = slot {
                 player.assigned_slots |= 1_u128 << slot;
                 player.slot_events.push(SlotEvent {
@@ -1374,9 +1428,12 @@ impl Replication {
                 known.revision_start = frame;
                 known.confirmed = false;
             }
+            if dependency == 0 {
+                known.base_frame = frame;
+            }
             known.sent_frame = frame;
             known.sent_revision = entity.revision;
-            known.sent_millis = create.is_none().then_some(now_millis);
+            known.last_sync_millis = create.is_none().then_some(now_millis);
         }
         drop(world);
         if let Some(world) = &self.script_world {
@@ -1411,6 +1468,7 @@ impl Replication {
                     token: now as u32,
                     timestamp: now as u32,
                     revision: 1,
+                    node_revisions: None,
                     awaiting_owner: false,
                     last_received: now,
                     server_slot: true,
@@ -1522,7 +1580,7 @@ impl Replication {
         for id in world.take_script_removals() {
             if let Some(entity) = self.entities.get(&id) {
                 if let Some(owner) = self.players.get_mut(&entity.owner) {
-                    owner.queue_removal(id, entity.uniqifier, false);
+                    owner.queue_removal(id, entity.uniqifier, None);
                 }
                 self.remove_entity(id);
             } else {
@@ -1711,9 +1769,9 @@ impl Replication {
                 known.create_frame = None;
                 known.sent_frame = 0;
             } else if (known.sent_frame <= nak.frame && nak.ignore.contains(&object_id))
-                || nak
-                    .missing
-                    .is_some_and(|(first, last)| (first..=last).contains(&known.sent_frame))
+                || nak.missing.is_some_and(|(first, last)| {
+                    first <= known.sent_frame && last >= known.base_frame
+                })
             {
                 known.sent_frame = 0;
             }
@@ -2365,14 +2423,14 @@ impl SyncTree {
         }
     }
 
-    fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<()> {
+    fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<u32> {
         if payload.is_empty() {
-            return Some(());
+            return Some(0);
         }
         let mut reader = Bits::new(payload);
         let additional = mode == UPDATE && reader.read(1)? != 0;
         let mut next = self.nodes.clone();
-        self.schema.parse(
+        let changed = self.schema.parse(
             &mut reader,
             mode,
             additional,
@@ -2383,15 +2441,21 @@ impl SyncTree {
             return None;
         }
         self.nodes = next;
-        Some(())
+        Some(changed)
     }
 
     fn encode(&self, mode: u8, first: bool) -> Option<Vec<u8>> {
+        self.encode_nodes(mode, first, u32::MAX)
+    }
+
+    fn encode_nodes(&self, mode: u8, first: bool, selected: u32) -> Option<Vec<u8>> {
         let mut writer = BitOutput::default();
         if mode == UPDATE {
             writer.write(1, 1);
         }
-        let wrote = self.schema.emit(&mut writer, mode, first, &self.nodes);
+        let wrote = self
+            .schema
+            .emit(&mut writer, mode, first, &self.nodes, selected);
         wrote.then_some(writer.bytes)
     }
 }
@@ -2534,20 +2598,22 @@ impl Node {
         additional: bool,
         node_length_bits: usize,
         nodes: &mut [Option<NodeData>],
-    ) -> Option<()> {
+    ) -> Option<u32> {
         if self.modes & mode == 0 || (self.additional && !additional) {
-            return Some(());
+            return Some(0);
         }
         if self.gate & mode != 0 && reader.read(1)? == 0 {
-            return Some(());
+            return Some(0);
         }
+        let mut changed = 0;
         match self.kind {
             NodeKind::Group(children) => {
                 for child in children {
-                    child.parse(reader, mode, additional, node_length_bits, nodes)?;
+                    changed |= child.parse(reader, mode, additional, node_length_bits, nodes)?;
                 }
             }
             NodeKind::Data(index) => {
+                changed |= 1 << index;
                 let len = reader.read(node_length_bits)?;
                 let mut output = BitOutput::default();
                 for _ in 0..len {
@@ -2559,7 +2625,7 @@ impl Node {
                 });
             }
         }
-        Some(())
+        Some(changed)
     }
 
     fn emit(
@@ -2568,6 +2634,7 @@ impl Node {
         mode: u8,
         first: bool,
         nodes: &[Option<NodeData>],
+        selected: u32,
     ) -> bool {
         if self.modes & mode == 0 || (self.additional && mode == CREATE) {
             return false;
@@ -2579,12 +2646,14 @@ impl Node {
                 }
                 let mut wrote = false;
                 for child in children {
-                    wrote |= child.emit(output, mode, first, nodes);
+                    wrote |= child.emit(output, mode, first, nodes, selected);
                 }
                 wrote
             }
             NodeKind::Data(index) => {
-                let data = nodes[index].as_ref().filter(|_| !first || self.additional);
+                let data = nodes[index]
+                    .as_ref()
+                    .filter(|_| (!first || self.additional) && selected & (1 << index) != 0);
                 if self.gate & mode != 0 {
                     output.write(1, usize::from(data.is_some()));
                 }
@@ -4206,7 +4275,11 @@ assert(Citizen.InvokeNative(0xd3a183a3, entity, -120.0) == 0x7fedcafe)
         assert!(sync.players[&20].visible.contains_key(&25));
         sync.frame(20, 3).unwrap();
         assert!(!sync.players[&20].visible.contains_key(&25));
-        assert!(sync.players[&20].pending_removals[&(25, 14)].still_alive);
+        assert!(
+            sync.players[&20].pending_removals[&(25, 14)]
+                .culled_type
+                .is_some()
+        );
         assert!(sync.players[&20].visible.contains_key(&24));
 
         world.set_player_culling_radius(20, 0.0);
@@ -5122,7 +5195,7 @@ end)
         );
         sync.frame(20, 80).unwrap();
         let removal = &sync.players[&20].pending_removals[&(25, 14)];
-        assert!(removal.still_alive);
+        assert!(removal.culled_type.is_some());
         assert_eq!(removal.last_sent, Some(3));
 
         let mut nak = rage_hash(b"gameStateNAck".iter().copied())
@@ -5187,7 +5260,7 @@ end)
     #[derive(Debug, PartialEq, Eq)]
     enum WireRecord {
         Create(u16, u16),
-        Update(u16, u16, Vec<u8>),
+        Update(u16, u16, u64, Vec<u8>),
         Remove(u16, u16),
     }
 
@@ -5205,7 +5278,7 @@ end)
                         reader.read(32).unwrap();
                     }
                     let uniqifier = reader.read(16).unwrap() as u16;
-                    reader.read(64).unwrap();
+                    let dependency = reader.read(64).unwrap();
                     reader.read(32).unwrap();
                     let length = reader.read(12).unwrap();
                     let payload: Vec<_> =
@@ -5213,7 +5286,7 @@ end)
                     records.push(if kind == 1 {
                         WireRecord::Create(object, uniqifier)
                     } else {
-                        WireRecord::Update(object, uniqifier, payload)
+                        WireRecord::Update(object, uniqifier, dependency, payload)
                     });
                 }
                 3 => {
@@ -5364,7 +5437,10 @@ end)
         assert_eq!(received(&mut sync, 11), initial);
         object_ack(&mut sync, 1, 14);
         let update = received(&mut sync, 12);
-        assert!(matches!(update.as_slice(), [WireRecord::Update(1, 14, _)]));
+        assert!(matches!(
+            update.as_slice(),
+            [WireRecord::Update(1, 14, 0, _)]
+        ));
         sync.ack(1, &frame_ack(12, &[], &[]));
         for n in 13..22 {
             assert!(received(&mut sync, n).is_empty());
@@ -5426,7 +5502,10 @@ end)
         )
         .unwrap();
         let changed = received(&mut sync, 4);
-        assert!(matches!(changed.as_slice(), [WireRecord::Update(1, 14, _)]));
+        assert!(matches!(
+            changed.as_slice(),
+            [WireRecord::Update(1, 14, 0, _)]
+        ));
         assert_ne!(changed, update);
         sync.ack(2, &frame_ack(3, &[], &[]));
         for n in 5..14 {
@@ -5577,17 +5656,179 @@ end)
             };
             move_object(&mut sync, 50);
             assert!(records(&mut sync, 120).iter().any(|record| {
-                matches!(record, WireRecord::Update(id, _, _) if *id == object_id)
+                matches!(record, WireRecord::Update(id, ..) if *id == object_id)
             }));
             move_object(&mut sync, 100);
             for (now, expect_update) in [(120 + interval - 1, false), (120 + interval, true)] {
                 let update = sync.frame(2, now).unwrap().iter().any(|packet| {
                     outbound_records(packet).iter().any(
-                        |record| matches!(record, WireRecord::Update(id, _, _) if *id == object_id),
+                        |record| matches!(record, WireRecord::Update(id, ..) if *id == object_id),
                     )
                 });
                 assert_eq!(update, expect_update, "at {distance} units and {now} ms");
             }
+        }
+    }
+
+    fn vehicle_position_update(sector: Option<usize>) -> ClientClone {
+        let mut tree = SyncTree::empty(&AUTOMOBILE_TREE);
+        set_position(&mut tree, 16, 17, sector.unwrap_or(512), false);
+        if sector.is_none() {
+            tree.nodes[16] = None;
+        }
+        let mut bits = BitOutput::default();
+        bits.write(1, 1);
+        emit_client_update(tree.schema, &mut bits, &tree.nodes, true);
+        ClientClone::Sync {
+            object_id: 2,
+            uniqifier: 14,
+            payload: bits.bytes,
+        }
+    }
+
+    fn parked_vehicle() -> OneSync {
+        let mut sync = wire_pair(None);
+        sync.route(
+            1,
+            &clone_wire(&[
+                create(1),
+                land_entity(2, 0, 2),
+                vehicle_position_update(Some(512)),
+            ]),
+        )
+        .unwrap();
+        sync.route(2, &clone_wire(&[create(65)])).unwrap();
+        for id in [1, 65] {
+            set_position(
+                &mut sync.replication.entities.get_mut(&id).unwrap().tree,
+                28,
+                29,
+                512,
+                true,
+            );
+        }
+        assert!(received(&mut sync, 1).contains(&WireRecord::Create(2, 14)));
+        sync
+    }
+
+    #[test]
+    fn vehicle_updates_depend_on_the_last_sent_frame_and_recover_missing_nodes() {
+        let mut sync = parked_vehicle();
+        let tree = &sync.replication.entities[&2].tree;
+        let full = tree.encode(UPDATE, false).unwrap();
+        let sparse = tree.encode_nodes(UPDATE, false, 1 << 17).unwrap();
+        assert_ne!(sparse, full);
+        assert!(received(&mut sync, 2).contains(&WireRecord::Update(2, 14, 0, full.clone())));
+        for n in 3..=14 {
+            assert!(
+                !received(&mut sync, n)
+                    .iter()
+                    .any(|r| matches!(r, WireRecord::Update(2, ..)))
+            );
+        }
+        for (frame, dependency) in [(15, 2), (16, 15)] {
+            sync.route(1, &clone_wire(&[vehicle_position_update(None)]))
+                .unwrap();
+            assert!(received(&mut sync, frame).contains(&WireRecord::Update(
+                2,
+                14,
+                dependency,
+                sparse.clone()
+            )));
+        }
+        sync.nack(2, &missing_frames(16, 15, 15));
+        assert!(received(&mut sync, 17).contains(&WireRecord::Update(2, 14, 0, full)));
+        sync.nack(2, &missing_frames(17, 1, 1));
+        assert!(received(&mut sync, 18).contains(&WireRecord::Create(2, 14)));
+    }
+
+    #[test]
+    fn driver_and_vehicle_keep_independent_update_dependencies() {
+        let mut sync = parked_vehicle();
+        received(&mut sync, 2);
+        let turn = ClientClone::Sync {
+            object_id: 1,
+            uniqifier: 14,
+            payload: client_update(0b10101),
+        };
+        sync.route(1, &clone_wire(&[turn])).unwrap();
+        let driver = received(&mut sync, 3);
+        assert!(matches!(
+            driver.as_slice(),
+            [WireRecord::Update(1, 14, 2, _)]
+        ));
+        sync.route(1, &clone_wire(&[vehicle_position_update(None)]))
+            .unwrap();
+        let car = received(&mut sync, 4);
+        assert!(matches!(car.as_slice(), [WireRecord::Update(2, 14, 2, _)]));
+        sync.nack(2, &missing_frames(4, 4, 4));
+        let repair = received(&mut sync, 5);
+        assert!(matches!(
+            repair.as_slice(),
+            [WireRecord::Update(2, 14, 0, _)]
+        ));
+    }
+
+    #[test]
+    fn idle_vehicle_observes_sync_delay_without_advancing_the_dependency() {
+        let mut sync = parked_vehicle();
+        received(&mut sync, 2);
+        received(&mut sync, 3);
+        sync.route(1, &clone_wire(&[vehicle_position_update(None)]))
+            .unwrap();
+        let updates = |sync: &mut OneSync, time| {
+            sync.frame(2, time)
+                .unwrap()
+                .iter()
+                .flat_map(|packet| outbound_records(packet))
+                .filter_map(|record| match record {
+                    WireRecord::Update(2, _, dependency, _) => Some(dependency),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(updates(&mut sync, 181).is_empty());
+        assert_eq!(updates(&mut sync, 240), [2]);
+    }
+
+    #[test]
+    fn parked_vehicle_follows_the_new_owners_first_transform_after_scope_exit() {
+        for (sector, expected) in [(512, 2), (522, 1)] {
+            let mut sync = parked_vehicle();
+            received(&mut sync, 2);
+            set_position(
+                &mut sync.replication.entities.get_mut(&1).unwrap().tree,
+                28,
+                29,
+                522,
+                true,
+            );
+            let now = sync.replication.entities[&2].last_received + 1;
+            sync.process_world(now);
+            assert_eq!(sync.replication.entities[&2].owner, 2);
+            let removal = sync.frame(1, 180).unwrap();
+            assert!(
+                removal
+                    .iter()
+                    .flat_map(|packet| outbound_records(packet))
+                    .any(|record| record == WireRecord::Remove(2, 14))
+            );
+            let handoff = WireRecord::Update(2, 14, 0, Vec::new());
+            assert!(received(&mut sync, 3).contains(&handoff));
+            sync.nack(2, &missing_frames(3, 3, 3));
+            assert!(received(&mut sync, 4).contains(&handoff));
+            sync.route(2, &clone_wire(&[vehicle_position_update(Some(sector))]))
+                .unwrap();
+            sync.process_world(now + 1);
+            assert_eq!(sync.replication.entities[&2].owner, expected);
+            assert!(sync.objects.lock().unwrap().owns(expected, 2));
+            let next = sync.frame(1, 240).unwrap();
+            assert_eq!(
+                next.iter()
+                    .flat_map(|packet| outbound_records(packet))
+                    .any(|record| record == WireRecord::Create(2, 14)),
+                expected == 1
+            );
         }
     }
 
@@ -5735,7 +5976,7 @@ end)
             .flat_map(|packet| outbound_records(packet))
             .collect();
         assert!(
-            matches!(missed_frame.as_slice(), [WireRecord::Update(1, 14, bytes)] if !bytes.is_empty())
+            matches!(missed_frame.as_slice(), [WireRecord::Update(1, 14, 0, bytes)] if !bytes.is_empty())
         );
         assert!(
             sync.frame(2, 80)

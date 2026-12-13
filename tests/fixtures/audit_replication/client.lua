@@ -86,3 +86,28 @@ RegisterNetEvent('replication:observe', function(stage, id, moving)
     table.sort(intervals)
     TriggerServerEvent('replication:report', stage, ('%d,%d'):format(#intervals, intervals[math.ceil(#intervals / 2)] or -1))
 end)
+RegisterNetEvent('replication:traceVehicle', function(id, driver)
+    local prev
+    local start = GetGameTimer()
+    repeat
+        local v = NetworkDoesEntityExistWithNetworkId(id) and NetworkGetEntityFromNetworkId(id)
+        local state = 'absent'
+        if v and DoesEntityExist(v) then
+            local ped = PlayerPedId()
+            state = ('%d,%d,%.1f,%.1f,%s,%d,%d,%s,%s'):format(
+                v, NetworkGetNetworkIdFromEntity(v), GetEntityCoords(v).x, GetEntityCoords(ped).x,
+                tostring(NetworkHasControlOfEntity(v)), NetworkGetEntityOwner(v), GetPedInVehicleSeat(v, -1),
+                tostring(IsEntityPositionFrozen(v)), tostring(NetworkIsPlayerActive(GetPlayerFromServerId(driver))))
+        end
+        if prev ~= state then
+            TriggerServerEvent('replication:sample', id, GetGameTimer() - start, state)
+            prev = state
+        end
+        Wait(0)
+    until GetGameTimer() - start > 24000
+end)
+
+RegisterNetEvent('replication:resetTrial', function()
+    FreezeEntityPosition(PlayerPedId(), false)
+    SetEntityCoordsNoOffset(PlayerPedId(), 215.0, -936.0, 33.0, false, false, false)
+end)
