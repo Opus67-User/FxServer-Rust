@@ -874,7 +874,7 @@ impl GameHost {
         let Some(onesync) = &mut self.onesync else {
             return;
         };
-        let Some(event) = onesync.read_game_event(body) else {
+        let Some(event) = onesync.read_game_event(source, body) else {
             return;
         };
         let config = self
