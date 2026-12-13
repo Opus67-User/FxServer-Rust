@@ -119,6 +119,13 @@ calls and a same-resource KVP round trip. The TypeScript probe type-checked
 against `@citizenfx/server` 2.0.38781-1 before execution. Both runs used new
 SQLite databases and loopback endpoints.
 
+The dedicated `ox_lib` SQLite host retains its resource-local state lookup.
+The reviewed bundle uses that lookup at initialization to select an optional
+framework user system. The general Node host can discover other resources.
+Adding a discoverable `es_extended` manifest to the Aurum bundle probe
+previously raised `ReferenceError: setImmediate is not defined`. With the
+resource-local lookup restored, both probes returned `42` again.
+
 ## Node version selection
 
 The default `node_executable` still enables JavaScript. Optionally map
