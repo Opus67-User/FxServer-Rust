@@ -13,7 +13,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::{MAX_FILE_BYTES, StreamFile, StreamMetadata, checked_read, index};
+use sha1::{Digest, Sha1};
+
+use super::{MAX_FILE_BYTES, StreamFile, StreamMetadata, checked_open, index};
 
 const PACK_THRESHOLD: u64 = 32 * 1024 * 1024;
 const MAX_PACK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -152,6 +154,65 @@ pub(super) fn bucket(path: &Path) -> usize {
     crc32fast::hash(asset.as_bytes()) as usize % BUCKETS
 }
 
+fn worker_ranges(offsets: &[u64], workers: usize) -> Vec<std::ops::Range<usize>> {
+    let count = offsets.len() - 1;
+    let workers = workers.min(count);
+    let mut ranges = Vec::with_capacity(workers);
+    let mut first = 0;
+    for left in (2..=workers).rev() {
+        let target = offsets[first] + (offsets[count] - offsets[first]).div_ceil(left as u64);
+        let last = count - left + 1;
+        let mut end = offsets
+            .partition_point(|&offset| offset < target)
+            .clamp(first + 1, last);
+        if end > first + 1 && offsets[end - 1].abs_diff(target) < offsets[end].abs_diff(target) {
+            end -= 1;
+        }
+        ranges.push(first..end);
+        first = end;
+    }
+    ranges.push(first..count);
+    ranges
+}
+
+fn write_asset(
+    root: &Path,
+    path: &Path,
+    size: u64,
+    buffer: &mut [u8],
+    output: &mut File,
+) -> Result<StreamMetadata> {
+    let mut input = checked_open(root, path)?;
+    let metadata = input.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() == size && size <= MAX_FILE_BYTES as u64,
+        "invalid stream size during cache preparation"
+    );
+    let mut hash = Sha1::new();
+    let mut remaining = size as usize;
+    let first = remaining.min(buffer.len());
+    input.read_exact(&mut buffer[..first])?;
+    let header = StreamMetadata::header(root, path, &buffer[..first])?;
+    while remaining > 0 {
+        let len = remaining.min(buffer.len());
+        if remaining != size as usize {
+            input.read_exact(&mut buffer[..len])?;
+        }
+        hash.update(&buffer[..len]);
+        output.write_all(&buffer[..len])?;
+        remaining -= len;
+    }
+    ensure!(
+        input.read(&mut [0])? == 0,
+        "stream grew during cache preparation"
+    );
+    Ok(StreamMetadata {
+        hash: super::super::digest_hex(&hash.finalize()),
+        size: size as usize,
+        header,
+    })
+}
+
 fn prepare_file(
     root: &Path,
     candidates: &[PathBuf],
@@ -169,28 +230,27 @@ fn prepare_file(
         .map_or(1, usize::from)
         .min(4);
     let lengths = snapshot.stream_lengths();
-    let mut offset = 0;
+    let mut offsets = Vec::with_capacity(candidates.len() + 1);
+    offsets.push(0u64);
+    for path in candidates {
+        offsets.push(offsets.last().unwrap() + lengths[path.strip_prefix(root)?]);
+    }
+    ensure!(offsets.last() == Some(&size), "inconsistent stream lengths");
     let table = std::thread::scope(|scope| -> Result<Vec<StreamMetadata>> {
         let mut jobs = Vec::new();
-        for paths in candidates.chunks(candidates.len().div_ceil(workers)) {
-            let start = offset;
-            let lengths = &lengths;
-            for path in paths {
-                offset += lengths[path.strip_prefix(root)?];
-            }
+        for range in worker_ranges(&offsets, workers) {
+            let spans = &offsets[range.start..=range.end];
+            let paths = &candidates[range];
             let mut output = temporary.reopen()?;
             jobs.push(scope.spawn(move || -> Result<Vec<StreamMetadata>> {
-                output.seek(SeekFrom::Start(start))?;
+                output.seek(SeekFrom::Start(spans[0]))?;
                 let mut table = Vec::with_capacity(paths.len());
-                for path in paths {
-                    let mut budget = MAX_FILE_BYTES;
-                    let bytes = checked_read(root, path, &mut budget)?;
-                    ensure!(
-                        bytes.len() as u64 == lengths[path.strip_prefix(root)?],
-                        "stream size changed during cache preparation"
+                let mut buffer = vec![0u8; 512 * 1024];
+                for (path, pair) in paths.iter().zip(spans.windows(2)) {
+                    table.push(
+                        write_asset(root, path, pair[1] - pair[0], &mut buffer, &mut output)
+                            .with_context(|| format!("could not pack {}", path.display()))?,
                     );
-                    table.push(StreamMetadata::read(root, path, &bytes)?);
-                    output.write_all(&bytes)?;
                 }
                 Ok(table)
             }));
@@ -280,6 +340,40 @@ fn entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_skewed_packs_by_bytes_and_preserves_every_entry() {
+        let offsets = [0, 100, 200, 300, 400, 401, 402, 403, 404];
+        assert_eq!(worker_ranges(&offsets, 4), [0..1, 1..2, 2..3, 3..8]);
+        for offsets in [&[0, 0, 0, 0, 0, 1][..], &[0, 2, 2], &[0, 1]] {
+            let ranges = worker_ranges(offsets, 4);
+            assert!(ranges.iter().all(|range| !range.is_empty()));
+            assert!(ranges.into_iter().flatten().eq(0..offsets.len() - 1));
+        }
+    }
+
+    #[test]
+    fn pack_streaming_checks_lengths_and_preserves_the_header_and_hash() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("sample.yft");
+        let mut bytes = vec![7; 1031];
+        bytes[..4].copy_from_slice(b"RSC7");
+        fs::write(&path, &bytes)?;
+        let root = root.path().canonicalize()?;
+        let mut output = tempfile::tempfile()?;
+        let mut buffer = [0; 128];
+        let meta = write_asset(&root, &path, bytes.len() as u64, &mut buffer, &mut output)?;
+        assert_eq!(
+            meta.configuration(),
+            StreamMetadata::read(&root, &path, &bytes)?.configuration()
+        );
+        output.rewind()?;
+        let mut copied = Vec::new();
+        output.read_to_end(&mut copied)?;
+        assert_eq!(bytes, copied);
+        assert!(write_asset(&root, &path, 1030, &mut buffer, &mut output).is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn concurrent_downloads_stop_at_their_own_partial_chunk() -> Result<()> {

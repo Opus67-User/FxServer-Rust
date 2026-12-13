@@ -18,6 +18,7 @@ struct Pending {
     entries: HashMap<i64, Scheduled>,
     deadlines: BTreeSet<(Instant, i64, i64)>,
     next_tick: VecDeque<(Instant, i64, i64)>,
+    canceled: usize,
 }
 
 type Resume = Box<dyn Fn(&Thread) -> mlua::Result<MultiValue>>;
@@ -92,7 +93,16 @@ impl Pending {
                 self.next_tick.pop_front();
             } else if !self.deadlines.remove(&key) {
                 let index = self.next_tick.binary_search(&key).expect("queued wakeup");
-                self.next_tick.remove(index);
+                self.next_tick[index].2 = 0;
+                self.canceled += 1;
+                if self.canceled >= 64 && self.canceled * 2 >= self.next_tick.len() {
+                    self.next_tick.retain(|entry| entry.2 != 0);
+                    self.canceled = 0;
+                }
+            }
+            while self.canceled != 0 && self.next_tick.front().is_some_and(|entry| entry.2 == 0) {
+                self.next_tick.pop_front();
+                self.canceled -= 1;
             }
         }
         Some(entry)
@@ -103,6 +113,7 @@ impl Pending {
             .next_tick
             .iter()
             .take_while(|(deadline, ..)| *deadline <= now)
+            .filter(|entry| entry.2 != 0)
             .map(|&(_, sequence, id)| (sequence, id))
             .collect();
         if self
@@ -327,6 +338,7 @@ pub(super) fn cancel_all(lua: &Lua) {
             let mut pending = pending.borrow_mut();
             pending.deadlines.clear();
             pending.next_tick.clear();
+            pending.canceled = 0;
             std::mem::take(&mut pending.entries).into_values().collect()
         };
         entries.sort_unstable_by_key(|entry| entry.sequence);
@@ -403,6 +415,37 @@ mod tests {
     fn run_tick(lua: &Lua, resource: &str, now: Instant) {
         reset_budget(lua);
         tick(lua, resource, now);
+    }
+
+    #[test]
+    fn compacts_canceled_immediate_wakeups_without_reordering_survivors() -> Result<()> {
+        let lua = super::super::new_vm()?;
+        lua.globals().set("Citizen", lua.create_table()?)?;
+        register(&lua)?;
+        lua.load(
+            r#"
+ids = {}
+done = {}
+for i = 1, 257 do
+    ids[i] = CreateThread(function()
+        Wait(0)
+        done[#done+1] = i
+    end)
+end
+"#,
+        )
+        .exec()?;
+        run_tick(&lua, "probe", Instant::now());
+        lua.load("for i=256,2,-1 do if i%4~=1 then assert(ClearTimeout(ids[i])) end end")
+            .exec()?;
+        run_tick(&lua, "probe", Instant::now());
+        lua.load("assert(#done==65) for i=1,65 do assert(done[i]==4*i-3) end")
+            .exec()?;
+        assert!(next_deadline(&lua).is_none());
+        let pending = lua.app_data_ref::<RefCell<Pending>>().unwrap();
+        assert_eq!(pending.borrow().canceled, 0);
+        assert!(pending.borrow().next_tick.is_empty());
+        Ok(())
     }
 
     #[test]

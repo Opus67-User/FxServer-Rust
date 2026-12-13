@@ -786,7 +786,7 @@ mod tests {
             .first()
             .cloned()
             .context("vehicle probe")?;
-        let lua = &resource._lua;
+        let lua = resource.test_lua();
         lua.globals().set("vehicle", vehicle)?;
         for (call, expected) in [
             (
