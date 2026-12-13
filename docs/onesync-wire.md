@@ -248,6 +248,13 @@ missing or extra record, or unexpected value. The
 verifies both intentional RemoveBlip differences separately at each width.
 Use `--case rpc_inventory` to run the named and hash calls alone.
 
+The subsequent [13 additional game event cases](onesync-game-events.md#gta-v-events-on-build-3889)
+bring the total to 1,474 matched rows in each acknowledgment mode
+on Windows with both ID widths. Both modes also checked the same four
+intentional native RemoveBlip differences. The ENet driver exercises
+the native fallback. The [client resource comparison](onesync-transform-rpc.md#repeated-blip-removal-after-reconnect)
+runs separately in GTA.
+
 On 2026-12-13 Windows NAK and ARQ each matched 1,448 rows over both
 ID widths. Each mode also verified four intentional RemoveBlip differences.
 Compared with the 984-row run, each width adds 78 V2 game event rows

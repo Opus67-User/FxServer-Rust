@@ -1,0 +1,10 @@
+CHECK|position|yes|yes
+CHECK|animation|yes|yes
+CHECK|clear|no|no
+CHECK|walk|yes|yes
+CHECK|driver|yes|yes
+CHECK|exit|no|no
+CHECK|passenger|yes|yes
+CHECK|leave-any|no|no
+CHECK|ragdoll|yes|no
+CHECK|done
