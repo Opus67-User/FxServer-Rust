@@ -71,11 +71,43 @@ running non-big OneSync with game build 3889. Grant
 `FX_GAME_EVENT_POLICY_ADDRESS` at that server's loopback address and run
 `cargo test --locked drives_game_event_policy_comparison -- --ignored --nocapture`.
 Repeat with equivalent settings on the second runtime and compare the
-nineteen `GAME-EVENT-POLICY` rows.
+97 `GAME-EVENT-POLICY` rows.
 For the extended-ID repeat, use stock OneSync On with Infinity and
 Beyond enabled, and enable `local_onesync_extended_ids` in the Rust
 configuration.
 [Recorded stock decisions](../tests/fixtures/game-event-policy/stock.log)
+
+### GTA V events on build 3889
+
+On 2026-12-13 two admitted local ENet peers per server compared
+Windows FXServer 38781 with Rust. Fixed slots and Infinity share the
+same normalized 97-line capture. The probe verifies the sending player,
+cancellation and the entire forwarded packet body.
+
+Nine additional calls exercise eight Lua callbacks.
+
+| Callback | Observations |
+| --- | --- |
+| `giveWeaponEvent`, `removeWeaponEvent`, `removeAllWeaponsEvent` | Signed hash, negative quantity, pickup flag, ped ID and cancellation of the last call |
+| `weaponDamageEvent`, `weaponDamageReply` | Explicit vehicle target with optional fields, inferred player ped with repeated recipient and missing ID, canceled reply |
+| `fireEvent` | Nested arrays, entity reference, optional coordinates and cancellation |
+| `explosionEvent` | Signed type, extended coordinates, flags and optional data |
+| `startProjectileEvent` | Optional vectors, sequence and final low byte |
+
+These nine rows compare floats at five decimal places. For inferred
+targets the driver verifies the assigned ped ID in both fields before
+replacing it with `recipient`. The [stock fire parser](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L4841-L4937)
+serializes v4 and v12 without assigning them. In two stock runs v12
+changed with identical input. The fixture checks the Boolean types only.
+Rust uses the optional-position flag for v4 and false for v12.
+
+The final 69 records exercise 67 relay-only names and two denied
+events. The 67 include 64 newly recognized names and three previously
+supported projectile updates. The vehicle blow-up request stays blocked
+and the phone event is disabled by default. These isolated synthetic
+payloads test server routing. They are never sent to a game client.
+Unknown hashes remain excluded. Other builds, legacy packets, arbitrary
+field combinations and effects inside GTA need separate observations.
 
 ### Scripted tasks and particle effects
 

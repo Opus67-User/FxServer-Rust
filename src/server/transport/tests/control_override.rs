@@ -390,14 +390,198 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
             packed_bits(&fields),
         ));
     }
+    let id = sender.width;
+    let ped = (id, 4111);
+    let hash = (32, 0xfedc_ba98);
+    cases.extend([
+        (
+            "GIVE_WEAPON_EVENT",
+            "give",
+            false,
+            false,
+            packed_bits(&[ped, hash, (16, 0x8005), (1, 1)]),
+        ),
+        (
+            "REMOVE_WEAPON_EVENT",
+            "remove",
+            false,
+            false,
+            packed_bits(&[ped, hash]),
+        ),
+        (
+            "REMOVE_ALL_WEAPONS_EVENT",
+            "remove-all",
+            false,
+            true,
+            packed_bits(&[ped]),
+        ),
+        (
+            "WEAPON_DAMAGE_EVENT",
+            "reply",
+            true,
+            true,
+            packed_bits(&[(14, 111), (32, 12345), (1, 1)]),
+        ),
+        (
+            "WEAPON_DAMAGE_EVENT",
+            "vehicle",
+            false,
+            false,
+            packed_bits(&[
+                (2, 1),
+                hash,
+                (4, 13),
+                (25, 0x1020304),
+                (1, 1),
+                (32, 13),
+                (16, 34),
+                (32, 56),
+                (17, 65537),
+                (1, 1),
+                (5, 7),
+                (1, 0),
+                ped,
+                (id, 24),
+                (16, 333),
+                (16, 0x8234),
+                (16, 22),
+                (1, 1),
+                (4, 7),
+                (4, 9),
+                (2, 3),
+                (16, 111),
+                (16, 222),
+                (16, 333),
+            ]),
+        ),
+        (
+            "WEAPON_DAMAGE_EVENT",
+            "ped",
+            false,
+            false,
+            packed_bits(&[
+                (2, 3),
+                hash,
+                (4, 0),
+                (25, 17),
+                (3, 0),
+                (32, 77),
+                (1, 1),
+                (1, 0),
+                (11, 43),
+                (5, 9),
+                (2, 0),
+            ]),
+        ),
+        (
+            "FIRE_EVENT",
+            "fire",
+            false,
+            true,
+            packed_bits(&[
+                (3, 1),
+                (4, 5),
+                (1, 1),
+                ped,
+                (1, 1),
+                (19, 32),
+                (19, 42),
+                (19, 52),
+                (19, 62),
+                (19, 72),
+                (19, 82),
+                (id, 213),
+                (1, 1),
+                (5, 17),
+                (16, 400),
+                (16, 500),
+                (1, 1),
+                hash,
+                (16, 456),
+            ]),
+        ),
+        (
+            "EXPLOSION_EVENT",
+            "explosion",
+            false,
+            false,
+            packed_bits(&[
+                (16, 33),
+                ped,
+                (id, 22),
+                (id, 44),
+                (8, 0x83),
+                (8, 123),
+                (22, 100),
+                (22, 200),
+                (22, 300),
+                (1, 1),
+                (16, 567),
+                (8, 63),
+                (7, 0b1010110),
+                (id, 122),
+                (16, 100),
+                (16, 200),
+                (16, 300),
+                (2, 3),
+                hash,
+                (31, 1234),
+                (31, 2345),
+                (31, 3456),
+                (32, 99),
+                (1, 1),
+                (16, 333),
+                (8, 1),
+            ]),
+        ),
+        (
+            "START_PROJECTILE_EVENT",
+            "projectile",
+            false,
+            false,
+            packed_bits(&[
+                ped,
+                hash,
+                (32, 88),
+                (32, 400),
+                (32, 500),
+                (32, 600),
+                (id, 99),
+                (16, 123),
+                (16, 456),
+                (16, 789),
+                (5, 8),
+                (8, 11),
+                (4, 15),
+                (7, 55),
+                (16, 4),
+                (16, 5),
+                (16, 6),
+                (2, 3),
+                (18, 77),
+                (32, 123),
+                (1, 1),
+                (id, 100),
+                (id, 112),
+                (1, 1),
+                (27, 0),
+                (16, 0x1234),
+            ]),
+        ),
+    ]);
     for (index, (name, label, reply, cancel, payload)) in cases.into_iter().enumerate() {
-        let packet = game_datagram(
-            &[1, receiver_id[0], receiver_id[1]],
-            name,
-            30 + index as u16,
-            reply,
-            &payload,
-        );
+        let single = [1, receiver_id[0], receiver_id[1]];
+        let repeated = [
+            3,
+            receiver_id[0],
+            receiver_id[1],
+            77,
+            0,
+            receiver_id[0],
+            receiver_id[1],
+        ];
+        let destinations: &[u8] = if label == "ped" { &repeated } else { &single };
+        let packet = game_datagram(destinations, name, 30 + index as u16, reply, &payload);
         sender
             .host
             .peer_mut(sender.peer)
@@ -420,11 +604,57 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
             next_kind(&mut receiver.host, packet_type(GAME_EVENT_MESSAGE)),
         )
         .await;
+        let values = if label == "ped" {
+            let expected = format!(
+                "hitGlobalId={},hitGlobalIds={{1={}}}",
+                receiver.object, receiver.object
+            );
+            assert!(values.contains(&expected), "{values}");
+            values.replace(
+                &expected,
+                "hitGlobalId=recipient,hitGlobalIds={1=recipient}",
+            )
+        } else {
+            values
+        };
         println!(
             "GAME-EVENT-POLICY|{label}|{reply}|{values}|{}",
             relay.is_ok()
         );
         assert_eq!(relay.is_ok(), !cancel);
+        if let Ok((_, relay)) = relay {
+            assert_eq!(&relay.data()[4..6], &sender.player.to_le_bytes());
+            assert_eq!(&relay.data()[6..], &packet.data()[4 + destinations.len()..]);
+        }
+    }
+    for (index, &name) in crate::server::onesync::GameEvent::RELAY_ONLY
+        .iter()
+        .chain(&["BLOW_UP_VEHICLE_EVENT", "REQUEST_PHONE_EXPLOSION_EVENT"])
+        .enumerate()
+    {
+        let expected = !matches!(
+            name,
+            "BLOW_UP_VEHICLE_EVENT" | "REQUEST_PHONE_EXPLOSION_EVENT"
+        );
+        let packet = game_datagram(
+            &[1, receiver_id[0], receiver_id[1]],
+            name,
+            100 + index as u16,
+            false,
+            &[0x41, 0x52, 0x63],
+        );
+        sender
+            .host
+            .peer_mut(sender.peer)
+            .send(DATA_CHANNEL, &packet)?;
+        sender.host.flush();
+        let relay = tokio::time::timeout(
+            Duration::from_millis(if expected { 2000 } else { 350 }),
+            next_kind(&mut receiver.host, packet_type(GAME_EVENT_MESSAGE)),
+        )
+        .await;
+        println!("GAME-EVENT-POLICY|{name}|relay|{}", relay.is_ok());
+        assert_eq!(relay.is_ok(), expected, "{name}");
         if let Ok((_, relay)) = relay {
             assert_eq!(&relay.data()[4..6], &sender.player.to_le_bytes());
             assert_eq!(&relay.data()[6..], &packet.data()[7..]);
