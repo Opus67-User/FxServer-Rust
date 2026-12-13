@@ -119,6 +119,27 @@ with WMIC absent. A separate release startup returned HTTP 200 from
 `/info.json` and `/dynamic.json`, reported zero players, logged zero errors
 and warnings, and exited cleanly on `quit`.
 
+### Live txAdmin on Ubuntu
+
+On 2026-12-13, the same Ubuntu VM ran the official Linux FXServer build
+38781 and its txAdmin 8.1.2 dashboard with a Rust child built from
+`33ead65`. The isolated artifact retained the stock host and used a
+loader dispatcher to launch the Rust executable for the `+exec` child.
+The host bound to guest loopback and a VirtualBox NAT rule exposed the
+test dashboard through a relay at host loopback port 41420.
+
+The authenticated Resources page issued `txaReportResources` on both
+visits. It displayed `root_probe` under `root`, `group_probe` under
+`[base]`, and `nested_probe` under `[addons]/[nested]`. The Live Console
+rendered green, yellow, and cyan from the fixtures. Browser traffic
+contained the corresponding ANSI sequences and the browser emitted no
+errors or warnings.
+
+The host, Rust child, and relay logs contained zero errors and warnings
+from startup through both visits, and the host stderr file was empty.
+The dashboard remained ONLINE with the three fixtures and monitor
+running and zero players connected.
+
 ### ESX with ox_lib in Preview 5
 
 Use the original [ox_lib 3.43.2 release](https://github.com/overextended/ox/releases/tag/v3.43.2).
