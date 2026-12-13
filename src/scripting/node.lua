@@ -1,4 +1,4 @@
-local dispatch, readBag = ...
+local dispatch, readBag, extraNatives = ...
 local decode, jsonEncode, unpack, null = json.decode, json.encode, table.unpack, json.null
 local options = {pretty = false, vectorarray = true, empty_table_as_array = true}
 local function encode(value)
@@ -44,6 +44,9 @@ for _, name in ipairs({
     "SetResourceKvpInt", "SetResourceKvpFloat", "SetResourceKvpFloatNoSync", "DeleteResourceKvp", "StartFindKvp",
     "FindKvp", "EndFindKvp", "SetGameType", "SetMapName", "GetRegisteredCommands"
 }) do
+    if type(_G[name]) == "function" then natives[name] = _G[name] end
+end
+for _, name in ipairs(extraNatives) do
     if type(_G[name]) == "function" then natives[name] = _G[name] end
 end
 local markers = {
@@ -115,8 +118,10 @@ local function remember(fn)
     return nextCallback
 end
 local function callable(value)
-    return type(value) == "function" and value ~= null
-        or type(value) == "table" and rawget(value, "__cfx_functionReference") and getmetatable(value) == false
+    if type(value) == "function" then return value ~= null end
+    if type(value) ~= "table" or not rawget(value, "__cfx_functionReference") then return false end
+    local meta = getmetatable(value)
+    return type(meta) == "table" and type(rawget(meta, "__call")) == "function"
 end
 local function arguments(event, ...)
     local values, refs = {}, {}
@@ -165,7 +170,9 @@ request = function(input)
     elseif op == "invoke" then
         return invokeNative(key, value)
     elseif op == "native" then
-        return nativeCall(key, unpack(args, 3))
+        local ok, response = pcall(nativeCall, key, unpack(args, 3))
+        if not ok then return "!" .. tostring(response) end
+        return response
     elseif op == "listen" then
         if value then RegisterNetEvent(key) end
         if args[4] then

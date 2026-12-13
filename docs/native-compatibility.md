@@ -1931,9 +1931,11 @@ loss and throttle epochs advanced by 10,023 ms and 11,096 ms respectively.
 The initial loopback captures recorded zero loss and loss variance.
 A later Rust release run recorded loss 282 and variance 564 during shared-host
 tests. The process test checks the live counters against the ENet scale. It
-compares both invocation paths, checks the RTT aliases against
-`GetPlayerPing`, and verifies both epochs advance. Both runtimes capture errors
-with `pcall` and compare their types and exact native diagnostics.
+compares both invocation paths, checks that the unmarked hash encodes the
+sampled loss as false for zero and an integer otherwise, checks the RTT
+aliases against `GetPlayerPing`, and verifies both epochs advance. Both
+runtimes capture errors with `pcall` and compare their types and exact native
+diagnostics.
 [Stock capture](../tests/fixtures/peer-statistics/stock.log)
 
 The transport extends the existing batched ping update at admission and

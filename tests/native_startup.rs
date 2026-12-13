@@ -1881,7 +1881,9 @@ fn serves_resource_http_through_the_script_vm() -> Result<()> {
 #[test]
 fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
     use std::sync::Arc;
-    use tokio_rustls::rustls::{ServerConfig, ServerConnection, pki_types::PrivatePkcs8KeyDer};
+    use tokio_rustls::rustls::{
+        ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer,
+    };
 
     let remote = TcpListener::bind("127.0.0.1:0")?;
     let remote_address = remote.local_addr()?;
@@ -1933,10 +1935,13 @@ fn delivers_outbound_http_responses_to_the_requesting_resource() -> Result<()> {
         )?;
         drop(stream);
 
-        let mut stream = accept()?;
-        let mut handshake = ServerConnection::new(tls)?;
-        assert!(handshake.complete_io(&mut stream).is_err());
-        assert!(handshake.is_handshaking());
+        let stream = accept()?;
+        let mut tls = StreamOwned::new(ServerConnection::new(tls)?, stream);
+        let mut request_byte = [0];
+        ensure!(
+            !matches!(tls.read(&mut request_byte), Ok(1)),
+            "outbound fixture received HTTP data over TLS with an untrusted certificate"
+        );
         Ok(())
     });
     let directory = tempfile::tempdir()?;
