@@ -41,7 +41,9 @@ using Instances = const std::vector<Handle<Component>>& (*)(ComponentData*);
 using Accept = bool (*)(void*, const char*, size_t);
 }
 
-extern "C" bool cfx_initialize(HMODULE core, void* state, Accept accept) noexcept {
+extern "C" bool cfx_initialize(HMODULE core, void* state, Accept accept,
+    const char* inspect, size_t* instance_count) noexcept {
+    if (!inspect || !instance_count) return false;
     auto get = reinterpret_cast<GetLoader>(GetProcAddress(core, "?GetInstance@ComponentLoader@@SA@XZ"));
     auto init = reinterpret_cast<Initialize>(GetProcAddress(core, "?Initialize@ComponentLoader@@QEAAXXZ"));
     auto visit = reinterpret_cast<ForEach>(GetProcAddress(core,
@@ -68,7 +70,16 @@ extern "C" bool cfx_initialize(HMODULE core, void* state, Accept accept) noexcep
                 }
             }
         });
-        return ok;
+        if (!ok) return false;
+        bool found = false;
+        visit(loader, [&](Handle<ComponentData> item) {
+            if (item.value && item.value->GetName() == inspect) {
+                if (found) ok = false;
+                *instance_count = instances(item.value).size();
+                found = true;
+            }
+        });
+        return ok && found;
     } catch (...) {
         return false;
     }

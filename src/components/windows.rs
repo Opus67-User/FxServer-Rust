@@ -259,6 +259,8 @@ unsafe extern "C" {
         core: HMODULE,
         state: *mut c_void,
         accept: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool,
+        inspect: *const std::ffi::c_char,
+        instance_count: *mut usize,
     ) -> bool;
 }
 
@@ -302,10 +304,23 @@ fn initialize_all(artifact: &Artifact, components: &[Component]) -> Result<()> {
     }
     let core = artifact.library("CoreRT", EXECUTABLE_LIBRARY)?;
     let context = ptr::from_mut(&mut state).cast();
+    let mut native_servers = usize::MAX;
     ensure!(
-        unsafe { cfx_initialize(core, context, accept_component) },
+        unsafe {
+            cfx_initialize(
+                core,
+                context,
+                accept_component,
+                c"citizen:server:main".as_ptr(),
+                &mut native_servers,
+            )
+        },
         "native initialization failed at {}",
         state.current
+    );
+    ensure!(
+        native_servers == 0,
+        "unexpected native citizen:server:main instance"
     );
     ensure!(
         state.pending.is_empty(),
@@ -313,7 +328,7 @@ fn initialize_all(artifact: &Artifact, components: &[Component]) -> Result<()> {
         state.pending
     );
     eprintln!(
-        "Initialized {count} native components including svadhesive through CoreRT. Licensing, anti-cheat and Asset Escrow remain inactive."
+        "Initialized {count} native components including svadhesive through CoreRT. Native citizen:server:main instances: {native_servers}. Licensing, anti-cheat and Asset Escrow remain inactive."
     );
     Ok(())
 }
@@ -331,6 +346,7 @@ pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponen
         .iter()
         .map(|name| artifact.manifest(name))
         .collect::<Result<Vec<_>>>()?;
+    super::require_manual_server(&components)?;
     let order = plan(&components, "svadhesive")?;
     ensure!(
         order.last() == Some(&"svadhesive"),

@@ -20,7 +20,7 @@ use anyhow::Result;
 
 use crate::config::ServerConfig;
 
-const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init] [CONFIG_PATH] [+exec server.cfg] [+set NAME VALUE]...\nWithout arguments, loads server.toml.\n--cfx-components loads verified Windows x64 component factories only.\n--cfx-init initializes the verified components beside the Rust executable through CoreRT.\nNeither mode activates license checks, anti-cheat or Asset Escrow.";
+const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init] [CONFIG_PATH] [+exec server.cfg] [+set NAME VALUE]...\nWithout arguments, loads server.toml.\n--cfx-components loads verified Windows x64 component factories only.\n--cfx-init initializes the verified components beside the Rust executable through CoreRT.\nBoth component modes run the Rust game host directly and skip portable setup and txAdmin.\nNeither mode activates license checks, anti-cheat or Asset Escrow.";
 static SERVER_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn main() -> Result<()> {
@@ -49,9 +49,13 @@ fn main() -> Result<()> {
     if directory.is_some() || initialize {
         anyhow::bail!("Cfx components require Windows x64 MSVC");
     }
-    let package = match portable::launch(args)? {
-        portable::Launch::Dashboard => return Ok(()),
-        portable::Launch::Game(package) => package,
+    let package = if directory.is_some() {
+        None
+    } else {
+        match portable::launch(args)? {
+            portable::Launch::Dashboard => return Ok(()),
+            portable::Launch::Game(package) => package,
+        }
     };
     if let Err(error) = structured_trace::init() {
         eprintln!("Could not start structured trace output: {error}");

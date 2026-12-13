@@ -50,6 +50,20 @@ directory using the shared MSVC runtime.
 & 'C:\Artifacts\38790\fxserver-rust.exe' --cfx-init server.toml +exec server.cfg
 ```
 
+Keep the component flag first. Both explicit component modes go directly
+to the Rust game host, even if the Rust executable has the portable
+`FXServer.exe` name. They skip portable setup, automatic dashboard launch
+and portable profile defaults. Pass `server.toml` explicitly before
+`+exec` to apply both files. Normal portable launches without a component
+flag retain their dashboard behavior.
+
+Neither mode needs the stock executable. Both check that the manifest
+declares exactly one manual `citizen:server:main` component before running
+native code. After initialization, the C++ bridge reads the CoreRT instance
+count. Rust refuses to continue if this component is missing, duplicated
+or has any instances. This check covers the manual entry point at startup.
+The host also leaves the populated native server creation event untouched.
+
 CoreRT resolves paths from the process executable. The Rust host checks
 the top-level files and the original `citizen/clr2` subtree before running
 native code. The subtree digest uses the same algorithm with slash-separated
@@ -142,6 +156,10 @@ The subscription is one-way. Calling the populated event would require
 a valid native server instance and would also execute the native game
 server creation handler. The public event API has no service-only dispatch.
 The host leaves both the native callbacks and the protected asset intact.
+The registration ID returned by `Connect` is used for disconnection.
+It supplies neither a callable function nor a component identity. The
+three observed registrations do not establish three independent APIs
+for licensing, anti-cheat and escrow.
 
 **Service activation is still open.** An isolated probe also created the
 manual `citizen:server:main` component with empty arguments on both builds.
@@ -155,10 +173,14 @@ The plain resource ran with `--cfx-init`. The two invalid fixtures and
 the protected ped stayed out of `info.json`. The Rust startup guard stopped
 these resources before any provider entitlement request.
 
-On 2026-12-13 both debug and release builds passed 401 standard tests
+On 2026-12-13 both debug and release builds passed 403 standard tests
 each with 62 ignored. Both opt-in tests passed for each build and profile.
 For each of those four combinations the live Rust process returned HTTP
 200 for `info.json` with the plain script active and exited with code 0.
+The isolated runtime directory contained only one executable, the Rust
+host. Windows reported its PID on both loopback TCP and UDP endpoints.
+CoreRT reported zero `citizen:server:main` instances after initialization.
+The native event observer received zero notifications through shutdown.
 The script checked that the synthetic license value was invisible to Lua,
 `citizen_dir` was present and the installed chat resource was stopped.
 The first debug smoke comparison after adding the Rust creation event

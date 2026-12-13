@@ -72,6 +72,43 @@ fn copy_runtime(source: &Path, destination: &Path) -> Result<()> {
 }
 
 #[test]
+fn component_modes_never_start_portable_setup_or_the_dashboard_host() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let executable = root.path().join("FXServer.exe");
+    fs::copy(env!("CARGO_BIN_EXE_fxserver-rust"), &executable)?;
+    fs::write(
+        root.path().join("portable-setup.exe"),
+        b"invalid executable",
+    )?;
+    fs::write(
+        root.path().join("server.toml"),
+        "bind = '127.0.0.1:0'\nresources_dir = 'resources'\n",
+    )?;
+    for mode in ["--cfx-components", "--cfx-init"] {
+        for args in [
+            vec![],
+            vec!["+set", "txAdminPort", "40120"],
+            vec!["server.toml"],
+        ] {
+            let mut command = Command::new(&executable);
+            command.current_dir(root.path()).arg(mode);
+            if mode == "--cfx-components" {
+                command.arg(root.path());
+            }
+            let output = command
+                .args(args)
+                .env_remove("CFX_BENCH_LICENSE_KEY")
+                .output()?;
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success());
+            assert!(error.contains("99 DLLs"), "{mode}: {error}");
+            assert!(!root.path().join("txRuntime").exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rejects_partial_and_forged_component_sets_before_listening() -> Result<()> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("components.json"), r#"["svadhesive"]"#)?;
@@ -139,6 +176,10 @@ fn initializes_native_graph_before_rust_startup() -> Result<()> {
         String::from_utf8_lossy(&output.stdout)
     );
     assert!(diagnostics.contains("verified 29 component manifests"));
+    assert!(
+        diagnostics.contains("Native citizen:server:main instances: 0."),
+        "{diagnostics}"
+    );
     assert!(
         diagnostics
             .contains("Initialized 27 native components including svadhesive through CoreRT"),
