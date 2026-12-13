@@ -71,7 +71,7 @@ running non-big OneSync with game build 3889. Grant
 `FX_GAME_EVENT_POLICY_ADDRESS` at that server's loopback address and run
 `cargo test --locked drives_game_event_policy_comparison -- --ignored --nocapture`.
 Repeat with equivalent settings on the second runtime and compare the
-97 `GAME-EVENT-POLICY` rows.
+110 `GAME-EVENT-POLICY` rows.
 For the extended-ID repeat, use stock OneSync On with Infinity and
 Beyond enabled, and enable `local_onesync_extended_ids` in the Rust
 configuration.
@@ -81,7 +81,7 @@ configuration.
 
 On 2026-12-13 two admitted local ENet peers per server compared
 Windows FXServer 38781 with Rust. Fixed slots and Infinity share the
-same normalized 97-line capture. The probe verifies the sending player,
+same normalized 110-line capture. The probe verifies the sending player,
 cancellation and the entire forwarded packet body.
 
 Nine additional calls exercise eight Lua callbacks.
@@ -100,6 +100,21 @@ replacing it with `recipient`. The [stock fire parser](https://github.com/citize
 serializes v4 and v12 without assigning them. In two stock runs v12
 changed with identical input. The fixture checks the Boolean types only.
 Rust uses the optional-position flag for v4 and false for v12.
+
+Thirteen more payloads matched on 38781 and Rust at both widths.
+
+| Family | Additional cases |
+| --- | --- |
+| Give | Zero, maximum positive quantity and negative zero |
+| Damage | Object, basic vehicle, component, explicit ped with action data and long f112_1, and an empty reply |
+| Fire | Empty, one ground record, and seven declared records capped to five |
+| Projectile and explosion | Minimal payloads with the optional blocks absent |
+
+The expanded checks use two admitted ENet peers and build 3889. The
+same five-decimal float formatting and Boolean-only checks for v4 and
+v12 apply. The test compares every serialized field and verifies
+forwarding or cancellation separately. Earlier 97-line runs did not
+include these thirteen cases.
 
 The final 69 records exercise 67 relay-only names and two denied
 events. The 67 include 64 newly recognized names and three previously
