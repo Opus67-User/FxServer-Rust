@@ -13,6 +13,29 @@ It requires a valid server registration key, connectivity to Cfx and a
 It does not establish Adhesive gameplay enforcement, general support
 for encrypted server scripts or production readiness.
 
+## Portable release
+
+Extract Preview 8 into a fresh private writable directory on Windows 11 x64.
+Put your entire licensed client resource under `resources\[local]`, including
+the hidden `.fxap`. Add its `ensure` line to `server.cfg` and supply your
+registration key via a private `sv_licenseKey` entry or the process variable
+`CFX_BENCH_LICENSE_KEY`. Start `escrow.cmd` and connect a signed FiveM client
+to `127.0.0.1:30120`. Keep your key and licensed assets private.
+
+The first run downloads the normal base files and the pinned 38781 Windows
+archive, verifies SHA-256 and installs the component set in `escrowRuntime`.
+The original executable is discarded. Later starts reuse the components.
+The standalone and txAdmin launchers keep their existing behavior.
+
+The Preview 8 ZIP passed a fresh install and a second launch from a path
+with spaces. Both launches authenticated, started the licensed ped with
+the base resources, stopped and restarted the ped, then exited cleanly.
+The second launch reused the downloads. The standalone setup probe also
+verified all seven archives including the OneSync client package
+`rust_blips`, 32 pending admissions and refusal of the 33rd. Debug and
+release each passed 422 tests with 67 ignored. Live client measurements
+below used the bridge before packaging.
+
 ## Build and run
 
 Use an unmodified Windows Legacy artifact, either 38781 (reference) or
