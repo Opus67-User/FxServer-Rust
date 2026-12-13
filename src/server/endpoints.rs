@@ -144,6 +144,18 @@ pub(super) struct FilteredTcp {
     blocks: PeerBlocks,
 }
 
+impl FilteredTcp {
+    pub(super) fn connection_timeout(&self) -> std::time::Duration {
+        let seconds = StartupState::read(&self.startup)
+            .convar(b"sv_tcpconnectiontimeoutseconds")
+            .and_then(crate::config::console_decimal)
+            .and_then(|seconds| u16::try_from(seconds).ok())
+            .filter(|seconds| *seconds != 0)
+            .unwrap_or(5);
+        std::time::Duration::from_secs(seconds.into())
+    }
+}
+
 impl Listener for FilteredTcp {
     type Io = FilteredStream;
     type Addr = SocketAddr;

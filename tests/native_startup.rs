@@ -1815,6 +1815,85 @@ fn applies_live_identity_policy_to_lan_admission() -> Result<()> {
 }
 
 #[test]
+fn routes_http_to_the_monitor_only_on_a_dedicated_local_instance() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for name in ["monitor", "other"] {
+        let resource = root.join("resources").join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            resource.join("probe.lua"),
+            "SetHttpHandler(function(req, res) res.send(GetCurrentResourceName() .. '|' .. req.path) end)",
+        )?;
+    }
+    for (mode, game) in [(0, false), (1, false), (1, true)] {
+        fs::write(
+            root.join("server.toml"),
+            format!(
+                "bind = '127.0.0.1:0'\nlocal_game = {game}\nstart_resources = ['monitor', 'other']\n[convars]\nmonitorMode = '{mode}'\n"
+            ),
+        )?;
+        let log_path = root.join(format!("http-{mode}-{game}.log"));
+        let log = File::create(&log_path)?;
+        let mut server = ServerProcess(
+            Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+                .current_dir(root)
+                .stdin(Stdio::piped())
+                .stdout(log.try_clone()?)
+                .stderr(log)
+                .spawn()?,
+        );
+        let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+        let get = |path| request_http(address, "GET", path, "", "");
+        if mode == 1 && !game {
+            for path in [
+                "/",
+                "/test/abc?x=3",
+                "/other/abc",
+                "/monitor/",
+                "/info.json",
+                "/client",
+            ] {
+                let (status, body) = get(path)?;
+                assert_eq!(status, 200);
+                assert_eq!(body, format!("monitor|{path}").as_bytes());
+            }
+        } else {
+            assert!(
+                serde_json::from_slice::<serde_json::Value>(&get("/")?.1)?["version"].is_string()
+            );
+            assert_eq!(get("/?x=3")?.0, 404);
+            writeln!(
+                server.0.stdin.as_mut().context("missing console input")?,
+                "set web_baseUrl fixture-x-abc123.users.cfx.re"
+            )?;
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            loop {
+                let (status, body) = get("/")?;
+                if status == 302 {
+                    assert_eq!(body, b"Redirecting...");
+                    break;
+                }
+                ensure!(Instant::now() < deadline, "join redirect did not activate");
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(get("/other")?.1, b"other|/");
+            assert_eq!(get("/Other/abc")?.1, b"other|/abc");
+            assert_eq!(get("/other?x=3")?.0, 404);
+            assert_eq!(get("/monitor/abc?x=3")?.1, b"monitor|/abc?x=3");
+            assert!(
+                serde_json::from_slice::<serde_json::Value>(&get("/info.json")?.1)?.is_object()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn serves_resource_http_through_the_script_vm() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let resource = directory.path().join("resources/http_fixture");

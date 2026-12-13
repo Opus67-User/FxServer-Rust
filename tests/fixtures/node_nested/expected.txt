@@ -1,0 +1,8 @@
+CHECK|nested|ArrayBuffer,0,128,255,42
+CHECK|bytes|129,164,100,97,116,97,146,129,163,98,105,110,196,4,0,128,255,42,194
+CHECK|more|0,0,128,255,42,plain
+CHECK|export|84
+CHECK|fromLua|42
+CHECK|fromJS|21
+CHECK|unchanged|function
+CHECK|DONE

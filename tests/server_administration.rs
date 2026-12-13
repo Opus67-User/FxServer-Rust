@@ -49,10 +49,14 @@ impl Server {
     }
 
     fn wait_for(&mut self, root: &Path, marker: &str) -> Result<String> {
+        self.wait_for_count(root, marker, 1)
+    }
+
+    fn wait_for_count(&mut self, root: &Path, marker: &str, count: usize) -> Result<String> {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let log = fs::read_to_string(root.join("server.log"))?;
-            if log.contains(marker) {
+            if log.matches(marker).take(count).count() == count {
                 return Ok(log);
             }
             ensure!(
@@ -630,6 +634,114 @@ fn renames_and_drops_admitted_players_through_lua() -> Result<()> {
 }
 
 #[test]
+#[cfg(windows)]
+#[ignore = "requires FX_CLASSIC_REFERENCE and .NET Framework 4 csc"]
+fn managed_events_and_background_work_follow_the_resource_lifetime() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::{fmt::Write as _, path::PathBuf};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let csc = PathBuf::from(std::env::var("SystemRoot")?)
+        .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    let fixture = Path::new(r"tests\fixtures\mono_cross");
+    let core = root.join("CitizenFX.Core.Server.dll");
+    let host = root.join("Host.exe");
+    let dll = root.join("Cross.net.dll");
+    let reference = PathBuf::from(std::env::var("FX_CLASSIC_REFERENCE")?);
+    for (source, output, dependency) in [
+        (PathBuf::from(r"tools\managed\Core.cs"), &core, None),
+        (PathBuf::from(r"tools\managed\Host.cs"), &host, Some(&core)),
+        (fixture.join("Cross.cs"), &dll, Some(&reference)),
+    ] {
+        let mut compiler = Command::new(&csc);
+        compiler
+            .arg("/nologo")
+            .arg(format!("/out:{}", output.display()));
+        if output != &host {
+            compiler.arg("/target:library");
+        }
+        if let Some(path) = dependency {
+            compiler.arg(format!("/r:{}", path.display()));
+        }
+        ensure!(
+            compiler.arg(&source).status()?.success(),
+            "failed to compile {}",
+            source.display()
+        );
+    }
+    let mut digest = String::new();
+    for byte in Sha256::digest(fs::read(&dll)?) {
+        write!(digest, "{byte:02x}")?;
+    }
+    for name in ["managed_receiver", "managed_sender"] {
+        let target = root.join("resources").join(name);
+        fs::create_dir_all(&target)?;
+        fs::copy(
+            fixture.join("fxmanifest.lua"),
+            target.join("fxmanifest.lua"),
+        )?;
+        fs::copy(&dll, target.join("Cross.net.dll"))?;
+    }
+    fs::copy(fixture.join("server.cfg"), root.join("server.cfg"))?;
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind='127.0.0.1:0'\n[managed]\nhost='{}'\nassemblies={{managed_sender='{digest}',managed_receiver='{digest}'}}\n",
+            host.display()
+        ),
+    )?;
+    let mut server = Server::launch(root, &["server.toml", "+exec", "server.cfg"])?;
+    let late = "CHECK|late|42";
+    server.wait_for(root, late)?;
+    let reply = "CHECK|reply|managed_receiver|42";
+    for count in 2..=3 {
+        server.send("restart managed_sender")?;
+        server.wait_for_count(root, reply, count)?;
+    }
+    server.send("stop managed_sender")?;
+    thread::sleep(Duration::from_secs(3));
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    let log = fs::read_to_string(root.join("server.log"))?;
+    let actual = log
+        .lines()
+        .filter_map(|line| line.find("CHECK|").map(|index| &line[index..]))
+        .collect::<Vec<_>>();
+    let hash = "CHECK|hash|-1216765807";
+    let received = "CHECK|received|managed_sender|sample|21|True";
+    assert_eq!(
+        actual,
+        [
+            hash, received, reply, late, hash, received, reply, hash, received, reply
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn closes_idle_and_partial_requests_then_accepts_a_reconnect() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    fs::create_dir(root.join("resources"))?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\n[convars]\nsv_tcpConnectionTimeoutSeconds = '1'\n",
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "HTTP status listening on ")?;
+    let address = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let mut idle = TcpStream::connect(address)?;
+    let mut partial = TcpStream::connect(address)?;
+    partial.write_all(b"GET /info.json HTTP/1.1\r\nHost: localhost\r\n")?;
+    for socket in [&mut idle, &mut partial] {
+        socket.set_read_timeout(Some(Duration::from_secs(4)))?;
+        assert_eq!(socket.read(&mut [0; 1])?, 0);
+    }
+    assert_eq!(info(address, "/dynamic.json", "")?["clients"], 0);
+    Ok(())
+}
+
+#[test]
 fn caps_tcp_connections_by_source_across_listeners() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
@@ -662,6 +774,65 @@ fn caps_tcp_connections_by_source_across_listeners() -> Result<()> {
     let mut remaining = Vec::new();
     first.read_to_end(&mut remaining)?;
     assert_eq!(info(addresses[1], "/dynamic.json", "")?["clients"], 0);
+    Ok(())
+}
+
+#[test]
+fn routes_authenticated_loopback_rcon_to_the_console_on_both_udp_paths() -> Result<()> {
+    for local_game in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let probe = root.join("resources/probe");
+        fs::create_dir_all(&probe)?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            probe.join("probe.lua"),
+            "RegisterCommand('fixturecheck',function(src,args) print('CHECK|rcon|'..src..'|'..args[1]..'|'..GetConvar('rcon_password','hidden')) end,true)",
+        )?;
+        fs::write(
+            root.join("server.toml"),
+            format!("bind = '127.0.0.1:0'\nlocal_game = {local_game}\n"),
+        )?;
+        fs::write(
+            root.join("server.cfg"),
+            "set rcon_password local-test-only\nensure probe\n",
+        )?;
+        let mut server = Server::launch(root, &["server.toml", "+exec", "server.cfg"])?;
+        let log = server.wait_for(root, "UDP discovery listening on ")?;
+        let address = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        socket.connect(address)?;
+        let query = |line: &str| -> Result<String> {
+            socket.send(&[b"\xff\xff\xff\xffrcon ", line.as_bytes()].concat())?;
+            let mut packet = [0; 4096];
+            let len = socket.recv(&mut packet)?;
+            let reply = packet[..len]
+                .strip_prefix(b"\xff\xff\xff\xffprint ")
+                .context("invalid RCON framing")?;
+            Ok(std::str::from_utf8(reply)?.to_owned())
+        };
+        assert_eq!(query("wrong fixturecheck denied")?, "Invalid password.\n");
+        assert_eq!(
+            query("local-test-only fixturecheck hello\n")?,
+            "CHECK|rcon|0|hello|hidden\n"
+        );
+        assert_eq!(
+            query("local-test-only unknown_fixture")?,
+            "No such command unknown_fixture.\n"
+        );
+        server.send("set rcon_password \"\"; fixturecheck disabled")?;
+        let log = server.wait_for(root, "CHECK|rcon|0|disabled|hidden")?;
+        assert!(!log.contains("local-test-only"));
+        assert!(!log.contains("CHECK|rcon|0|denied"));
+        assert_eq!(
+            query("local-test-only fixturecheck hello")?,
+            "The server must set rcon_password to be able to use this command.\n"
+        );
+    }
     Ok(())
 }
 

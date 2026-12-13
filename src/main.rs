@@ -28,7 +28,16 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if matches!(args.as_slice(), [arg] if arg == "-h" || arg == "--help") {
         println!("{USAGE}");
+        #[cfg(windows)]
+        println!("-fxdk PIPE_SUFFIX starts the loopback FxDK resource controller.");
         return Ok(());
+    }
+
+    #[cfg(windows)]
+    if let [flag, suffix] = args.as_slice()
+        && flag == "-fxdk"
+    {
+        return run(server::fxdk::configuration(suffix)?);
     }
 
     let (directory, args) = match args.as_slice() {

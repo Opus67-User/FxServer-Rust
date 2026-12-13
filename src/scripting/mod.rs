@@ -10,6 +10,7 @@ mod node;
 mod runtime_helpers;
 mod scheduler;
 mod traceback;
+mod trusted_builds;
 pub(crate) mod txadmin;
 
 use std::{

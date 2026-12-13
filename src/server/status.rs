@@ -323,9 +323,31 @@ fn profile_data(state: &SharedStartupState, uri: &Uri) -> Response {
     ([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], profile).into_response()
 }
 
+fn server_root(state: &SharedStartupState) -> Response {
+    let base = StartupState::read(state).text_convar("web_baseUrl");
+    if let Some((host, _)) = base.split_once(".users.cfx.re")
+        && let Some((_, code)) = host.rsplit_once('-')
+        && !code.is_empty()
+        && code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && let Ok(location) = HeaderValue::from_str(&format!("https://cfx.re/join/{code}"))
+    {
+        return (
+            StatusCode::FOUND,
+            [(header::LOCATION, location)],
+            Body::from("Redirecting..."),
+        )
+            .into_response();
+    }
+    let version = concat!("FxServer-Rust ", env!("CARGO_PKG_VERSION"));
+    Body::from(json!({"version": version}).to_string()).into_response()
+}
+
 async fn stock_status(State(routes): State<StatusRoutes>, request: Request) -> Response {
     let (parts, request_body) = request.into_parts();
     let uri = &parts.uri;
+    if uri.path() == "/" && uri.query().is_none() {
+        return server_root(&routes.startup);
+    }
     let headers = &parts.headers;
     let mut close = false;
     let (status, body) = if let Some(route) = StatusRoute::from_path(uri.path()) {

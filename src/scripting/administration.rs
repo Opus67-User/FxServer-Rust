@@ -61,7 +61,10 @@ const BUILTINS: &[(&str, i32)] = &[
 ];
 
 pub(crate) enum CommandRequest {
+    #[cfg(windows)]
+    Fxdk(crate::server::fxdk::Control),
     Terminal(String),
+    Rcon(String, Box<dyn FnOnce(String) + Send + Sync>),
     Player(PlayerSnapshot, String),
 }
 
@@ -249,6 +252,12 @@ impl Administration {
         self.dispatch(input, vec![CONSOLE.to_owned()], 0, None);
     }
 
+    pub(super) fn capture_console(&self, run: impl FnOnce()) -> String {
+        let previous = self.player_output.replace(Some(String::new()));
+        run();
+        self.player_output.replace(previous).unwrap_or_default()
+    }
+
     pub(super) fn player(&self, player: &PlayerSnapshot, line: &str) -> Option<String> {
         if let Some((id, identifiers)) = self
             .sessions
@@ -256,12 +265,10 @@ impl Administration {
             .and_then(|sessions| sessions.command_principals(player))
             && let Some(input) = ConsoleInput::single(line)
         {
-            self.player_output.replace(Some(String::new()));
-            self.dispatch(input, player_principals(id, &identifiers), id, None);
-            return self
-                .player_output
-                .take()
-                .filter(|output| !output.is_empty());
+            let output = self.capture_console(|| {
+                self.dispatch(input, player_principals(id, &identifiers), id, None)
+            });
+            return (!output.is_empty()).then_some(output);
         }
         None
     }
@@ -286,6 +293,12 @@ impl Administration {
         print!("{terminal}");
         self.console
             .record(&self.references, "trace", text.as_bytes());
+    }
+
+    fn console_output(&self, text: &str) {
+        if !self.capture_print(text) {
+            print!("{text}");
+        }
     }
 
     fn diagnostic(&self, text: &str) {
@@ -392,7 +405,7 @@ impl Administration {
             .is_some();
         if !builtin && handler.is_none() && !convar {
             if source == 0 {
-                eprintln!("No such command {name}.");
+                self.diagnostic(&format!("No such command {name}.\n"));
             }
             return;
         }
@@ -517,13 +530,19 @@ impl Administration {
                     .inherit(child, parent, name == "add_principal");
             }
             ("test_ace", [principal, object]) => {
-                println!(
-                    "{principal} -> {object} = {}",
+                self.console_output(&format!(
+                    "{principal} -> {object} = {}\n",
                     self.principal_allowed(principal, object)
-                );
+                ));
             }
-            ("list_aces", []) => self.acl.borrow().list_entries(),
-            ("list_principals", []) => self.acl.borrow().list_principals(),
+            ("list_aces", []) => self
+                .acl
+                .borrow()
+                .list_entries(|line| self.console_output(line)),
+            ("list_principals", []) => self
+                .acl
+                .borrow()
+                .list_principals(|line| self.console_output(line)),
             ("add_filesystem_permission", [_, _, _]) => {
                 self.diagnostic("add_filesystem_permission is only executable before the server finished execution.\n");
             }
@@ -540,6 +559,12 @@ impl Administration {
                         StartupState::write(&self.state)
                             .perf_credentials
                             .update(&update);
+                    }
+                    return;
+                }
+                if name == "set" && variable.eq_ignore_ascii_case("rcon_password") {
+                    if source == 0 && caller.is_none() {
+                        StartupState::write(&self.state).rcon_password = PlayersToken::new(value);
                     }
                     return;
                 }
@@ -568,10 +593,10 @@ impl Administration {
                 self.update_convar(caller, name, value, ConvarMode::Plain);
             }
             (_, []) if convar => {
-                println!(
-                    "\"{name}\" is \"{}\"",
+                self.console_output(&format!(
+                    "\"{name}\" is \"{}\"\n",
                     StartupState::read(&self.state).text_convar(name)
-                );
+                ));
             }
             _ => {}
         }

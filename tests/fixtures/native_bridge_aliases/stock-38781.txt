@@ -1,0 +1,41 @@
+CHECK|area|1|boolean=false
+CHECK|area_missing|1|boolean=false
+CHECK|area_integer|1|number=0
+CHECK|area_pointer|1|number=0.0
+CHECK|decoration|1|boolean=false
+CHECK|decoration_missing|1|boolean=false
+CHECK|decoration_integer|1|number=0
+CHECK|decoration_pointer|1|number=0.0
+CHECK|tint|1|boolean=false
+CHECK|tint_missing|1|boolean=false
+CHECK|tint_integer|1|number=0
+CHECK|tint_pointer|1|number=0.0
+CHECK|heading|1|number=0.0
+CHECK|coords|1|number=0.0
+CHECK|tint_int|1|number=42
+CHECK|Int_absent|bad argument #1 to '?' (number expected, got no value)
+CHECK|Int_nil|2|number=0|number=0
+CHECK|Int_fraction|bad argument #1 to '?' (number has no integer representation)
+CHECK|Int_numeric_text|2|number=0|number=23
+CHECK|Int_text|bad argument #1 to '?' (number expected, got string)
+CHECK|Int_boolean|bad argument #1 to '?' (number expected, got boolean)
+CHECK|Int_table|bad argument #1 to '?' (number expected, got table)
+CHECK|Int_marker|2|number=0|number=0
+CHECK|Float_absent|bad argument #1 to '?' (number expected, got no value)
+CHECK|Float_nil|2|number=0|number=0.0
+CHECK|Float_fraction|2|number=0|number=0.0
+CHECK|Float_numeric_text|2|number=0|number=0.0
+CHECK|Float_text|bad argument #1 to '?' (number expected, got string)
+CHECK|Float_boolean|bad argument #1 to '?' (number expected, got boolean)
+CHECK|Float_table|bad argument #1 to '?' (number expected, got table)
+CHECK|Float_marker|2|number=0|number=0.0
+CHECK|mixed|3|number=-7|number=0.0|number=-7
+CHECK|anyway|3|boolean=false|number=-7|number=0.0
+CHECK|string|3|nil=nil|number=-7|number=0.0
+CHECK|unknown_vector|1|vector3=vec3(0.000000, 0.000000, 0.000000)
+CHECK|known_vector|1|vector3=vec3(0.000000, 0.000000, 0.000000)
+CHECK|unknown_mixed|3|vector3=vec3(0.000000, 0.000000, 0.000000)|number=-7|vector3=vec3(0.000000, 0.000000, 0.000000)
+CHECK|unknown_return_vec|1|vector3=vec3(0.000000, 0.000000, 0.000000)
+CHECK|vector_with_args|1|vector3=vec3(0.000000, 0.000000, 0.000000)
+CHECK|vector_repeat|3|vector3=vec3(0.000000, 0.000000, 0.000000)|vector3=vec3(0.000000, 0.000000, 0.000000)|number=-7
+CHECK|DONE

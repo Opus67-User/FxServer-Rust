@@ -40,7 +40,14 @@ integration tests and run the following command.
 cargo test --locked --test resource_lifecycle node_resource_stock -- --include-ignored
 ```
 
-All five Rust replays passed. The two new paired runs covered these cases.
+The final paired replay on December 13 matched all 181 ordered records
+from the eight [Node fixtures](node-runtime.md#stock-windows-38781-comparison),
+including one completion marker each. The runs used fresh directories,
+one fixture at a time. Two earlier optional tests timed out under concurrent
+compilation at the existing 500 ms VM limit. Serial reruns and two further
+parallel reruns of that suite passed without increasing the timeout.
+
+The extended and pending fixtures cover the following cases.
 
 - [node_extended](../tests/fixtures/node_extended) matched 14/14 records.
   The package uses nested conditions, a numeric condition error, a blocked
@@ -52,10 +59,36 @@ All five Rust replays passed. The two new paired runs covered these cases.
 - [node_pending](../tests/fixtures/node_pending) matched 3/3 records.
   Lua awaited two delayed Node callback results and observed 42 and 4.
 
-This covers a synchronous module graph inside approved packages and
-top-level binary values. Direct .mjs and .cjs manifest scripts, top-level
-await, general nested binary and reference graphs and live network
-callbacks remain outside these checks.
+The [nested fixture](../tests/fixtures/node_nested) adds eight matching
+records on Windows 38781 and Node 22.23.3. It checks the exact MessagePack
+bytes of an ArrayBuffer inside a map and array, zero-length and nonempty
+buffers side by side, a callback inside an export argument, callbacks in
+both directions through local events, and the original function after
+delivery. The bridge limits a
+packet to 32,000 bytes, 512 binary paths and 512 callback references.
+This covers argument trees. Cycles, callback-bearing return values and
+live network delivery remain outside these checks.
+
+The [module graph fixture](../tests/fixtures/node_graph) matched seven
+observations and a completion marker on Windows 38781 and Node 22.23.3.
+Direct, transitive and repeated
+`require` calls on a module with top-level await raised
+`ERR_REQUIRE_ASYNC_MODULE` before any side effect. Two synchronous loads of
+a module containing an async function returned 42. Dynamic import from the
+resource script failed with `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` on both
+runtimes.
+
+The [direct script fixture](../tests/fixtures/node_direct) matched five
+records including completion. All three resources reached `started`.
+Only the .js file printed its marker, with module, exports and require
+all reporting type function. Neither the .cjs nor the .mjs declaration
+ran its file. Resolution through require remains a separate loader path.
+
+The host checks `hasAsyncGraph()` after instantiation. On Node 22.23.3 it
+uses the private `kWrap.isGraphAsync()` query on the host's VM module because
+the public method is absent. This fallback depends on the Node build. If
+neither method exists, the loader reports a link failure before evaluation.
+Repeat the module tests when upgrading Node.
 
 ## SQL and frameworks
 
@@ -121,7 +154,28 @@ A resource may have up to 16 local dependency filenames, each at most
 1 MiB. Rust checks the bytes and creates a private directory for the
 child's assembly search path. The execution-only AppDomain still
 requires trusted code. The local event queue holds up to 256 events.
-It does not connect to other VMs or the network.
+Rebuild both host files for the cross-resource event protocol. Classic
+hosts forward local events to other running classic hosts. These packets
+do not reach Lua, JavaScript or the network. The supported arguments are
+null, string, Boolean, signed 32- and 64-bit integers, single and double.
+Other argument types stay in the originating VM. Each event accepts up
+to 64 forwarded arguments. The encoded outgoing events are capped at
+32 KiB per reply and the pending input batch at 64 KiB per host.
+
+Compile [Cross.cs](../tests/fixtures/mono_cross/Cross.cs) as Cross.net.dll
+against the stock classic reference. Copy the DLL and the fixture manifest
+to managed_sender and managed_receiver and pin the same digest for each.
+Start the receiver first. Let the first background task complete, restart
+the sender, restart again after the second reply and stop it after the
+third. Wait three seconds. The ten lines matched Windows 38781 in order.
+The three requests reported `GetHashKey("adder") == -1216765807`,
+sender `managed_sender` with arguments sample, 21, True, and a response
+from `managed_receiver` with 42. Only the uninterrupted sender reported
+the delayed background result 42. The test uses Task.Run, Task.Delay
+and BaseScript.Delay without a Tick handler. It covers termination of
+the owning process, not general synchronization of arbitrary CLR threads.
+Run `cargo test --locked managed_ -- --include-ignored` with
+`FX_CLASSIC_REFERENCE` set on Windows.
 
 The resource name, game name, library result 42, event arguments
 `sample, 42, true`, 12 ticks with one delivery and completion matched
@@ -236,8 +290,38 @@ if ($LASTEXITCODE) { throw 'Build failed' }
 The [prebuild command](../tools/build_resource.cjs) verifies five pinned
 files then runs the upstream builders outside the server. Configurations,
 build scripts and packages execute with host permissions. Only run
-trusted inputs. Use independent build caches. An in-server Rust resource
-start does not perform this external step.
+trusted inputs. Use independent build caches.
+
+Rust can now run the same builder automatically at server startup.
+The following example assumes a writable isolated server data directory.
+Use absolute paths to reviewed copies of the entire project and toolchain.
+
+```toml
+node_executable = 'D:\tools\node.exe'
+start_resources = ['build_demo']
+
+[trusted_builds.build_demo]
+directory = 'D:\server-data\resources\build_demo'
+system_resources = 'D:\artifact\citizen\system_resources'
+configs = ['webpack.config.js']
+```
+
+Each configured project builds once after discovery and before the first
+script starts. The directory must match the discovered resource beneath
+`resources_dir`, and the ordered configuration list must match the manifest.
+The server rejects redirected paths and passes only system, executable
+search and temporary directory settings to the child. Review dependencies
+and their install scripts as well as the configuration. The five pins
+cover the builder inputs only. Keep these trees out of untrusted write
+paths. An ordinary manifest, live refresh or console restart cannot
+authorize another build. Restart the server to rebuild.
+
+With the same 38781 builders, the integrated startup replay produced
+three archives byte-identical to the stock captures below, including
+the preserved output timestamp on the second run. The downloaded SHA-1
+matched the advertisement. Both an unapproved configuration name and
+the invalid JavaScript stopped Rust before the resource ran. The repaired
+entry started with DEMO_73. The table describes the earlier manual run.
 
 | Input | Both runs | SHA-256 of the 10,240-byte resource.rpf |
 | --- | --- | --- |

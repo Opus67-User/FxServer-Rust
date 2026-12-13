@@ -14,6 +14,11 @@ full FXServer compatibility are still in development.
 
 Edit `server.cfg` in the extracted folder. For existing server data, run `C:\path\to\FXServer.exe +exec server.cfg` from its folder. [Build from source](docs/guide.md#quick-start)
 
+For source builds, see [Windows FxDK resource control](docs/fxdk.md),
+[trusted yarn and webpack builds](docs/resource-host-comparison.md#builders-and-chat),
+[loopback RCON](docs/native-compatibility.md#loopback-udp-status) and
+[local HTTPS and HTTP/2](docs/native-compatibility.md#per-address-tcp-connection-limit).
+
 ## Performance benchmark
 
 Windows · FXServer 38781 vs Rust · Intel Core i7-13700H

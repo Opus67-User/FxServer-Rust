@@ -142,11 +142,19 @@ pub(super) fn start(
 pub(super) struct Host {
     _dependencies: Option<tempfile::TempDir>,
     child: Child,
-    input: mpsc::SyncSender<()>,
-    output: mpsc::Receiver<Result<(bool, String)>>,
+    input: mpsc::SyncSender<String>,
+    output: mpsc::Receiver<Result<Reply>>,
+    incoming: String,
+    outgoing: String,
     active: bool,
     sent: Option<Instant>,
     next_tick: Instant,
+}
+
+struct Reply {
+    active: bool,
+    log: String,
+    events: String,
 }
 
 impl Host {
@@ -174,6 +182,8 @@ impl Host {
             _dependencies: dependencies,
             input,
             output,
+            incoming: String::new(),
+            outgoing: String::new(),
             active: false,
             sent: None,
             next_tick: Instant::now(),
@@ -198,7 +208,7 @@ impl Host {
                 input.write_all(&image)?;
                 loop {
                     let mut reply = String::new();
-                    output.by_ref().take(65536).read_line(&mut reply)?;
+                    output.by_ref().take(98304).read_line(&mut reply)?;
                     ensure!(reply.ends_with('\n'), "missing or oversized managed reply");
                     let reply = reply.trim_end_matches(['\r', '\n']);
                     let (status, encoded) =
@@ -207,25 +217,76 @@ impl Host {
                         matches!(status, "OK" | "TICK"),
                         "managed host failed: {reply}"
                     );
+                    let (encoded, events) = encoded.split_once(' ').unwrap_or((encoded, ""));
                     let log = String::from_utf8(STANDARD.decode(encoded)?)?;
-                    if sender.send(Ok((status == "TICK", log))).is_err() || requests.recv().is_err()
-                    {
+                    let reply = Reply {
+                        active: status == "TICK",
+                        log,
+                        events: events.to_owned(),
+                    };
+                    if sender.send(Ok(reply)).is_err() {
                         return Ok(());
                     }
-                    input.write_all(&[1])?;
+                    let Ok(batch) = requests.recv() else {
+                        return Ok(());
+                    };
+                    if batch.is_empty() {
+                        input.write_all(&[1])?;
+                    } else {
+                        input.write_all(&[2])?;
+                        input.write_all(&(batch.len() as u32).to_le_bytes())?;
+                        input.write_all(batch.as_bytes())?;
+                    }
                 }
             };
             if let Err(error) = exchange() {
                 let _ = sender.send(Err(error));
             }
         })?;
-        let (active, log) = host
+        let reply = host
             .output
             .recv_timeout(Duration::from_secs(5))
             .context("managed startup did not complete")??;
-        host.active = active;
+        host.active = reply.active;
+        host.outgoing = reply.events;
         host.next_tick = Instant::now();
-        Ok((host, log))
+        Ok((host, reply.log))
+    }
+
+    pub(super) fn take_events(&mut self, resource: &str) -> Option<String> {
+        if self.outgoing.is_empty() {
+            return None;
+        }
+        let sender = STANDARD.encode(resource);
+        let mut batch = String::new();
+        for event in std::mem::take(&mut self.outgoing).split(',') {
+            if batch.len() + sender.len() + event.len() + 2 > 65536 {
+                eprintln!("Managed event batch too large for {resource:?}");
+                break;
+            }
+            if !batch.is_empty() {
+                batch.push(',');
+            }
+            batch.push_str(&sender);
+            batch.push(':');
+            batch.push_str(event);
+        }
+        (!batch.is_empty()).then_some(batch)
+    }
+
+    pub(super) fn enqueue(&mut self, batch: &str) -> bool {
+        if self.incoming.len() + batch.len() + usize::from(!self.incoming.is_empty()) > 65536 {
+            return false;
+        }
+        if !self.incoming.is_empty() {
+            self.incoming.push(',');
+        }
+        self.incoming.push_str(batch);
+        if !self.active {
+            self.next_tick = Instant::now();
+            self.active = true;
+        }
+        true
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -240,10 +301,11 @@ impl Host {
         if let Some(sent) = self.sent {
             match self.output.try_recv() {
                 Ok(reply) => {
-                    let (active, log) = reply?;
-                    self.active = active;
+                    let reply = reply?;
+                    self.active = reply.active || !self.incoming.is_empty();
+                    self.outgoing = reply.events;
                     self.sent = None;
-                    result = Some(log);
+                    result = Some(reply.log);
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     ensure!(
@@ -257,7 +319,9 @@ impl Host {
         }
         let now = Instant::now();
         if self.active && now >= self.next_tick {
-            self.input.try_send(()).context("sending managed tick")?;
+            self.input
+                .try_send(std::mem::take(&mut self.incoming))
+                .context("sending managed tick")?;
             self.sent = Some(now);
             let interval = Duration::from_millis(50);
             self.next_tick += interval;

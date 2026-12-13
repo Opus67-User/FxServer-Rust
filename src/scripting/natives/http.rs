@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::references::{References, RetainedReference};
 use crate::scripting::scheduler;
-use crate::server::resource_http::Request;
+use crate::server::resource_http::{Request, RequestLimits};
 
 pub(super) const HASH: i64 = 0xf5c6_330c;
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -23,6 +23,7 @@ const DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(in crate::scripting) struct Handlers {
+    limits: RefCell<RequestLimits>,
     registered: RefCell<HashMap<String, Rc<RetainedReference>>>,
     requests: RefCell<Vec<ActiveRequest>>,
 }
@@ -87,7 +88,17 @@ impl Output {
 }
 
 impl Handlers {
+    pub(in crate::scripting) fn match_name(&self, name: &str) -> Option<String> {
+        let registered = self.registered.borrow();
+        let mut matches = registered
+            .keys()
+            .filter(|key| key.eq_ignore_ascii_case(name));
+        let first = matches.next()?;
+        matches.next().is_none().then(|| first.clone())
+    }
+
     pub(in crate::scripting) fn remove_resource(&self, resource: &str) {
+        self.limits.borrow_mut().remove(resource);
         self.registered.borrow_mut().remove(resource);
         self.requests.borrow_mut().retain(|request| {
             if request.resource == resource {
@@ -111,7 +122,29 @@ impl Handlers {
         request: Request,
         references: &Rc<References>,
         started: bool,
+        state: &crate::config::SharedStartupState,
     ) -> mlua::Result<()> {
+        if started
+            && !self.limits.borrow_mut().allow(
+                &request.resource,
+                request.address.ip(),
+                &crate::config::StartupState::read(state),
+                Instant::now(),
+            )
+        {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            let _ = request
+                .chunks
+                .send(Bytes::from_static(b"Rate limit exceeded."));
+            let _ = request
+                .head
+                .send(Some((StatusCode::TOO_MANY_REQUESTS, headers)));
+            return Ok(());
+        }
         let handler = self.registered.borrow().get(&request.resource).cloned();
         let Some((lua, handler)) = handler
             .as_ref()
@@ -149,7 +182,7 @@ impl Handlers {
         let input = lua.create_table_with_capacity(0, 6)?;
         input.raw_set("headers", headers)?;
         input.raw_set("method", request.method)?;
-        input.raw_set("address", request.address)?;
+        input.raw_set("address", request.address.to_string())?;
         input.raw_set("path", request.path)?;
         let register = callbacks.clone();
         input.raw_set(

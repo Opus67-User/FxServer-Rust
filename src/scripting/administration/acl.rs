@@ -101,20 +101,20 @@ impl Acl {
         allowed
     }
 
-    pub(super) fn list_entries(&self) {
+    pub(super) fn list_entries(&self, write: impl Fn(&str)) {
         for (principal, objects) in &self.entries {
             for (object, entries) in objects {
                 for access in entries {
-                    println!("{principal} -> {object} = {}", access.name());
+                    write(&format!("{principal} -> {object} = {}\n", access.name()));
                 }
             }
         }
     }
 
-    pub(super) fn list_principals(&self) {
+    pub(super) fn list_principals(&self, write: impl Fn(&str)) {
         for (child, parents) in &self.parents {
             for parent in parents {
-                println!("{child} <- {parent}");
+                write(&format!("{child} <- {parent}\n"));
             }
         }
     }
