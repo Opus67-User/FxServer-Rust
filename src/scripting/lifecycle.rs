@@ -704,6 +704,7 @@ impl ResourceLifecycle {
         {
             eprintln!("Node tick failed for {:?}: {error:#}", resource.name);
         }
+        let mut events = None;
         let managed_failed = resource.managed.borrow_mut().as_mut().is_some_and(|host| {
             match host.tick() {
                 Ok(Some(log)) => {
@@ -717,8 +718,20 @@ impl ResourceLifecycle {
                     return true;
                 }
             }
+            events = host.take_events(&resource.name);
             host.exited()
         });
+        if let Some(batch) = events {
+            for other in self.resources.borrow().iter() {
+                if other.name != resource.name
+                    && other.active.get()
+                    && let Some(host) = other.managed.borrow_mut().as_mut()
+                    && !host.enqueue(&batch)
+                {
+                    eprintln!("Managed event queue full for {:?}", other.name);
+                }
+            }
+        }
         if managed_failed
             || resource
                 .node

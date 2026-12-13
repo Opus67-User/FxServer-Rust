@@ -49,10 +49,14 @@ impl Server {
     }
 
     fn wait_for(&mut self, root: &Path, marker: &str) -> Result<String> {
+        self.wait_for_count(root, marker, 1)
+    }
+
+    fn wait_for_count(&mut self, root: &Path, marker: &str, count: usize) -> Result<String> {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let log = fs::read_to_string(root.join("server.log"))?;
-            if log.contains(marker) {
+            if log.matches(marker).take(count).count() == count {
                 return Ok(log);
             }
             ensure!(
@@ -626,6 +630,91 @@ fn renames_and_drops_admitted_players_through_lua() -> Result<()> {
     assert_eq!(actual, expected);
     server.send("quit")?;
     assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+#[ignore = "requires FX_CLASSIC_REFERENCE and .NET Framework 4 csc"]
+fn managed_events_and_background_work_follow_the_resource_lifetime() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::{fmt::Write as _, path::PathBuf};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let csc = PathBuf::from(std::env::var("SystemRoot")?)
+        .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    let fixture = Path::new(r"tests\fixtures\mono_cross");
+    let core = root.join("CitizenFX.Core.Server.dll");
+    let host = root.join("Host.exe");
+    let dll = root.join("Cross.net.dll");
+    let reference = PathBuf::from(std::env::var("FX_CLASSIC_REFERENCE")?);
+    for (source, output, dependency) in [
+        (PathBuf::from(r"tools\managed\Core.cs"), &core, None),
+        (PathBuf::from(r"tools\managed\Host.cs"), &host, Some(&core)),
+        (fixture.join("Cross.cs"), &dll, Some(&reference)),
+    ] {
+        let mut compiler = Command::new(&csc);
+        compiler
+            .arg("/nologo")
+            .arg(format!("/out:{}", output.display()));
+        if output != &host {
+            compiler.arg("/target:library");
+        }
+        if let Some(path) = dependency {
+            compiler.arg(format!("/r:{}", path.display()));
+        }
+        ensure!(
+            compiler.arg(&source).status()?.success(),
+            "failed to compile {}",
+            source.display()
+        );
+    }
+    let mut digest = String::new();
+    for byte in Sha256::digest(fs::read(&dll)?) {
+        write!(digest, "{byte:02x}")?;
+    }
+    for name in ["managed_receiver", "managed_sender"] {
+        let target = root.join("resources").join(name);
+        fs::create_dir_all(&target)?;
+        fs::copy(
+            fixture.join("fxmanifest.lua"),
+            target.join("fxmanifest.lua"),
+        )?;
+        fs::copy(&dll, target.join("Cross.net.dll"))?;
+    }
+    fs::copy(fixture.join("server.cfg"), root.join("server.cfg"))?;
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind='127.0.0.1:0'\n[managed]\nhost='{}'\nassemblies={{managed_sender='{digest}',managed_receiver='{digest}'}}\n",
+            host.display()
+        ),
+    )?;
+    let mut server = Server::launch(root, &["server.toml", "+exec", "server.cfg"])?;
+    let late = "CHECK|late|42";
+    server.wait_for(root, late)?;
+    let reply = "CHECK|reply|managed_receiver|42";
+    for count in 2..=3 {
+        server.send("restart managed_sender")?;
+        server.wait_for_count(root, reply, count)?;
+    }
+    server.send("stop managed_sender")?;
+    thread::sleep(Duration::from_secs(3));
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    let log = fs::read_to_string(root.join("server.log"))?;
+    let actual = log
+        .lines()
+        .filter_map(|line| line.find("CHECK|").map(|index| &line[index..]))
+        .collect::<Vec<_>>();
+    let hash = "CHECK|hash|-1216765807";
+    let received = "CHECK|received|managed_sender|sample|21|True";
+    assert_eq!(
+        actual,
+        [
+            hash, received, reply, late, hash, received, reply, hash, received, reply
+        ]
+    );
     Ok(())
 }
 
