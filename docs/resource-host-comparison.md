@@ -52,10 +52,22 @@ All five Rust replays passed. The two new paired runs covered these cases.
 - [node_pending](../tests/fixtures/node_pending) matched 3/3 records.
   Lua awaited two delayed Node callback results and observed 42 and 4.
 
-This covers a synchronous module graph inside approved packages and
-top-level binary values. Direct .mjs and .cjs manifest scripts, top-level
-await, general nested binary and reference graphs and live network
-callbacks remain outside these checks.
+The [nested fixture](../tests/fixtures/node_nested) adds eight matching
+records on Windows 38781 and Node 22.23.3. It checks the exact MessagePack
+bytes of an ArrayBuffer inside a map and array, zero-length and nonempty
+buffers side by side, a callback inside an export argument, callbacks in
+both directions through local events, and the original function after
+delivery. Run the command above for all six replays. The bridge limits a
+packet to 32,000 bytes, 512 binary paths and 512 callback references.
+This covers argument trees. Cycles, callback-bearing return values and
+live network delivery remain outside these checks.
+
+A separate two-module test imported a dependency exporting
+`const n = await Promise.resolve(40)`. On stock, `require` raised
+`ERR_REQUIRE_ASYNC_MODULE`. Node 22.23.3 lacks the VM graph query used
+by Rust's loader and accepted the dependency. Dynamic import from the
+resource script failed with `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` on
+both runtimes. Direct .mjs and .cjs manifest scripts remain unverified.
 
 ## SQL and frameworks
 

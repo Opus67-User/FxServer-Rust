@@ -155,22 +155,44 @@ async function main() {
             }
             const callbacks = new Map();
             let nextCallback = 0;
-            function outgoing(values) {
-                const packet = { values, callbacks: [], count: values.length };
-                for (let i = 0; i < values.length; i++) {
-                    if (typeof values[i] !== 'function') continue;
-                    callbacks.set(++nextCallback, values[i]);
-                    callbacks.delete(nextCallback - 512);
-                    packet.callbacks.push([i + 1, nextCallback]);
-                    values[i] = null;
+            function project(value, leaf, path = []) {
+                if (path.length > 64) throw Error('Node value nesting limit exceeded');
+                if (Array.isArray(value)) {
+                    return value.map((child, i) => project(child, leaf, [...path, i + 1]));
                 }
+                if (value && typeof value === 'object' &&
+                    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)) {
+                    return Object.fromEntries(Object.entries(value).map(([key, child]) =>
+                        [key, project(child, leaf, [...path, key])]));
+                }
+                return leaf(value, path);
+            }
+            function restore(values, path, convert) {
+                let parent = values;
+                for (let i = 0; i < path.length; i++) {
+                    const key = Array.isArray(parent) ? path[i] - 1 : path[i];
+                    if (!Object.hasOwn(parent, key)) throw Error('Missing Node value');
+                    if (i + 1 === path.length) parent[key] = convert(parent[key]);
+                    else parent = parent[key];
+                }
+            }
+            function outgoing(values) {
+                const packet = { callbacks: [], count: values.length };
+                packet.values = project(values, (value, path) => {
+                    if (typeof value !== 'function') return value;
+                    if (packet.callbacks.length >= 512) throw Error('Node callback limit exceeded');
+                    callbacks.set(++nextCallback, value);
+                    callbacks.delete(nextCallback - 512);
+                    packet.callbacks.push([path, nextCallback]);
+                    return null;
+                });
                 return packet;
             }
             function incoming(values, refs) {
                 const invoke = id => (...args) => call('callback', id, outgoing(args));
                 for (const [index, ref] of refs || []) {
-                    values[index - 1] = typeof ref === 'number' ? invoke(ref)
-                        : Object.fromEntries(Object.entries(ref).map(([name, id]) => [name, invoke(id)]));
+                    if (typeof ref === 'number') restore(values, index, () => invoke(ref));
+                    else values[index - 1] = Object.fromEntries(Object.entries(ref).map(([name, id]) => [name, invoke(id)]));
                 }
                 return values;
             }
@@ -251,7 +273,11 @@ async function main() {
                         if (length === bytes.length - size - 1) return bytes.slice(size + 1).buffer;
                     }
                 }
-                return call('unpack', toHex(bytes));
+                const [value, paths] = call('unpack', toHex(bytes));
+                for (const path of paths) {
+                    restore(value, path, hex => Uint8Array.from(hex.match(/../g) || [], pair => parseInt(pair, 16)).buffer);
+                }
+                return value;
             }
             function pack(value) {
                 if (value instanceof ArrayBuffer) {
@@ -263,7 +289,14 @@ async function main() {
                     bytes.set(new Uint8Array(value), header.length);
                     return bytes;
                 }
-                const hex = call('pack', value);
+                const paths = [];
+                const data = project(value, (child, path) => {
+                    if (!(child instanceof ArrayBuffer)) return child;
+                    if (paths.length >= 512) throw Error('Node binary value limit exceeded');
+                    paths.push(path);
+                    return toHex(new Uint8Array(child));
+                });
+                const hex = call('pack', data, paths);
                 return Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
             }
             function setState(bag, key, value, replicate) {

@@ -199,6 +199,12 @@ fn node_resource_stock_extended() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_nested() -> Result<()> {
+    check_stock_fixture("node_nested", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_stock_contract() -> Result<()> {
     check_stock_fixture("node_contract", true)
 }
