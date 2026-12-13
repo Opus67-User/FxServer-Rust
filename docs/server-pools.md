@@ -60,3 +60,23 @@ Repeated the GTA V run with a Lua resource started before the cfg.
 `AddConvarChangeListener` observed exactly three changes to the canonical
 name, one for each accepted command across startup and live execution.
 The limits can change independently of the server binary.
+
+## Paired Windows 38781 check on 2026-12-13
+
+On two fresh loopback LAN servers with eight slots, issue the first
+command in the CFG and the others on stdin. Read
+`/info.json` → `vars.sv_poolSizesIncrease` after each command. The five
+strings below matched in order with the live GTA V limits.
+
+| Request | Published JSON |
+| --- | --- |
+| Object 2 | `{"Object":2}` |
+| UnknownFixturePool 1 | `{"Object":2}` |
+| Object 2001 | `{"Object":2}` |
+| Building 1 | `{"Building":1,"Object":2}` |
+| Object 0 | `{"Building":1,"Object":0}` |
+
+Both servers issued a local session for protocol 12 and game build
+3889, and the final string was unchanged after `initConnect`. This checks
+what a joining peer can read. Client allocation and switching title
+while the limits service is unavailable remain unverified.

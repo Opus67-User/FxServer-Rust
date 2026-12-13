@@ -724,8 +724,7 @@ connection refusal, and exercises the JSON hash and named object
 binding. Both servers sent only the bytes preceding the POST's embedded NUL.
 The stopped resource received no callback from a request held open by the
 fixture. The HTTP error text matched and the connection check records
-the presence of an error. TLS scenarios and Cfx.re relay URL rewriting
-still need stock comparisons.
+the presence of an error. Cfx.re relay URL rewriting remains open.
 [Lua fixture and ordered records](../tests/fixtures/outbound-http/)
 
 The Rust startup test also contacts a loopback HTTPS fixture with an
@@ -734,7 +733,23 @@ a nil body, an empty header table, and a certificate diagnostic. The
 test uses a temporary certificate and the runtime's normal verification
 settings. Run `cargo test --locked --test native_startup delivers_outbound_http_responses_to_the_requesting_resource`.
 
+On Windows 38781 and Rust, `PerformHttpRequestAwait` returned 200, a
+string containing Object and a populated header table for the trusted
+FiveM pool limits URL in [server pools](server-pools.md). For an independent
+loopback HTTPS server with a fresh self-signed RSA certificate including
+127.0.0.1 in its subject alternative names, stock returned 200 and the
+fixture body. Rust reported the certificate failure above. A second check
+against each server's own HTTPS info endpoint showed the same difference.
+Rust keeps certificate verification enabled.
+
 ## Resource-scoped HTTP handlers
+
+The Windows 38781 follow-up sent four HTTP/1.1 GETs to a Lua handler
+with `Content-Type: text/plain` and a single value `v` under `X-MixTest`,
+`X-MIXTEST`, `x-mixtest` and `x-MixTEST` in turn. All returned 200. Stock
+preserved both header names as sent. Looking up `x-mixtest` returned
+`v` only on the third request. Rust exposed lowercase keys in all four
+requests and returned `v` every time. HTTP/1.1 key spelling remains open.
 
 `SetHttpHandler` registers a Lua function under the active resource's URL
 prefix. The callback receives the request method, resource-relative path
@@ -748,9 +763,57 @@ requests. The fixture checks an escaped path with a query string, the method
 and peer address, two cookies, text containing NUL, binary bytes including
 `ff`, the callback after an interrupted upload, and the 404 after resource
 stop. Rust exposes lowercase request header keys. FXServer preserves the
-sent spelling, so the comparison uses a lowercase request header. The
-stock per-peer request-rate limit and monitor routing are still open.
+sent spelling, so the comparison uses a lowercase request header.
 [Lua fixture and ordered records](../tests/fixtures/resource-http/)
+
+### Monitor HTTP routing and server root
+
+Use an isolated copy of build 38781 without its bundled monitor. In each
+runtime start two Lua resources called `monitor` and `other` that respond
+through `SetHttpHandler` with their own name and `req.path`. Set
+`web_baseUrl` to `fixture-abc123.users.cfx.re`. Start fresh instances
+with `monitorMode` set to 0 and 1 before starting either resource. Wait
+for both resources to start before sending requests.
+
+All 30 status and handler-path observations matched across both modes.
+The 15 GET targets were `/`, `/other?x=3`, `/Other/abc`, `/other//x`,
+`/monitor/x?y=z`, `/test`, `/test/abc?x=3`, `/monitor/abc`, `/other/abc`,
+`/info.json`, `/other`, `/players.json`, `/metrics`, `/client` and `/monitor/`.
+Normal routing stripped the resource name, preserved repeated slashes and
+queries, accepted a bare resource name and rejected a bare name with a query.
+Monitor mode delivered all targets unchanged to the monitor. The comparison
+checked only the status on responses outside the fixture handlers.
+
+Rust restricts the catch-all handler to a dedicated loopback instance with
+`local_game = false` and a monitor started at boot. Only use this option with
+a trusted monitor, which receives the full request including headers. A
+script changing the convar at runtime cannot take over a game server's
+HTTP endpoints. A stock restart after changing the flag from 1 to 0 kept
+the catch-all route but stripped the monitor prefix length from unrelated
+paths. Rust keeps its startup route selection until process exit.
+
+Seven separate root probes matched the status, presence of the version key,
+redirect destination and redirect body. Start with `web_baseUrl` set to
+`fixture.invalid` and GET `/`. Set it successively to
+`fixture-abc123.users.cfx.re`, `fixture.invalid` and
+`fixture-x-abc123.users.cfx.re`. GET `/` and `/?x=3` after each change.
+The two matching hosts returned a 302 to `https://cfx.re/join/abc123` with
+`Redirecting...`. The queried URLs returned 404. The 200 response identifies
+the actual runtime, so the version string differs. Rust only forms a redirect
+for an alphanumeric join code. No redirect was followed.
+
+For the rate comparison, register two Lua handlers named probe and
+observer that send `ok`. Use a persistent HTTP/1.1 connection and empty
+`sv_proxyIPRanges`. Windows 38781 and Rust both accepted 31 of 32 rapid
+requests to probe at default settings. A separate observer GET and all
+four probe GETs 250 ms later succeeded. With `rateLimiter_http_probe_burst`
+set to 3 and `rateLimiter_http_probe_rate` to 1, the first six requests
+returned 200, 200, 200, 429, 200, 200. The other handler returned 200.
+After 1150 ms three of four requests succeeded. Each denial sent
+`Rate limit exceeded.` as `text/plain; charset=utf-8`. Repeating both
+trials with `127.0.0.1/32` trusted returned 200 throughout. Token refill
+depends on elapsed time. These counts describe the observed bursts only.
+Run `cargo test --locked limits_script_http` for deterministic clock inputs.
 
 ## Live server metrics
 
@@ -905,6 +968,36 @@ The Rust trace records the main Lua scheduler, resource startup, and
 script event scopes. Stock runtime-specific resource profiling,
 screenshots, and allocator counters remain outside this capture.
 [Lua fixture and ordered records](../tests/fixtures/resource-profiler/) · [Perfetto Chrome JSON support](https://perfetto.dev/docs/getting-started/other-formats)
+
+### Resource timing and allocation probe
+
+Start [profile_memory](../tests/fixtures/profile_memory/) on a fresh instance.
+Run `profiler record 16`, wait for `CHECK|bytes|131072` and the end of the
+recording, then run `profiler saveJSON memory.json`. Inspect `traceEvents`
+by name and phase. The Lua thread keeps eight 16 KiB strings until the
+final concatenation. Both Windows 38781 and Rust returned the expected
+byte count. Two captures per runtime produced the same event counts.
+
+| Trace field or slice | Stock 38781 | Rust |
+| --- | ---: | ---: |
+| Total events | 148 | 83 |
+| BeginFrame / DrawFrame | 16 / 15 | 16 / 16 |
+| Resource Manager Tick begin / end | 16 / 15 | 0 / 0 |
+| tick (profile_memory) begin / end | 9 / 9 | 16 / 16 |
+| fixture.allocate begin / end | 8 / 8 | 8 / 8 |
+| Screenshot | 15 | 0 |
+| UpdateCounters | 0 | 0 |
+
+The second pair had median `fixture.allocate` durations of 119 and 158.5
+microseconds respectively, and median resource tick durations of 338 and
+285 microseconds. These are trace observations from a Windows host during
+other builds with a debug Rust executable. The different tick populations
+and host load preclude speed conclusions. Stock emitted the source thread
+slices and had `id` and snapshot fields absent on Rust. The recording ended
+with one more manager begin than end. Neither capture supplied allocator
+totals for the Lua workload. The [stock writer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/Profiler.cpp)
+conditions `UpdateCounters` on a nonzero memory sample. This trace cannot
+establish memory accounting parity.
 
 ## Client resource downloads and streaming
 
@@ -1319,8 +1412,30 @@ UDP datagram and filters control characters and delimiters from fields.
 Run `cargo test --locked udp_status` for the connected-player, limit and
 local startup checks. The loopback test enables the handler through the
 running console and distinguishes published server info from internal
-convars. The wire layout and flags follow the pinned source. A Windows
-FXServer 38781 executable comparison and authenticated RCON remain open.
+convars. The Windows 38781 comparison used capacity 8, `sets fixture_test pass`
+and the ignored `drives_public_status_comparison_peer` test with its
+`FX_ADMIN_TCP`, `FX_ADMIN_UDP` and `FX_ADMIN_STEPS` settings. Query with
+four FF bytes followed by `getstatus sample` before joining, after the
+test writes `joined`, and after disabling the player list. Create `drop`
+to disconnect. All three snapshots matched on framing, capacity, count
+(0, 1, 1), published marker and the presence of `0 0 "Administration Probe"`
+only in the second snapshot. This is a local ENet peer. Stock publishes
+additional variables including registration metadata that Rust withholds.
+
+On loopback, configure `set rcon_password` privately in the startup CFG.
+RCON transmits cleartext over UDP and grants console authority. It is
+disabled by default. Rust also accepts a live terminal change and stores
+only the digest. The Lua and public convar APIs cannot retrieve it.
+Prefix `rcon <password> fixturecheck hello` with the same four FF bytes.
+Register a restricted command which prints `CHECK|rcon|`, the numeric
+source, a pipe and the first argument. Five replies matched 38781 byte
+for byte, including the `print ` prefix and final newline. They covered
+disabled RCON, an invalid password, `hello` without and `hi` with a
+trailing newline (both source 0), and an unknown command. Rust also
+captures ACL output, but the stock server has a different default ACL.
+Rust limits packets to 4096 bytes and rate limits unsuccessful requests
+even from configured proxies. Run `cargo test --locked routes_authenticated_loopback_rcon`
+for both the standalone listener and the game socket.
 [Stock handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/outofbandhandlers/GetStatusOutOfBand.h)
 
 ### Per-address TCP connection limit
@@ -1333,8 +1448,39 @@ Mumble TLS traffic are distinguished.
 
 Run `cargo test --locked caps_tcp_connections_by_source_across_listeners`
 to verify that the second IPv6 loopback listener closes an excess socket
-and accepts it after the first connection is closed. Stock executable,
-timeout, and HTTP/2 comparisons remain open.
+and accepts it after the first connection is closed.
+
+The paired Windows 38781 check used loopback IPv4 and IPv6 endpoints
+with `net_tcpConnLimit 1` and `sv_tcpConnectionTimeoutSeconds 2`.
+Hold a GET without the final blank line. Request `/info.json` on a second
+connection, close the first, then reconnect. All eight outcomes matched.
+With empty proxy ranges the second IPv6 socket closed without an HTTP
+reply. With `::1/128` trusted it returned 200. Both IPv4 attempts and
+all four reconnects returned 200. Windows reported either reset or abort
+on the rejected socket. Empty sockets and unfinished headers reached EOF
+at 2.00 s on stock and 2.00–2.02 s on Rust. Run
+`cargo test --locked closes_idle_and_partial_requests`.
+
+On the same TCP endpoint offer the following ALPN lists, first with the
+default configuration and then with `+set sv_netHttp2 true` at startup.
+All six negotiated HTTP protocols matched. Each connection served
+`/info.json`, including an HTTP/2 HEADERS request on stream 1.
+
+| Offered | Default | HTTP/2 enabled |
+| --- | --- | --- |
+| h2, http/1.1 | http/1.1 | h2 |
+| http/1.1 | http/1.1 | http/1.1 |
+| No ALPN | HTTP/1.1 without ALPN | HTTP/1.1 without ALPN |
+
+Stock selected TLS 1.2 and Rust selected TLS 1.3. Rust generates an
+ephemeral local certificate and accepts TLS on loopback only. Plain
+HTTP/1.1 stays available. With local voice enabled and no ALPN, Rust
+waits 150 ms for an HTTP method before sending the Mumble greeting.
+Slow clients in this case, long-running handlers, HTTP/2 idle timers,
+and production certificates are outside this comparison. The Rust
+tests trust the generated certificate directly. Run
+`cargo test --locked negotiates_tls_http_versions` and
+`cargo test --locked multiplexes_http_and_tunnels_voice`.
 [Stock listener](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-net/src/TcpListenManager.cpp)
 
 ### Proxy-only resource downloads
@@ -1346,8 +1492,26 @@ the proxy rule. Both paths retain the local session-token check.
 Run `cargo test --locked --test native_startup serves_client_configuration_and_archive_for_a_local_session`.
 The local process test changes the proxy configuration during a session,
 checks the stream bytes, verifies the archive exception, and confirms that
-a forwarded header does not replace the connection's peer address. The
-stock executable comparison remains open.
+a forwarded header does not replace the connection's peer address.
+
+Windows 38781 and Rust returned the same eight status codes and lengths.
+Set the proxy range to `127.0.0.2/32` before startup, enable proxy-only
+delivery and serve a client script and a 1900-byte `stream/local_top.ytd`.
+Use separate LAN sessions for a direct connection from 127.0.0.1 and a
+forwarder connecting from 127.0.0.2. Complete `initConnect` and
+`getConfiguration` from the corresponding address before requesting the
+two files with that session's token. Repeat with `X-Forwarded-For: 10.1.2.3`.
+
+| Request | Direct | Proxy |
+| --- | --- | --- |
+| Stream, either header case | 403, 54-byte host denial | 200, 1900 bytes |
+| Archive, either header case | 200, 8192 bytes | 200, 8192 bytes |
+
+This verifies the policy only. The stock download bytes differed from the
+source stream and the advertised archive digest. Rust served the advertised
+bytes. Stock also served the archive without a token from the admitted
+address. Rust keeps its token and address checks, including at the proxy.
+Forwarding only the file request from a different address fails in Rust.
 [Stock file handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/FilesHttpHandler.cpp)
 
 ### Convar change listeners
@@ -2632,10 +2796,28 @@ Copy `tests/fixtures/native_bridge_rpc` to each server's resource directory,
 start it with OneSync enabled, and compare the ordered `BRIDGE-PROBE|` lines
 from the two server logs. The last line is the completion marker.
 
-A separate stock probe returned float zero for an initialized float pointer
-in `SetEntityHeading`'s scalar heading slot. Rust still echoes the pointer's
-initializer in that case. Live client effects and the original client hashes
-associated with the aliases remain open for this RPC family.
+### Original client hashes and pointer outputs
+
+The [alias fixture](../tests/fixtures/native_bridge_aliases/probe.lua)
+matched all 40 [stock records](../tests/fixtures/native_bridge_aliases/stock-38781.txt)
+on Windows build 38781. Run the same resource on each server with OneSync
+enabled and no clients. Compare the ordered `CHECK|` payloads through
+`CHECK|DONE`, excluding the final marker from the count.
+
+The three original client hashes for the four Lua aliases returned false
+for omitted and scalar arguments and zero for an explicit integer result.
+They still returned output slots. An explicit vector result for an unknown
+hash returned a zero vector, even with nonzero scalar inputs. These observations
+do not establish client execution or add handlers to the server inventory.
+
+The test includes integer and float initializer validation, nil and marker
+arguments, numeric strings, repeated pointers, vector outputs and result order
+with a false or nil primary value. An untouched initialized float returned
+0.0 even in the canonical heading and coordinate calls. The integer in the
+hair tint call retained 42. The [pinned Lua runtime](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-lua/src/LuaScriptRuntime.cpp)
+checks the float argument and reads the zero-initialized storage. Error text
+was compared through `pcall` on the initializer itself. Direct caller locations
+and live client side effects remain unverified.
 
 ## Local player connection deferrals
 
@@ -2884,6 +3066,16 @@ form-encoded POST to `/client` with
 Compare the integer and boolean types as well as their values. The OneSync
 reply flag was false in the first three runs and true in the fourth on
 both servers. Enforcement in the GTA client remains open.
+
+Two additional fresh eight-slot LAN runs used build 3889, pure level 2,
+enhanced host support, OneSync off, population off and ScriptHook first
+disabled and then enabled. Both replies had protocol 5, bitVersion
+35343302721536, netlibVersion 2, gamename gta5, maxClients 8, empty
+handover, a nonempty token, the requested sH and pure values, enhanced
+host support enabled and both onesync and onesync_population false.
+Stock also sent onesync_big and onesync_lh true while Rust sent false.
+These flags select client wire layouts. Rust continues to advertise
+its implemented modes pending an actual joining-client comparison.
 
 ### ScriptHook admission flag
 

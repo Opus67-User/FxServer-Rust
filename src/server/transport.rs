@@ -1628,6 +1628,9 @@ impl Socket for GameSocket {
             if packet.starts_with(OOB_PREFIX) {
                 if let Some(response) = self.discovery.response(packet, peer.remote.ip()) {
                     self.send_out_of_band(peer.remote, &response);
+                } else {
+                    self.discovery
+                        .handle_rcon(packet, peer.remote, &self.sockets);
                 }
                 continue;
             }
