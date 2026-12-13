@@ -146,6 +146,46 @@ found the player outside all vehicles. At 1.8 seconds only the actor
 reported ragdoll on either server. These samples do not establish frame
 timing, other builds or behavior during an ownership change.
 
+## Additional two-client effects on build 3889
+
+The [extra fixture](../tests/fixtures/onesync_rpc_extra/) calls 56
+inventory entries. Of these, 48 were absent from the effects, blip
+cycles and motion scripts. Together the four server scripts now call
+all 78 names. A call can have no visible effect on either runtime.
+
+Run on fresh Windows 38781 and Rust Infinity servers with population
+disabled and normal spawning. Load spawn.lua before client.lua. Join
+with two GTA V Legacy 3889 processes. Compare CHECK lines by stage,
+with player 1 first and the observer second. OBS rows contain dynamic
+network and owner IDs and are diagnostic only.
+
+| Stages | What the clients sample |
+| --- | --- |
+| model, base, style | Freemode model, default hair and blend completion, then drawable, hat, eyes, face feature, hair colours, overlay data, decoration count and reset flag |
+| wanted, random | Cleared hat and wanted level, then validity of random hair and hat indices and wanted level after clearing |
+| markers, removed | Presence of the area and radius sprites at separate coordinates |
+| objects, velocity, force | Object type and presence, frozen position and rotation, then whether the second object exceeds Z 32 in each two-second window |
+| actor, vehicle | Ped type and model, then colour combination, alarm, damaged door, matching passenger and ped presence |
+| enter, everyone, approach, any | Driver identity, seat availability and proximity to the destination |
+| advanced, secondary, immediate, fall | Salute animation after each operation and whether ragdoll was observed within two seconds |
+| inventory, component, item, empty | Possession, selected item, reported count and component presence |
+| combat, coord-task, entity-task, vehicle-task, flee | Combat and flee flags and three script task statuses |
+
+On 2026-12-13 [stock](../tests/fixtures/onesync_rpc_extra/stock.log) and
+[Rust](../tests/fixtures/onesync_rpc_extra/rust.log) matched 28 of 29
+paired stage rows, excluding the completion line. The sole difference
+was deliberate. After removal both area and radius sprites disappeared
+on Rust and remained on stock. Both clients saw the correct actor
+model after the [creation fix](onesync-wire.md). The Rust actor had
+owner 1 at the first check and owner 2 at the vehicle check. Both
+clients then saw the player approach the actor. These observations
+come from one completed pair with the final fixture. An earlier
+single-frame force sample and the passenger check varied across runs.
+
+The wanted level was already zero before clearing. A valid random
+variation does not establish a change. Task status 7 does not prove a
+task ran. Head blend completion does not verify each face parameter.
+
 ## Evidence
 
 `cargo test --locked routes_lua_transform_alias_and_vehicle_rpcs_over_enet`
