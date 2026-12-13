@@ -15,17 +15,22 @@ for encrypted server scripts or production readiness.
 
 ## Portable release
 
-Extract Preview 8 into a fresh private writable directory on Windows 11 x64.
-Put your entire licensed client resource under `resources\[local]`, including
+Place the Preview 9 executable in a fresh private writable directory on
+Windows 11 x64. Run `.\FXServer.exe --setup` there to create the defaults.
+Put your entire licensed resource under `resources\[local]`, including
 the hidden `.fxap`. Add its `ensure` line to `server.cfg` and supply your
 registration key via a private `sv_licenseKey` entry or the process variable
-`CFX_BENCH_LICENSE_KEY`. Start `escrow.cmd` and connect a signed FiveM client
+`CFX_BENCH_LICENSE_KEY`. For server or shared scripts, configure
+[trusted Lua resources](#trusted-lua-resources) first. Run
+`.\FXServer.exe --escrow` and connect a signed FiveM client
 to `127.0.0.1:30120`. Keep your key and licensed assets private.
 
-The first run downloads the normal base files and the pinned 38781 Windows
+The first Escrow launch downloads the pinned 38781 Windows
 archive, verifies SHA-256 and installs the component set in `escrowRuntime`.
 The original executable is discarded. Later starts reuse the components.
-The standalone and txAdmin launchers keep their existing behavior.
+The Escrow launcher runs separately from txAdmin. Preview 9 passed a clean
+component install and rejected startup without a key. The licensed script
+checks below used the development executable.
 
 The Preview 8 ZIP passed a fresh install and a second launch from a path
 with spaces. Both launches authenticated, started the licensed ped with
@@ -103,7 +108,7 @@ commands. Avoid a second resource with the normalized name.
 
 ## Trusted Lua resources
 
-Use a fresh build of both the bridge and host. Preview 8 only supports
+Use Preview 9 or rebuild both the bridge and host. Preview 8 only supports
 client assets. In the top level of the local TOML configuration above,
 opt in by exact resource name. Only list code you trust to run under your
 Windows account. The worker uses CfxLua and does not apply the Rust
