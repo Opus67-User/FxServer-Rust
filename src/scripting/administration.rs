@@ -19,7 +19,9 @@ use crate::{
 };
 
 use self::acl::{Access, Acl, CONSOLE, EVERYONE};
-use super::natives::{convar_listeners::Listeners, references::References};
+use super::natives::{
+    console_output::terminal_text, convar_listeners::Listeners, references::References,
+};
 
 const MAX_NESTING: usize = 32;
 const MAX_PENDING: usize = 1024;
@@ -87,6 +89,7 @@ pub(super) struct Administration {
     contexts: RefCell<Vec<Vec<String>>>,
     effects: RefCell<VecDeque<Effect>>,
     player_output: RefCell<Option<String>>,
+    color_console: bool,
     pub(super) console: super::natives::console_output::ConsoleOutput,
 }
 
@@ -97,6 +100,7 @@ impl Administration {
         world: Option<ScriptWorld>,
         references: Rc<References>,
         listeners: Rc<Listeners>,
+        color_console: bool,
     ) -> Self {
         let mut acl = Acl::default();
         acl.entry(CONSOLE, "command", Access::Allow, true);
@@ -112,6 +116,7 @@ impl Administration {
             contexts: RefCell::default(),
             effects: RefCell::default(),
             player_output: RefCell::default(),
+            color_console,
             console: super::natives::console_output::ConsoleOutput::default(),
         }
     }
@@ -276,14 +281,17 @@ impl Administration {
     }
 
     pub(super) fn server_notice(&self, text: &str) {
-        print!("{text}");
+        let terminal = terminal_text(text.as_bytes(), self.color_console);
+        let terminal = String::from_utf8_lossy(&terminal);
+        print!("{terminal}");
         self.console
             .record(&self.references, "trace", text.as_bytes());
     }
 
     fn diagnostic(&self, text: &str) {
         if !self.capture_print(text) {
-            eprint!("{text}");
+            let terminal = terminal_text(text.as_bytes(), self.color_console);
+            eprint!("{}", String::from_utf8_lossy(&terminal));
             self.console
                 .record(&self.references, "cmd", text.as_bytes());
         }
@@ -308,7 +316,8 @@ impl Administration {
         lines.push("---------------- END OBJECT ID DUMP ----------------\n".to_owned());
         for line in lines {
             if !self.capture_print(&line) {
-                print!("{line}");
+                let terminal = terminal_text(line.as_bytes(), self.color_console);
+                print!("{}", String::from_utf8_lossy(&terminal));
                 self.console
                     .record(&self.references, "net", line.as_bytes());
             }
@@ -650,6 +659,7 @@ mod tests {
             Some(world),
             Rc::default(),
             Rc::default(),
+            false,
         );
         let run = |command| {
             admin.player_output.replace(Some(String::new()));

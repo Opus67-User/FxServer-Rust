@@ -145,6 +145,36 @@ fn check_stock_fixture(fixture: &str, with_node: bool) -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_logs_before_startup_failure() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let probe = root.join("resources/probe");
+    fs::create_dir_all(&probe)?;
+    let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
+    fs::write(
+        root.join("server.toml"),
+        format!("bind = '127.0.0.1:0'\nnode_executable = {node}\n"),
+    )?;
+    fs::write(
+        probe.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.js'",
+    )?;
+    fs::write(
+        probe.join("probe.js"),
+        "console.warn('before-' + (20 + 22));\nconsole.error('failure-' + (21 + 22));\nthrow Error('probe aborted');",
+    )?;
+    let (mut server, _input) = launch_with_args(root, &["+ensure", "probe"])?;
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains("Error: probe aborted")
+    })?;
+    for line in ["[WARN] [probe] before-42", "[ERROR] [probe] failure-43"] {
+        assert_eq!(log.matches(line).count(), 1, "{log}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_stock_bridge() -> Result<()> {
     check_stock_fixture("node_bridge", true)
 }
@@ -257,10 +287,11 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     let root = temp.path();
     let resources = root.join("resources");
     resource(
-        &resources,
+        &root.join("system_resources"),
         "monitor",
         include_str!("../tools/portable/monitor/server.lua"),
     )?;
+    resource(&resources, "[addons]/[ox]/nested_probe", "")?;
     resource(
         &resources,
         "probe",
@@ -278,11 +309,15 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
         end)
         ExecuteCommand('txaEvent "announcement" "{\\"message\\":\\"forbidden\\"}"')
         print("PANEL|probe")
+        print("^2PANEL|color", "across arguments^7")
+        assert(GetConsoleBuffer():find("^2PANEL|color\tacross arguments^7", 1, true))
+        print("PANEL|buffer|raw")
     "#,
     )?;
     fs::write(
         root.join("server.toml"),
-        "bind = '127.0.0.1:0'\nlocal_game = true\nstart_resources = ['monitor', 'probe']\n",
+        "bind = '127.0.0.1:0'\nlocal_game = true\nsystem_resources_dir = 'system_resources'\n\
+         start_resources = ['monitor', 'probe']\n",
     )?;
     let http = TcpListener::bind("127.0.0.1:0")?;
     http.set_nonblocking(true)?;
@@ -303,8 +338,9 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     )?;
     let log_file = root.join("server.log");
     let log = wait_for_log(&mut server, &log_file, |log| {
-        log.contains("PANEL|probe") && log.contains("HTTP status listening")
+        log.contains("PANEL|buffer|raw") && log.contains("HTTP status listening")
     })?;
+    assert!(log.contains("\x1b[32mPANEL|color\tacross arguments\x1b[0m\n"));
     let server_address = listener(&log)?;
     intercom_request(
         &http,
@@ -316,11 +352,22 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     let list = report["resources"]
         .as_array()
         .context("missing resources")?;
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.len(), 3);
     assert!(
         list.iter()
             .any(|entry| entry["name"] == "probe" && entry["status"] == "started")
     );
+    for (name, path) in [
+        ("monitor", "system_resources"),
+        ("probe", "root"),
+        ("nested_probe", "[addons]/[ox]"),
+    ] {
+        let entry = list
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .with_context(|| format!("missing {name} in the resource report"))?;
+        assert_eq!(entry["path"], path);
+    }
     let announcement = r#"txaEvent "announcement" "{\"message\":\"left; right\"}""#;
     writeln!(input, "{announcement}")?;
     let log = wait_for_log(&mut server, &log_file, |log| {

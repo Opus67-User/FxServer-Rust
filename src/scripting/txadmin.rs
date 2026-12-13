@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 
 use super::ScriptResources;
 
+mod menu;
+
 #[derive(Clone)]
 pub(crate) struct Intercom(Arc<Settings>);
 
@@ -52,6 +54,7 @@ impl Intercom {
         if !destination.ip().is_loopback()
             || destination.port() == 0
             || token.is_empty()
+            || token.chars().any(char::is_control)
             || token.len() > 1024
         {
             return None;
@@ -125,30 +128,12 @@ impl Intercom {
     }
 
     fn post(&self, path: &str, data: Value) -> Result<()> {
-        let mut handle = Easy::new();
-        handle.url(&format!("http://{}/intercom/{path}", self.0.destination))?;
-        handle.proxy("")?;
-        handle.follow_location(false)?;
-        handle.timeout(Duration::from_secs(2))?;
-        let mut headers = List::new();
-        headers.append("Content-Type: application/json")?;
-        headers.append("Expect:")?;
-        handle.http_headers(headers)?;
-        handle.post_fields_copy(&serde_json::to_vec(&data)?)?;
-        let mut response = Vec::new();
-        {
-            let mut transfer = handle.transfer();
-            transfer.write_function(|chunk| {
-                if response.len() + chunk.len() > 256 * 1024 {
-                    return Ok(0);
-                }
-                response.extend_from_slice(chunk);
-                Ok(chunk.len())
-            })?;
-            transfer.perform()?;
-        }
-        ensure!(handle.response_code()? == 200, "unexpected HTTP status");
-        let body: Value = serde_json::from_slice(&response)?;
+        let (status, body) = self.request(
+            &format!("/intercom/{path}"),
+            List::new(),
+            Some(&serde_json::to_vec(&data)?),
+        )?;
+        ensure!(status == 200, "unexpected HTTP status");
         ensure!(
             body.get("error")
                 .is_none_or(|value| value != "invalid token"),
@@ -164,6 +149,38 @@ impl Intercom {
         }
         Ok(())
     }
+
+    fn request(
+        &self,
+        path: &str,
+        mut headers: List,
+        payload: Option<&[u8]>,
+    ) -> Result<(u32, Value)> {
+        let mut handle = Easy::new();
+        handle.url(&format!("http://{}{path}", self.0.destination))?;
+        handle.proxy("")?;
+        handle.follow_location(false)?;
+        handle.timeout(Duration::from_secs(2))?;
+        headers.append("Content-Type: application/json")?;
+        headers.append("Expect:")?;
+        handle.http_headers(headers)?;
+        if let Some(payload) = payload {
+            handle.post_fields_copy(payload)?;
+        }
+        let mut response = Vec::new();
+        {
+            let mut transfer = handle.transfer();
+            transfer.write_function(|chunk| {
+                if response.len() + chunk.len() > 256 * 1024 {
+                    return Ok(0);
+                }
+                response.extend_from_slice(chunk);
+                Ok(chunk.len())
+            })?;
+            transfer.perform()?;
+        }
+        Ok((handle.response_code()?, serde_json::from_slice(&response)?))
+    }
 }
 
 fn resource_list(resources: &ScriptResources) -> Value {
@@ -173,18 +190,21 @@ fn resource_list(resources: &ScriptResources) -> Value {
         let Some(resource) = registry.entries.get(name) else {
             continue;
         };
+        let definition = &resource.definition;
+        let path = if definition.system {
+            "system_resources".to_owned()
+        } else if definition.categories.is_empty() {
+            "root".to_owned()
+        } else {
+            definition.categories.join("/")
+        };
         let mut entry = json!({
             "name": name,
             "status": resource.status.state.get().as_str(),
-            "path": resource.definition.display_path,
+            "path": path,
         });
         for field in ["author", "version", "description"] {
-            if let Some(value) = resource
-                .definition
-                .metadata
-                .entries(field.as_bytes())
-                .first()
-            {
+            if let Some(value) = definition.metadata.entries(field.as_bytes()).first() {
                 entry[field] = Value::String(String::from_utf8_lossy(value).into_owned());
             }
         }

@@ -94,9 +94,21 @@ fn reloads_exports_after_restart_and_rejects_old_references() -> Result<()> {
     provider
         .load("exports('version', function() return 'first', function() return 7 end end)")
         .exec()?;
-    caller.load(
-        "held_export = exports.provider.version; version, held_ref = held_export(nil); raw_reference = held_ref.__cfx_functionReference; assert(version == 'first' and held_ref() == 7)",
-    ).exec()?;
+    caller
+        .load(
+            r#"
+held_export = exports.provider.version
+version, held_ref = held_export(nil)
+raw_reference = held_ref.__cfx_functionReference
+local meta = getmetatable(held_ref)
+assert(type(meta.__call) == 'function')
+meta.__index = meta
+meta.__newindex = nil
+held_ref.hookId = 'probe'
+assert(held_ref.hookId == 'probe' and version == 'first' and held_ref() == 7)
+"#,
+        )
+        .exec()?;
     references.remove_resource("provider");
     drop(provider);
     ensure!(caller.load("return held_ref()").exec().is_err());

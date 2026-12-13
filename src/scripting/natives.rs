@@ -38,7 +38,7 @@ use mlua::{Lua, Table};
 use super::ScriptResources;
 use crate::config::SharedStartupState;
 
-pub(super) use invoke::supports_hash;
+pub(super) use invoke::{node_bindings, supports_hash};
 
 pub(super) fn register(
     lua: &Lua,
