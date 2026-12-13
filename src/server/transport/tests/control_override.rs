@@ -697,6 +697,80 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
             (1, 0),
         ]),
     ));
+    for flags in 1_u64..15 {
+        let attached = flags & 8 != 0;
+        let mut fields = vec![
+            hash,
+            (32, 50),
+            (19, 12345),
+            (19, 0x40000),
+            (19, 222222),
+            (19, 3),
+            (19, 0x40007),
+            (19, 201900),
+            (10, 1023),
+            (3, 7),
+            (1, u64::from(attached)),
+        ];
+        if attached {
+            fields.push(ped);
+        }
+        fields.push((1, (flags >> 2) & 1));
+        if flags & 4 != 0 {
+            fields.push((32, 0x80000000));
+        }
+        fields.push((1, (flags >> 1) & 1));
+        if flags & 2 != 0 {
+            fields.extend([(8, 0), (8, 128), (8, 255)]);
+        }
+        fields.push((1, flags & 1));
+        if flags & 1 != 0 {
+            fields.push((8, if attached { 255 } else { 0 }));
+        }
+        cases.push((
+            "NETWORK_PTFX_EVENT",
+            "ptfx-mixed",
+            false,
+            attached,
+            packed_bits(&fields),
+        ));
+    }
+    for flags in 0_u64..8 {
+        if flags == 5 {
+            continue;
+        }
+        let cancel = flags & 1 != 0;
+        let mut fields = vec![
+            (19, 0x40000),
+            (19, 0x7ffff),
+            (19, 0x7ffff),
+            hash,
+            ped,
+            (32, 0),
+            (32, 0x80000000),
+            (3, flags),
+            (1, u64::from(cancel)),
+        ];
+        if cancel {
+            fields.extend([(32, 0), hash, (32, 1)]);
+        }
+        cases.push((
+            "RESPAWN_PLAYER_PED_EVENT",
+            "respawn",
+            false,
+            cancel,
+            packed_bits(&fields),
+        ));
+    }
+    for (entity, task) in [(0, 0), (65535, 1022)] {
+        cases.push((
+            "GIVE_PED_SCRIPTED_TASK_EVENT",
+            "task-edge",
+            false,
+            false,
+            packed_bits(&[(16, entity), (10, task)]),
+        ));
+    }
     for (index, (name, label, reply, cancel, payload)) in cases.into_iter().enumerate() {
         let single = [1, receiver_id[0], receiver_id[1]];
         let repeated = [
