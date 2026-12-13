@@ -1,0 +1,5 @@
+fx_version 'cerulean'
+game 'gta5'
+version '1.9.4'
+provide 'provider_alias'
+server_script 'main.lua'

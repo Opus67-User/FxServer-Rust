@@ -1,0 +1,38 @@
+CHECK|./sibling|"root"
+CHECK|./src/value|42
+CHECK|./dist/sibling|"dist"
+CHECK|#value|MODULE_NOT_FOUND
+CHECK|#nested|MODULE_NOT_FOUND
+CHECK|#dep|MODULE_NOT_FOUND
+CHECK|#blocked|MODULE_NOT_FOUND
+CHECK|#pattern/value|MODULE_NOT_FOUND
+CHECK|#pattern/extra|MODULE_NOT_FOUND
+CHECK|#missing|MODULE_NOT_FOUND
+CHECK|#invalid|MODULE_NOT_FOUND
+CHECK|@probe/local/value|MODULE_NOT_FOUND
+CHECK|@probe/local|MODULE_NOT_FOUND
+CHECK|sub|[33,33,22,33]
+CHECK|sub/ok|33
+CHECK|sub/array|33
+CHECK|sub/unavailable|MODULE_NOT_FOUND
+CHECK|sub/default|33
+CHECK|sub/null|ERR_PACKAGE_PATH_NOT_EXPORTED
+CHECK|sub/missing|ERR_PACKAGE_PATH_NOT_EXPORTED
+CHECK|missing|MODULE_NOT_FOUND
+CHECK|./missing|MODULE_NOT_FOUND
+CHECK|import #value|42
+CHECK|import #nested|42
+CHECK|import #dep|[33,33,22,33]
+CHECK|import #blocked|ERR_PACKAGE_IMPORT_NOT_DEFINED
+CHECK|import #pattern/value|11
+CHECK|import #pattern/extra|7
+CHECK|import #missing|ERR_PACKAGE_IMPORT_NOT_DEFINED
+CHECK|import #invalid|ERR_INVALID_PACKAGE_TARGET
+CHECK|import @probe/local/value|42
+CHECK|import @probe/local|ERR_PACKAGE_PATH_NOT_EXPORTED
+CHECK|import ./value|42
+CHECK|resolve|true
+CHECK|cache|true
+CHECK|entry|["undefined","undefined","function","function","function"]
+CHECK|deferred|MODULE_NOT_FOUND
+CHECK|DONE

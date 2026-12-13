@@ -70,10 +70,16 @@ fn list_resources(address: SocketAddr) -> Result<Vec<String>> {
 }
 
 fn launch(root: &Path) -> Result<(Server, ChildStdin)> {
+    launch_with_args(root, &[])
+}
+
+fn launch_with_args(root: &Path, args: &[&str]) -> Result<(Server, ChildStdin)> {
     let log = File::create(root.join("server.log"))?;
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
             .arg(root.join("server.toml"))
+            .args(args)
+            .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -81,6 +87,83 @@ fn launch(root: &Path) -> Result<(Server, ChildStdin)> {
     );
     let input = server.0.stdin.take().context("missing console input")?;
     Ok((server, input))
+}
+
+fn copy_fixture(source: &Path, target: &Path) -> Result<()> {
+    fs::create_dir_all(target)?;
+    for item in fs::read_dir(source)? {
+        let item = item?;
+        let path = target.join(item.file_name());
+        if item.file_type()?.is_dir() {
+            copy_fixture(&item.path(), &path)?;
+        } else {
+            fs::copy(item.path(), path)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_stock_fixture(fixture: &str, with_node: bool) -> Result<()> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let mut config = "bind = '127.0.0.1:0'\n".to_string();
+    if with_node {
+        let path = std::env::var("NODE_EXECUTABLE")?;
+        config.push_str(&format!(
+            "node_executable = {}\n",
+            toml::Value::String(path)
+        ));
+    }
+    fs::write(root.join("server.toml"), config)?;
+    fs::copy(source.join("server.cfg"), root.join("server.cfg"))?;
+    for entry in fs::read_dir(&source)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            copy_fixture(
+                &entry.path(),
+                &root.join("resources").join(entry.file_name()),
+            )?;
+        }
+    }
+    let (mut server, mut input) = launch_with_args(root, &["+exec", "server.cfg"])?;
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains("CHECK|DONE")
+    })?;
+    writeln!(input, "quit")?;
+    let actual: Vec<_> = log
+        .lines()
+        .map(|line| line.split_once("] ").map_or(line, |(_, record)| record))
+        .filter(|line| line.starts_with("CHECK|"))
+        .collect();
+    let expected = fs::read_to_string(source.join("expected.txt"))?;
+    assert_eq!(actual, expected.lines().collect::<Vec<_>>(), "{log}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_bridge() -> Result<()> {
+    check_stock_fixture("node_bridge", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_modules() -> Result<()> {
+    check_stock_fixture("node_packages", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_contract() -> Result<()> {
+    check_stock_fixture("node_contract", true)
+}
+
+#[test]
+fn startup_state_bags_match_stock() -> Result<()> {
+    check_stock_fixture("startup_bags", false)
 }
 
 fn listener(log: &str) -> Result<SocketAddr> {

@@ -1,0 +1,13 @@
+{
+    "name": "@probe/local",
+    "imports": {
+        "#value": "./src/value.js",
+        "#nested": {"node": {"import":"./missing.js", "require":"./src/value.js"}},
+        "#dep": "sub",
+        "#blocked": null,
+        "#pattern/*": "./src/*.js",
+        "#pattern/v*": "./src/alt.js",
+        "#invalid": "../other.js"
+    },
+    "exports": {"./value": "./src/value.js"}
+}

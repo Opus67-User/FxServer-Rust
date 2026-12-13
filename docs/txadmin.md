@@ -72,6 +72,21 @@ message to a Lua listener. This bridge forwards known event names and
 does not implement the full stock administration actions. No real player
 or protected pack was part of this test.
 
+### Live Node and ESX follow-up
+
+With the same 3.43.2 release and its original folder names, the updated
+JavaScript host read sv_filterRequestControl as 2. A private database
+connection string returned the probe's fallback. A JS consumer called
+the OxMySQL scalar export with a callback and received 42 from MySQL
+8.4.13. The Lua ox_lib SQLite read also returned 42. The ESX users table
+had the uuid column after migration.
+
+A loopback initConnect probe passed the deferral sequence with OneSync
+on and the ESX identifier set to ip for an isolated local test. The ox_lib
+user table had one entry after admission. The default license identifier
+requires a real identity. Keep the development override out of public
+profiles. This check covered HTTP admission only.
+
 ### External server data in Preview 3
 
 Use a separate copy of trusted server data. Back up the database before
