@@ -39,7 +39,7 @@ use self::natives::{
     players::Players, references::References,
 };
 
-const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
 const MAX_INSTRUCTIONS: u32 = 1_000_000;
 const HOOK_INTERVAL: u32 = 1_000;
@@ -407,6 +407,7 @@ fn start_resource(
     state: SharedStartupState,
     kvp_store: Rc<KvpStore>,
     node: Option<&mut node::Host>,
+    native_lua: bool,
 ) -> Result<Lua> {
     let lua = new_vm()?;
     lua.set_app_data(state.clone());
@@ -430,6 +431,9 @@ fn start_resource(
     }
     if let Some(host) = node {
         host.bind(&lua, &resources.state_bags.world)?;
+    }
+    if native_lua {
+        return Ok(lua);
     }
     for script in definition.metadata.scripts() {
         if lua

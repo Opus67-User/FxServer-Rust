@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::Read,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
@@ -16,6 +16,7 @@ const MAX_PACKAGE: usize = 512 * 1024 * 1024;
 
 pub(super) struct Package {
     root: tempfile::TempDir,
+    provides: Vec<String>,
     pub(super) files: BTreeMap<String, PathBuf>,
     remaining: usize,
 }
@@ -110,7 +111,14 @@ impl Package {
     }
 }
 
-pub(super) fn stage(source: &Path, name: &str, staging: &Path) -> Result<(Package, Value)> {
+pub(super) fn stage(
+    source: &Path,
+    name: &str,
+    staging: &Path,
+    marked: bool,
+    lua: bool,
+    active: &BTreeMap<String, Package>,
+) -> Result<(Package, Value)> {
     ensure!(
         !name.is_empty()
             && name.len() <= 128
@@ -128,10 +136,18 @@ pub(super) fn stage(source: &Path, name: &str, staging: &Path) -> Result<(Packag
             .prefix("package-")
             .tempdir_in(staging)?,
         files: BTreeMap::new(),
+        provides: Vec::new(),
         remaining: MAX_PACKAGE,
     };
     let path = package.copy(&root, Path::new("fxmanifest.lua"))?;
-    package.copy(&root, Path::new(".fxap"))?;
+    if marked {
+        package.copy(&root, Path::new(".fxap"))?;
+    } else {
+        ensure!(
+            lua && matches!(root.join(".fxap").symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound),
+            "unexpected protected marker"
+        );
+    }
     let metadata = manifest::read(&path)?;
     let mut serialized = BTreeMap::new();
     for (key, values) in metadata.all_entries() {
@@ -139,28 +155,84 @@ pub(super) fn stage(source: &Path, name: &str, staging: &Path) -> Result<(Packag
         ensure!(
             !matches!(
                 key.to_ascii_lowercase().as_str(),
-                "server_script"
-                    | "shared_script"
-                    | "server_only"
-                    | "file_set"
-                    | "provide"
-                    | "server_export"
-                    | "clr_disable_task_scheduler"
-            ),
+                "file_set" | "clr_disable_task_scheduler"
+            ) && (lua
+                || !matches!(
+                    key,
+                    "server_script" | "shared_script" | "server_only" | "server_export"
+                ))
+                && (!marked || key != "provide"),
             "unsupported server-side protected resource"
         );
-        let strings = values
+        let mut strings = values
             .iter()
             .map(|v| std::str::from_utf8(v))
             .collect::<Result<Vec<_>, _>>()?;
-        serialized.insert(key, strings);
+        if key == "server_script" && !marked {
+            strings.retain(|entry| !entry.ends_with(".js"));
+        }
+        if key == "provide" {
+            package.provides = strings.iter().map(|s| s.to_string()).collect();
+        }
+        if matches!(key, "dependency" | "dependencie") {
+            for entry in &mut strings {
+                if !entry.starts_with('/') && !active.contains_key(*entry) {
+                    let mut providers = active
+                        .iter()
+                        .filter(|(_, p)| p.provides.iter().any(|v| v == entry));
+                    if let Some((name, _)) = providers.next() {
+                        ensure!(providers.next().is_none(), "ambiguous Cfx dependency");
+                        *entry = name.as_str();
+                    }
+                }
+            }
+        }
+        if !strings.is_empty() {
+            serialized.insert(key, strings);
+        }
     }
     let mut count = 0usize;
-    for key in ["file", "client_script"] {
-        for entry in metadata.entries(key.as_bytes()) {
-            let glob = std::str::from_utf8(entry)?;
-            ensure!(!glob.starts_with('@'), "cross-resource protected file");
-            for file in manifest::file_paths(&root, glob)? {
+    let mut scripts = 0usize;
+    let mut public_files = BTreeSet::new();
+    for key in ["file", "client_script", "shared_script", "server_script"] {
+        let server = matches!(key, "shared_script" | "server_script");
+        for &glob in serialized.get(key).into_iter().flatten() {
+            if let Some(import) = glob.strip_prefix('@') {
+                ensure!(
+                    server && lua && import.ends_with(".lua") && !import.contains(['*', '?', '\\']),
+                    "unsupported import"
+                );
+                let (dependency, path) = import.split_once('/').context("missing import path")?;
+                let dep = active.get(dependency).context("inactive dependency")?;
+                let file = manifest::file_paths(dep.root.path(), path)?
+                    .pop()
+                    .context("missing file")?;
+                ensure!(
+                    regular(&dep.root.path().join(file))?.is_file(),
+                    "missing import"
+                );
+                scripts += 1;
+                continue;
+            }
+            let files = manifest::file_paths(&root, glob)?;
+            for file in files {
+                let normalized = file
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                if key == "server_script" {
+                    ensure!(
+                        (!marked || !public_files.contains(&normalized))
+                            && !normalized.starts_with("stream/"),
+                        "server script in client package"
+                    );
+                } else {
+                    public_files.insert(normalized);
+                }
+                if server {
+                    ensure!(file.extension().is_some_and(|v| v == "lua"), "expected Lua");
+                    scripts += 1;
+                }
                 count += 1;
                 ensure!(count <= 4096, "too many package files");
                 ensure!(
@@ -169,10 +241,25 @@ pub(super) fn stage(source: &Path, name: &str, staging: &Path) -> Result<(Packag
                         .is_some_and(|s| s.eq_ignore_ascii_case(".fxap")),
                     "private metadata in file set"
                 );
-                package.copy(&root, &file)?;
+                let target = package.copy(&root, &file)?;
+                if server {
+                    ensure!(
+                        regular(&target)?.len() <= crate::scripting::MAX_SOURCE_BYTES,
+                        "oversized Lua source"
+                    );
+                }
             }
         }
     }
+    ensure!(
+        !lua || (1..=128).contains(&scripts)
+            || (!marked
+                && scripts == 0
+                && !package.provides.is_empty()
+                && !serialized.contains_key("server_script")
+                && !serialized.contains_key("shared_script")),
+        "invalid Lua script count"
+    );
     if root.join("stream").try_exists()? {
         package.streams(&root, Path::new("stream"), 0)?;
     }
@@ -193,12 +280,96 @@ pub(super) fn stage(source: &Path, name: &str, staging: &Path) -> Result<(Packag
 mod tests {
     use super::*;
 
+    fn stage(source: &Path, name: &str, staging: &Path) -> Result<(Package, Value)> {
+        super::stage(source, name, staging, true, false, &BTreeMap::new())
+    }
+
     fn fixture(root: &Path, entries: &str) -> Result<()> {
         fs::write(root.join(".fxap"), b"invalid-test")?;
         fs::write(
             root.join("fxmanifest.lua"),
             format!("fx_version 'cerulean'\ngame 'gta5'\ndependency '/assetpacks'\n{entries}"),
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn licensed_lua_stages_shared_and_private_files_without_direct_downloads() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let scratch = tempfile::tempdir()?;
+        let root = source.path();
+        fixture(
+            root,
+            "shared_script 'shared.lua'\nserver_script 'server/*.lua'\nserver_export 'Check'",
+        )?;
+        fs::create_dir(root.join("server"))?;
+        fs::write(root.join("shared.lua"), b"\0private fixture")?;
+        fs::write(root.join("server/main.lua"), b"\xffbinary fixture")?;
+        assert!(stage(root, "unit", scratch.path()).is_err());
+        let (package, metadata) =
+            super::stage(root, "unit", scratch.path(), true, true, &BTreeMap::new())?;
+        assert_eq!(metadata["server_script"][0], "server/*.lua");
+        assert_eq!(metadata["shared_script"][0], "shared.lua");
+        assert_eq!(metadata["server_export"][0], "Check");
+        assert_eq!(package.files.len(), 1);
+        assert!(package.files.contains_key("resource.rpf"));
+        assert_eq!(
+            fs::read(package.root.path().join("shared.lua"))?,
+            b"\0private fixture"
+        );
+        assert_eq!(
+            fs::read(package.root.path().join("server/main.lua"))?,
+            b"\xffbinary fixture"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unmarked_library_can_publish_a_shared_import_also_loaded_by_its_server() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let scratch = tempfile::tempdir()?;
+        fs::write(
+            source.path().join("fxmanifest.lua"),
+            "file 'shared.lua'\nserver_script 'shared.lua'",
+        )?;
+        fs::write(source.path().join("shared.lua"), "return true")?;
+        let (_, metadata) = super::stage(
+            source.path(),
+            "library",
+            scratch.path(),
+            false,
+            true,
+            &BTreeMap::new(),
+        )?;
+        assert_eq!(metadata["server_script"], metadata["file"]);
+        Ok(())
+    }
+
+    #[test]
+    fn lua_staging_rejects_missing_imports_mixed_runtimes_and_server_file_overlap() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let scratch = tempfile::tempdir()?;
+        let root = source.path();
+        fs::write(root.join("private.lua"), b"return true")?;
+        fs::write(root.join("server.js"), b"")?;
+        for entries in [
+            "shared_script '@absent/init.lua'",
+            "server_script '../private.lua'",
+            "server_script 'server.js'",
+            "server_script 'missing.lua'",
+            "file '*.lua'\nserver_script 'private.lua'",
+            "client_script 'PRIVATE.lua'\nserver_script 'private.lua'",
+        ] {
+            fixture(root, entries)?;
+            assert!(
+                super::stage(root, "unit", scratch.path(), true, true, &BTreeMap::new()).is_err(),
+                "{entries}"
+            );
+            assert!(
+                super::stage(root, "unit", scratch.path(), false, true, &BTreeMap::new()).is_err()
+            );
+        }
+        assert_eq!(fs::read_dir(scratch.path())?.count(), 0);
         Ok(())
     }
 

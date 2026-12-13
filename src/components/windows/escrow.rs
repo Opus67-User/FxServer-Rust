@@ -169,19 +169,50 @@ struct Runtime {
     bridge: Bridge,
     packages: BTreeMap<String, assets::Package>,
     grants: BTreeMap<String, BTreeSet<(String, String)>>,
+    exports: bool,
 }
 
 impl Runtime {
+    fn start_exports(&mut self) -> Result<()> {
+        if self.exports {
+            return Ok(());
+        }
+        let dir = Path::new("assets/rust_escrow_exports");
+        fs::create_dir(dir)?;
+        fs::write(
+            dir.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_only 'yes'\nserver_script 'exports.lua'\n",
+        )?;
+        fs::write(dir.join("exports.lua"), include_bytes!("../exports.lua"))?;
+        let request = json!({"op":"start","name":"rust_escrow_exports","folder":"rust_escrow_exports",
+            "metadata":{"fx_version":["cerulean"],"game":["gta5"],"is_cfxv2":["true"],"server_only":["yes"],"server_script":["exports.lua"]}});
+        ensure!(
+            self.bridge.invoke(&request, &mut [])? == true,
+            "cannot start Cfx export adapter"
+        );
+        self.exports = true;
+        Ok(())
+    }
+
     fn dispatch(&mut self, input: Value) -> Result<(Value, Vec<u8>)> {
         let name = input["name"].as_str().unwrap_or_default();
         let token = input["token"].as_str().unwrap_or_default();
         match input["op"].as_str() {
             Some("start") => {
+                ensure!(name != "rust_escrow_exports", "reserved Cfx resource name");
+                if input["lua"] == true {
+                    self.start_exports()?;
+                }
                 let source = input["source"].as_str().context("missing directory")?;
                 ensure!(!self.packages.contains_key(name), "resource already active");
-                let Ok((package, metadata)) =
-                    assets::stage(Path::new(source), name, Path::new("assets"))
-                else {
+                let Ok((package, metadata)) = assets::stage(
+                    Path::new(source),
+                    name,
+                    Path::new("assets"),
+                    input["protected"] == true,
+                    input["lua"] == true,
+                    &self.packages,
+                ) else {
                     return Ok((json!({"error": "staging"}), Vec::new()));
                 };
                 let start = json!({"op": "start", "name": name, "metadata": metadata, "folder": package.folder()?});
@@ -190,6 +221,14 @@ impl Runtime {
                     self.packages.insert(name.into(), package);
                 }
                 Ok((ok, Vec::new()))
+            }
+            Some("tick") => Ok((self.bridge.invoke(&input, &mut [])?, Vec::new())),
+            Some("export") => {
+                ensure!(
+                    self.exports && self.packages.contains_key(name),
+                    "inactive Cfx export"
+                );
+                Ok((self.bridge.invoke(&input, &mut [])?, Vec::new()))
             }
             Some("stop") => {
                 let ok = self.bridge.invoke(&input, &mut [])?;
@@ -288,6 +327,7 @@ pub(crate) fn worker() -> Result<()> {
         bridge,
         packages: BTreeMap::new(),
         grants: BTreeMap::new(),
+        exports: false,
     };
     loop {
         let data = read_packet(&mut input, 8 * 1024 * 1024)?;

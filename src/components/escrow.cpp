@@ -2,6 +2,7 @@
 
 #include <GameServer.h>
 #include <ResourceManager.h>
+#include <ResourceEventComponent.h>
 #include <ClientHttpHandler.h>
 #include <KeyedRateLimiter.h>
 #include <OptionParser.h>
@@ -112,6 +113,22 @@ using Send = void (*)(void*, const uint8_t*, size_t);
 using Activate = bool (*)(void*);
 using Registry = fx::ClientMethodRegistry;
 
+struct ScriptLoad {
+    bool created = false;
+    bool failed = false;
+};
+
+thread_local ScriptLoad* loading = nullptr;
+
+void observeScriptLoad(ConsoleChannel, const char* line) {
+    if (!loading || !line) return;
+    std::string_view text(line);
+    if (text.find("Creating script environments for ") != std::string_view::npos) loading->created = true;
+    if (text.find("Failed to load script ") != std::string_view::npos ||
+        text.find("Error loading script ") != std::string_view::npos ||
+        text.find("SCRIPT ERROR:") != std::string_view::npos) loading->failed = true;
+}
+
 class Manifest final : public fx::ResourceMetaDataLoader {
     json entries;
 
@@ -157,6 +174,29 @@ class ResourceHost final : public fx::ServerInstanceBase {
     fwRefContainer<Registry> methods = new Registry();
     fwRefContainer<fx::ClientRegistry> clients = new fx::ClientRegistry();
     fwRefContainer<fx::ResourceManager> manager;
+    std::string exportResult;
+    bool calling = false;
+
+    json callExport(const json& input) {
+        const auto name = input.at("name").get<std::string>();
+        const auto method = input.at("method").get<std::string>();
+        const auto args = input.at("args").get<std::vector<uint8_t>>();
+        auto resource = manager->GetResource(name, false);
+        if (!resource.GetRef() || resource->GetState() != fx::ResourceState::Started || calling) return nullptr;
+        auto events = manager->GetComponent<fx::ResourceEventManagerComponent>();
+        exportResult.clear();
+        calling = true;
+        try {
+            events->TriggerEvent2("__rust_host_call", std::nullopt, name, method,
+                std::string(args.begin(), args.end()), input.at("count").get<uint32_t>());
+        } catch (...) {
+            calling = false;
+            throw;
+        }
+        calling = false;
+        if (exportResult.empty()) return nullptr;
+        return std::vector<uint8_t>(exportResult.begin(), exportResult.end());
+    }
 
     template<typename T>
     bool attached() {
@@ -229,16 +269,32 @@ class ResourceHost final : public fx::ServerInstanceBase {
         return true;
     }
 
-    bool start(const std::string& name, const json& input) {
+    json start(const std::string& name, const json& input) {
         if (manager->GetResource(name, false).GetRef()) return false;
         auto resource = manager->CreateResource(name, {});
         if (!resource.GetRef()) return false;
         auto metadata = resource->GetComponent<fx::ResourceMetaDataComponent>();
         metadata->SetMetaDataLoader(new Manifest(input.at("metadata")));
         std::string error;
-        if (resource->LoadFrom(root + "/assets/" + input.at("folder").get<std::string>(), &error) &&
-            resource->Start() && resource->GetState() == fx::ResourceState::Started) return true;
+        const auto& entries = input.at("metadata");
+        const bool scripts = entries.contains("server_script") || entries.contains("shared_script");
+        ScriptLoad status;
+        bool started = false;
+        if (resource->LoadFrom(root + "/assets/" + input.at("folder").get<std::string>(), &error)) {
+            loading = &status;
+            try {
+                started = resource->Start() && resource->GetState() == fx::ResourceState::Started;
+            } catch (...) {
+                loading = nullptr;
+                manager->RemoveResource(resource);
+                throw;
+            }
+            loading = nullptr;
+        }
+        if (started && (!scripts || (status.created && !status.failed))) return true;
+        if (started) resource->Stop();
         manager->RemoveResource(resource);
+        if (started) return json{{"error", status.failed ? "script" : "runtime"}};
         return false;
     }
 
@@ -298,11 +354,28 @@ public:
             !attached<fx::ResourceManager>() || !OnInitialConfiguration()) return false;
         manager = GetComponent<fx::ResourceManager>();
         manager->MakeCurrent();
+        auto variables = context->GetVariableManager();
+        for (const char* name : {"sv_licenseKey", "sv_licenseKeyToken"}) {
+            variables->AddEntryFlags(name, ConVar_ScriptRestricted);
+            if (!(variables->GetEntryFlags(name) & ConVar_ScriptRestricted)) return false;
+        }
+        console::CoreAddPrintListener(observeScriptLoad);
+        auto events = manager->GetComponent<fx::ResourceEventManagerComponent>();
+        events->OnTriggerEvent.Connect([this](const std::string& event, const std::string& payload, const std::string&, bool*) {
+            if (calling && event == "__rust_host_return" && payload.size() <= 1024 * 1024 && exportResult.empty()) {
+                exportResult = payload;
+            }
+        });
         return adapter->HasSettled() && methods->GetHandler("initConnect") && methods->GetHandler("getConfiguration");
     }
 
     json invoke(const json& input, uint8_t* bytes, size_t length) {
         const auto op = input.at("op").get<std::string>();
+        if (op == "export") return callExport(input);
+        if (op == "tick") {
+            manager->Tick();
+            return true;
+        }
         if (op == "info") {
             json vars = json::object();
             auto context = GetComponent<console::Context>();

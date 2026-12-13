@@ -571,6 +571,7 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     profile_token: PlayersToken,
     pub(crate) local_game: bool,
+    pub(crate) escrow_lua_resources: HashSet<String>,
     pub(crate) local_builtin_resources: bool,
     pub(crate) local_voice: bool,
     pub(crate) local_onesync: bool,
@@ -657,6 +658,7 @@ impl Default for ServerConfig {
             rcon_password: PlayersToken::default(),
             profile_token: PlayersToken::default(),
             local_game: false,
+            escrow_lua_resources: HashSet::new(),
             local_builtin_resources: true,
             local_voice: false,
             local_onesync: false,
