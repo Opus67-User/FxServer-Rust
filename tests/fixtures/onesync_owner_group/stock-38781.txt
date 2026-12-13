@@ -1,0 +1,7 @@
+CHECK|initial|4|1|1
+CHECK|second|4|2|1
+CHECK|stale|4|2|1
+CHECK|third|4|3|1
+CHECK|final|4|4|1
+CHECK|survivor|3|1|1
+CHECK|done

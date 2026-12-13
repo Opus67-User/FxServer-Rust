@@ -220,6 +220,8 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Network events and OneSync
 
+- [x] Preserve the owner notification after early sync. Compare repeated object control, four admitted peers, stale transfer attempts and linked train disconnects. [Handoff evidence](docs/onesync-control.md#handoff-under-repeated-control-requests)
+
 - [x] Compare live creates, updates and removals with stock in [ARQ](docs/onesync-wire.md#local-arq-recovery) and NAK modes under the same loss schedule and verify the surviving client's entity state. [Acknowledgment evidence](docs/onesync-wire.md#local-nak-recovery) [Paired evidence](docs/onesync-control.md)
 - [x] Compare attachment-relative colshape positions and enter/leave events on moving attached entities, then repeat after detach and deletion. [Colshape observations](docs/native-compatibility.md#live-colshape-events) [Paired evidence](docs/onesync-control.md)
 - [x] Repeat the two-client type-8 pickup placement comparison against
