@@ -3,7 +3,8 @@ FxServer-Rust • Windows x64 • 0.1.0 preview 6
 Extract the entire ZIP into a new writable directory. Use one launcher at a time.
 No Rust, Cargo, Visual Studio or separate Node installation is needed for this preset.
 Use Windows 11 x64 with the built-in curl.exe and tar.exe.
-Both launchers use portable-setup.exe and require no PowerShell scripts.
+Both launchers use portable-setup.exe. The optional WMIC installer uses the
+built-in Windows PowerShell.
 
 RUN.CMD
   Double-click run.cmd. Allow the first start to download the pinned FiveM
@@ -21,6 +22,10 @@ TXADMIN.CMD
   downloads the official Windows artifact 38781 from Cfx.re and verifies it.
   The dashboard host runs in txRuntime and starts the Rust server as its
   FXServer.exe child. No existing FXServer installation is modified.
+  If WMIC is missing, setup downloads and verifies Microsoft's WMIC package.
+  Windows may ask for administrator approval to install the executable and
+  register the WMI aliases used by txAdmin process statistics. If setup is
+  interrupted, txAdmin still starts. Use portable-setup.exe wmic to retry.
   Open http://127.0.0.1:40120 on this PC. Use the private PIN in your console
   to create your own admin. Start the server from the panel after registration.
   Keep txData private. If you move the folder, update the server data path

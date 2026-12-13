@@ -261,7 +261,18 @@ The panel validates HTTP health separately. The monitor reports joins and
 drops with numeric session IDs, names and empty identifier and hardware
 token lists. Player administration, bans,
 resource controls, in-game menus and HTTP intercom are not implemented.
-Windows without WMIC can report unavailable process statistics.
+On Windows, the launcher checks the standard WMIC installation before
+starting txAdmin. If WMIC is missing, it downloads and verifies the
+[Microsoft WMIC compatibility package](https://support.microsoft.com/en-us/servicing/os/windows/docs/2025/09/windows-management-instrumentation-command-line-wmic-removal-from-windows).
+Windows may request administrator approval to install WMIC and register the
+aliases used for process statistics. The dashboard can still start if
+installation is declined or fails. Run `portable-setup.exe wmic` to retry the
+installation independently.
+
+On 2026-12-13, the installer downloaded and installed the pinned package on
+Windows 11 Pro with WMIC absent. The installed `PROCESS` alias returned the
+live Rust server's PID, parent PID and working set. The `OS` alias returned
+the Windows caption, and a second run skipped the download and installation.
 
 To package from a clean checkout, run PowerShell 7 with the MSVC Rust
 toolchain and the x64 Visual Studio runtime redistributable installed.
