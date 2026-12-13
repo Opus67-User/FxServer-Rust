@@ -281,8 +281,15 @@ impl OneSync {
         codec::encode_acks(batch.frame, &batch.acks, self.extended_ids)
     }
 
-    pub(super) fn read_game_event<'a>(&self, body: &'a [u8]) -> Option<GameEvent<'a>> {
-        GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)
+    pub(super) fn read_game_event<'a>(&self, sender: u16, body: &'a [u8]) -> Option<GameEvent<'a>> {
+        let mut event = GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)?;
+        event.resolve_targets(|id| {
+            if !self.game_event_in_scope(sender, id) {
+                return None;
+            }
+            self.replication.player_entity_id(id)
+        });
+        Some(event)
     }
 
     pub(super) fn allows_scene_event(&mut self, sender: u16, event: &GameEvent<'_>) -> bool {

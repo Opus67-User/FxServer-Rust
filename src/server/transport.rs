@@ -874,7 +874,7 @@ impl GameHost {
         let Some(onesync) = &mut self.onesync else {
             return;
         };
-        let Some(event) = onesync.read_game_event(body) else {
+        let Some(event) = onesync.read_game_event(source, body) else {
             return;
         };
         let config = self
@@ -1809,6 +1809,7 @@ mod tests {
     mod entity_release;
     mod heli_health;
     mod remote_scene;
+    mod rpc_inventory;
     mod vehicle_lights;
 
     #[test]

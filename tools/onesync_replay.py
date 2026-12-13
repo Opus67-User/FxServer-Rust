@@ -12,6 +12,7 @@ from itertools import zip_longest
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 CASES = (
+    ("rpc_inventory", "rpc_inventory", "RPC_INVENTORY", "drives_rpc_inventory_comparison"),
     ("onesync-entity-creation", "entity_create_probe", "ENTITY_CREATION", "drives_entity_creation_comparison_peer"),
     ("onesync-entity-release", "release_probe", "ENTITY_RELEASE", "drives_entity_release_comparison_peer"),
     ("entity-attachment-query", "entity_attachment_probe", "ENTITY_ATTACHMENT", "drives_entity_attachment_comparison_peer"),
@@ -95,12 +96,22 @@ sv_replaceExeToSwitchBuilds = "true"
                 raise RuntimeError(peer.stdout[-1000:] + log.read_text(errors="replace")[-500:])
         finally:
             server.terminate()
-    trace = peer.stdout if variable in ("ARRAY", "GAME_EVENT_POLICY") else log.read_text(encoding="utf-8")
+    trace = peer.stdout if variable in ("ARRAY", "GAME_EVENT_POLICY", "RPC_INVENTORY") else log.read_text(encoding="utf-8")
     actual = [line[line.index(marker):] for line in trace.splitlines() if marker in line]
+    differences = 0
     for index, (want, got) in enumerate(zip_longest(expected, actual), 1):
+        if variable == "RPC_INVENTORY" and want and "|RemoveBlip|" in want:
+            if not want.endswith("|ffffffff") or got != want[:-8] + "02000000":
+                raise RuntimeError(f"unexpected RemoveBlip comparison {want!r}, {got!r}")
+            differences += 1
+            continue
         if want != got:
             raise RuntimeError(f"line {index} expected {want!r}, got {got!r}")
-    return len(actual)
+    if variable == "RPC_INVENTORY":
+        if len(actual) != 156 or differences != 2:
+            raise RuntimeError("expected named and hash coverage of all 78 RPC entries")
+        print(f"RPC {width} bits: 2 intentional RemoveBlip differences verified")
+    return len(actual) - differences
 
 
 def main():
