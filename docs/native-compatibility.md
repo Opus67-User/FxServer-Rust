@@ -736,6 +736,13 @@ settings. Run `cargo test --locked --test native_startup delivers_outbound_http_
 
 ## Resource-scoped HTTP handlers
 
+The Windows 38781 follow-up sent four HTTP/1.1 GETs to a Lua handler
+with `Content-Type: text/plain` and a single value `v` under `X-MixTest`,
+`X-MIXTEST`, `x-mixtest` and `x-MixTEST` in turn. All returned 200. Stock
+preserved both header names as sent. Looking up `x-mixtest` returned
+`v` only on the third request. Rust exposed lowercase keys in all four
+requests and returned `v` every time. HTTP/1.1 key spelling remains open.
+
 `SetHttpHandler` registers a Lua function under the active resource's URL
 prefix. The callback receives the request method, resource-relative path
 and query, peer address, headers, and body and cancellation hooks.
@@ -1319,8 +1326,30 @@ UDP datagram and filters control characters and delimiters from fields.
 Run `cargo test --locked udp_status` for the connected-player, limit and
 local startup checks. The loopback test enables the handler through the
 running console and distinguishes published server info from internal
-convars. The wire layout and flags follow the pinned source. A Windows
-FXServer 38781 executable comparison and authenticated RCON remain open.
+convars. The Windows 38781 comparison used capacity 8, `sets fixture_test pass`
+and the ignored `drives_public_status_comparison_peer` test with its
+`FX_ADMIN_TCP`, `FX_ADMIN_UDP` and `FX_ADMIN_STEPS` settings. Query with
+four FF bytes followed by `getstatus sample` before joining, after the
+test writes `joined`, and after disabling the player list. Create `drop`
+to disconnect. All three snapshots matched on framing, capacity, count
+(0, 1, 1), published marker and the presence of `0 0 "Administration Probe"`
+only in the second snapshot. This is a local ENet peer. Stock publishes
+additional variables including registration metadata that Rust withholds.
+
+On loopback, configure `set rcon_password` privately in the startup CFG.
+RCON transmits cleartext over UDP and grants console authority. It is
+disabled by default. Rust also accepts a live terminal change and stores
+only the digest. The Lua and public convar APIs cannot retrieve it.
+Prefix `rcon <password> fixturecheck hello` with the same four FF bytes.
+Register a restricted command which prints `CHECK|rcon|`, the numeric
+source, a pipe and the first argument. Five replies matched 38781 byte
+for byte, including the `print ` prefix and final newline. They covered
+disabled RCON, an invalid password, `hello` without and `hi` with a
+trailing newline (both source 0), and an unknown command. Rust also
+captures ACL output, but the stock server has a different default ACL.
+Rust limits packets to 4096 bytes and rate limits unsuccessful requests
+even from configured proxies. Run `cargo test --locked routes_authenticated_loopback_rcon`
+for both the standalone listener and the game socket.
 [Stock handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/include/outofbandhandlers/GetStatusOutOfBand.h)
 
 ### Per-address TCP connection limit
@@ -1346,8 +1375,26 @@ the proxy rule. Both paths retain the local session-token check.
 Run `cargo test --locked --test native_startup serves_client_configuration_and_archive_for_a_local_session`.
 The local process test changes the proxy configuration during a session,
 checks the stream bytes, verifies the archive exception, and confirms that
-a forwarded header does not replace the connection's peer address. The
-stock executable comparison remains open.
+a forwarded header does not replace the connection's peer address.
+
+Windows 38781 and Rust returned the same eight status codes and lengths.
+Set the proxy range to `127.0.0.2/32` before startup, enable proxy-only
+delivery and serve a client script and a 1900-byte `stream/local_top.ytd`.
+Use separate LAN sessions for a direct connection from 127.0.0.1 and a
+forwarder connecting from 127.0.0.2. Complete `initConnect` and
+`getConfiguration` from the corresponding address before requesting the
+two files with that session's token. Repeat with `X-Forwarded-For: 10.1.2.3`.
+
+| Request | Direct | Proxy |
+| --- | --- | --- |
+| Stream, either header case | 403, 54-byte host denial | 200, 1900 bytes |
+| Archive, either header case | 200, 8192 bytes | 200, 8192 bytes |
+
+This verifies the policy only. The stock download bytes differed from the
+source stream and the advertised archive digest. Rust served the advertised
+bytes. Stock also served the archive without a token from the admitted
+address. Rust keeps its token and address checks, including at the proxy.
+Forwarding only the file request from a different address fails in Rust.
 [Stock file handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/FilesHttpHandler.cpp)
 
 ### Convar change listeners

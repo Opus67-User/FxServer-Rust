@@ -3,6 +3,11 @@
 Completed milestones and available Lua bindings for Windows FXServer 38781.
 See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compatibility.md).
 
+## Local listeners and resource delivery
+
+- [x] Compare the local UDP `getstatus` reply against stock and add authenticated RCON alongside `getinfo`. Compare returned player/status fields, disabled RCON, an authorized read-only command and its console output. [Local UDP status checks](docs/native-compatibility.md#loopback-udp-status) · [Stock game server](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp)
+- [x] Compare the implemented `sv_httpFileServerProxyOnly` rule against stock. Run a direct client and a configured proxy against a stream file and `resource.rpf`, including the archive exception. [Local download policy checks](docs/native-compatibility.md#proxy-only-resource-downloads) · [Stock download handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/FilesHttpHandler.cpp)
+
 ## Resource hosts, built-ins and persistence
 
 - [x] Extend the [opt-in Node host](docs/node-runtime.md) beyond the [stock fixtures](docs/node-runtime.md#stock-windows-38781-comparison) for conditional resolution, ESM, binary values, native dispatch and asynchronous callbacks. Extend the [local SQL checks](docs/local-mysql.md) to additional transaction and restart scenarios beyond the [SQL value checks](docs/local-mysql.md#sql-values-on-windows), and compare event and export behavior with 38781. [Host checks](docs/runtime-verification.md#integrated-runtime-follow-up) [Node results](docs/resource-host-comparison.md#node-modules-and-callbacks) and [Transactions and framework results](docs/resource-host-comparison.md#sql-and-frameworks)

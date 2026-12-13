@@ -208,6 +208,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     }
 
     let (command_tx, commands) = read_resource_console()?;
+    let discovery = discovery.with_console(command_tx.clone(), state.clone());
     let (output_tx, output_rx) = mpsc::channel(32);
     let game_shutdown = shutdown.subscribe();
     let network_watchdog = Arc::clone(&watchdog);

@@ -666,6 +666,65 @@ fn caps_tcp_connections_by_source_across_listeners() -> Result<()> {
 }
 
 #[test]
+fn routes_authenticated_loopback_rcon_to_the_console_on_both_udp_paths() -> Result<()> {
+    for local_game in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let probe = root.join("resources/probe");
+        fs::create_dir_all(&probe)?;
+        fs::write(
+            probe.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\n",
+        )?;
+        fs::write(
+            probe.join("probe.lua"),
+            "RegisterCommand('fixturecheck',function(src,args) print('CHECK|rcon|'..src..'|'..args[1]..'|'..GetConvar('rcon_password','hidden')) end,true)",
+        )?;
+        fs::write(
+            root.join("server.toml"),
+            format!("bind = '127.0.0.1:0'\nlocal_game = {local_game}\n"),
+        )?;
+        fs::write(
+            root.join("server.cfg"),
+            "set rcon_password local-test-only\nensure probe\n",
+        )?;
+        let mut server = Server::launch(root, &["server.toml", "+exec", "server.cfg"])?;
+        let log = server.wait_for(root, "UDP discovery listening on ")?;
+        let address = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_read_timeout(Some(TIMEOUT))?;
+        socket.connect(address)?;
+        let query = |line: &str| -> Result<String> {
+            socket.send(&[b"\xff\xff\xff\xffrcon ", line.as_bytes()].concat())?;
+            let mut packet = [0; 4096];
+            let len = socket.recv(&mut packet)?;
+            let reply = packet[..len]
+                .strip_prefix(b"\xff\xff\xff\xffprint ")
+                .context("invalid RCON framing")?;
+            Ok(std::str::from_utf8(reply)?.to_owned())
+        };
+        assert_eq!(query("wrong fixturecheck denied")?, "Invalid password.\n");
+        assert_eq!(
+            query("local-test-only fixturecheck hello\n")?,
+            "CHECK|rcon|0|hello|hidden\n"
+        );
+        assert_eq!(
+            query("local-test-only unknown_fixture")?,
+            "No such command unknown_fixture.\n"
+        );
+        server.send("set rcon_password \"\"; fixturecheck disabled")?;
+        let log = server.wait_for(root, "CHECK|rcon|0|disabled|hidden")?;
+        assert!(!log.contains("local-test-only"));
+        assert!(!log.contains("CHECK|rcon|0|denied"));
+        assert_eq!(
+            query("local-test-only fixturecheck hello")?,
+            "The server must set rcon_password to be able to use this command.\n"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn enables_udp_status_live_without_exposing_private_convars() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
