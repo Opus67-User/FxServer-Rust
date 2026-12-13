@@ -175,15 +175,38 @@ network_probe_rate
 Both override sessions matched all 12 baseline records. The first
 reported zero accepted events after five seconds. A fresh run reported
 ten. Both rosters still contained two players at measurement time.
-The fixture has no client marker for dispatch of the 540 sends, so
-the first count alone cannot identify where delivery stopped. Repeat
-with sender instrumentation before claiming reliable override behavior.
+Those historical captures lacked dispatch markers. The zero count
+alone cannot identify where delivery stopped.
+
+### Reliable event limits after initialization
+
+The updated client logs `NETWORK-SENDER|begin|540` before the loop and
+`NETWORK-SENDER|queued|540` after the last local call. These markers
+verify local dispatch. Server acceptance is measured separately. On a fresh Windows 38781 session
+with two GTA V Legacy 3889 clients, fixed slots and NAK, both markers
+appeared. Entering the four settings above **after** the baseline left
+the original limits in place. The sender disconnected for reliable
+network event overflow. The observer stayed connected and the resource
+reported 200 accepted events. The [pinned server handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/ServerEventPacketHandler.cpp)
+initializes the three reliable event limiters once. Rust now records
+those limits on first use per game host and accounts for each peer
+separately. The latent path remains separate.
+
+Both Rust trials logged both sender markers, matched the 12 baseline
+records and dropped only the sender with the same reason. The roster
+fell to one on all three servers. During concurrent replay work the first
+Rust run counted 202 accepted calls. A fresh repeat counted 200 and
+matched all 14 records. The comparator still rejects 202. The configured
+50 events per second can replenish one token every 20 ms, but without
+per-packet arrival times the cause of the two extra callbacks is unknown.
+The earlier zero and ten counts were recorded before this fix.
 
 Check one UTF-8 server log per run with the following commands.
 
 ```sh
 python -B tools/onesync_delivery.py network-default default.log
-python -B tools/onesync_delivery.py network-soft override.log
+python -B tools/onesync_delivery.py network-default late-override.log
+python -B tools/onesync_delivery.py network-soft historical-soft.log
 ```
 
 The checker compares the network baseline as a multiset and the burst

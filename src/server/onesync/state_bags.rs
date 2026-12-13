@@ -232,9 +232,14 @@ impl Bags {
         });
     }
 
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn updates(
         &self,
         sent: &mut SentBags,
+        player_revision_limit: u64,
         visible: impl Fn(BagId) -> bool,
     ) -> Vec<BagUpdate> {
         sent.0
@@ -244,12 +249,18 @@ impl Bags {
             if !visible(id) {
                 continue;
             }
-            let known = sent.0.get(&id);
+            let mut known = sent.0.get_mut(&id);
             for (key, entry) in bag {
                 let Some((revision, data)) = &entry.replicated else {
                     continue;
                 };
-                let previous = known.and_then(|bag| bag.get(key));
+                if matches!(id, BagId::Player(_)) && *revision > player_revision_limit {
+                    if let Some(keys) = known.as_deref_mut() {
+                        keys.remove(key);
+                    }
+                    continue;
+                }
+                let previous = known.as_deref().and_then(|bag| bag.get(key));
                 let deleted = data == &[0xc0];
                 if previous == Some(revision) || (deleted && previous.is_none()) {
                     continue;
@@ -284,6 +295,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fixed_slot_initial_delivery_does_not_pin_deleted_player_keys() {
+        let mut bags = Bags::default();
+        let mut sent = SentBags::default();
+        let id = BagId::Player(1);
+        assert!(bags.set(id, b"temporary", &[1], true));
+        let initial = bags.revision();
+        bags.updates(&mut sent, initial, |_| true)
+            .pop()
+            .unwrap()
+            .mark_sent(&mut sent);
+        assert!(bags.set(id, b"temporary", &[0xc0], true));
+        assert!(bags.updates(&mut sent, initial, |_| true).is_empty());
+        bags.reap_deletions([&sent].into_iter());
+        assert_eq!(bags.keys, 0);
+        assert_eq!(bags.bytes, 0);
+    }
+
+    #[test]
     fn reclaims_replicated_deletions_after_the_last_recipient_is_updated() {
         let mut bags = Bags::default();
         let mut first = SentBags::default();
@@ -294,18 +323,18 @@ mod tests {
             let key = key.as_bytes();
             assert!(bags.set(BagId::Global, key, &[0xc3], true));
             for sent in [&mut first, &mut second] {
-                let mut updates = bags.updates(sent, |_| true);
+                let mut updates = bags.updates(sent, u64::MAX, |_| true);
                 assert_eq!(updates.len(), 1);
                 updates.pop().unwrap().mark_sent(sent);
             }
             assert!(bags.set(BagId::Global, key, &[0xc0], true));
-            assert!(bags.updates(&mut fresh, |_| true).is_empty());
-            let update = bags.updates(&mut first, |_| true).pop().unwrap();
+            assert!(bags.updates(&mut fresh, u64::MAX, |_| true).is_empty());
+            let update = bags.updates(&mut first, u64::MAX, |_| true).pop().unwrap();
             assert_eq!(update.payload.last(), Some(&0xc0));
             update.mark_sent(&mut first);
             bags.reap_deletions([&first, &second].into_iter());
             assert_eq!(bags.keys, 1);
-            let update = bags.updates(&mut second, |_| true).pop().unwrap();
+            let update = bags.updates(&mut second, u64::MAX, |_| true).pop().unwrap();
             assert_eq!(update.payload.last(), Some(&0xc0));
             update.mark_sent(&mut second);
             bags.reap_deletions([&first, &second].into_iter());
@@ -327,7 +356,10 @@ mod tests {
         assert!(bags.keys(BagId::Global).is_empty());
         assert_eq!(bags.keys, 0);
         assert_eq!(bags.bytes, 0);
-        assert!(bags.updates(&mut SentBags::default(), |_| true).is_empty());
+        assert!(
+            bags.updates(&mut SentBags::default(), u64::MAX, |_| true)
+                .is_empty()
+        );
         assert!(bags.set(BagId::Global, b"still-available", &[0xc3], true));
     }
 }

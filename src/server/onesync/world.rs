@@ -133,6 +133,7 @@ pub(super) enum EntityAdmissionError {
 #[derive(Default)]
 struct Player {
     generation: u64,
+    initial_bag_revision: u64,
     bucket: i32,
     ped: Option<u16>,
     focus: Option<[f32; 2]>,
@@ -740,9 +741,15 @@ impl World {
     pub(super) fn state_bag_updates(
         &self,
         sent: &mut SentBags,
+        initial_player_bags_for: Option<u16>,
         visible: impl Fn(BagId) -> bool,
     ) -> Vec<BagUpdate> {
-        self.bags.updates(sent, visible)
+        let limit = initial_player_bags_for.map_or(u64::MAX, |id| {
+            self.players
+                .get(&id)
+                .map_or(0, |player| player.initial_bag_revision)
+        });
+        self.bags.updates(sent, limit, visible)
     }
 
     fn has_bag(&self, id: BagId) -> bool {
@@ -818,9 +825,11 @@ impl ScriptWorld {
     pub(super) fn add_player(&self, id: u16) {
         let mut world = self.read();
         let generation = world.next_player_generation;
+        let initial_bag_revision = world.bags.revision();
         if let std::collections::btree_map::Entry::Vacant(entry) = world.players.entry(id) {
             entry.insert(Player {
                 generation,
+                initial_bag_revision,
                 ..Player::default()
             });
             world.next_player_generation += 1;
