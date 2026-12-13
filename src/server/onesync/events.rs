@@ -2,7 +2,7 @@ mod gameplay;
 mod particles;
 mod scene;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::{config::StartupState, hash::rage_hash};
 
@@ -300,6 +300,19 @@ impl<'a> GameEvent<'a> {
     }
 }
 
+#[derive(Default)]
+struct Scalar(f32);
+
+impl Serialize for Scalar {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0.fract() == 0.0 {
+            serializer.serialize_i64(self.0 as i64)
+        } else {
+            serializer.serialize_f32(self.0)
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClearPedTasks {
@@ -470,6 +483,28 @@ impl VehicleControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn particle_callback_preserves_integral_lua_values() {
+        for width in [13, 16] {
+            for (byte, scale, opacity) in [(0, 0, -1), (255, 10, 1)] {
+                let mut wire = vec![1, 7, 0];
+                wire.extend(rage_hash(PARTICLES.bytes()).to_le_bytes());
+                wire.extend([1, 0, 0]);
+                wire.extend([byte; 48]);
+                let event = GameEvent::read(&wire, width, 3889).unwrap();
+                let (name, data) = event.lua_callback(42).unwrap();
+                assert_eq!(name, b"ptFxEvent");
+                let (_, values): (String, serde_json::Value) =
+                    rmp_serde::from_slice(&data).unwrap();
+                assert_eq!(values["scale"].as_i64(), Some(scale));
+                assert_eq!(values["f100"].as_i64(), Some(opacity));
+                if byte == 0 {
+                    assert_eq!(values["rotX"].as_i64(), Some(0));
+                }
+            }
+        }
+    }
 
     #[test]
     fn gameplay_callbacks_require_complete_fixed_and_optional_fields() {
