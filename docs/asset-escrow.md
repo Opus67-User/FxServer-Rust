@@ -1,7 +1,7 @@
 # Asset Escrow on the local Rust server
 
 The optional Windows x64 bridge uses the original Cfx components to
-authenticate the server, check protected client resources, admit signed
+authenticate the server, run trusted Lua resources, check client assets, admit signed
 FiveM clients and serve their files. The Rust host owns the game, HTTP,
 UDP, sessions and OneSync. It starts a second copy of the Rust executable
 as an isolated resource worker. Neither process launches the stock
@@ -101,6 +101,54 @@ spaces with underscores because the client rejected an unescaped space
 in a resource URI. The server keeps the original name for lifecycle
 commands. Avoid a second resource with the normalized name.
 
+## Trusted Lua resources
+
+Use a fresh build of both the bridge and host. Preview 8 only supports
+client assets. In the top level of the local TOML configuration above,
+opt in by exact resource name. Only list code you trust to run under your
+Windows account. The worker uses CfxLua and does not apply the Rust
+Lua VM's instruction and memory limits.
+
+```toml
+escrow_lua_resources = ["require", "ox_lib", "tuff-hud"]
+node_executable = 'D:\MyServer\node.exe'
+```
+
+Install cfxlua-require under the directory name `require` for direct
+file imports. Keep the HUD's original manifest and hidden marker.
+Use this order in the private CFG and launch with
+`--cfx-escrow server.toml +exec server.cfg`.
+
+```cfg
+ensure require
+ensure ox_lib
+ensure tuff-hud
+```
+
+Cfx loads the selected shared and server Lua scripts and runs their
+timers. The Rust host retains JavaScript execution for unprotected
+dependencies. A Rust Lua resource can synchronously call a worker
+export such as `exports['tuff-hud']:GetStress(1)`. The bridge carries
+MessagePack values. There is no callback forwarding, full player
+registry synchronization or general gameplay event delivery to CfxLua.
+
+Reproduce with a licensed local package and a dependency directory
+containing `cfxlua-require` and `ox_lib`. The verifier stages copies.
+
+```powershell
+python -B tools/verify_escrow.py $artifact $binary 'D:\MyResources\tuff-hud' --dictionary .\onesync-dictionary.bin --hud-dependencies 'D:\MyResources' 'D:\MyServer\node.exe'
+```
+
+With component sets 38781 and 38790, tuff-hud 2.1.0, ox_lib 3.43.2
+and cfxlua-require 1.0.2, both native and Rust callers obtained a
+number from the encrypted server export before and after a HUD restart.
+Both returned three arguments for a four-argument echo ending in nil,
+preserving the interior nil. The [fixtures](../tests/fixtures/escrow_lua)
+also checked shared initialization before server code, a timer, restricted
+convars and rejection of a broken script. The HUD excludes its shared
+Lua from encryption. Encrypted shared files and live HUD behavior remain
+unverified.
+
 ## Boundaries and failure behavior
 
 * All game endpoints must be loopback. LAN admission stays disabled.
@@ -111,9 +159,10 @@ commands. Avoid a second resource with the normalized name.
   `info.json` includes the Cfx-generated public `sv_licenseKeyToken`
   when the original component marks it as server info. The registration
   key remains private.
-* Only client assets with a local `fxmanifest.lua` are supported.
-  Protected server/shared scripts, cross-resource file imports, custom
-  file sets and resource providers are rejected. Each staged asset and
+* Packages require a local `fxmanifest.lua`. Server and shared Lua
+  require explicit opt-in. Imports must name Lua files from active
+  worker dependencies. Custom file sets, protected providers and
+  protected non-Lua server scripts are unsupported. Each staged asset and
   returned file is limited to 64 MiB. Input packages are limited to
   512 MiB. Staging refuses linked files, private markers in public
   file lists, nonlocal paths and duplicate stream names.
@@ -188,7 +237,7 @@ response. The worker runs the Cfx file filter before returning bytes.
 Stopping the resource revokes the file grants. Disconnecting releases
 the Cfx client. The Rust host closes its listeners if the worker exits.
 
-## Observed results
+## Preview 8 client asset results
 
 Local Windows x64, 2026-12-13. Both component sets ran with the same
 Rust host and a valid entitlement for the unchanged `fat cop ped`
