@@ -307,7 +307,15 @@ impl ScriptRuntime {
                 .resources
                 .borrow()
                 .iter()
-                .filter_map(|resource| scheduler::next_deadline(&resource._lua))
+                .filter_map(|resource| {
+                    let lua = scheduler::next_deadline(&resource._lua);
+                    let managed = resource
+                        .managed
+                        .borrow()
+                        .as_ref()
+                        .and_then(super::managed::Host::deadline);
+                    lua.into_iter().chain(managed).min()
+                })
                 .chain(
                     (self.registry.world.is_some() && self.registry.shapes.borrow().has_shapes())
                         .then_some(self.next_colshape_tick),

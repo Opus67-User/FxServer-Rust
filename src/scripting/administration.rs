@@ -358,7 +358,7 @@ impl Administration {
         }
         if matches!(
             input.name.as_str(),
-            "txaevent" | "txareportresources" | "txasetdebugmode"
+            "txaevent" | "txainitialdata" | "txareportresources" | "txasetdebugmode"
         ) && (source != 0 || caller.is_some())
         {
             return;

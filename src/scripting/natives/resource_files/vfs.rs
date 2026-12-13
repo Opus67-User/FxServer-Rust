@@ -80,9 +80,7 @@ impl MountedFile {
         position: Option<u32>,
         bytes: &[u8],
     ) -> Option<u64> {
-        if self.writer.is_none() {
-            return None;
-        }
+        self.writer.as_ref()?;
         let mut file = OpenOptions::new()
             .write(true)
             .open(self.path(resources)?)
