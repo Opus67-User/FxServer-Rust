@@ -23,7 +23,6 @@ use crate::{
     hash::rage_hash,
 };
 
-#[derive(Clone)]
 struct StatusRoutes {
     startup: SharedStartupState,
     peer_blocks: PeerBlocks,
@@ -276,10 +275,12 @@ pub(super) fn router(
             "/perf",
             any(
                 move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
-                      Extension(local): Extension<SocketAddr>,
+                      Extension(endpoint): Extension<Arc<super::HttpEndpoint>>,
                       headers: HeaderMap| {
                     let state = state_for_perf.clone();
-                    async move { crate::metrics::serve(&state, peer.ip(), local.ip(), &headers) }
+                    async move {
+                        crate::metrics::serve(&state, peer.ip(), endpoint.local.ip(), &headers)
+                    }
                 },
             ),
         )
@@ -288,11 +289,11 @@ pub(super) fn router(
             any(move |uri: Uri| async move { profile_data(&profile, &uri) }),
         )
         .fallback(stock_status)
-        .with_state(StatusRoutes {
+        .with_state(Arc::new(StatusRoutes {
             startup: state.clone(),
             peer_blocks,
             responses: receiver,
-        });
+        }));
     let status_revision = StartupState::read(&state).status_revision();
     let publisher = ResourceStatusPublisher {
         responses,
@@ -342,7 +343,7 @@ fn server_root(state: &SharedStartupState) -> Response {
     Body::from(json!({"version": version}).to_string()).into_response()
 }
 
-async fn stock_status(State(routes): State<StatusRoutes>, request: Request) -> Response {
+async fn stock_status(State(routes): State<Arc<StatusRoutes>>, request: Request) -> Response {
     let (parts, request_body) = request.into_parts();
     let uri = &parts.uri;
     if uri.path() == "/" && uri.query().is_none() {

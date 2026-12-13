@@ -1,0 +1,179 @@
+import argparse
+import hashlib
+import http.client
+import json
+import math
+import statistics
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, nullcontext
+from pathlib import Path
+
+import server_benchmark
+from resource_performance import running
+from startup_stream_benchmark import fixture, request
+from timer_benchmark import process_cycles
+
+
+def percentiles(values):
+    values = sorted(values)
+    return [values[math.ceil(len(values) * q) - 1] for q in (0.50, 0.95, 0.99)]
+
+
+def status(port, count, close, established=None):
+    data = []
+    connection = (nullcontext(established) if established is not None
+                  else closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)))
+    with connection as conn:
+        for _ in range(count):
+            start = time.perf_counter_ns()
+            if conn.sock is None:
+                if established is not None:
+                    raise RuntimeError("Lost an established HTTP connection")
+                conn.connect()
+            opened = time.perf_counter_ns()
+            conn.request("GET", "/dynamic.json", headers={"Connection": "close"} if close else {})
+            sent = time.perf_counter_ns()
+            response = conn.getresponse()
+            received = time.perf_counter_ns()
+            body = response.read()
+            done = time.perf_counter_ns()
+            if response.status != 200 or response.will_close != close or json.loads(body)["clients"] != 0:
+                raise RuntimeError("Unexpected status response or connection lifetime")
+            times = (opened - start, sent - opened, received - sent, done - received, done - opened, done - start)
+            data.append([round(ns / 1000, 1) for ns in times])
+    return data
+
+
+def measure_status(binaries, established):
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+        root = Path(directory)
+        fixture(root, "empty")
+        servers = {p.stem: stack.enter_context(running(p, root, [], "empty"))[:2] for p in binaries}
+        results = {}
+        cases = [(1, True, 128), (8, True, 60), (1, False, 250), (8, False, 60)]
+        if established:
+            cases = [(1, False, 1024), (8, False, 128), (32, False, 32)]
+        for workers, close, count in cases:
+            key = f"{workers}-{'close' if close else 'keep'}"
+            rows = results[key] = {p.stem: [] for p in binaries}
+            with ExitStack() as sockets, ThreadPoolExecutor(workers) as pool:
+                clients = {p.stem: [None] * workers for p in binaries}
+                if established:
+                    for name, (_, connection) in servers.items():
+                        for index in range(workers):
+                            client = http.client.HTTPConnection("127.0.0.1", connection.port, timeout=10)
+                            sockets.callback(client.close)
+                            client.connect()
+                            clients[name][index] = client
+                for i in range(17 if established else 9):
+                    for binary in binaries if i % 2 == 0 else binaries[::-1]:
+                        server, connection = servers[binary.stem]
+                        initial = process_cycles(server.pid)
+                        start = time.perf_counter()
+                        jobs = [pool.submit(status, connection.port, count, close, client)
+                                for client in clients[binary.stem]]
+                        samples = [s for job in jobs for s in job.result()]
+                        elapsed = time.perf_counter() - start
+                        cycles = process_cycles(server.pid) - initial
+                        if i:
+                            fields = ["connect", "send", "headers", "read", "request", "total"]
+                            row = {k: percentiles(col) for k, col in zip(fields, zip(*samples))}
+                            row.update(req_s=round(len(samples) / elapsed), cycles=cycles // len(samples))
+                            rows[binary.stem].append(row)
+            for name, group in rows.items():
+                print(key, name, {k: statistics.median(r[k] if k in ["req_s", "cycles"] else r[k][1]
+                                                      for r in group) for k in group[0]}, flush=True)
+        return results
+
+
+def download(port, headers, name, digest):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    try:
+        body = request(conn, "GET", "/files/probe000/" + name, headers=headers)
+        if hashlib.sha1(body).hexdigest() != digest:
+            raise RuntimeError(f"Incorrect bytes for {name}")
+        return len(body)
+    finally:
+        conn.close()
+
+
+def measure_downloads(binaries):
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack, ThreadPoolExecutor(4) as pool:
+        root = Path(directory)
+        _, names, hashes = fixture(root, "many_streams")
+        streams = root / "resources" / "probe000" / "stream"
+        files = list(hashes)[:4]
+        for index, name in enumerate(files):
+            payload = bytes([index + 1]) * (8 * 1024 * 1024 + index)
+            (streams / name).write_bytes(payload)
+            hashes[name] = hashlib.sha1(payload).hexdigest()
+        servers = {}
+        for binary in binaries:
+            proc, conn, _, _ = stack.enter_context(running(binary, root, list(names), "many_streams"))
+            reply = request(conn, "POST", "/client", "method=initConnect&name=Perf&guid=42&protocol=12&gameName=gta5")
+            headers = {"X-CitizenFX-Token": json.loads(reply)["token"]}
+            servers[binary.stem] = proc, conn.port, headers
+        rows = {p.stem: [] for p in binaries}
+        for i in range(21):
+            for binary in binaries if i % 2 == 0 else binaries[::-1]:
+                proc, port, headers = servers[binary.stem]
+                initial = process_cycles(proc.pid)
+                start = time.perf_counter()
+                jobs = [pool.submit(download, port, headers, name, hashes[name]) for name in files]
+                size = sum(job.result() for job in jobs)
+                elapsed = time.perf_counter() - start
+                cycles = process_cycles(proc.pid) - initial
+                if i:
+                    rows[binary.stem].append(dict(ms=elapsed * 1000, mib_s=size / elapsed / 1048576,
+                                                  mcycles=cycles / 1e6))
+        for name, group in rows.items():
+            print(name, {k: statistics.median(r[k] for r in group) for k in group[0]}, flush=True)
+        return rows
+
+
+def measure_lua(binaries):
+    probes = {name: server_benchmark.PROBES[name] for name in ("simulation", "named", "hashed")}
+    rows = {p.stem: {name: [] for name in probes} for p in binaries}
+    checksums = {}
+    for i in range(12):
+        for binary in binaries if i % 2 == 0 else binaries[::-1]:
+            with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                root = Path(directory)
+                names = server_benchmark.write_fixtures(root, probes)
+                server, _ = server_benchmark.launch(stack, binary, root, names, "unused-local-marker", False)
+                for name in probes:
+                    samples = server.lua_samples(name)
+                    for _, checksum in samples:
+                        if checksums.setdefault(name, checksum) != checksum:
+                            raise RuntimeError(f"Different checksums for {name}")
+                    rows[binary.stem][name].extend(samples)
+    for name, group in rows.items():
+        print(name, {k: statistics.median(r[0] for r in v) for k, v in group.items()}, flush=True)
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Measure HTTP timings and concurrent pack downloads on Windows")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("binaries", type=Path, nargs="+")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--downloads", action="store_true")
+    group.add_argument("--established", action="store_true", help="Reuse warmed connections across trials")
+    group.add_argument("--lua-control", action="store_true", help="Repeat short Lua probes in isolated processes")
+    args = parser.parse_args()
+    binaries = [p.resolve(strict=True) for p in args.binaries]
+    if len(set(p.stem for p in binaries)) != len(binaries) or not __debug__:
+        parser.error("Use distinct executable names and run without -O")
+    if args.lua_control:
+        results = measure_lua(binaries)
+    elif args.downloads:
+        results = measure_downloads(binaries)
+    else:
+        results = measure_status(binaries, args.established)
+    args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

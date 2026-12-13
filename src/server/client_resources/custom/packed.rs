@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use axum::{
     body::{Body, Bytes},
-    http::header,
+    http::{HeaderValue, header},
     response::{IntoResponse, Response},
 };
 
@@ -22,11 +22,32 @@ const MAX_PACK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TABLE_BYTES: u64 = 8 * 1024 * 1024;
 const DOWNLOAD_CHUNK_BYTES: usize = 1024 * 1024;
 
+pub(crate) struct PackReader {
+    file: File,
+    next: Option<u64>,
+}
+
+impl PackReader {
+    fn shared(file: File) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self { file, next: None }))
+    }
+
+    fn read_chunk(&mut self, offset: u64, bytes: &mut [u8]) -> std::io::Result<bool> {
+        let next = self.next.take();
+        if next != Some(offset) {
+            self.file.seek(SeekFrom::Start(offset))?;
+        }
+        self.file.read_exact(bytes)?;
+        self.next = Some(offset + bytes.len() as u64);
+        Ok(next.is_none_or(|position| position == offset))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Content {
     Memory(Bytes),
     Packed {
-        file: Arc<Mutex<File>>,
+        file: Arc<Mutex<PackReader>>,
         offset: u64,
         size: usize,
     },
@@ -48,24 +69,33 @@ impl Content {
             }
             Self::Packed { file, offset, size } => {
                 let chunks = futures_util::stream::try_unfold(
-                    (file, offset, size),
-                    |(file, offset, remaining)| async move {
+                    (file, offset, size, Bytes::new()),
+                    |(file, offset, remaining, previous)| async move {
                         if remaining == 0 {
                             return Ok::<_, std::io::Error>(None);
                         }
                         tokio::task::spawn_blocking(move || {
                             let length = remaining.min(DOWNLOAD_CHUNK_BYTES);
-                            let mut bytes = vec![0; length];
-                            {
-                                let mut reader = file.lock().map_err(|_| {
-                                    std::io::Error::other("stream pack lock poisoned")
-                                })?;
-                                reader.seek(SeekFrom::Start(offset))?;
-                                reader.read_exact(&mut bytes)?;
-                            }
+                            let mut bytes = if previous.is_unique() && previous.len() >= length {
+                                let mut bytes = Vec::from(previous);
+                                bytes.truncate(length);
+                                bytes
+                            } else {
+                                vec![0; length]
+                            };
+                            let sequential = file
+                                .lock()
+                                .map_err(|_| std::io::Error::other("stream pack lock poisoned"))?
+                                .read_chunk(offset, &mut bytes)?;
+                            let bytes = Bytes::from(bytes);
+                            let reusable = if sequential && remaining > length {
+                                bytes.clone()
+                            } else {
+                                Bytes::new()
+                            };
                             Ok(Some((
-                                Bytes::from(bytes),
-                                (file, offset + length as u64, remaining - length),
+                                bytes,
+                                (file, offset + length as u64, remaining - length, reusable),
                             )))
                         })
                         .await?
@@ -76,8 +106,11 @@ impl Content {
         };
         (
             [
-                (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
-                (header::CONTENT_LENGTH, length.to_string()),
+                (
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                ),
+                (header::CONTENT_LENGTH, HeaderValue::from(length)),
             ],
             body,
         )
@@ -309,7 +342,7 @@ fn entries(
         paths.len() == table.len(),
         "invalid stream pack entry count"
     );
-    let file = Arc::new(Mutex::new(file));
+    let file = PackReader::shared(file);
     let mut offset = 0;
     let mut entries = Packed::new();
     for (path, metadata) in paths.iter().zip(table) {
@@ -375,22 +408,105 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn pack_cursor_tracks_interleaved_reads_and_recovers_after_short_reads() -> Result<()> {
+        let mut file = tempfile::tempfile()?;
+        file.write_all(b"abcdefgh")?;
+        let pack = PackReader::shared(file);
+        let mut reader = pack.lock().unwrap();
+        let mut chunk = [0; 2];
+        assert!(reader.read_chunk(2, &mut chunk)?);
+        assert_eq!(&chunk, b"cd");
+        assert!(reader.read_chunk(4, &mut chunk)?);
+        assert_eq!(&chunk, b"ef");
+        assert!(!reader.read_chunk(1, &mut chunk)?);
+        assert_eq!(&chunk, b"bc");
+        assert!(reader.read_chunk(3, &mut [0; 6]).is_err());
+        assert!(reader.next.is_none());
+        assert!(reader.read_chunk(3, &mut chunk)?);
+        assert_eq!(&chunk, b"de");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reuses_only_released_download_buffers() -> Result<()> {
+        use futures_util::TryStreamExt;
+
+        let mut pack = tempfile::tempfile()?;
+        for value in 1..=3 {
+            pack.write_all(&vec![value; DOWNLOAD_CHUNK_BYTES])?;
+        }
+        let response = Content::Packed {
+            file: PackReader::shared(pack),
+            offset: 0,
+            size: DOWNLOAD_CHUNK_BYTES * 3,
+        }
+        .response();
+        let mut stream = response.into_body().into_data_stream();
+        let first = stream.try_next().await?.context("missing first chunk")?;
+        assert!(first.iter().all(|&byte| byte == 1));
+        let allocation = first.as_ptr() as usize;
+        drop(first);
+        let second = stream.try_next().await?.context("missing second chunk")?;
+        assert_eq!(second.as_ptr() as usize, allocation);
+        let third = stream.try_next().await?.context("missing third chunk")?;
+        assert_ne!(second.as_ptr(), third.as_ptr());
+        assert!(second.iter().all(|&byte| byte == 2));
+        assert!(third.iter().all(|&byte| byte == 3));
+        assert!(stream.try_next().await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn packed_responses_keep_lengths_and_reject_truncated_reads() -> Result<()> {
+        let mut pack = tempfile::tempfile()?;
+        pack.write_all(b"prefix")?;
+        pack.write_all(&vec![9; DOWNLOAD_CHUNK_BYTES])?;
+        let file = PackReader::shared(pack);
+        let content = |size| Content::Packed {
+            file: Arc::clone(&file),
+            offset: 6,
+            size,
+        };
+        for size in [0, 1, DOWNLOAD_CHUNK_BYTES] {
+            let response = content(size).response();
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "application/octet-stream"
+            );
+            assert_eq!(response.headers()[header::CONTENT_LENGTH], size.to_string());
+            let bytes = axum::body::to_bytes(response.into_body(), DOWNLOAD_CHUNK_BYTES).await?;
+            assert_eq!(bytes, vec![9; size]);
+        }
+        assert!(content(DOWNLOAD_CHUNK_BYTES + 1).bytes().await.is_err());
+        file.lock().unwrap().file.set_len(6)?;
+        assert!(content(1).bytes().await.is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn concurrent_downloads_stop_at_their_own_partial_chunk() -> Result<()> {
         let mut pack = tempfile::tempfile()?;
         let size = DOWNLOAD_CHUNK_BYTES * 2 + 17;
-        pack.write_all(&vec![1; size])?;
-        pack.write_all(&vec![2; size])?;
+        let pattern = |seed: u8| {
+            (0..size)
+                .map(|i| seed.wrapping_add((i / 317) as u8))
+                .collect::<Vec<_>>()
+        };
+        let expected_first = pattern(1);
+        let expected_second = pattern(2);
+        pack.write_all(&expected_first)?;
+        pack.write_all(&expected_second)?;
         pack.write_all(b"table")?;
-        let file = Arc::new(Mutex::new(pack));
+        let file = PackReader::shared(pack);
         let download = |offset| Content::Packed {
             file: file.clone(),
             offset,
             size,
         };
         let (first, second) = tokio::try_join!(download(0).bytes(), download(size as u64).bytes())?;
-        assert_eq!(first, vec![1; size]);
-        assert_eq!(second, vec![2; size]);
+        assert_eq!(first, expected_first);
+        assert_eq!(second, expected_second);
         Ok(())
     }
 }

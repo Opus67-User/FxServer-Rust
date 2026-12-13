@@ -36,7 +36,6 @@ const SESSION_UNAVAILABLE: &str =
 
 type Fields<'a> = BTreeMap<Cow<'a, str>, Cow<'a, str>>;
 
-#[derive(Clone)]
 struct ClientState {
     verifier: Option<Arc<ticket::Verifier>>,
     sessions: Option<Sessions>,
@@ -56,17 +55,17 @@ pub(super) fn router(
     Router::new()
         .route("/client", any(handle))
         .route("/files/{resource}/{file}", get(download))
-        .with_state(ClientState {
+        .with_state(Arc::new(ClientState {
             verifier: ticket::Verifier::configured().map(Arc::new),
             sessions,
             file_server: format!("http://{address}/files"),
             onesync,
             custom_resources,
             startup,
-        })
+        }))
 }
 
-async fn handle(State(state): State<ClientState>, request: Request) -> Response {
+async fn handle(State(state): State<Arc<ClientState>>, request: Request) -> Response {
     if request.method() != Method::POST {
         return (StatusCode::METHOD_NOT_ALLOWED, "/client is POST only").into_response();
     }
@@ -84,8 +83,8 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
         });
     let admission_events = request
         .extensions()
-        .get::<mpsc::Sender<IncomingEvent>>()
-        .cloned();
+        .get::<Arc<super::HttpEndpoint>>()
+        .map(|endpoint| endpoint.incoming.clone());
     let config_token = request.headers().get(TOKEN_HEADER).cloned();
     let buffer_limit = StartupState::read(&state.startup)
         .max_client_endpoint_request_size()
@@ -465,7 +464,7 @@ impl Admission {
 }
 
 async fn download(
-    State(state): State<ClientState>,
+    State(state): State<Arc<ClientState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path((resource, file)): Path<(String, String)>,
     request: Request,
