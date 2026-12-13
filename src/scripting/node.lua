@@ -275,7 +275,37 @@ local function reference(value)
     return type(value) == "function" or type(value) == "table" and value.__cfx_functionReference ~= nil
 end
 local transactions = {}
+local function databaseStrings(value, seen)
+    if type(value) == 'string' and not utf8.len(value) then
+        return (value:gsub('[\128-\255]', function(byte) return utf8.char(byte:byte()) end))
+    end
+    if type(value) ~= 'table' or seen[value] then return value end
+    local copy = {}
+    seen[value] = true
+    for key, item in pairs(value) do copy[key] = databaseStrings(item, seen) end
+    return copy
+end
+
+local function databaseValue(entry)
+    for _, info in ipairs(entry.types or {}) do
+        local parent, key = entry, 'value'
+        for _, part in ipairs(info[2]) do
+            parent, key = parent[key], part
+        end
+        local value = parent[key]
+        if info[1] == 'bytes' then
+            local count = #value
+            for i = 1, count do value[i - 1] = value[i] end
+            value[count] = nil
+        elseif info[1] == 'double' then
+            parent[key] = value + 0.0
+        end
+    end
+    return entry.value
+end
+
 local function submit(name, args)
+    if args.parameters then args.parameters = databaseStrings(args.parameters, {}) end
     local response = decode(dispatch(encode({name, args}), request))
     if response.error then error(response.error) end
     return response
@@ -374,7 +404,7 @@ local function settle(input)
         if entry.opened then
             runTransaction(entry.ticket)
         else
-            finish(entry.ticket, entry.value, entry.error)
+            finish(entry.ticket, startup.database and databaseValue(entry) or entry.value, entry.error)
         end
     end
 end
