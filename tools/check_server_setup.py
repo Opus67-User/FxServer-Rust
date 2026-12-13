@@ -91,7 +91,11 @@ def main():
         shutil.copytree(source / "resources", root / "resources")
         portable = (source / "txAdmin.cmd").is_file()
         if portable:
-            shutil.copyfile(source / "portable-setup.exe", root / "portable-setup.exe")
+            if (source / "system_resources").is_dir():
+                shutil.copytree(source / "system_resources", root / "system_resources")
+            for name in ("portable-setup.exe", "FXServer.exe", "node.exe"):
+                if (source / name).is_file():
+                    shutil.copyfile(source / name, root / name)
             shutil.copyfile(source / "vcruntime140.dll", root / "vcruntime140.dll")
         cfg = root / "server.cfg"
         configuration = cfg.read_text(encoding="utf-8")

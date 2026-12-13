@@ -8,11 +8,11 @@ full FXServer compatibility are still in development.
 
 ## Set up a local FiveM server on Windows
 
-1. [Download release.zip](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.5/release.zip) and extract it to a new writable folder on Windows 11 x64.
-2. Start `run.cmd` or [`txAdmin.cmd`](docs/txadmin.md#portable-windows-preview) for the local dashboard. First launch needs internet. No PowerShell scripts are required.
+1. [Download release.zip](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.6/release.zip) and extract it to a new writable folder on Windows 11 x64.
+2. Start `run.cmd` for Freeroam or double-click [`FXServer.exe`](docs/txadmin.md#portable-windows-preview) for txAdmin. First launch needs internet.
 3. Open FiveM, press **F8** and enter `connect 127.0.0.1:30120`.
 
-Edit `server.cfg` in the extracted folder. [Build from source](docs/guide.md#quick-start)
+Edit `server.cfg` in the extracted folder. For existing server data, run `C:\path\to\FXServer.exe +exec server.cfg` from its folder. [Build from source](docs/guide.md#quick-start)
 
 ## Performance benchmark
 

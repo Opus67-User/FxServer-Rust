@@ -32,34 +32,9 @@ async function initLibrary(context, sources, run) {
             identifier: id, context, importModuleDynamically: dynamic
         }));
     }
-    function request(...args) {
-        return JSON.parse(bridge(JSON.stringify(['library', ...args])));
-    }
-    context.LoadResourceFile = (name, path) => {
-        if (name !== 'ox_lib') return null;
-        return path === 'resource/db.sql' ? sources[path] : request('file', path);
-    };
-    context.GetConvarBool = (key, fallback) => ['true', '1', 'yes', 'on'].includes(
-        String(context.GetConvar(key, fallback)).toLowerCase());
-    context.stateHandlers = new Map();
-    const cookies = new Map();
-    let index = 0;
-    context.AddStateBagChangeHandler = (key, bag, handler) => {
-        const id = ++index;
-        context.stateHandlers.set(id, handler);
-        const cookie = request('state', key, bag, id);
-        cookies.set(cookie, id);
-        return cookie;
-    };
-    context.RemoveStateBagChangeHandler = cookie => {
-        if (!cookies.has(cookie)) return;
-        request('remove', cookie);
-        context.stateHandlers.delete(cookies.get(cookie));
-        cookies.delete(cookie);
-    };
-    for (const key of ['GetNumResourceMetadata', 'GetResourceMetadata', 'GetPlayerFromStateBagName', 'GetEntityFromStateBagName', 'NetworkGetEntityOwner', 'DropPlayer'])
-        context[key] = (...args) => request('native', key, ...args);
-    context.getPlayers = () => request('native', 'GetPlayers');
+    const load = context.LoadResourceFile;
+    context.LoadResourceFile = (name, path) => name === 'ox_lib' && path === 'resource/db.sql'
+        ? sources[path] : load(name, path);
     context.Buffer = Buffer;
     run(`{
         const listen = on;

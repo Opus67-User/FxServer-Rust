@@ -1,6 +1,7 @@
 mod config;
 mod hash;
 mod metrics;
+mod portable;
 mod profiler;
 mod resources;
 mod scripting;
@@ -25,10 +26,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    let package = match portable::launch(&args)? {
+        portable::Launch::Dashboard => return Ok(()),
+        portable::Launch::Game(package) => package,
+    };
     if let Err(error) = structured_trace::init() {
         eprintln!("Could not start structured trace output: {error}");
     }
-    let config = ServerConfig::load_args(&args)?;
+    let config = ServerConfig::load_args(&args, package.as_deref())?;
     run(config)
 }
 

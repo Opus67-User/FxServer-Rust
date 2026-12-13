@@ -15,6 +15,8 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 ## Resource runtime extensions
 
+- [x] Reconcile the stock resource filesystem with the port's canonical local roots. Compare supported mount names, explicit references, live remount after refresh, and read/write visibility across resources. Reuse the verified file grants and document intentionally restricted paths. [Stock VFS](https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/vfs-impl-server/src) · [Rust file bindings](src/scripting/natives/resource_files.rs) · [Stream, grant and remount evidence](docs/native-compatibility.md#resource-streams-and-live-mounts)
+
 - [x] Compare declared CommonJS package resolution, classic C# Tick and Delay, function-based OxMySQL transactions and pool recovery after a single lost connection against build 38781. [Host checks](docs/runtime-verification.md#resource-runtime-comparisons-on-2026-12-12) · [Node](docs/node-runtime.md) · [Managed](docs/mono-runtime.md) · [Database](docs/local-mysql.md)
 
 ## Local database integration
