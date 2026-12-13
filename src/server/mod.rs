@@ -3,6 +3,7 @@ mod client_resources;
 mod discovery;
 mod endpoints;
 mod event_limits;
+mod instance;
 mod latent_events;
 mod listing;
 mod onesync;
@@ -44,8 +45,7 @@ use tokio::{
 };
 
 use crate::{
-    config::{ServerConfig, StartupState},
-    resources::ResourceCatalog,
+    config::ServerConfig,
     scripting::{CommandRequest, ScriptRuntime},
     watchdog::{Lane, Monitor},
 };
@@ -59,38 +59,29 @@ pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
     (world, move || onesync.process_world(0))
 }
 
-pub(super) async fn run(config: &ServerConfig) -> Result<()> {
-    let state = StartupState::new(config);
+pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>) -> Result<()> {
+    let (
+        instance::ServerInstance {
+            config,
+            state,
+            mut onesync,
+            sessions,
+            voice,
+        },
+        catalog,
+    ) = instance::on_server_create(config, citizen)?;
+    let config = &config;
     let listing = listing::Listing::configured(&state);
     let onesync_settings = config.onesync_settings();
-    let mut onesync = if let Some(settings) = onesync_settings {
-        let path = config
-            .onesync_dictionary
-            .as_deref()
-            .context("local_onesync requires an onesync_dictionary path")?;
-        Some(onesync::OneSync::new(
-            path,
-            settings,
-            config.max_clients(),
-            state.clone(),
-        )?)
-    } else {
-        None
-    };
     let world = onesync
         .as_mut()
         .map(|onesync| onesync.create_script_world());
-    let catalog = ResourceCatalog::from_config(config)?;
     let mut endpoints = endpoints::Bound::bind(config).await?;
-    let voice = config.local_voice.then(voice::Voice::default);
     let voice_tls = config
         .local_voice
         .then(voice::tls)
         .transpose()?
         .map(|(acceptor, _)| acceptor);
-    let sessions = config
-        .local_game
-        .then(|| Sessions::new(config.max_clients()).with_voice(voice.clone()));
     let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
     let (server_events, outgoing) = mpsc::channel(64);
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
