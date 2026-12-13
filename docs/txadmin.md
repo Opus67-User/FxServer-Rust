@@ -90,8 +90,8 @@ Opening the authenticated Resources page twice sent two
 before the first open contained zero errors, warnings and stderr lines.
 No players were connected during this check.
 
-The folder and color update was verified on the same dashboard with 58
-active resources. Both visits to the Resources page issued
+The folder and color update at `5adadd7` was verified on the same dashboard
+with 58 active resources. Both visits to the Resources page issued
 `txaReportResources` and showed ten directory groups plus `root`, including
 `[core]`, `[aurum_addons]/[ox]` and `[cfx-default]/[gameplay]`. The startup
 and both page visits produced zero errors, warnings or stderr lines.
@@ -101,6 +101,8 @@ resources. Rust renders FiveM caret colors as ANSI in txAdmin mode, resets
 the terminal at each line boundary, and retains the original Lua bytes in
 `GetConsoleBuffer`. An isolated Node resource also verified ANSI output
 from JavaScript and compiled TypeScript with empty stderr.
+The optional Node stock bridge fixture reproduced the same callback log
+ordering difference in three runs each on the previous and updated releases.
 
 ### ESX with ox_lib in Preview 5
 
