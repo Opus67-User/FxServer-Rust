@@ -5037,6 +5037,13 @@ assert(Citizen.InvokeNative(0xd3a183a3, entity, -120.0) == 0x7fedcafe)
             assert_eq!(bits.read(2), Some(0));
             assert_eq!(bits.read(4), Some(7));
             assert_eq!(bits.read(32), Some(model as usize));
+            bits.skip(16).unwrap();
+            assert_eq!(bits.read(1), Some(0));
+            assert_eq!(bits.read(32), Some(0x87bf_f09a));
+            assert_eq!(bits.read(3), Some(0b010));
+            assert_eq!(bits.read(if extended_ids { 16 } else { 13 }), Some(200));
+            assert_eq!(bits.read(1), Some(0));
+            assert_eq!(bits.read(1), Some(1));
             assert!(clone.tree.encode(UPDATE, true).is_some());
             assert!(clone.tree.encode(UPDATE, false).is_some());
             let data = clone.tree.entity_data(6);

@@ -1,4 +1,4 @@
-use super::{BitReader, signed_float, unsigned_float};
+use super::{BitReader, Scalar, signed_float, unsigned_float};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -12,10 +12,10 @@ pub(super) struct Effect {
     offset_x: i32,
     offset_y: i32,
     offset_z: i32,
-    rot_x: f32,
-    rot_y: f32,
-    rot_z: f32,
-    scale: f32,
+    rot_x: Scalar,
+    rot_y: Scalar,
+    rot_z: Scalar,
+    scale: Scalar,
     axis_bitset: u8,
     is_on_entity: bool,
     entity_net_id: u16,
@@ -26,14 +26,7 @@ pub(super) struct Effect {
     f106: u8,
     f107: u8,
     f111: bool,
-    f100: Opacity,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Opacity {
-    Absent(i32),
-    Value(f32),
+    f100: Scalar,
 }
 
 fn vector(bits: &mut BitReader<'_>) -> Option<[f32; 3]> {
@@ -73,9 +66,9 @@ impl Effect {
         };
         let f111 = bits.read(1)? != 0;
         let f100 = if f111 {
-            Opacity::Value(unsigned_float(&mut bits, 8, 1.0)?)
+            Scalar(unsigned_float(&mut bits, 8, 1.0)?)
         } else {
-            Opacity::Absent(-1)
+            Scalar(-1.0)
         };
         Some(Self {
             effect_hash,
@@ -86,10 +79,10 @@ impl Effect {
             offset_x: offset[0],
             offset_y: offset[1],
             offset_z: offset[2],
-            rot_x,
-            rot_y,
-            rot_z,
-            scale,
+            rot_x: Scalar(rot_x),
+            rot_y: Scalar(rot_y),
+            rot_z: Scalar(rot_z),
+            scale: Scalar(scale),
             axis_bitset,
             is_on_entity,
             entity_net_id,

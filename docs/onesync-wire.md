@@ -95,7 +95,17 @@ The extended mode widens the clone and acknowledgment object ID fields,
 the length fields in client sync-tree nodes, embedded standing and
 occupied-vehicle references, and object IDs in request-control and
 vehicle-component control events. It also widens the pinned 13-bit
-fields in the replicated health and vehicle-state decoders. Client IDs in clone records are always
+fields in the replicated health and vehicle-state decoders and the
+maximum health field in server ped creation. A 13-bit maximum in an
+extended creation shifted the following fields. In a two-client test
+five server peds initially received owners, returned positions near
+(0, 0, 0) on the first update and lost ownership. Encoding 200 in 16
+bits restored the ped on both clients in the
+[gameplay comparison](onesync-transform-rpc.md#additional-two-client-effects-on-build-3889).
+The fixed-slot creation still encodes 200 in 13 bits. The regression
+test reads through the following flags in both formats.
+
+Client IDs in clone records are always
 16 bits. Clone payload byte lengths stay 12 bits. Server-issued grants
 use the existing little-endian range layout. The transport and script
 world share the same allocator. Client grants start from the low end
