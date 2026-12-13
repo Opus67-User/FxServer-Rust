@@ -1,0 +1,80 @@
+local clients, reports, active = {}, {}
+local function inspect(stage, milliseconds, actor, vehicle)
+    active, reports = stage, {}
+    TriggerClientEvent('outcome:watch', -1, stage, milliseconds, NetworkGetNetworkIdFromEntity(actor), NetworkGetNetworkIdFromEntity(vehicle))
+    local limit = GetGameTimer() + milliseconds + 15000
+    while not (reports[1] and reports[2]) and GetGameTimer() < limit do Wait(100) end
+    assert(reports[1] and reports[2], stage)
+    print(('CHECK|%s|%s|%s'):format(stage, reports[1], reports[2]))
+end
+
+RegisterNetEvent('outcome:result', function(stage, result)
+    if stage == active and type(result) == 'string' then reports[tonumber(source)] = result end
+end)
+
+RegisterNetEvent('outcome:ready', function(build)
+    clients[tonumber(source)] = build
+    if active or not clients[1] or not clients[2] then return end
+    active = 'initializing'
+    print(('CHECK|build|%s|%s|%s'):format(GetConvar('sv_enforceGameBuild', ''), clients[1], clients[2]))
+    local actor = CreatePed(4, GetHashKey('a_m_m_business_01'), 209.0, -941.0, 30.7, 0.0, true, true)
+    local car = CreateVehicle(GetHashKey('blista'), 209.0, -938.0, 30.2, 0.0, true, true)
+    local target = GetPlayerPed(2)
+    local limit = GetGameTimer() + 15000
+    while not DoesEntityExist(car) and GetGameTimer() < limit do Wait(100) end
+    assert(DoesEntityExist(car) and DoesEntityExist(actor))
+    SetPlayerInvincible('2', true)
+    SetEntityCoords(target, 217.0, -938.0, 30.0, false, false, false, false)
+    FreezeEntityPosition(target, true)
+    inspect('baseline', 2800, actor, car)
+    TaskHandsUp(actor, 7500, target, -1, true)
+    inspect('hands', 2800, actor, car)
+    ClearPedTasksImmediately(actor)
+    Wait(1400)
+    inspect('lowered', 1400, actor, car)
+    local item = GetHashKey('WEAPON_PISTOL')
+    local function prepare()
+        ClearPedTasksImmediately(actor)
+        GiveWeaponToPed(actor, item, 120, false, true)
+        Wait(1000)
+    end
+    prepare()
+    inspect('idle', 1000, actor, car)
+    TaskShootAtCoord(actor, 217.0, -941.0, 32.0, 6500, GetHashKey('FIRING_PATTERN_FULL_AUTO'))
+    inspect('coord', 4300, actor, car)
+    prepare()
+    TaskShootAtEntity(actor, target, 6500, GetHashKey('FIRING_PATTERN_FULL_AUTO'))
+    inspect('entity', 4300, actor, car)
+    prepare()
+    local other = CreatePed(4, GetHashKey('a_m_y_business_03'), 216.0, -941.0, 30.7, 180.0, true, true)
+    local parked = CreateVehicle(GetHashKey('blista'), 218.0, -938.0, 30.2, 0.0, true, true)
+    Wait(3000)
+    assert(DoesEntityExist(other) and DoesEntityExist(parked))
+    TaskCombatPed(actor, other, 0, 16)
+    inspect('combat', 4500, actor, car)
+    prepare()
+    local driver = CreatePed(4, GetHashKey('a_m_m_business_01'), 207.0, -938.0, 30.7, 0.0, true, true)
+    Wait(1500)
+    TaskWarpPedIntoVehicle(driver, car, -1)
+    TaskWarpPedIntoVehicle(actor, car, 0)
+    inspect('passenger', 1900, actor, car)
+    local passenger = CreatePed(4, GetHashKey('a_m_y_business_03'), 219.0, -938.0, 30.7, 0.0, true, true)
+    Wait(1800)
+    TaskWarpPedIntoVehicle(passenger, parked, -1)
+    Wait(1700)
+    SetCurrentPedWeapon(actor, item, true)
+    Wait(500)
+    TaskDriveBy(actor, passenger, parked, 217.0, -938.0, 30.0, 30.0, 20, true, GetHashKey('FIRING_PATTERN_FULL_AUTO'))
+    inspect('drive', 5500, actor, car)
+    ClearPedTasksImmediately(actor)
+    RemoveAllPedWeapons(actor, true)
+    DeleteEntity(actor)
+    DeleteEntity(car)
+    DeleteEntity(driver)
+    DeleteEntity(parked)
+    DeleteEntity(passenger)
+    if DoesEntityExist(other) then DeleteEntity(other) end
+    FreezeEntityPosition(target, false)
+    SetPlayerInvincible('2', false)
+    print('CHECK|done')
+end)
