@@ -1,5 +1,7 @@
 # Server resource MessagePack
 
+[Lua records](resource-host-comparison.md#embedded-lua) from the Windows 38781 runs on December 13, 2026.
+
 The binding follows the [server Lua scheduler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua),
 its pinned [lua-cmsgpack API](https://github.com/citizenfx/lua-cmsgpack/blob/f46b4a3a7f5fb9d9a05f994ae717a5bb9a3f7122/src/lua_cmsgpack.c),
 [encoder](https://github.com/citizenfx/lua-cmsgpack/blob/f46b4a3a7f5fb9d9a05f994ae717a5bb9a3f7122/src/lua_cmsgpack.h)
@@ -56,8 +58,7 @@ decoded to the corresponding value, including the boolean, nil and
 string conversions. A packed and unpacked Lua callback also returned
 12 when called with 11 and a body of `return i + 1`.
 
-The added API tests check Rust against source-derived expectations. There
-was no new stock run for the auxiliary calls, options, extension callbacks
+The added API tests check Rust against source-derived expectations. The original test pass did not include a stock run for the auxiliary calls, options, extension callbacks
 or packer methods. Exact argument errors, malformed nested input with
 callback side effects, aliases and numeric edge cases still need live
 comparison. The full scheduler metatables for function references,
