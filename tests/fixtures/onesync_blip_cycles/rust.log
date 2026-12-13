@@ -1,0 +1,11 @@
+CHECK|created|1|2|1|37,83,121|151,103,27|735|9|1|52|0|1|7
+CHECK|created|2|2|1|37,83,121|151,103,27|735|9
+CHECK|first|1|1|1|52|1|0|1
+CHECK|first|2|1|1
+CHECK|removed|1|0|0|0|1|0|7
+CHECK|removed|2|0|0
+CHECK|recreated|1|1|0|0|1|0|7
+CHECK|recreated|2|1|0
+CHECK|final|1|0|0|0|1|0|7
+CHECK|final|2|0|0
+CHECK|done

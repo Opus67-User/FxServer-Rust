@@ -3,6 +3,10 @@
 Completed milestones and available Lua bindings for Windows FXServer 38781.
 See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compatibility.md).
 
+## OneSync blip lifecycle
+
+- [x] Remove server-created markers across repeated calls and client reconnects using local handles keyed by the server token. [Two-player observations](docs/onesync-transform-rpc.md#repeated-blip-removal-after-reconnect)
+
 ## Windows release preview
 
 - [x] Package a prebuilt local server and verify txAdmin 8.1.2 launch, heartbeat, HTTP status and one real client. [Setup and test scope](docs/txadmin.md#portable-windows-preview)

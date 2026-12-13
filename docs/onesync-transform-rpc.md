@@ -85,7 +85,66 @@ showed one sprite 162 and a valid handle after removal. After quitting
 both clients and starting two new processes against a fresh Rust server,
 both reported zero matches and invalid handles. The server continues
 to send the matching token in either case. Repeated removal in one
-process remains a client-side limitation.
+process remains a limitation of that native packet path.
+
+## Repeated blip removal after reconnect
+
+The server now supplies a small `rust_blips` client resource on OneSync
+connections, including servers that disable the local demo packages.
+It starts automatically. The name is reserved. The client announces
+readiness once and receives reliable creation, sprite and deletion
+events with a server token. Each token owns one local blip handle.
+An identical creation replay keeps the existing handle. Deleting a
+token removes only its handle and cancels any pending entity lookup.
+The client cleans up its own handles when the resource stops. Peers
+without the readiness event still receive the original native packets
+and retain their client-side deletion limitation.
+
+Run the [cycle fixture](../tests/fixtures/onesync_blip_cycles/) with two
+GTA V Legacy 3889 processes and normal spawning. Use fresh Infinity
+servers with population disabled. First join Windows 38781, then join
+Rust without quitting either client. Disconnect both, restart just the
+test resource and reconnect both to the same Rust process. Compare
+the ten phase observations and final marker, excluding the armed line.
+
+| Phase | Stock coordinate markers per client | Rust on both joins |
+| --- | ---: | ---: |
+| Two creations at one point | 2 | 2 |
+| Named removal | 2 | 1 |
+| Hash removal | 2 | 0 |
+| New creation | 3 | 1 |
+| Final removal | 3 | 0 |
+
+On 2026-12-13 the same processes rejoined as IDs 3 and 4 and repeated
+all 11 Rust rows. Both clients also observed the vehicle marker and
+its removal. On stock only the second client initially saw the vehicle
+marker and it persisted through the final sample.
+
+The first two values after the player index are the coordinate count
+and vehicle marker presence. Creation also samples both custom colours,
+body health and dirt. Player 1 additionally samples heading proximity
+on creation, then armour, control, config flag 184 and hands-up task
+status throughout. Both Rust runs matched stock on these non-marker
+fields. The hands-up task moved from status 7 to 1 and returned to 7
+after clearing. This is a local two-player comparison.
+
+## Motion and seat changes in GTA V
+
+On 2026-12-13 two GTA V Legacy 3889 clients ran the
+[motion fixture](../tests/fixtures/onesync_rpc_motion/) on Windows
+38781 and Rust. Start a fresh Infinity server for each run with normal
+spawning and population disabled. Join as IDs 1 and 2. Compare the
+CHECK lines in [stock.log](../tests/fixtures/onesync_rpc_motion/stock.log)
+and [rust.log](../tests/fixtures/onesync_rpc_motion/rust.log). The first
+value comes from the actor and the second from the observer.
+
+All nine paired observations matched. Both clients saw the player within
+one unit on each horizontal axis after teleporting and walking, saw the
+salute start and stop, and found the player in the driver seat after a
+warp and then in seat 0 after a separate placement. Both exit checks
+found the player outside all vehicles. At 1.8 seconds only the actor
+reported ragdoll on either server. These samples do not establish frame
+timing, other builds or behavior during an ownership change.
 
 ## Evidence
 
