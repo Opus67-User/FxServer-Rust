@@ -97,16 +97,6 @@ sv_replaceExeToSwitchBuilds = "true"
             server.terminate()
     trace = peer.stdout if variable in ("ARRAY", "GAME_EVENT_POLICY") else log.read_text(encoding="utf-8")
     actual = [line[line.index(marker):] for line in trace.splitlines() if marker in line]
-    if variable == "ENTITY_RELEASE":
-        pending = [
-            "ENTITY-RELEASE|pending.named|boolean=false",
-            "ENTITY-RELEASE|pending.hash|boolean=false",
-            "ENTITY-RELEASE|pending.int|number=0",
-        ]
-        if actual[6:9] != pending:
-            raise RuntimeError(f"unexpected Rust deletion timing {actual[6:9]!r}")
-        print(f"Deletion timing at {width} bits, Rust {actual[6:9]}, saved capture {expected[6:9]}")
-        del expected[6:9], actual[6:9]
     for index, (want, got) in enumerate(zip_longest(expected, actual), 1):
         if want != got:
             raise RuntimeError(f"line {index} expected {want!r}, got {got!r}")
