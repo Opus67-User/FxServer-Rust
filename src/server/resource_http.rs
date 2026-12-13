@@ -136,7 +136,10 @@ pub(super) async fn monitor(request: axum::extract::Request) -> Response {
 }
 
 async fn dispatch(parts: &Parts, body: Body, resource: &str, path: &str) -> Option<Response> {
-    let sender = parts.extensions.get::<mpsc::Sender<Request>>()?;
+    let sender = &parts
+        .extensions
+        .get::<std::sync::Arc<super::HttpEndpoint>>()?
+        .resources;
     let ConnectInfo(address) = *parts.extensions.get::<ConnectInfo<SocketAddr>>()?;
     let (body_sender, input) = oneshot::channel();
     let (head, output) = oneshot::channel();

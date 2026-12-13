@@ -52,6 +52,12 @@ use crate::{
 
 const INCOMING_EVENT_CAPACITY: usize = 256;
 
+struct HttpEndpoint {
+    local: std::net::SocketAddr,
+    incoming: mpsc::Sender<IncomingEvent>,
+    resources: mpsc::Sender<resource_http::Request>,
+}
+
 #[cfg(test)]
 pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
     let mut onesync = onesync::OneSync::for_test(8);
@@ -180,9 +186,7 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
                 packages,
                 state.clone(),
             ))
-        }
-        .layer(axum::Extension(resource_http_tx))
-        .layer(axum::Extension(incoming));
+        };
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
             println!(
@@ -190,7 +194,12 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
                 catalog.names().count()
             );
             let listener = peer_blocks.listener(listener, state.clone());
-            let app = app.clone().layer(axum::Extension(address));
+            let endpoint = HttpEndpoint {
+                local: address,
+                incoming: incoming.clone(),
+                resources: resource_http_tx.clone(),
+            };
+            let app = app.clone().layer(axum::Extension(Arc::new(endpoint)));
             let graceful = shutdown.subscribe();
             let mixed = voice::MixedListener::new(
                 listener,

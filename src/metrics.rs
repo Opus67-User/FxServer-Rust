@@ -217,7 +217,7 @@ impl Samples {
                 histogram.format(&mut text, "tickTime", "name", name);
             }
         }
-        if !self.resources.is_empty() {
+        if self.ticks[Loop::Main as usize].count != 0 && !self.resources.is_empty() {
             text.push_str("# HELP resourceTickTime Time spent on scheduled Lua resource work\n# TYPE resourceTickTime histogram\n");
             for (resource, histogram) in &self.resources {
                 histogram.format(&mut text, "resourceTickTime", "resource", resource);
@@ -282,6 +282,22 @@ pub(crate) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publishes_the_first_resource_sample_with_the_completed_main_tick() {
+        let metrics = Metrics::default();
+        metrics.observe_loop(Loop::Network, Duration::from_millis(1));
+        metrics.observe_resource("probe", Duration::from_millis(2));
+        let pending = metrics.lock().format();
+        assert!(pending.contains(r#"tickTime_count{name="svNetwork"} 1"#));
+        assert!(!pending.contains("resourceTickTime"));
+        metrics.observe_loop(Loop::Main, Duration::from_millis(3));
+        let published = metrics.lock().format();
+        assert!(published.contains(r#"tickTime_bucket{name="svMain",le="+Inf"} 1"#));
+        assert!(published.contains(r#"resourceTickTime_count{resource="probe"} 1"#));
+        metrics.remove_resource("probe");
+        assert!(!metrics.lock().format().contains("resourceTickTime"));
+    }
 
     #[test]
     fn public_rate_is_per_peer_and_refills() {
