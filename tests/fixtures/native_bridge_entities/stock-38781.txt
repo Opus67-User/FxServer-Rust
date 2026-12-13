@@ -1,0 +1,11 @@
+ENTITY-HASH|car|3|boolean=true|string=automobile|boolean=true
+ENTITY-HASH|object|3|boolean=true|integer=3|boolean=true
+ENTITY-HASH|default|1|boolean=false
+ENTITY-HASH|default-int|1|integer=0
+ENTITY-HASH|set-orphan|1|boolean=false
+ENTITY-HASH|orphan|1|integer=2
+ENTITY-HASH|named-orphan|1|integer=2
+ENTITY-HASH|entity-radius|1|integer=2146290430
+ENTITY-HASH|missing-player|1|boolean=false
+ENTITY-HASH|delete|1|boolean=false
+ENTITY-HASH|delete-car|1|integer=0

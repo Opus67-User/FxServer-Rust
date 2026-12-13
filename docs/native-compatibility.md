@@ -2601,8 +2601,10 @@ Run `cargo test --locked invokes_entity_hashes` and
 [game state handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
 and the [native invoker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ScriptInvoker.cpp).
 To compare, start the same fixture under stock 38781 with fixed-slot OneSync
-and compare the ordered `ENTITY-HASH|` records. A fresh stock run was
-unavailable, so these eleven observations have no stock match count.
+and compare the ordered `ENTITY-HASH|` records. On 2026-12-13, all 11
+[reference records](../tests/fixtures/native_bridge_entities/stock-38781.txt)
+matched in a fresh stock and Rust comparison. See the [reproduction
+steps](onesync-control.md#reproduction).
 
 ## OneSync RPC hash dispatch
 

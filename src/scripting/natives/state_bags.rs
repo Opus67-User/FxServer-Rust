@@ -102,7 +102,7 @@ pub(super) fn register(
     let slot = scalar_argument(lua, 0x3bb7_8f05)?;
     let ensure = lua.create_function(move |_, handle: Value| {
         let handle = slot.call::<i32>(handle)?;
-        if handle != 0 && read.entity_for_handle(handle).is_none() {
+        if handle != 0 && read.script_entity(handle).is_none() {
             return Err(Error::runtime(format!(
                 "Tried to access invalid entity: {handle}"
             )));
