@@ -10,7 +10,9 @@ print(('COORDS-PROBE|integer-zero|%s'):format(tostring(raw(hash, 0, Citizen.Resu
 
 RegisterCommand('coords_probe_error', function(_, args)
     if args[1] == 'missing' then
-        GetEntityCoords(187654)
+        local a = GetEntityCoords(187654)
+        local b = raw(hash, 187654, Citizen.ResultAsVector())
+        print(('COORDS-DETAIL|missing|%g|%g|%g|%g|%g|%g'):format(a.x, a.y, a.z, b.x, b.y, b.z))
     else
         raw(hash, 0, Citizen.ResultAsString())
     end

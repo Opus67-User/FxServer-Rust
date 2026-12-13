@@ -41,7 +41,11 @@ function initOx(context, connection, invoke) {
             if (name === 'tls' || name === 'fs') return Object.freeze({});
             throw Error('Unsupported Ox Core module: ' + id);
         },
-        GetConvar: (key, fallback) => key === 'mysql_connection_string' ? 'mysql://127.0.0.1/local' : convar(key, fallback),
+        GetConvar: (key, fallback) => {
+            if (key === 'mysql_connection_string') return 'mysql://127.0.0.1/local';
+            if (key === 'sv_lan') return '1';
+            return convar(key, fallback);
+        },
         GetEntityCoords: id => request('position', id),
         getPlayerTokens: () => [],
         GetGameTimer: () => Math.floor(performance.now()),

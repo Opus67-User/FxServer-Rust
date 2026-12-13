@@ -1,0 +1,69 @@
+CHECK|dir-own|s:userdata|s:a.txt,b.bin,nested|true
+CHECK|file-own|s:userdata|s:reader|true
+CHECK|dir-other|s:userdata|s:a.txt,b.bin,nested|true
+CHECK|file-other|s:userdata|s:archive|true
+CHECK|dir-mount|s:userdata|s:a.txt,b.bin,nested|true
+CHECK|file-mount|s:userdata|s:reader|true
+CHECK|dir-provider|s:userdata|s:a.txt,b.bin,nested|true
+CHECK|file-provider|s:userdata|s:archive|true
+CHECK|dir-alias|s:userdata|s:|true
+CHECK|file-alias|nil|s:string|2
+CHECK|dir-case|s:userdata|s:|true
+CHECK|file-case|nil|s:string|2
+CHECK|dir-bare|s:userdata|s:|true
+CHECK|file-bare|nil|s:string|2
+CHECK|dir-relative|s:userdata|s:|true
+CHECK|file-relative|nil|s:string|2
+CHECK|dir-backslash|s:userdata|s:a.txt,b.bin,nested|true
+CHECK|file-backslash|nil|s:string|2
+CHECK|dir-slash|s:userdata|s:a.txt,b.bin,nested|true
+CHECK|file-slash|s:userdata|s:reader|true
+CHECK|dir-normalized|s:userdata|s:a.txt,b.bin,nested|true
+CHECK|file-normalized|nil|s:string|2
+CHECK|dir-double|s:userdata|s:a.txt,b.bin,nested|true
+CHECK|file-double|s:userdata|s:reader|true
+CHECK|dir-missing|s:userdata|s:|true
+CHECK|file-missing|nil|s:string|2
+CHECK|dir-unknown|s:userdata|s:|true
+CHECK|file-unknown|nil|s:string|2
+CHECK|root|s:userdata|s:files,fxmanifest.lua|true
+CHECK|native|s:archive|s:abc?def|nil|s:reader
+CHECK|iterator|nil|s:a.txt|s:b.bin|s:nested|0|true|true
+CHECK|identity|s:DIRECTORY*|s:FILE*|s:table|s:a.txt~b.bin~nested~|s:directory (closed)|s:file (closed)
+CHECK|directory-reopen|error|calling 'lines' on bad self (directory is closed)
+CHECK|file-signature|s:close,flush,lines,open,popen,readdir,stderr,stdin,stdout,tmpfile,type,write|s:closed file|s:closed file|s:closed file
+CHECK|default|s:12.5 apples|s:second|nil
+CHECK|lines|s:12.5 apples|s:second|0
+CHECK|formats|s:12.5 apples|s:second~|nil
+CHECK|number|12.5|s: apples|s:second~
+CHECK|invalid-number|12.5|nil|s:apples~second~
+CHECK|characters|0|s:12|s:.5 |s:apples~second~|nil
+CHECK|eof|s:12.5 apples~second~|s:|nil
+CHECK|seek|0|15|s:ond|16|s:nd
+CHECK|buffer|true|true|true
+CHECK|bad-buffer|error|bad argument #1 to 'setvbuf' (invalid option 'other')
+CHECK|bad-seek|error|bad argument #1 to 'seek' (invalid option 'bad')
+CHECK|bad-offset|error|bad argument #2 to 'seek' (number has no integer representation)
+CHECK|bad-format|error|bad argument #1 to 'read' (invalid format)
+CHECK|flush|nil|s:No such file or directory|2
+CHECK|close|s:file|true|s:closed file
+CHECK|close-twice|error|attempt to use a closed file
+CHECK|closed|error|attempt to use a closed file
+CHECK|readonly|nil|s:No such file or directory|2
+CHECK|bad-write|error|bad argument #1 to 'write' (string expected, got table)
+CHECK|module-lines|s:function|0
+CHECK|unknown|nil|s:@reader/missing.txt: No such file or directory|2
+CHECK|update-r|0|s:a|1|s:nil|nil|1|0|s:abcde|s:abcde
+CHECK|update-r+|0|s:a|1|s:userdata|true|2|0|s:aX|s:aX
+CHECK|update-rb+|0|s:a|1|s:userdata|true|2|0|s:aX|s:aX
+CHECK|update-a|0|s:a|1|s:userdata|true|6|0|s:abcdeX|s:abcdeX
+CHECK|update-ab+|0|s:a|1|s:userdata|true|6|0|s:abcdeX|s:abcdeX
+CHECK|update-w|0|s:a|1|s:userdata|true|2|0|s:aX|s:aX
+CHECK|update-wb+|0|s:a|1|s:userdata|true|2|0|s:aX|s:aX
+CHECK|update-x|0|s:a|1|s:nil|nil|1|0|s:abcde|s:abcde
+CHECK|update-|0|s:a|1|s:nil|nil|1|0|s:abcde|s:abcde
+CHECK|other-existing|s:archive|nil|s:No such file or directory|2|true
+CHECK|other-missing|nil|s:@archive/new.txt: No such file or directory|2
+CHECK|binary|s:userdata|true|true|s:abc42?x
+CHECK|visibility|s:1|s:34567|true
+CHECK|DONE

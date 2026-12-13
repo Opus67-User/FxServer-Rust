@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
-    io::{Read, Write},
-    net::{SocketAddr, TcpStream},
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     thread,
@@ -70,10 +70,16 @@ fn list_resources(address: SocketAddr) -> Result<Vec<String>> {
 }
 
 fn launch(root: &Path) -> Result<(Server, ChildStdin)> {
+    launch_with_args(root, &[])
+}
+
+fn launch_with_args(root: &Path, args: &[&str]) -> Result<(Server, ChildStdin)> {
     let log = File::create(root.join("server.log"))?;
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
             .arg(root.join("server.toml"))
+            .args(args)
+            .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -83,6 +89,93 @@ fn launch(root: &Path) -> Result<(Server, ChildStdin)> {
     Ok((server, input))
 }
 
+fn copy_fixture(source: &Path, target: &Path) -> Result<()> {
+    fs::create_dir_all(target)?;
+    for item in fs::read_dir(source)? {
+        let item = item?;
+        let path = target.join(item.file_name());
+        if item.file_type()?.is_dir() {
+            copy_fixture(&item.path(), &path)?;
+        } else {
+            fs::copy(item.path(), path)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_stock_fixture(fixture: &str, with_node: bool) -> Result<()> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let mut config = "bind = '127.0.0.1:0'\n".to_string();
+    if with_node {
+        let path = std::env::var("NODE_EXECUTABLE")?;
+        config.push_str(&format!(
+            "node_executable = {}\n",
+            toml::Value::String(path)
+        ));
+    }
+    fs::write(root.join("server.toml"), config)?;
+    fs::copy(source.join("server.cfg"), root.join("server.cfg"))?;
+    for entry in fs::read_dir(&source)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            copy_fixture(
+                &entry.path(),
+                &root.join("resources").join(entry.file_name()),
+            )?;
+        }
+    }
+    let (mut server, mut input) = launch_with_args(root, &["+exec", "server.cfg"])?;
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains("CHECK|DONE")
+    })?;
+    writeln!(input, "quit")?;
+    let actual: Vec<_> = log
+        .lines()
+        .map(|line| line.split_once("] ").map_or(line, |(_, record)| record))
+        .filter(|line| line.starts_with("CHECK|"))
+        .collect();
+    let expected = fs::read_to_string(source.join("expected.txt"))?;
+    assert_eq!(actual, expected.lines().collect::<Vec<_>>(), "{log}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_bridge() -> Result<()> {
+    check_stock_fixture("node_bridge", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_modules() -> Result<()> {
+    check_stock_fixture("node_packages", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_contract() -> Result<()> {
+    check_stock_fixture("node_contract", true)
+}
+
+#[test]
+fn configured_filesystem_permissions_match_stock() -> Result<()> {
+    check_stock_fixture("resource_grants", false)
+}
+
+#[test]
+fn virtual_resource_files_match_stock() -> Result<()> {
+    check_stock_fixture("resource_io", false)
+}
+
+#[test]
+fn startup_state_bags_match_stock() -> Result<()> {
+    check_stock_fixture("startup_bags", false)
+}
+
 fn listener(log: &str) -> Result<SocketAddr> {
     Ok(log
         .lines()
@@ -90,6 +183,139 @@ fn listener(log: &str) -> Result<SocketAddr> {
         .and_then(|line| line.split_whitespace().next())
         .context("missing listener address")?
         .parse()?)
+}
+
+fn intercom_request(listener: &TcpListener, route: &str, response: &str) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let stream = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                ensure!(Instant::now() < deadline, "no request to {route}");
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut reader = BufReader::new(stream);
+    let mut lines = reader.by_ref().lines();
+    assert_eq!(
+        lines.next().context("missing request line")??,
+        format!("POST /intercom/{route} HTTP/1.1")
+    );
+    let mut length = 0;
+    for line in lines {
+        let line = line?;
+        if line.is_empty() {
+            break;
+        }
+        if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = size.trim().parse::<usize>()?;
+        }
+    }
+    ensure!((1..=65536).contains(&length), "unexpected request size");
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    write!(
+        reader.get_mut(),
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        response.len()
+    )?;
+    let value: Value = serde_json::from_slice(&body)?;
+    assert_eq!(value["txAdminToken"], "test-only-private");
+    Ok(value)
+}
+
+#[test]
+fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credentials() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "monitor",
+        include_str!("../tools/portable/monitor/server.lua"),
+    )?;
+    resource(
+        &resources,
+        "probe",
+        r#"
+        assert(__txAdminIntercom == nil)
+        assert(GetConvar("txAdmin-luaComToken", "hidden") == "hidden")
+        AddEventHandler("txAdmin:events:announcement", function(data)
+            print("PANEL|message|" .. data.message)
+        end)
+        ExecuteCommand('txaEvent "announcement" "{\\"message\\":\\"forbidden\\"}"')
+        print("PANEL|probe")
+    "#,
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['monitor', 'probe']\n",
+    )?;
+    let http = TcpListener::bind("127.0.0.1:0")?;
+    http.set_nonblocking(true)?;
+    let address = http.local_addr()?.to_string();
+    let (mut server, mut input) = launch_with_args(
+        root,
+        &[
+            "+set",
+            "txAdminServerMode",
+            "true",
+            "+set",
+            "txAdmin-luaComHost",
+            &address,
+            "+set",
+            "txAdmin-luaComToken",
+            "test-only-private",
+        ],
+    )?;
+    let log_file = root.join("server.log");
+    let log = wait_for_log(&mut server, &log_file, |log| {
+        log.contains("PANEL|probe") && log.contains("HTTP status listening")
+    })?;
+    let server_address = listener(&log)?;
+    intercom_request(
+        &http,
+        "monitor",
+        r#"{"$statsVersion":1,"jwe":"demo","unexpected":"hidden"}"#,
+    )?;
+    writeln!(input, "txaReportResources")?;
+    let report = intercom_request(&http, "resources", "{}")?;
+    let list = report["resources"]
+        .as_array()
+        .context("missing resources")?;
+    assert_eq!(list.len(), 2);
+    assert!(
+        list.iter()
+            .any(|entry| entry["name"] == "probe" && entry["status"] == "started")
+    );
+    let announcement = r#"txaEvent "announcement" "{\"message\":\"left; right\"}""#;
+    writeln!(input, "{announcement}")?;
+    let log = wait_for_log(&mut server, &log_file, |log| {
+        log.contains("PANEL|message|left; right")
+    })?;
+    assert!(
+        !log.contains("forbidden") && !log.contains("test-only-private"),
+        "{log}"
+    );
+    let mut connection = TcpStream::connect_timeout(&server_address, Duration::from_secs(2))?;
+    connection.set_read_timeout(Some(Duration::from_secs(2)))?;
+    connection.write_all(
+        b"GET /monitor/stats.json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )?;
+    let mut response = String::new();
+    connection.read_to_string(&mut response)?;
+    ensure!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains("demo") && !response.contains("unexpected"),
+        "{response}"
+    );
+    writeln!(input, "quit")?;
+    Ok(())
 }
 
 #[test]
@@ -234,7 +460,7 @@ fn matches_stock_coordinate_result_shapes() -> Result<()> {
     assert_eq!(actual, stock);
     writeln!(input, "coords_probe_error missing")?;
     wait_for_log(&mut server, &path, |log| {
-        log.contains("Tried to access invalid entity: 187654")
+        log.contains("COORDS-DETAIL|missing|0|0|0|0|0|0")
     })?;
     Ok(())
 }
@@ -564,18 +790,41 @@ AddEventHandler('onResourceListRefresh', function()
         GetResourceState('fresh'), GetResourceState('blocked')
     ))
 end)
+local previousFile
 RegisterCommand('observe_mount', function(_, args)
     local phase = args[1]
     assert(LoadResourceFile('moving', 'data.txt') == phase)
-    assert(LoadResourceFile('moving_alias', 'data.txt') == phase)
-    assert(SaveResourceFile('moving_alias', 'written.txt', phase, #phase) == 1)
+    assert(GetResourcePath('moving_alias'):find('former', 1, true))
+    assert(GetResourceMetadata('moving_alias', 'provide', 0) == 'moving_alias')
+    if phase == 'before' then
+        assert(not SaveResourceFile('gone', 'late.txt', phase, #phase))
+        assert(not io.open('@gone/late.txt', 'wb'))
+        assert(LoadResourceFile('moving_alias', 'data.txt') == phase)
+        assert(SaveResourceFile('moving_alias', 'written.txt', phase, #phase) == 1)
+    else
+        assert(GetResourceState('moving_alias') == 'uninitialized')
+        assert(LoadResourceFile('moving_alias', 'data.txt') == nil)
+        assert(SaveResourceFile('moving_alias', 'written.txt', phase, #phase) == false)
+        assert(SaveResourceFile('moving', 'written.txt', phase, #phase) == 1)
+        assert(not io.open(GetResourcePath('moving_alias') .. '/data.txt'))
+    end
+    if previousFile then
+        assert(not previousFile:write('stale'))
+        assert(previousFile:close())
+    end
+    assert(not io.open('@moving_alias/data.txt'))
+    local file = assert(io.open('@moving/data.txt', 'rb'))
+    assert(file:read('a') == phase and file:close())
+    previousFile = assert(io.open(GetResourcePath('moving') .. '/io.txt', 'wb'))
+    assert(previousFile:write(phase) and previousFile:flush())
+    assert(LoadResourceFile('moving', 'io.txt') == phase)
     print('mount|files|' .. phase)
 end, false)
 "#,
     )?;
     fs::write(
         resources.join("observer/fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nshared_script '@moving_alias/shared.lua'\nserver_script 'probe.lua'\n",
+        "fx_version 'cerulean'\ngame 'gta5'\nshared_script '@moving_alias/alias.lua'\nshared_script '@moving/shared.lua'\nserver_script 'probe.lua'\n",
     )?;
     let script = r#"
 local current = GetCurrentResourceName()
@@ -600,6 +849,7 @@ end)
         former.join("fxmanifest.lua"),
         "fx_version 'cerulean'\ngame 'gta5'\nprovide 'moving_alias'\nserver_script 'probe.lua'\n",
     )?;
+    fs::write(former.join("alias.lua"), "print('mount|alias|before')")?;
     fs::write(former.join("shared.lua"), "print('mount|script|before')")?;
     fs::write(former.join("data.txt"), "before")?;
 
@@ -611,6 +861,8 @@ end)
     let address = listener(&log)?;
     assert!(list_resources(address)?.iter().any(|name| name == "moving"));
     assert!(log.contains("mount|script|before"), "{log}");
+    assert!(log.contains("mount|alias|before"), "{log}");
+    writeln!(input, "add_filesystem_permission observer write gone")?;
     writeln!(input, "observe_mount before")?;
     wait_for_log(&mut server, &log_path, |log| {
         log.contains("mount|files|before")
@@ -678,6 +930,8 @@ end)
     })?;
     assert_eq!(fs::read_to_string(relocated.join("written.txt"))?, "after");
     assert!(!former.join("written.txt").exists());
+    assert_eq!(fs::read_to_string(relocated.join("io.txt"))?, "after");
+    assert!(!former.join("io.txt").exists());
 
     writeln!(input, "start [new]; start fresh")?;
     wait_for_log(&mut server, &log_path, |log| {
@@ -687,9 +941,10 @@ end)
     assert!(names.iter().any(|name| name == "moving"));
     assert!(names.iter().any(|name| name == "fresh"));
     writeln!(input, "restart observer")?;
-    wait_for_log(&mut server, &log_path, |log| {
+    let log = wait_for_log(&mut server, &log_path, |log| {
         log.contains("mount|script|after")
     })?;
+    assert_eq!(log.matches("mount|alias|before").count(), 1);
     Ok(())
 }
 

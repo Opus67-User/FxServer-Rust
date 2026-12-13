@@ -89,8 +89,7 @@ connections, a ten-second readiness wait per call and a 512 KiB JSON limit
 per result. Readiness timeouts do not cancel already running SQL. The
 database profile uses a separate host from the general JS runtime. Arbitrary
 Node packages, remote or TLS connections, update checks, provider commands,
-event forwarding, binary and large integer
-parity and arbitrary connection options are outside this check.
+event forwarding and arbitrary connection options are outside this check.
 
 ### Function transactions
 
@@ -101,6 +100,31 @@ callback error also requests rollback. The bridge closes the query handle
 when the callback finishes and requests rollback after 30 seconds if the
 callback does not finish. Do not retain the handle for later use.
 See [transaction and connection interruption checks](runtime-verification.md#resource-runtime-comparisons-on-2026-12-12).
+
+## SQL values on Windows
+
+On 2026-12-13 the [value fixture](../tests/fixtures/mysql_values/) matched
+all 33 ordered records, including the completion marker, on Windows FXServer
+38781 and Rust with OxMySQL 2.14.4 and MySQL 8.4.13. Start oxmysql then
+mysql_values against an empty local test schema. Compare the CHECK lines
+with expected.txt. The DATETIME check uses the host time zone (Budapest).
+
+The fixture covers embedded zeros, byte strings, BIT values, NULL,
+unsigned 64-bit values, decimals, JSON, a date, callbacks and parameters.
+Ordinary binary results arrive as zero-based byte tables. A prepared scalar
+returns a one-based sequence. The bridge sends the paths of typed results
+separately so a column named data or type cannot change its interpretation.
+Invalid UTF-8 parameter strings use the single-byte fallback observed in
+these probes. Use UNHEX with a hex parameter for precise binary inserts.
+
+A separate Rust-only test on the same host used a temporary InnoDB table.
+An explicit false return rolled back the first insert. A second callback
+waited 31.5 seconds before requesting commit. The 30-second timeout returned
+false and the row count stayed at zero after the late callback. Shutting down
+the isolated MySQL process caused a query to fail. After starting the same
+data directory on the same loopback port, the resource returned 42 from
+SELECT 42 without restarting FXServer. This tests rollback and recovery,
+not cancellation of a query already executing in MySQL.
 
 ## Reproduce the comparisons
 

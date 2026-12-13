@@ -43,6 +43,7 @@ const NODE_COUNT: usize = 32;
 const MAX_TREE_BITS: usize = 4000 * 8;
 const ARQ_HISTORY_FRAMES: u64 = 64;
 const RETRY_FRAMES: u64 = 10;
+const ARQ_RETRY_MILLIS: u64 = 50;
 const REMOVAL_RETRY_FRAMES: u64 = 6;
 const REMOVAL_SEND_ATTEMPTS: usize = 3;
 const REMOVAL_LIFETIME_FRAMES: u64 = 1800;
@@ -54,6 +55,7 @@ const STREAM_IN_DISTANCE: f32 = 424.0;
 const STREAM_OUT_DISTANCE: f32 = 480.0;
 const NEAR_DISTANCE: f32 = 120.0;
 const STALE_OWNER_MILLIS: u64 = 10_000;
+const PREVIOUS_OWNER_MILLIS: u64 = 1_000;
 
 #[derive(Clone, Copy)]
 pub(super) struct ReplicationSettings {
@@ -114,7 +116,8 @@ pub(in crate::server) struct SlotEvent {
 
 #[derive(Default)]
 struct Player {
-    arq_frames: Option<BTreeMap<u64, Vec<u16>>>,
+    arq_frames: Option<BTreeMap<u64, Vec<SentEntity>>>,
+    slot: u16,
     assigned_slots: u128,
     slot_events: Vec<SlotEvent>,
     timestamp: u32,
@@ -122,13 +125,21 @@ struct Player {
     server_frame: u64,
     entity_id: Option<u16>,
     owned: BTreeSet<u16>,
+    culled_owned: BTreeSet<u16>,
     visible: BTreeMap<u16, Visibility>,
     pending_removals: BTreeMap<(u16, u16), PendingRemoval>,
     traced: BTreeSet<(u8, &'static str)>,
 }
 
+struct PreviousOwner {
+    id: u16,
+    migrated_at: u64,
+    last_update: Option<u32>,
+}
+
 struct Entity {
     owner: u16,
+    previous_owner: Option<PreviousOwner>,
     entity_type: u8,
     uniqifier: u16,
     token: u32,
@@ -285,6 +296,15 @@ impl StreamScope<'_> {
 }
 
 impl Entity {
+    fn needs_owner_update(&self) -> bool {
+        self.awaiting_owner
+            || self
+                .previous_owner
+                .as_ref()
+                .and_then(|owner| owner.last_update)
+                .is_some_and(|timestamp| !is_newer(self.timestamp, timestamp))
+    }
+
     fn position_3d(&self) -> Option<[f32; 3]> {
         self.tree
             .decoded_position(self.entity_type)
@@ -311,23 +331,49 @@ impl Entity {
     }
 }
 
+struct SentEntity {
+    object_id: u16,
+    uniqifier: u16,
+    revision: u64,
+}
+
 #[derive(Default)]
 struct Visibility {
+    owner_notice: bool,
     slot: Option<u8>,
     uniqifier: u16,
     sent_frame: u64,
     sent_revision: u64,
     base_frame: u64,
-    revision_start: u64,
     last_response: u64,
-    confirmed: bool,
+    acknowledged_revision: Option<u64>,
     last_sync_millis: Option<u64>,
     create_frame: Option<u64>,
+}
+
+impl Visibility {
+    fn reset_delivery(&mut self) {
+        self.last_response = self.last_response.max(self.sent_frame);
+        self.sent_frame = 0;
+        self.acknowledged_revision = None;
+    }
+
+    fn baseline(&self, arq: bool) -> Option<(u64, u64)> {
+        if self.sent_frame == 0 || self.sent_frame == self.create_frame? {
+            return None;
+        }
+        if arq {
+            Some((self.last_response, self.acknowledged_revision?))
+        } else {
+            Some((self.sent_frame, self.sent_revision))
+        }
+    }
 }
 
 struct PendingRemoval {
     culled_type: Option<u8>,
     last_sent: Option<u64>,
+    last_sent_millis: u64,
     recent_sends: [u64; REMOVAL_SEND_ATTEMPTS],
     retry_now: bool,
     expires: u64,
@@ -349,7 +395,8 @@ impl PendingRemoval {
                     .is_some_and(|last| frame - last < REMOVAL_RETRY_FRAMES))
     }
 
-    fn record_send(&mut self, frame: u64) {
+    fn record_send(&mut self, frame: u64, now_millis: u64) {
+        self.last_sent_millis = now_millis;
         self.last_sent = Some(frame);
         self.recent_sends.rotate_right(1);
         self.recent_sends[0] = frame;
@@ -388,6 +435,7 @@ impl Player {
             PendingRemoval {
                 culled_type,
                 last_sent: None,
+                last_sent_millis: 0,
                 recent_sends: [0; REMOVAL_SEND_ATTEMPTS],
                 retry_now: false,
                 expires: self.server_frame + REMOVAL_LIFETIME_FRAMES,
@@ -479,19 +527,29 @@ impl Replication {
 
     pub(super) fn can_request_control(&self, sender: u16, owner: u16, id: u16) -> bool {
         self.entities.get(&id).is_some_and(|entity| {
-            self.peers_share_bucket(sender, owner)
-                && entity.owner == owner
-                && is_vehicle(entity.entity_type)
+            entity.owner == owner
+                && entity.entity_type != PLAYER_TYPE
                 && self.has_seen_entity(sender, id)
+                && self.script_world.as_ref().is_none_or(|world| {
+                    let world = world.read();
+                    world.player_bucket(sender).is_some_and(|bucket| {
+                        world.player_bucket(owner) == Some(bucket)
+                            && world.entity_in_scope(id, bucket)
+                    })
+                })
         })
     }
 
     fn has_seen_entity(&self, player: u16, id: u16) -> bool {
         self.players.get(&player).is_some_and(|player| {
-            player
-                .visible
-                .get(&id)
-                .is_some_and(|visibility| visibility.create_frame.is_some())
+            !player.has_pending_removal(id)
+                && player.visible.get(&id).is_some_and(|visibility| {
+                    visibility.create_frame.is_some()
+                        && self
+                            .entities
+                            .get(&id)
+                            .is_some_and(|entity| entity.uniqifier == visibility.uniqifier)
+                })
         })
     }
 
@@ -597,15 +655,19 @@ impl Replication {
             for player in self.players.values_mut() {
                 player.arq_frames = settings.arq.then(BTreeMap::new);
                 for known in player.visible.values_mut() {
-                    known.sent_frame = 0;
-                    known.confirmed = false;
+                    known.reset_delivery();
                 }
             }
         }
         self.settings = settings;
     }
 
+    #[cfg(test)]
     pub(super) fn add_peer(&mut self, net_id: u16) {
+        self.add_peer_at(net_id, u16::MAX - net_id);
+    }
+
+    pub(super) fn add_peer_at(&mut self, net_id: u16, slot: u16) {
         let limit = if self.big {
             MAX_BIG_CLIENTS
         } else {
@@ -613,6 +675,7 @@ impl Replication {
         };
         if self.players.len() < usize::from(limit) {
             self.players.entry(net_id).or_insert_with(|| Player {
+                slot,
                 arq_frames: self.settings.arq.then(BTreeMap::new),
                 ..Player::default()
             });
@@ -635,45 +698,15 @@ impl Replication {
             world.note_first_owner_drop(net_id);
         }
         self.apply_script_removals();
-        let occupants = self
-            .players
-            .keys()
-            .copied()
-            .filter_map(|target| {
-                if target == net_id {
-                    return None;
-                }
-                let vehicle = self.player_vehicle(target)?;
-                self.can_request_control(target, net_id, vehicle)
-                    .then_some((vehicle, target))
-            })
-            .collect::<Vec<_>>();
         let mut transferred = Vec::new();
-        for (vehicle, target) in occupants {
-            if self.transfer_vehicle(net_id, target, vehicle) {
-                transferred.push((vehicle, target));
-            }
-        }
-        let owned_vehicles = self
+        let owned = self
             .players
             .get(&net_id)
-            .into_iter()
-            .flat_map(|player| player.owned.iter().copied())
-            .filter(|&id| {
-                self.entities
-                    .get(&id)
-                    .is_some_and(|entity| is_vehicle(entity.entity_type))
-                    && !self
-                        .script_world
-                        .as_ref()
-                        .is_some_and(|world| world.read().kept_entity(id))
-            })
-            .collect::<Vec<_>>();
-        for id in owned_vehicles {
-            if let Some(target) = self.vehicle_migration_target(net_id, id)
-                && self.transfer_vehicle(net_id, target, id)
-            {
-                transferred.push((id, target));
+            .map(|player| player.owned.clone())
+            .unwrap_or_default();
+        for id in owned {
+            if let Some(target) = self.migration_target(net_id, id) {
+                transferred.extend(self.transfer_entity(net_id, target, id));
             }
         }
         if let Some(player) = self.players.remove(&net_id) {
@@ -689,6 +722,7 @@ impl Replication {
                         transferred.push((object_id, SERVER_OBJECT_SLOT));
                     }
                     entity.owner = 0;
+                    entity.previous_owner = None;
                     entity.awaiting_owner = false;
                     if let Some(world) = &self.script_world {
                         world.transfer_entity(object_id, 0);
@@ -698,34 +732,63 @@ impl Replication {
                 }
             }
         }
+        for entity in self.entities.values_mut() {
+            if entity
+                .previous_owner
+                .as_ref()
+                .is_some_and(|previous| previous.id == net_id)
+            {
+                entity.previous_owner = None;
+            }
+        }
         if let Some(world) = &self.script_world {
             world.remove_player(net_id);
         }
         transferred
     }
 
-    fn vehicle_migration_target(&self, owner: u16, object: u16) -> Option<u16> {
-        let position = self.entities.get(&object)?.position();
-        self.players
-            .iter()
-            .filter(|&(&id, player)| {
-                id != owner
-                    && player.owned.len() < MAX_OWNED_ENTITIES
-                    && !player.has_pending_removal(object)
-                    && self.can_request_control(id, owner, object)
-            })
-            .map(|(&id, _)| {
-                let focus = self.focus_position(id, self.player_vehicle(id));
-                let distance = match (position, focus) {
-                    (Some([x, y]), Some([a, b])) => (x - a).powi(2) + (y - b).powi(2),
-                    _ => f32::INFINITY,
-                };
-                (id, distance)
-            })
-            .min_by(|(left_id, left), (right_id, right)| {
-                left.total_cmp(right).then_with(|| left_id.cmp(right_id))
-            })
-            .map(|(id, _)| id)
+    fn closest_candidate(
+        &self,
+        position: Option<[f32; 3]>,
+        candidates: impl Iterator<Item = Recipient>,
+    ) -> Option<u16> {
+        let mut candidates: Vec<_> = candidates.collect();
+        candidates.sort_unstable_by_key(|peer| Reverse(self.players[&peer.id].slot));
+        let distance = |recipient: &Recipient| {
+            position
+                .filter(|point| point[0] != 0.0)
+                .zip(recipient.focus)
+                .map_or(f32::INFINITY, |(position, focus)| {
+                    position
+                        .into_iter()
+                        .zip(focus)
+                        .map(|(a, b)| (a - b).powi(2))
+                        .sum()
+                })
+        };
+        candidates
+            .into_iter()
+            .take(5)
+            .min_by(|left, right| distance(left).total_cmp(&distance(right)))
+            .map(|peer| peer.id)
+    }
+
+    fn migration_target(&self, owner: u16, object: u16) -> Option<u16> {
+        let entity = self.entities.get(&object)?;
+        let position = entity.position_3d();
+        if entity.entity_type == PLAYER_TYPE
+            || entity.entity_type == 8 && position.is_none_or(|[x, y, _]| x == 0.0 && y == 0.0)
+        {
+            return None;
+        }
+        let group = self.transfer_group(owner, object)?;
+        let candidates = self
+            .players
+            .keys()
+            .copied()
+            .filter(|&id| self.can_receive_group(id, owner, &group))
+            .map(|id| self.recipient(id, 0));
+        self.closest_candidate(position, candidates)
     }
 
     fn player_vehicle(&self, player: u16) -> Option<u16> {
@@ -747,7 +810,9 @@ impl Replication {
         owns_id: impl Fn(u16) -> bool,
     ) -> Option<CloneAckBatch> {
         match packet {
-            ClientPacket::Clones(records) => self.handle_clones(net_id, records, owns_id),
+            ClientPacket::Clones(records) => {
+                self.handle_clones(net_id, records, owns_id, control::clock_millis())
+            }
             ClientPacket::Acks(acks) => {
                 let player = self.players.get_mut(&net_id)?;
                 for ack in acks {
@@ -763,7 +828,7 @@ impl Replication {
                                 if known.create_frame.is_none() {
                                     known.create_frame = Some(known.sent_frame);
                                     if self.settings.arq {
-                                        known.sent_frame = 0;
+                                        known.reset_delivery();
                                     }
                                 }
                                 if let Some(entity) = self.entities.get_mut(&object_id)
@@ -800,8 +865,8 @@ impl Replication {
         net_id: u16,
         records: Vec<ClientClone>,
         owns_id: impl Fn(u16) -> bool,
+        now: u64,
     ) -> Option<CloneAckBatch> {
-        let now = control::clock_millis();
         let previous = self.players.get(&net_id)?.client_frame;
         let frame = records.iter().find_map(|record| match record {
             ClientClone::Frame(value) => Some(*value),
@@ -891,6 +956,7 @@ impl Replication {
                                     entity_type,
                                     uniqifier,
                                     token: creation_token,
+                                    previous_owner: None,
                                     timestamp: player.timestamp,
                                     revision: 1,
                                     node_revisions: (is_vehicle(entity_type)
@@ -926,19 +992,29 @@ impl Replication {
                     uniqifier,
                     payload,
                 } => {
+                    let late = !is_stale
+                        && self.entities.get(&object_id).is_some_and(|entity| {
+                            entity.uniqifier == uniqifier
+                                && entity.previous_owner.as_ref().is_some_and(|previous| {
+                                    previous.id == net_id
+                                        && now.saturating_sub(previous.migrated_at)
+                                            <= PREVIOUS_OWNER_MILLIS
+                                })
+                                && self.can_request_control(net_id, entity.owner, object_id)
+                        });
                     let player = self.players.get_mut(&net_id)?;
                     let (status, revision) = if is_stale {
                         ("stale sync", 0)
-                    } else if let Some(entity) = self.entities.get_mut(&object_id)
-                        && (entity.server_slot || owns_id(object_id))
-                        && entity.owner == net_id
+                    } else if !player.culled_owned.contains(&object_id)
+                        && let Some(entity) = self.entities.get_mut(&object_id)
                         && entity.uniqifier == uniqifier
+                        && (late
+                            || (entity.owner == net_id
+                                && (entity.server_slot || owns_id(object_id))))
                     {
                         let status = if payload.is_empty() {
-                            entity.awaiting_owner = false;
                             "empty sync"
                         } else if let Some(mut changed) = entity.tree.apply(UPDATE, &payload) {
-                            entity.awaiting_owner = false;
                             entity.timestamp = player.timestamp;
                             entity.revision += 1;
                             if let Some(nodes) = &mut entity.node_revisions {
@@ -959,6 +1035,13 @@ impl Replication {
                         };
                         if status != "invalid sync tree" {
                             entity.last_received = now;
+                            if late {
+                                if let Some(previous) = &mut entity.previous_owner {
+                                    previous.last_update = Some(player.timestamp);
+                                }
+                            } else {
+                                entity.awaiting_owner = false;
+                            }
                         }
                         (status, entity.revision)
                     } else {
@@ -981,6 +1064,7 @@ impl Replication {
                     uniqifier,
                 } => {
                     if !is_stale
+                        && !self.players.get(&net_id)?.culled_owned.contains(&object_id)
                         && self.entities.get(&object_id).is_some_and(|entity| {
                             (entity.server_slot || owns_id(object_id))
                                 && !(entity.server_slot && self.settings.protect_server_entities)
@@ -1000,14 +1084,14 @@ impl Replication {
                     client_id,
                 } => {
                     if !is_stale
+                        && !self.players.get(&net_id)?.culled_owned.contains(&object_id)
                         && (owns_id(object_id)
                             || self
                                 .entities
                                 .get(&object_id)
                                 .is_some_and(|entity| entity.server_slot))
-                        && self.transfer_vehicle(net_id, client_id, object_id)
                     {
-                        transfers.push((object_id, client_id));
+                        transfers.extend(self.transfer_entity(net_id, client_id, object_id));
                     }
                 }
                 ClientClone::Frame(_) => {}
@@ -1026,24 +1110,52 @@ impl Replication {
         })
     }
 
-    fn transfer_vehicle(&mut self, owner: u16, target: u16, id: u16) -> bool {
-        if target == owner || !self.can_request_control(target, owner, id) {
-            return false;
+    fn transfer_group(&self, owner: u16, id: u16) -> Option<Vec<u16>> {
+        let entity = self.entities.get(&id)?;
+        if entity.owner != owner || entity.entity_type == PLAYER_TYPE {
+            return None;
         }
-        let Some(next) = self.players.get_mut(&target) else {
-            return false;
-        };
-        if next.owned.len() >= MAX_OWNED_ENTITIES {
-            return false;
+        if entity.entity_type != TRAIN_TYPE || entity.server_slot {
+            return Some(vec![id]);
         }
-        self.transfer_visible_vehicle(owner, target, id);
-        true
+        let world = self.script_world.as_ref()?;
+        let state = world.entity_for_object(id)?;
+        let train = state.train?;
+        let engine = if train.is_engine { id } else { train.engine };
+        let group = self.owned_train_chain(world, engine, owner, state.bucket)?;
+        group.contains(&id).then_some(group)
     }
 
-    fn transfer_visible_vehicle(&mut self, owner: u16, target: u16, id: u16) {
+    fn can_receive_group(&self, target: u16, owner: u16, group: &[u16]) -> bool {
+        target != owner
+            && self.players.get(&target).is_some_and(|player| {
+                player.owned.len() + group.len() <= MAX_OWNED_ENTITIES
+                    && group
+                        .iter()
+                        .all(|&id| self.can_request_control(target, owner, id))
+            })
+    }
+
+    fn transfer_entity(&mut self, owner: u16, target: u16, id: u16) -> Vec<(u16, u16)> {
+        let Some(group) = self.transfer_group(owner, id) else {
+            return Vec::new();
+        };
+        if !self.can_receive_group(target, owner, &group) {
+            return Vec::new();
+        }
+        group
+            .into_iter()
+            .map(|object| {
+                self.transfer_visible_entity(owner, target, object);
+                (object, target)
+            })
+            .collect()
+    }
+
+    fn transfer_visible_entity(&mut self, owner: u16, target: u16, id: u16) {
         self.set_owner(id, owner, target);
         if self.trace_enabled {
-            eprintln!("OneSync vehicle transferred: object={id} previous={owner} owner={target}");
+            eprintln!("OneSync entity transferred: object={id} previous={owner} owner={target}");
         }
     }
 
@@ -1051,27 +1163,32 @@ impl Replication {
         let entity = self.entities.get_mut(&id).expect("transferred clone");
         if let Some(next) = self.players.get_mut(&target) {
             next.owned.insert(id);
-            if let Some(known) = next.visible.get_mut(&id) {
-                known.sent_frame = 0;
-            }
         }
         if let Some(previous) = self.players.get_mut(&owner) {
             previous.owned.remove(&id);
-            previous.visible.entry(id).or_insert_with(|| Visibility {
-                uniqifier: entity.uniqifier,
-                create_frame: Some(previous.server_frame),
-                ..Visibility::default()
-            });
+            if !previous.culled_owned.remove(&id) {
+                previous.visible.entry(id).or_insert_with(|| Visibility {
+                    uniqifier: entity.uniqifier,
+                    create_frame: Some(previous.server_frame),
+                    ..Visibility::default()
+                });
+            }
         }
+        entity.previous_owner = (owner != 0 && target != 0).then(|| PreviousOwner {
+            id: owner,
+            migrated_at: control::clock_millis(),
+            last_update: None,
+        });
         entity.owner = target;
         entity.awaiting_owner = target != 0;
         entity.revision += 1;
-        if let Some(nodes) = &mut entity.node_revisions {
-            for player in self.players.values_mut() {
-                if let Some(known) = player.visible.get_mut(&id) {
-                    known.sent_frame = 0;
-                }
+        for (&peer, player) in &mut self.players {
+            if let Some(known) = player.visible.get_mut(&id) {
+                known.reset_delivery();
+                known.owner_notice = peer == target;
             }
+        }
+        if let Some(nodes) = &mut entity.node_revisions {
             nodes.fill(entity.revision);
         }
         if let Some(world) = &self.script_world {
@@ -1088,6 +1205,7 @@ impl Replication {
         }
         if let Some(owner) = self.players.get_mut(&entity.owner) {
             owner.owned.remove(&object_id);
+            owner.culled_owned.remove(&object_id);
             if owner.entity_id == Some(object_id) {
                 owner.entity_id = None;
             }
@@ -1095,12 +1213,13 @@ impl Replication {
         if let Some(world) = &self.script_world {
             world.remove_entity(object_id);
         }
+        let notify_exit = self.big
+            && entity.entity_type == PLAYER_TYPE
+            && self.players.contains_key(&entity.owner);
         for (&observer, player) in &mut self.players {
             if player.leave_scope(object_id, entity.owner, &self.names) {
                 player.queue_removal(object_id, entity.uniqifier, None);
-                if entity.entity_type == PLAYER_TYPE
-                    && let Some(world) = &self.script_world
-                {
+                if notify_exit && let Some(world) = &self.script_world {
                     world.notify_scope(observer, entity.owner, false);
                 }
             }
@@ -1180,18 +1299,37 @@ impl Replication {
         let mut candidates = Vec::new();
         let mut scope_events = Vec::new();
         for (&object_id, entity) in &self.entities {
-            if player.entity_id.is_none()
-                || (entity.owner == net_id && !entity.awaiting_owner)
-                || player.has_pending_removal(object_id)
+            if player.entity_id.is_none() || player.has_pending_removal(object_id) {
+                continue;
+            }
+            if entity.owner == net_id
+                && entity.entity_type != PLAYER_TYPE
+                && scope.world.is_some_and(|world| {
+                    world
+                        .entity(object_id)
+                        .is_some_and(|state| state.bucket != recipient.bucket)
+                })
             {
+                if player.pending_removals.len() < MAX_PENDING_REMOVALS
+                    && player.culled_owned.insert(object_id)
+                {
+                    player.leave_scope(object_id, entity.owner, &self.names);
+                    player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
+                }
                 continue;
             }
             let known = player.visible.get_mut(&object_id);
+            let owner_notice = entity.owner == net_id
+                && (player.culled_owned.contains(&object_id)
+                    || known.as_ref().is_some_and(|entry| entry.owner_notice));
+            if entity.owner == net_id && !owner_notice && !entity.needs_owner_update() {
+                continue;
+            }
             let position = entity.position_3d();
             let relevant = scope.relevant(recipient, object_id, entity, position, known.is_some());
             let player_or_vehicle = match relevant {
                 Some(player_or_vehicle) if entity.owner != 0 => player_or_vehicle,
-                _ if entity.awaiting_owner
+                _ if (owner_notice || entity.needs_owner_update())
                     && entity.owner == net_id
                     && scope.bucket_allows(recipient, object_id) =>
                 {
@@ -1201,7 +1339,7 @@ impl Replication {
                     if known.is_some() && player.pending_removals.len() < MAX_PENDING_REMOVALS {
                         player.leave_scope(object_id, entity.owner, &self.names);
                         player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
-                        if entity.entity_type == PLAYER_TYPE {
+                        if self.big && entity.entity_type == PLAYER_TYPE {
                             scope_events.push((entity.owner, false));
                         }
                     }
@@ -1226,9 +1364,16 @@ impl Replication {
                             known.last_sync_millis = Some(now_millis);
                             continue;
                         }
-                    } else if (self.settings.arq && known.confirmed && unchanged)
-                        || (frame - known.sent_frame < RETRY_FRAMES && (creating || unchanged))
-                    {
+                    } else if self.settings.arq {
+                        if known.acknowledged_revision == Some(entity.revision)
+                            || ((creating || unchanged)
+                                && known.last_sync_millis.is_some_and(|sent| {
+                                    now_millis.saturating_sub(sent) < ARQ_RETRY_MILLIS
+                                }))
+                        {
+                            continue;
+                        }
+                    } else if frame - known.sent_frame < RETRY_FRAMES && (creating || unchanged) {
                         continue;
                     }
                 }
@@ -1239,7 +1384,7 @@ impl Replication {
             let distance_squared =
                 position.and_then(|position| recipient.distance_squared(position, 2));
             let priority = match entity.entity_type {
-                _ if entity.awaiting_owner => 20,
+                _ if owner_notice || entity.needs_owner_update() => 20,
                 PLAYER_TYPE => 12,
                 vehicle if is_vehicle(vehicle) => {
                     if occupied.contains(&object_id) {
@@ -1266,10 +1411,19 @@ impl Replication {
             .filter_map(|(&key, pending)| {
                 (pending.retry_now
                     || ((self.settings.arq || pending.awaits_send())
-                        && pending
-                            .last_sent
-                            .is_none_or(|sent| frame - sent >= REMOVAL_RETRY_FRAMES)))
-                .then_some((pending.last_sent, key, pending.culled_type.is_some()))
+                        && pending.last_sent.is_none_or(|sent| {
+                            if self.settings.arq {
+                                now_millis.saturating_sub(pending.last_sent_millis)
+                                    >= ARQ_RETRY_MILLIS
+                            } else {
+                                frame - sent >= REMOVAL_RETRY_FRAMES
+                            }
+                        })))
+                .then_some((
+                    pending.last_sent,
+                    key,
+                    pending.culled_type.is_some(),
+                ))
             })
             .collect();
         removals.sort_unstable();
@@ -1291,20 +1445,19 @@ impl Replication {
             let create = creating
                 .then(|| entity.tree.encode(CREATE, false))
                 .flatten();
-            let baseline = player.visible.get(&object_id).filter(|known| {
-                !self.settings.arq
-                    && entity.node_revisions.is_some()
-                    && !entity.awaiting_owner
-                    && !creating
-                    && known.sent_frame != 0
-                    && known.create_frame != Some(known.sent_frame)
-            });
+            let baseline = player
+                .visible
+                .get(&object_id)
+                .filter(|_| entity.node_revisions.is_some() && !entity.awaiting_owner)
+                .and_then(|known| known.baseline(self.settings.arq));
             let update = if entity.owner == net_id && !creating {
                 Some(Vec::new())
-            } else if let (Some(known), Some(nodes)) = (baseline, &entity.node_revisions) {
+            } else if let (Some((_, acknowledged)), Some(nodes)) =
+                (baseline, &entity.node_revisions)
+            {
                 let mut selected = 0;
                 for (index, &revision) in nodes.iter().enumerate() {
-                    if revision > known.sent_revision {
+                    if revision > acknowledged {
                         selected |= 1 << index;
                     }
                 }
@@ -1342,7 +1495,7 @@ impl Replication {
                 create,
                 update,
                 slot,
-                baseline.map_or(0, |known| known.sent_frame),
+                baseline.map_or(0, |(frame, _)| frame),
             ));
             if written.len() == 16 {
                 break;
@@ -1382,13 +1535,23 @@ impl Replication {
         player.server_frame = frame;
         for (_, key, _) in removals {
             if let Some(pending) = player.pending_removals.get_mut(&key) {
-                pending.record_send(frame);
+                pending.record_send(frame, now_millis);
             }
         }
         if let Some(history) = &mut player.arq_frames {
             history.remove(&frame.saturating_sub(ARQ_HISTORY_FRAMES));
             if !written.is_empty() {
-                history.insert(frame, written.iter().map(|record| record.0).collect());
+                history.insert(
+                    frame,
+                    written
+                        .iter()
+                        .map(|(object_id, entity, ..)| SentEntity {
+                            object_id: *object_id,
+                            uniqifier: entity.uniqifier,
+                            revision: entity.revision,
+                        })
+                        .collect(),
+                );
             }
         }
         for (object_id, entity, create, _, slot, dependency) in written {
@@ -1413,6 +1576,9 @@ impl Replication {
                 ),
             };
             if create.is_some() {
+                if player.culled_owned.remove(&object_id) {
+                    known.owner_notice = true;
+                }
                 let prior = player
                     .pending_removals
                     .range((object_id, 0)..=(object_id, u16::MAX))
@@ -1421,23 +1587,22 @@ impl Replication {
                 for key in prior {
                     player.pending_removals.remove(&key);
                 }
-                if entity.entity_type == PLAYER_TYPE && entered_scope {
+                if self.big && entity.entity_type == PLAYER_TYPE && entered_scope {
                     scope_events.push((entity.owner, true));
                 }
                 if !self.settings.arq {
                     known.create_frame = Some(frame);
                 }
             }
-            if known.sent_frame == 0 || known.sent_revision != entity.revision {
-                known.revision_start = frame;
-                known.confirmed = false;
-            }
             if dependency == 0 {
                 known.base_frame = frame;
             }
+            if !self.settings.arq {
+                known.owner_notice = false;
+            }
             known.sent_frame = frame;
             known.sent_revision = entity.revision;
-            known.last_sync_millis = create.is_none().then_some(now_millis);
+            known.last_sync_millis = (self.settings.arq || create.is_none()).then_some(now_millis);
         }
         drop(world);
         if let Some(world) = &self.script_world {
@@ -1470,6 +1635,7 @@ impl Replication {
                     entity_type: spawn.kind.wire_type(),
                     uniqifier: spawn.uniqifier,
                     token: now as u32,
+                    previous_owner: None,
                     timestamp: now as u32,
                     revision: 1,
                     node_revisions: None,
@@ -1540,7 +1706,7 @@ impl Replication {
                 continue;
             };
             for id in chain {
-                self.transfer_visible_vehicle(owner, target, id);
+                self.transfer_visible_entity(owner, target, id);
                 transfers.push((id, owner, target));
             }
         }
@@ -1567,6 +1733,7 @@ impl Replication {
             if clone.entity_type != TRAIN_TYPE
                 || clone.server_slot
                 || clone.owner != owner
+                || (id == engine && !train.is_engine)
                 || (id != engine && (train.engine != engine || train.is_engine))
             {
                 return None;
@@ -1632,7 +1799,7 @@ impl Replication {
             let owner_relevant = peers
                 .get(&entity.owner)
                 .is_some_and(|&recipient| relevant(recipient, true));
-            let stale = self.settings.force_migration
+            let stale = (self.settings.force_migration || self.big)
                 && entity.owner != 0
                 && now.saturating_sub(entity.last_received) > STALE_OWNER_MILLIS;
             if stale {
@@ -1654,24 +1821,11 @@ impl Replication {
                     )
             });
             let target = if stale {
-                candidates.min_by(|(_, left), (_, right)| {
-                    let distance = |recipient: &Recipient| {
-                        position
-                            .zip(recipient.focus)
-                            .map_or(f32::INFINITY, |(position, focus)| {
-                                position
-                                    .iter()
-                                    .zip(focus)
-                                    .map(|(a, b)| (a - b).powi(2))
-                                    .sum()
-                            })
-                    };
-                    distance(left).total_cmp(&distance(right))
-                })
+                self.closest_candidate(position, candidates.map(|(_, &recipient)| recipient))
             } else {
-                candidates.next()
+                candidates.next().map(|(&id, _)| id)
             };
-            if let Some((&target, _)) = target {
+            if let Some(target) = target {
                 if target != entity.owner {
                     assignments.push((id, entity.owner, target));
                 }
@@ -1726,24 +1880,27 @@ impl Replication {
         let Some(objects) = history.remove(&frame) else {
             return false;
         };
-        for object in objects {
-            let Some(known) = player.visible.get_mut(&object) else {
+        for sent in objects {
+            let Some(known) = player.visible.get_mut(&sent.object_id) else {
                 continue;
             };
-            if known.sent_frame == 0 || frame <= known.last_response {
+            if sent.uniqifier != known.uniqifier
+                || known.sent_frame == 0
+                || frame <= known.last_response
+                || known.create_frame.is_none_or(|created| frame <= created)
+            {
                 continue;
             }
-            if recreate.contains(&object) && known.create_frame.is_some_and(|start| frame > start) {
+            if recreate.contains(&sent.object_id) {
                 known.create_frame = None;
-                known.sent_frame = 0;
-            } else if frame >= known.revision_start && known.create_frame.is_some() {
-                if ignored.contains(&object) {
-                    known.sent_frame = 0;
-                } else {
-                    known.confirmed = true;
-                }
+                known.reset_delivery();
+            } else if ignored.contains(&sent.object_id) {
+                known.reset_delivery();
+            } else {
+                known.owner_notice = false;
+                known.last_response = frame;
+                known.acknowledged_revision = Some(sent.revision);
             }
-            known.last_response = frame;
         }
         true
     }
@@ -1769,14 +1926,19 @@ impl Replication {
                         .missing
                         .is_some_and(|(first, last)| (first..=last).contains(&created))
             });
-            if lost_create {
-                known.create_frame = None;
-                known.sent_frame = 0;
-            } else if (known.sent_frame <= nak.frame && nak.ignore.contains(&object_id))
+            if lost_create
+                || (known.sent_frame <= nak.frame && nak.ignore.contains(&object_id))
                 || nak.missing.is_some_and(|(first, last)| {
                     first <= known.sent_frame && last >= known.base_frame
                 })
             {
+                if lost_create {
+                    known.create_frame = None;
+                }
+                known.owner_notice = self
+                    .entities
+                    .get(&object_id)
+                    .is_some_and(|entity| entity.owner == net_id);
                 known.sent_frame = 0;
             }
         }
@@ -2961,7 +3123,7 @@ mod tests {
     }
 
     #[test]
-    fn batches_vehicle_and_ped_clones_before_migrating_the_vehicle_on_disconnect() {
+    fn migrates_visible_vehicle_and_ped_clones_on_disconnect() {
         let mut sync = Replication::default();
         sync.add_peer(10);
         sync.add_peer(20);
@@ -2982,10 +3144,176 @@ mod tests {
         for id in [24, 25, 26] {
             assert_eq!(sync.players[&20].visible[&id].create_frame, Some(1));
         }
-        assert_eq!(sync.remove_peer(10), [(25, 20)]);
-        assert_eq!(sync.entities.keys().copied().collect::<Vec<_>>(), [25, 27]);
+        assert_eq!(sync.remove_peer(10), [(25, 20), (26, 20)]);
+        assert_eq!(
+            sync.entities.keys().copied().collect::<Vec<_>>(),
+            [25, 26, 27]
+        );
         assert_eq!(sync.entities[&25].owner, 20);
-        assert_eq!(sync.players[&20].pending_removals.len(), 2);
+        assert_eq!(sync.entities[&26].owner, 20);
+        assert_eq!(sync.players[&20].pending_removals.len(), 1);
+    }
+
+    #[test]
+    fn ranks_at_most_five_relevant_slots_using_the_first_three_dimensional_focus() {
+        let mut sync = Replication::default();
+        for (id, slot) in [(12, 21), (11, 25), (10, 23), (9, 24), (8, 22), (1, 16)] {
+            sync.add_peer_at(id, slot);
+        }
+        let candidates = || {
+            [
+                (12, 10.0, 0.0),
+                (11, 7.0, 12.0),
+                (10, 15.0, 0.0),
+                (9, 8.0, 4.0),
+                (8, 11.0, 0.0),
+                (1, 7.0, 0.0),
+            ]
+            .into_iter()
+            .map(|(id, x, z)| Recipient {
+                id,
+                bucket: 0,
+                focus: Some([x, 0.0, z]),
+                camera_position: Some([7.0, 0.0, 0.0]),
+                camera_rotation: None,
+            })
+        };
+        assert_eq!(
+            sync.closest_candidate(Some([7.0, 0.0, 0.0]), candidates()),
+            Some(12)
+        );
+        assert_eq!(
+            sync.closest_candidate(Some([0.0; 3]), candidates()),
+            Some(11)
+        );
+        assert_eq!(sync.closest_candidate(None, candidates()), Some(11));
+        assert_eq!(
+            sync.closest_candidate(
+                Some([7.0, 0.0, 0.0]),
+                candidates().filter(|peer| peer.id != 10)
+            ),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn ped_control_requires_the_current_owner_and_a_visible_target_in_the_same_bucket() {
+        let (mut sync, world) = big_world(3);
+        sync.handle(1, ClientPacket::Clones(vec![land_entity(25, 6, 1)]), |_| {
+            true
+        })
+        .unwrap();
+        let handle = world.entity_for_object(25).unwrap().handle;
+        assert!(world.resolve_creation(handle, true));
+        let take = |sync: &mut Replication, sender, target| {
+            sync.handle(
+                sender,
+                ClientPacket::Clones(vec![ClientClone::Takeover {
+                    object_id: 25,
+                    client_id: target,
+                }]),
+                |id| id == 25,
+            )
+            .unwrap()
+            .transfers
+        };
+        assert!(take(&mut sync, 1, 2).is_empty());
+        sync.frame(2, 10).unwrap();
+        sync.frame(3, 10).unwrap();
+        assert!(take(&mut sync, 3, 2).is_empty());
+        world.set_player_bucket(2, 8);
+        assert!(take(&mut sync, 1, 2).is_empty());
+        world.set_player_bucket(2, 0);
+        world.set_entity_bucket(handle, 8);
+        assert!(take(&mut sync, 1, 2).is_empty());
+        world.set_entity_bucket(handle, 0);
+        assert_eq!(take(&mut sync, 1, 2), [(25, 2)]);
+        assert_eq!(sync.players[&3].visible[&25].sent_frame, 0);
+        assert!(take(&mut sync, 1, 3).is_empty());
+        assert_eq!(take(&mut sync, 2, 1), [(25, 1)]);
+        assert_eq!(world.entity_for_handle(handle).unwrap().owner, 1);
+        assert_eq!(
+            world.entity_for_handle(handle).unwrap().first_owner,
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn bucket_exit_culls_the_owners_copy_and_recreates_it_on_return() {
+        for arq in [false, true] {
+            let world = ScriptWorld::default();
+            let mut sync = Replication::default();
+            sync.set_script_world(world.clone());
+            sync.update_settings(ReplicationSettings {
+                arq,
+                ..Default::default()
+            });
+            sync.add_peer(1);
+            sync.handle(
+                1,
+                ClientPacket::Clones(vec![create(1), land_entity(2, 0, 2)]),
+                |_| true,
+            );
+            for event in world.events() {
+                if let crate::server::WorldEvent::Creating(handle) = event {
+                    assert!(world.resolve_creation(handle, true));
+                }
+            }
+            let revision = sync.entities[&2].revision;
+            let records = |sync: &mut Replication, now| {
+                sync.frame(1, now)
+                    .unwrap()
+                    .iter()
+                    .flat_map(|packet| outbound_records(packet))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(world.set_player_bucket(1, 9), Some(0));
+            assert!(records(&mut sync, 100).contains(&WireRecord::Remove(2, 14)));
+            sync.handle(
+                1,
+                ClientPacket::Clones(vec![
+                    vehicle_position_update(Some(513)),
+                    ClientClone::Remove {
+                        object_id: 2,
+                        uniqifier: 14,
+                    },
+                ]),
+                |_| true,
+            );
+            assert_eq!(sync.entities[&2].revision, revision);
+            assert_eq!(world.entity_for_object(2).unwrap().bucket, 0);
+            sync.handle(
+                1,
+                ClientPacket::Acks(vec![Ack::Remove {
+                    object_id: 2,
+                    uniqifier: 14,
+                }]),
+                |_| true,
+            );
+            assert!(records(&mut sync, 200).is_empty());
+            assert_eq!(world.set_player_bucket(1, 0), Some(9));
+            assert!(records(&mut sync, 300).contains(&WireRecord::Create(2, 14)));
+            if arq {
+                assert!(records(&mut sync, 360).contains(&WireRecord::Create(2, 14)));
+                sync.handle(
+                    1,
+                    ClientPacket::Acks(vec![Ack::Create {
+                        object_id: 2,
+                        uniqifier: 14,
+                    }]),
+                    |_| true,
+                );
+            }
+            sync.handle(
+                1,
+                ClientPacket::Clones(vec![ClientClone::Remove {
+                    object_id: 2,
+                    uniqifier: 14,
+                }]),
+                |_| true,
+            );
+            assert!(world.entity_for_object(2).is_none());
+        }
     }
 
     #[test]
@@ -3013,7 +3341,7 @@ mod tests {
         assert!(sync.can_request_control(20, 10, 25));
         assert!(!sync.can_request_control(20, 10, 24));
 
-        assert!(!sync.transfer_vehicle(20, 10, 25));
+        assert!(sync.transfer_entity(20, 10, 25).is_empty());
         let transfer = ClientClone::Takeover {
             object_id: 25,
             client_id: 20,
@@ -3046,8 +3374,7 @@ mod tests {
         assert_eq!(reader.read(16), Some(20));
     }
 
-    #[test]
-    fn reassigns_linked_train_after_its_owner_leaves_the_bucket() {
+    fn linked_train() -> (Replication, ScriptWorld) {
         let world = ScriptWorld::default();
         let mut sync = Replication::default();
         sync.set_script_world(world.clone());
@@ -3097,6 +3424,76 @@ mod tests {
             );
         }
 
+        (sync, world)
+    }
+
+    #[test]
+    fn linked_train_transfers_together_on_carriage_takeover_and_disconnect() {
+        for disconnect in [true, false] {
+            let (mut sync, world) = linked_train();
+            sync.frame(20, 42).unwrap();
+            let moved = if disconnect {
+                sync.remove_peer(10)
+            } else {
+                sync.handle(
+                    10,
+                    ClientPacket::Clones(vec![ClientClone::Takeover {
+                        object_id: 26,
+                        client_id: 20,
+                    }]),
+                    |id| matches!(id, 25 | 26),
+                )
+                .unwrap()
+                .transfers
+            };
+            assert_eq!(moved, [(25, 20), (26, 20)]);
+            for id in [25, 26] {
+                assert_eq!(world.entity_for_object(id).unwrap().owner, 20);
+                assert!(sync.players[&20].owned.contains(&id));
+            }
+        }
+    }
+
+    #[test]
+    fn linked_train_rejects_partial_visibility_capacity_and_cycles_before_moving_any_car() {
+        let (mut sync, world) = linked_train();
+        sync.frame(20, 42).unwrap();
+        let other = sync.players.get_mut(&20).unwrap();
+        let carriage = other.visible.remove(&26).unwrap();
+        assert!(sync.transfer_entity(10, 20, 25).is_empty());
+        let other = sync.players.get_mut(&20).unwrap();
+        other.visible.insert(26, carriage);
+        other
+            .owned
+            .extend(1000..1000 + MAX_OWNED_ENTITIES as u16 - 2);
+        assert!(sync.transfer_entity(10, 20, 26).is_empty());
+        sync.players
+            .get_mut(&20)
+            .unwrap()
+            .owned
+            .retain(|&id| id < 1000);
+        world.update_entity(
+            26,
+            EntityData {
+                train: Some(TrainState {
+                    engine: 25,
+                    forward: 25,
+                    backward: 25,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(sync.transfer_entity(10, 20, 26).is_empty());
+        for id in [25, 26] {
+            assert_eq!(world.entity_for_object(id).unwrap().owner, 10);
+            assert!(sync.players[&10].owned.contains(&id));
+        }
+    }
+
+    #[test]
+    fn reassigns_linked_train_after_its_owner_leaves_the_bucket() {
+        let (mut sync, world) = linked_train();
         assert!(sync.process_world_with_population(100, None).is_empty());
         assert_eq!(world.set_player_bucket(10, 5), Some(0));
         assert!(sync.process_world_with_population(100, None).is_empty());
@@ -4970,12 +5367,12 @@ SetConvar('placement_checked', 'yes')
         world.set_entity_orphan_mode(first, crate::server::OrphanMode::DeleteOnFirstOwnerDrop);
         world.set_entity_orphan_mode(kept, crate::server::OrphanMode::Keep);
         sync.frame(20, 25).unwrap();
-        assert!(sync.transfer_vehicle(10, 20, 25));
+        assert_eq!(sync.transfer_entity(10, 20, 25), [(25, 20)]);
         assert_eq!(world.entity_for_handle(first).unwrap().owner, 20);
-        assert_eq!(sync.remove_peer(10), [(27, 20), (26, SERVER_OBJECT_SLOT)]);
+        assert_eq!(sync.remove_peer(10), [(26, 20), (27, 20)]);
         assert!(world.entity_for_handle(first).is_none());
         assert_eq!(world.entity_for_object(27).unwrap().owner, 20);
-        assert_eq!(world.entity_for_handle(kept).unwrap().owner, 0);
+        assert_eq!(world.entity_for_handle(kept).unwrap().owner, 20);
         sync.process_world(50);
         assert_eq!(world.entity_for_handle(kept).unwrap().owner, 20);
         world.set_entity_orphan_mode(kept, crate::server::OrphanMode::DeleteOnFirstOwnerDrop);
@@ -5438,6 +5835,40 @@ end)
     }
 
     #[test]
+    fn arq_retries_depend_on_elapsed_time_instead_of_poll_count() {
+        let mut sync = arq_pair();
+        let send = |sync: &mut OneSync, now| {
+            sync.frame(2, now)
+                .unwrap()
+                .iter()
+                .flat_map(|packet| outbound_records(packet))
+                .collect::<Vec<_>>()
+        };
+        let first = send(&mut sync, 100);
+        assert!(first.contains(&WireRecord::Create(1, 14)));
+        for now in 101..150 {
+            assert!(send(&mut sync, now).is_empty());
+        }
+        assert_eq!(send(&mut sync, 150), first);
+        object_ack(&mut sync, 1, 14);
+        let update = send(&mut sync, 151);
+        assert!(!update.is_empty());
+        assert!(send(&mut sync, 200).is_empty());
+        assert_eq!(send(&mut sync, 201), update);
+        sync.route(
+            1,
+            &clone_wire(&[ClientClone::Remove {
+                object_id: 1,
+                uniqifier: 14,
+            }]),
+        )
+        .unwrap();
+        assert_eq!(send(&mut sync, 202), [WireRecord::Remove(1, 14)]);
+        assert!(send(&mut sync, 251).is_empty());
+        assert_eq!(send(&mut sync, 252), [WireRecord::Remove(1, 14)]);
+    }
+
+    #[test]
     fn arq_retries_creates_updates_and_removals_until_the_matching_ack() {
         let mut sync = arq_pair();
         let initial = received(&mut sync, 1);
@@ -5446,7 +5877,7 @@ end)
         object_ack(&mut sync, 1, 15);
         sync.nack(2, &missing_frames(1, 1, 1));
         for n in 2..11 {
-            assert!(received(&mut sync, n).is_empty());
+            assert_eq!(received(&mut sync, n), initial);
         }
         assert_eq!(received(&mut sync, 11), initial);
         object_ack(&mut sync, 1, 14);
@@ -5457,7 +5888,7 @@ end)
         ));
         sync.ack(1, &frame_ack(12, &[], &[]));
         for n in 13..22 {
-            assert!(received(&mut sync, n).is_empty());
+            assert_eq!(received(&mut sync, n), update);
         }
         assert_eq!(received(&mut sync, 22), update);
         sync.ack(2, &frame_ack(12, &[], &[]));
@@ -5474,11 +5905,7 @@ end)
         .unwrap();
         for n in 35..=53 {
             let records = received(&mut sync, n);
-            if (n - 35) % REMOVAL_RETRY_FRAMES == 0 {
-                assert_eq!(records, [WireRecord::Remove(1, 14)]);
-            } else {
-                assert!(records.is_empty());
-            }
+            assert_eq!(records, [WireRecord::Remove(1, 14)]);
             sync.ack(2, &frame_ack(n, &[], &[]));
             object_ack(&mut sync, 3, 15);
         }
@@ -5523,9 +5950,15 @@ end)
         assert_ne!(changed, update);
         sync.ack(2, &frame_ack(3, &[], &[]));
         for n in 5..14 {
-            assert!(received(&mut sync, n).is_empty());
+            assert!(matches!(
+                received(&mut sync, n).as_slice(),
+                [WireRecord::Update(1, 14, 3, _)]
+            ));
         }
-        assert_eq!(received(&mut sync, 14), changed);
+        assert!(matches!(
+            received(&mut sync, 14).as_slice(),
+            [WireRecord::Update(1, 14, 3, _)]
+        ));
         sync.ack(2, &frame_ack(14, &[], &[1]));
         assert!(received(&mut sync, 15).contains(&initial[0]));
         StartupState::write(&sync.state).set_convar(b"onesync_automaticResend", b"false");
@@ -5534,6 +5967,81 @@ end)
         assert!(received(&mut sync, 16).contains(&WireRecord::Create(1, 14)));
         sync.nack(2, &missing_frames(16, 16, 16));
         assert!(received(&mut sync, 17).contains(&WireRecord::Create(1, 14)));
+    }
+
+    #[test]
+    fn arq_uses_the_acknowledged_revision_even_when_updates_arrive_out_of_order() {
+        let mut sync = arq_pair();
+        let change = |sync: &mut OneSync, value| {
+            sync.route(
+                1,
+                &clone_wire(&[ClientClone::Sync {
+                    object_id: 1,
+                    uniqifier: 14,
+                    payload: client_update(value),
+                }]),
+            )
+            .unwrap();
+        };
+        received(&mut sync, 1);
+        object_ack(&mut sync, 1, 14);
+        assert!(matches!(
+            received(&mut sync, 2).as_slice(),
+            [WireRecord::Update(1, 14, 0, _)]
+        ));
+        change(&mut sync, 2);
+        assert!(matches!(
+            received(&mut sync, 3).as_slice(),
+            [WireRecord::Update(1, 14, 0, _)]
+        ));
+        sync.ack(2, &frame_ack(2, &[], &[]));
+        change(&mut sync, 3);
+        assert!(matches!(
+            received(&mut sync, 4).as_slice(),
+            [WireRecord::Update(1, 14, 2, _)]
+        ));
+        sync.ack(2, &frame_ack(4, &[], &[]));
+        sync.ack(2, &frame_ack(3, &[], &[1]));
+        change(&mut sync, 4);
+        assert!(matches!(
+            received(&mut sync, 5).as_slice(),
+            [WireRecord::Update(1, 14, 4, _)]
+        ));
+        sync.ack(2, &frame_ack(5, &[1], &[]));
+        assert!(matches!(
+            received(&mut sync, 6).as_slice(),
+            [WireRecord::Update(1, 14, 0, _)]
+        ));
+    }
+
+    #[test]
+    fn arq_old_generation_and_pre_migration_reports_do_not_confirm_a_new_baseline() {
+        let mut sync = arq_pair();
+        received(&mut sync, 1);
+        object_ack(&mut sync, 1, 14);
+        received(&mut sync, 2);
+        let player = sync.replication.players.get_mut(&2).unwrap();
+        player.visible.get_mut(&1).unwrap().uniqifier = 15;
+        sync.ack(2, &frame_ack(2, &[], &[1]));
+        let known = &sync.replication.players[&2].visible[&1];
+        assert_eq!(known.create_frame, Some(1));
+        assert_eq!(known.acknowledged_revision, None);
+
+        let mut car = parked_vehicle();
+        car.replication.update_settings(ReplicationSettings {
+            arq: true,
+            ..Default::default()
+        });
+        received(&mut car, 2);
+        assert_eq!(car.replication.transfer_entity(1, 2, 2), [(2, 2)]);
+        assert!(
+            matches!(received(&mut car, 3).iter().find(|row| matches!(row, WireRecord::Update(2, ..))),
+            Some(WireRecord::Update(2, 14, 0, data)) if data.is_empty())
+        );
+        assert!(car.replication.handle_ack(2, &frame_ack(2, &[], &[2])));
+        let known = &car.replication.players[&2].visible[&2];
+        assert_eq!(known.create_frame, Some(1));
+        assert_eq!(known.acknowledged_revision, None);
     }
 
     #[test]
@@ -5726,6 +6234,167 @@ end)
     }
 
     #[test]
+    fn early_owner_sync_does_not_consume_the_handoff_or_its_retry() {
+        for arq in [false, true] {
+            let mut sync = parked_vehicle();
+            sync.replication.update_settings(ReplicationSettings {
+                arq,
+                ..Default::default()
+            });
+            received(&mut sync, 2);
+            assert_eq!(sync.replication.transfer_entity(1, 2, 2), [(2, 2)]);
+            sync.replication.handle(
+                2,
+                ClientPacket::Clones(vec![vehicle_position_update(Some(513))]),
+                |_| true,
+            );
+            assert!(!sync.replication.entities[&2].awaiting_owner);
+            let notice = WireRecord::Update(2, 14, 0, Vec::new());
+            assert!(received(&mut sync, 3).contains(&notice));
+            if arq {
+                sync.ack(2, &frame_ack(2, &[], &[]));
+                assert!(sync.replication.players[&2].visible[&2].owner_notice);
+                sync.ack(2, &frame_ack(3, &[2], &[]));
+            } else {
+                sync.nack(2, &missing_frames(3, 3, 3));
+            }
+            assert!(received(&mut sync, 4).contains(&notice));
+            if arq {
+                sync.ack(2, &frame_ack(4, &[], &[]));
+            }
+            for n in 5..20 {
+                assert!(!received(&mut sync, n).contains(&notice));
+            }
+        }
+    }
+
+    #[test]
+    fn previous_owner_may_finish_an_update_for_one_second_but_cannot_reclaim_or_remove() {
+        let mut sync = parked_vehicle();
+        let replication = &mut sync.replication;
+        assert_eq!(replication.transfer_entity(1, 2, 2), [(2, 2)]);
+        let entity = &replication.entities[&2];
+        let first = entity.position_3d().unwrap();
+        let revision = entity.revision;
+        let limit = entity.previous_owner.as_ref().unwrap().migrated_at + PREVIOUS_OWNER_MILLIS;
+        replication
+            .handle_clones(
+                1,
+                vec![
+                    ClientClone::Frame(12),
+                    ClientClone::Timestamp(50),
+                    vehicle_position_update(Some(513)),
+                    ClientClone::Remove {
+                        object_id: 2,
+                        uniqifier: 14,
+                    },
+                    ClientClone::Takeover {
+                        object_id: 2,
+                        client_id: 1,
+                    },
+                ],
+                |_| false,
+                limit,
+            )
+            .unwrap();
+        let entity = &replication.entities[&2];
+        assert_eq!(entity.owner, 2);
+        assert!(entity.awaiting_owner);
+        assert_eq!(entity.revision, revision + 1);
+        assert_ne!(entity.position_3d().unwrap(), first);
+        assert_eq!(entity.last_received, limit);
+        replication
+            .handle_clones(
+                1,
+                vec![vehicle_position_update(Some(512))],
+                |_| false,
+                limit + 1,
+            )
+            .unwrap();
+        assert_eq!(replication.entities[&2].revision, revision + 1);
+        assert!(received(&mut sync, 2).contains(&WireRecord::Update(2, 14, 0, Vec::new())));
+        sync.replication
+            .handle_clones(
+                2,
+                vec![
+                    ClientClone::Timestamp(51),
+                    vehicle_position_update(Some(512)),
+                ],
+                |_| true,
+                limit + 2,
+            )
+            .unwrap();
+        let entity = &sync.replication.entities[&2];
+        assert!(!entity.needs_owner_update());
+        assert_eq!(entity.position_3d().unwrap(), first);
+        assert!(
+            !received(&mut sync, 3)
+                .iter()
+                .any(|r| matches!(r, WireRecord::Update(2, ..)))
+        );
+    }
+
+    #[test]
+    fn previous_owner_reports_require_live_visibility_generation_and_unchanged_session() {
+        let mut sync = parked_vehicle();
+        let replication = &mut sync.replication;
+        assert_eq!(replication.transfer_entity(1, 2, 2), [(2, 2)]);
+        let entity = &replication.entities[&2];
+        let now = entity.previous_owner.as_ref().unwrap().migrated_at;
+        let revision = entity.revision;
+        let mut wrong = vehicle_position_update(Some(513));
+        if let ClientClone::Sync { uniqifier, .. } = &mut wrong {
+            *uniqifier += 1;
+        }
+        let invalid = ClientClone::Sync {
+            object_id: 2,
+            uniqifier: 14,
+            payload: vec![0xff],
+        };
+        replication
+            .handle_clones(
+                1,
+                vec![ClientClone::Frame(15), wrong, invalid],
+                |_| false,
+                now,
+            )
+            .unwrap();
+        replication
+            .handle_clones(
+                1,
+                vec![ClientClone::Frame(14), vehicle_position_update(Some(513))],
+                |_| false,
+                now,
+            )
+            .unwrap();
+        assert_eq!(replication.entities[&2].revision, revision);
+        assert!(
+            replication.entities[&2]
+                .previous_owner
+                .as_ref()
+                .unwrap()
+                .last_update
+                .is_none()
+        );
+        replication
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .queue_removal(2, 14, Some(0));
+        replication
+            .handle_clones(1, vec![vehicle_position_update(Some(513))], |_| false, now)
+            .unwrap();
+        assert_eq!(replication.entities[&2].revision, revision);
+        replication.remove_peer(1);
+        replication.add_peer(1);
+        assert!(replication.entities[&2].previous_owner.is_none());
+        replication
+            .handle_clones(1, vec![vehicle_position_update(Some(513))], |_| false, now)
+            .unwrap();
+        assert_eq!(replication.entities[&2].revision, revision);
+    }
+
+    #[test]
     fn vehicle_updates_depend_on_the_last_sent_frame_and_recover_missing_nodes() {
         let mut sync = parked_vehicle();
         let tree = &sync.replication.entities[&2].tree;
@@ -5754,6 +6423,34 @@ end)
         assert!(received(&mut sync, 17).contains(&WireRecord::Update(2, 14, 0, full)));
         sync.nack(2, &missing_frames(17, 1, 1));
         assert!(received(&mut sync, 18).contains(&WireRecord::Create(2, 14)));
+    }
+
+    #[test]
+    fn arq_vehicle_deltas_include_all_nodes_since_the_last_confirmed_frame() {
+        let mut sync = parked_vehicle();
+        sync.replication.update_settings(ReplicationSettings {
+            arq: true,
+            ..Default::default()
+        });
+        let tree = &sync.replication.entities[&2].tree;
+        let full = tree.encode(UPDATE, false).unwrap();
+        let sparse = tree.encode_nodes(UPDATE, false, 1 << 17).unwrap();
+        assert_ne!(sparse, full);
+        assert!(received(&mut sync, 2).contains(&WireRecord::Update(2, 14, 0, full.clone())));
+        sync.replication.handle_ack(2, &frame_ack(2, &[], &[]));
+        sync.route(1, &clone_wire(&[vehicle_position_update(None)]))
+            .unwrap();
+        assert!(received(&mut sync, 3).contains(&WireRecord::Update(2, 14, 2, sparse.clone())));
+        sync.route(1, &clone_wire(&[vehicle_position_update(Some(512))]))
+            .unwrap();
+        assert!(received(&mut sync, 4).contains(&WireRecord::Update(2, 14, 2, full.clone())));
+        sync.route(1, &clone_wire(&[vehicle_position_update(None)]))
+            .unwrap();
+        assert!(received(&mut sync, 5).contains(&WireRecord::Update(2, 14, 2, full)));
+        assert!(sync.replication.handle_ack(2, &frame_ack(4, &[], &[])));
+        sync.route(1, &clone_wire(&[vehicle_position_update(None)]))
+            .unwrap();
+        assert!(received(&mut sync, 6).contains(&WireRecord::Update(2, 14, 4, sparse)));
     }
 
     #[test]
@@ -5848,16 +6545,23 @@ end)
 
     #[test]
     fn force_migration_reassigns_stale_clones_before_owner_leaves_scope() {
-        for enabled in [b"true".as_slice(), b"false"] {
+        for (big, enabled) in [
+            (false, b"true".as_slice()),
+            (false, b"false"),
+            (true, b"false"),
+        ] {
             let mut sync = wire_pair(None);
+            sync.replication.big = big;
+            sync.set_player_name(1, "Player 1");
+            sync.set_player_name(2, "Player 2");
             StartupState::write(&sync.state).set_convar(b"onesync_forceMigration", enabled);
             sync.route(1, &clone_wire(&[create(1), land_entity(2, 0, 2)]))
                 .unwrap();
             sync.route(2, &clone_wire(&[create(65)])).unwrap();
             for (id, sector_node, offset_node, sector, player) in [
                 (1, 28, 29, 515, true),
-                (2, 16, 17, 512, false),
-                (65, 28, 29, 512, true),
+                (2, 16, 17, 513, false),
+                (65, 28, 29, 513, true),
             ] {
                 set_position(
                     &mut sync.replication.entities.get_mut(&id).unwrap().tree,
@@ -5875,7 +6579,7 @@ end)
             sync.process_world(stale + 1);
             assert_eq!(
                 sync.replication.entities[&2].owner,
-                if enabled == b"true" { 2 } else { 1 }
+                if big || enabled == b"true" { 2 } else { 1 }
             );
 
             set_position(
@@ -5956,7 +6660,7 @@ end)
                 .any(|record| matches!(record, WireRecord::Create(..)))
         );
         assert!(missed.iter().all(|record| !delivered.contains(record)));
-        assert_eq!(scope_events(&world), [(2, 1, true)]);
+        assert!(scope_events(&world).is_empty());
         sync.nack(2, &missing_frames(1, 1, 1));
 
         let mut old_ack = BitOutput::default();
@@ -6090,9 +6794,12 @@ end)
     }
 
     #[test]
-    fn preserves_player_scope_exit_when_a_create_is_waiting_for_recovery() {
+    fn disconnect_releases_the_slot_without_a_scope_event_during_recovery() {
         let world = ScriptWorld::default();
         let mut sync = wire_pair(Some(&world));
+        sync.replication.big = true;
+        sync.set_player_name(1, "Player 1");
+        sync.set_player_name(2, "Player 2");
         sync.route(1, &clone_wire(&[create(1)])).unwrap();
         sync.route(2, &clone_wire(&[create(65)])).unwrap();
         for event in world.events() {
@@ -6104,6 +6811,10 @@ end)
         assert_eq!(scope_events(&world), [(2, 1, true)]);
         sync.nack(2, &missing_frames(1, 1, 1));
         sync.remove_peer(1);
-        assert_eq!(scope_events(&world), [(2, 1, false)]);
+        assert!(scope_events(&world).is_empty());
+        assert_eq!(
+            slot_changes(&mut sync.replication, 2),
+            [(1, 127, true), (1, 127, false)]
+        );
     }
 }

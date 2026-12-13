@@ -246,6 +246,10 @@ with two GTA V Legacy 3889 sessions and mutual player visibility on each
 runtime. Nine of ten ordered records matched exactly. For the live placement,
 `DoesEntityExist` returned `1` on stock and `true` on Rust.
 
+A [two-client retest](onesync-control.md#moving-attachments-and-pickup-placement)
+matched all five placement records including named, raw hash and integer
+existence results before and after deletion.
+
 Rust now admits the 49-byte type-8 clone that revision `6a85507` rejected.
 The placement is registered for network and script handle lookup and uses
 the normal deletion path. Its type classification excludes it from both
@@ -278,8 +282,16 @@ The Windows FXServer 38781 startup probe matched six ordered records, covering
 the three numeric components of the named and hash return values, the
 unmarked and integer result for handle zero, and string-marker rejection.
 The stock components for handle zero varied across process launches. Rust
-returns a zero vector for that handle. The Rust CLI test also checks the
-diagnostic for an unknown nonzero handle.
+returns a zero vector for that handle. In a separate fixed-slot run on
+2026-12-13 the named and vector-marked calls both returned vectors for
+an unknown nonzero handle. The values displayed as zero to six decimal
+places. A second run during resource startup with handles 187654, 99999, 0
+and -1 returned vectors through both paths without throwing, but with
+unstable numeric components. Rust deliberately returns a deterministic
+zero vector for unresolved handles. The missing-handle test checks this
+Rust fallback separately from the stock result shapes.
+The [removal probe](onesync-control.md#removal-callbacks) checks X at
+creation, deletion, during the callback and 600 ms afterwards.
 
 The local replication test sends an owner update and a nonowner update
 through the clone parser, checks that only the owner can move the vehicle,

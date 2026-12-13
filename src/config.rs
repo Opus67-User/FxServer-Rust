@@ -557,7 +557,9 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     pub(crate) database_url: DatabaseUrl,
     #[serde(skip)]
-    external_profile: bool,
+    portable: bool,
+    #[serde(skip)]
+    pub(crate) txadmin: Option<crate::scripting::txadmin::Intercom>,
     pub(crate) local_oxmysql: bool,
     pub(crate) node_executable: Option<PathBuf>,
     pub(crate) node_versions: BTreeMap<String, PathBuf>,
@@ -637,7 +639,8 @@ impl Default for ServerConfig {
             server_root: PathBuf::from("."),
             json_decode_bytes: BTreeMap::new(),
             database_url: DatabaseUrl::default(),
-            external_profile: false,
+            portable: false,
+            txadmin: None,
             local_oxmysql: false,
             node_executable: None,
             node_versions: BTreeMap::new(),
@@ -651,7 +654,7 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
-    pub(crate) fn load_args(args: &[OsString]) -> Result<Self> {
+    pub(crate) fn load_args(args: &[OsString], package: Option<&Path>) -> Result<Self> {
         let Some((first, rest)) = args.split_first() else {
             return Self::load(Path::new("server.toml"));
         };
@@ -664,7 +667,8 @@ impl ServerConfig {
             let tx_child = args.windows(3).any(|args| {
                 args[0] == "+set" && args[1] == "txAdminServerMode" && args[2] == "true"
             });
-            let mut config = if tx_child && toml.try_exists()? {
+            let from_toml = (tx_child || package.is_some()) && toml.try_exists()?;
+            let mut config = if from_toml {
                 Self::load(&toml)?
             } else {
                 Self {
@@ -673,21 +677,18 @@ impl ServerConfig {
                     ..Self::default()
                 }
             };
-            if tx_child {
-                let exe = std::env::current_exe()?;
-                if let Some(runtime) = exe.parent()
-                    && runtime.ends_with("txRuntime")
-                    && let Some(package) = runtime.parent()
-                    && package.join("portable-setup.exe").is_file()
-                {
-                    config.portable_profile(package, !toml.try_exists()?);
-                }
+            if let Some(package) = package {
+                config.portable_profile(package, !from_toml, tx_child);
             }
             startup::configure(&mut config, args, &root)?;
             return Ok(config);
         }
 
         let mut config = Self::load(Path::new(first))?;
+        if let Some(package) = package {
+            config.portable_profile(package, false, false);
+            config.validate()?;
+        }
         if !rest.is_empty() {
             let root = std::env::current_dir().context("cannot read the working directory")?;
             startup::configure(&mut config, rest, &root)?;
@@ -695,19 +696,32 @@ impl ServerConfig {
         Ok(config)
     }
 
-    fn portable_profile(&mut self, package: &Path, external: bool) {
+    fn portable_profile(&mut self, package: &Path, external: bool, dashboard: bool) {
         self.node_executable
             .get_or_insert_with(|| package.join("node.exe"));
+        self.portable = true;
+        let dashboard_root = package.join("txRuntime/rust-resources");
+        let system = if dashboard && dashboard_root.is_dir() {
+            dashboard_root
+        } else {
+            package.join("system_resources")
+        };
+        if system.is_dir() && self.system_resources_dir.is_none() {
+            self.system_resources_dir = Some(system);
+        }
+        if (external || dashboard) && !self.start_resources.iter().any(|name| name == "monitor") {
+            self.start_resources.insert(0, "monitor".into());
+        }
+        self.json_decode_bytes
+            .entry("es_extended".into())
+            .or_insert(1_300_000);
         if external {
-            self.external_profile = true;
-            self.json_decode_bytes
-                .insert("es_extended".into(), 1_300_000);
             self.local_game = true;
+            self.local_onesync = true;
+            self.local_onesync_population = true;
             self.local_voice = true;
             self.local_builtin_resources = false;
             self.onesync_dictionary = Some(package.join("onesync-dictionary.bin"));
-            self.system_resources_dir = Some(package.join("system_resources"));
-            self.start_resources.push("monitor".to_owned());
             self.max_clients = Some(32);
         }
     }

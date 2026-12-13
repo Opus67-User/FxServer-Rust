@@ -108,8 +108,8 @@ The runtime facilities below have their own compatibility status.
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
 | CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM runs Lua threads and timers and resumes yielding local handlers and exports. Callable and vector payloads transfer between resource VMs. Network event delivery and full CfxLua primitive semantics remain pending. |
-| JavaScript host | Node.js server resource runtime. | Opt-in Node host with named and hash server native calls and synchronous exports. Compiled TypeScript uses the same host. [Coverage and local ox_lib checks](node-runtime.md#server-natives-and-compiled-typescript) |
-| C# host | Mono server resource runtime. | Pending. |
+| JavaScript host | Node.js server resource runtime. | [Node, CommonJS, cross-runtime events and state bags](node-runtime.md#stock-windows-38781-comparison) have scoped comparisons. |
+| C# host | Mono server resource runtime. | [Classic managed host](mono-runtime.md) with limited coverage. |
 
 [Lua scheduler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua) · [Lua native loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/natives_loader.lua) · [Node.js host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-node/src/NodeScriptRuntime.cpp) · [C# host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-mono-v2/src/MonoScriptRuntime.cpp)
 
@@ -1224,13 +1224,61 @@ embedded NUL in the resulting bytes. Both configurations allowed writing
 through the caller's own alias and denied writes to an unrelated resource.
 [Stock filesystem permissions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/FilesystemPermissions.cpp) · [Stock file native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp#L255)
 
-The Rust console lifecycle test moves a resource to a different category and
-runs `refresh`. A running observer reads the new file through both the name
-and alias, writes through the existing grant, and resolves an explicit
-`@resource` script from the new root when restarted. A file at the previous
-location confirms the old root stays unused after refresh. Run
-`cargo test --locked --test resource_lifecycle refreshes_starts_stops_and_restarts_from_the_resource_console`.
-The equivalent remount comparison on FXServer 38781 remains open.
+### Resource streams and live mounts
+
+On Windows on 2026-12-13, the [resource I/O fixture](../tests/fixtures/resource_io/)
+matched 69 of 69 ordered records on FXServer 38781 and Rust. The
+[permission fixture](../tests/fixtures/resource_grants/) matched 32 of 32.
+Each count includes one completion marker. For either fixture, copy its
+resource folders under a fresh server data directory's `resources`, execute
+its `server.cfg` and compare the `CHECK|` lines with `expected.txt`. Run
+`cargo test --locked --test resource_lifecycle match_stock` to replay the
+committed observations against the Rust executable.
+
+- `io.readdir` and `io.open` recognize exact `@name` mounts and paths from
+  `GetResourcePath`. A provided name can resolve through the file natives
+  without creating another directory mount.
+- File handles support binary reads, numeric and line formats, seeking,
+  writes, flushing, iteration and close. On this build `file:lines()` reads
+  the file and `io.lines(path)` yields no records. Opening an existing file
+  for writing leaves its bytes intact until the first write. Each ordinary
+  write truncates at the new cursor. Append writes start at the current end.
+- Use `add_filesystem_permission observer write target` in the startup CFG
+  to grant writes to another resource. A later `read` replaces that grant.
+  Existing writable handles retain their rights until closed or remounted.
+  The tests cover the grant, an unknown operation, revocation, attempts
+  to grant a provided name, regranting, and writes from a running observer.
+  Rust accepts these changes only from trusted startup configuration.
+
+For the live move, place `moving` under `[former]`, give it version 1.2,
+`provide 'moving_alias'`, a shared script printing the phase and `data.txt`
+containing `before`. Grant the observer write access to `moving`. Capture
+the two names' states, alias path and metadata, direct and aliased native
+file reads, an aliased save, stream reads from both mounts and the full
+path, a stream write and the resulting native read. Repeat before starting
+`moving`, after starting, stopping, starting and refreshing in place,
+then after moving to `[new]`, changing the phase to `after` and refreshing.
+Repeat after ensuring `moving`, restarting the observer and refreshing again.
+
+With `@moving/shared.lua` the two runtimes matched 110 of 110 ordered
+records. With `@moving_alias/shared.lua` they matched 109 of 109.
+These counts include readiness and end markers. Both loaded the new script
+by the actual name. After the move the old alias still reported its
+original path and metadata with state `uninitialized`. Its script failed
+to load, its reads returned nil and its saves returned false. The Rust
+[console lifecycle test](../tests/resource_lifecycle.rs) also recreates
+the old path, rejects access through a previously opened handle and checks
+that a late console command cannot grant new write access.
+
+Only mounted resources are accessible. The port verifies canonical paths,
+limits a VM to 128 open files, restricts files to 16 MiB and bounds a
+directory listing to 4,096 entries and 1 MiB of names. A Windows junction
+to an unmounted test folder yielded no file or directory contents and
+allowed no writes. The limited `io.popen` directory patterns never run
+a shell. Host standard streams, arbitrary paths and temporary host files
+remain unavailable. These measurements do not cover every virtual device,
+network share, character encoding, concurrent writer or multiple providers
+of the same alias.
 
 ### Password hashing
 
@@ -2553,8 +2601,10 @@ Run `cargo test --locked invokes_entity_hashes` and
 [game state handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
 and the [native invoker](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/ScriptInvoker.cpp).
 To compare, start the same fixture under stock 38781 with fixed-slot OneSync
-and compare the ordered `ENTITY-HASH|` records. A fresh stock run was
-unavailable, so these eleven observations have no stock match count.
+and compare the ordered `ENTITY-HASH|` records. On 2026-12-13, all 11
+[reference records](../tests/fixtures/native_bridge_entities/stock-38781.txt)
+matched in a fresh stock and Rust comparison. See the [reproduction
+steps](onesync-control.md#reproduction).
 
 ## OneSync RPC hash dispatch
 

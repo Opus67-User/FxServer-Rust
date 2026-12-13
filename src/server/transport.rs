@@ -524,7 +524,12 @@ impl GameHost {
         packet: &[u8],
     ) {
         if kind == packet_type("msgRequestObjectIds") && body.is_empty() {
-            self.send_object_ids(peer, source, control::REQUEST_OBJECT_IDS);
+            let count = if self.onesync.as_ref().is_some_and(OneSync::big) {
+                6
+            } else {
+                control::REQUEST_OBJECT_IDS
+            };
+            self.send_object_ids(peer, source, count);
         } else if kind == packet_type("msgTimeSyncReq") {
             if let Some(response) = control::time_sync(body, control::clock_millis() as u32) {
                 let packet = message("msgTimeSync", &[&response]);
@@ -1092,8 +1097,8 @@ impl GameHost {
             self.disconnect(peer);
             return;
         }
-        if let Some(onesync) = &mut self.onesync {
-            onesync.add_peer(id);
+        if let (Some(onesync), Some(slot)) = (&mut self.onesync, slot) {
+            onesync.add_peer_at(id, slot);
             onesync.set_player_name(id, &player.name);
         }
         if self.trace_enabled {
@@ -3837,6 +3842,14 @@ assert(SetPedHairColor(1, 7, 8) == false)
                 let (_, event) = next_kind(&mut first, packet_type("msgNetEvent")).await;
                 assert_slot_event(&event, b"onPlayerDropped\0", 2, "Probe43", 127);
             }
+            first
+                .peer_mut(first_peer)
+                .send(DATA_CHANNEL, &message("msgRequestObjectIds", &[]))?;
+            first.flush();
+            let (_, grant) = next_kind(&mut first, packet_type("msgObjectIds")).await;
+            let ranges = read_message(grant.data()).unwrap().1;
+            assert_eq!(ranges.len(), 6);
+            assert_eq!(&ranges[4..], &[if big { 5 } else { 31 }, 0]);
             game.abort();
             http.abort();
         }
