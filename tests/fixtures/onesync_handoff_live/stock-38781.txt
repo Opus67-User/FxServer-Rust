@@ -1,0 +1,17 @@
+CHECK|1|1|true|false|true
+CHECK|2|2|true|false|true
+CHECK|3|1|true|false|true
+CHECK|4|2|true|false|true
+CHECK|5|1|true|false|true
+CHECK|6|2|true|false|true
+CHECK|7|1|true|false|true
+CHECK|8|2|true|false|true
+CHECK|9|1|true|false|true
+CHECK|10|2|true|false|true
+CHECK|11|1|true|false|true
+CHECK|12|2|true|false|true
+CHECK|13|1|true|false|true
+CHECK|14|2|true|false|true
+CHECK|15|1|true|false|true
+CHECK|16|2|true|false|true
+CHECK|done

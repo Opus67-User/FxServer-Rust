@@ -43,6 +43,7 @@ const NODE_COUNT: usize = 32;
 const MAX_TREE_BITS: usize = 4000 * 8;
 const ARQ_HISTORY_FRAMES: u64 = 64;
 const RETRY_FRAMES: u64 = 10;
+const ARQ_RETRY_MILLIS: u64 = 50;
 const REMOVAL_RETRY_FRAMES: u64 = 6;
 const REMOVAL_SEND_ATTEMPTS: usize = 3;
 const REMOVAL_LIFETIME_FRAMES: u64 = 1800;
@@ -334,6 +335,7 @@ struct SentEntity {
 
 #[derive(Default)]
 struct Visibility {
+    owner_notice: bool,
     slot: Option<u8>,
     uniqifier: u16,
     sent_frame: u64,
@@ -367,6 +369,7 @@ impl Visibility {
 struct PendingRemoval {
     culled_type: Option<u8>,
     last_sent: Option<u64>,
+    last_sent_millis: u64,
     recent_sends: [u64; REMOVAL_SEND_ATTEMPTS],
     retry_now: bool,
     expires: u64,
@@ -388,7 +391,8 @@ impl PendingRemoval {
                     .is_some_and(|last| frame - last < REMOVAL_RETRY_FRAMES))
     }
 
-    fn record_send(&mut self, frame: u64) {
+    fn record_send(&mut self, frame: u64, now_millis: u64) {
+        self.last_sent_millis = now_millis;
         self.last_sent = Some(frame);
         self.recent_sends.rotate_right(1);
         self.recent_sends[0] = frame;
@@ -427,6 +431,7 @@ impl Player {
             PendingRemoval {
                 culled_type,
                 last_sent: None,
+                last_sent_millis: 0,
                 recent_sends: [0; REMOVAL_SEND_ATTEMPTS],
                 retry_now: false,
                 expires: self.server_frame + REMOVAL_LIFETIME_FRAMES,
@@ -1167,9 +1172,10 @@ impl Replication {
         entity.owner = target;
         entity.awaiting_owner = target != 0;
         entity.revision += 1;
-        for player in self.players.values_mut() {
+        for (&peer, player) in &mut self.players {
             if let Some(known) = player.visible.get_mut(&id) {
                 known.reset_delivery();
+                known.owner_notice = peer == target;
             }
         }
         if let Some(nodes) = &mut entity.node_revisions {
@@ -1282,18 +1288,20 @@ impl Replication {
         let mut candidates = Vec::new();
         let mut scope_events = Vec::new();
         for (&object_id, entity) in &self.entities {
-            if player.entity_id.is_none()
-                || (entity.owner == net_id && !entity.needs_owner_update())
-                || player.has_pending_removal(object_id)
-            {
+            if player.entity_id.is_none() || player.has_pending_removal(object_id) {
                 continue;
             }
             let known = player.visible.get_mut(&object_id);
+            let owner_notice =
+                entity.owner == net_id && known.as_ref().is_some_and(|entry| entry.owner_notice);
+            if entity.owner == net_id && !owner_notice && !entity.needs_owner_update() {
+                continue;
+            }
             let position = entity.position_3d();
             let relevant = scope.relevant(recipient, object_id, entity, position, known.is_some());
             let player_or_vehicle = match relevant {
                 Some(player_or_vehicle) if entity.owner != 0 => player_or_vehicle,
-                _ if entity.needs_owner_update()
+                _ if (owner_notice || entity.needs_owner_update())
                     && entity.owner == net_id
                     && scope.bucket_allows(recipient, object_id) =>
                 {
@@ -1328,10 +1336,16 @@ impl Replication {
                             known.last_sync_millis = Some(now_millis);
                             continue;
                         }
-                    } else if (self.settings.arq
-                        && known.acknowledged_revision == Some(entity.revision))
-                        || (frame - known.sent_frame < RETRY_FRAMES && (creating || unchanged))
-                    {
+                    } else if self.settings.arq {
+                        if known.acknowledged_revision == Some(entity.revision)
+                            || ((creating || unchanged)
+                                && known.last_sync_millis.is_some_and(|sent| {
+                                    now_millis.saturating_sub(sent) < ARQ_RETRY_MILLIS
+                                }))
+                        {
+                            continue;
+                        }
+                    } else if frame - known.sent_frame < RETRY_FRAMES && (creating || unchanged) {
                         continue;
                     }
                 }
@@ -1342,7 +1356,7 @@ impl Replication {
             let distance_squared =
                 position.and_then(|position| recipient.distance_squared(position, 2));
             let priority = match entity.entity_type {
-                _ if entity.needs_owner_update() => 20,
+                _ if owner_notice || entity.needs_owner_update() => 20,
                 PLAYER_TYPE => 12,
                 vehicle if is_vehicle(vehicle) => {
                     if occupied.contains(&object_id) {
@@ -1369,10 +1383,19 @@ impl Replication {
             .filter_map(|(&key, pending)| {
                 (pending.retry_now
                     || ((self.settings.arq || pending.awaits_send())
-                        && pending
-                            .last_sent
-                            .is_none_or(|sent| frame - sent >= REMOVAL_RETRY_FRAMES)))
-                .then_some((pending.last_sent, key, pending.culled_type.is_some()))
+                        && pending.last_sent.is_none_or(|sent| {
+                            if self.settings.arq {
+                                now_millis.saturating_sub(pending.last_sent_millis)
+                                    >= ARQ_RETRY_MILLIS
+                            } else {
+                                frame - sent >= REMOVAL_RETRY_FRAMES
+                            }
+                        })))
+                .then_some((
+                    pending.last_sent,
+                    key,
+                    pending.culled_type.is_some(),
+                ))
             })
             .collect();
         removals.sort_unstable();
@@ -1484,7 +1507,7 @@ impl Replication {
         player.server_frame = frame;
         for (_, key, _) in removals {
             if let Some(pending) = player.pending_removals.get_mut(&key) {
-                pending.record_send(frame);
+                pending.record_send(frame, now_millis);
             }
         }
         if let Some(history) = &mut player.arq_frames {
@@ -1543,9 +1566,12 @@ impl Replication {
             if dependency == 0 {
                 known.base_frame = frame;
             }
+            if !self.settings.arq {
+                known.owner_notice = false;
+            }
             known.sent_frame = frame;
             known.sent_revision = entity.revision;
-            known.last_sync_millis = create.is_none().then_some(now_millis);
+            known.last_sync_millis = (self.settings.arq || create.is_none()).then_some(now_millis);
         }
         drop(world);
         if let Some(world) = &self.script_world {
@@ -1840,6 +1866,7 @@ impl Replication {
             } else if ignored.contains(&sent.object_id) {
                 known.reset_delivery();
             } else {
+                known.owner_notice = false;
                 known.last_response = frame;
                 known.acknowledged_revision = Some(sent.revision);
             }
@@ -1868,14 +1895,19 @@ impl Replication {
                         .missing
                         .is_some_and(|(first, last)| (first..=last).contains(&created))
             });
-            if lost_create {
-                known.create_frame = None;
-                known.sent_frame = 0;
-            } else if (known.sent_frame <= nak.frame && nak.ignore.contains(&object_id))
+            if lost_create
+                || (known.sent_frame <= nak.frame && nak.ignore.contains(&object_id))
                 || nak.missing.is_some_and(|(first, last)| {
                     first <= known.sent_frame && last >= known.base_frame
                 })
             {
+                if lost_create {
+                    known.create_frame = None;
+                }
+                known.owner_notice = self
+                    .entities
+                    .get(&object_id)
+                    .is_some_and(|entity| entity.owner == net_id);
                 known.sent_frame = 0;
             }
         }
@@ -5684,6 +5716,40 @@ end)
     }
 
     #[test]
+    fn arq_retries_depend_on_elapsed_time_instead_of_poll_count() {
+        let mut sync = arq_pair();
+        let send = |sync: &mut OneSync, now| {
+            sync.frame(2, now)
+                .unwrap()
+                .iter()
+                .flat_map(|packet| outbound_records(packet))
+                .collect::<Vec<_>>()
+        };
+        let first = send(&mut sync, 100);
+        assert!(first.contains(&WireRecord::Create(1, 14)));
+        for now in 101..150 {
+            assert!(send(&mut sync, now).is_empty());
+        }
+        assert_eq!(send(&mut sync, 150), first);
+        object_ack(&mut sync, 1, 14);
+        let update = send(&mut sync, 151);
+        assert!(!update.is_empty());
+        assert!(send(&mut sync, 200).is_empty());
+        assert_eq!(send(&mut sync, 201), update);
+        sync.route(
+            1,
+            &clone_wire(&[ClientClone::Remove {
+                object_id: 1,
+                uniqifier: 14,
+            }]),
+        )
+        .unwrap();
+        assert_eq!(send(&mut sync, 202), [WireRecord::Remove(1, 14)]);
+        assert!(send(&mut sync, 251).is_empty());
+        assert_eq!(send(&mut sync, 252), [WireRecord::Remove(1, 14)]);
+    }
+
+    #[test]
     fn arq_retries_creates_updates_and_removals_until_the_matching_ack() {
         let mut sync = arq_pair();
         let initial = received(&mut sync, 1);
@@ -5692,7 +5758,7 @@ end)
         object_ack(&mut sync, 1, 15);
         sync.nack(2, &missing_frames(1, 1, 1));
         for n in 2..11 {
-            assert!(received(&mut sync, n).is_empty());
+            assert_eq!(received(&mut sync, n), initial);
         }
         assert_eq!(received(&mut sync, 11), initial);
         object_ack(&mut sync, 1, 14);
@@ -5703,7 +5769,7 @@ end)
         ));
         sync.ack(1, &frame_ack(12, &[], &[]));
         for n in 13..22 {
-            assert!(received(&mut sync, n).is_empty());
+            assert_eq!(received(&mut sync, n), update);
         }
         assert_eq!(received(&mut sync, 22), update);
         sync.ack(2, &frame_ack(12, &[], &[]));
@@ -5720,11 +5786,7 @@ end)
         .unwrap();
         for n in 35..=53 {
             let records = received(&mut sync, n);
-            if (n - 35) % REMOVAL_RETRY_FRAMES == 0 {
-                assert_eq!(records, [WireRecord::Remove(1, 14)]);
-            } else {
-                assert!(records.is_empty());
-            }
+            assert_eq!(records, [WireRecord::Remove(1, 14)]);
             sync.ack(2, &frame_ack(n, &[], &[]));
             object_ack(&mut sync, 3, 15);
         }
@@ -5769,7 +5831,10 @@ end)
         assert_ne!(changed, update);
         sync.ack(2, &frame_ack(3, &[], &[]));
         for n in 5..14 {
-            assert!(received(&mut sync, n).is_empty());
+            assert!(matches!(
+                received(&mut sync, n).as_slice(),
+                [WireRecord::Update(1, 14, 3, _)]
+            ));
         }
         assert!(matches!(
             received(&mut sync, 14).as_slice(),
@@ -6047,6 +6112,41 @@ end)
         }
         assert!(received(&mut sync, 1).contains(&WireRecord::Create(2, 14)));
         sync
+    }
+
+    #[test]
+    fn early_owner_sync_does_not_consume_the_handoff_or_its_retry() {
+        for arq in [false, true] {
+            let mut sync = parked_vehicle();
+            sync.replication.update_settings(ReplicationSettings {
+                arq,
+                ..Default::default()
+            });
+            received(&mut sync, 2);
+            assert_eq!(sync.replication.transfer_entity(1, 2, 2), [(2, 2)]);
+            sync.replication.handle(
+                2,
+                ClientPacket::Clones(vec![vehicle_position_update(Some(513))]),
+                |_| true,
+            );
+            assert!(!sync.replication.entities[&2].awaiting_owner);
+            let notice = WireRecord::Update(2, 14, 0, Vec::new());
+            assert!(received(&mut sync, 3).contains(&notice));
+            if arq {
+                sync.ack(2, &frame_ack(2, &[], &[]));
+                assert!(sync.replication.players[&2].visible[&2].owner_notice);
+                sync.ack(2, &frame_ack(3, &[2], &[]));
+            } else {
+                sync.nack(2, &missing_frames(3, 3, 3));
+            }
+            assert!(received(&mut sync, 4).contains(&notice));
+            if arq {
+                sync.ack(2, &frame_ack(4, &[], &[]));
+            }
+            for n in 5..20 {
+                assert!(!received(&mut sync, n).contains(&notice));
+            }
+        }
     }
 
     #[test]

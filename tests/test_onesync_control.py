@@ -55,6 +55,19 @@ class ControlLogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_loss(self.log, "arq")
 
+    def test_handoff_requires_both_replies_before_and_after_the_barrier(self):
+        rows = (FIXTURES / "onesync_handoff_live" / "stock-38781.txt").read_text().splitlines()
+        for seq in range(1, 33):
+            step = (seq + 1) // 2
+            owner = 2 - step % 2
+            for peer in (1, 2):
+                state = f"{int(peer == owner)}/{owner}"
+                rows.append(f"TRACE|sample|{step}|{seq}|100|{peer}|90|{step}|{state}|{222 - owner * 10}|{owner}")
+        self.assertEqual(self.compare_rows("handoff", rows), (16, []))
+        self.assertTrue(self.compare_rows("handoff", rows[:-1])[1])
+        rows[-1] = rows[-1].replace("|16|1/2|", "|17|1/2|")
+        self.assertTrue(self.compare_rows("handoff", rows)[1])
+
     def test_lifecycle_and_hash_fixtures(self):
         for folder, mode, count in (("native_bridge_entities", "hashes", 11), ("onesync_removal", "removal", 6), ("onesync_attach_live", "attachment", 18)):
             self.assertEqual(compare(FIXTURES / folder / "stock-38781.txt", mode), (count, []))
