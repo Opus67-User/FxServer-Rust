@@ -1,3 +1,5 @@
+mod blips;
+use blips::BlipPackets;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     io::{self, ErrorKind},
@@ -27,7 +29,7 @@ use super::{
         state_bags::{SentBags, ingress as state_bag_ingress},
     },
     script_events::{
-        BlipOperation, ClientEvent, EntityRpc, EventBudget, EventLimits, GameEventBudget,
+        BlipOperation, BlipRpc, ClientEvent, EntityRpc, EventBudget, EventLimits, GameEventBudget,
         GameEventRelay, GameEvents, IncomingEvent, MAX_BLIP_ENTRIES, PlayerDrop,
         ResourceEventDecision, ServerEvent, split_client_event,
     },
@@ -204,6 +206,7 @@ struct GameHost {
     pending_drops: VecDeque<PlayerDrop>,
     deferred_entity_rpcs: VecDeque<EntityRpc>,
     blip_replays: BTreeMap<u32, BlipReplay>,
+    pending_blips: BTreeMap<u32, i32>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     convars: Option<ReplicatedConvars>,
     trace_enabled: bool,
@@ -214,8 +217,8 @@ struct GameHost {
 
 #[derive(Default)]
 struct BlipReplay {
-    creation: Option<Packet>,
-    sprite: Option<Packet>,
+    creation: Option<BlipPackets>,
+    sprite: Option<BlipPackets>,
 }
 
 struct ReplicatedConvars {
@@ -256,6 +259,7 @@ struct GamePeer {
     script_budget: EventBudget,
     latent_script_budget: EventBudget,
     latent: LatentPeer,
+    managed_blips: bool,
     game_event_budget: GameEventBudget,
     sent_bags: SentBags,
     state_bag_budget: state_bag_ingress::PeerBudget,
@@ -368,6 +372,7 @@ impl GameHost {
             pending_drops: VecDeque::new(),
             deferred_entity_rpcs: VecDeque::new(),
             blip_replays: BTreeMap::new(),
+            pending_blips: BTreeMap::new(),
             commands,
             convars,
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
@@ -403,6 +408,7 @@ impl GameHost {
                             script_budget: EventBudget::default(),
                             latent_script_budget: EventBudget::default(),
                             latent: LatentPeer::default(),
+                            managed_blips: false,
                             game_event_budget: GameEventBudget::default(),
                             sent_bags: SentBags::default(),
                             state_bag_budget: state_bag_ingress::PeerBudget::default(),
@@ -564,11 +570,7 @@ impl GameHost {
                     && let Some(ped) = onesync.player_ped(source)
                     && previous_ped != Some(ped)
                 {
-                    for replay in self.blip_replays.values() {
-                        for packet in replay.creation.iter().chain(&replay.sprite) {
-                            let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, packet);
-                        }
-                    }
+                    self.replay_blips(peer);
                 }
             } else if kind == packet_type("gameStateNAck") {
                 onesync.nack(source, packet);
@@ -642,26 +644,8 @@ impl GameHost {
                 return;
             }
             ServerEvent::Blip(rpc) => {
-                let packet = message("msgRpcNative", &[&rpc.encode()]);
-                let token = rpc.token;
-                match rpc.operation {
-                    BlipOperation::Sprite(_) => {
-                        if self.blip_replays.len() < MAX_BLIP_ENTRIES
-                            || (1..=MAX_BLIP_ENTRIES as u32).contains(&token)
-                            || self.blip_replays.contains_key(&token)
-                        {
-                            self.blip_replays.entry(token).or_default().sprite =
-                                Some(packet.clone());
-                        }
-                    }
-                    BlipOperation::Remove => {
-                        self.blip_replays.remove(&token);
-                    }
-                    _ => {
-                        self.blip_replays.entry(token).or_default().creation = Some(packet.clone())
-                    }
-                }
-                (None, packet)
+                self.send_blip(rpc);
+                return;
             }
             ServerEvent::CreateEntity(rpc) => {
                 (rpc.target, message("msgRpcNative", &[&rpc.encode()]))
@@ -742,6 +726,13 @@ impl GameHost {
                 );
                 return;
             }
+        }
+        if name == b"rust_blips:ready" {
+            if !state.managed_blips && self.onesync.is_some() {
+                state.managed_blips = true;
+                self.replay_blips(peer);
+            }
+            return;
         }
         if name == b"rustPistol:impact" {
             self.route_pistol_impact(peer, source, body);
@@ -1449,6 +1440,7 @@ impl GameHost {
         for peer in failed_announcements {
             self.disconnect(peer);
         }
+        self.resolve_pending_blips();
         for _ in 0..self.deferred_entity_rpcs.len() {
             if let Some(rpc) = self.deferred_entity_rpcs.pop_front() {
                 self.send_entity_rpc(rpc);
@@ -3378,6 +3370,31 @@ assert(SetPedHairColor(1, 7, 8) == false)
         );
 
         expect_blips(&mut late, resource).await;
+        let ready = b"rust_blips:ready\0";
+        late.peer_mut(late_peer).send(
+            GAME_CHANNEL,
+            &message(
+                pistol::SERVER_EVENT,
+                &[&(ready.len() as u16).to_le_bytes(), ready, &[0x90]],
+            ),
+        )?;
+        late.flush();
+        for token in [1, 2] {
+            let args = loop {
+                let (channel, packet) = next_kind(&mut late, packet_type("msgNetEvent")).await;
+                let (_, body) = read_message(packet.data()).unwrap();
+                let (name, args) = split_client_event(&body[2..]).unwrap();
+                if name == b"rust_blips:apply" {
+                    assert_eq!(channel, GAME_CHANNEL);
+                    break args.to_vec();
+                }
+            };
+            let (id, kind, values): (u32, String, Vec<f32>) = rmp_serde::from_slice(&args)?;
+            assert_eq!(id, token);
+            assert_eq!(kind, "area");
+            assert_eq!(values.len(), 5);
+            assert_eq!(values[0], 9.0 + token as f32);
+        }
         expect_rpc(
             &mut owner,
             0x4cff_c654_54c9_3a49,

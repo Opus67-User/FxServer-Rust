@@ -230,7 +230,7 @@ pub(crate) struct BlipRpc {
 pub(crate) enum BlipOperation {
     Area([i32; 5]),
     Coordinate([i32; 3]),
-    Entity(u32),
+    Entity { context: u32, handle: i32 },
     Radius([i32; 4]),
     Sprite(i32),
     Remove,
@@ -241,7 +241,7 @@ impl BlipRpc {
         let hash: u64 = match self.operation {
             BlipOperation::Area(_) => 0xce5d_0e5e_315d_b238,
             BlipOperation::Coordinate(_) => 0x5a03_9bb0_bca6_04b6,
-            BlipOperation::Entity(_) => 0x5cde_92c7_02a8_fce7,
+            BlipOperation::Entity { .. } => 0x5cde_92c7_02a8_fce7,
             BlipOperation::Radius(_) => 0x4681_8d79_b1f7_499a,
             BlipOperation::Sprite(_) => 0xdf73_5600_a469_6daf,
             BlipOperation::Remove => 0x86a6_5257_0e5f_25dd,
@@ -255,8 +255,8 @@ impl BlipRpc {
             BlipOperation::Coordinate(values) => values,
             BlipOperation::Radius(values) => values,
             BlipOperation::Sprite(value) => std::slice::from_ref(value),
-            BlipOperation::Entity(value) => {
-                data.extend(value.to_le_bytes());
+            BlipOperation::Entity { context, .. } => {
+                data.extend(context.to_le_bytes());
                 &[]
             }
             BlipOperation::Remove => &[],
