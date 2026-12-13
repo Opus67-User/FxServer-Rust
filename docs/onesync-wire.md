@@ -249,9 +249,9 @@ The fixtures cover entity creation, release, attachments, event policy,
 arrays, aircraft controls and lock-on, boat condition, train deletion,
 ped relationships, task resets, protection, player control, vehicle
 access, movement, physics and combat tasks. The entity release fixture
-also reports three [timing-sensitive reads](onesync-server-entities.md#entity-release-state-query)
-per width separately from the fixed comparisons. The runner checks the
-Rust values even when they differ from the saved deletion timing.
+compares [all three release reads](onesync-server-entities.md#entity-release-state-query)
+after replication processes deletion and before the removal callback.
+The earlier timing-dependent capture remains available for comparison.
 
 On 2026-12-12 Windows Rust revision `27feaca` matched 478 fixed records
 at each ID width across 17 fixtures (956 comparisons, 34 runs). The
