@@ -85,6 +85,24 @@ impl Component {
     }
 }
 
+fn require_manual_server(catalog: &[Component]) -> Result<()> {
+    let mut servers = catalog
+        .iter()
+        .filter(|component| component.manifest.name == "citizen:server:main");
+    let server = servers
+        .next()
+        .context("missing citizen:server:main manifest")?;
+    ensure!(
+        servers.next().is_none(),
+        "duplicate citizen:server:main manifest"
+    );
+    ensure!(
+        !server.manifest.automatic,
+        "refusing automatic native game server creation"
+    );
+    Ok(())
+}
+
 fn plan<'a>(catalog: &'a [Component], target: &str) -> Result<Vec<&'a str>> {
     let root = ["fx[2]", "game:gta_ny[1.0.7.0]", "platform:windows"].map(Capability::parse);
     let root = root.into_iter().collect::<Result<Vec<_>>>()?;
@@ -137,6 +155,19 @@ mod tests {
     fn component(name: &str, dependencies: &[&str]) -> Component {
         let manifest = serde_json::json!({"name":name,"version":"0.1.0","provides":[],"dependencies":dependencies});
         Component::from_manifest(name, manifest.to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn requires_one_manual_server_entry_before_loading_executable_code() {
+        let manual = || {
+            let mut item = component("citizen:server:main", &[]);
+            item.manifest.automatic = false;
+            item
+        };
+        assert!(require_manual_server(&[]).is_err());
+        assert!(require_manual_server(&[component("citizen:server:main", &[])]).is_err());
+        assert!(require_manual_server(&[manual(), manual()]).is_err());
+        assert!(require_manual_server(&[manual()]).is_ok());
     }
 
     #[test]
