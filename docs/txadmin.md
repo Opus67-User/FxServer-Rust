@@ -90,6 +90,18 @@ Opening the authenticated Resources page twice sent two
 before the first open contained zero errors, warnings and stderr lines.
 No players were connected during this check.
 
+The folder and color update was verified on the same dashboard with 58
+active resources. Both visits to the Resources page issued
+`txaReportResources` and showed ten directory groups plus `root`, including
+`[core]`, `[aurum_addons]/[ox]` and `[cfx-default]/[gameplay]`. The startup
+and both page visits produced zero errors, warnings or stderr lines.
+
+The Live Console displayed green, yellow and cyan output from the running
+resources. Rust renders FiveM caret colors as ANSI in txAdmin mode, resets
+the terminal at each line boundary, and retains the original Lua bytes in
+`GetConsoleBuffer`. An isolated Node resource also verified ANSI output
+from JavaScript and compiled TypeScript with empty stderr.
+
 ### ESX with ox_lib in Preview 5
 
 Use the original [ox_lib 3.43.2 release](https://github.com/overextended/ox/releases/tag/v3.43.2).
