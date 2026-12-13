@@ -12,6 +12,7 @@ const DICTIONARY: &str = "e3d8f77b3e90bb475910b74feaa6315db4a39b2bb13adfd4585c63
 const REVISION: &str = "bb4991a608977650e59c647961dcf39d7ea98599";
 const BASE_HASH: &str = "5f1b6d1196577e1678255b98eb3701ce17acec6e11fb2730166cefebf7809b33";
 const HOST_HASH: &str = "6fef8c145dfc190dbd5e7ec1d6c87921d45763afec8830276b69f98ea2ab0172";
+const ARCHIVE_URL: &str = "https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z";
 const ARCHIVE_HASH: &str = "f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624";
 const WMIC_URL: &str =
     "https://download.microsoft.com/download/1f01d660-d821-49b3-b247-7bc2fe9f4561/wmic_dlc.zip";
@@ -437,6 +438,46 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
     Ok(())
 }
 
+fn install_host(root: &Path, runtime: &Path, name: &str) -> Result<()> {
+    let child = runtime.join(name);
+    let binary = root.join("fxserver-rust.exe");
+    if !child.try_exists()? || digest(&child)? != digest(&binary)? {
+        let mut staged = tempfile::NamedTempFile::new_in(runtime)?;
+        io::copy(&mut fs::File::open(binary)?, &mut staged)?;
+        staged.persist(child)?;
+    }
+    Ok(())
+}
+
+fn escrow(root: &Path) -> Result<()> {
+    let runtime = root.join("escrowRuntime");
+    if !runtime.try_exists()? {
+        println!("Preparing verified Cfx 38781 components for the Rust Asset Escrow host.");
+        let archive = tempfile::tempdir_in(root)?;
+        unpack(ARCHIVE_URL, ARCHIVE_HASH, archive.path())?;
+        let stage = tempfile::tempdir_in(root)?;
+        for item in fs::read_dir(archive.path())? {
+            let item = item?;
+            let name = item.file_name();
+            if name == "citizen"
+                || name == "components.json"
+                || item
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+            {
+                fs::rename(item.path(), stage.path().join(name))?;
+            }
+        }
+        fs::rename(stage.path(), &runtime)?;
+    }
+    ensure!(
+        runtime.canonicalize()? == root.canonicalize()?.join("escrowRuntime"),
+        "Invalid escrowRuntime directory"
+    );
+    install_host(root, &runtime, "fxserver-rust.exe")
+}
+
 fn dashboard(root: &Path, port: u16) -> Result<()> {
     ensure!(port > 0, "Invalid txAdmin port");
     let runtime = root.join("txRuntime");
@@ -446,11 +487,7 @@ fn dashboard(root: &Path, port: u16) -> Result<()> {
             "Installing the official FXServer 38781 runtime for the txAdmin dashboard in txRuntime. The game server runs on Rust."
         );
         let stage = tempfile::tempdir_in(root)?;
-        unpack(
-            "https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z",
-            ARCHIVE_HASH,
-            stage.path(),
-        )?;
+        unpack(ARCHIVE_URL, ARCHIVE_HASH, stage.path())?;
         fs::rename(
             stage.path().join("FXServer.exe"),
             stage.path().join("txAdmin.exe"),
@@ -462,13 +499,7 @@ fn dashboard(root: &Path, port: u16) -> Result<()> {
         "Unexpected txAdmin host executable"
     );
     dashboard_resources(&runtime).context("Failed to prepare dashboard resources")?;
-    let child = runtime.join("FXServer.exe");
-    let binary = root.join("fxserver-rust.exe");
-    if !child.try_exists()? || digest(&child)? != digest(&binary)? {
-        let mut staged = tempfile::NamedTempFile::new_in(&runtime)?;
-        io::copy(&mut fs::File::open(binary)?, &mut staged)?;
-        staged.persist(child)?;
-    }
+    install_host(root, &runtime, "FXServer.exe")?;
     let data = root.join("txData");
     let config = data.join("default/config.json");
     if !config.try_exists()? {
@@ -512,6 +543,9 @@ fn main() -> Result<()> {
     dictionary(&root).context("Failed to prepare the OneSync dictionary")?;
     resources(&root).context("Failed to install base resources")?;
     node_runtime(&root).context("Failed to prepare the portable Node runtime")?;
+    if mode.as_deref() == Some("escrow".as_ref()) {
+        return escrow(&root).context("Failed to prepare Asset Escrow");
+    }
     if mode.as_deref() == Some("txadmin".as_ref()) {
         let port = env::args()
             .nth(2)
@@ -527,6 +561,23 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escrow_installs_and_refreshes_only_the_rust_host_in_an_existing_runtime() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let runtime = root.join("escrowRuntime");
+        fs::create_dir(&runtime)?;
+        fs::write(runtime.join("components.json"), b"keep")?;
+        for bytes in [b"one", b"two", b"two"] {
+            fs::write(root.join("fxserver-rust.exe"), bytes)?;
+            escrow(root)?;
+            assert_eq!(fs::read(runtime.join("fxserver-rust.exe"))?, bytes);
+            assert_eq!(fs::read(runtime.join("components.json"))?, b"keep");
+            assert!(!runtime.join("FXServer.exe").exists());
+        }
+        Ok(())
+    }
 
     #[test]
     fn skips_download_for_an_existing_wmic_executable() -> Result<()> {

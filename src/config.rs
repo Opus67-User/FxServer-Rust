@@ -140,6 +140,7 @@ impl PlayersToken {
 }
 
 pub(crate) struct StartupState {
+    pub(crate) escrow: Option<crate::escrow::Service>,
     convars: HashMap<Vec<u8>, Vec<u8>>,
     convar_names: HashMap<Vec<u8>, Vec<u8>>,
     server_info: HashMap<Vec<u8>, Vec<u8>>,
@@ -196,6 +197,7 @@ impl StartupState {
                 .or_insert_with(|| name.as_bytes().to_vec());
         }
         Arc::new(RwLock::new(Self {
+            escrow: config.escrow.clone(),
             convars,
             convar_names,
             server_info,
@@ -321,6 +323,7 @@ impl StartupState {
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
+            b"sv_lan" if self.escrow.is_some() => b"false".to_vec(),
             b"sv_scripthookallowed"
             | b"sv_enhancedhostsupport"
             | b"sv_enforcesteamauth"
@@ -495,7 +498,8 @@ impl StartupState {
     }
 
     pub(crate) fn server_info(&self) -> BTreeMap<String, String> {
-        self.server_info
+        let mut info: BTreeMap<_, _> = self
+            .server_info
             .iter()
             .filter_map(|(normalized, name)| {
                 self.convars.get(normalized).map(|value| {
@@ -505,7 +509,11 @@ impl StartupState {
                     )
                 })
             })
-            .collect()
+            .collect();
+        if let Some(service) = &self.escrow {
+            info.extend(service.public_info.clone());
+        }
+        info
     }
 
     pub(crate) fn text_convar(&self, name: &str) -> String {
@@ -548,6 +556,8 @@ impl std::fmt::Debug for DatabaseUrl {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
+    #[serde(skip)]
+    pub(crate) escrow: Option<crate::escrow::Service>,
     #[cfg(windows)]
     #[serde(skip)]
     pub(crate) fxdk_pipe: Option<String>,
@@ -637,6 +647,7 @@ pub(crate) struct OneSyncSettings {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
+            escrow: None,
             #[cfg(windows)]
             fxdk_pipe: None,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
@@ -681,6 +692,14 @@ impl Default for ServerConfig {
 
 impl ServerConfig {
     pub(crate) fn load_args(args: &[OsString], package: Option<&Path>) -> Result<Self> {
+        Self::load_startup(args, package, None)
+    }
+
+    pub(crate) fn load_startup(
+        args: &[OsString],
+        package: Option<&Path>,
+        license: Option<&mut zeroize::Zeroizing<String>>,
+    ) -> Result<Self> {
         let Some((first, rest)) = args.split_first() else {
             return Self::load(Path::new("server.toml"));
         };
@@ -693,20 +712,22 @@ impl ServerConfig {
             let tx_child = args.windows(3).any(|args| {
                 args[0] == "+set" && args[1] == "txAdminServerMode" && args[2] == "true"
             });
-            let from_toml = (tx_child || package.is_some()) && toml.try_exists()?;
+            let from_toml =
+                (tx_child || package.is_some() || license.is_some()) && toml.try_exists()?;
             let mut config = if from_toml {
                 Self::load(&toml)?
             } else {
                 Self {
                     server_root: root.clone(),
                     resources_dir: root.join("resources"),
+                    local_game: license.is_some(),
                     ..Self::default()
                 }
             };
             if let Some(package) = package {
                 config.portable_profile(package, !from_toml, tx_child);
             }
-            startup::configure(&mut config, args, &root)?;
+            startup::configure_with_license(&mut config, args, &root, license)?;
             return Ok(config);
         }
 
@@ -717,7 +738,7 @@ impl ServerConfig {
         }
         if !rest.is_empty() {
             let root = std::env::current_dir().context("cannot read the working directory")?;
-            startup::configure(&mut config, rest, &root)?;
+            startup::configure_with_license(&mut config, rest, &root, license)?;
         }
         Ok(config)
     }
@@ -825,6 +846,9 @@ impl ServerConfig {
             .unwrap_or(DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE)
             .to_string();
         variables.insert("sv_hostname".into(), self.hostname.clone());
+        if self.escrow.is_some() {
+            variables.insert("sv_lan".into(), "false".into());
+        }
         variables.insert("sv_maxclients".into(), self.max_clients().to_string());
         for (name, value) in [("gametype", &self.gametype), ("mapname", &self.mapname)] {
             if let Some(value) = value {

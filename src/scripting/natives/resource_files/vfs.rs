@@ -137,7 +137,10 @@ fn resolve(resources: &ScriptResources, input: &str, directory: bool) -> Option<
             })
             .min_by_key(|(_, _, relative)| relative.len())?
     };
-    if relative.contains(':') || (!directory && relative.ends_with('/')) {
+    if crate::scripting::protected_resource(&entry.definition).ok()?
+        || relative.contains(':')
+        || (!directory && relative.ends_with('/'))
+    {
         return None;
     }
     let mut parts = Vec::new();

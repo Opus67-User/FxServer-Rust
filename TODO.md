@@ -26,7 +26,7 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 
 ### Additional server contracts from the source audit
 
-- [ ] Complete Cfx component lifecycle support beyond the [Rust loader and 18 verified factories](docs/svadhesive.md). Resolve the isolated initialization failure and connect server creation, configuration and resource events. Verify license authentication, Adhesive client checks and authorized Asset Escrow delivery independently.
+- [ ] Extend the [local Cfx client asset integration](docs/asset-escrow.md) beyond the verified ped package. Verify entitlement denial with a valid unentitled account and support protected server and shared scripts only through a compatible runtime. Adhesive gameplay enforcement remains independently unverified. [Component initialization history](docs/svadhesive.md#c-bridge-for-native-onservercreate)
 
 See the [completed comparisons](DONE.md#additional-server-contracts-from-the-source-audit) and [local regressions](DONE.md#server-contract-regressions). The remaining live checks require provider access.
 

@@ -17,6 +17,9 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notm
 }
 Push-Location -LiteralPath $root
 try {
+    if (!$env:CFX_ESCROW_BRIDGE -or !(Test-Path -LiteralPath $env:CFX_ESCROW_BRIDGE -PathType Leaf)) {
+        throw 'Build the Cfx bridge and set CFX_ESCROW_BRIDGE as described in docs/asset-escrow.md.'
+    }
     cargo build --locked --release
     if ($LASTEXITCODE) { throw 'Release build failed.' }
     $metadata = cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json
@@ -25,6 +28,9 @@ try {
     $files = @{
         'LICENSE' = 'LICENSE'
         'tools/portable/run.cmd' = 'run.cmd'
+        'tools/portable/escrow.cmd' = 'escrow.cmd'
+        'vendor/cfx-event/LICENSE' = 'licenses/cfx-LICENSE'
+        'vendor/cfx-event/COPYING.LIB' = 'licenses/cfx-COPYING.LIB'
         'tools/portable/txAdmin.cmd' = 'txAdmin.cmd'
         'tools/portable/README.txt' = 'README.txt'
         'tools/server-data/server.cfg' = 'server.cfg'

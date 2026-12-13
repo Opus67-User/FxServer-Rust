@@ -5,6 +5,7 @@ mod endpoints;
 mod event_limits;
 #[cfg(windows)]
 pub(crate) mod fxdk;
+mod instance;
 mod latent_events;
 mod listing;
 mod onesync;
@@ -45,7 +46,6 @@ use tokio::{
 
 use crate::{
     config::{ServerConfig, StartupState},
-    resources::ResourceCatalog,
     scripting::{CommandRequest, ScriptRuntime},
     watchdog::{Lane, Monitor},
 };
@@ -59,10 +59,20 @@ pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
     (world, move || onesync.process_world(0))
 }
 
-pub(super) async fn run(config: &ServerConfig) -> Result<()> {
+pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>) -> Result<()> {
+    let (
+        instance::ServerInstance {
+            config,
+            state,
+            mut onesync,
+            sessions,
+            voice,
+        },
+        catalog,
+    ) = instance::on_server_create(config, citizen)?;
+    let config = &config;
     #[cfg(windows)]
     let sdk = fxdk::connect(config).await?;
-    let state = StartupState::new(config);
     let monitor_mode = !config.local_game
         && config.bind.ip().is_loopback()
         && config
@@ -72,31 +82,12 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         && StartupState::read(&state)
             .convar(b"monitorMode")
             .is_some_and(|mode| mode != b"0");
-    let listing = listing::Listing::configured(&state);
+    let listing = listing::Listing::configured(&state).filter(|_| config.escrow.is_none());
     let onesync_settings = config.onesync_settings();
-    let mut onesync = if let Some(settings) = onesync_settings {
-        let path = config
-            .onesync_dictionary
-            .as_deref()
-            .context("local_onesync requires an onesync_dictionary path")?;
-        Some(onesync::OneSync::new(
-            path,
-            settings,
-            config.max_clients(),
-            state.clone(),
-        )?)
-    } else {
-        None
-    };
     let world = onesync
         .as_mut()
         .map(|onesync| onesync.create_script_world());
-    let catalog = ResourceCatalog::from_config(config)?;
     let mut endpoints = endpoints::Bound::bind(config).await?;
-    let voice = config.local_voice.then(voice::Voice::default);
-    let sessions = config
-        .local_game
-        .then(|| Sessions::new(config.max_clients()).with_voice(voice.clone()));
     let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
     let (server_events, outgoing) = mpsc::channel(64);
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
@@ -135,7 +126,9 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         .first()
         .map(TcpListener::local_addr)
         .transpose()?;
-    if let Some((registration, address)) = registration::Registration::configured().zip(primary_tcp)
+    if config.escrow.is_none()
+        && let Some((registration, address)) =
+            registration::Registration::configured().zip(primary_tcp)
     {
         let registration_shutdown = shutdown.subscribe();
         let state = state.clone();
@@ -238,7 +231,16 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
             .await
     });
 
+    let mut resource_host_failed = false;
     let reason = tokio::select! {
+        () = async {
+            if let Some(service) = &config.escrow {
+                service.wait_for_exit().await;
+            }
+        }, if config.escrow.is_some() => {
+            resource_host_failed = true;
+            Some("Cfx resource host exited".to_owned())
+        }
         result = listeners.join_next(), if !listeners.is_empty() => {
             result.context("HTTP listener set ended")?.context("HTTP listener task failed")??;
             None
@@ -293,6 +295,9 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         }
     } else {
         watchdog.run(Lane::Main, || scripts.stop_all());
+    }
+    if resource_host_failed {
+        anyhow::bail!("Cfx resource host stopped unexpectedly");
     }
     Ok(())
 }
