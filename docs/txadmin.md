@@ -119,6 +119,29 @@ Resources visits showed 16 groups and sent two `txaReportResources`
 commands. The measured startup and both visits recorded zero errors,
 warnings, and child stderr lines.
 
+### First Aurum start from the published Windows ZIP
+
+On 2026-12-13, the published `v0.1.0-preview.7-aurum.1` ZIP was downloaded
+and verified against its SHA-256 digest before extraction into an empty
+directory. The packaged launcher installed its own stock txAdmin 8.1.2
+host. An isolated profile used a copy of the enabled Aurum resources
+and a separate MariaDB 13.0.2 instance seeded with the schema and selected
+reference data. The dashboard and game ports were both different from the
+running Windows installation.
+
+The first txAdmin start reached ONLINE with 60 active resources. Two
+authenticated Resources visits sent two reports and showed 22 groups,
+including `root`, `[core]`, `[aurum_addons]/[ox]`, and
+`[aurum_addons]/[sd]`. The browser received ANSI colors from the real
+resource output, displayed the colored lines, and logged zero errors or
+warnings.
+
+The Rust child logged zero errors and one watchdog warning for a
+45,039 ms stall during the first startup. The txAdmin host logged two
+health-check timeouts, one Breakpad registration diagnostic, and a
+fallback for the isolated profile name. The host stderr file was empty.
+The same child stayed online through both successful Resources visits.
+
 ### Ubuntu virtual machine verification
 
 On 2026-12-13, the `FxServer-Rust` VirtualBox guest ran Ubuntu 26.04.1 LTS
