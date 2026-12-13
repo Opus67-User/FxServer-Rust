@@ -38,6 +38,15 @@ def copy_checked(source, destination):
     shutil.copytree(source, destination, ignore=validate)
 
 
+def prepare_hud(args, resources):
+    dependencies, node = args.hud_dependencies
+    copy_checked(dependencies / "cfxlua-require", resources / "require")
+    copy_checked(dependencies / "ox_lib", resources / "ox_lib")
+    shutil.copyfile(node, resources.parent / "node.exe")
+    for name in ("lua_probe", "lua_negative", "lua_verify", "rust_verify"):
+        copy_checked(PROJECT / "tests/fixtures/escrow_lua" / name, resources / name)
+
+
 def prepare(args, root, port):
     binary = root / "bin" / "fxserver-rust.exe"
     binary.parent.mkdir()
@@ -67,10 +76,18 @@ def prepare(args, root, port):
             "local_onesync_extended_ids = true\nlocal_onesync_population = false\n"
             "onesync_dictionary = 'dictionary.bin'\n"
         )
+    startup = ""
+    if args.hud_dependencies:
+        prepare_hud(args, resources)
+        config += (
+            f"node_executable = {json.dumps(str(root / 'node.exe'))}\n"
+            "escrow_lua_resources = ['require', 'ox_lib', 'tuff-hud', 'lua_probe', 'lua_negative', 'lua_verify']\n"
+        )
+        startup = "ensure lua_probe\nensure lua_negative\nensure require\nensure ox_lib\n"
     (root / "server.toml").write_text(config, encoding="utf-8")
     (root / "server.cfg").write_text(
         "sv_maxclients 2\nsv_registerMulticastDns false\n"
-        f'ensure invalid_marker\nensure invalid_without_dependency\nensure "{args.resource.name}"\n'
+        f'ensure invalid_marker\nensure invalid_without_dependency\n{startup}ensure "{args.resource.name}"\n'
         "ensure escrow_ped\n", encoding="utf-8",
     )
     return binary
@@ -91,12 +108,13 @@ def check_access(base, mount):
             "Unsigned connection was not rejected by Cfx")
     require("error" in request(base, {"method": "getConfiguration"}),
             "Anonymous client configuration was not refused")
-    for name in ("resource.rpf", "walter.ydd", ".fxap"):
+    for name in ("resource.rpf", "server/main.lua" if mount == "tuff-hud" else "walter.ydd", ".fxap"):
         try:
             with HTTP.open(f"{base}/files/{quote(mount)}/{name}", timeout=3):
                 raise RuntimeError("Unexpected anonymous file response")
         except HTTPError as error:
-            require(error.code == 403, "Unexpected anonymous file status")
+            expected = 404 if "/" in name else 403
+            require(error.code == expected, f"Unexpected anonymous status {error.code} for {name}")
 
 
 def wait_resources(process, base, resource, active, timeout):
@@ -144,6 +162,8 @@ def run(args, root, secret):
     checks = ""
     leaked = threading.Event()
     rejected = 0
+    lua_result = threading.Event()
+    lua_failure = threading.Event()
 
     def read_output():
         nonlocal rejected, checks
@@ -152,6 +172,10 @@ def run(args, root, secret):
                 leaked.set()
             if b"ESCROW_CHECK private" in line:
                 observed.set()
+            if b"ESCROW_CHECK exports" in line:
+                lua_result.set()
+            if b"lua_negative" in line and b"Cfx reported a Lua script loading error" in line:
+                lua_failure.set()
             if b"ESCROW_CHECK disconnected" in line:
                 disconnected.set()
             report = re.search(rb"ESCROW_CHECK result ([01]{12})\b", line)
@@ -165,17 +189,36 @@ def run(args, root, secret):
         process.stdin.write(text.encode() + b"\n")
         process.stdin.flush()
 
+    def verify_lua():
+        if not args.hud_dependencies:
+            return
+        time.sleep(1)
+        lua_result.clear()
+        command("ensure lua_verify")
+        wait_resources(process, base, "lua_verify", True, 8)
+        command("ensure rust_verify")
+        require(lua_result.wait(8), "Rust could not call the protected HUD export")
+        command("stop rust_verify")
+        command("stop lua_verify")
+        wait_resources(process, base, "lua_verify", False, 8)
+        print("PASS shared Lua, timer, ox_lib and protected GetStress from native and Rust resources")
+
     reader = threading.Thread(target=read_output, daemon=True)
     reader.start()
     try:
-        info = wait_resources(process, base, name, True, 60)
+        info = wait_resources(process, base, name, True, 90)
         require(secret.encode() not in info and observed.wait(3), "License privacy check failed")
         require(rejected == 2, "Both invalid packages must be refused")
+        if args.hud_dependencies:
+            require(lua_failure.wait(2) and "lua_negative" not in json.loads(info)["resources"],
+                    "The deliberately broken script was not rejected")
         check_access(base, name.replace(" ", "_"))
+        verify_lua()
         command(f'stop "{name}"')
         wait_resources(process, base, name, False, 8)
         command(f'ensure "{name}"')
         wait_resources(process, base, name, True, 20)
+        verify_lua()
         print("PASS signed admission required, anonymous access denied, stop and restart", flush=True)
         for attempt in range(2 if args.reconnect else int(args.client)):
             if attempt:
@@ -213,11 +256,16 @@ def main():
     parser = argparse.ArgumentParser(description="Test local Windows Cfx Asset Escrow on Rust")
     parser.add_argument("artifact", type=Path)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("resource", type=Path, help="Local entitled client-only ped directory")
+    parser.add_argument("resource", type=Path, help="Local entitled ped or tuff-hud directory")
+    parser.add_argument("--hud-dependencies", type=Path, nargs=2, metavar=("RESOURCES", "NODE"),
+                        help="Test tuff-hud with cfxlua-require, ox_lib and a trusted node.exe")
     parser.add_argument("--client", action="store_true", help="Wait for a live walter model check")
     parser.add_argument("--reconnect", action="store_true", help="Check two live sessions across a resource restart")
     parser.add_argument("--dictionary", type=Path, help="Enable OneSync using this dictionary")
     args = parser.parse_args()
+    if args.hud_dependencies:
+        require(args.resource.name == "tuff-hud" and args.dictionary and not (args.client or args.reconnect),
+                "The HUD test requires tuff-hud and --dictionary without the ped client flags")
     require(sys.platform == "win32" and sys.version_info >= (3, 12), "Use Windows Python 3.12+")
     args.artifact = args.artifact.resolve(strict=True)
     require(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_. -]{0,127}", args.resource.name),

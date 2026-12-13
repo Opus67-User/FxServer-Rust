@@ -1,0 +1,5 @@
+fx_version 'cerulean'
+game 'gta5'
+server_only 'yes'
+shared_script 'shared.lua'
+server_script 'server.lua'

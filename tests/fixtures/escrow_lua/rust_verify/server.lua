@@ -1,0 +1,7 @@
+assert(exports.lua_probe:probe() == 73)
+assert(exports.ox_lib:hasLoaded() == true)
+assert(GetResourceState('tuff-hud') == 'started')
+assert(type(exports['tuff-hud']:GetStress(1)) == 'number')
+local result = table.pack(exports.lua_probe:echo(10, nil, 'test', nil))
+assert(result.n == 4 and result[1] == 3 and result[3] == nil and result[2] == 10 and result[4] == 'test')
+print('ESCROW_CHECK exports')

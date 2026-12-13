@@ -1,6 +1,8 @@
 # FxServer-Rust DONE
 
 Completed milestones and available Lua bindings for Windows FXServer 38781.
+The [local Cfx worker](docs/asset-escrow.md#trusted-lua-resources) ran the protected tuff-hud server export and plaintext shared Lua before and after HUD restart on Windows builds 38781 and 38790. The [encrypted shared Lua check](docs/asset-escrow.md#encrypted-shared-lua) passed with an isolated RoadPhone Pro fixture on 38781.
+
 See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compatibility.md).
 
 ## Local listeners and resource delivery

@@ -949,13 +949,18 @@ impl ResourceLifecycle {
         resource: &super::ScriptResource,
         depth: usize,
     ) -> Result<StartOutcome> {
-        let escrow = if super::protected_resource(&resource.definition)? {
-            let service = crate::config::StartupState::read(&self.state).escrow.clone().context(
+        let marked = super::protected_resource(&resource.definition)?;
+        let service = crate::config::StartupState::read(&self.state)
+            .escrow
+            .clone();
+        let native_lua = service.as_ref().is_some_and(|s| s.runs_lua(name));
+        let escrow = if marked || native_lua {
+            let service = service.context(
                 "Asset Escrow (.fxap) requires Cfx entitlement verification. The Rust host has no active svadhesive integration."
             )?;
             ensure!(
-                resource.definition.metadata.scripts().next().is_none(),
-                "the Cfx asset bridge cannot run protected server or shared scripts"
+                native_lua || resource.definition.metadata.scripts().next().is_none(),
+                "add this trusted Lua resource to escrow_lua_resources in server.toml"
             );
             Some(service)
         } else {
@@ -1018,7 +1023,13 @@ impl ResourceLifecycle {
                 mount == name || self.registry.find(&mount).is_none(),
                 "protected client resource name {mount:?} is already in use"
             );
-            Some(service.start(name, &mount, &resource.definition.root)?)
+            Some(service.start(
+                name,
+                &mount,
+                &resource.definition.root,
+                marked,
+                metadata.entries(b"server_only").is_empty(),
+            )?)
         } else {
             None
         };
@@ -1047,7 +1058,9 @@ impl ResourceLifecycle {
             &resource.definition,
             &self.registry,
         )?;
-        let lua = if metadata.scripts().next().is_some()
+        let lua = if native_lua && node.is_none() {
+            None
+        } else if metadata.scripts().next().is_some()
             || !metadata.entries(b"server_export").is_empty()
             || name == "monitor"
             || node.is_some()
@@ -1060,6 +1073,7 @@ impl ResourceLifecycle {
                 Arc::clone(&self.state),
                 Rc::clone(&self.kvp_store),
                 node.as_mut().filter(|host| !host.after_lua),
+                native_lua,
             )?;
             if let Some(host) = node.as_mut().filter(|host| host.after_lua) {
                 host.bind(&lua, &self.registry.state_bags.world)?;
