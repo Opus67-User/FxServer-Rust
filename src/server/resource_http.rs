@@ -112,19 +112,38 @@ pub(crate) struct Request {
 }
 
 pub(super) async fn handle(parts: &Parts, body: Body) -> Option<Response> {
-    let sender = parts.extensions.get::<mpsc::Sender<Request>>()?;
-    let (resource, _) = parts.uri.path().strip_prefix('/')?.split_once('/')?;
+    let path = parts.uri.path().strip_prefix('/')?;
+    let (resource, local) = match path.split_once('/') {
+        Some((resource, _)) => (
+            resource,
+            &parts.uri.path_and_query()?.as_str()[resource.len() + 1..],
+        ),
+        None if parts.uri.query().is_none() => (path, "/"),
+        None => return None,
+    };
     if resource.is_empty() {
         return None;
     }
+    dispatch(parts, body, resource, local).await
+}
+
+pub(super) async fn monitor(request: axum::extract::Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let target = parts.uri.path_and_query().map_or("/", |path| path.as_str());
+    dispatch(&parts, body, "monitor", target)
+        .await
+        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+}
+
+async fn dispatch(parts: &Parts, body: Body, resource: &str, path: &str) -> Option<Response> {
+    let sender = parts.extensions.get::<mpsc::Sender<Request>>()?;
     let ConnectInfo(address) = *parts.extensions.get::<ConnectInfo<SocketAddr>>()?;
-    let target = parts.uri.path_and_query()?.as_str();
     let (body_sender, input) = oneshot::channel();
     let (head, output) = oneshot::channel();
     let (chunks, stream) = mpsc::unbounded_channel();
     let request = Request {
         resource: resource.to_owned(),
-        path: target[resource.len() + 1..].to_owned(),
+        path: path.to_owned(),
         address,
         method: parts.method.as_str().to_owned(),
         headers: parts.headers.clone(),
