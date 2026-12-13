@@ -531,7 +531,9 @@ the Windows caption, and a second run skipped the download and installation.
 To package from a clean checkout, run PowerShell 7 with the MSVC Rust
 toolchain and the x64 Visual Studio runtime redistributable installed.
 Set `$crt` to the full path of the signed x64 Microsoft.VC143.CRT
-vcruntime140.dll in the Visual Studio Redist directory.
+vcruntime140.dll in the Visual Studio Redist directory. Build the
+[Escrow bridge](asset-escrow.md#build-and-run) with `--bridge-only` and
+set `$env:CFX_ESCROW_BRIDGE` to the printed DLL path before packaging.
 
 ```powershell
 ./tools/package-windows.ps1 -Destination "$env:TEMP/fx-build" -RuntimeDll $crt

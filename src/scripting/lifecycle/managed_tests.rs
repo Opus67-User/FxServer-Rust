@@ -174,7 +174,7 @@ fn managed_resource_lifecycle() -> Result<()> {
         for input in ConsoleInput::line(command) {
             active.registry.admin.terminal(input);
         }
-        active.apply_commands(&trusted, false);
+        active.apply_commands(&trusted);
         assert!(current.managed.borrow().is_none());
     }
     fs::write(&dependency, "replaced")?;
@@ -214,7 +214,7 @@ fn managed_resource_lifecycle() -> Result<()> {
         for input in ConsoleInput::line(command) {
             runtime.registry.admin.terminal(input);
         }
-        runtime.apply_commands(&config, false);
+        runtime.apply_commands(&config);
         assert!(old.managed.borrow().is_none());
     }
     assert!(runtime.names().next().is_none());

@@ -131,17 +131,27 @@ async fn handle(State(state): State<Arc<ClientState>>, request: Request) -> Resp
                 (Some((sessions, ConnectInfo(peer))), Some(token))
                     if sessions.authorizes_http(peer.ip(), token) =>
                 {
+                    let filter = field(&fields, "resources");
                     let document = client_resources::configuration(
                         &state.file_server,
-                        field(&fields, "resources"),
+                        filter,
                         state.onesync.is_some(),
                         &state.custom_resources.borrow(),
                         &StartupState::read(&state.startup).file_servers,
                     );
-                    let mut body = serde_json::to_string(&document)
+                    let service = StartupState::read(&state.startup).escrow.clone();
+                    let Some(service) = service else {
+                        let mut body = serde_json::to_string(&document)
+                            .expect("serializable resource configuration");
+                        body.push_str("\r\n");
+                        return body.into_response();
+                    };
+                    let base = serde_json::to_value(document)
                         .expect("serializable resource configuration");
-                    body.push_str("\r\n");
-                    return body.into_response();
+                    service
+                        .configuration(peer, token, filter, base)
+                        .await
+                        .unwrap_or_else(|_| error("Cfx resource configuration unavailable."))
                 }
                 _ => error("Invalid client."),
             };
@@ -211,7 +221,7 @@ async fn init_connect(
     state: &ClientState,
     events: Option<mpsc::Sender<IncomingEvent>>,
 ) -> Response {
-    let admission = match parse_connection(fields, local_session, state) {
+    let admission = match parse_connection(fields, local_session, state).await {
         Ok(request) => request,
         Err(reason) => return connect_line(error(reason)).into_response(),
     };
@@ -312,6 +322,7 @@ fn connect_line(value: Value) -> String {
 }
 
 struct Admission {
+    cfx: Option<crate::escrow::Client>,
     identifiers: Arc<[String]>,
     sessions: Sessions,
     address: SocketAddr,
@@ -324,7 +335,7 @@ struct Admission {
     enhanced_host_support: bool,
 }
 
-fn parse_connection(
+async fn parse_connection(
     fields: &Fields<'_>,
     local_session: Option<(&Sessions, ConnectInfo<SocketAddr>)>,
     client: &ClientState,
@@ -361,9 +372,22 @@ fn parse_connection(
         return Err("Parsing name failed.".into());
     }
 
+    let service = StartupState::read(&client.startup).escrow.clone();
+    let mut cfx = if let Some(service) = service {
+        Some(
+            service
+                .admit(peer, json!(fields))
+                .await
+                .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
     let state = StartupState::read(&client.startup);
     let onesync = client.onesync;
-    let mut identifiers = if state.convar(b"sv_lan") == Some(b"true") {
+    let mut identifiers = if let Some(verified) = &mut cfx {
+        std::mem::take(&mut verified.identifiers)
+    } else if state.convar(b"sv_lan") == Some(b"true") {
         Vec::new()
     } else {
         let ticket =
@@ -374,13 +398,16 @@ fn parse_connection(
             .ok_or("Signed Cfx.re admission is unavailable on this server.")?
             .verify(ticket, guid)?
     };
-    identifiers.push(format!("ip:{}", peer.ip().to_canonical()));
+    if !identifiers.iter().any(|id| id.starts_with("ip:")) {
+        identifiers.push(format!("ip:{}", peer.ip().to_canonical()));
+    }
     let providers: Vec<_> = identifiers
         .iter()
         .filter_map(|id| id.split_once(':').map(|(kind, _)| kind))
         .collect();
     check_provider_policy(&state, &providers)?;
     Ok(Admission {
+        cfx,
         identifiers: identifiers.into(),
         script_hook_allowed: state.convar(b"sv_scripthookallowed") == Some(b"true"),
         pure_level: state
@@ -427,7 +454,7 @@ fn check_provider_policy(state: &StartupState, verified_providers: &[&str]) -> R
 
 impl Admission {
     fn complete(
-        self,
+        mut self,
         outcome: Result<Map<String, Value>, String>,
         reservation: Option<&ConnectingPlayerGuard>,
     ) -> Value {
@@ -435,29 +462,41 @@ impl Admission {
             Ok(handover) => handover,
             Err(reason) => return error(reason),
         };
+        let cfx_reply = self.cfx.as_mut().map(|client| client.response.take());
         match self.sessions.admit_with_source(
             self.address.ip(),
             self.guid,
             self.name,
             self.identifiers,
             reservation,
+            self.cfx,
         ) {
-            Ok(token) => json!({
-                "protocol": 5,
-                "bitVersion": 0x202501010000_u64,
-                "pure": self.pure_level,
-                "sH": self.script_hook_allowed,
-                "enhancedHostSupport": self.enhanced_host_support,
-                "onesync": self.onesync.is_some(),
-                "onesync_big": self.onesync.is_some_and(|settings| settings.big),
-                "onesync_lh": self.onesync.is_some_and(|settings| settings.extended_ids),
-                "onesync_population": self.onesync.is_some_and(|settings| settings.population),
-                "token": token,
-                "gamename": self.game,
-                "netlibVersion": 2,
-                "maxClients": self.sessions.capacity(),
-                "handover": handover,
-            }),
+            Ok(token) => {
+                if let Some(mut response) = cfx_reply {
+                    if let Some(data) = response["handover"].as_object_mut() {
+                        data.extend(handover);
+                    } else {
+                        response["handover"] = Value::Object(handover);
+                    }
+                    return response;
+                }
+                json!({
+                    "protocol": 5,
+                    "bitVersion": 0x202501010000_u64,
+                    "pure": self.pure_level,
+                    "sH": self.script_hook_allowed,
+                    "enhancedHostSupport": self.enhanced_host_support,
+                    "onesync": self.onesync.is_some(),
+                    "onesync_big": self.onesync.is_some_and(|settings| settings.big),
+                    "onesync_lh": self.onesync.is_some_and(|settings| settings.extended_ids),
+                    "onesync_population": self.onesync.is_some_and(|settings| settings.population),
+                    "token": token,
+                    "gamename": self.game,
+                    "netlibVersion": 2,
+                    "maxClients": self.sessions.capacity(),
+                    "handover": handover,
+                })
+            }
             Err(reason) => error(reason),
         }
     }
@@ -469,15 +508,19 @@ async fn download(
     Path((resource, file)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let authorized = !request.headers().contains_key(header::ORIGIN)
-        && state.sessions.as_ref().is_some_and(|sessions| {
-            request
-                .headers()
-                .get(TOKEN_HEADER)
-                .and_then(|token| token.to_str().ok())
-                .is_some_and(|token| sessions.authorizes_http(peer.ip(), token))
-        });
-    if !authorized {
+    let Some(token) = request
+        .headers()
+        .get(TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if request.headers().contains_key(header::ORIGIN)
+        || !state
+            .sessions
+            .as_ref()
+            .is_some_and(|s| s.authorizes_http(peer.ip(), token))
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     if file != "resource.rpf" {
@@ -490,6 +533,13 @@ async fn download(
             )
                 .into_response();
         }
+    }
+    let service = StartupState::read(&state.startup).escrow.clone();
+    if let Some(service) = service.filter(|s| s.contains(&resource)) {
+        return match service.download(peer, token, &resource, &file).await {
+            Ok(bytes) => bytes.into_response(),
+            Err(_) => StatusCode::FORBIDDEN.into_response(),
+        };
     }
     match client_resources::download(&resource, &file, &state.custom_resources.borrow()) {
         Some(content) => content.response(),

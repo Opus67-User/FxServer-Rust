@@ -77,6 +77,7 @@ impl Drop for ConnectingPlayerGuard {
 }
 
 struct Session {
+    _cfx: Option<crate::escrow::Client>,
     identifiers: Arc<[String]>,
     id: Option<u16>,
     ip: IpAddr,
@@ -271,6 +272,7 @@ impl Sessions {
             name,
             Arc::from([format!("ip:{}", ip.to_canonical())]),
             None,
+            None,
         )
     }
 
@@ -281,6 +283,7 @@ impl Sessions {
         name: String,
         identifiers: Arc<[String]>,
         reservation: Option<&ConnectingPlayerGuard>,
+        cfx: Option<crate::escrow::Client>,
     ) -> Result<String, &'static str> {
         let ip = ip.to_canonical();
         if !ip.is_loopback() {
@@ -309,8 +312,10 @@ impl Sessions {
         };
 
         for _ in 0..8 {
-            let token = reservation
-                .map(|entry| entry.card_token.clone())
+            let token = cfx
+                .as_ref()
+                .map(|client| client.token.clone())
+                .or_else(|| reservation.map(|entry| entry.card_token.clone()))
                 .or_else(generate_token)
                 .ok_or("Could not create a connection token.")?;
             let token_hash = rage_hash(token.bytes());
@@ -331,6 +336,7 @@ impl Sessions {
                 .and_then(|entry| entries.connecting.get(&entry.id))
                 .map_or(name, |entry| entry.name.clone());
             entries.slots[index] = Some(Session {
+                _cfx: cfx,
                 identifiers,
                 id: None,
                 ip,
@@ -1177,7 +1183,14 @@ mod tests {
         let temporary = pending.id;
         assert_eq!(sessions.player_identifiers(temporary).as_ref(), Some(&ids));
         let token = sessions
-            .admit_with_source(peer.ip(), 42, "Test".into(), ids.clone(), Some(&pending))
+            .admit_with_source(
+                peer.ip(),
+                42,
+                "Test".into(),
+                ids.clone(),
+                Some(&pending),
+                None,
+            )
             .unwrap();
         drop(pending);
         assert!(sessions.player_identifiers(temporary).is_none());

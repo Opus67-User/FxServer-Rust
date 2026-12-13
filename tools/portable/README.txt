@@ -1,9 +1,9 @@
-FxServer-Rust • Windows x64 • 0.1.0 preview 7 Aurum
+FxServer-Rust • Windows x64 • 0.1.0 preview 8
 
 Extract the entire ZIP into a new writable directory. Use one launcher at a time.
 No Rust, Cargo, Visual Studio or separate Node installation is needed for this preset.
 Use Windows 11 x64 with the built-in curl.exe and tar.exe.
-Both launchers use portable-setup.exe. The optional WMIC installer uses the
+The launchers use portable-setup.exe. The optional WMIC installer uses the
 built-in Windows PowerShell.
 
 RUN.CMD
@@ -15,6 +15,17 @@ RUN.CMD
   In FiveM (GTA V Legacy build 3889), press F8 and type
   connect 127.0.0.1:30120
   Check http://127.0.0.1:30120/dynamic.json and type quit to stop.
+
+ESCROW.CMD
+  Copy your licensed client resource including its hidden .fxap to
+  resources\[local]. Add ensure "your resource name" to server.cfg and
+  supply sv_licenseKey there or use the CFX_BENCH_LICENSE_KEY environment
+  variable. Keep your key private. Double-click escrow.cmd.
+  First launch downloads the official 38781 archive, verifies SHA-256 and
+  installs the DLLs and data in escrowRuntime. The game and worker run on
+  Rust. Use a signed FiveM client on loopback. Protected server and shared
+  scripts are unsupported. This launcher runs separately from txAdmin.
+  https://github.com/Pandatean/FxServer-Rust/blob/main/docs/asset-escrow.md
 
 TXADMIN.CMD
   Stop the standalone server first. Double-click txAdmin.cmd or FXServer.exe.
@@ -52,7 +63,7 @@ SCOPE
   Local development only. No public listing or remote players. The panel
   supports child controls, resource reports and controls, HTTP and trace
   heartbeats, roster updates, announcement events and kicking players.
-  The authenticated in-game menu, persistent bans, signed admission and
+  The authenticated in-game menu, persistent bans and
   full stock parity are still open. No registration key, extra frameworks
   or database server are bundled.
 

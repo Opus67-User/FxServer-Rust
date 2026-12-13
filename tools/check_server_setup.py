@@ -65,7 +65,7 @@ def probe(server, port, chat, portable=False):
     headers = {"X-CitizenFX-Token": admission["token"]}
     config = json.loads(request(port, "/client", "method=getConfiguration", headers))
     packages = config["resources"]
-    if {item["name"] for item in packages} != expected:
+    if sorted(item["name"] for item in packages) != sorted(expected | {"rust_blips"}):
         raise RuntimeError(f"Unexpected packages {[item['name'] for item in packages]}")
     for item in packages:
         name = item["name"]
