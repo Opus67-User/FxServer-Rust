@@ -132,13 +132,17 @@ async fn handle(State(state): State<ClientState>, request: Request) -> Response 
                 (Some((sessions, ConnectInfo(peer))), Some(token))
                     if sessions.authorizes_http(peer.ip(), token) =>
                 {
-                    client_resources::configuration(
+                    let document = client_resources::configuration(
                         &state.file_server,
                         field(&fields, "resources"),
                         state.onesync.is_some(),
                         &state.custom_resources.borrow(),
                         &StartupState::read(&state.startup).file_servers,
-                    )
+                    );
+                    let mut body = serde_json::to_string(&document)
+                        .expect("serializable resource configuration");
+                    body.push_str("\r\n");
+                    return body.into_response();
                 }
                 _ => error("Invalid client."),
             };

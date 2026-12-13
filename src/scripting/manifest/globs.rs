@@ -30,7 +30,7 @@ pub(super) fn expand(root: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
         matches: BTreeSet::new(),
         remaining: MAX_WORK,
     };
-    expansion.visit("", &pattern, 0)?;
+    expansion.visit("", &pattern, 0, None)?;
     Ok(expansion.matches.into_iter().map(PathBuf::from).collect())
 }
 
@@ -42,7 +42,13 @@ struct Expansion<'pattern> {
 }
 
 impl<'pattern> Expansion<'pattern> {
-    fn visit(&mut self, directory: &str, pattern: &'pattern str, depth: usize) -> Result<()> {
+    fn visit(
+        &mut self,
+        directory: &str,
+        pattern: &'pattern str,
+        depth: usize,
+        cached: Option<&[fs::DirEntry]>,
+    ) -> Result<()> {
         if pattern.is_empty() {
             return Ok(());
         }
@@ -59,13 +65,61 @@ impl<'pattern> Expansion<'pattern> {
         if !self.visited.insert((parent.clone(), mask)) || (cfg!(windows) && prefix.contains('?')) {
             return Ok(());
         }
-        let path = self.root.join(&parent);
+        let listing;
+        let entries = if let Some(entries) = cached.filter(|_| prefix.is_empty()) {
+            entries
+        } else {
+            let Some(entries) = self.read_directory(&parent)? else {
+                return Ok(());
+            };
+            if !mask.starts_with("**") {
+                for entry in entries {
+                    self.consume_work()?;
+                    self.match_entry(&parent, mask, &entry?, depth)?;
+                }
+                return Ok(());
+            }
+            listing = entries
+                .take(self.remaining + 1)
+                .collect::<std::io::Result<Vec<_>>>()?;
+            &listing
+        };
+        if let Some(suffix) = mask.strip_prefix("**") {
+            self.remaining = self
+                .remaining
+                .checked_sub(entries.len())
+                .context("script glob traversal limit exceeded")?;
+            self.visit(&parent, &mask[1..], depth + 1, Some(entries))?;
+            self.visit(
+                &parent,
+                suffix.trim_start_matches('/'),
+                depth + 1,
+                Some(entries),
+            )?;
+            for entry in entries {
+                if entry.file_type()?.is_dir()
+                    && let Some(name) = entry.file_name().to_str()
+                {
+                    self.visit(&relative_path(&parent, name), mask, depth + 1, None)?;
+                }
+            }
+        } else {
+            for entry in entries {
+                self.consume_work()?;
+                self.match_entry(&parent, mask, entry, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_directory(&self, parent: &str) -> Result<Option<fs::ReadDir>> {
+        let path = self.root.join(parent);
         let resolved = match path.canonicalize() {
             Ok(path) => path,
             Err(error)
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
             {
-                return Ok(());
+                return Ok(None);
             }
             Err(error) => {
                 return Err(error).with_context(|| {
@@ -79,7 +133,7 @@ impl<'pattern> Expansion<'pattern> {
         );
         let entries = match fs::read_dir(&resolved) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotADirectory => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotADirectory => return Ok(None),
             Err(error) => {
                 return Err(error).with_context(|| {
                     format!("could not read script directory {}", resolved.display())
@@ -87,29 +141,14 @@ impl<'pattern> Expansion<'pattern> {
             }
         };
 
-        if let Some(suffix) = mask.strip_prefix("**") {
-            self.visit(&parent, &mask[1..], depth + 1)?;
-            self.visit(&parent, suffix.trim_start_matches('/'), depth + 1)?;
-            for entry in entries {
-                self.consume_work()?;
-                let entry = entry?;
-                if entry.file_type()?.is_dir()
-                    && let Some(name) = entry.file_name().to_str()
-                {
-                    self.visit(&relative_path(&parent, name), mask, depth + 1)?;
-                }
-            }
-        } else {
-            self.match_entries(&parent, mask, entries, depth)?;
-        }
-        Ok(())
+        Ok(Some(entries))
     }
 
-    fn match_entries(
+    fn match_entry(
         &mut self,
         directory: &str,
         mask: &'pattern str,
-        entries: fs::ReadDir,
+        entry: &fs::DirEntry,
         depth: usize,
     ) -> Result<()> {
         let (basename, suffix) = mask
@@ -117,26 +156,23 @@ impl<'pattern> Expansion<'pattern> {
             .map_or((mask.as_bytes(), ""), |(basename, suffix)| {
                 (&basename.as_bytes()[..basename.len() - 1], suffix)
             });
-        for entry in entries {
-            self.consume_work()?;
-            let entry = entry?;
-            let filename = entry.file_name();
-            let Some(filename) = filename.to_str() else {
-                continue;
-            };
-            if !wildcard_matches(basename, filename.as_bytes()) {
-                continue;
-            }
-            let file_type = entry.file_type()?;
-            if suffix.is_empty() && file_type.is_file() {
-                self.matches.insert(relative_path(directory, filename));
-                ensure!(
-                    self.matches.len() <= MAX_MATCHES,
-                    "script glob matched more than {MAX_MATCHES} files"
-                );
-            } else if !suffix.is_empty() && file_type.is_dir() {
-                self.visit(&relative_path(directory, filename), suffix, depth + 1)?;
-            }
+
+        let filename = entry.file_name();
+        let Some(filename) = filename.to_str() else {
+            return Ok(());
+        };
+        if !wildcard_matches(basename, filename.as_bytes()) {
+            return Ok(());
+        }
+        let file_type = entry.file_type()?;
+        if suffix.is_empty() && file_type.is_file() {
+            self.matches.insert(relative_path(directory, filename));
+            ensure!(
+                self.matches.len() <= MAX_MATCHES,
+                "script glob matched more than {MAX_MATCHES} files"
+            );
+        } else if !suffix.is_empty() && file_type.is_dir() {
+            self.visit(&relative_path(directory, filename), suffix, depth + 1, None)?;
         }
         Ok(())
     }
