@@ -68,6 +68,17 @@ class ControlLogTests(unittest.TestCase):
         rows[-1] = rows[-1].replace("|16|1/2|", "|17|1/2|")
         self.assertTrue(self.compare_rows("handoff", rows)[1])
 
+    def test_lifetimes_require_console_counts_and_returned_control(self):
+        path = FIXTURES / "audit_onesync" / "lifetimes-stock-38781.txt"
+        rows = path.read_text().splitlines()
+        self.assertEqual(self.compare_rows("lifetimes", rows), (25, []))
+        self.assertTrue(self.compare_rows("lifetimes-big", rows)[1])
+        big = path.with_name("lifetimes-big-stock-38781.txt").read_text().splitlines()
+        self.assertEqual(self.compare_rows("lifetimes-big", big), (25, []))
+        for marker in ("GLOBAL: 8/64", "OBS|return|3|1|1", "AUDIT|done"):
+            reduced = [row for row in rows if not row.startswith(marker)]
+            self.assertTrue(self.compare_rows("lifetimes", reduced)[1])
+
     def test_lifecycle_and_hash_fixtures(self):
         for folder, mode, count in (("native_bridge_entities", "hashes", 11), ("onesync_removal", "removal", 6), ("onesync_attach_live", "attachment", 18)):
             self.assertEqual(compare(FIXTURES / folder / "stock-38781.txt", mode), (count, []))

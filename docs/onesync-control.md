@@ -96,6 +96,45 @@ the change. The different poll intervals and frame numbering remain
 observable. The per-recipient delivery frame and the upstream source
 frame can still diverge.
 
+### Returning to a routing bucket
+
+The [audit resource](../tests/fixtures/audit_onesync/) isolates the
+two extra occupied IDs in the [earlier rectangle comparison](server-audit-comparisons.md#rectangle-and-object-counts).
+In a new paired run with lifetime logging, vehicles from attempts 1 and
+3 stayed in buckets 101 and 103 on stock. After the player left,
+the stock client no longer had a local copy. The Rust client retained
+control long enough for the fixture's delayed cleanup to delete both
+vehicles. The two denied attempts created no lasting vehicles.
+
+Rust now culls a non-player owner's copy across buckets, retaining the
+server entity and its reservation. The culled owner cannot send clone
+writes, deletes or transfers for it. Returning to the original bucket
+recreates the clone, including ARQ retries until creation is acknowledged.
+See [stock owner relevance](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L1216-L1241)
+and [out-of-scope removal](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L1498-L1539).
+
+Set `audit_lifetimes 1` before starting the resource. Use one fresh
+client per server and follow the private-server setup below. At
+`AUDIT|bounds`, issue `onesync_showObjectIds` and then
+`onesync_clearArea` with the four printed coordinates within four seconds.
+At `AUDIT|remaining` issue `onesync_showObjectIds` once more. Wait for
+`AUDIT|done` and run `python -B tools/onesync_control.py lifetimes server.log`.
+
+All 25 fixed-slot NAK observations matched. The counters went from
+8/64 to 5/64 on both servers. The five object handles produced 00110
+in fixture order. The player regained both vehicles in their original
+buckets and final cleanup left both pools empty.
+
+For Infinity with ARQ use the same commands and compare with
+`python -B tools/onesync_control.py lifetimes-big server.log`.
+The first Rust run had 8/36 and 5/36 against 8/16 and 5/16 on stock.
+The [stock request handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/RequestObjectIdsPacketHandler.cpp)
+grants six IDs per refill in big mode and 32 with fixed slots. The
+initial allocations remain four and 64 respectively. With the corrected
+refill size all 25 Infinity observations matched, including both totals.
+The transport test requests another range after the initial allocation
+and checks its encoded size in both modes.
+
 ## Control and scope
 
 The initial fixed-slot run matched 26 of 34 stock rows before disconnect
@@ -213,7 +252,7 @@ responses. The live captures do not establish the one-second cutoff. The later
 
 ## Verification boundaries
 
-The debug and release suites each passed 370 tests with 55 ignored.
+The debug and release suites each passed 371 tests with 55 ignored.
 The four-peer comparison is opt-in and ran separately.
 The 13-bit and 16-bit admitted-peer replays matched 956 records in
 each acknowledgment mode. Both runs reported the existing differences

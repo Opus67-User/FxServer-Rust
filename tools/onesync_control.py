@@ -9,6 +9,8 @@ FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
 SCENARIOS = {
     "legacy": ("onesync_control_live", ("PROBE", "LIVE")),
     "big": ("onesync_control_live", ("PROBE", "LIVE")),
+    "lifetimes": ("audit_onesync", ("OBS", "AUDIT")),
+    "lifetimes-big": ("audit_onesync", ("OBS", "AUDIT")),
     "group": ("onesync_owner_group", ("CHECK",)),
     "train": ("onesync_clone_types_live", ("CHECK",)),
     "handoff": ("onesync_handoff_live", ("CHECK",)),
@@ -23,6 +25,8 @@ MARKERS = {"PROBE|primary", "PROBE|disconnect", "PROBE|done", "CHECK|done"}
 def capture(path, scenario, reference=False):
     _, markers = SCENARIOS[scenario]
     pattern = re.compile(r"\b(?:" + "|".join(markers) + r")\|.*")
+    if scenario in ("lifetimes", "lifetimes-big"):
+        pattern = re.compile(r"\b(?:OBS\||AUDIT\||GLOBAL: \d+/\d+ object IDs used/sent).*")
     streams = defaultdict(list)
     for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = re.sub(r"\x1b\[[0-9;]*m|\^[0-9]", "", line)
@@ -74,10 +78,14 @@ def handoff_errors(path):
 
 def compare(path, scenario):
     fixture, _ = SCENARIOS[scenario]
-    reference = "train-stock-38781.txt" if scenario == "train" else "stock-38781.txt"
+    reference = {
+        "train": "train-stock-38781.txt",
+        "lifetimes": "lifetimes-stock-38781.txt",
+        "lifetimes-big": "lifetimes-big-stock-38781.txt",
+    }.get(scenario, "stock-38781.txt")
     expected = capture(FIXTURES / fixture / reference, scenario, True)
     observed = capture(path, scenario)
-    count = sum(row not in MARKERS for rows in expected.values() for row in rows)
+    count = sum(row not in MARKERS and row != "AUDIT|done" for rows in expected.values() for row in rows)
     differences = list(handoff_errors(path)) if scenario == "handoff" else []
     for channel in sorted(expected.keys() | observed.keys()):
         differences.extend(unified_diff(

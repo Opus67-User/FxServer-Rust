@@ -122,6 +122,7 @@ struct Player {
     server_frame: u64,
     entity_id: Option<u16>,
     owned: BTreeSet<u16>,
+    culled_owned: BTreeSet<u16>,
     visible: BTreeMap<u16, Visibility>,
     pending_removals: BTreeMap<(u16, u16), PendingRemoval>,
     traced: BTreeSet<(u8, &'static str)>,
@@ -1001,7 +1002,8 @@ impl Replication {
                     let player = self.players.get_mut(&net_id)?;
                     let (status, revision) = if is_stale {
                         ("stale sync", 0)
-                    } else if let Some(entity) = self.entities.get_mut(&object_id)
+                    } else if !player.culled_owned.contains(&object_id)
+                        && let Some(entity) = self.entities.get_mut(&object_id)
                         && entity.uniqifier == uniqifier
                         && (late
                             || (entity.owner == net_id
@@ -1059,6 +1061,7 @@ impl Replication {
                     uniqifier,
                 } => {
                     if !is_stale
+                        && !self.players.get(&net_id)?.culled_owned.contains(&object_id)
                         && self.entities.get(&object_id).is_some_and(|entity| {
                             (entity.server_slot || owns_id(object_id))
                                 && entity.owner == net_id
@@ -1077,6 +1080,7 @@ impl Replication {
                     client_id,
                 } => {
                     if !is_stale
+                        && !self.players.get(&net_id)?.culled_owned.contains(&object_id)
                         && (owns_id(object_id)
                             || self
                                 .entities
@@ -1158,11 +1162,13 @@ impl Replication {
         }
         if let Some(previous) = self.players.get_mut(&owner) {
             previous.owned.remove(&id);
-            previous.visible.entry(id).or_insert_with(|| Visibility {
-                uniqifier: entity.uniqifier,
-                create_frame: Some(previous.server_frame),
-                ..Visibility::default()
-            });
+            if !previous.culled_owned.remove(&id) {
+                previous.visible.entry(id).or_insert_with(|| Visibility {
+                    uniqifier: entity.uniqifier,
+                    create_frame: Some(previous.server_frame),
+                    ..Visibility::default()
+                });
+            }
         }
         entity.previous_owner = (owner != 0 && target != 0).then(|| PreviousOwner {
             id: owner,
@@ -1195,6 +1201,7 @@ impl Replication {
         }
         if let Some(owner) = self.players.get_mut(&entity.owner) {
             owner.owned.remove(&object_id);
+            owner.culled_owned.remove(&object_id);
             if owner.entity_id == Some(object_id) {
                 owner.entity_id = None;
             }
@@ -1291,9 +1298,26 @@ impl Replication {
             if player.entity_id.is_none() || player.has_pending_removal(object_id) {
                 continue;
             }
+            if entity.owner == net_id
+                && entity.entity_type != PLAYER_TYPE
+                && scope.world.is_some_and(|world| {
+                    world
+                        .entity(object_id)
+                        .is_some_and(|state| state.bucket != recipient.bucket)
+                })
+            {
+                if player.pending_removals.len() < MAX_PENDING_REMOVALS
+                    && player.culled_owned.insert(object_id)
+                {
+                    player.leave_scope(object_id, entity.owner, &self.names);
+                    player.queue_removal(object_id, entity.uniqifier, Some(entity.entity_type));
+                }
+                continue;
+            }
             let known = player.visible.get_mut(&object_id);
-            let owner_notice =
-                entity.owner == net_id && known.as_ref().is_some_and(|entry| entry.owner_notice);
+            let owner_notice = entity.owner == net_id
+                && (player.culled_owned.contains(&object_id)
+                    || known.as_ref().is_some_and(|entry| entry.owner_notice));
             if entity.owner == net_id && !owner_notice && !entity.needs_owner_update() {
                 continue;
             }
@@ -1548,6 +1572,9 @@ impl Replication {
                 ),
             };
             if create.is_some() {
+                if player.culled_owned.remove(&object_id) {
+                    known.owner_notice = true;
+                }
                 let prior = player
                     .pending_removals
                     .range((object_id, 0)..=(object_id, u16::MAX))
@@ -3205,6 +3232,84 @@ mod tests {
             world.entity_for_handle(handle).unwrap().first_owner,
             Some(1)
         );
+    }
+
+    #[test]
+    fn bucket_exit_culls_the_owners_copy_and_recreates_it_on_return() {
+        for arq in [false, true] {
+            let world = ScriptWorld::default();
+            let mut sync = Replication::default();
+            sync.set_script_world(world.clone());
+            sync.update_settings(ReplicationSettings {
+                arq,
+                ..Default::default()
+            });
+            sync.add_peer(1);
+            sync.handle(
+                1,
+                ClientPacket::Clones(vec![create(1), land_entity(2, 0, 2)]),
+                |_| true,
+            );
+            for event in world.events() {
+                if let crate::server::WorldEvent::Creating(handle) = event {
+                    assert!(world.resolve_creation(handle, true));
+                }
+            }
+            let revision = sync.entities[&2].revision;
+            let records = |sync: &mut Replication, now| {
+                sync.frame(1, now)
+                    .unwrap()
+                    .iter()
+                    .flat_map(|packet| outbound_records(packet))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(world.set_player_bucket(1, 9), Some(0));
+            assert!(records(&mut sync, 100).contains(&WireRecord::Remove(2, 14)));
+            sync.handle(
+                1,
+                ClientPacket::Clones(vec![
+                    vehicle_position_update(Some(513)),
+                    ClientClone::Remove {
+                        object_id: 2,
+                        uniqifier: 14,
+                    },
+                ]),
+                |_| true,
+            );
+            assert_eq!(sync.entities[&2].revision, revision);
+            assert_eq!(world.entity_for_object(2).unwrap().bucket, 0);
+            sync.handle(
+                1,
+                ClientPacket::Acks(vec![Ack::Remove {
+                    object_id: 2,
+                    uniqifier: 14,
+                }]),
+                |_| true,
+            );
+            assert!(records(&mut sync, 200).is_empty());
+            assert_eq!(world.set_player_bucket(1, 0), Some(9));
+            assert!(records(&mut sync, 300).contains(&WireRecord::Create(2, 14)));
+            if arq {
+                assert!(records(&mut sync, 360).contains(&WireRecord::Create(2, 14)));
+                sync.handle(
+                    1,
+                    ClientPacket::Acks(vec![Ack::Create {
+                        object_id: 2,
+                        uniqifier: 14,
+                    }]),
+                    |_| true,
+                );
+            }
+            sync.handle(
+                1,
+                ClientPacket::Clones(vec![ClientClone::Remove {
+                    object_id: 2,
+                    uniqifier: 14,
+                }]),
+                |_| true,
+            );
+            assert!(world.entity_for_object(2).is_none());
+        }
     }
 
     #[test]
