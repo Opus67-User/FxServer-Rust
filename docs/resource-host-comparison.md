@@ -155,7 +155,8 @@ loader path only.
 
 ## Embedded Lua
 
-[host_libraries](../tests/fixtures/host_libraries) matched 115/116 lines.
+[host_libraries](../tests/fixtures/host_libraries) matched 116/116 lines
+on the follow-up run. The original 38781 reference is unchanged.
 Compare [stock.records](../tests/fixtures/host_libraries/stock.records)
 with [expected.txt](../tests/fixtures/host_libraries/expected.txt).
 Run `cargo test --locked --test resource_lifecycle extended_resource_libraries`
@@ -174,11 +175,30 @@ for the Rust replay.
 - Reader callbacks covered numbers, non-string returns, an empty chunk,
   syntax failure, an explicit environment and a thrown error.
 
-Only the trace record differed. Both reported the same source, line,
-local variable name and failing function. Rust showed the protected
-call wrapper and main chunk where stock showed xpcall and scheduler
-frames. The Rust text-only loader, source budget, instruction checks and
-memory ceiling remain in place.
+The first run differed on the trace record. The follow-up also matched
+24/24 records from [traceback](../tests/fixtures/traceback), including
+the completion marker. Replay with
+`cargo test --locked --test resource_lifecycle resource_traceback_matches_stock`.
+On both servers start trace_probe from the same directory name and
+compare the entire ordered CHECK output. The fixture replaces each
+carriage return, newline and tab with a tilde before printing.
+
+The [formatter](../src/scripting/traceback.rs) identifies protected
+calls by their VM function identities, hides the budget wrappers and
+preserves the error handler's caller. Rust resumes scheduled coroutines
+directly. The formatter maps that boundary to the equivalent
+[38781 scheduler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua#L54-L76)
+frames before applying the requested stack level and deep stack elision.
+The source locations of these two scheduler frames are specific to
+that build. Script names, positions and tail calls come from the VM.
+
+The comparison covered nested protected calls, a nil index diagnostic,
+global aliases, text loaded with an explicit chunk name, a tail call,
+deep recursion, invalid and out-of-range levels, a thread before and
+after Wait and a timer callback. The text-only loader, source budget,
+instruction checks and memory ceiling remain in place. The probe covers
+script-visible debug.traceback output. Uncaught console errors follow a
+separate path.
 
 ## Mounts and concurrent writes
 

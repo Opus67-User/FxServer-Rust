@@ -80,7 +80,7 @@ CHECK|reader.3|2|7|nil
 CHECK|reader.4|2|nil|reader:1: unexpected symbol near ')'
 CHECK|reader.5|2|19|nil
 CHECK|reader.error|reader failure
-CHECK|trace|false|@host_libraries/probe.lua:63: attempt to index a nil value (local 'missing')~stack traceback:~~@host_libraries/probe.lua:63: in function <@host_libraries/probe.lua:63>~~[C]: in upvalue 'extended'~~[string "Resource base library"]:24: in function 'xpcall'~~@host_libraries/probe.lua:64: in main chunk
+CHECK|trace|false|@host_libraries/probe.lua:63: attempt to index a nil value (local 'missing')~stack traceback:~~@host_libraries/probe.lua:63: in function <@host_libraries/probe.lua:63>~~[C]: in function 'xpcall'~~@host_libraries/probe.lua:64: in upvalue 'fn'~~citizen:/scripting/lua/scheduler.lua:67: in local 'wrap'~~citizen:/scripting/lua/scheduler.lua:71: in function <citizen:/scripting/lua/scheduler.lua:55>~~(...tail calls...)
 CHECK|json.1|nil|3|Invalid value. (3)
 CHECK|json.2|nil|7|Missing a name for object member. (7)
 CHECK|json.3|nil|1|The surrogate pair in string is invalid. (1)

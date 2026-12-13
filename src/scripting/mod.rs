@@ -9,6 +9,7 @@ mod natives;
 mod node;
 mod runtime_helpers;
 mod scheduler;
+mod traceback;
 pub(crate) mod txadmin;
 
 use std::{
@@ -526,15 +527,18 @@ fn new_vm() -> Result<Lua> {
         }
         Ok(value)
     })?;
-    let traceback = lua.create_function(|lua, level: usize| lua.traceback(None, level))?;
+    let wrappers = lua.create_table()?;
+    lua.set_named_registry_value("resource.traceback.wrappers", &wrappers)?;
+    lua.set_named_registry_value("resource.traceback.main", lua.current_thread())?;
     lua.load(include_str!("resource_base.lua"))
         .set_name("Resource base library")
         .call::<()>((
             charge_source,
             check_budget,
             MAX_SOURCE_BYTES,
-            traceback,
+            lua.create_function(traceback::format)?,
             error_value,
+            wrappers,
         ))?;
 
     // Lua pauses instruction hooks when running garbage-collection finalizers.
