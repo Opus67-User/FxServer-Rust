@@ -1,6 +1,6 @@
 'use strict';
 
-function commonJS(readFile, compile) {
+function commonJS(readFile, compile, evaluate) {
     const cache = Object.create(null);
     const files = new Map();
     function failure(code, message) {
@@ -9,7 +9,7 @@ function commonJS(readFile, compile) {
         return error;
     }
     function source(key) {
-        if (!/\.(?:js|cjs|json)$/.test(key)) return null;
+        if (!/\.(?:js|cjs|mjs|json)$/.test(key)) return null;
         if (!files.has(key)) {
             const text = readFile(key);
             if (text === false) throw failure('ERR_ACCESS_DENIED', 'Cannot load Node module ' + key);
@@ -50,7 +50,7 @@ function commonJS(readFile, compile) {
         }
         return fileAt(base ? base + '/index' : 'index');
     }
-    function target(entry, match, internal) {
+    function target(entry, match, internal, condition) {
         if (typeof entry === 'string') {
             const name = match === undefined ? entry : entry.replaceAll('*', () => match);
             const local = name.startsWith('./');
@@ -67,7 +67,7 @@ function commonJS(readFile, compile) {
             let last;
             for (const candidate of entry) {
                 try {
-                    const value = target(candidate, match, internal);
+                    const value = target(candidate, match, internal, condition);
                     if (value) return value;
                     if (value === null) last = null;
                 } catch (error) {
@@ -78,24 +78,27 @@ function commonJS(readFile, compile) {
             if (last) throw last;
             return null;
         }
+        if (Object.keys(entry).some(k => String(k >>> 0) === k && k !== '4294967295')) {
+            throw failure('ERR_INVALID_PACKAGE_CONFIG', 'Numeric condition in package');
+        }
         for (const [name, candidate] of Object.entries(entry)) {
-            if (['node', 'require', 'default', 'node-addons', 'module-sync'].includes(name)) {
-                const value = target(candidate, match, internal);
+            if (['node', condition, 'default', 'node-addons', 'module-sync'].includes(name)) {
+                const value = target(candidate, match, internal, condition);
                 if (value !== undefined) return value;
             }
         }
     }
-    function exported(map, subpath, internal) {
+    function exported(map, subpath, internal, condition) {
         if (map == null) return;
         const keys = Object.keys(map);
         if (!internal && !keys.some(key => key.startsWith('.'))) {
-            if (subpath === '.') return target(map);
+            if (subpath === '.') return target(map, undefined, false, condition);
             return;
         }
         if (!internal && !keys.every(key => key.startsWith('.'))) {
             throw failure('ERR_INVALID_PACKAGE_CONFIG', 'Mixed conditions and paths in package exports');
         }
-        if (Object.hasOwn(map, subpath)) return target(map[subpath], undefined, internal);
+        if (Object.hasOwn(map, subpath)) return target(map[subpath], undefined, internal, condition);
         let best;
         for (const key of Object.keys(map)) {
             const star = key.indexOf('*');
@@ -107,15 +110,15 @@ function commonJS(readFile, compile) {
                 best = {key, star, match: subpath.slice(star, subpath.length - suffix.length)};
             }
         }
-        if (best) return target(map[best.key], best.match, internal);
+        if (best) return target(map[best.key], best.match, internal, condition);
     }
-    function mapped(dir, info, subpath, internal) {
-        const entry = exported(internal ? info?.imports : info?.exports, subpath, internal);
+    function mapped(dir, info, subpath, internal, condition) {
+        const entry = exported(internal ? info?.imports : info?.exports, subpath, internal, condition);
         if (!entry) {
             throw failure(internal ? 'ERR_PACKAGE_IMPORT_NOT_DEFINED' : 'ERR_PACKAGE_PATH_NOT_EXPORTED',
                 'Unavailable package path ' + subpath);
         }
-        if (!entry.startsWith('./')) return resolve(entry, dir + 'package.json');
+        if (!entry.startsWith('./')) return resolve(entry, dir + 'package.json', condition);
         const key = dir + entry.slice(2);
         if (source(key) != null) return key;
         throw failure('MODULE_NOT_FOUND', 'Missing package entry ' + key);
@@ -129,25 +132,25 @@ function commonJS(readFile, compile) {
             dir = directory(dir.slice(0, -1));
         }
     }
-    function resolve(id, parent) {
+    function resolve(id, parent, condition = 'require') {
         if (typeof id !== 'string' || !id || /[\\:\0]/.test(id) || id.startsWith('/')) return;
         let dir = directory(parent);
         if (/^\.\.?($|\/)/.test(id)) return find(normalize(dir + id));
         if (id.split('/').some(part => !part || part === '.' || part === '..')) return;
         const local = parent && scope(parent);
-        if (parent && id.startsWith('#')) return mapped(local?.dir, local?.info, id, true);
+        if (parent && id.startsWith('#')) return mapped(local?.dir, local?.info, id, true, condition);
         const parts = id.split('/');
         const name = parts.splice(0, id.startsWith('@') ? 2 : 1).join('/');
         const tail = parts.join('/');
         const subpath = tail ? './' + tail : '.';
         if (local?.info?.name === name && local.info.exports != null) {
-            return mapped(local.dir, local.info, subpath, false);
+            return mapped(local.dir, local.info, subpath, false, condition);
         }
         for (;;) {
             if (!dir.endsWith('node_modules/')) {
                 const base = dir + 'node_modules/' + name;
                 const info = manifest(base + '/');
-                if (info?.exports != null) return mapped(base + '/', info, subpath, false);
+                if (info?.exports != null) return mapped(base + '/', info, subpath, false, condition);
                 const found = find(base + (tail ? '/' + tail : ''));
                 if (found) return found;
             }
@@ -171,7 +174,15 @@ function commonJS(readFile, compile) {
             const module = {id: key, exports: {}, filename: key, require: child, loaded: false};
             cache[key] = module;
             try {
-                if (key.endsWith('.json')) {
+                if (key.endsWith('.mjs')) {
+                    const value = evaluate(key, (id, from) => {
+                        const path = resolve(id, from, 'import');
+                        if (!path || !path.endsWith('.mjs')) throw failure('MODULE_NOT_FOUND', 'Unsupported ES module');
+                        return path;
+                    });
+                    if (typeof value === 'string') throw failure(value, 'Cannot load ES module ' + key);
+                    module.exports = value;
+                } else if (key.endsWith('.json')) {
                     module.exports = JSON.parse(source(key));
                 } else {
                     const factory = compile(key);

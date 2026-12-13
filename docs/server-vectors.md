@@ -1,5 +1,7 @@
 # CfxLua server vectors
 
+[Lua records](resource-host-comparison.md#embedded-lua) from the Windows 38781 runs on December 13, 2026.
+
 The [probe](../src/scripting/natives/vectors/probe.lua) checks 63 conditions in the
 [resource VM](../src/scripting/natives/vectors.rs) and a separate build of
 the Lua fork pinned by [CitizenFX 8cbec36](https://github.com/citizenfx/fivem/tree/8cbec36a01aedf659430869cddaee6ac1c949d08/vendor).

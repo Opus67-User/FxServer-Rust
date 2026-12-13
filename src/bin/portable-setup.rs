@@ -325,8 +325,11 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
             == "8f52cad4654a52ef3539d20b3200e6cd9721fb543d1a4d4a55b83a9cfb632c00";
     if upgrade {
         ensure!(
-            script_hash("server.lua")?
-                == "21caca55450a0d8b73d639defd1bf1bda1e3e1d60f03703a7a25404ccd275d35",
+            matches!(
+                script_hash("server.lua")?.as_str(),
+                "21caca55450a0d8b73d639defd1bf1bda1e3e1d60f03703a7a25404ccd275d35"
+                    | "0666a65ca7129d6d606c1e338763afda7196341ae8e51ec5d6b7262164e51de5"
+            ),
             "Modified monitor server script"
         );
     }
@@ -382,6 +385,7 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
         hex(&sha.finalize()) == "7840bba3684683b935a7a45ab0a87eaa9d5c219176c106b3d7610876a81d94b8",
         "Unexpected txAdmin menu assets"
     );
+    let mut server_update = None;
     for (name, data) in [
         (
             "fxmanifest.lua",
@@ -397,18 +401,28 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
         ),
     ] {
         if existing && !upgrade {
+            let hash = script_hash(name)?;
+            if name == "server.lua"
+                && hash == "ac5a9e5adf321372af59545159bb64934db177f3d2f5967548cfd03557ff0cc6"
+            {
+                server_update = Some(data);
+                continue;
+            }
             ensure!(
-                script_hash(name)?
-                    == hex(&Sha256::digest(
-                        std::str::from_utf8(data)?.replace("\r\n", "\n")
-                    )),
+                hash == hex(&Sha256::digest(
+                    std::str::from_utf8(data)?.replace("\r\n", "\n")
+                )),
                 "Unexpected dashboard resource {name}"
             );
         } else {
             install(&stage.path().join("monitor").join(name), data)?;
         }
     }
-    if upgrade {
+    if let Some(data) = server_update {
+        let mut update = tempfile::NamedTempFile::new_in(&monitor)?;
+        update.write_all(data)?;
+        update.persist(monitor.join("server.lua"))?;
+    } else if upgrade {
         let replacement = stage.path().join("monitor");
         let backup = runtime.join("monitor-before-menu");
         ensure!(!backup.try_exists()?, "Monitor backup already exists");

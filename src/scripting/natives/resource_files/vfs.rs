@@ -44,7 +44,15 @@ struct MountedFile {
     name: Rc<str>,
     status: Weak<ResourceStatus>,
     path: PathBuf,
-    writable: bool,
+    writer: Option<Weak<ScriptResources>>,
+}
+
+impl Drop for MountedFile {
+    fn drop(&mut self) {
+        if let Some(resources) = self.writer.as_ref().and_then(Weak::upgrade) {
+            resources.open_writers.borrow_mut().remove(&self.path);
+        }
+    }
 }
 
 impl UserData for MountedFile {}
@@ -72,9 +80,7 @@ impl MountedFile {
         position: Option<u32>,
         bytes: &[u8],
     ) -> Option<u64> {
-        if !self.writable {
-            return None;
-        }
+        self.writer.as_ref()?;
         let mut file = OpenOptions::new()
             .write(true)
             .open(self.path(resources)?)
@@ -182,7 +188,7 @@ fn directory_entries(root: &Path, relative: &str) -> Result<Option<Vec<String>>>
 }
 
 fn open_file(
-    resources: &ScriptResources,
+    resources: &Rc<ScriptResources>,
     path: &str,
     write: bool,
     caller: &str,
@@ -205,11 +211,14 @@ fn open_file(
     if file.metadata().ok()?.len() > MAX_LUA_MEMORY as u64 {
         return None;
     }
+    if writable && !resources.open_writers.borrow_mut().insert(path.clone()) {
+        return None;
+    }
     Some(MountedFile {
         name: mount.name,
         status: Rc::downgrade(&mount.entry.status),
         path,
-        writable,
+        writer: writable.then(|| Rc::downgrade(resources)),
     })
 }
 
@@ -267,7 +276,7 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
     let registry = Rc::clone(&resources);
     let open = lua.create_function(move |_, (path, write): (String, bool)| {
         let file = open_file(&registry, &path, write, &owner);
-        let writable = file.as_ref().is_some_and(|handle| handle.writable);
+        let writable = file.as_ref().is_some_and(|handle| handle.writer.is_some());
         Ok((file, writable))
     })?;
     let registry = Rc::clone(&resources);
@@ -304,7 +313,8 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
             Ok(file.write(&resources, offset, &data.as_bytes()))
         },
     )?;
+    let close = lua.create_function(|_, file: AnyUserData| file.destroy())?;
     lua.load(include_str!("vfs.lua"))
         .set_name("Resource files")
-        .call::<()>((handle, list, open, size, read, write, MAX_LUA_MEMORY))
+        .call::<()>((handle, list, open, size, read, write, MAX_LUA_MEMORY, close))
 }

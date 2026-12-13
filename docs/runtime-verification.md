@@ -1,5 +1,7 @@
 # Runtime checks on Windows, 2026-12-12
 
+[Follow-up comparisons](resource-host-comparison.md) from the Windows 38781 runs on December 13, 2026.
+
 The main release binary used the code in `a08574d71`. Its SHA-256 was
 `b6c0cf41fe5400bcdf5c83be6c7ab3736403964918b5f101434cf1db9b956c47`.
 The [Node branch](https://github.com/Pandatean/FxServer-Rust/commit/56d1ebf1bf1fed173b1a5d7e5c04b47711314f10)

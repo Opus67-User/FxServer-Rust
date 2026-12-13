@@ -1,6 +1,10 @@
 use std::rc::Rc;
 
-use mlua::{Function, Lua, LuaString, Table};
+use mlua::{Function, Lua, LuaString, Table, ffi};
+
+unsafe extern "C-unwind" {
+    fn fxserver_new_resource_state(state: *mut ffi::lua_State) -> std::ffi::c_int;
+}
 
 use crate::{
     config::{SharedStartupState, StartupState},
@@ -113,12 +117,16 @@ end, get_state_by_text
         .set_name("Resource natives")
         .call::<(Function, Function, Function, Function)>((
             resource,
-            own_state,
+            &own_state,
             get_state,
             by_index,
             scalar_argument(lua, 0x3872_46b7)?,
         ))?;
-    globals.raw_set("GetResourceState", get_state)?;
+    let make_state = unsafe { lua.create_c_function(fxserver_new_resource_state)? };
+    globals.raw_set(
+        "GetResourceState",
+        make_state.call::<Function>((get_state, resource, own_state))?,
+    )?;
     globals.raw_set("GetCurrentResourceName", get_name)?;
     globals.raw_set("GetResourceByFindIndex", by_index)?;
     Ok(get_state_by_text)

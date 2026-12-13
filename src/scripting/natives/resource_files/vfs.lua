@@ -1,4 +1,4 @@
-local handle, list, open, size, read, write, limit = ...
+local handle, list, open, size, read, write, limit, close = ...
 local type, tostring, tonumber, error = type, tostring, tonumber, error
 local select, pairs, pack, unpack = select, pairs, table.pack, table.unpack
 local concat, tointeger, min, print = table.concat, math.tointeger, math.min, print
@@ -130,7 +130,7 @@ end
 
 function io.close(...)
     local h = ...
-    checked(h, 'close', select('#', ...) == 0)
+    close(checked(h, 'close', select('#', ...) == 0).file)
     files[h] = false
     return true
 end

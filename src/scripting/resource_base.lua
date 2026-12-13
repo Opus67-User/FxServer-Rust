@@ -1,7 +1,7 @@
-local charge_source, check_budget, source_limit, traceback, error_value = ...
+local charge_source, check_budget, source_limit, traceback, error_value, wrappers = ...
 local base_load, protected, extended = load, pcall, xpcall
 local type, tostring, find, raise = type, tostring, string.find, error
-local integer = math.tointeger
+setmetatable(wrappers, {__mode = "k"})
 
 local function checked(ok, ...)
     check_budget()
@@ -19,22 +19,16 @@ function xpcall(fn, handler, ...)
     end
     local function on_error(message)
         check_budget()
-        return handler(error_value(message))
+        return (handler(error_value(message)))
     end
+    wrappers[on_error] = "handler"
     return checked(extended(fn, on_error, ...))
 end
 
-debug = {}
-function debug.traceback(message, level)
-    if message ~= nil and type(message) ~= "string" and type(message) ~= "number" then
-        return message
-    end
-    level = level == nil and 1 or integer(level)
-    if not level then raise("bad argument #2 to 'traceback' (integer expected)", 2) end
-    local trace = traceback(level < 0 and 1 or level + 1)
-    if message == nil then return trace end
-    return tostring(message) .. "\n" .. trace
-end
+wrappers[pcall], wrappers[xpcall] = "hidden", "hidden"
+wrappers[protected], wrappers[extended] = "pcall", "xpcall"
+wrappers[traceback] = "debug.traceback"
+debug = {traceback = traceback}
 
 function load(source, name, mode, ...)
     if mode ~= nil then
@@ -58,8 +52,7 @@ function load(source, name, mode, ...)
             if chunk == nil then return nil end
             if type(chunk) == "number" then chunk = tostring(chunk) end
             if type(chunk) ~= "string" then
-                failed, failure = true, "reader function must return a string"
-                return nil
+                raise("reader function must return a string", 4)
             end
             total = total + #chunk
             if total > source_limit then

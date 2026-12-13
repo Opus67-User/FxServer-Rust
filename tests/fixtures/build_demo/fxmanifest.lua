@@ -1,0 +1,5 @@
+fx_version 'cerulean'
+game 'gta5'
+webpack_config 'webpack.config.js'
+client_script 'dist/output.js'
+server_script 'probe.lua'

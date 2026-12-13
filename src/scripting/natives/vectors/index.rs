@@ -1,5 +1,5 @@
 use super::Vector;
-use mlua::{Lua, Value};
+use mlua::{IntoLua, Lua, Value};
 
 impl Vector {
     pub(super) fn index(self, lua: &Lua, key: Value) -> mlua::Result<Value> {
@@ -57,7 +57,7 @@ impl Vector {
                     tag: 18 + key.len() as i8,
                     components,
                 };
-                return lua.create_userdata(result).map(Value::UserData);
+                return result.into_lua(lua);
             }
             _ => {}
         }
@@ -73,7 +73,7 @@ impl Vector {
             let scale = square.sqrt().recip();
             [x * scale, y * scale, z * scale]
         };
-        lua.create_userdata(Self::xyz(axis)).map(Value::UserData)
+        Self::xyz(axis).into_lua(lua)
     }
 
     fn quaternion_angle(self) -> f64 {

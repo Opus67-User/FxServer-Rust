@@ -92,7 +92,8 @@ fn managed_resource_lifecycle() -> Result<()> {
         )?;
         ServerConfig::load(&config_path)
     };
-    let (probe, log) = crate::scripting::managed::Host::launch(&host, fs::read(&dll)?)?;
+    let (probe, log) =
+        crate::scripting::managed::Host::launch(&host, fs::read(&dll)?, "demo", None)?;
     assert_eq!(log, "managed-start\n");
     drop(probe);
     let tick = resource.join("TickProbe.net.dll");
@@ -101,7 +102,8 @@ fn managed_resource_lifecycle() -> Result<()> {
         &tick,
         Some(&reference),
     )?;
-    let (mut probe, log) = crate::scripting::managed::Host::launch(&host, fs::read(&tick)?)?;
+    let (mut probe, log) =
+        crate::scripting::managed::Host::launch(&host, fs::read(&tick)?, "demo", None)?;
     assert_eq!(log, "MANAGED|start\n");
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut output = String::new();
@@ -114,6 +116,94 @@ fn managed_resource_lifecycle() -> Result<()> {
     assert_eq!(output, "MANAGED|first\nMANAGED|removed\n");
     assert!(probe.tick()?.is_none());
     drop(probe);
+    let dependency = resource.join("ProbeLibrary.dll");
+    compile(
+        r"tests\fixtures\mono_events\ProbeLibrary.cs",
+        &dependency,
+        None,
+    )?;
+    let events = resource.join("Events.net.dll");
+    compile(
+        r"tests\fixtures\mono_events\Events.cs",
+        &events,
+        Some(&format!("{reference},{}", dependency.display())),
+    )?;
+    let image = fs::read(&events)?;
+    let hash = crate::scripting::managed::digest(&image);
+    let library_hash = crate::scripting::managed::digest(&fs::read(&dependency)?);
+    let settings = format!(
+        "start_resources = ['demo']\n[managed]\nhost = '{}'\nassemblies = {{demo = '{hash}'}}\n[managed.dependencies.demo]\n'ProbeLibrary.dll' = '{library_hash}'",
+        host.display()
+    );
+    fs::write(
+        &config_path,
+        settings.replace("ProbeLibrary.dll", "../ProbeLibrary.dll"),
+    )?;
+    assert!(ServerConfig::load(&config_path).is_err());
+    fs::write(&config_path, &settings)?;
+    let trusted = ServerConfig::load(&config_path)?;
+    let manifest = resource.join("fxmanifest.lua");
+    let original = fs::read(&manifest)?;
+    fs::copy("tests/fixtures/mono_events/fxmanifest.lua", &manifest)?;
+    let catalog = ResourceCatalog::discover(directory.path())?;
+    let mut active = ScriptRuntime::start(&catalog, &trusted)?;
+    let instance = Rc::clone(&active.lifecycle.resources.borrow()[0]);
+    let tick_once = || -> Result<Option<String>> {
+        instance
+            .managed
+            .borrow_mut()
+            .as_mut()
+            .context("missing managed host")?
+            .tick()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut output = String::new();
+    while Instant::now() < deadline && !output.contains("CHECK|DONE") {
+        if let Some(log) = tick_once()? {
+            output.push_str(&log);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        output,
+        "CHECK|event|sample|42|True\nCHECK|ticks|12|1\nCHECK|DONE\n"
+    );
+    for command in ["restart demo", "stop demo"] {
+        let current = Rc::clone(&active.lifecycle.resources.borrow()[0]);
+        current.managed.borrow_mut().as_mut().unwrap().tick()?;
+        for input in ConsoleInput::line(command) {
+            active.registry.admin.terminal(input);
+        }
+        active.apply_commands(&trusted, false);
+        assert!(current.managed.borrow().is_none());
+    }
+    fs::write(&dependency, "replaced")?;
+    let error = active
+        .lifecycle
+        .start_one("demo", 0)
+        .err()
+        .context("accepted a replaced library")?;
+    assert!(
+        error.to_string().contains("untrusted assembly"),
+        "{error:#}"
+    );
+    assert!(active.names().next().is_none());
+    drop(active);
+    fs::write(
+        &manifest,
+        "fx_version 'cerulean'\ngame 'gta5'\nmono_rt2 'yes'\nserver_script 'Events.net.dll'",
+    )?;
+    let catalog = ResourceCatalog::discover(directory.path())?;
+    let skipped = ScriptRuntime::start(&catalog, &trusted)?;
+    assert_eq!(skipped.names().collect::<Vec<_>>(), ["demo"]);
+    assert!(
+        skipped.lifecycle.resources.borrow()[0]
+            .managed
+            .borrow()
+            .is_none()
+    );
+    drop(skipped);
+    fs::write(manifest, original)?;
     let config = config_for_image()?;
     let catalog = ResourceCatalog::discover(directory.path())?;
     let mut runtime = ScriptRuntime::start(&catalog, &config)?;
