@@ -1362,8 +1362,39 @@ Mumble TLS traffic are distinguished.
 
 Run `cargo test --locked caps_tcp_connections_by_source_across_listeners`
 to verify that the second IPv6 loopback listener closes an excess socket
-and accepts it after the first connection is closed. Stock executable,
-timeout, and HTTP/2 comparisons remain open.
+and accepts it after the first connection is closed.
+
+The paired Windows 38781 check used loopback IPv4 and IPv6 endpoints
+with `net_tcpConnLimit 1` and `sv_tcpConnectionTimeoutSeconds 2`.
+Hold a GET without the final blank line. Request `/info.json` on a second
+connection, close the first, then reconnect. All eight outcomes matched.
+With empty proxy ranges the second IPv6 socket closed without an HTTP
+reply. With `::1/128` trusted it returned 200. Both IPv4 attempts and
+all four reconnects returned 200. Windows reported either reset or abort
+on the rejected socket. Empty sockets and unfinished headers reached EOF
+at 2.00 s on stock and 2.00–2.02 s on Rust. Run
+`cargo test --locked closes_idle_and_partial_requests`.
+
+On the same TCP endpoint offer the following ALPN lists, first with the
+default configuration and then with `+set sv_netHttp2 true` at startup.
+All six negotiated HTTP protocols matched. Each connection served
+`/info.json`, including an HTTP/2 HEADERS request on stream 1.
+
+| Offered | Default | HTTP/2 enabled |
+| --- | --- | --- |
+| h2, http/1.1 | http/1.1 | h2 |
+| http/1.1 | http/1.1 | http/1.1 |
+| No ALPN | HTTP/1.1 without ALPN | HTTP/1.1 without ALPN |
+
+Stock selected TLS 1.2 and Rust selected TLS 1.3. Rust generates an
+ephemeral local certificate and accepts TLS on loopback only. Plain
+HTTP/1.1 stays available. With local voice enabled and no ALPN, Rust
+waits 150 ms for an HTTP method before sending the Mumble greeting.
+Slow clients in this case, long-running handlers, HTTP/2 idle timers,
+and production certificates are outside this comparison. The Rust
+tests trust the generated certificate directly. Run
+`cargo test --locked negotiates_tls_http_versions` and
+`cargo test --locked multiplexes_http_and_tunnels_voice`.
 [Stock listener](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-net/src/TcpListenManager.cpp)
 
 ### Proxy-only resource downloads
