@@ -1,5 +1,7 @@
 # Node resource host
 
+[Node results](resource-host-comparison.md#node-modules-and-callbacks) from the Windows 38781 runs on December 13, 2026.
+
 For real SQL connections with the pinned OxMySQL release, see
 [local MySQL setup and tests](local-mysql.md). The general host and
 restricted module profile below operate without that option.
@@ -71,8 +73,8 @@ Invalid or oversized results reject their calls.
 The event bridge supports onNet, RegisterNetEvent, emitNet and their
 server aliases. The MessagePack helpers handle JSON-compatible values
 within 32,000 packed bytes and the 65,536-character IPC request limit.
-Open work includes binary values, nested references, asynchronous
-callbacks, complete Citizen helpers, general Node sockets and stock
+Open work includes nested binary values and references, general asynchronous
+callback graphs, complete Citizen helpers, general Node sockets and stock
 comparison with live network events. The local player-token helper has
 no authenticated provider. Explicit .mjs and .cjs manifest entries are
 unsupported. The [managed host](mono-runtime.md) handles classic DLLs.
@@ -145,7 +147,7 @@ The [npm probe](../tests/fixtures/npm_probe) covers a scoped package,
 nested node and require conditions, exact and single-star subpaths,
 JSON, blocked subpaths, invalid targets and an unused ESM entry.
 The implementation covers a subset of Node resolution. It does not
-support all exports precedence rules, ESM execution,
+support all exports precedence rules, asynchronous ESM execution,
 install scripts or a general npm CLI. The stock and Rust comparison also
 loaded an unmodified local copy of `balanced-match` 4.0.4. To reproduce
 the extra marker, copy that package to the fixture's `node_modules` in
@@ -178,7 +180,7 @@ indexes, JavaScript and JSON. Dependencies get their own module wrapper and
 relative require function. The resource cache exposes partial exports during
 cycles and drops failed entries. Files must resolve under the resource root
 and share the existing source size and count limits. The pinned module
-profile rejects extra dependencies. General npm installation, ESM and native addons remain unsupported.
+profile rejects extra dependencies. General npm installation, asynchronous ESM and native addons remain unsupported.
 
 ## Restricted modules for a pinned bundle
 

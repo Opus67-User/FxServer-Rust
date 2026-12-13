@@ -1,5 +1,7 @@
 # txAdmin
 
+[Monitor results](resource-host-comparison.md#portable-txadmin) from the Windows 38781 runs on December 13, 2026.
+
 ## Portable Windows preview
 
 Extract the Windows ZIP into a new writable directory. Run one launcher.

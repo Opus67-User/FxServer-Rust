@@ -1,5 +1,7 @@
 # Local MySQL with OxMySQL
 
+[Transactions and framework results](resource-host-comparison.md#sql-and-frameworks) from the Windows 38781 runs on December 13, 2026.
+
 ## Setup
 
 This optional profile runs the reviewed [OxMySQL 2.14.4 release](https://github.com/overextended/oxmysql/releases/download/v2.14.4/oxmysql.zip)
