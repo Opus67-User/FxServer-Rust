@@ -173,18 +173,21 @@ fn resource_list(resources: &ScriptResources) -> Value {
         let Some(resource) = registry.entries.get(name) else {
             continue;
         };
+        let definition = &resource.definition;
+        let path = if definition.system {
+            "system_resources".to_owned()
+        } else if definition.categories.is_empty() {
+            "root".to_owned()
+        } else {
+            definition.categories.join("/")
+        };
         let mut entry = json!({
             "name": name,
             "status": resource.status.state.get().as_str(),
-            "path": resource.definition.display_path,
+            "path": path,
         });
         for field in ["author", "version", "description"] {
-            if let Some(value) = resource
-                .definition
-                .metadata
-                .entries(field.as_bytes())
-                .first()
-            {
+            if let Some(value) = definition.metadata.entries(field.as_bytes()).first() {
                 entry[field] = Value::String(String::from_utf8_lossy(value).into_owned());
             }
         }
