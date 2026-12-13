@@ -22,7 +22,8 @@ pub(crate) use packed::Content;
 
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 512 * 1024 * 1024;
-const MAX_FILES: usize = 4096;
+const MAX_ARCHIVE_FILES: usize = 4096;
+const MAX_STREAM_FILES: usize = 16_384;
 const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Default)]
@@ -126,7 +127,7 @@ impl CustomResources {
             MAX_FILE_BYTES
         } else {
             ensure!(
-                existing.is_none_or(|files| files.entries.len() < MAX_FILES),
+                existing.is_none_or(|files| files.entries.len() < MAX_STREAM_FILES),
                 "too many stream files"
             );
             self.remaining()
@@ -216,7 +217,12 @@ fn build(
         .as_ref()
         .zip(snapshot.as_ref())
         .and_then(|(location, snapshot)| location.load(snapshot).ok())
-        .and_then(|assets| restore_streams(root, assets, &streams, remaining, &packed).ok());
+        .and_then(|assets| restore_streams(root, assets, &streams, remaining, &packed).ok())
+        .filter(|restored| {
+            candidates.iter().all(|path| {
+                stream_name(path).is_ok_and(|name| restored.configuration.contains_key(name))
+            })
+        });
     let (stream_configuration, index_update) = if let Some(RestoredStreams {
         streams: restored,
         configuration,
@@ -260,7 +266,7 @@ fn build(
             let pattern = str::from_utf8(pattern).context("invalid client resource path")?;
             if !pattern.starts_with('@') {
                 paths.extend(manifest::file_paths(root, pattern)?);
-                ensure!(paths.len() <= MAX_FILES, "too many archive files");
+                ensure!(paths.len() <= MAX_ARCHIVE_FILES, "too many archive files");
             }
         }
     }
@@ -347,7 +353,10 @@ fn restore_streams(
                 }
             }
         } else {
-            ensure!(streams.entries.len() < MAX_FILES, "too many stream files");
+            ensure!(
+                streams.entries.len() < MAX_STREAM_FILES,
+                "too many stream files"
+            );
             let file = match (packed.get(&relative_path), saved_metadata) {
                 (Some(file), _) => file.clone(),
                 (_, Some(metadata)) => StreamFile {
@@ -390,7 +399,7 @@ fn stream_entry<'a>(
     match streams.entries.entry(name.to_owned()) {
         std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
         std::collections::btree_map::Entry::Vacant(entry) => {
-            ensure!(count < MAX_FILES, "too many stream files");
+            ensure!(count < MAX_STREAM_FILES, "too many stream files");
             let file = match packed.get(path.strip_prefix(root)?) {
                 Some(file) => file.clone(),
                 None => StreamFile::read(root, path, remaining)?,
@@ -439,7 +448,7 @@ fn find_streams(
                 ));
             }
             if stream_extension(&path) {
-                ensure!(streams.len() < MAX_FILES, "too many stream files");
+                ensure!(streams.len() < MAX_STREAM_FILES, "too many stream files");
                 streams.push(path);
             }
         }
@@ -453,7 +462,7 @@ fn stream_extension(path: &Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "ydd" | "ytd" | "ymt" | "yft" | "ydr" | "ybn" | "ycd" | "ytyp"
+                "ydd" | "ytd" | "ymt" | "yft" | "ydr" | "ybn" | "ycd" | "ytyp" | "ymap" | "ymf"
             )
         })
 }
@@ -595,6 +604,71 @@ mod tests {
         assert_eq!(custom.stream_revision(), 0);
         assert!(custom.download("assets", "outside.data").is_none());
         assert!(custom.download("assets", "large.data").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn maps_rebuild_indexes_missing_map_files() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("interior");
+        let stream = root.join("stream");
+        fs::create_dir_all(&stream)?;
+        fs::write(root.join("__resource.lua"), "this_is_a_map 'yes'")?;
+        fs::write(stream.join("station.ymap"), b"map")?;
+        fs::write(stream.join("_manifest.ymf"), b"manifest")?;
+        fs::write(stream.join("station.ydr"), b"model")?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let definition = catalog.resource("interior").unwrap();
+        let mut paths = Vec::new();
+        find_streams(
+            &definition.root,
+            &definition.root.join("stream"),
+            0,
+            &mut Vec::new(),
+            &mut paths,
+        )?;
+        paths.sort();
+        let snapshot = || index::Snapshot::from_entries(paths.clone());
+        let location = index::Location::new(directory.path(), &definition.root).unwrap();
+        let model = PathBuf::from("stream/station.ydr");
+        let metadata =
+            StreamMetadata::read(&definition.root, &definition.root.join(&model), b"model")?;
+        location.save(snapshot(), vec![(model, metadata)])?;
+        assert_eq!(location.load(&snapshot())?.len(), 1);
+        for _ in 0..2 {
+            let mut custom = CustomResources::new(directory.path(), true);
+            custom.start("interior", definition)?;
+            assert!(custom.download("interior", "station.ymap").is_some());
+            assert!(custom.download("interior", "_manifest.ymf").is_some());
+            assert_eq!(location.load(&snapshot())?.len(), 3);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stream_catalog_exceeds_archive_limit_on_cold_and_warm_start() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("clothes");
+        let stream = root.join("stream");
+        fs::create_dir_all(&stream)?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'",
+        )?;
+        for id in 0..=MAX_ARCHIVE_FILES {
+            fs::write(stream.join(format!("{id}.ytd")), b"texture")?;
+        }
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let definition = catalog.resource("clothes").unwrap();
+        for _ in 0..2 {
+            let mut custom = CustomResources::new(directory.path(), true);
+            custom.start("clothes", definition)?;
+            assert_eq!(
+                custom.streams["clothes"].entries.len(),
+                MAX_ARCHIVE_FILES + 1
+            );
+            assert!(custom.download("clothes", "4096.ytd").is_some());
+        }
         Ok(())
     }
 
