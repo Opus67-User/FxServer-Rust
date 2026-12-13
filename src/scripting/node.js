@@ -177,6 +177,7 @@ async function main() {
     const [name, scripts, modules, convars, version, sources, connection, natives = []] = JSON.parse(read());
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
+    const phone = typeof initPhone === "function";
     const context = vm.createContext({ resourceName: name }, {
         codeGeneration: { strings: false, wasm: false },
         microtaskMode: core || library ? undefined : 'afterEvaluate'
@@ -185,7 +186,7 @@ async function main() {
         return vm.runInContext(source, context, { filename, timeout: 500 });
     }
     context.bridge = bridge;
-    context.pump = core;
+    context.pump = core || phone;
     context.settings = JSON.stringify([convars, version, natives]);
     run(`
         const host = ((invoke) => {
@@ -196,6 +197,7 @@ async function main() {
             const [convars, version, natives] = JSON.parse(settings);
             delete globalThis.settings;
             const registeredExports = new Map();
+            const databaseCallbacks = new Map();
             const network = [];
             let response = {};
             let nextTicket = 0;
@@ -231,10 +233,27 @@ async function main() {
                 if (Object.hasOwn(result, 'error')) throw Error(result.error);
                 return result.value;
             }
+            function callExport(resource, key, args) {
+                const [query, parameters, third] = args;
+                const short = typeof parameters === 'function';
+                const callback = short ? parameters : third;
+                if (resource !== 'oxmysql' || typeof callback !== 'function') {
+                    return callResult('export', resource, key, args.length, args) ?? null;
+                }
+                if (databaseCallbacks.size >= 64) throw Error('Node pending database callback limit exceeded');
+                const ticket = ++nextTicket;
+                databaseCallbacks.set(ticket, callback);
+                try {
+                    callResult('databaseCallback', key, ticket, query, short ? null : parameters);
+                } catch (error) {
+                    databaseCallbacks.delete(ticket);
+                    throw error;
+                }
+            }
             const exports = new Proxy(register, {
                 get: (_, resource) => typeof resource === 'string' ? new Proxy(Object.create(null), {
                     get: (_, key) => typeof key === 'string' && key !== 'then'
-                        ? (...args) => callResult('export', resource, key, args.length, args) ?? null
+                        ? (...args) => callExport(resource, key, args)
                         : undefined
                 }) : undefined
             });
@@ -247,6 +266,7 @@ async function main() {
             const listeners = new Map();
             const timers = new Map();
             const messages = [];
+            let messageLength = 0;
             let state = 'starting';
             let id = 0;
             function on(event, handler) {
@@ -263,8 +283,11 @@ async function main() {
                 timers.set(++id, { fn, interval, repeat, args, due: Date.now() + interval });
                 return id;
             }
-            function log(...args) {
-                if (messages.length < 100) messages.push(args.join(' ').slice(0, 4096));
+            function log(level, args) {
+                if (messages.length >= 100 || messageLength >= 32768) return;
+                const message = args.join(' ').slice(0, 4096);
+                messageLength += message.length;
+                messages.push([level, '[' + name + '] ' + message]);
             }
             const cancel = key => timers.delete(key);
             Object.assign(globalThis, {
@@ -284,13 +307,29 @@ async function main() {
                 exports,
                 MumbleIsPlayerMuted: id => call('muted', id),
                 MumbleSetPlayerMuted: (id, value) => call('mute', id, value),
+                GlobalState: new Proxy(Object.create(null), {
+                    get(_, key) {
+                        if (typeof key !== 'string') return undefined;
+                        if (key === 'set') return (field, value, replicate) => callResult('globalSet', field, value, replicate);
+                        return callResult('globalGet', key);
+                    },
+                    set(_, key, value) {
+                        callResult('globalSet', key, value, true);
+                        return true;
+                    }
+                }),
                 Player: id => ({ state: new Proxy({}, {
                     get: (_, key) => key === 'set'
                         ? (field, value, replicate) => call('set', id, field, value, replicate)
                         : call('get', id, key),
                     set: (_, key, value) => { call('set', id, key, value); return true; }
                 }) }),
-                console: { log, info: log, warn: log, error: log },
+                console: {
+                    log: (...args) => log('info', args),
+                    info: (...args) => log('info', args),
+                    warn: (...args) => log('warn', args),
+                    error: (...args) => log('error', args)
+                },
                 GetCurrentResourceName: () => name,
                 GetGameName: () => "fxserver",
                 GetResourceState: target => target === name ? state : callResult('native', 'GetResourceState', null, 1, [target]) ?? 'missing',
@@ -304,9 +343,10 @@ async function main() {
                 emitNet: (...args) => call('client', ...args),
                 IsPlayerAceAllowed: (...args) => call('ace', ...args),
                 setTick: fn => schedule(fn, 0, true, []),
+                setImmediate: (fn, ...args) => schedule(fn, 0, false, args),
                 setInterval: (fn, delay, ...args) => schedule(fn, delay, true, args),
                 setTimeout: (fn, delay, ...args) => schedule(fn, delay, false, args),
-                clearTick: cancel, clearTimeout: cancel, clearInterval: cancel
+                clearTick: cancel, clearImmediate: cancel, clearTimeout: cancel, clearInterval: cancel
             });
             const hashes = new Set(natives.map(([hash]) => hash));
             const markers = Object.create(null);
@@ -372,12 +412,16 @@ async function main() {
                     };
                     response = {};
                     active = true;
-                    return stringify(['ready', registered, keepAlive || timers.size > 0 || completed.length > 0]);
+                    return stringify(['ready', registered, keepAlive || timers.size > 0 || completed.length > 0, this.flush()]);
                 },
                 command(input) {
                     const [index, source, args, raw] = parse(input);
                     if (typeof index === 'object' && index?.state) {
                         stateHandlers.get(index.state)(...source);
+                    } else if (typeof index === 'object' && index?.database) {
+                        const callback = databaseCallbacks.get(index.database);
+                        databaseCallbacks.delete(index.database);
+                        callback?.(source, args);
                     } else if (index === 0) {
                         this.dropped(source, args);
                     } else if (typeof index === 'string') {
@@ -402,7 +446,10 @@ async function main() {
                         finally { delete globalThis.source; }
                     } else commands[index - 1][2](source, args, raw);
                 },
-                flush() { return messages.splice(0).join('\\n'); },
+                flush() {
+                    messageLength = 0;
+                    return messages.splice(0);
+                },
                 tick() {
                     response = { tick: true };
                     const now = Date.now();
@@ -416,11 +463,8 @@ async function main() {
             };
         })(bridge);
     `);
-    function flush() {
-        const output = run('host.flush()');
-        if (typeof output === 'string' && output) console.error('[%s] %s', name, output);
-    }
     if (modules) run('(' + isolatedModules.toString() + ')()');
+    if (phone) initPhone(context);
     if (!library && Object.keys(sources).length) {
         const loader = run('(' + commonJS.toString() + ')');
         context.loadModule = loader(Object.entries(sources), key => {
@@ -436,14 +480,16 @@ async function main() {
     const prepare = core && initOx(context, connection, bridge);
     if (library) await initLibrary(context, sources, run);
     else for (const [filename, source] of scripts) {
-        if (context.loadModule) run('globalThis.require = loadModule(' + JSON.stringify(filename.replaceAll('\\', '/')) + ')');
+        if (context.loadModule) {
+            const parent = phone ? '' : filename.replaceAll('\\', '/');
+            run('globalThis.require = loadModule(' + JSON.stringify(parent) + ')');
+        }
         run(source, filename);
     }
     if (core) await prepare();
     run('host.start()');
     for (;;) {
-        flush();
-        if (core || library) await new Promise(resolve => setImmediate(resolve));
+        if (core || library || phone) await new Promise(resolve => setImmediate(resolve));
         const ready = run('host.ready()');
         if (typeof ready !== 'string') throw Error('Invalid response');
         write(ready);
@@ -453,7 +499,11 @@ async function main() {
         run(input.trim() === 'null' ? 'host.tick()' : 'host.command(input)');
     }
     run('host.stop()');
-    flush();
+    for (const [level, message] of run('host.flush()')) {
+        if (level === 'error') console.error('[ERROR] %s', message);
+        if (level === 'warn') console.error('[WARN] %s', message);
+        if (level === 'info') console.error('%s', message);
+    }
 }
 main();
 function isolatedModules() {

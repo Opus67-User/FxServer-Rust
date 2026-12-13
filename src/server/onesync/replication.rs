@@ -62,6 +62,7 @@ pub(super) struct ReplicationSettings {
     vehicle_culling: bool,
     radius_frequency: bool,
     force_migration: bool,
+    protect_server_entities: bool,
 }
 
 impl Default for ReplicationSettings {
@@ -72,6 +73,7 @@ impl Default for ReplicationSettings {
             vehicle_culling: false,
             radius_frequency: true,
             force_migration: true,
+            protect_server_entities: false,
         }
     }
 }
@@ -85,6 +87,7 @@ impl ReplicationSettings {
             vehicle_culling: enabled(b"onesync_distancecullvehicles"),
             radius_frequency: enabled(b"onesync_radiusfrequency"),
             force_migration: enabled(b"onesync_forcemigration"),
+            protect_server_entities: enabled(b"sv_protectserverentities"),
         }
     }
 }
@@ -980,6 +983,7 @@ impl Replication {
                     if !is_stale
                         && self.entities.get(&object_id).is_some_and(|entity| {
                             (entity.server_slot || owns_id(object_id))
+                                && !(entity.server_slot && self.settings.protect_server_entities)
                                 && entity.owner == net_id
                                 && entity.uniqifier == uniqifier
                         })
@@ -4547,6 +4551,16 @@ assert(Citizen.InvokeNative(0xd3a183a3, entity, -120.0) == 0x7fedcafe)
         sync.frame(10, 70).unwrap();
         assert!(sync.players[&10].visible.contains_key(&id));
 
+        sync.settings.protect_server_entities = true;
+        sync.handle(
+            10,
+            ClientPacket::Clones(vec![ClientClone::Remove {
+                object_id: id,
+                uniqifier,
+            }]),
+            |_| false,
+        );
+        assert!(world.entity_for_handle(handle).is_some());
         world.request_entity_deletion(handle);
         sync.process_world(80);
         assert!(world.entity_for_handle(handle).is_none());

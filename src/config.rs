@@ -701,7 +701,7 @@ impl ServerConfig {
         if external {
             self.external_profile = true;
             self.json_decode_bytes
-                .insert("es_extended".into(), 1_200_000);
+                .insert("es_extended".into(), 1_300_000);
             self.local_game = true;
             self.local_voice = true;
             self.local_builtin_resources = false;
