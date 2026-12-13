@@ -355,7 +355,11 @@ impl Administration {
             eprintln!("Console command nesting limit exceeded.");
             return;
         }
-        if input.name == "txaevent" && (source != 0 || caller.is_some()) {
+        if matches!(
+            input.name.as_str(),
+            "txaevent" | "txareportresources" | "txasetdebugmode"
+        ) && (source != 0 || caller.is_some())
+        {
             return;
         }
         if private_convar(&input.name) {
