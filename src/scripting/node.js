@@ -19,21 +19,16 @@ function write(line) {
     for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
 }
 let nested;
-let label;
-function bridge(input) {
+function bridge(input, logs) {
     if (typeof input !== 'string' || input.length > 65536) return null;
     try {
         const [operation, method, ...args] = JSON.parse(input);
-        if (operation === 'log') {
-            console.error('[%s] %s', label, method);
-            return 'null';
-        }
         if (operation === 'now') return JSON.stringify(performance.now());
         if (operation === 'path') {
             if (!['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse'].includes(method)) return null;
             return JSON.stringify(path[method](...args));
         }
-        write(input);
+        write(logs ? JSON.stringify(['logged', input, JSON.parse(logs)]) : input);
         let reply = read();
         while (reply?.startsWith('@')) {
             write(nested(reply.slice(1)));
@@ -51,6 +46,7 @@ async function main() {
     const [name, scripts, modules, sources, connection, discover] = JSON.parse(read());
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
+    const phone = typeof initPhone === "function";
     const context = vm.createContext({ resourceName: name }, {
         codeGeneration: { strings: false, wasm: false },
         microtaskMode: core || library ? undefined : 'afterEvaluate'
@@ -59,8 +55,7 @@ async function main() {
         return vm.runInContext(source, context, { filename, timeout: 500 });
     }
     context.bridge = bridge;
-    context.pump = core;
-    label = name;
+    context.pump = core || phone;
     context.managed = core;
     run(`
         const host = ((invoke) => {
@@ -97,7 +92,9 @@ async function main() {
             }
             const parse = JSON.parse, stringify = JSON.stringify;
             function call(...args) {
-                const result = invoke(stringify(args));
+                const input = stringify(args);
+                const forward = messages.length && input.length <= 65536 && !['now', 'path', 'pack', 'unpack'].includes(args[0]);
+                const result = invoke(input, forward ? stringify(messages.splice(0)) : undefined);
                 if (typeof result !== 'string') throw Error('Node bridge failure');
                 if (result.startsWith('!')) throw Error(result.slice(1));
                 return parse(result);
@@ -110,7 +107,8 @@ async function main() {
             const name = resourceName;
             const listeners = new Map();
             const timers = new Map();
-            let messages = 0;
+            const messages = [];
+            let messageLength = 0, messageCount = 0;
             let state = 'starting';
             let id = 0;
             const remote = new Set();
@@ -145,9 +143,9 @@ async function main() {
                     for (const handler of [...(listeners.get(event) || [])]) {
                         try {
                             const result = handler(...args);
-                            if (result?.then) Promise.resolve(result).catch(error => log('Event failed', event, reason(error)));
+                            if (result?.then) Promise.resolve(result).catch(error => log('error', ['Event failed', event, reason(error)]));
                         } catch (error) {
-                            log('Event failed', event, reason(error));
+                            log('error', ['Event failed', event, reason(error)]);
                         }
                     }
                 } finally {
@@ -194,7 +192,7 @@ async function main() {
             const markers = new WeakMap();
             let customTick;
             const Citizen = {
-                trace: log,
+                trace: (...args) => log('info', args),
                 getTickCount: () => Math.floor(call('now')),
                 getResourcePath: () => GetResourcePath(name),
                 setTickFunction(fn) {
@@ -305,8 +303,12 @@ async function main() {
                 timer.handle = handle;
                 return handle;
             }
-            function log(...args) {
-                if (++messages <= 100) call('log', args.join(' ').slice(0, 4096));
+            function log(level, args) {
+                if (messageCount >= 100 || messageLength >= 32768) return;
+                const message = args.join(' ').slice(0, 4096);
+                messageCount++;
+                messageLength += message.length;
+                messages.push([level, '[' + name + '] ' + message]);
             }
             function cancel(key) {
                 const handle = timers.get(Number(key))?.handle;
@@ -369,7 +371,12 @@ async function main() {
                     stateHandlers.delete(cookies.get(cookie));
                     cookies.delete(cookie);
                 },
-                console: { log, info: log, warn: log, error: log },
+                console: {
+                    log: (...args) => log('info', args),
+                    info: (...args) => log('info', args),
+                    warn: (...args) => log('warn', args),
+                    error: (...args) => log('error', args)
+                },
                 GetCurrentResourceName: () => name,
                 GetResourceState: localOnly ? target => target === name ? state : 'missing' : resourceState,
                 on, emit, addEventListener: on, removeEventListener, AddEventHandler: on, TriggerEvent: emit,
@@ -405,21 +412,21 @@ async function main() {
                         response = completed.splice(0);
                     }
                     const registered = active ? response : {
-                        core: keepAlive,
+                        core: localOnly,
                         commands: commands.map(([key, restricted]) => [key, restricted]),
                         exports: [...registeredExports.keys()],
                         events: network.map(([event]) => event)
                     };
                     response = {};
                     active = true;
-                    return stringify(['ready', registered, keepAlive || timers.size > 0 || completed.length > 0]);
+                    return stringify(['ready', registered, keepAlive || timers.size > 0 || completed.length > 0, this.flush()]);
                 },
                 nested(input) {
                     const previous = response;
                     response = {};
                     try {
                         this.command(input);
-                        return stringify(['ready', response, keepAlive || timers.size > 0 || completed.length > 0]);
+                        return stringify(['ready', response, keepAlive || timers.size > 0 || completed.length > 0, this.flush()]);
                     } finally {
                         response = previous;
                     }
@@ -456,7 +463,11 @@ async function main() {
                         finally { delete globalThis.source; }
                     } else commands[index - 1][2](source, args, raw);
                 },
-                flush() { messages = 0; },
+                flush() {
+                    messageCount = messageLength = 0;
+                    return messages.splice(0);
+                },
+                remainingLogs() { return stringify(this.flush()); },
                 tick() {
                     response = { tick: true };
                     const now = Date.now();
@@ -474,10 +485,8 @@ async function main() {
         context.input = input;
         return run('host.nested(input)');
     };
-    function flush() {
-        run('host.flush()');
-    }
     if (modules) run('(' + isolatedModules.toString() + ')()');
+    if (phone) initPhone(context);
     if (!library && (discover || Object.keys(sources).length)) {
         const loader = run('(' + commonJS.toString() + ')');
         const modulesByPath = new Map();
@@ -526,26 +535,32 @@ async function main() {
             }
         }, evaluate);
     }
-    const prepare = core && initOx(context, connection, bridge);
-    if (library) await initLibrary(context, sources, run);
-    else for (const [filename, source] of scripts) {
-        run(source, filename);
+    try {
+        const prepare = core && initOx(context, connection, bridge);
+        if (library) await initLibrary(context, sources, run);
+        else for (const [filename, source] of scripts) {
+            run(source, filename);
+        }
+        if (core) await prepare();
+        run('host.start()');
+        for (;;) {
+            if (core || library || phone) await new Promise(resolve => setImmediate(resolve));
+            const ready = run('host.ready()');
+            if (typeof ready !== 'string') throw Error('Invalid response');
+            write(ready);
+            const input = read();
+            if (input === null) break;
+            context.input = input;
+            run(input.trim() === 'null' ? 'host.tick()' : 'host.command(input)');
+        }
+        run('host.stop()');
+    } finally {
+        for (const [level, message] of JSON.parse(run('host.remainingLogs()'))) {
+            if (level === 'error') console.error('[ERROR] %s', message);
+            if (level === 'warn') console.error('[WARN] %s', message);
+            if (level === 'info') console.error('%s', message);
+        }
     }
-    if (core) await prepare();
-    run('host.start()');
-    for (;;) {
-        flush();
-        if (core || library) await new Promise(resolve => setImmediate(resolve));
-        const ready = run('host.ready()');
-        if (typeof ready !== 'string') throw Error('Invalid response');
-        write(ready);
-        const input = read();
-        if (input === null) break;
-        context.input = input;
-        run(input.trim() === 'null' ? 'host.tick()' : 'host.command(input)');
-    }
-    run('host.stop()');
-    flush();
 }
 main();
 function isolatedModules() {

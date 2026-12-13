@@ -721,7 +721,7 @@ mod tests {
             assert!(config.tcp_endpoints[0].ip().is_loopback());
             assert!(config.udp_endpoints[0].ip().is_loopback());
             assert!(config.local_oxmysql);
-            assert_eq!(config.json_decode_bytes["es_extended"], 1_200_000);
+            assert_eq!(config.json_decode_bytes["es_extended"], 1_300_000);
             assert_eq!(
                 config.node_module_sha256["oxmysql"],
                 crate::config::OXMYSQL_HASH

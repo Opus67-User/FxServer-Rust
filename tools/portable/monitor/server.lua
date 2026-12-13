@@ -189,7 +189,9 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
         if not id or id <= 0 then return end
         local name = GetPlayerName(id)
         if not name then return end
-        PrintStructuredTrace(('{"type":"txAdminPlayerlistEvent","event":"playerJoining","id":%d,"player":{"name":%s,"ids":[],"hwids":[]}}'):format(id, json.encode(name)))
+        local ids = GetPlayerIdentifiers(id)
+        local encoded = #ids > 0 and json.encode(ids) or '[]'
+        PrintStructuredTrace(('{"type":"txAdminPlayerlistEvent","event":"playerJoining","id":%d,"player":{"name":%s,"ids":%s,"hwids":[]}}'):format(id, json.encode(name), encoded))
     end)
 
     AddEventHandler('playerDropped', function(reason, resource, category)

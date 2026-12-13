@@ -11,7 +11,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{ResourceDefinition, ScriptResources, read_source, resolve_file, startup_script_paths};
+use super::{
+    ResourceDefinition, ScriptResources, natives::console_output::terminal_text, read_source,
+    resolve_file, startup_script_paths,
+};
 
 use crate::{
     config::{SharedStartupState, StartupState},
@@ -38,6 +41,7 @@ struct Pipe {
     deadline: Cell<Instant>,
     requests: Cell<usize>,
     modules: Option<ModuleTree>,
+    color_console: bool,
 }
 
 const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -158,9 +162,12 @@ fn ox_lib_modules(root: &Path) -> Result<std::collections::BTreeMap<String, Stri
         modules.insert(format!("./{file}"), String::from_utf8(source)?);
     }
     ensure!(
-        script_digest(&bundle)
-            == "953af732d188b2d1095b0756e2799e5e52916f83bee04cdc8f32325d9b4b9d4f",
-        "Expected the original ox_lib 3.43.2 server modules"
+        matches!(
+            script_digest(&bundle).as_str(),
+            "953af732d188b2d1095b0756e2799e5e52916f83bee04cdc8f32325d9b4b9d4f"
+                | "0be8fa8815e2203f705762491c5090fd393e261be27a53786ea7dfe07498518d"
+        ),
+        "Expected a reviewed ox_lib server bundle"
     );
     let schema = resolve_file(root, &root.join("resource/db.sql"))?;
     let sql = read_source(&schema, "ox_lib schema", 64 * 1024)?;
@@ -237,18 +244,64 @@ pub(super) fn start(
         && scripts.len() == 1
         && scripts[0].0.replace('\\', "/") == "dist/dummy.js"
         && scripts[0].1.trim() == r#"require("./dist/server/server.js");"#;
+    let phone = name == "sd-phone"
+        && scripts.len() == 4
+        && scripts
+            .iter()
+            .zip([
+                (
+                    "server/crypto.js",
+                    "54673f035365906f12fc7f66e394e9546c139619b87314ebb14ae8391eda86e7",
+                ),
+                (
+                    "server/relay.js",
+                    "0a96c1388f268cfc81c49d419979336d3a5dff1c9bb6567a0dfd397bafa5bff9",
+                ),
+                (
+                    "server/upload.js",
+                    "2fca8183579cb303a0f21e70e5cd109c27dcc0e2518f5dd0169321aa6e024679",
+                ),
+                (
+                    "server/media/probe.js",
+                    "8fbc7b80dc8b0cd5649c2abe97ef5ac3b86ae7073a1968e8dc137fe33a642c42",
+                ),
+            ])
+            .all(|((path, source), (expected_path, expected_digest))| {
+                path.replace('\\', "/") == expected_path
+                    && script_digest(source.as_bytes()) == expected_digest
+            });
     let mut modules = if library {
         ensure!(digest.is_none(), "ox_lib uses its own module pins");
         ox_lib_modules(&definition.root)?
     } else {
         std::collections::BTreeMap::new()
     };
+    if phone {
+        let name = "server/vendor/bcryptjs.js";
+        let root = &definition.root;
+        let source = read_source(
+            &resolve_file(root, &root.join(name))?,
+            "bcrypt module",
+            128 * 1024,
+        )?;
+        ensure!(
+            script_digest(&source)
+                == "3817cb4670e52fd7f033825a74af5f74db01c43320bf581815b0fadb0dfed391",
+            "Expected the reviewed sd-phone bcrypt module"
+        );
+        modules.insert(name.to_owned(), String::from_utf8(source)?);
+    }
     let declarations = definition.metadata.entries(b"node_module");
     ensure!(
         !library || declarations.is_empty(),
         "ox_lib cannot load extra modules"
     );
-    let discover = !library && declarations.is_empty() && !scripts.is_empty() && digest.is_none();
+    ensure!(
+        !phone || declarations.is_empty(),
+        "sd-phone cannot load extra modules in the cryptography profile"
+    );
+    let discover =
+        !library && !phone && declarations.is_empty() && !scripts.is_empty() && digest.is_none();
     let module_tree = discover.then(|| ModuleTree {
         root: definition.root.clone(),
         lookups: Cell::new(0),
@@ -363,7 +416,7 @@ pub(super) fn start(
         ]);
         concat!(include_str!("oxlib.js"), include_str!("node.js"))
     } else if database {
-        command.arg("--allow-net");
+        command.args(["--allow-net", "--disable-warning=ExperimentalWarning"]);
         concat!(
             include_str!("local_database.js"),
             include_str!("oxmysql.js")
@@ -373,6 +426,12 @@ pub(super) fn start(
         concat!(
             include_str!("local_database.js"),
             include_str!("oxcore.js"),
+            include_str!("node.js")
+        )
+    } else if phone {
+        concat!(
+            include_str!("sdphone.js"),
+            include_str!("node_commonjs.js"),
             include_str!("node.js")
         )
     } else {
@@ -406,6 +465,7 @@ pub(super) fn start(
             deadline: Cell::new(Instant::now()),
             requests: Cell::new(0),
             modules: module_tree,
+            color_console: resources.txadmin.is_some(),
         }),
         after_lua: core || library,
         initial: Some(input),
@@ -496,6 +556,23 @@ impl Pipe {
         result
     }
 
+    fn print_messages(&self, entries: &serde_json::Value) {
+        if let Some(messages) = entries.as_array() {
+            for entry in messages {
+                if let Some(message) = entry[1].as_str() {
+                    let text = terminal_text(message.as_bytes(), self.color_console);
+                    let message = String::from_utf8_lossy(&text);
+                    match entry[0].as_str() {
+                        Some("info") => println!("{message}"),
+                        Some("warn") => eprintln!("[WARN] {message}"),
+                        Some("error") => eprintln!("[ERROR] {message}"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
     fn run(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
         let deadline = self.deadline.get();
         while self.requests.get() < 256 {
@@ -522,6 +599,7 @@ impl Pipe {
                 self.started.set(true);
                 self.timers
                     .set(json[2].as_bool().context("invalid Node timer state")?);
+                self.print_messages(&json[3]);
                 return Ok(json[1].to_string());
             }
             if let Some(operation @ ("pack" | "unpack")) = json[0].as_str() {
@@ -530,7 +608,13 @@ impl Pipe {
                     .into_bytes();
                 continue;
             }
-            message = match handler.call::<String>(std::str::from_utf8(&response)?) {
+            let request = if json[0] == "logged" {
+                self.print_messages(&json[2]);
+                json[1].as_str().context("missing Node request")?
+            } else {
+                std::str::from_utf8(&response)?
+            };
+            message = match handler.call::<String>(request) {
                 Ok(reply) if !reply.is_empty() => reply.into_bytes(),
                 _ => b"!Resource callback failed".to_vec(),
             };
@@ -563,7 +647,13 @@ impl Host {
         self.callbacks = Some(
             lua.load(include_str!("node.lua"))
                 .set_name("Node bridge")
-                .call((dispatch, read_bag))?,
+                .call((
+                    dispatch,
+                    read_bag,
+                    lua.create_sequence_from(
+                        super::natives::node_bindings().map(|(_, name, _)| name),
+                    )?,
+                ))?,
         );
         Ok(())
     }
