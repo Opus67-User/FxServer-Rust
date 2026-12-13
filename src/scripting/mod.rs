@@ -9,6 +9,7 @@ mod natives;
 mod node;
 mod runtime_helpers;
 mod scheduler;
+pub(crate) mod txadmin;
 
 use std::{
     cell::{Cell, RefCell},
@@ -75,6 +76,7 @@ struct ScriptResources {
     resource_scans: Rc<natives::resource_scan::ResourceScans>,
     outbound_reply: tokio::sync::mpsc::UnboundedSender<natives::outbound_http::Completed>,
     admin: Rc<administration::Administration>,
+    txadmin: Option<txadmin::Intercom>,
 }
 
 struct ResourceRegistry {
@@ -268,6 +270,7 @@ impl ScriptResources {
                 config.resources_dir.clone(),
             )),
             outbound_reply,
+            txadmin: config.txadmin.clone(),
             admin,
         }
     }
@@ -360,6 +363,11 @@ fn start_resource(
     }
     json::register(&lua)?;
     msgpack::register(&lua)?;
+    if name == "monitor"
+        && let Some(connection) = &resources.txadmin
+    {
+        connection.bind(&lua, &resources)?;
+    }
     if let Some(host) = node {
         host.bind(&lua, &resources.state_bags.world)?;
     }

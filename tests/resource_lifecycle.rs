@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
-    io::{Read, Write},
-    net::{SocketAddr, TcpStream},
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     thread,
@@ -173,6 +173,139 @@ fn listener(log: &str) -> Result<SocketAddr> {
         .and_then(|line| line.split_whitespace().next())
         .context("missing listener address")?
         .parse()?)
+}
+
+fn intercom_request(listener: &TcpListener, route: &str, response: &str) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let stream = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                ensure!(Instant::now() < deadline, "no request to {route}");
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut reader = BufReader::new(stream);
+    let mut lines = reader.by_ref().lines();
+    assert_eq!(
+        lines.next().context("missing request line")??,
+        format!("POST /intercom/{route} HTTP/1.1")
+    );
+    let mut length = 0;
+    for line in lines {
+        let line = line?;
+        if line.is_empty() {
+            break;
+        }
+        if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = size.trim().parse::<usize>()?;
+        }
+    }
+    ensure!((1..=65536).contains(&length), "unexpected request size");
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    write!(
+        reader.get_mut(),
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        response.len()
+    )?;
+    let value: Value = serde_json::from_slice(&body)?;
+    assert_eq!(value["txAdminToken"], "test-only-private");
+    Ok(value)
+}
+
+#[test]
+fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credentials() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let resources = root.join("resources");
+    resource(
+        &resources,
+        "monitor",
+        include_str!("../tools/portable/monitor/server.lua"),
+    )?;
+    resource(
+        &resources,
+        "probe",
+        r#"
+        assert(__txAdminIntercom == nil)
+        assert(GetConvar("txAdmin-luaComToken", "hidden") == "hidden")
+        AddEventHandler("txAdmin:events:announcement", function(data)
+            print("PANEL|message|" .. data.message)
+        end)
+        ExecuteCommand('txaEvent "announcement" "{\\"message\\":\\"forbidden\\"}"')
+        print("PANEL|probe")
+    "#,
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nstart_resources = ['monitor', 'probe']\n",
+    )?;
+    let http = TcpListener::bind("127.0.0.1:0")?;
+    http.set_nonblocking(true)?;
+    let address = http.local_addr()?.to_string();
+    let (mut server, mut input) = launch_with_args(
+        root,
+        &[
+            "+set",
+            "txAdminServerMode",
+            "true",
+            "+set",
+            "txAdmin-luaComHost",
+            &address,
+            "+set",
+            "txAdmin-luaComToken",
+            "test-only-private",
+        ],
+    )?;
+    let log_file = root.join("server.log");
+    let log = wait_for_log(&mut server, &log_file, |log| {
+        log.contains("PANEL|probe") && log.contains("HTTP status listening")
+    })?;
+    let server_address = listener(&log)?;
+    intercom_request(
+        &http,
+        "monitor",
+        r#"{"$statsVersion":1,"jwe":"demo","unexpected":"hidden"}"#,
+    )?;
+    writeln!(input, "txaReportResources")?;
+    let report = intercom_request(&http, "resources", "{}")?;
+    let list = report["resources"]
+        .as_array()
+        .context("missing resources")?;
+    assert_eq!(list.len(), 2);
+    assert!(
+        list.iter()
+            .any(|entry| entry["name"] == "probe" && entry["status"] == "started")
+    );
+    let announcement = r#"txaEvent "announcement" "{\"message\":\"left; right\"}""#;
+    writeln!(input, "{announcement}")?;
+    let log = wait_for_log(&mut server, &log_file, |log| {
+        log.contains("PANEL|message|left; right")
+    })?;
+    assert!(
+        !log.contains("forbidden") && !log.contains("test-only-private"),
+        "{log}"
+    );
+    let mut connection = TcpStream::connect_timeout(&server_address, Duration::from_secs(2))?;
+    connection.set_read_timeout(Some(Duration::from_secs(2)))?;
+    connection.write_all(
+        b"GET /monitor/stats.json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )?;
+    let mut response = String::new();
+    connection.read_to_string(&mut response)?;
+    ensure!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains("demo") && !response.contains("unexpected"),
+        "{response}"
+    );
+    writeln!(input, "quit")?;
+    Ok(())
 }
 
 #[test]

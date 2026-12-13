@@ -21,6 +21,7 @@ const MAX_EXEC_DEPTH: usize = 32;
 const MAX_COMMANDS: usize = 16_384;
 
 const EARLY_CONVARS: &[&str] = &[
+    "sv_maxclients",
     "sv_filterrequestcontrol",
     "sv_filterrequestcontrolsettletimer",
     "onesync",
@@ -191,6 +192,7 @@ pub(super) fn configure(
         "expected +exec or +set after the optional TOML path"
     );
 
+    config.txadmin = crate::scripting::txadmin::Intercom::from_args(arguments);
     config.convars = std::mem::take(&mut config.convars)
         .into_iter()
         .map(|(name, value)| (name.to_ascii_lowercase(), value))
@@ -272,21 +274,27 @@ pub(super) fn configure(
             }
         }
     }
-    if config.external_profile {
+    if config.portable && config.local_game {
         let mode = config
             .convars
             .get("onesync")
             .map(|s| s.to_ascii_lowercase());
-        config.local_onesync = !matches!(mode.as_deref(), Some("off" | "false" | "0"));
-        config.local_onesync_big = config.local_onesync
-            && (matches!(mode.as_deref(), Some("on" | "true" | "1"))
-                || config.max_clients() > super::MAX_LOCAL_ONESYNC_CLIENTS);
-        config.local_onesync_extended_ids = config.local_onesync_big;
+        if let Some(mode) = mode.as_deref() {
+            config.local_onesync = !matches!(mode, "off" | "false" | "0");
+            config.local_onesync_big = matches!(mode, "on" | "true" | "1");
+            config.local_onesync_extended_ids = config.local_onesync_big;
+        }
+        if config.local_onesync && config.max_clients() > super::MAX_LOCAL_ONESYNC_CLIENTS {
+            config.local_onesync_big = true;
+            config.local_onesync_extended_ids = true;
+        }
         config.local_onesync_population = config.local_onesync
             && config
                 .convars
                 .get("onesync_population")
-                .is_none_or(|value| super::console_bool(value));
+                .map_or(config.local_onesync_population, |value| {
+                    super::console_bool(value)
+                });
         for address in config
             .tcp_endpoints
             .iter_mut()
@@ -298,7 +306,7 @@ pub(super) fn configure(
             }
         }
     }
-    if config.external_profile && config.database_url.0.is_some() {
+    if config.portable && config.database_url.0.is_some() {
         config.local_oxmysql = true;
         config
             .node_module_sha256
@@ -540,6 +548,18 @@ fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command
             PlayersToken::new(value),
         )));
     }
+    if let [value] = args
+        && ((matches!(lower.as_str(), "sv_master1" | "sv_master2" | "sv_master3")
+            && value.is_empty())
+            || (lower == "sv_registermulticastdns"
+                && matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "off")))
+    {
+        return Some(Command::Action(StartupCommand::Set {
+            name: lower,
+            value: (*value).to_owned(),
+            mode: ConvarMode::Plain,
+        }));
+    }
     let (wanted, early) = match lower.as_str() {
         "set" | "setr" | "sets" => (2, true),
         "exec" => (1, true),
@@ -690,7 +710,7 @@ mod tests {
         )?;
         for mode in ["on", "legacy", "off"] {
             let mut config = ServerConfig::default();
-            config.portable_profile(path, true);
+            config.portable_profile(path, true, true);
             configure(
                 &mut config,
                 &["+set", "onesync", mode, "+exec", "server.cfg"].map(OsString::from),
@@ -715,6 +735,61 @@ mod tests {
             assert_eq!(state.text_convar("sv_filterRequestControl"), "2");
             assert!(state.convar(b"mysql_connection_string").is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn portable_toml_keeps_user_defaults_and_honours_explicit_cfg_overrides() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let executable = root.join("custom-node.exe");
+        fs::write(&executable, [])?;
+        let mut config = ServerConfig {
+            local_game: true,
+            local_voice: false,
+            local_onesync: true,
+            local_onesync_population: false,
+            onesync_dictionary: Some(root.join("dict.bin")),
+            node_executable: Some(executable.clone()),
+            ..Default::default()
+        };
+        config
+            .json_decode_bytes
+            .insert("es_extended".into(), 1_300_000);
+        config.portable_profile(root, false, false);
+        configure(
+            &mut config,
+            &["+set", "sv_hostname", "Local"].map(OsString::from),
+            root,
+        )?;
+        assert!(!config.local_voice);
+        assert!(config.local_onesync);
+        assert!(!config.local_onesync_population);
+        assert_eq!(config.node_executable, Some(executable));
+        assert_eq!(config.json_decode_bytes["es_extended"], 1_300_000);
+        assert!(config.start_resources.is_empty());
+        fs::write(
+            root.join("server.cfg"),
+            concat!(
+                "sv_master1 \"\"\nsv_registerMulticastDns false\nsv_maxclients 64\n",
+                "onesync on\nset onesync_population true\nset mysql_connection_string \"private-dsn\"\n"
+            ),
+        )?;
+        configure(
+            &mut config,
+            &["+exec", "server.cfg"].map(OsString::from),
+            root,
+        )?;
+        assert_eq!(config.max_clients(), 64);
+        assert!(config.local_onesync_big && config.local_onesync_extended_ids);
+        assert!(config.local_onesync_population && config.local_oxmysql);
+        assert_eq!(
+            config.node_module_sha256["oxmysql"],
+            crate::config::OXMYSQL_HASH
+        );
+        assert_eq!(config.convars["sv_master1"], "");
+        assert_eq!(config.convars["sv_registermulticastdns"], "false");
+        assert!(!format!("{config:?}").contains("private-dsn"));
         Ok(())
     }
 
@@ -779,7 +854,7 @@ mod tests {
             "0",
         ]
         .map(OsString::from);
-        let config = ServerConfig::load_args(&arguments)?;
+        let config = ServerConfig::load_args(&arguments, None)?;
         assert!(config.server_root.is_absolute());
         assert_eq!(config.resources_dir, config.server_root.join("resources"));
         assert_eq!(config.max_clients(), 8);
@@ -800,6 +875,9 @@ mod tests {
             "txAdmin-version",
             "8.1.2",
             "+set",
+            "txAdmin-luaComHost",
+            "127.0.0.1:40120",
+            "+set",
             "txAdmin-luaComToken",
             "test-token",
             "+set",
@@ -817,6 +895,8 @@ mod tests {
                 if name.eq_ignore_ascii_case("txadmin-version") && value == "8.1.2"
         ));
         assert!(!vars.contains_key("txadmin-luacomtoken"));
+        assert!(config.txadmin.is_some());
+        assert!(!format!("{config:?}").contains("test-token"));
         Ok(())
     }
 }

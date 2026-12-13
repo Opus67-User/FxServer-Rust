@@ -1,0 +1,231 @@
+use std::{
+    ffi::OsString,
+    fmt,
+    net::SocketAddr,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Result, ensure};
+use curl::easy::{Easy, List};
+use mlua::Lua;
+use serde_json::{Value, json};
+
+use super::ScriptResources;
+
+#[derive(Clone)]
+pub(crate) struct Intercom(Arc<Settings>);
+
+struct Settings {
+    destination: SocketAddr,
+    token: String,
+    heartbeat_pending: AtomicBool,
+    report_pending: AtomicBool,
+    stats: Mutex<String>,
+}
+
+impl fmt::Debug for Intercom {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_tuple("Intercom")
+            .field(&self.0.destination)
+            .finish()
+    }
+}
+
+impl Intercom {
+    pub(crate) fn from_args(args: &[OsString]) -> Option<Self> {
+        let setting = |name: &str| {
+            args.windows(3)
+                .rev()
+                .find(|group| group[0] == "+set" && group[1].eq_ignore_ascii_case(name))
+                .and_then(|group| group[2].to_str())
+        };
+        if !setting("txAdminServerMode")?.eq_ignore_ascii_case("true") {
+            return None;
+        }
+        let destination: SocketAddr = setting("txAdmin-luaComHost")?.parse().ok()?;
+        let token = setting("txAdmin-luaComToken")?;
+        if !destination.ip().is_loopback()
+            || destination.port() == 0
+            || token.is_empty()
+            || token.len() > 1024
+        {
+            return None;
+        }
+        Some(Self(Arc::new(Settings {
+            destination,
+            token: token.to_owned(),
+            heartbeat_pending: AtomicBool::new(false),
+            report_pending: AtomicBool::new(false),
+            stats: Mutex::new(r#"{"error":"no heartbeat received"}"#.into()),
+        })))
+    }
+
+    pub(super) fn bind(&self, lua: &Lua, resources: &Rc<ScriptResources>) -> mlua::Result<()> {
+        let connection = self.clone();
+        let registry = Rc::downgrade(resources);
+        let send = lua.create_function(move |_, action: String| {
+            let Some(registry) = registry.upgrade() else {
+                return Ok(None);
+            };
+            match action.as_str() {
+                "monitor" => connection.submit(None),
+                "resources" => connection.submit(Some(&registry)),
+                "stats" => {
+                    return Ok(Some(
+                        connection
+                            .0
+                            .stats
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone(),
+                    ));
+                }
+                _ => return Err(mlua::Error::runtime("Unsupported txAdmin request")),
+            }
+            Ok(None)
+        })?;
+        lua.globals().raw_set("__txAdminIntercom", send)
+    }
+
+    fn submit(&self, resources: Option<&ScriptResources>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let report = resources.is_some();
+        if self.pending(report).swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut data = json!({"txAdminToken": self.0.token});
+        let path = if let Some(registry) = resources {
+            data["resources"] = resource_list(registry);
+            "resources"
+        } else {
+            "monitor"
+        };
+        let request = self.clone();
+        runtime.spawn_blocking(move || {
+            if let Err(error) = request.post(path, data) {
+                eprintln!("txAdmin {path} request failed: {error}");
+            }
+            request.pending(report).store(false, Ordering::Release);
+        });
+    }
+
+    fn pending(&self, report: bool) -> &AtomicBool {
+        if report {
+            &self.0.report_pending
+        } else {
+            &self.0.heartbeat_pending
+        }
+    }
+
+    fn post(&self, path: &str, data: Value) -> Result<()> {
+        let mut handle = Easy::new();
+        handle.url(&format!("http://{}/intercom/{path}", self.0.destination))?;
+        handle.proxy("")?;
+        handle.follow_location(false)?;
+        handle.timeout(Duration::from_secs(2))?;
+        let mut headers = List::new();
+        headers.append("Content-Type: application/json")?;
+        headers.append("Expect:")?;
+        handle.http_headers(headers)?;
+        handle.post_fields_copy(&serde_json::to_vec(&data)?)?;
+        let mut response = Vec::new();
+        {
+            let mut transfer = handle.transfer();
+            transfer.write_function(|chunk| {
+                if response.len() + chunk.len() > 256 * 1024 {
+                    return Ok(0);
+                }
+                response.extend_from_slice(chunk);
+                Ok(chunk.len())
+            })?;
+            transfer.perform()?;
+        }
+        ensure!(handle.response_code()? == 200, "unexpected HTTP status");
+        let body: Value = serde_json::from_slice(&response)?;
+        ensure!(
+            body.get("error")
+                .is_none_or(|value| value != "invalid token"),
+            "request rejected"
+        );
+        if path == "monitor" {
+            let stats = if body["jwe"].is_string() && !body["$statsVersion"].is_null() {
+                json!({"$statsVersion":body["$statsVersion"],"jwe":body["jwe"]})
+            } else {
+                json!({"error":"txAdmin statistics unavailable"})
+            };
+            *self.0.stats.lock().unwrap_or_else(|e| e.into_inner()) = stats.to_string();
+        }
+        Ok(())
+    }
+}
+
+fn resource_list(resources: &ScriptResources) -> Value {
+    let registry = resources.registry.borrow();
+    let mut list = Vec::with_capacity(registry.entries.len());
+    for name in registry.order.names() {
+        let Some(resource) = registry.entries.get(name) else {
+            continue;
+        };
+        let mut entry = json!({
+            "name": name,
+            "status": resource.status.state.get().as_str(),
+            "path": resource.definition.display_path,
+        });
+        for field in ["author", "version", "description"] {
+            if let Some(value) = resource
+                .definition
+                .metadata
+                .entries(field.as_bytes())
+                .first()
+            {
+                entry[field] = Value::String(String::from_utf8_lossy(value).into_owned());
+            }
+        }
+        list.push(entry);
+    }
+    Value::Array(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restricts_the_intercom_to_explicit_local_monitor_settings() {
+        let settings = |host, mode| {
+            Intercom::from_args(
+                &[
+                    "+set",
+                    "txAdminServerMode",
+                    mode,
+                    "+set",
+                    "txAdmin-luaComHost",
+                    host,
+                    "+set",
+                    "txAdmin-luaComToken",
+                    "test-only-private",
+                ]
+                .map(OsString::from),
+            )
+        };
+        for host in [
+            "0.0.0.0:40120",
+            "127.0.0.1:0",
+            "127.0.0.1:80/api",
+            "example.test:40120",
+            "192.0.2.1:40120",
+        ] {
+            assert!(settings(host, "true").is_none());
+        }
+        assert!(settings("127.0.0.1:40120", "false").is_none());
+        let client = settings("127.0.0.1:40120", "true").unwrap();
+        assert!(!format!("{client:?}").contains("test-only-private"));
+    }
+}

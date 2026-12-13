@@ -2,7 +2,26 @@
 
 ## Portable Windows preview
 
-For Ox Core 1.5.14 on Preview 4 see the [MariaDB setup](ox-core.md).
+Extract the Windows ZIP into a new writable directory. Run one launcher.
+The panel and game listeners use loopback. Keep the installation, txData
+and any database configuration private. Only run trusted resources.
+
+| Launch | Result |
+| --- | --- |
+| `run.cmd` | Starts the Rust game server with the included server.cfg. |
+| `FXServer.exe +exec server.cfg` | Uses server.cfg and resources in the current directory. |
+| `txAdmin.cmd` or `FXServer.exe` | Opens dashboard setup on http://127.0.0.1:40120. |
+| `FXServer.exe +set txAdminPort 40121` | Uses a different loopback dashboard port. |
+
+For a separate data folder, open a terminal there and supply the full
+executable path. In PowerShell use `& "C:\FX Server\FXServer.exe" +exec server.cfg`.
+The installation directory owns the runtime files. The current directory
+owns the game data. With no TOML the package supplies the game, voice,
+OneSync, pinned Node and monitor defaults. An existing server.toml keeps
+its custom paths and limits. Explicit OneSync CFG settings take effect.
+The private MySQL connection string selects the reviewed OxMySQL build.
+
+For Ox Core 1.5.14 see the [MariaDB setup](ox-core.md).
 
 ### Why txAdmin downloads FXServer
 
@@ -12,8 +31,53 @@ installs it in txRuntime and renames the original executable to txAdmin.exe.
 The dashboard launches a copy of fxserver-rust.exe named FXServer.exe.
 Keep txRuntime in place to reuse the installation. A fresh extraction into
 another folder downloads it again. Choose run.cmd to skip the dashboard and
-its Windows server archive. Initial base resources and the OneSync dictionary
-still require internet access.
+its Windows server archive. Both paths use the pinned base resources,
+OneSync dictionary and Node 26.14.0. First use needs internet access.
+
+The launcher verifies the stock client scripts, NUI and chat files against
+a combined SHA-256 and prepares a separate txRuntime/rust-resources folder.
+In a dashboard profile use `set resources_useSystemChat 1` before
+`ensure chat` to select the official system chat. The monitor supplies
+notification handlers. Authenticated menu actions and persistent ban or
+whitelist enforcement still need real provider identities.
+
+### Preview 6 verification
+
+An isolated Windows installation used a new test administrator and the
+official txAdmin 8.1.2 dashboard. The authenticated Resources page included
+the fixture name and version. Stop, start, restart, refresh and broadcast
+requests were accepted. The Rust child was stopped, started and restarted
+from the panel and returned to ONLINE. HTTP heartbeat statistics contained
+the encrypted dashboard envelope. The test stopped the game child before
+closing the private dashboard process tree. A stdin quit alone did not
+terminate the headless dashboard.
+
+A GTA V Legacy 3889 client completed a JS deferral and mounted eight
+packages. The panel reported one player. The client sent 37 and received
+38, read replicated player state 41 and the server context version 8.1.2,
+and acknowledged an announcement containing a semicolon. Kick-all
+triggered playerDropped and the client received the panel's reason.
+This checked delivery to client Lua. Visual rendering, authenticated
+in-game controls and simultaneous signed players remain unverified.
+
+An independent stock 38781 session recorded a JS deferral, joining, a
+network ping, state acknowledgement, an active player ped and a drop.
+The two tests used different probes. There is no paired live parity count.
+
+For the reproducible local checks, run the following from the source tree.
+
+```powershell
+cargo test --locked monitor_reports
+cargo test --locked --bin fxserver-rust -- portable txadmin
+python -B tools/check_server_setup.py 'C:\FX Server'
+```
+
+The first test uses a private loopback HTTP listener. It verifies the
+intercom token stays out of scripts, resource states arrive, scripts
+cannot issue panel events, escaped semicolons survive and status replies
+exclude unexpected fields. The final check uses an initialized preset.
+It verifies Freeroam, six downloadable resource archives, UDP status,
+32 pending admissions, refusal of the next slot and a clean quit.
 
 ### ESX with ox_lib in Preview 5
 
