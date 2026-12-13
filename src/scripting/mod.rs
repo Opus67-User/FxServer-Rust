@@ -406,6 +406,9 @@ fn start_resource(
         && let Some(connection) = &resources.txadmin
     {
         connection.bind(&lua, &resources)?;
+        if definition.system {
+            connection.bind_menu(&lua, &resources.players)?;
+        }
     }
     if let Some(host) = node {
         host.bind(&lua, &resources.state_bags.world)?;

@@ -38,8 +38,44 @@ The launcher verifies the stock client scripts, NUI and chat files against
 a combined SHA-256 and prepares a separate txRuntime/rust-resources folder.
 In a dashboard profile use `set resources_useSystemChat 1` before
 `ensure chat` to select the official system chat. The monitor supplies
-notification handlers. Authenticated menu actions and persistent ban or
-whitelist enforcement still need real provider identities.
+notification handlers and the in-game menu. Persistent ban and whitelist
+enforcement are separate from menu authentication.
+
+### In-game menu on the Aurum branch
+
+Start through the dashboard with the in-game menu enabled. Use `/tx` or
+`/txadmin` in chat, or `tx` in the FiveM console. A dashboard browser login
+alone does not identify a game client. The server requires signed admission
+(`sv_lan false`, `CFX_SERVER_ID` and `CFX_TICKET_PUBLIC_KEY`) and a provider
+identity linked to an admin in txAdmin. See the [ticket setup](server-audit-comparisons.md).
+The default IP-only LAN session cannot open the menu.
+
+The system monitor passes server-owned identifiers to the loopback
+`/auth/self` endpoint. Only the account name and permissions reach the
+client. The monitor clears access on disconnect or an admin list update.
+The WebPipe bridge permits player lookup, messages, warnings, kicks, bans,
+notes, whitelisting and action revocation. It constructs its own headers.
+
+Run `portable-setup.exe dashboard-resources` in the portable installation
+to prepare the resources without launching the dashboard. The installer
+keeps the previous recognized monitor in `txRuntime/monitor-before-menu`.
+Restart the game server to load the updated binary and resource.
+
+The isolated startup check used the build 38781 scripts and a loopback
+dashboard fixture. The advertised SHA-1 matched the downloaded monitor
+archive. It included 19 client scripts and the NUI HTML, JS and CSS.
+The server scripts checked and the fixture token were absent. With a
+simulated account and captured client events, the shipped handlers denied
+healing before login, allowed it with `players.heal`, denied waypoint
+teleportation and revoked access on an admin update and disconnect.
+These checks do not establish a real signed login, in-game rendering or
+the effects of admin actions on live entities.
+
+On 2026-12-13 the portable update passed a clean installation, migration
+and repeat verification. A locally changed server script stopped migration
+and remained intact. After a dashboard restart the Aurum server on 30120
+listed 87 resources including monitor. Its 1,433,600-byte monitor archive
+passed the same download checks. No signed player was available.
 
 ### Preview 6 verification
 

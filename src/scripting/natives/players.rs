@@ -58,6 +58,13 @@ impl Players {
         self.sessions.as_ref()?.connected_snapshot(id)
     }
 
+    pub(in crate::scripting) fn session_identifiers(
+        &self,
+        id: u16,
+    ) -> Option<std::sync::Arc<[String]>> {
+        self.sessions.as_ref()?.player_identifiers(id.into())
+    }
+
     fn identifiers(&self, id: &LuaString) -> Option<std::sync::Arc<[String]>> {
         self.sessions
             .as_ref()?
