@@ -40,7 +40,7 @@ integration tests and run the following command.
 cargo test --locked --test resource_lifecycle node_resource_stock -- --include-ignored
 ```
 
-All five Rust replays passed. The two new paired runs covered these cases.
+The extended and pending fixtures cover the following cases.
 
 - [node_extended](../tests/fixtures/node_extended) matched 14/14 records.
   The package uses nested conditions, a numeric condition error, a blocked
@@ -57,17 +57,24 @@ records on Windows 38781 and Node 22.23.3. It checks the exact MessagePack
 bytes of an ArrayBuffer inside a map and array, zero-length and nonempty
 buffers side by side, a callback inside an export argument, callbacks in
 both directions through local events, and the original function after
-delivery. Run the command above for all six replays. The bridge limits a
+delivery. The bridge limits a
 packet to 32,000 bytes, 512 binary paths and 512 callback references.
 This covers argument trees. Cycles, callback-bearing return values and
 live network delivery remain outside these checks.
 
-A separate two-module test imported a dependency exporting
-`const n = await Promise.resolve(40)`. On stock, `require` raised
-`ERR_REQUIRE_ASYNC_MODULE`. Node 22.23.3 lacks the VM graph query used
-by Rust's loader and accepted the dependency. Dynamic import from the
-resource script failed with `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` on
-both runtimes. Direct .mjs and .cjs manifest scripts remain unverified.
+The [module graph fixture](../tests/fixtures/node_graph) matched seven
+records on Windows 38781 and Node 22.23.3. Direct, transitive and repeated
+`require` calls on a module with top-level await raised
+`ERR_REQUIRE_ASYNC_MODULE` before any side effect. Two synchronous loads of
+a module containing an async function returned 42. Dynamic import from the
+resource script failed with `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` on both
+runtimes. Direct .mjs and .cjs manifest scripts remain unverified.
+
+The host checks `hasAsyncGraph()` after instantiation. On Node 22.23.3 it
+uses the private `kWrap.isGraphAsync()` query on the host's VM module because
+the public method is absent. This fallback depends on the Node build. If
+neither method exists, the loader reports a link failure before evaluation.
+Repeat the module tests when upgrading Node.
 
 ## SQL and frameworks
 
