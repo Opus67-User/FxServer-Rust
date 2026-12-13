@@ -5,7 +5,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -28,6 +28,54 @@ pub(super) fn digest(image: &[u8]) -> String {
 
 pub(super) fn assembly(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".net.dll")
+}
+
+fn trusted_image(root: &Path, relative: &Path, hash: &str, name: &str) -> Result<Vec<u8>> {
+    let path = resolve_file(root, &root.join(relative))?;
+    ensure!(path.is_file(), "expected a managed assembly file");
+    let mut image = Vec::new();
+    File::open(&path)?
+        .take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut image)?;
+    ensure!(
+        image.len() as u64 <= MAX_SOURCE_BYTES,
+        "managed assembly exceeds {MAX_SOURCE_BYTES} bytes"
+    );
+    ensure!(
+        digest(&image).eq_ignore_ascii_case(hash),
+        "untrusted assembly for {name}"
+    );
+    Ok(image)
+}
+
+fn dependency_directory(
+    config: &ManagedConfig,
+    name: &str,
+    root: &Path,
+) -> Result<Option<tempfile::TempDir>> {
+    let Some(files) = config
+        .dependencies
+        .get(name)
+        .filter(|files| !files.is_empty())
+    else {
+        return Ok(None);
+    };
+    let directory = tempfile::tempdir()?;
+    let base = directory.path();
+    let libraries = base.join("lib");
+    std::fs::create_dir(&libraries)?;
+    for (file, hash) in files {
+        let image = trusted_image(root, Path::new(file), hash, name)?;
+        File::create_new(libraries.join(file))?.write_all(&image)?;
+    }
+    let core = "CitizenFX.Core.Server.dll";
+    let filename = config
+        .host
+        .file_name()
+        .context("missing managed host file")?;
+    std::fs::copy(&config.host, base.join(filename))?;
+    std::fs::copy(config.host.with_file_name(core), base.join(core))?;
+    Ok(Some(directory))
 }
 
 pub(super) fn start(
@@ -55,10 +103,8 @@ pub(super) fn start(
             if !assembly(&relative.to_string_lossy()) {
                 continue;
             }
-            ensure!(
-                definition.metadata.entries(b"mono_rt2").is_empty(),
-                "mono_rt2 is unsupported"
-            );
+            let v2 = !definition.metadata.entries(b"mono_rt2").is_empty();
+            ensure!(!v2 || config.is_some(), "mono_rt2 is unsupported");
             let config = config.with_context(|| {
                 format!("resource {name} requires the managed server runtime ({script})")
             })?;
@@ -71,27 +117,22 @@ pub(super) fn start(
                 "only one managed assembly per resource is supported"
             );
             ensure!(!script.starts_with('@'), "managed assemblies must be local");
-            let path = resolve_file(&root, &root.join(&relative))?;
-            ensure!(path.is_file(), "expected a managed assembly file");
-            let mut image = Vec::new();
-            File::open(&path)?
-                .take(MAX_SOURCE_BYTES + 1)
-                .read_to_end(&mut image)?;
-            ensure!(
-                image.len() as u64 <= MAX_SOURCE_BYTES,
-                "managed assembly exceeds {MAX_SOURCE_BYTES} bytes"
-            );
-            ensure!(
-                digest(&image).eq_ignore_ascii_case(hash),
-                "untrusted assembly for {name}"
-            );
-            selected = Some((&config.host, image));
+            let image = trusted_image(&root, &relative, hash, name)?;
+            if v2 {
+                eprintln!(
+                    "[script:{name}] mono_rt2 support ended on 2026-06-30, skipped loading {}",
+                    relative.display()
+                );
+                continue;
+            }
+            selected = Some((config, image));
         }
     }
-    let Some((executable, image)) = selected else {
+    let Some((config, image)) = selected else {
         return Ok(None);
     };
-    let (host, log) = Host::launch(executable, image)?;
+    let dependencies = dependency_directory(config, name, &definition.root)?;
+    let (host, log) = Host::launch(&config.host, image, name, dependencies)?;
     for line in log.lines() {
         println!("[script:{name}] {line}");
     }
@@ -99,17 +140,28 @@ pub(super) fn start(
 }
 
 pub(super) struct Host {
+    _dependencies: Option<tempfile::TempDir>,
     child: Child,
     input: mpsc::SyncSender<()>,
     output: mpsc::Receiver<Result<(bool, String)>>,
     active: bool,
-    sent: Option<std::time::Instant>,
+    sent: Option<Instant>,
+    next_tick: Instant,
 }
 
 impl Host {
-    pub(super) fn launch(executable: &Path, image: Vec<u8>) -> Result<(Self, String)> {
+    pub(super) fn launch(
+        executable: &Path,
+        image: Vec<u8>,
+        name: &str,
+        dependencies: Option<tempfile::TempDir>,
+    ) -> Result<(Self, String)> {
         ensure!(executable.is_absolute(), "managed host must be absolute");
         let mut command = Command::new(executable);
+        command.arg(name);
+        if let Some(directory) = &dependencies {
+            command.arg(directory.path());
+        }
         command.env_clear();
         #[cfg(windows)]
         command.env(
@@ -119,10 +171,12 @@ impl Host {
         let (input, requests) = mpsc::sync_channel(1);
         let (sender, output) = mpsc::sync_channel(1);
         let mut host = Self {
+            _dependencies: dependencies,
             input,
             output,
             active: false,
             sent: None,
+            next_tick: Instant::now(),
             child: command
                 .current_dir(
                     executable
@@ -170,7 +224,12 @@ impl Host {
             .recv_timeout(Duration::from_secs(5))
             .context("managed startup did not complete")??;
         host.active = active;
+        host.next_tick = Instant::now();
         Ok((host, log))
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.active.then_some(self.next_tick)
     }
 
     pub(super) fn tick(&mut self) -> Result<Option<String>> {
@@ -196,9 +255,15 @@ impl Host {
                 Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("managed host disconnected"),
             }
         }
-        if self.active {
+        let now = Instant::now();
+        if self.active && now >= self.next_tick {
             self.input.try_send(()).context("sending managed tick")?;
-            self.sent = Some(std::time::Instant::now());
+            self.sent = Some(now);
+            let interval = Duration::from_millis(50);
+            self.next_tick += interval;
+            if self.next_tick <= now {
+                self.next_tick = now + interval;
+            }
         }
         Ok(result)
     }

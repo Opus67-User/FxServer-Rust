@@ -515,6 +515,8 @@ impl StartupState {
 pub(crate) struct ManagedConfig {
     pub(crate) host: PathBuf,
     pub(crate) assemblies: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) dependencies: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 pub(crate) const OXMYSQL_HASH: &str =
@@ -914,6 +916,28 @@ impl ServerConfig {
                     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
                     "invalid managed SHA-256 for {resource}"
                 );
+            }
+            for (resource, dependencies) in &managed.dependencies {
+                ensure!(
+                    managed.assemblies.contains_key(resource) && dependencies.len() <= 16,
+                    "invalid managed dependency set for {resource}"
+                );
+                for (file, hash) in dependencies {
+                    let stem = file.strip_suffix(".dll").unwrap_or_default();
+                    ensure!(
+                        !stem.is_empty()
+                            && !stem.starts_with('.')
+                            && !stem.ends_with('.')
+                            && stem
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                            && !stem.eq_ignore_ascii_case("CitizenFX.Core.Server")
+                            && !stem.eq_ignore_ascii_case("Host")
+                            && hash.len() == 64
+                            && hash.bytes().all(|c| c.is_ascii_hexdigit()),
+                        "invalid managed dependency {file} for {resource}"
+                    );
+                }
             }
         }
         for (resource, bytes) in &self.json_decode_bytes {

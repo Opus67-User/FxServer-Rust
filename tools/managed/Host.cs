@@ -11,10 +11,11 @@ public sealed class Runner : MarshalByRefObject
 {
     private readonly List<BaseScript> scripts = new List<BaseScript>();
 
-    public string Start(byte[] image)
+    public string Start(byte[] image, string name)
     {
         if (AppDomain.CurrentDomain.IsFullyTrusted)
             throw new SecurityException("Expected restricted resource domain");
+        CitizenFX.Core.Native.API.Initialize(name);
         var assembly = Assembly.Load(image);
         bool classic = false;
         foreach (var reference in assembly.GetReferencedAssemblies())
@@ -49,7 +50,7 @@ public sealed class Runner : MarshalByRefObject
 
 internal static class Host
 {
-    private static int Main()
+    private static int Main(string[] args)
     {
         try
         {
@@ -61,11 +62,16 @@ internal static class Host
             if (image.Length != length)
                 throw new EndOfStreamException();
             var setup = new AppDomainSetup { ApplicationBase = AppDomain.CurrentDomain.BaseDirectory };
+            if (args.Length == 2)
+            {
+                setup.ApplicationBase = args[1];
+                setup.PrivateBinPath = "lib";
+            }
             var grants = new PermissionSet(PermissionState.None);
             grants.AddPermission(new SecurityPermission(SecurityPermissionFlag.Execution));
             var domain = AppDomain.CreateDomain("Resource", null, setup, grants);
             var runner = (Runner)domain.CreateInstanceAndUnwrap(typeof(Runner).Assembly.FullName, typeof(Runner).FullName);
-            Console.WriteLine(runner.Start(image));
+            Console.WriteLine(runner.Start(image, args.Length > 0 ? args[0] : ""));
             while (input.BaseStream.ReadByte() == 1)
                 Console.WriteLine(runner.Tick());
             GC.KeepAlive(runner);

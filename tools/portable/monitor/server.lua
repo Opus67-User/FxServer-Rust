@@ -3,6 +3,7 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
     __txAdminIntercom = nil
     local shuttingDown = false
     local pendingWarnings = {}
+    local initialWarnings = {}
     local function context()
         local mode = GetConvar('onesync', 'off')
         local enabled = mode == 'on' or mode == 'legacy'
@@ -97,6 +98,40 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
         return data.author or 'anonym'
     end
 
+    local function warn(data, fresh)
+        if type(data) ~= 'table' or type(data.actionId) ~= 'string' or type(data.reason) ~= 'string'
+            or not data.targetNetId or not DoesPlayerExist(data.targetNetId)
+            or GetConvarBool('txAdmin-hideDefaultWarning', false) then return end
+        pendingWarnings[tostring(data.targetNetId)] = data.actionId
+        TriggerClientEvent('txcl:showWarning', data.targetNetId, author(data, 'txAdmin-hideAdminInPunishments'),
+            data.reason, data.actionId, fresh)
+    end
+
+    RegisterCommand('txainitialdata', function(source, args)
+        if not terminal(source) or type(args[1]) ~= 'string' then return end
+        local ok, data = pcall(json.decode, (args[1]:gsub(utf8.char(0x037E), ';')))
+        if not ok or type(data) ~= 'table' or type(data.netId) ~= 'number' then return end
+        local id = math.tointeger(data.netId)
+        if not id or id < 1 or id > 65535 then return end
+        local warning = data.pendingWarn
+        initialWarnings[id] = nil
+        if type(warning) == 'table' and tonumber(warning.targetNetId) == id then
+            initialWarnings[id] = warning
+            SetTimeout(300000, function()
+                if initialWarnings[id] == warning then initialWarnings[id] = nil end
+            end)
+        end
+        CancelEvent()
+    end, true)
+
+    RegisterNetEvent('txsv:startedWalking', function()
+        local id = tonumber(source)
+        if not id or not initialWarnings[id] then return end
+        local warning = initialWarnings[id]
+        initialWarnings[id] = nil
+        warn(warning, false)
+    end)
+
     local function action(event, data)
         if event == 'serverShuttingDown' then
             shuttingDown = true
@@ -109,11 +144,23 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
             TriggerClientEvent('txcl:showAnnouncement', -1, data.message, author(data, 'txAdmin-hideAdminInMessages'))
         elseif event == 'playerDirectMessage' and not GetConvarBool('txAdmin-hideDefaultDirectMessage', false) then
             TriggerClientEvent('txcl:showDirectMessage', data.target, data.message, author(data, 'txAdmin-hideAdminInMessages'))
-        elseif event == 'playerWarned' and data.targetNetId and DoesPlayerExist(data.targetNetId)
-            and not GetConvarBool('txAdmin-hideDefaultWarning', false) then
-            pendingWarnings[tostring(data.targetNetId)] = data.actionId
-            TriggerClientEvent('txcl:showWarning', data.targetNetId, author(data, 'txAdmin-hideAdminInPunishments'),
-                data.reason, data.actionId, true)
+        elseif event == 'playerWarned' then
+            warn(data, true)
+        elseif event == 'playerBanned' and type(data.targetIds) == 'table' and type(data.kickMessage) == 'string' then
+            local banned = {}
+            for _, value in pairs(data.targetIds) do
+                if type(value) == 'string' and value ~= '' then banned[value] = true end
+            end
+            SetTimeout(0, function()
+                for _, player in ipairs(GetPlayers()) do
+                    for _, value in ipairs(GetPlayerIdentifiers(player)) do
+                        if banned[value] then
+                            DropPlayer(player, '[txAdmin] ' .. data.kickMessage)
+                            break
+                        end
+                    end
+                end
+            end)
         end
     end
 
@@ -149,6 +196,7 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
         pendingWarnings[tostring(source)] = nil
         local id = tonumber(source)
         if not id or id <= 0 then return end
+        initialWarnings[id] = nil
         PrintStructuredTrace(json.encode({
             type = 'txAdminPlayerlistEvent',
             event = 'playerDropped',

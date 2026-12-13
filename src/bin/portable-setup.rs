@@ -257,9 +257,28 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
         if existing {
             let path = source.join(name).canonicalize()?;
             ensure!(
-                path.starts_with(&source) && digest(&path)? == hex(&Sha256::digest(data)),
+                path.starts_with(&source),
                 "Unexpected dashboard resource {name}"
             );
+            let current = digest(&path)?;
+            if name == "monitor/server.lua"
+                && matches!(
+                    current.as_str(),
+                    "21caca55450a0d8b73d639defd1bf1bda1e3e1d60f03703a7a25404ccd275d35"
+                        | "0216f6d10fa7c8dc63b4c95c068da6049a396199c6e690d02b4e45061a6e2030"
+                )
+            {
+                let mut update = tempfile::NamedTempFile::new_in(
+                    path.parent().context("missing monitor directory")?,
+                )?;
+                update.write_all(data)?;
+                update.persist(&path)?;
+            } else {
+                ensure!(
+                    current == hex(&Sha256::digest(data)),
+                    "Unexpected dashboard resource {name}"
+                );
+            }
         } else {
             install(&stage.path().join(name), data)?;
         }

@@ -1,0 +1,5 @@
+CHECK|before|1.0.0|started
+CHECK|ui|true
+CHECK|after|1.0.0|started
+CHECK|ui|true
+CHECK|DONE

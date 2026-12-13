@@ -270,13 +270,19 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
         AddEventHandler("txAdmin:events:announcement", function(data)
             print("PANEL|message|" .. data.message)
         end)
+        AddEventHandler("txAdmin:events:scheduledRestart", function(data)
+            print("PANEL|countdown|" .. data.secondsRemaining)
+        end)
+        AddEventHandler("txAdmin:events:serverShuttingDown", function(data)
+            print("PANEL|shutdown|" .. data.message)
+        end)
         ExecuteCommand('txaEvent "announcement" "{\\"message\\":\\"forbidden\\"}"')
         print("PANEL|probe")
     "#,
     )?;
     fs::write(
         root.join("server.toml"),
-        "bind = '127.0.0.1:0'\nstart_resources = ['monitor', 'probe']\n",
+        "bind = '127.0.0.1:0'\nlocal_game = true\nstart_resources = ['monitor', 'probe']\n",
     )?;
     let http = TcpListener::bind("127.0.0.1:0")?;
     http.set_nonblocking(true)?;
@@ -336,6 +342,35 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
         response.contains("demo") && !response.contains("unexpected"),
         "{response}"
     );
+    let admission = |id| -> Result<String> {
+        let mut connection = TcpStream::connect_timeout(&server_address, Duration::from_secs(2))?;
+        connection.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let body =
+            format!("method=initConnect&name=MonitorTest&guid={id}&protocol=12&gameName=gta5");
+        write!(
+            connection,
+            "POST /client HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )?;
+        let mut reply = String::new();
+        connection.read_to_string(&mut reply)?;
+        Ok(reply)
+    };
+    let countdown =
+        r#"txaEvent "scheduledRestart" "{\"secondsRemaining\":60,\"translatedMessage\":\"soon\"}""#;
+    writeln!(input, "{countdown}")?;
+    wait_for_log(&mut server, &log_file, |log| {
+        log.contains("PANEL|countdown|60")
+    })?;
+    assert!(admission(1101)?.contains("\"token\""));
+    let shutdown = r#"txaEvent "serverShuttingDown" "{\"message\":\"maintenance\"}""#;
+    writeln!(input, "{shutdown}")?;
+    wait_for_log(&mut server, &log_file, |log| {
+        log.contains("PANEL|shutdown|maintenance")
+    })?;
+    let rejected = admission(1102)?;
+    assert!(rejected.contains("Server is shutting down"));
+    assert!(!rejected.contains("\"token\""));
     writeln!(input, "quit")?;
     Ok(())
 }

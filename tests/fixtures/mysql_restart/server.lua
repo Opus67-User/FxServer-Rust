@@ -1,6 +1,5 @@
 MySQL.ready(function()
     assert(GetConvar('host_disposable_sql', '') == '1', 'requires a disposable test schema')
-    MySQL.query.await('CREATE TABLE IF NOT EXISTS host_restart (id INT PRIMARY KEY, balance INT NOT NULL) ENGINE=InnoDB')
     local function total()
         return tonumber(MySQL.scalar.await('SELECT SUM(balance) FROM host_restart'))
     end
@@ -10,7 +9,8 @@ MySQL.ready(function()
         print('CHECK|restart|committed')
         MySQL.query.await('DROP TABLE host_restart')
     else
-        assert(GetConvar('host_phase', '') == 'seed' and total() == nil)
+        assert(GetConvar('host_phase', '') == 'seed')
+        MySQL.query.await('CREATE TABLE host_restart (id INT PRIMARY KEY, balance INT NOT NULL) ENGINE=InnoDB')
         assert(MySQL.transaction.await({
             {query='INSERT INTO host_restart VALUES (?, ?)',values={1,30}},
             {query='INSERT INTO host_restart VALUES (?, ?)',values={2,12}}

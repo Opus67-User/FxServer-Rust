@@ -76,7 +76,12 @@ impl IntoLua for Vector {
         };
         let mut key = [0u8; 17];
         key[0] = self.tag as u8;
-        for (slot, value) in key[1..].chunks_exact_mut(4).zip(self.components()) {
+        for (slot, value) in key[1..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.components())
+        {
             if value.is_nan() {
                 return lua.create_any_userdata(self).map(Value::UserData);
             }
