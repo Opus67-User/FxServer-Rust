@@ -32,6 +32,10 @@ fn main() -> Result<()> {
         return components::windows::worker();
     }
     if matches!(args.as_slice(), [arg] if arg == "-h" || arg == "--help") {
+        #[cfg(fxserver_bundle)]
+        println!(
+            "FXServer.exe starts txAdmin on loopback. Use --setup to prepare the folder, +exec server.cfg for standalone, --escrow for licensed local resources, or --install-wmic for optional process statistics."
+        );
         println!("{USAGE}");
         #[cfg(windows)]
         println!("-fxdk PIPE_SUFFIX starts the loopback FxDK resource controller.");
