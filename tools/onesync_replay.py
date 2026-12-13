@@ -54,7 +54,7 @@ def address(server, log):
     raise RuntimeError(log.read_text(errors="replace")[-1200:] or "server startup timed out")
 
 
-def run_case(binary, tests, dictionary, case, width, root, arq):
+def run_case(binary, tests, dictionary, case, width, root, arq, build=3889):
     fixture, name, variable, driver = case
     source = FIXTURES / fixture
     reference = "expected.log" if variable == "ENTITY_CREATION" else "stock.log"
@@ -71,7 +71,7 @@ onesync_dictionary = "dict.bin"
 start_resources = ["{name}"]
 [convars]
 onesync_automaticResend = "{str(arq).lower()}"
-sv_enforceGameBuild = "3889"
+sv_enforceGameBuild = "{build}"
 sv_defaultGameBuild = ""
 sv_replaceExeToSwitchBuilds = "true"
 """, encoding="utf-8")
@@ -82,6 +82,8 @@ sv_replaceExeToSwitchBuilds = "true"
     ) as server:
         try:
             endpoint = address(server, log)
+            if variable == "RPC_INVENTORY":
+                environment["FX_RPC_INVENTORY_BUILD"] = str(build)
             if variable == "GAME_EVENT_POLICY":
                 environment["FX_GAME_EVENT_POLICY_ARQ"] = str(int(arq))
                 for verb in ("block", "unblock"):
@@ -119,7 +121,15 @@ def main():
     parser.add_argument("dictionary", type=Path)
     parser.add_argument("--arq", action="store_true", help="Enable positive acknowledgments on the Rust server")
     parser.add_argument("--case", choices=[case[0] for case in CASES], action="append")
+    parser.add_argument("--rpc-build", type=int, action="append",
+                        help="Replay rpc_inventory for this GTA build (repeatable)")
     args = parser.parse_args()
+    if args.rpc_build:
+        if args.case and args.case != ["rpc_inventory"]:
+            parser.error("--rpc-build requires the rpc_inventory case alone")
+        if any(not 0 < build <= 65535 for build in args.rpc_build):
+            parser.error("--rpc-build needs a positive 16-bit build number")
+        args.case = ["rpc_inventory"]
     if not args.dictionary.is_file():
         parser.error("provide the raw GTA V clone dictionary file")
     binary = executable("build")
@@ -128,15 +138,18 @@ def main():
     for case in CASES:
         if args.case and case[0] not in args.case:
             continue
-        for width in (13, 16):
-            try:
-                with tempfile.TemporaryDirectory() as directory:
-                    count = run_case(binary, tests, args.dictionary, case, width, Path(directory), args.arq)
-                print(case[0], width, count, "matched", flush=True)
-                total += count
-            except (RuntimeError, subprocess.TimeoutExpired) as error:
-                print(case[0], width, error, flush=True)
-                failures += 1
+        for build in args.rpc_build or [3889]:
+            if args.rpc_build:
+                print("RPC build", build, flush=True)
+            for width in (13, 16):
+                try:
+                    with tempfile.TemporaryDirectory() as directory:
+                        count = run_case(binary, tests, args.dictionary, case, width, Path(directory), args.arq, build)
+                    print(case[0], width, count, "matched", flush=True)
+                    total += count
+                except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    print(case[0], width, error, flush=True)
+                    failures += 1
     print(f"{total} matching records in successful runs, {failures} failed runs")
     return int(bool(failures))
 
