@@ -861,6 +861,7 @@ impl ResourceLifecycle {
         resource: &super::ScriptResource,
         depth: usize,
     ) -> Result<StartOutcome> {
+        super::require_unprotected_resource(&resource.definition)?;
         ensure!(
             self.registry
                 .events
@@ -881,12 +882,6 @@ impl ResourceLifecycle {
         let state = Arc::clone(&self.state);
         let admission = Admission::new(self.local_onesync, &state, natives::supports_hash);
         for dependency in metadata.dependencies() {
-            if dependency == b"/assetpacks" {
-                ensure!(
-                    !resource.definition.root.join(".fxap").try_exists()?,
-                    "Encrypted asset packs require Cfx entitlement support"
-                );
-            }
             let Some(dependency) = admission
                 .dependency(dependency)
                 .map_err(anyhow::Error::msg)?
@@ -1195,7 +1190,7 @@ mod tests {
     fn plain_assetpacks_start_but_protected_files_require_entitlement() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
-        for name in ["plain", "protected"] {
+        for name in ["plain", "protected", "undeclared", "consumer"] {
             let resource = root.join(name);
             std::fs::create_dir(&resource)?;
             std::fs::write(
@@ -1204,15 +1199,37 @@ mod tests {
             )?;
         }
         std::fs::write(root.join("protected/.fxap"), "")?;
+        std::fs::write(root.join("undeclared/.fxap"), "invalid-test")?;
+        std::fs::write(
+            root.join("undeclared/fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'",
+        )?;
+        std::fs::write(root.join("undeclared/test.lua"), "imported = true")?;
+        std::fs::write(root.join("consumer/local.lua"), "loaded = true")?;
+        std::fs::write(
+            root.join("consumer/fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'@undeclared/test.lua', 'local.lua'}",
+        )?;
         let catalog = ResourceCatalog::discover(root)?;
         let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;
         runtime.lifecycle.start_one("plain", 0)?;
-        let error = runtime
-            .lifecycle
-            .start_one("protected", 0)
-            .err()
-            .context("unexpected protected start")?;
-        assert!(error.to_string().contains("entitlement"));
+        for name in ["protected", "undeclared"] {
+            let error = runtime
+                .lifecycle
+                .start_one(name, 0)
+                .err()
+                .context("unexpected protected start")?;
+            assert!(format!("{error:#}").contains("entitlement"), "{error:#}");
+            let (_, entry) = runtime.lifecycle.registry.find(name).unwrap();
+            assert!(entry.status.state.get() == ResourceState::Stopped);
+        }
+        runtime.lifecycle.start_one("consumer", 0)?;
+        let resources = runtime.lifecycle.resources.borrow();
+        let consumer = resources.iter().find(|r| r.name == "consumer").unwrap();
+        consumer
+            ._lua
+            .load("assert(loaded and not imported)")
+            .exec()?;
         Ok(())
     }
 
