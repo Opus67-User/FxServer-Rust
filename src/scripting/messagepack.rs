@@ -2,7 +2,7 @@ pub(super) mod packer;
 
 use std::io::{self, Write};
 
-use mlua::{Error, Lua, MultiValue, Table, Value};
+use mlua::{Error, IntoLua, Lua, MultiValue, Table, Value};
 use rmp::{Marker, encode};
 
 use super::msgpack::{
@@ -455,7 +455,7 @@ impl<'a> Reader<'a> {
                         invalid_payload()
                     }
                 })?;
-                lua.create_userdata(vector).map(Value::UserData)
+                vector.into_lua(lua)
             }
             _ if self.mode.resource() => extensions::decode(lua, tag, payload),
             _ => Err(invalid_payload()),

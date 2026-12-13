@@ -4,7 +4,8 @@ mod index;
 mod math;
 
 use mlua::{
-    AnyUserData, Function, Lua, MetaMethod, UserData, UserDataFields, UserDataMethods, Value,
+    AnyUserData, Function, IntoLua, Lua, MetaMethod, Table, UserDataMethods, UserDataRegistry,
+    Value,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -68,12 +69,33 @@ impl Vector {
     }
 }
 
-impl UserData for Vector {
-    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        arithmetic::binary(fields);
+impl IntoLua for Vector {
+    fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
+        let Some(cache) = lua.named_registry_value::<Option<Table>>("resource.vectors")? else {
+            return lua.create_any_userdata(self).map(Value::UserData);
+        };
+        let mut key = [0u8; 17];
+        key[0] = self.tag as u8;
+        for (slot, value) in key[1..].chunks_exact_mut(4).zip(self.components()) {
+            if value.is_nan() {
+                return lua.create_any_userdata(self).map(Value::UserData);
+            }
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+        let key = lua.create_string(key)?;
+        let existing: Value = cache.raw_get(&key)?;
+        if !existing.is_nil() {
+            return Ok(existing);
+        }
+        let value = lua.create_any_userdata(self)?;
+        cache.raw_set(key, &value)?;
+        Ok(Value::UserData(value))
     }
+}
 
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+impl Vector {
+    fn register(methods: &mut UserDataRegistry<Self>) {
+        arithmetic::binary(methods);
         methods.add_meta_method(MetaMethod::Index, |lua, value, key| value.index(lua, key));
         methods.add_meta_method(MetaMethod::NewIndex, |_, _, _: (Value, Value)| {
             Err::<(), _>(mlua::Error::runtime("attempt to mutate a vector value"))
@@ -139,6 +161,12 @@ fn metafield(value: &Value, name: &str) -> mlua::Result<Value> {
 }
 
 pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
+    lua.register_userdata_type::<Vector>(Vector::register)?;
+    let cache = lua.create_table()?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__mode", "v")?;
+    cache.set_metatable(Some(meta))?;
+    lua.set_named_registry_value("resource.vectors", cache)?;
     math::register(lua)?;
     index::register(lua)?;
     let globals = lua.globals();

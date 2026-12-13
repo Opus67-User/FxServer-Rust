@@ -753,6 +753,35 @@ fn decode_error_at(
         (input.len(), "Unspecific syntax error.")
     } else if input.trim_ascii().is_empty() {
         (offset, "The document is empty.")
+    } else if description == "number out of range" {
+        let start = input[..offset]
+            .iter()
+            .rposition(|b| !matches!(b, b'0'..=b'9' | b'.' | b'+' | b'-' | b'e' | b'E'))
+            .map_or(0, |i| i + 1);
+        (start, "Number too big to be stored in double.")
+    } else if matches!(description, "invalid number" | "EOF while parsing a value") {
+        let prefix = &input[..offset];
+        let message = match prefix {
+            [.., b'0'..=b'9', b'e' | b'E'] | [.., b'0'..=b'9', b'e' | b'E', b'+' | b'-'] => {
+                "Miss exponent in number."
+            }
+            [.., b'0'..=b'9', b'.'] => "Miss fraction part in number.",
+            [before @ .., b'0'] if input.get(offset).is_some_and(u8::is_ascii_digit) => {
+                match before
+                    .trim_ascii_end()
+                    .strip_suffix(b"-")
+                    .unwrap_or(before)
+                    .trim_ascii_end()
+                    .last()
+                {
+                    None => "The document root must not be followed by other values.",
+                    Some(b':') => "Missing a comma or '}' after an object member.",
+                    _ => "Missing a comma or ']' after an array element.",
+                }
+            }
+            _ => "Invalid value.",
+        };
+        (offset, message)
     } else {
         (
             offset,
@@ -766,9 +795,7 @@ fn decode_error_at(
                 "expected `,` or `]`" | "EOF while parsing a list" => {
                     "Missing a comma or ']' after an array element."
                 }
-                "expected value" | "expected ident" | "EOF while parsing a value" => {
-                    "Invalid value."
-                }
+                "expected value" | "expected ident" => "Invalid value.",
                 _ => description,
             },
         )

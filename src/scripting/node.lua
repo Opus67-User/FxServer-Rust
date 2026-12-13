@@ -138,6 +138,13 @@ local function arguments(event, ...)
     end
     return values, refs
 end
+local pending, stopped = {}, false
+local new, await = promise.new, Citizen.Await
+local function waitFor(ticket)
+    local result = new()
+    pending[ticket] = result
+    return await(result)
+end
 local function incoming(packet)
     local values = packet.values
     for _, pair in ipairs(packet.callbacks) do
@@ -146,6 +153,7 @@ local function incoming(packet)
             local data, refs = arguments(nil, ...)
             local reply = decode(dispatch(encode({{callback = id}, data, refs}), request))
             if reply.error then error(reply.error) end
+            if reply.ticket then return waitFor(reply.ticket) end
             return reply.value
         end
     end
@@ -269,8 +277,6 @@ for index, command in ipairs(startup.commands) do
         dispatch(encode({index, source, args, raw}), request)
     end, command[2])
 end
-local pending, stopped = {}, false
-local new, await = promise.new, Citizen.Await
 local function reference(value)
     return type(value) == "function" or type(value) == "table" and value.__cfx_functionReference ~= nil
 end
@@ -309,11 +315,6 @@ local function submit(name, args)
     local response = decode(dispatch(encode({name, args}), request))
     if response.error then error(response.error) end
     return response
-end
-local function waitFor(ticket)
-    local result = new()
-    pending[ticket] = result
-    return await(result)
 end
 local function runTransaction(ticket)
     local callback = transactions[ticket]

@@ -1,5 +1,5 @@
 use super::{Vector, arithmetic, vector};
-use mlua::{Error, Lua, MultiValue, Result, Value};
+use mlua::{Error, IntoLua, Lua, MultiValue, Result, Value};
 
 pub(super) fn scalar(value: Option<&Value>) -> Option<f64> {
     match value? {
@@ -139,7 +139,7 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
                 (21, 23) => arithmetic::rotate(arithmetic::inverse(b), a),
                 _ => return Err(argument_error("cross", 2, expected, &args)),
             };
-            lua.create_userdata(result).map(Value::UserData)
+            result.into_lua(lua)
         })?,
     )?;
     globals.raw_set(

@@ -1,0 +1,3 @@
+CHECK|delayed|42
+CHECK|again|4
+CHECK|DONE
