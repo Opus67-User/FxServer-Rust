@@ -60,3 +60,49 @@ python -B tools/rust_pair_benchmark.py tcp-reverse.json candidate.exe baseline.e
 ```
 
 [All ten workloads, controls and limitations](docs/resource-performance.md) · [Raw samples](docs/observations/2026-12-13/resources/)
+
+## HTTP and download stability
+
+Windows · AMD Ryzen 5 5500 · `3a35ea7` versus `d1da1a3`
+
+Across 240 paired downloads per fixture, the median fell from 62.95 to 50.78 ms for one 32 MiB file and from 54.79 to 51.60 ms for 128 files. Server CPU cycles fell 26.8% and 6.2%. The p95 times fell 8.9% and 11.4%, while median absolute deviation rose 6.9% and 5.2%. Across 360 parallel trials the four-file p95 fell 1.7%, with 0.5% more server cycles.
+
+Eight established connections delivered 7,940 vs 7,884 requests/s with p95 of 2.053 vs 2.038 ms. Throughput deviation fell 53.0%. The shorter standard keep-alive test lost 0.3% throughput at eight workers. Lua named and hashed native timings went from 0.809 to 0.774 ms and 0.906 to 0.900 ms. All 13 checksums matched. Several startup controls were slower. **The measurements do not establish zero regressions.**
+
+Use a separate target directory for each checkout. Build each checkout with `cargo build --release --locked` and save `target/release/fxserver-rust.exe` as `baseline.exe` and `shared.exe` respectively. Run the following PowerShell commands from the repository root with the updated tools from this report. Use separate ports on loopback and let the scripts run sequentially after compilation finishes.
+
+```powershell
+if ((Get-FileHash baseline.exe).Hash -eq (Get-FileHash shared.exe).Hash) { throw 'Identical builds' }
+python -B tools/http_stability.py shared-lua.json baseline.exe shared.exe --lua-control
+python -B tools/startup_stream_benchmark.py baseline.exe base-startup.json
+foreach ($order in 'forward','reverse') {
+    $bins = @('baseline.exe','shared.exe')
+    if ($order -eq 'reverse') { $bins = @('shared.exe','baseline.exe') }
+    python -B tools/http_stability.py "shared-$order-split.json" @bins
+    python -B tools/resource_performance.py "shared-$order-downloads.json" @bins --sustained
+    python -B tools/http_stability.py "shared-$order-parallel.json" @bins --downloads
+    python -B tools/rust_pair_benchmark.py "shared-$order-runtime.json" @bins
+    python -B tools/rust_pair_benchmark.py "shared-$order-tcp.json" @bins --tcp-control
+}
+python -B tools/startup_stream_benchmark.py shared.exe shared-after-startup.json
+python -B tools/resource_performance.py shared-warm-downloads.json baseline.exe shared.exe --downloads
+foreach ($order in 'forward','reverse') {
+    $bins = @('baseline.exe','shared.exe')
+    if ($order -eq 'reverse') { $bins = @('shared.exe','baseline.exe') }
+    python -B tools/http_stability.py "shared-$order-established.json" @bins --established
+}
+foreach ($i in 1..4) {
+    $bins = @('baseline.exe','shared.exe')
+    if ($i -in (2,3)) { $bins = @('shared.exe','baseline.exe') }
+    python -B tools/resource_performance.py "recheck-$i-downloads.json" @bins --sustained
+    python -B tools/http_stability.py "recheck-$i-parallel.json" @bins --downloads
+}
+foreach ($i in 1..12) {
+    $bins = @('baseline.exe','shared.exe')
+    if ($i % 2 -eq 0) { $bins = @('shared.exe','baseline.exe') }
+    python -B tools/http_stability.py "shared-tail-$i.json" @bins --downloads
+}
+python -B tools/http_stability.py shared-startup-split.json baseline.exe shared.exe --startup
+```
+
+[Latency, CPU cycles, variability and limitations](docs/http-stability.md) · [Raw trials](docs/observations/2026-12-13/http/preview8/)

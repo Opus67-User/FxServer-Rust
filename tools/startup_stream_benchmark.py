@@ -100,7 +100,7 @@ def download(connection, hashes):
     return elapsed * 1000
 
 
-def measure(binary, case, prepared):
+def measure(binary, case, prepared, *, phases=False):
     config, expected, hashes = prepared
     with ThreadPoolExecutor(max_workers=1) as pool:
         start = perf_counter()
@@ -114,12 +114,19 @@ def measure(binary, case, prepared):
                 raise RuntimeError(f"Unexpected discovery count {count}")
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
             try:
+                if phases:
+                    listening_ms = (perf_counter() - start) * 1000
+                    connection.connect()
+                    connected_ms = (perf_counter() - start) * 1000
                 status = request(connection, "GET", "/info.json")
                 ready = (perf_counter() - start) * 1000
                 actual = {name for name in json.loads(status)["resources"] if name.startswith("probe")}
                 if expected != actual:
                     raise RuntimeError(f"Unexpected started resources {actual}")
                 result = {"ready_ms": ready}
+                if phases:
+                    result.update(listening_ms=listening_ms, connect_ms=connected_ms - listening_ms,
+                                  request_ms=ready - connected_ms)
                 if hashes:
                     result["download_ms"] = download(connection, hashes)
                 return result
