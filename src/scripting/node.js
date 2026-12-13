@@ -523,6 +523,14 @@ async function main() {
     if (!library && (discover || Object.keys(sources).length)) {
         const loader = run('(' + commonJS.toString() + ')');
         const modulesByPath = new Map();
+        function hasAsyncGraph(module) {
+            if (typeof module.hasAsyncGraph === 'function') return module.hasAsyncGraph();
+            const wrap = Object.getOwnPropertySymbols(module).find(key => key.description === 'kWrap');
+            if (!wrap || typeof module[wrap].isGraphAsync !== 'function') {
+                throw Error('Cannot check the ES module graph');
+            }
+            return module[wrap].isGraphAsync();
+        }
         function evaluate(key, resolve) {
             const added = [];
             function load(path) {
@@ -540,7 +548,7 @@ async function main() {
             try {
                 const module = load(key);
                 if (module.status === 'unlinked') module.instantiate();
-                if (module.hasAsyncGraph?.()) return 'ERR_REQUIRE_ASYNC_MODULE';
+                if (hasAsyncGraph(module)) return 'ERR_REQUIRE_ASYNC_MODULE';
                 if (module.status === 'linked') module.evaluate({timeout: 500}).catch(() => {});
                 if (module.status !== 'evaluated') return 'ERR_MODULE_EVALUATION';
                 return module.namespace;

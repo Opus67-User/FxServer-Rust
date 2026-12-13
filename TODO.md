@@ -36,7 +36,7 @@ See the [completed comparisons](DONE.md#additional-server-contracts-from-the-sou
 ### Resource hosts, built-ins and persistence
 
 - [ ] Run complete ESX, QBCore, Qbox, ox and pma-voice resources on both servers with their real dependencies and clients. Verify signed character admission and simultaneous players after the [single-client checks](docs/runtime-verification.md#package-and-character-checks-on-2026-12-12). See the [integrated startup checks](docs/runtime-verification.md#integrated-runtime-follow-up). The [manifest and isolated startup probes](docs/framework-tests.md) cover selected Lua contracts only. [Transactions and framework results](docs/resource-host-comparison.md#sql-and-frameworks)
-- [ ] Match asynchronous module graph handling on Node 22 and verify event and export behavior with live clients after the [eight nested binary and callback checks](docs/resource-host-comparison.md#node-modules-and-callbacks).
+- [ ] Verify direct .mjs and .cjs manifest scripts and event and export behavior with live clients after the [seven Node 22 module graph checks and eight nested binary and callback checks](docs/resource-host-comparison.md#node-modules-and-callbacks).
 - [ ] Verify chat rendering and keyboard input after refresh on a real client following the [initial delivery check](docs/runtime-verification.md#node-and-chat-checks) and [trusted yarn and webpack startup integration](docs/resource-host-comparison.md#builders-and-chat). [Built-in resource evidence](docs/native-compatibility.md#bundled-system-resources)
 - [ ] Extend the [portable txAdmin integration](docs/txadmin.md#portable-windows-preview) beyond [verified child controls, resource reports, heartbeat and client delivery](docs/txadmin.md#preview-6-verification). Verify persistent moderation, authenticated menus, scheduled shutdown and more than one signed player. [Launcher and monitor sources](docs/native-compatibility.md#bundled-system-resources) [Monitor results](docs/resource-host-comparison.md#portable-txadmin)
 
@@ -65,7 +65,7 @@ The [dev integration](https://github.com/Pandatean/FxServer-Rust/commit/024582c)
 
 ## Native call bridge, console, and storage
 
-- [ ] Verify additional pointer and vector results beyond the [seven entity hashes](docs/native-compatibility.md#server-entity-hash-dispatch). Add hashes alongside the nine remaining named bindings. Evaluate the original client hashes associated with the pinned Lua aliases independently from the canonical server hashes. Seven object-returning hashes and the tested coordinate result forms have stock comparisons. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge) · [Entity coordinates](docs/onesync-lua-gameplay.md#entity-coordinates)
+- [ ] Verify additional pointer and vector results beyond the [seven entity hashes](docs/native-compatibility.md#server-entity-hash-dispatch). Add hashes alongside the nine remaining named bindings. Verify live effects separately after the [40 original client hash and pointer observations](docs/native-compatibility.md#original-client-hashes-and-pointer-outputs). Seven object-returning hashes and the tested coordinate result forms have stock comparisons. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge) · [Entity coordinates](docs/onesync-lua-gameplay.md#entity-coordinates)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 
 ## Client sessions and resource delivery
