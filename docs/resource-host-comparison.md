@@ -76,6 +76,13 @@ permission and missing optional table diagnostics. The probes do not
 establish complete framework behavior, signed character admission,
 concurrent players or audio delivery.
 
+On the fc10024 integration replay one Qbox startup produced only the
+first marker within ten seconds while the release build was running.
+The restart produced all nine. A fresh schema with a 30-second limit
+and another with the original ten-second limit after compilation both
+produced all nine on each start. The cause of the one short run is
+unconfirmed.
+
 ## Classic managed execution
 
 Rebuild the host and compatibility assembly using the [Windows instructions](mono-runtime.md).
@@ -181,6 +188,10 @@ webpack and build_demo in order. The first dependency installation
 needs registry access. On Rust use Node 22.23.3 from a writable server
 data directory before starting build_demo. Use the same reviewed
 system scripts and installed webpack dependencies as the stock run.
+In a separate cold run, start with an empty cache and a fresh copy
+of yarn and webpack without node_modules. The command installed both
+dependency sets and generated the same output.js as stock, with SHA-256
+`0048137e2df944c55cca02cad8ebb5e73c2412d2ca9991b05bc7b6c6fa3481ec`.
 
 ```powershell
 node "$repo\tools\build_resource.cjs" "$artifact\citizen\system_resources" "$PWD\resources\build_demo" webpack.config.js
