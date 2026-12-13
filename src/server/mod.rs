@@ -3,6 +3,8 @@ mod client_resources;
 mod discovery;
 mod endpoints;
 mod event_limits;
+#[cfg(windows)]
+pub(crate) mod fxdk;
 mod latent_events;
 mod listing;
 mod onesync;
@@ -58,6 +60,8 @@ pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
 }
 
 pub(super) async fn run(config: &ServerConfig) -> Result<()> {
+    #[cfg(windows)]
+    let sdk = fxdk::connect(config).await?;
     let state = StartupState::new(config);
     let listing = listing::Listing::configured(&state);
     let onesync_settings = config.onesync_settings();
@@ -195,6 +199,10 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     }
 
     let (command_tx, commands) = read_resource_console()?;
+    #[cfg(windows)]
+    if let Some(sdk) = sdk {
+        fxdk::launch(sdk, command_tx.clone()).await?;
+    }
     let discovery = discovery.with_console(command_tx.clone(), state.clone());
     let (output_tx, output_rx) = mpsc::channel(32);
     let game_shutdown = shutdown.subscribe();

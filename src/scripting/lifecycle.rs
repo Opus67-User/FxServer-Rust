@@ -342,6 +342,12 @@ impl ScriptRuntime {
             tokio::select! {
                 command = commands.recv(), if console_open => {
                     match command {
+                        #[cfg(windows)]
+                        Some(CommandRequest::Fxdk(control)) => {
+                            self.lifecycle.reset_budgets();
+                            self.control_sdk(control);
+                            self.apply_commands(config, true);
+                        }
                         Some(CommandRequest::Terminal(line)) => self.console_line(config, &line),
                         Some(CommandRequest::Rcon(line, reply)) => {
                             let admin = Rc::clone(&self.registry.admin);
@@ -512,6 +518,42 @@ impl ScriptRuntime {
                 }
             }
         }
+    }
+
+    #[cfg(windows)]
+    fn control_sdk(&self, control: crate::server::fxdk::Control) {
+        use crate::server::fxdk::{Action, Transition};
+        let name = &control.name;
+        let mut result = Transition::default();
+        if let Some(resource) = self.registry.exact(name) {
+            let running = || resource.status.state.get() == ResourceState::Started;
+            let was_running = running();
+            if matches!(control.action, Action::Stop | Action::Restart) {
+                if let Err(error) = self.lifecycle.stop_one(name) {
+                    eprintln!("FxDK could not stop {name:?}: {error:#}");
+                }
+                result.stopped = was_running && !running();
+            }
+            if matches!(control.action, Action::Start | Action::Restart) {
+                let before = running();
+                if let Err(error) = self.lifecycle.start_one(name, 0) {
+                    eprintln!("FxDK could not start {name:?}: {error:#}");
+                }
+                result.started = !before && running();
+            }
+            result.success = match control.action {
+                Action::Load(ref path) => {
+                    resource.definition.root.canonicalize().is_ok_and(|root| {
+                        root.to_string_lossy()
+                            .trim_start_matches(r"\\?\")
+                            .eq_ignore_ascii_case(path)
+                    })
+                }
+                Action::Stop => !running(),
+                Action::Start | Action::Restart => running(),
+            };
+        }
+        let _ = control.reply.send(result);
     }
 
     fn console_line(&mut self, config: &ServerConfig, line: &str) {
