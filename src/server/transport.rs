@@ -4159,6 +4159,13 @@ end)
 
     #[tokio::test]
     async fn applies_admitted_v2_state_bag_writes_through_lua_and_replicates_them() -> Result<()> {
+        for big in [false, true] {
+            check_player_bag_delivery(big).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_player_bag_delivery(big: bool) -> Result<()> {
         use crate::{
             config::{ServerConfig, StartupState},
             resources::ResourceCatalog,
@@ -4214,6 +4221,10 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
             Some(world.clone()),
         )?;
         let mut onesync = OneSync::for_test(1);
+        if big {
+            onesync.enable_big_for_test();
+        }
+        let source_slot = if big { 2048_u16 } else { 128 };
         onesync.set_script_world(world.clone());
         let transport = tokio::spawn(
             Transport::new(sessions)
@@ -4257,7 +4268,7 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
             let (event, bag_payload) = next_probe_event(&mut client).await;
             assert_eq!(event, b"probe:bag");
             assert_eq!(bag_payload, payload);
-            let fields: (String, String, String, u8, bool, Option<String>) =
+            let fields: (String, String, String, u16, bool, Option<String>) =
                 rmp_serde::from_slice(&payload)?;
             assert_eq!(
                 fields,
@@ -4265,18 +4276,27 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
                     "player:1".into(),
                     "key".into(),
                     "a\0b".into(),
-                    128,
+                    source_slot,
                     true,
                     None
                 )
             );
-            let (channel, packet) =
-                next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
-            assert_eq!(channel, DATA_CHANNEL);
-            assert_eq!(
-                read_message(packet.data()).unwrap().1,
-                b"\x00\x09player:1\0\x00\x04key\0\xc4\x03a\0b"
-            );
+            if big {
+                let (channel, packet) =
+                    next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
+                assert_eq!(channel, DATA_CHANNEL);
+                assert_eq!(
+                    read_message(packet.data()).unwrap().1,
+                    b"\x00\x09player:1\0\x00\x04key\0\xc4\x03a\0b"
+                );
+            } else {
+                let update = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY));
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(150), update)
+                        .await
+                        .is_err()
+                );
+            }
             assert_eq!(world.state_bag_value(b"global", b"key"), None);
             assert_eq!(world.state_bag_value(b"player:2", b"key"), None);
 
@@ -4290,7 +4310,7 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
             let (event, bag_payload) = next_probe_event(&mut client).await;
             assert_eq!(event, b"probe:bag");
             assert_eq!(bag_payload, payload);
-            let fields: (String, String, Option<String>, u8, bool, String) =
+            let fields: (String, String, Option<String>, u16, bool, String) =
                 rmp_serde::from_slice(&payload)?;
             assert_eq!(
                 fields,
@@ -4298,16 +4318,26 @@ AddStateBagChangeHandler(nil, "player:1", report("bag"))
                     "player:1".into(),
                     "key".into(),
                     None,
-                    128,
+                    source_slot,
                     true,
                     "a\0b".into()
                 )
             );
-            let (_, packet) = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
-            assert_eq!(
-                read_message(packet.data()).unwrap().1,
-                b"\x00\x09player:1\0\x00\x04key\0\xc0"
-            );
+            if big {
+                let (_, packet) =
+                    next_kind(&mut client, packet_type(state_bag_ingress::LEGACY)).await;
+                assert_eq!(
+                    read_message(packet.data()).unwrap().1,
+                    b"\x00\x09player:1\0\x00\x04key\0\xc0"
+                );
+            } else {
+                let update = next_kind(&mut client, packet_type(state_bag_ingress::LEGACY));
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(150), update)
+                        .await
+                        .is_err()
+                );
+            }
             Ok::<(), anyhow::Error>(())
         };
         tokio::select! {
