@@ -134,6 +134,15 @@ RegisterNetEvent('cloneTypes:makeTrain', function()
     TriggerServerEvent('cloneTypes:train', ids[1], ids[2])
 end)
 
+RegisterNetEvent('cloneTypes:takeTrain', function(id)
+    waitUntil(function()
+        local entity = entityFor(id)
+        if entity == 0 then return false end
+        if enabled(NetworkHasControlOfEntity(entity)) then return true end
+        NetworkRequestControlOfEntity(entity)
+    end, 2500)
+end)
+
 RegisterNetEvent('cloneTypes:inspectTrain', function(firstId, secondId, removed)
     local observed = waitUntil(function()
         local first = entityFor(firstId)

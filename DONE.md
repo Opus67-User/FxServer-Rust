@@ -12,6 +12,10 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 - [x] Compare first build, cached restart, failure, repair and client packages using stock yarn and webpack and a trusted external Rust prebuild step. Check chat selection and UI file access after refresh and restart. [Build and chat results](docs/resource-host-comparison.md#builders-and-chat)
 - [x] Compare no-CFG dashboard startup and exercise restored warnings, ban targeting and shutdown admission in the portable monitor. [Monitor results](docs/resource-host-comparison.md#portable-txadmin)
 
+## OneSync blip lifecycle
+
+- [x] Remove server-created markers across repeated calls and client reconnects using local handles keyed by the server token. [Two-player observations](docs/onesync-transform-rpc.md#repeated-blip-removal-after-reconnect)
+
 ## Windows release preview
 
 - [x] Package a prebuilt local server and verify txAdmin 8.1.2 launch, heartbeat, HTTP status and one real client. [Setup and test scope](docs/txadmin.md#portable-windows-preview)
@@ -53,7 +57,7 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 | Rust behavior | Local regression evidence |
 | --- | --- |
-| Two live Rust clients verified default event overflow and the state bag override. | [200 callbacks from the 540-event burst](docs/latent-resource-events.md#live-queue-retest) and [10 of 100 state writes](docs/onesync-lua-gameplay.md#live-state-bag-limit-override) |
+| Two live Rust clients verified default event overflow and the state bag override. | [200 callbacks from the 540-event burst](docs/latent-resource-events.md#live-queue-retest) and [historical state write count and corrected behavior](docs/onesync-lua-gameplay.md#live-state-bag-limit-override) |
 | Two live GTA V Legacy 3889 clients received virtual slot 128, observed each other and verified isolation and state after reentry. | [Rust results](docs/onesync-wire.md#live-rust-virtual-slot-check) and [stock mode evidence](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison) |
 | OneSync supports selectable positive acknowledgments for local replication. | [ARQ wire tests](docs/onesync-wire.md#local-arq-recovery) cover mode changes, retries, old reports and scope stability. [Acknowledgment evidence](docs/onesync-wire.md#local-nak-recovery) |
 | Local OneSync big mode assigns and reuses virtual slots per observer across distance and bucket transitions. | [Loopback admission and simulated replication](docs/onesync-wire.md#local-virtual-player-slots) cover 1,000 peers and 1,000 simulated players separately. [Mode evidence](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison) · [Admission reply](src/server/client.rs) |
@@ -228,6 +232,11 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 - [x] Support per-resource file server selection and invalidation on configuration changes. Six authenticated client configuration records matched after adding and removing live `fileserver` mappings. [File server comparison](docs/native-compatibility.md#per-resource-file-servers)
 
 ## Network events and OneSync
+
+- [x] Compare fixed-slot player bag initial and live values, startup burst limits and a late rate override against Windows 38781 with two GTA V Legacy clients. [Fixed slots](docs/onesync-lua-gameplay.md#fixed-slot-player-bag-visibility) and [Infinity](docs/onesync-lua-gameplay.md#live-state-bag-limit-override)
+- [x] Track the two additional used object IDs on stock after the four lockdown attempts and bucket changes. Compare vehicle lifetimes before attributing the difference to ID accounting. [Rectangle and object counts](docs/server-audit-comparisons.md#rectangle-and-object-counts) [Bucket return evidence](docs/onesync-control.md#returning-to-a-routing-bucket)
+
+- [x] Preserve the owner notification after early sync. Compare repeated object control, four admitted peers, stale transfer attempts and linked train disconnects. [Handoff evidence](docs/onesync-control.md#handoff-under-repeated-control-requests)
 
 - [x] Compare live creates, updates and removals with stock in [ARQ](docs/onesync-wire.md#local-arq-recovery) and NAK modes under the same loss schedule and verify the surviving client's entity state. [Acknowledgment evidence](docs/onesync-wire.md#local-nak-recovery) [Paired evidence](docs/onesync-control.md)
 - [x] Compare attachment-relative colshape positions and enter/leave events on moving attached entities, then repeat after detach and deletion. [Colshape observations](docs/native-compatibility.md#live-colshape-events) [Paired evidence](docs/onesync-control.md)

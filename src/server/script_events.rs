@@ -230,7 +230,7 @@ pub(crate) struct BlipRpc {
 pub(crate) enum BlipOperation {
     Area([i32; 5]),
     Coordinate([i32; 3]),
-    Entity(u32),
+    Entity { context: u32, handle: i32 },
     Radius([i32; 4]),
     Sprite(i32),
     Remove,
@@ -241,7 +241,7 @@ impl BlipRpc {
         let hash: u64 = match self.operation {
             BlipOperation::Area(_) => 0xce5d_0e5e_315d_b238,
             BlipOperation::Coordinate(_) => 0x5a03_9bb0_bca6_04b6,
-            BlipOperation::Entity(_) => 0x5cde_92c7_02a8_fce7,
+            BlipOperation::Entity { .. } => 0x5cde_92c7_02a8_fce7,
             BlipOperation::Radius(_) => 0x4681_8d79_b1f7_499a,
             BlipOperation::Sprite(_) => 0xdf73_5600_a469_6daf,
             BlipOperation::Remove => 0x86a6_5257_0e5f_25dd,
@@ -255,8 +255,8 @@ impl BlipRpc {
             BlipOperation::Coordinate(values) => values,
             BlipOperation::Radius(values) => values,
             BlipOperation::Sprite(value) => std::slice::from_ref(value),
-            BlipOperation::Entity(value) => {
-                data.extend(value.to_le_bytes());
+            BlipOperation::Entity { context, .. } => {
+                data.extend(context.to_le_bytes());
                 &[]
             }
             BlipOperation::Remove => &[],
@@ -769,13 +769,15 @@ pub(super) struct EventBudget {
     bytes: Bucket,
 }
 
-impl EventBudget {
-    pub(super) fn consume(
-        &mut self,
-        now: Instant,
-        length: Option<usize>,
-        state: Option<&StartupState>,
-    ) -> ResourceEventDecision {
+#[derive(Clone, Copy)]
+pub(super) struct EventLimits {
+    count: Limit,
+    flood: Limit,
+    size: Limit,
+}
+
+impl EventLimits {
+    pub(super) fn read(state: Option<&StartupState>) -> Self {
         let limit = |default: Limit, rate: &[u8], burst: &[u8]| {
             state.map_or(default, |state| default.with_convars(state, rate, burst))
         };
@@ -784,27 +786,38 @@ impl EventBudget {
             b"ratelimiter_netevent_rate",
             b"ratelimiter_netevent_burst",
         );
-        if !self.events.consume(count, 1.0, now) {
-            let flood = limit(
-                EVENT_FLOOD,
-                b"ratelimiter_neteventflood_rate",
-                b"ratelimiter_neteventflood_burst",
-            );
-            return if self.overflow.consume(flood, 1.0, now) {
+        let flood = limit(
+            EVENT_FLOOD,
+            b"ratelimiter_neteventflood_rate",
+            b"ratelimiter_neteventflood_burst",
+        );
+        let size = limit(
+            EVENT_SIZE,
+            b"ratelimiter_neteventsize_rate",
+            b"ratelimiter_neteventsize_burst",
+        );
+        Self { count, flood, size }
+    }
+}
+
+impl EventBudget {
+    pub(super) fn consume(
+        &mut self,
+        now: Instant,
+        length: Option<usize>,
+        limits: EventLimits,
+    ) -> ResourceEventDecision {
+        if !self.events.consume(limits.count, 1.0, now) {
+            return if self.overflow.consume(limits.flood, 1.0, now) {
                 ResourceEventDecision::Throttle
             } else {
                 ResourceEventDecision::Flood
             };
         }
-        if let Some(length) = length {
-            let size = limit(
-                EVENT_SIZE,
-                b"ratelimiter_neteventsize_rate",
-                b"ratelimiter_neteventsize_burst",
-            );
-            if !self.bytes.consume(size, length as f64, now) {
-                return ResourceEventDecision::ByteLimit;
-            }
+        if let Some(length) = length
+            && !self.bytes.consume(limits.size, length as f64, now)
+        {
+            return ResourceEventDecision::ByteLimit;
         }
         ResourceEventDecision::Accept
     }
@@ -821,69 +834,79 @@ mod tests {
         let mut settings = StartupState::write(&state);
         settings.set_convar(b"rateLimiter_netEventSize_burst", b"8");
         settings.set_convar(b"rateLimiter_netEventSize_rate", b"2");
+        let limits = EventLimits::read(Some(&settings));
         let mut budget = EventBudget::default();
         let now = Instant::now();
         assert_eq!(
-            budget.consume(now, Some(8), Some(&settings)),
+            budget.consume(now, Some(8), limits),
             ResourceEventDecision::Accept
         );
         assert_eq!(
-            budget.consume(now, None, Some(&settings)),
+            budget.consume(now, None, limits),
             ResourceEventDecision::Accept
         );
         assert_eq!(
-            budget.consume(now + Duration::from_millis(499), Some(1), Some(&settings)),
+            budget.consume(now + Duration::from_millis(499), Some(1), limits),
             ResourceEventDecision::ByteLimit
         );
         assert_eq!(
-            budget.consume(now + Duration::from_millis(500), Some(1), Some(&settings)),
+            budget.consume(now + Duration::from_millis(500), Some(1), limits),
             ResourceEventDecision::Accept
         );
         settings.set_convar(b"rateLimiter_netEventSize_burst", b"1");
         assert_eq!(
-            budget.consume(now + Duration::from_secs(2), Some(2), Some(&settings)),
+            budget.consume(now + Duration::from_secs(2), Some(2), limits),
+            ResourceEventDecision::Accept
+        );
+        assert_eq!(
+            budget.consume(
+                now + Duration::from_secs(2),
+                Some(2),
+                EventLimits::read(Some(&settings))
+            ),
             ResourceEventDecision::ByteLimit
         );
     }
 
     #[test]
     fn distinguishes_resource_event_throttling_flood_and_size_rejection() {
+        let limits = EventLimits::read(None);
         let mut budget = EventBudget::default();
         let now = Instant::now();
         for _ in 0..200 {
             assert_eq!(
-                budget.consume(now, Some(4), None),
+                budget.consume(now, Some(4), limits),
                 ResourceEventDecision::Accept
             );
         }
         for _ in 0..300 {
             assert_eq!(
-                budget.consume(now, Some(4), None),
+                budget.consume(now, Some(4), limits),
                 ResourceEventDecision::Throttle
             );
         }
         assert_eq!(
-            budget.consume(now, Some(4), None),
+            budget.consume(now, Some(4), limits),
             ResourceEventDecision::Flood
         );
         let refill = now + Duration::from_secs(1);
         assert_eq!(
-            budget.consume(refill, Some(4), None),
+            budget.consume(refill, Some(4), limits),
             ResourceEventDecision::Accept
         );
 
         let mut budget = EventBudget::default();
         let now = Instant::now();
         assert_eq!(
-            budget.consume(now, Some(MAX_EVENT_PAYLOAD), None),
+            budget.consume(now, Some(MAX_EVENT_PAYLOAD), limits),
             ResourceEventDecision::Accept
         );
         assert_eq!(
-            budget.consume(now, Some(4), None),
+            budget.consume(now, Some(4), limits),
             ResourceEventDecision::ByteLimit
         );
         assert_eq!(
-            budget.consume(now + Duration::from_secs(1), Some(4), None),
+            budget.consume(now + Duration::from_secs(1), Some(4), limits),
             ResourceEventDecision::Accept
         );
     }

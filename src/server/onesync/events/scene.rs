@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use super::BitReader;
+use super::{BitReader, signed_float, unsigned_float};
 
 pub(super) const REQUEST: &str = "NETWORK_REQUEST_SYNCED_SCENE_EVENT";
 pub(super) const START: &str = "NETWORK_START_SYNCED_SCENE_EVENT";
@@ -271,21 +271,6 @@ fn read_slots<T>(
         }
     }
     Some(entries)
-}
-
-fn unsigned_float(bits: &mut BitReader<'_>, width: usize, scale: f32) -> Option<f32> {
-    let value = bits.read(width)? as f32;
-    Some((value / ((1_u32 << width) - 1) as f32) * scale)
-}
-
-fn signed_float(bits: &mut BitReader<'_>, width: usize, scale: f32) -> Option<f32> {
-    let negative = bits.read(1)? != 0;
-    let value = unsigned_float(bits, width - 1, scale)?;
-    Some(if negative && value != 0.0 {
-        -value
-    } else {
-        value
-    })
 }
 
 fn default_float(bits: &mut BitReader<'_>, width: usize, scale: f32) -> Option<f32> {

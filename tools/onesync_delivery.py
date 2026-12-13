@@ -14,9 +14,13 @@ SCENARIOS = {
         "onesync_network_events",
         ["NETWORK-PROBE|rate-accepted|10"],
     ),
+    "state-fixed": (
+        "onesync_bag_scope",
+        ["OBS|count|10"],
+    ),
     "state-soft": (
         "onesync-state-bags",
-        ["STATE-BAG-PROBE|rate-accepted|100|10"],
+        ["STATE-BAG-PROBE|rate-accepted|100|100"],
     ),
 }
 

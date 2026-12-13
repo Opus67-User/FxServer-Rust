@@ -205,6 +205,9 @@ impl OneSync {
     }
 
     pub(super) fn remove_peer(&mut self, player: u16) {
+        if let Some(slot) = self.replication.player_slot(player) {
+            self.arrays.remove_player(player, slot);
+        }
         let transfers = self.replication.remove_peer(player);
         self.replication.names.remove(&player);
         let mut objects = self.objects.lock().expect("OneSync object ID lock");
@@ -213,16 +216,17 @@ impl OneSync {
         }
         objects.remove_player(player);
         drop(objects);
-        self.arrays.remove_player(player);
         if let Some(population) = &mut self.population {
             population.remove(player);
         }
     }
 
     pub(super) fn receive_array_update(&mut self, player: u16, body: &[u8]) {
-        if let Some(bucket) = self.replication.player_bucket(player) {
+        if let Some(bucket) = self.replication.player_bucket(player)
+            && let Some(slot) = self.replication.player_slot(player)
+        {
             self.arrays
-                .receive(player, bucket, control::clock_millis(), body);
+                .receive(player, slot, bucket, control::clock_millis(), body);
         }
     }
 
@@ -236,8 +240,9 @@ impl OneSync {
     pub(super) fn send_array_updates(&mut self, player: u16, send: impl FnMut(&[u8]) -> bool) {
         if self.arrays.has_elements()
             && let Some(bucket) = self.replication.player_bucket(player)
+            && let Some(slot) = self.replication.player_slot(player)
         {
-            self.arrays.send(player, bucket, send);
+            self.arrays.send(slot, bucket, send);
         }
     }
 
@@ -276,8 +281,15 @@ impl OneSync {
         codec::encode_acks(batch.frame, &batch.acks, self.extended_ids)
     }
 
-    pub(super) fn read_game_event<'a>(&self, body: &'a [u8]) -> Option<GameEvent<'a>> {
-        GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)
+    pub(super) fn read_game_event<'a>(&self, sender: u16, body: &'a [u8]) -> Option<GameEvent<'a>> {
+        let mut event = GameEvent::read(body, codec::id_width(self.extended_ids), self.game_build)?;
+        event.resolve_targets(|id| {
+            if !self.game_event_in_scope(sender, id) {
+                return None;
+            }
+            self.replication.player_entity_id(id)
+        });
+        Some(event)
     }
 
     pub(super) fn allows_scene_event(&mut self, sender: u16, event: &GameEvent<'_>) -> bool {

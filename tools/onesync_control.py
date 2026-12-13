@@ -9,6 +9,11 @@ FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
 SCENARIOS = {
     "legacy": ("onesync_control_live", ("PROBE", "LIVE")),
     "big": ("onesync_control_live", ("PROBE", "LIVE")),
+    "lifetimes": ("audit_onesync", ("OBS", "AUDIT")),
+    "lifetimes-big": ("audit_onesync", ("OBS", "AUDIT")),
+    "group": ("onesync_owner_group", ("CHECK",)),
+    "train": ("onesync_clone_types_live", ("CHECK",)),
+    "handoff": ("onesync_handoff_live", ("CHECK",)),
     "attachment": ("onesync_attach_live", ("CHECK",)),
     "removal": ("onesync_removal", ("CHECK",)),
     "hashes": ("native_bridge_entities", ("ENTITY-HASH",)),
@@ -20,6 +25,8 @@ MARKERS = {"PROBE|primary", "PROBE|disconnect", "PROBE|done", "CHECK|done"}
 def capture(path, scenario, reference=False):
     _, markers = SCENARIOS[scenario]
     pattern = re.compile(r"\b(?:" + "|".join(markers) + r")\|.*")
+    if scenario in ("lifetimes", "lifetimes-big"):
+        pattern = re.compile(r"\b(?:OBS\||AUDIT\||GLOBAL: \d+/\d+ object IDs used/sent).*")
     streams = defaultdict(list)
     for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = re.sub(r"\x1b\[[0-9;]*m|\^[0-9]", "", line)
@@ -38,12 +45,48 @@ def capture(path, scenario, reference=False):
     return dict(streams)
 
 
+def handoff_errors(path):
+    received = set()
+    generations = {}
+    last_sequence = 0
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        if "TRACE|sample|" not in line:
+            continue
+        line = re.sub(r"\x1b\[[0-9;]*m|\^[0-9]", "", line)
+        fields = line.split("TRACE|sample|", 1)[1].strip().split("|")
+        if len(fields) != 9:
+            yield f"malformed sample {fields}"
+            continue
+        step, seq, _, peer, _, generation, state, x, owner = fields
+        if not seq.isdecimal() or not 1 <= int(seq) <= 32 or peer not in ("1", "2"):
+            yield f"unexpected sample {fields}"
+            continue
+        sequence = int(seq)
+        turn = (sequence + 1) // 2
+        expected = "1" if turn % 2 else "2"
+        if (sequence, peer) in received or sequence < last_sequence:
+            yield f"repeated or reordered sample {sequence} from {peer}"
+        last_sequence = sequence
+        received.add((sequence, peer))
+        if (step != str(turn) or owner != expected or state != f"{int(peer == expected)}/{expected}"
+                or x != ("212" if expected == "1" else "202")
+                or generations.setdefault((turn, peer), generation) != generation):
+            yield f"unstable handoff {turn} from {peer}: {fields}"
+    if len(received) != 64:
+        yield f"expected 64 distinct client samples, got {len(received)}"
+
+
 def compare(path, scenario):
     fixture, _ = SCENARIOS[scenario]
-    expected = capture(FIXTURES / fixture / "stock-38781.txt", scenario, True)
+    reference = {
+        "train": "train-stock-38781.txt",
+        "lifetimes": "lifetimes-stock-38781.txt",
+        "lifetimes-big": "lifetimes-big-stock-38781.txt",
+    }.get(scenario, "stock-38781.txt")
+    expected = capture(FIXTURES / fixture / reference, scenario, True)
     observed = capture(path, scenario)
-    count = sum(row not in MARKERS for rows in expected.values() for row in rows)
-    differences = []
+    count = sum(row not in MARKERS and row != "AUDIT|done" for rows in expected.values() for row in rows)
+    differences = list(handoff_errors(path)) if scenario == "handoff" else []
     for channel in sorted(expected.keys() | observed.keys()):
         differences.extend(unified_diff(
             expected.get(channel, []), observed.get(channel, []),

@@ -12,6 +12,7 @@ from itertools import zip_longest
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 CASES = (
+    ("rpc_inventory", "rpc_inventory", "RPC_INVENTORY", "drives_rpc_inventory_comparison"),
     ("onesync-entity-creation", "entity_create_probe", "ENTITY_CREATION", "drives_entity_creation_comparison_peer"),
     ("onesync-entity-release", "release_probe", "ENTITY_RELEASE", "drives_entity_release_comparison_peer"),
     ("entity-attachment-query", "entity_attachment_probe", "ENTITY_ATTACHMENT", "drives_entity_attachment_comparison_peer"),
@@ -53,7 +54,7 @@ def address(server, log):
     raise RuntimeError(log.read_text(errors="replace")[-1200:] or "server startup timed out")
 
 
-def run_case(binary, tests, dictionary, case, width, root, arq):
+def run_case(binary, tests, dictionary, case, width, root, arq, build=3889):
     fixture, name, variable, driver = case
     source = FIXTURES / fixture
     reference = "expected.log" if variable == "ENTITY_CREATION" else "stock.log"
@@ -70,7 +71,7 @@ onesync_dictionary = "dict.bin"
 start_resources = ["{name}"]
 [convars]
 onesync_automaticResend = "{str(arq).lower()}"
-sv_enforceGameBuild = "3889"
+sv_enforceGameBuild = "{build}"
 sv_defaultGameBuild = ""
 sv_replaceExeToSwitchBuilds = "true"
 """, encoding="utf-8")
@@ -81,6 +82,8 @@ sv_replaceExeToSwitchBuilds = "true"
     ) as server:
         try:
             endpoint = address(server, log)
+            if variable == "RPC_INVENTORY":
+                environment["FX_RPC_INVENTORY_BUILD"] = str(build)
             if variable == "GAME_EVENT_POLICY":
                 environment["FX_GAME_EVENT_POLICY_ARQ"] = str(int(arq))
                 for verb in ("block", "unblock"):
@@ -95,22 +98,22 @@ sv_replaceExeToSwitchBuilds = "true"
                 raise RuntimeError(peer.stdout[-1000:] + log.read_text(errors="replace")[-500:])
         finally:
             server.terminate()
-    trace = peer.stdout if variable in ("ARRAY", "GAME_EVENT_POLICY") else log.read_text(encoding="utf-8")
+    trace = peer.stdout if variable in ("ARRAY", "GAME_EVENT_POLICY", "RPC_INVENTORY") else log.read_text(encoding="utf-8")
     actual = [line[line.index(marker):] for line in trace.splitlines() if marker in line]
-    if variable == "ENTITY_RELEASE":
-        pending = [
-            "ENTITY-RELEASE|pending.named|boolean=false",
-            "ENTITY-RELEASE|pending.hash|boolean=false",
-            "ENTITY-RELEASE|pending.int|number=0",
-        ]
-        if actual[6:9] != pending:
-            raise RuntimeError(f"unexpected Rust deletion timing {actual[6:9]!r}")
-        print(f"Deletion timing at {width} bits, Rust {actual[6:9]}, saved capture {expected[6:9]}")
-        del expected[6:9], actual[6:9]
+    differences = 0
     for index, (want, got) in enumerate(zip_longest(expected, actual), 1):
+        if variable == "RPC_INVENTORY" and want and "|RemoveBlip|" in want:
+            if not want.endswith("|ffffffff") or got != want[:-8] + "02000000":
+                raise RuntimeError(f"unexpected RemoveBlip comparison {want!r}, {got!r}")
+            differences += 1
+            continue
         if want != got:
             raise RuntimeError(f"line {index} expected {want!r}, got {got!r}")
-    return len(actual)
+    if variable == "RPC_INVENTORY":
+        if len(actual) != 156 or differences != 2:
+            raise RuntimeError("expected named and hash coverage of all 78 RPC entries")
+        print(f"RPC {width} bits: 2 intentional RemoveBlip differences verified")
+    return len(actual) - differences
 
 
 def main():
@@ -118,7 +121,15 @@ def main():
     parser.add_argument("dictionary", type=Path)
     parser.add_argument("--arq", action="store_true", help="Enable positive acknowledgments on the Rust server")
     parser.add_argument("--case", choices=[case[0] for case in CASES], action="append")
+    parser.add_argument("--rpc-build", type=int, action="append",
+                        help="Replay rpc_inventory for this GTA build (repeatable)")
     args = parser.parse_args()
+    if args.rpc_build:
+        if args.case and args.case != ["rpc_inventory"]:
+            parser.error("--rpc-build requires the rpc_inventory case alone")
+        if any(not 0 < build <= 65535 for build in args.rpc_build):
+            parser.error("--rpc-build needs a positive 16-bit build number")
+        args.case = ["rpc_inventory"]
     if not args.dictionary.is_file():
         parser.error("provide the raw GTA V clone dictionary file")
     binary = executable("build")
@@ -127,15 +138,18 @@ def main():
     for case in CASES:
         if args.case and case[0] not in args.case:
             continue
-        for width in (13, 16):
-            try:
-                with tempfile.TemporaryDirectory() as directory:
-                    count = run_case(binary, tests, args.dictionary, case, width, Path(directory), args.arq)
-                print(case[0], width, count, "matched", flush=True)
-                total += count
-            except (RuntimeError, subprocess.TimeoutExpired) as error:
-                print(case[0], width, error, flush=True)
-                failures += 1
+        for build in args.rpc_build or [3889]:
+            if args.rpc_build:
+                print("RPC build", build, flush=True)
+            for width in (13, 16):
+                try:
+                    with tempfile.TemporaryDirectory() as directory:
+                        count = run_case(binary, tests, args.dictionary, case, width, Path(directory), args.arq, build)
+                    print(case[0], width, count, "matched", flush=True)
+                    total += count
+                except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    print(case[0], width, error, flush=True)
+                    failures += 1
     print(f"{total} matching records in successful runs, {failures} failed runs")
     return int(bool(failures))
 

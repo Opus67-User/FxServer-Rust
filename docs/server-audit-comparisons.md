@@ -121,6 +121,10 @@ assigned bucket after 1.8 seconds. All four decisions matched.
 
 ### Rectangle and object counts
 
+A [follow-up with per-bucket lifetime tracking](onesync-control.md#returning-to-a-routing-bucket)
+identified the two vehicles and verified matching 8/64 and 5/64 counts
+after owner culling was corrected. The original measurements follow.
+
 Issue `onesync_showObjectIds` before connecting. Both servers now report
 `GLOBAL: 0/0 object IDs used/sent (-nan percent)`. After HTTP admission
 and before ENet join both also print the client's 0/0 line. Rust previously

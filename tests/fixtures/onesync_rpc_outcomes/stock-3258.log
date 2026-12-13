@@ -1,0 +1,11 @@
+CHECK|build|3258|3258|3258
+CHECK|baseline|down|down
+CHECK|hands|raised|raised
+CHECK|lowered|down|down
+CHECK|idle|equipped,idle|equipped,idle
+CHECK|coord|equipped,fired|equipped,fired
+CHECK|entity|equipped,fired|equipped,fired
+CHECK|combat|equipped,fired|equipped,fired
+CHECK|passenger|seated|seated
+CHECK|drive|equipped,idle,seated,still|equipped,idle,seated,still
+CHECK|done

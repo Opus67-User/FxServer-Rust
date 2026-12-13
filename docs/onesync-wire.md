@@ -95,7 +95,17 @@ The extended mode widens the clone and acknowledgment object ID fields,
 the length fields in client sync-tree nodes, embedded standing and
 occupied-vehicle references, and object IDs in request-control and
 vehicle-component control events. It also widens the pinned 13-bit
-fields in the replicated health and vehicle-state decoders. Client IDs in clone records are always
+fields in the replicated health and vehicle-state decoders and the
+maximum health field in server ped creation. A 13-bit maximum in an
+extended creation shifted the following fields. In a two-client test
+five server peds initially received owners, returned positions near
+(0, 0, 0) on the first update and lost ownership. Encoding 200 in 16
+bits restored the ped on both clients in the
+[gameplay comparison](onesync-transform-rpc.md#additional-two-client-effects-on-build-3889).
+The fixed-slot creation still encodes 200 in 13 bits. The regression
+test reads through the following flags in both formats.
+
+Client IDs in clone records are always
 16 bits. Clone payload byte lengths stay 12 bits. Server-issued grants
 use the existing little-endian range layout. The transport and script
 world share the same allocator. Client grants start from the low end
@@ -243,15 +253,35 @@ compares ordered marker lines with the checked-in reference. The game
 event fixture receives only the two administrative command grants it
 needs. Registration and listing tokens are excluded from the child
 environment. The runner exits unsuccessfully on a peer failure, timeout,
-missing or extra record, or changed value.
+missing or extra record, or unexpected value. The
+[RPC inventory](onesync-transform-rpc.md#full-rpc-inventory-comparison)
+verifies both intentional RemoveBlip differences separately at each width.
+Use `--case rpc_inventory` to run the named and hash calls alone.
+
+The subsequent [13 additional game event cases](onesync-game-events.md#gta-v-events-on-build-3889)
+bring the total to 1,474 matched rows in each acknowledgment mode
+on Windows with both ID widths. Both modes also checked the same four
+intentional native RemoveBlip differences. The ENet driver exercises
+the native fallback. The [client resource comparison](onesync-transform-rpc.md#repeated-blip-removal-after-reconnect)
+runs separately in GTA.
+
+On 2026-12-13 Windows NAK and ARQ each matched 1,448 rows over both
+ID widths. Each mode also verified four intentional RemoveBlip differences.
+Compared with the 984-row run, each width adds 78 V2 game event rows
+and 154 matching RPC rows. During concurrent release compilation and GTA
+loading one earlier ARQ scan stopped before all RPC packets arrived.
+The inventory driver now waits for 76 packet bodies and 78 Lua results
+per invocation form, with a 12-second deadline and a brief duplicate
+check. Both full runs and three more ARQ inventory runs passed. Each
+additional ARQ run matched 308 rows and checked the four differences.
 
 The fixtures cover entity creation, release, attachments, event policy,
 arrays, aircraft controls and lock-on, boat condition, train deletion,
 ped relationships, task resets, protection, player control, vehicle
 access, movement, physics and combat tasks. The entity release fixture
-also reports three [timing-sensitive reads](onesync-server-entities.md#entity-release-state-query)
-per width separately from the fixed comparisons. The runner checks the
-Rust values even when they differ from the saved deletion timing.
+compares [all three release reads](onesync-server-entities.md#entity-release-state-query)
+after replication processes deletion and before the removal callback.
+The earlier timing-dependent capture remains available for comparison.
 
 On 2026-12-12 Windows Rust revision `27feaca` matched 478 fixed records
 at each ID width across 17 fixtures (956 comparisons, 34 runs). The
@@ -314,6 +344,14 @@ population disabled. Start both runtimes independently and set
 `cargo test --locked --bin fxserver-rust drives_stock_array_comparison -- --ignored --nocapture`.
 Compare the `ARRAY-COMPARISON|` output in order. The server fixture
 records the four peers' bucket assignments as `0, 7, 0, 0`.
+
+A follow-up added a fifth connection after the first left. Stock and
+Rust matched [15 ordered observations](../tests/fixtures/onesync-array-wire/stock.log)
+in both fixed and Infinity mode with NAK. The replacement received the
+handler 7 write after departure, no older handler 4 value during 350 ms,
+then the next handler 4 write. Delivery is tracked per server slot, while
+write ownership and the wire sender remain player IDs. A never-used slot
+still receives both existing values. These are admitted ENet peers.
 
 The separate real-client trial connected two GTA V Legacy 3889 processes
 to Rust through a passive loopback relay. Both players spawned. With
