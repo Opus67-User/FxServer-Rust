@@ -104,6 +104,21 @@ from JavaScript and compiled TypeScript with empty stderr.
 The optional Node stock bridge fixture reproduced the same callback log
 ordering difference in three runs each on the previous and updated releases.
 
+### Windows Aurum recovery after reinstall
+
+On 2026-12-13, an older Windows portable build in `D:\WORK\server-rust`
+rejected Aurum's installed ox_lib server modules and emitted a Node
+experimental warning. The clean reinstall also started the example
+profile until txAdmin was pointed back to the existing Aurum data folder.
+
+Replacing the root executables, portable setup, and txAdmin's Rust child
+with the current build restored the existing Aurum profile. OxMySQL
+connected, ESX initialized, and sd-phone reported ready. The child reached
+ONLINE with 60 active resources and zero players. Two authenticated
+Resources visits showed 16 groups and sent two `txaReportResources`
+commands. The measured startup and both visits recorded zero errors,
+warnings, and child stderr lines.
+
 ### Ubuntu virtual machine verification
 
 On 2026-12-13, the `FxServer-Rust` VirtualBox guest ran Ubuntu 26.04.1 LTS

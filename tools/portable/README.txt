@@ -1,4 +1,4 @@
-FxServer-Rust • Windows x64 • 0.1.0 preview 6
+FxServer-Rust • Windows x64 • 0.1.0 preview 7 Aurum
 
 Extract the entire ZIP into a new writable directory. Use one launcher at a time.
 No Rust, Cargo, Visual Studio or separate Node installation is needed for this preset.
