@@ -105,6 +105,44 @@ The native resource manager also subscribes to the native game server's
 tick. Dispatching the complete native event would construct that game
 server. No native event callbacks have been removed or replaced.
 
+## C++ bridge for native OnServerCreate
+
+The Windows `--cfx-init` host now subscribes to the exported
+`fx::ServerInstanceBase::OnServerCreate` object after CoreRT finishes
+initialization. The [C++ bridge](../src/components/server_create.cpp)
+uses the pinned [Cfx event header](../vendor/cfx-event/README.md).
+The callback reports a notification to Rust. It returns normally so the
+event continues to other listeners. The Rust host retains the DLL and
+disconnects its own registration on shutdown. Factory-only mode does
+not subscribe.
+
+| Windows build | Rust listener registration ID | Notifications during Rust startup and shutdown | Isolated test deliveries |
+| --- | ---: | ---: | ---: |
+| 38781 | 44 | 0 | 1 |
+| 38790 | 45 | 0 | 1 |
+
+These are zero-based registration IDs, not client or entitlement counts.
+In a separate measurement, temporary observer registrations immediately
+before and after each automatic initializer showed 20 new registrations
+during `citizen:server:impl` on 38781 and 21 on 38790. Three more were
+registered during `svadhesive` initialization on each build. These deltas
+do not establish the purpose of an individual callback.
+
+To repeat the delivery control in an x64 MSVC developer shell, run
+`python -B tools/component_event_probe.py C:\Artifacts\38781` and repeat
+with 38790. The probe checks the two DLL hashes and copies only CoreRT
+and citizen-server-instance into a temporary directory. Mixed versions
+are rejected. In that separate process the event must be empty and the
+game implementation and svadhesive must be absent. The test subscribes
+one Rust callback, signals it with a null payload, disconnects, and
+signals the empty event again. No server instance, license, player or
+asset is involved. The production bridge never emits a synthetic event.
+
+The subscription is one-way. Calling the populated event would require
+a valid native server instance and would also execute the native game
+server creation handler. The public event API has no service-only dispatch.
+The host leaves both the native callbacks and the protected asset intact.
+
 **Service activation is still open.** An isolated probe also created the
 manual `citizen:server:main` component with empty arguments on both builds.
 The Rust host deliberately stops before that step. In the stock
