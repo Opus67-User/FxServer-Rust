@@ -140,6 +140,23 @@ from JavaScript and compiled TypeScript with empty stderr.
 The optional Node stock bridge fixture reproduced the same callback log
 ordering difference in three runs each on the previous and updated releases.
 
+### PR 1 regression checks
+
+The Windows review on Node 26.14.0 reproduced the missing diagnostics and
+the early Lua `ping` record. The corrected host sends buffered records
+before Lua dispatch and drains unsent records on failure. All 66 bridge
+records matched the unchanged fixture in order. A failing startup resource
+logged its warning and error once each before the exception.
+
+With `NODE_EXECUTABLE` set to the absolute Node path, run
+`cargo test --locked node_resource_ -- --ignored --test-threads=1`.
+Run `cargo test --locked menu_preserves_pending_replies` for the monitor.
+The simulated dashboard completes requests on both sides of a successful
+authentication refresh, rejects the fifth concurrent request, and returns
+403 to pending requests after failed authentication. Disconnects and
+admin-list resets discard stale results. This test uses the shipped Lua
+handlers with a simulated account, without a signed game session.
+
 ### Windows Aurum recovery after reinstall
 
 On 2026-12-13, an older Windows portable build in `D:\WORK\server-rust`

@@ -216,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_rejects_stale_authentication_and_clears_dropped_players() -> mlua::Result<()> {
+    fn menu_preserves_pending_replies_only_for_current_admins() -> mlua::Result<()> {
         let lua = Lua::new();
         lua.load(r#"
             TX_SERVER_MODE, TX_MENU_ENABLED, source = true, true, 7
@@ -228,11 +228,19 @@ mod tests {
             function GetPlayers() return {'7'} end
             function GetPlayerName() return 'tester' end
             function SetTimeout(_, fn) table.insert(ticks, fn) end
-            function TriggerClientEvent(name, ...) calls[name] = {...} end
+            replies = {}
+            function TriggerClientEvent(name, ...)
+                calls[name] = {...}
+                if name == 'txcl:webpipe:resp' then table.insert(replies, {...}) end
+            end
             function TriggerEvent() end
             function __txAdminMenuRequest(id, method, path)
-                assert(id == 7 and method == 'GET' and path == '/auth/self')
-                return function() return 200, 'fixture' end
+                assert(id == 7 and method == 'GET')
+                if path == '/player?mutex=current&netid=7' then
+                    return function() return 200, 'player' end
+                end
+                assert(path == '/auth/self')
+                return function() return authStatus or 200, 'fixture' end
             end
             json = {decode = function() return {name = 'fixture', permissions = {'players.heal'}} end}
         "#).exec()?;
@@ -240,24 +248,62 @@ mod tests {
             .exec()?;
         lua.load(
             r#"
+            local function step(index)
+                table.remove(ticks, index or 1)()
+            end
             local check = handlers['txsv:checkIfAdmin']
             local drop = handlers.playerDropped
             check()
             drop()
-            ticks[1]()
+            step()
             assert(not TX_ADMINS['7'] and not calls['txcl:setAdmin'])
             check()
-            ticks[2]()
+            step()
             assert(calls['txcl:setAdmin'][2] == 'fixture')
             assert(TX_ADMINS['7'].perms[1] == 'players.heal')
+            local function lookup(n)
+                handlers['txsv:webpipe:req'](n, 'GET', '/player?mutex=current&netid=7', {}, '')
+            end
+            local reply = 'txcl:webpipe:resp'
+            lookup(1)
+            check()
+            step()
+            assert(not calls[reply])
+            step()
+            step()
+            assert(calls[reply][2] == 1 and calls[reply][3] == 200 and calls[reply][4] == 'player')
+            lookup(2)
+            check()
+            step(2)
+            step()
+            assert(calls[reply][2] == 2 and calls[reply][3] == 200)
+            lookup(3)
             handlers['txAdmin:events:adminsUpdated']()
+            step()
+            assert(calls[reply][2] == 2)
             assert(not TX_ADMINS['7'] and calls['txcl:reAuth'])
             handlers['txsv:webpipe:req'](1, 'GET', '/player', {}, '')
             assert(calls['txcl:webpipe:resp'][3] == 403)
             check()
-            ticks[3]()
+            step()
+            lookup(4)
             drop()
+            step()
+            assert(calls[reply][3] == 403)
             assert(not TX_ADMINS['7'])
+            check()
+            step()
+            for n = 5, 9 do lookup(n) end
+            assert(calls[reply][2] == 9 and calls[reply][3] == 429)
+            authStatus = 403
+            check()
+            step(5)
+            assert(not TX_ADMINS['7'])
+            for n = 5, 8 do
+                step()
+                assert(replies[n][2] == n and replies[n][3] == 403 and replies[n][4] == '{}')
+            end
+            assert(#replies == 8 and #ticks == 0)
         "#,
         )
         .exec()
