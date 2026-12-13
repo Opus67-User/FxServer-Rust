@@ -15,6 +15,21 @@ remaining lines in order against expected.txt. The Lua host probe also
 includes the original stock records. Use a disposable copy for writable
 resources. Keep registration and database credentials outside the checkout.
 
+## Integration replay
+
+The [combined dev build](https://github.com/Pandatean/FxServer-Rust/commit/180307840d97300ed6a592f8749b0423f23ee24c)
+includes the Node and portable menu changes from ee0abf3. The extended
+Node, pending callback, Lua, mount, chat and managed event probes reproduced
+the results below. The separate native parity comparator matched 63/63
+cases against the saved 38781 output using the same two local resources
+and stock system resources. The SQL and framework probes reproduced all
+Rust markers with a 30-second limit per run. Debug and release each
+passed 392 default tests, 11 optional Node tests and two managed tests.
+The default suites skipped 60 tests per profile before the optional
+runs. Formatting, Clippy, native inventory, six comparator tests and
+the local Lua startup check also passed. The paired build, timing and
+dashboard launch measurements below were taken before that integration.
+
 ## Node modules and callbacks
 
 [Node setup](node-runtime.md) applies. Select Node 22 for the extended
@@ -229,9 +244,16 @@ Start stock FXServer and the [portable launcher](txadmin.md) separately
 without a CFG, with independent temporary txData profiles, game
 autostart off, loopback and an unused txAdminPort. Both reported
 txAdmin 8.1.2 and served HTML containing txAdmin at / with HTTP 200.
-The upgraded monitor on disk matched the new bundled server.lua.
-Automatic replacement recognizes the original Preview 6 server.lua
-in LF and CRLF form. Other unexpected file hashes fail validation.
+This launch preceded the menu integration from ee0abf3. On 1803078
+run `portable-setup.exe dashboard-resources` in a disposable copy
+of the installation to test the combined monitor without launching
+the panel. Five checks passed using build 38781 assets. Fresh setup
+and upgrades from 8a4dce9, a752591 and ee0abf3 installed the expected
+server and menu scripts. Repeating setup succeeded. The two older
+manifests retained the previous monitor in monitor-before-menu. The
+menu installation updated only the known server script. Editing the
+script before setup caused rejection and left the edited bytes intact.
+The installer normalizes CRLF before checking the script hashes.
 
 The Rust admission test sent a scheduled restart notice and accepted
 a local connection request. After serverShuttingDown the server returned
