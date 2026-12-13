@@ -51,12 +51,10 @@ See the [completed comparisons](DONE.md#additional-server-contracts-from-the-sou
 
 ### Game state, events and scripting contracts
 
-- [ ] Repeat the [two-client big mode check](docs/onesync-wire.md#live-rust-virtual-slot-check) alongside a fresh FXServer 38781 run and extend it to remote slot reuse, distance transitions, larger live populations and sustained script event delivery under load. [Local tests](docs/onesync-wire.md#local-virtual-player-slots) · [Mode evidence](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison) · [Admission reply](src/server/client.rs)
-- [ ] Compare live creates, updates and removals with stock in [ARQ](docs/onesync-wire.md#local-arq-recovery) and NAK modes under the same loss schedule and verify the surviving client's entity state. [Acknowledgment evidence](docs/onesync-wire.md#local-nak-recovery)
+- [ ] Extend the [paired big mode check](docs/onesync-control.md) to remote slot reuse, distance transitions, larger live populations and sustained script event delivery under load. [Local tests](docs/onesync-wire.md#local-virtual-player-slots) · [Mode evidence](docs/onesync-wire.md#live-protocol-and-acknowledgment-comparison) · [Admission reply](src/server/client.rs)
 - [ ] Add RedM server mode across manifest admission, client game negotiation, RDR3 sync trees, player and entity replication and resource startup. Validate two RedM sessions before checking the two mount natives. The current manifest admission checks for GTA V. [Stock game-state components][stock-components] · [Rust manifest admission](src/scripting/manifest/admission.rs)
 - [ ] Compare [local fragment pacing and pending limits](docs/latent-resource-events.md#local-transfer-limits-and-pacing) with stock for both packet versions. Reconcile the larger stock payload boundary and legacy sends. Record delivered bytes, completion timing and disconnect cleanup under the same load. Current queue, payload and pacing bounds are documented. [Latent transport](docs/latent-resource-events.md)
 - [ ] Instrument sender dispatch and investigate the [zero and ten callback results](docs/latent-resource-events.md#live-queue-retest) for the 540-event override. Repeat the [two-peer limiter and callback checks](docs/latent-resource-events.md#event-limits-and-lua-delivery) and [state bag override](docs/onesync-lua-gameplay.md#live-state-bag-limit-override) alongside fresh stock runs. Check the sender, an unaffected peer and Lua callback counts before and after the threshold. [Wire evidence](docs/onesync-wire.md) · [Rust state-bag ingress](src/server/onesync/state_bags/ingress.rs)
-- [ ] Compare attachment-relative colshape positions and enter/leave events on moving attached entities, then repeat after detach and deletion. Current live colshape cases cover other movement and lifecycle paths. [Colshape observations](docs/native-compatibility.md#live-colshape-events)
 - [ ] Verify remaining script-visible entity and RPC effects with a real game client. Use the existing per-family wire fixtures for ped tasks, inventory, animation and vehicle state, then compare the affected owner and observer after migration. Include older supported build layouts where the node fields differ. [RPC family evidence](docs/onesync-transform-rpc.md) · [Lua gameplay observations](docs/onesync-lua-gameplay.md)
 
 ### Administration, HTTP and diagnostics
@@ -70,7 +68,7 @@ The [dev integration](https://github.com/Pandatean/FxServer-Rust/commit/024582c)
 
 ## Native call bridge, console, and storage
 
-- [ ] Compare the [seven new entity hashes](docs/native-compatibility.md#server-entity-hash-dispatch) on stock and verify additional pointer and vector results. Add hashes alongside the nine remaining named bindings. Evaluate the original client hashes associated with the pinned Lua aliases independently from the canonical server hashes. Seven object-returning hashes and the tested coordinate result forms have stock comparisons. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge) · [Entity coordinates](docs/onesync-lua-gameplay.md#entity-coordinates)
+- [ ] Verify additional pointer and vector results beyond the [seven entity hashes](docs/native-compatibility.md#server-entity-hash-dispatch). Add hashes alongside the nine remaining named bindings. Evaluate the original client hashes associated with the pinned Lua aliases independently from the canonical server hashes. Seven object-returning hashes and the tested coordinate result forms have stock comparisons. [Object results](docs/native-compatibility.md#object-results-through-the-native-bridge) · [Entity coordinates](docs/onesync-lua-gameplay.md#entity-coordinates)
 - [ ] Verify argument coercion, omitted arguments, result types and counts, output parameters, error text, and side effects against the same stock build.
 
 ## Client sessions and resource delivery
@@ -86,9 +84,9 @@ claiming an item.
 
 ### Entity creation, ownership, and scope
 
-- [ ] Compare [vehicle re-entry](docs/onesync-scope.md#vehicle-re-entry-and-ownership) under controlled packet loss, ARQ and three or more eligible owners. Check dependency frame selection and late previous-owner updates against 38781. The ordinary two-client NAK test covers both observed local positions.
+- [ ] Compare [vehicle re-entry](docs/onesync-scope.md#vehicle-re-entry-and-ownership) with three or more eligible owners and longer loss bursts. [Two-player ARQ with controlled loss](docs/onesync-control.md#controlled-loss-and-migration) Check dependency frame selection and late previous-owner updates against 38781. The ordinary two-client NAK test covers both observed local positions.
 - [ ] Track the two additional used object IDs on stock after the four lockdown attempts and bucket changes. Compare vehicle lifetimes before attributing the difference to ID accounting. [Rectangle and object counts](docs/server-audit-comparisons.md#rectangle-and-object-counts)
-- [ ] Compare the timing, arguments, and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and the player/entity bucket change events. Verify cancellation, late join, and scope reentry without duplicate notifications. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
+- [ ] Extend the [two-client lifecycle and scope checks](docs/onesync-control.md) to a third late joiner, several simultaneous migrations, asynchronous handler resumes, and precise timing. Verify additional entity types and slot reuse under churn. Investigate the transient dual control report during an ARQ object move and compare repeated stock runs under load. [OneSync state][upstream-onesync] · [OneSync natives][upstream-onesync-natives]
 - [ ] Compare GTA V network array updates with stock clients. Twelve admitted-peer wire records matched stock. Real GTA array production and consumption still need verification. [Wire and GTA client evidence](docs/onesync-wire.md#synchronized-arrays)
 - [ ] Expand the OneSync RPC bridge beyond entity transforms and `CreateVehicle`. [Transform payload and owner tests](docs/onesync-transform-rpc.md) Use the 78 inventoried RPC definitions and verify each family with connected clients. Cover target selection, missing or changing owners, pending creations, result types, and observable client effects. [Native inventory](docs/server-native-inventory.csv) · [Server RPC implementation][upstream-onesync-rpc]
 
@@ -143,10 +141,6 @@ localhost probe observed a nonempty token list.
 `FlagServerAsPrivate` requires a stock comparison of the heartbeat privacy field and local status. Use an authorized listing session or a loopback receiver with default-ingress egress blocked. [Stock heartbeat prerequisite](docs/native-compatibility.md#server-listing-privacy)
 
 `TempBanPlayer` requires a signed test client to verify the ban and subsequent admission. [Stock LAN observation](docs/native-compatibility.md#unverified-listing-and-ban-effects)
-
-- [ ] Repeat the two-client type-8 pickup placement comparison against
-  Windows FXServer 38781 after the `DoesEntityExist` result fix. Check the
-  live and deleted handle through the named and hash paths. [Placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement)
 
 Pending named Lua bindings. Available bindings are in [DONE.md](DONE.md#native-by-native-checklist).
 See the [canonical inventory](docs/server-native-inventory.csv) for hashes and RPC mappings.
