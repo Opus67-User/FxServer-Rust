@@ -548,6 +548,9 @@ impl std::fmt::Debug for DatabaseUrl {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub(crate) fxdk_pipe: Option<String>,
     pub(crate) bind: SocketAddr,
     pub(crate) tcp_endpoints: Vec<SocketAddr>,
     pub(crate) udp_endpoints: Vec<SocketAddr>,
@@ -634,6 +637,8 @@ pub(crate) struct OneSyncSettings {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            fxdk_pipe: None,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
             tcp_endpoints: Vec::new(),
             udp_endpoints: Vec::new(),
