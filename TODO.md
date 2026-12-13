@@ -26,7 +26,7 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 
 ### Additional server contracts from the source audit
 
-- [ ] Complete Cfx component lifecycle support beyond the [Rust loader and 18 verified factories](docs/svadhesive.md). Resolve the isolated initialization failure and connect server creation, configuration and resource events. Verify license authentication, Adhesive client checks and authorized Asset Escrow delivery independently.
+- [ ] Connect Cfx licensing and resource authorization to the Rust game server after [27 verified automatic component initializers](docs/svadhesive.md#initializing-the-native-graph-on-windows). The stock server creation event also constructs the native game server. Find a supported way to bind the Rust host and verify license authentication, Adhesive client checks and authorized Asset Escrow delivery independently.
 
 See the [completed comparisons](DONE.md#additional-server-contracts-from-the-source-audit) and [local regressions](DONE.md#server-contract-regressions). The remaining live checks require provider access.
 
