@@ -32,48 +32,77 @@ handshake exceeds five seconds. Each JS source is limited to 4 MiB and the
 resource to 256 JavaScript files and 8 MiB total. Node gets a 64 MiB old-space
 limit and each VM invocation has a 500 ms timeout.
 
-The current subset includes GetCurrentResourceName, IsDuplicityVersion,
-GetResourceState for the current resource, local on/emit and
-AddEventHandler/TriggerEvent, console output, setTick, setTimeout, setInterval
-and their clear functions. Timers run on resource ticks while scheduled. Own
-onResourceStart and onServerResourceStart run during startup. Closing stdin
-delivers onResourceStop with up to 250 ms for the process to exit before
-forced cleanup. Restart creates a new process. The server checks for a child
-exit on its resource tick and stops the resource and dependants.
+## Events, exports and live state
 
-Startup RegisterCommand calls install handlers through the owning Lua VM's
-command registry, including its access checks. During commands and ticks, JS
-can call its own resource's Lua exports, emit events to Lua, read or write
-Player(id).state properties, and call MumbleIsPlayerMuted or
-MumbleSetPlayerMuted. Values must be JSON-compatible. Only the first Lua
-export result is returned. Calls are synchronous. Each callback exchange
-has a one-second response deadline and allows up to 255 requests. A failed
-exchange stops the resource on its next tick.
+Ordinary JavaScript resources subscribe through their owning Lua VM.
+Commands use its command registry and access checks. Event handlers see
+the active source during dispatch. Nested local events restore the original
+source. Startup and stop notifications follow the resource lifecycle.
+Resource restart creates a new process. Losing the child stops the resource
+and its dependants. The reviewed ox_core host has its own startup path.
 
-Scripts can register JS exports at startup with `exports(name, handler)`.
-Lua resources can invoke them using the regular resource export table. The
-bridge handles JSON-compatible arguments and one return value. Function
-references are unsupported. For a returned JavaScript Promise, the provider
-uses Citizen.Await. Call from a yieldable Lua thread. The host drains settled
-results on resource ticks and wakes Lua only after the IPC exchange completes.
-A resumed caller can invoke another export immediately. Rejection raises the
-JS reason in the provider and reaches the caller as the usual export error.
+The host reads live convars, metadata and resource states, including changes
+made by Lua. Private values stay hidden. The named native list lives in
+[`node.lua`](../src/scripting/node.lua). `Citizen.invokeNative` and
+`invokeNativeByHash` send scalar values and result markers to the existing
+Lua dispatcher. JavaScript and Lua native coverage are tracked separately.
+State bags support reads, writes, change notifications and removal. During
+initial startup, watched writes are queued until after synchronous resource
+starts and delivered before deferred server-start notifications.
+
+Use `exports(name, handler)` during startup and `exports.other.name(...args)`
+to call another resource. Calls support JSON-compatible values, one return
+value and top-level function arguments in both directions. Each side retains
+its most recent 512 callbacks per resource. The playerConnecting deferral
+methods use the same path. An expired reference fails. A synchronous
+exchange has a one-second deadline, up to 255 requests and at most 16
+nested calls. The startup deadline is five seconds. A failed IPC exchange
+stops the resource on its next tick.
+
+A JavaScript export returning a Promise can be called from a yieldable Lua
+thread. The host drains settled results on ticks and wakes Lua after the
+exchange. An export rejection reaches the caller as an export error.
 Stopping the provider rejects outstanding calls.
 
 Each host accepts at most 64 outstanding Promise results. Further export calls
 fail until a slot opens. The JSON envelope for each asynchronous result is
 limited to 4096 UTF-16 code units to keep the batch below the IPC line limit.
 Invalid or oversized results reject their calls.
-Startup onNet registrations use RegisterNetEvent in the same resource. The
-emitNet and IsPlayerAceAllowed bindings use the corresponding Lua handlers.
-No live network event comparison has been run. GetConvar and GetConvarInt
-read a startup snapshot of replicated convars available to this resource.
-GetResourceMetadata supports its own version at index zero.
+The event bridge supports onNet, RegisterNetEvent, emitNet and their
+server aliases. The MessagePack helpers handle JSON-compatible values
+within 32,000 packed bytes and the 65,536-character IPC request limit.
+Open work includes binary values, nested references, asynchronous
+callbacks, complete Citizen helpers, general Node sockets and stock
+comparison with live network events. The local player-token helper has
+no authenticated provider. Explicit .mjs and .cjs manifest entries are
+unsupported. The [managed host](mono-runtime.md) handles classic DLLs.
 
-Other resource states appear as missing. Node socket access and general native dispatch are unsupported.
-Explicit .mjs and .cjs server scripts fail startup. The [managed host](mono-runtime.md)
-handles classic DLLs independently. Client-only scripts do not require a
-server runtime.
+## Stock Windows 38781 comparison
+
+On 2026-12-13 the following independent loopback fixtures produced
+matching ordered records, including one completion marker per fixture.
+
+| Fixture | Records | Observations |
+| --- | ---: | --- |
+| [Node bridge](../tests/fixtures/node_bridge) | 66 | Lua and JS callbacks, nested events, convars, metadata, KVP, state and startup |
+| [Node API](../tests/fixtures/node_contract) | 39 | Listener removal, duplicate handlers, timers, MessagePack, eight hash calls, error and result types |
+| [Packages](../tests/fixtures/node_packages) | 38 | Entry roots, nested imports, exports, self-reference, conditions, cache and error codes |
+| [Lua startup](../tests/fixtures/startup_bags) | 14 | Immediate writes, queued changes, handler removal, old values and lifecycle order |
+
+For stock, copy each fixture's resource folders into a separate server-data
+resources directory. Execute its server.cfg after loopback endpoints, private
+listing settings, legacy OneSync, population off and build 3889. Use a private
+temporary license configuration. Compare the lines from `CHECK|` onwards to
+`expected.txt`. The bridge sequences the state read with a Lua event.
+Independent timers had the same values but could run in different orders.
+A separate enumeration of Citizen properties differed, including canonical
+function references and temporary paths. These counts describe the fixtures.
+
+```powershell
+$env:NODE_EXECUTABLE = (Get-Command node).Source
+cargo test --locked node_resource_ -- --ignored
+cargo test --locked startup_state_bags_match_stock
+```
 
 ## Node version selection
 
@@ -98,19 +127,25 @@ failed startup as expected.
 
 ## Installed CommonJS packages
 
-For unpinned JS resources with no explicit `node_module` entries the
-host now discovers JS, CJS and JSON files in the resource's own
-`node_modules` tree. It takes a snapshot during startup and compiles
-dependency code only on first use. Unused ESM files can coexist with
-CommonJS. Source limits apply to the snapshot, including unused files.
-The glob walker also limits matches to 4096. Use explicit declarations
-for larger trees. Dependencies must already be installed.
+For unpinned resources without explicit `node_module` metadata, Rust
+loads local JS, CJS and JSON sources on first use. Each lookup checks
+the canonical path against the resource root. The host caches sources and
+misses for the life of the process. Install dependencies before starting.
+The file and byte limits apply to loaded sources, including package.json.
+The lookup limit is 4096 per process. A resource with an unused file larger
+than 4 MiB started in the integration test. Importing that file failed.
+
+The entry require function resolves from the resource root. Dependencies
+resolve relative to their own file. They can use package imports, package
+self-references, nested dependencies, conditional arrays and wildcard
+targets. Entry scripts do not inherit package imports. Paths reported by
+require.resolve and require.cache are relative to the resource.
 
 The [npm probe](../tests/fixtures/npm_probe) covers a scoped package,
 nested node and require conditions, exact and single-star subpaths,
 JSON, blocked subpaths, invalid targets and an unused ESM entry.
 The implementation covers a subset of Node resolution. It does not
-support all exports precedence rules, package imports, ESM execution,
+support all exports precedence rules, ESM execution,
 install scripts or a general npm CLI. The stock and Rust comparison also
 loaded an unmodified local copy of `balanced-match` 4.0.4. To reproduce
 the extra marker, copy that package to the fixture's `node_modules` in
@@ -143,9 +178,7 @@ indexes, JavaScript and JSON. Dependencies get their own module wrapper and
 relative require function. The resource cache exposes partial exports during
 cycles and drops failed entries. Files must resolve under the resource root
 and share the existing source size and count limits. The pinned module
-profile rejects extra dependencies. General npm installation, ESM and native addons remain unsupported. The global require used
-by top-level scripts is relative to the most recently evaluated entry script.
-Capture it locally for deferred calls from an earlier entry script.
+profile rejects extra dependencies. General npm installation, ESM and native addons remain unsupported.
 
 ## Restricted modules for a pinned bundle
 

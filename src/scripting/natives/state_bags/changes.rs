@@ -16,6 +16,19 @@ use super::super::references::References;
 const MAX_HANDLERS: usize = 4096;
 const MAX_NESTING: usize = 32;
 
+struct StartupWrite {
+    bag: Vec<u8>,
+    key: Vec<u8>,
+    data: Vec<u8>,
+    replicated: bool,
+}
+
+#[derive(Default)]
+struct StartupWrites {
+    writes: Vec<StartupWrite>,
+    bytes: usize,
+}
+
 struct Handler {
     resource: Rc<str>,
     bag: Vec<u8>,
@@ -24,11 +37,12 @@ struct Handler {
 }
 
 pub(in crate::scripting) struct StateBags {
-    pub(super) world: ScriptWorld,
+    pub(in crate::scripting) world: ScriptWorld,
     references: Rc<References>,
     next_cookie: Cell<i32>,
     handlers: RefCell<BTreeMap<i32, Handler>>,
     depth: Cell<usize>,
+    startup: RefCell<Option<StartupWrites>>,
     client_decoder: OnceCell<Lua>,
 }
 
@@ -40,6 +54,7 @@ impl StateBags {
             next_cookie: Cell::new(0),
             handlers: RefCell::default(),
             depth: Cell::default(),
+            startup: RefCell::new(Some(StartupWrites::default())),
             client_decoder: OnceCell::new(),
         }
     }
@@ -99,8 +114,34 @@ impl StateBags {
         if !self.world.can_set_state_bag(bag, key, data) {
             return Ok(false);
         }
+        if !self.handlers.borrow().is_empty()
+            && let Some(startup) = self.startup.borrow_mut().as_mut()
+        {
+            let bytes = bag.len() + key.len() + data.len();
+            if startup.writes.len() >= 4096 || startup.bytes + bytes > MAX_LUA_MEMORY {
+                return Err(Error::runtime("startup state bag queue limit exceeded"));
+            }
+            startup.bytes += bytes;
+            startup.writes.push(StartupWrite {
+                bag: bag.into(),
+                key: key.into(),
+                data: data.into(),
+                replicated,
+            });
+            return Ok(true);
+        }
         self.notify_changes(bag, key, data, 0, replicated)?;
         Ok(self.world.set_state_bag(bag, key, data, replicated))
+    }
+
+    pub(in crate::scripting) fn finish_startup(&self) {
+        if let Some(startup) = self.startup.take() {
+            for item in startup.writes {
+                if let Err(error) = self.write(&item.bag, &item.key, &item.data, item.replicated) {
+                    eprintln!("State bag startup write failed: {error:#}");
+                }
+            }
+        }
     }
 
     pub(in crate::scripting) fn write_from_client(

@@ -80,6 +80,26 @@ function start(source, connection) {
     return api;
 }
 
+function encodeResult(result, method) {
+    const types = [];
+    function convert(value, path) {
+        if (Buffer.isBuffer(value)) {
+            if (method !== 'prepare_async') types.push(['bytes', path]);
+            return Array.from(value);
+        }
+        if (typeof value === 'number' && Number.isInteger(value) && (value > 0xffffffff || value < -0x80000000)) {
+            types.push(['double', path]);
+        }
+        if (Array.isArray(value)) return value.map((item, i) => convert(item, [...path, i + 1]));
+        if (value && typeof value === 'object' && typeof value.toJSON !== 'function') {
+            return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, convert(item, [...path, key])]));
+        }
+        return value;
+    }
+    const value = convert(result, []);
+    return types.length ? { value, types } : { value };
+}
+
 function complete(ticket, result) {
     try {
         const encoded = JSON.stringify({ ticket, ...result });
@@ -129,7 +149,7 @@ function dispatch(api, input) {
         }
         return api.get(methods.get(method))(args.query, args.parameters, args.caller);
     };
-    run().then(value => complete(ticket, { value }), err => complete(ticket, { error: String(err?.message || 'Database request failed').slice(0, 2048) }));
+    run().then(value => complete(ticket, encodeResult(value, methods.get(method))), err => complete(ticket, { error: String(err?.message || 'Database request failed').slice(0, 2048) }));
     return { ticket };
 }
 

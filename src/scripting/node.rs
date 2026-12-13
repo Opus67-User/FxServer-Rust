@@ -1,7 +1,7 @@
 use std::{
     cell::Cell,
     io::{BufRead, BufReader, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     rc::Rc,
     sync::mpsc,
@@ -13,7 +13,10 @@ use anyhow::{Context, Result, ensure};
 
 use super::{ResourceDefinition, ScriptResources, read_source, resolve_file, startup_script_paths};
 
-use crate::config::{SharedStartupState, StartupState};
+use crate::{
+    config::{SharedStartupState, StartupState},
+    server::ScriptWorld,
+};
 use mlua::{Function, Lua};
 use sha2::{Digest, Sha256};
 
@@ -21,7 +24,7 @@ pub(super) struct Host {
     child: Child,
     pipe: Rc<Pipe>,
     initial: Option<Vec<u8>>,
-    registrations: Option<String>,
+    pub(super) after_lua: bool,
     callbacks: Option<(Function, Function)>,
 }
 
@@ -31,7 +34,73 @@ struct Pipe {
     timers: Cell<bool>,
     failed: Cell<bool>,
     started: Cell<bool>,
-    busy: Cell<bool>,
+    depth: Cell<usize>,
+    deadline: Cell<Instant>,
+    requests: Cell<usize>,
+    modules: Option<ModuleTree>,
+}
+
+const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
+const SOURCE_TOTAL_LIMIT: usize = 8 * 1024 * 1024;
+const SOURCE_COUNT_LIMIT: usize = 256;
+
+fn module_file(name: &str) -> bool {
+    [".js", ".cjs", ".json"]
+        .iter()
+        .any(|extension| name.ends_with(extension))
+}
+
+struct ModuleTree {
+    root: PathBuf,
+    lookups: Cell<usize>,
+    files: Cell<usize>,
+    bytes: Cell<usize>,
+}
+
+impl ModuleTree {
+    fn source(&self, name: &str) -> Result<Option<String>> {
+        ensure!(
+            name.len() <= 2048
+                && module_file(name)
+                && !name.contains(['*', '?', '\\', ':', '\0'])
+                && name.split('/').all(|part| !matches!(part, "" | "." | "..")),
+            "invalid Node module path"
+        );
+        ensure!(
+            self.lookups.get() < 4096,
+            "Node module lookup limit exceeded"
+        );
+        self.lookups.set(self.lookups.get() + 1);
+        let path = match self.root.join(name).canonicalize() {
+            Ok(path) => path,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            path.starts_with(&self.root) && path.to_str().is_some_and(module_file),
+            "Node module outside resource"
+        );
+        if path.is_dir() {
+            return Ok(None);
+        }
+        ensure!(
+            self.files.get() < SOURCE_COUNT_LIMIT,
+            "Node module count limit exceeded"
+        );
+        let remain = SOURCE_TOTAL_LIMIT - self.bytes.get();
+        let data = read_source(&path, "Node module", SOURCE_FILE_LIMIT.min(remain as u64))?;
+        let source = String::from_utf8(data).context("Node module must be UTF-8")?;
+        self.files.set(self.files.get() + 1);
+        self.bytes.set(self.bytes.get() + source.len());
+        Ok(Some(source))
+    }
 }
 
 pub(super) fn script_digest(source: &[u8]) -> String {
@@ -141,10 +210,10 @@ pub(super) fn start(
                 continue;
             }
             let file = resolve_file(&root, &root.join(&relative))?;
-            let source = read_source(&file, "JavaScript", 4 * 1024 * 1024)?;
+            let source = read_source(&file, "JavaScript", SOURCE_FILE_LIMIT)?;
             bytes += source.len();
             ensure!(
-                bytes <= 8 * 1024 * 1024 && scripts.len() < 256,
+                bytes <= SOURCE_TOTAL_LIMIT && scripts.len() < SOURCE_COUNT_LIMIT,
                 "JavaScript resource source limit exceeded"
             );
             scripts.push((
@@ -180,44 +249,35 @@ pub(super) fn start(
         "ox_lib cannot load extra modules"
     );
     let discover = !library && declarations.is_empty() && !scripts.is_empty() && digest.is_none();
-    let mut patterns = declarations
-        .iter()
-        .map(|value| std::str::from_utf8(value).context("invalid Node module path"))
-        .collect::<Result<Vec<_>>>()?;
-    if discover {
-        patterns.push("node_modules/**/*");
-    }
-    for pattern in patterns {
+    let module_tree = discover.then(|| ModuleTree {
+        root: definition.root.clone(),
+        lookups: Cell::new(0),
+        files: Cell::new(scripts.len()),
+        bytes: Cell::new(bytes),
+    });
+    for declaration in declarations {
+        let pattern = std::str::from_utf8(declaration).context("invalid Node module path")?;
         ensure!(
             digest.is_none(),
             "pinned Node resources cannot load additional modules"
         );
         let root = &definition.root;
         let paths = super::manifest::file_paths(root, pattern)?;
-        ensure!(
-            discover || !paths.is_empty(),
-            "no modules matched {pattern}"
-        );
+        ensure!(!paths.is_empty(), "no modules matched {pattern}");
         for relative in paths {
             let key = relative
                 .to_str()
                 .context("invalid module filename")?
                 .replace('\\', "/");
-            if ![".js", ".cjs", ".json"]
-                .iter()
-                .any(|suffix| key.ends_with(suffix))
-            {
-                ensure!(discover, "unsupported Node module {key}");
-                continue;
-            }
+            ensure!(module_file(&key), "unsupported Node module {key}");
             if modules.contains_key(&key) {
                 continue;
             }
             let file = resolve_file(root, &root.join(&relative))?;
-            let source = read_source(&file, "Node module", 4 * 1024 * 1024)?;
+            let source = read_source(&file, "Node module", SOURCE_FILE_LIMIT)?;
             bytes += source.len();
             ensure!(
-                bytes <= 8 * 1024 * 1024 && scripts.len() + modules.len() < 256,
+                bytes <= SOURCE_TOTAL_LIMIT && scripts.len() + modules.len() < SOURCE_COUNT_LIMIT,
                 "JavaScript resource source limit exceeded"
             );
             modules.insert(
@@ -247,34 +307,22 @@ pub(super) fn start(
             "Node script SHA-256 mismatch in {name}"
         );
     }
-    let state = StartupState::read(state);
-    let mut convars = state.replicated_convars();
-    convars.retain(|key, _| state.can_read_convar(Some(name), key.as_bytes()));
-    if core {
-        ensure!(
-            state.text_convar("sv_lan") == "true",
-            "Ox Core requires local LAN mode"
-        );
-        convars.insert("sv_lan".into(), "1".into());
-    }
-    drop(state);
-    let version = definition
-        .metadata
-        .entries(b"version")
-        .first()
-        .and_then(|value| std::str::from_utf8(value).ok());
+    ensure!(
+        !core || StartupState::read(state).text_convar("sv_lan") == "true",
+        "Ox Core requires local LAN mode"
+    );
     let input = if database || core {
         let url = std::env::var("FXSERVER_OXMYSQL_URL")
             .ok()
             .or_else(|| runtime.as_ref()?.database_url.map(str::to_owned))
             .context("local_oxmysql requires FXSERVER_OXMYSQL_URL or mysql_connection_string")?;
         if core {
-            serde_json::to_vec(&(name, scripts, false, convars, version, modules, url))?
+            serde_json::to_vec(&(name, scripts, false, modules, url))?
         } else {
             serde_json::to_vec(&(&scripts[0].1, url))?
         }
     } else {
-        serde_json::to_vec(&(name, scripts, digest.is_some(), convars, version, modules))?
+        serde_json::to_vec(&(name, scripts, digest.is_some(), modules, (), discover))?
     };
     let runtime = runtime.context("missing node_executable")?;
     let selected = definition
@@ -328,9 +376,10 @@ pub(super) fn start(
             include_str!("node.js")
         )
     } else {
-        include_str!("node.js")
+        concat!(include_str!("node_commonjs.js"), include_str!("node.js"))
     };
-    command.args(["-e", runner]);
+    command.args(["-e", include_str!("node_bootstrap.js")]);
+    command.arg(runner.len().to_string());
     if let Some((version, _)) = selected {
         command.arg(version);
     }
@@ -349,15 +398,21 @@ pub(super) fn start(
             timers: Cell::new(false),
             failed: Cell::new(false),
             started: Cell::new(false),
-            busy: Cell::new(false),
+            depth: Cell::new(0),
+            deadline: Cell::new(Instant::now()),
+            requests: Cell::new(0),
+            modules: module_tree,
         }),
-        registrations: None,
-        initial: None,
+        after_lua: core || library,
+        initial: Some(input),
         callbacks: None,
     };
     let mut stdin = host.child.stdin.take().context("missing Node input")?;
     let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
     thread::Builder::new().spawn(move || {
+        if stdin.write_all(runner.as_bytes()).is_err() {
+            return;
+        }
         while let Ok(message) = input_rx.recv() {
             if message.is_empty()
                 || stdin
@@ -380,56 +435,108 @@ pub(super) fn start(
             }
         }
     })?;
-    if core || library {
-        host.initial = Some(input);
-    } else {
-        host.registrations = Some(
-            host.pipe
-                .exchange(input, None)
-                .context("Node failed during startup")?,
-        );
-    }
     Ok(Some(host))
 }
 
+fn packed_value(bytes: &[u8]) -> Option<String> {
+    let value = rmp_serde::from_slice::<serde_json::Value>(bytes).ok()?;
+    Some(value.to_string())
+}
+
+fn messagepack(operation: &str, value: &serde_json::Value) -> Option<String> {
+    const LIMIT: usize = 32_000;
+    if operation == "pack" {
+        use std::fmt::Write;
+        let bytes = rmp_serde::to_vec(value).ok()?;
+        if bytes.len() > LIMIT {
+            return None;
+        }
+        let mut reply = String::with_capacity(bytes.len() * 2 + 2);
+        reply.push('"');
+        for byte in bytes {
+            write!(reply, "{byte:02x}").ok()?;
+        }
+        reply.push('"');
+        Some(reply)
+    } else {
+        let hex = value.as_str()?;
+        if hex.len() > LIMIT * 2 || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+            return None;
+        }
+        let bytes = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+            .collect::<Option<Vec<_>>>()?;
+        packed_value(&bytes)
+    }
+}
+
 impl Pipe {
-    fn exchange(&self, message: Vec<u8>, handler: Option<&Function>) -> Result<String> {
-        ensure!(
-            !self.failed.get() && !self.busy.replace(true),
-            "Node host unavailable"
-        );
+    fn exchange(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
+        let depth = self.depth.get();
+        ensure!(!self.failed.get(), "Node host unavailable");
+        ensure!(depth < 16, "Node callback nesting limit exceeded");
+        if depth == 0 {
+            self.requests.set(0);
+            self.deadline
+                .set(Instant::now() + Duration::from_secs(if self.started.get() { 1 } else { 5 }));
+        } else {
+            message.insert(0, b'@');
+        }
+        self.depth.set(depth + 1);
         let result = self.run(message, handler);
-        self.busy.set(false);
-        self.failed.set(result.is_err());
+        self.depth.set(depth);
+        if result.is_err() {
+            self.failed.set(true);
+        }
         result
     }
 
-    fn run(&self, mut message: Vec<u8>, handler: Option<&Function>) -> Result<String> {
-        let deadline = Instant::now() + Duration::from_secs(if self.started.get() { 1 } else { 5 });
-        for _ in 0..256 {
+    fn run(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
+        let deadline = self.deadline.get();
+        while self.requests.get() < 256 {
             self.input.try_send(message).context("sending Node input")?;
             let response = self
                 .output
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .context("waiting for Node response")?;
             let json: serde_json::Value = serde_json::from_slice(&response)?;
+            if json[0] == "module" {
+                let tree = self
+                    .modules
+                    .as_ref()
+                    .context("unexpected Node module request")?;
+                message =
+                    match tree.source(json[1].as_str().context("invalid Node module request")?) {
+                        Ok(source) => serde_json::to_vec(&source)?,
+                        Err(_) => b"!Node module unavailable or exceeds resource limits".to_vec(),
+                    };
+                continue;
+            }
+            self.requests.set(self.requests.get() + 1);
             if json[0] == "ready" {
                 self.started.set(true);
                 self.timers
                     .set(json[2].as_bool().context("invalid Node timer state")?);
                 return Ok(json[1].to_string());
             }
-            let handler = handler.context("Node bridge requires a started Lua runtime")?;
-            message = handler
-                .call::<String>(std::str::from_utf8(&response)?)?
-                .into_bytes();
+            if let Some(operation @ ("pack" | "unpack")) = json[0].as_str() {
+                message = messagepack(operation, &json[1])
+                    .unwrap_or_else(|| "!Invalid or oversized MessagePack value".into())
+                    .into_bytes();
+                continue;
+            }
+            message = match handler.call::<String>(std::str::from_utf8(&response)?) {
+                Ok(reply) if !reply.is_empty() => reply.into_bytes(),
+                _ => b"!Resource callback failed".to_vec(),
+            };
         }
         anyhow::bail!("Node callback request limit exceeded")
     }
 }
 
 impl Host {
-    pub(super) fn bind(&mut self, lua: &Lua) -> Result<()> {
+    pub(super) fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
         let pipe = Rc::downgrade(&self.pipe);
         let initial = Cell::new(self.initial.take());
         let dispatch = lua.create_function(move |_, (message, request): (String, Function)| {
@@ -437,13 +544,22 @@ impl Host {
                 .upgrade()
                 .ok_or_else(|| mlua::Error::runtime("Node host stopped"))?;
             let message = initial.take().unwrap_or_else(|| message.into_bytes());
-            pipe.exchange(message, Some(&request))
+            pipe.exchange(message, &request)
                 .map_err(mlua::Error::external)
+        })?;
+        let world = world.clone();
+        let read_bag = lua.create_function(move |_, (bag, key): (String, String)| {
+            let bag = bag.split('\0').next().unwrap_or_default();
+            let key = key.split('\0').next().unwrap_or_default();
+            Ok(world
+                .state_bag_value(bag.as_bytes(), key.as_bytes())
+                .as_deref()
+                .and_then(packed_value))
         })?;
         self.callbacks = Some(
             lua.load(include_str!("node.lua"))
                 .set_name("Node bridge")
-                .call((dispatch, self.registrations.as_deref()))?,
+                .call((dispatch, read_bag))?,
         );
         Ok(())
     }
@@ -455,7 +571,7 @@ impl Host {
         let pipe = Rc::clone(&self.pipe);
         let (handler, settle) = self.callbacks.clone()?;
         Some(move || {
-            let completed = pipe.exchange(b"null".to_vec(), Some(&handler))?;
+            let completed = pipe.exchange(b"null".to_vec(), &handler)?;
             if completed != "[]"
                 && let Err(error) = settle.call::<()>(completed)
             {

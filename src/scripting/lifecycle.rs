@@ -49,7 +49,6 @@ pub(super) struct ResourceLifecycle {
     pub(super) resources: RefCell<Vec<Rc<StartedResource>>>,
     registry: Rc<ScriptResources>,
     state: SharedStartupState,
-    write_permissions: Rc<BTreeMap<String, Vec<String>>>,
     kvp_store: Rc<KvpStore>,
     dependencies: RefCell<Dependencies>,
     pending_builds: RefCell<BTreeSet<String>>,
@@ -120,7 +119,6 @@ impl ScriptRuntime {
             resources: RefCell::default(),
             registry: Rc::clone(&registry),
             state: Arc::clone(&state),
-            write_permissions: Rc::new(config.resource_write_permissions.clone()),
             kvp_store: Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state))),
             dependencies: RefCell::default(),
             pending_builds: RefCell::default(),
@@ -170,6 +168,14 @@ impl ScriptRuntime {
                 command => command.apply(&runtime.state),
             };
             if let Some(input) = input {
+                if input.name == "add_filesystem_permission"
+                    && let [source, operation, target] = input.args.as_slice()
+                {
+                    runtime
+                        .registry
+                        .set_file_permission(source, operation, target);
+                    continue;
+                }
                 runtime.registry.admin.terminal(input.clone());
                 runtime.apply_commands(config, false);
                 if runtime.quit_reason.is_some() {
@@ -177,6 +183,7 @@ impl ScriptRuntime {
                 }
             }
         }
+        runtime.registry.state_bags.finish_startup();
         Ok(runtime)
     }
 
@@ -932,11 +939,11 @@ impl ResourceLifecycle {
             &resource.definition,
             Rc::clone(&self.registry),
             Arc::clone(&self.state),
-            Rc::clone(&self.write_permissions),
             Rc::clone(&self.kvp_store),
+            node.as_mut().filter(|host| !host.after_lua),
         )?;
-        if let Some(host) = &mut node {
-            host.bind(&lua)?;
+        if let Some(host) = node.as_mut().filter(|host| host.after_lua) {
+            host.bind(&lua, &self.registry.state_bags.world)?;
         }
         if self.local_game {
             self.registry
@@ -1129,6 +1136,49 @@ mod tests {
         assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 2);
         runtime.tick(&crate::metrics::Metrics::default());
         assert_eq!(waiter._lua.globals().get::<i64>("stage")?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn delivers_watched_startup_writes_before_server_start_notifications() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let observer = root.join("observe");
+        std::fs::create_dir(&observer)?;
+        std::fs::write(
+            observer.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.lua'",
+        )?;
+        std::fs::write(
+            observer.join("test.lua"),
+            r#"
+            GlobalState.initial = 1
+            assert(GlobalState.initial == 1)
+            local called, observed = 0, false
+            AddStateBagChangeHandler("kept", "global", function(_, _, value)
+                called = called + 1
+                observed = GlobalState.kept == nil and value == 42
+            end)
+            GlobalState.kept = 42
+            local cookie = AddStateBagChangeHandler("removed", "global", function() called = -1 end)
+            GlobalState.removed = 4
+            RemoveStateBagChangeHandler(cookie)
+            GlobalState.other = 3
+            assert(not GlobalState.kept and not GlobalState.removed and not GlobalState.other)
+            AddEventHandler("onResourceStart", function()
+                early = GlobalState.kept == nil and called == 0
+            end)
+            AddEventHandler("onServerResourceStart", function()
+                ready = observed and GlobalState.kept == 42 and GlobalState.removed == 4 and GlobalState.other == 3 and called == 1
+            end)
+        "#,
+        )?;
+        let mut config = ServerConfig::default();
+        config.start_resources.push("observe".into());
+        let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+        runtime.tick(&crate::metrics::Metrics::default());
+        let resources = runtime.lifecycle.resources.borrow();
+        resources[0]._lua.load("assert(early and ready)").exec()?;
         Ok(())
     }
 
@@ -1494,6 +1544,8 @@ mod tests {
             &root.join("packages"),
         )?;
         copy_tree(fixture, &demo)?;
+        let unused = root.join("packages/node_modules/unused.js");
+        std::fs::File::create(unused)?.set_len(4 * 1024 * 1024 + 1)?;
         let mut config = ServerConfig::default();
         config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
         config.start_resources.push("demo".into());
@@ -1505,6 +1557,22 @@ mod tests {
         runtime.lifecycle.stop_one("packages")?;
         runtime.lifecycle.stop_one("demo")?;
         std::fs::write(root.join("private.json"), "42")?;
+        let entry = root.join("packages/server.js");
+        for invalid in [
+            "./node_modules/unused.js",
+            "../private.json",
+            "C:/private.json",
+        ] {
+            std::fs::write(&entry, format!("require('{invalid}');"))?;
+            assert!(runtime.lifecycle.start_one("packages", 0).is_err());
+        }
+        std::fs::write(root.join("packages/loaded.json"), "42")?;
+        std::fs::write(
+            entry,
+            "if (require('./loaded.json') !== 42) throw Error('restart');",
+        )?;
+        runtime.lifecycle.start_one("packages", 0)?;
+        runtime.lifecycle.stop_one("packages")?;
         std::fs::write(demo.join("server/main.js"), "require('../../private.json')")?;
         assert!(runtime.lifecycle.start_one("demo", 0).is_err());
         Ok(())
