@@ -4,12 +4,20 @@ pub(super) async fn connect_aircraft_comparison_peer(
     server: SocketAddr,
     guid: u64,
 ) -> Result<(Host<StdUdpSocket>, PeerID, bool)> {
+    connect_build_comparison_peer(server, guid, 3889).await
+}
+
+pub(super) async fn connect_build_comparison_peer(
+    server: SocketAddr,
+    guid: u64,
+    build: u16,
+) -> Result<(Host<StdUdpSocket>, PeerID, bool)> {
     use anyhow::{Context, ensure};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     ensure!(server.ip().is_loopback(), "fixture is loopback-only");
     let form = format!(
-        "method=initConnect&name=Aircraft+State+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
+        "method=initConnect&name=Aircraft+State+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild={build}"
     );
     let request = format!(
         "POST /client HTTP/1.0\r\nHost: rockstargames.com\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",

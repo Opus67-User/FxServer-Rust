@@ -1,6 +1,6 @@
 use super::{
     entity_release::{spawn_group_player, vehicle_record},
-    heli_health::connect_aircraft_comparison_peer,
+    heli_health::connect_build_comparison_peer,
     *,
 };
 use anyhow::{Context, ensure};
@@ -90,8 +90,13 @@ async fn drives_rpc_inventory_comparison() -> Result<()> {
         }
     }
     ensure!(natives.len() == 78);
+    let build = std::env::var("FX_RPC_INVENTORY_BUILD")
+        .ok()
+        .map(|value| value.parse::<u16>())
+        .transpose()?
+        .unwrap_or(3889);
     let (mut client, peer, extended) =
-        connect_aircraft_comparison_peer(address, u64::from(getrandom::u32()?)).await?;
+        connect_build_comparison_peer(address, u64::from(getrandom::u32()?), build).await?;
     let width = if extended { 16 } else { 13 };
     let player = spawn_group_player(&mut client, peer, width).await?;
     let vehicle = player + 1;
