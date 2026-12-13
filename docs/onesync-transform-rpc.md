@@ -56,6 +56,29 @@ One input per invocation form establishes coverage of the inventory.
 Client effects, missing owners, migration, unusual arguments and other
 builds require their own scenarios.
 
+## RPC inventory by content build
+
+On 2026-12-13 Windows 38781 and Rust each ran the inventory on fresh
+loopback servers at both 13 and 16 bits for 1604, 2060, 2189, 2372,
+2545, 2612, 2699, 2802, 2944, 3095, 3258, 3407, 3570, 3751, 3788 and
+3889. These are the numeric targets in the manifest build alias table.
+The advertised enforced build matched the request in all 32 pairs.
+Both servers advertised default executable 3889 and replacement off.
+
+Every stock run reproduced the [156 reference rows](../tests/fixtures/rpc_inventory/stock.log).
+Each Rust run matched 154 and returned the two intentional RemoveBlip
+tokens. The totals are 4,928 matches and 64 expected differences.
+The probe uses a synthetic admitted ENet peer with matching gameBuild.
+It measures Lua returns and packets independently of GTA rendering.
+
+For a stock capture, set sv_enforceGameBuild on the server and
+FX_RPC_INVENTORY_BUILD on the driver to the same decimal number.
+Use the inventory procedure above for both widths. To replay two
+builds against the common reference on Rust, run
+`python -B tools/onesync_replay.py DICTIONARY --rpc-build 3258 --rpc-build 3751`.
+Repeat the flag for other builds. The option selects the RPC case
+alone and sets the build on both sides of the simulated connection.
+
 ## Two-client RPC effects
 
 Start [the effects resource](../tests/fixtures/onesync_rpc_effects/) with
@@ -185,6 +208,59 @@ single-frame force sample and the passenger check varied across runs.
 The wanted level was already zero before clearing. A valid random
 variation does not establish a change. Task status 7 does not prove a
 task ran. Head blend completion does not verify each face parameter.
+
+## Observed task outcomes
+
+On 2026-12-13 two real GTA V Legacy clients ran the
+[outcome fixture](../tests/fixtures/onesync_rpc_outcomes/) on Windows
+38781 and Rust. Use loopback Infinity with population off. Include the
+normal spawn.lua before client.lua, join as IDs 1 and 2, and compare
+the nine CHECK stages between the build report and completion marker.
+For each stage the two columns are the clients in server ID order.
+The clients sample every frame while both network entities exist.
+These checks do not use GetScriptTaskStatus.
+
+| Content build | Reference | Rust | Paired stages matched |
+| --- | --- | --- | ---: |
+| 3258 | [38781](../tests/fixtures/onesync_rpc_outcomes/stock-3258.log) | [First run](../tests/fixtures/onesync_rpc_outcomes/rust-3258.log) | 9/9 |
+| 3751 | [38781](../tests/fixtures/onesync_rpc_outcomes/stock-3751.log) | [First run](../tests/fixtures/onesync_rpc_outcomes/rust-3751.log) | 8/9 |
+| 3751 | Same reference | [Fresh clients](../tests/fixtures/onesync_rpc_outcomes/rust-3751-repeat.log) | 9/9 |
+| 3889 | [38781](../tests/fixtures/onesync_rpc_outcomes/stock-3889.log) | [First run](../tests/fixtures/onesync_rpc_outcomes/rust-3889.log) | 8/9 |
+| 3889 | Same reference | [Fresh clients](../tests/fixtures/onesync_rpc_outcomes/rust-3889-repeat.log) | 9/9 |
+
+Both clients saw both hands rise above bone 0x9995 during TaskHandsUp
+and return below the threshold after ClearPedTasksImmediately. The idle
+control was negative. Both observed IsPedShooting during TaskShootAtCoord
+and TaskShootAtEntity. Both confirmed the passenger seat. During the
+5.5 second TaskDriveBy window the actor remained seated and neither
+IsPedDoingDriveby nor IsPedShooting was observed on either server.
+This is a matched negative result. A successful moving vehicle case
+remains unverified.
+
+The first 3751 and 3889 Rust runs differed at TaskCombatPed. Neither client saw
+firing in 4.5 seconds. Both fresh pairs and the 3258 run agreed with
+stock. To isolate the task after the normal sequence, replace the
+temporary resource's server.lua with repeat.lua and restart it with
+both clients still connected. The [three additional Rust trials](../tests/fixtures/onesync_rpc_outcomes/rust-3889-isolated.log)
+record health, owner and position on the server as well as both clients'
+observations. Target health fell from 200 to 191, 191 and 184. Both
+clients observed firing in the first two trials only. A
+[stock repeat](../tests/fixtures/onesync_rpc_outcomes/stock-3889-isolated.log)
+used the same three trials on a fresh server, waiting for both
+outcome:ready messages before starting. Both clients again observed
+firing only in trials one and two. The three targets ended at 174,
+191 and 156 health. The actor moved in all six trials. An idle sample
+alone cannot determine whether the task ran. Health and position
+are variable. No repeatable packet or dispatch fault was identified.
+
+The game processes were named b3889. Start FiveM with -b3258,
+-b3751 or -b3889, adding -cl2 on the second instance. Set the same
+content build with sv_enforceGameBuild. Leave executable replacement
+off. Both clients reported the selected content via GetGameBuildNumber.
+These runs do not establish parity for separate older game executables.
+For 3751 the first launcher needed to finish preparing its cached update
+before starting the second instance. The other 13 builds have wire
+evidence only.
 
 ## Evidence
 
