@@ -272,6 +272,30 @@ user table had one entry after admission. The default license identifier
 requires a real identity. Keep the development override out of public
 profiles. This check covered HTTP admission only.
 
+### Single-player Aurum admission on Windows
+
+On 2026-12-13 the local Aurum profile failed in ESX identity.lua for
+temporary IDs 65536 and 65537. LAN admission supplied only the peer IP.
+Stopping aurum_anticheat did not resolve the missing license.
+
+For this single-player profile both endpoints bind to 127.0.0.1. In its
+external server.cfg, place `setr esx:identifier "ip"` after
+`exec config/convars.cfg` and before `exec config/resources.cfg`.
+The external aurum_admin resource also required a license for its ban
+query. Its local key function keeps a license when present and otherwise
+accepts only `ip:127.0.0.1` when sv_lan is true and esx:identifier is ip.
+The database check still runs. All loopback users share this identity.
+Remove the override before using this data directory for signed or shared
+play. IP records are separate from license records.
+
+After restarting in txAdmin, wait for ESX and OxMySQL initialization.
+An early request failed the database readiness check. With 60 resources
+running, including aurum_admin and aurum_anticheat, two POST requests to
+`/client` with method initConnect, protocol 12, gameName gta5, gameBuild
+3889, a test name and distinct numeric GUIDs each returned three deferral
+messages and a connection token. No in-game spawn or stock comparison
+was tested. These changes are local to the external profile and resource.
+
 ### External server data in Preview 3
 
 Use a separate copy of trusted server data. Back up the database before
