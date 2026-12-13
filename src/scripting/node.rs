@@ -128,14 +128,10 @@ pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &st
     } else {
         "resource"
     };
-    if javascript(script) {
+    if script.ends_with(".js") {
         ensure!(
             enabled,
             "{kind} {name} requires the JavaScript server runtime ({script})"
-        );
-        ensure!(
-            script.ends_with(".js"),
-            "unsupported Node module format: {script}"
         );
     }
     Ok(())
@@ -205,7 +201,7 @@ pub(super) fn start(
         }
         let (root, paths) = startup_script_paths(resources, &definition.root, script)?;
         ensure!(
-            !javascript(script) || !paths.is_empty(),
+            !script.ends_with(".js") || !paths.is_empty(),
             "no scripts matched {script}"
         );
         for relative in paths {
@@ -213,7 +209,7 @@ pub(super) fn start(
             if script.contains(['*', '?']) {
                 check_runtime(runtime.is_some(), name, definition.system, &filename)?;
             }
-            if !javascript(&filename) {
+            if !filename.ends_with(".js") {
                 continue;
             }
             let file = resolve_file(&root, &root.join(&relative))?;

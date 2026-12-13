@@ -205,6 +205,12 @@ fn node_resource_stock_graph() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_direct_scripts() -> Result<()> {
+    check_stock_fixture("node_direct", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_stock_nested() -> Result<()> {
     check_stock_fixture("node_nested", true)
 }
