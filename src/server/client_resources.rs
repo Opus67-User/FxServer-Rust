@@ -9,6 +9,16 @@ use sha1::{Digest, Sha1};
 pub(crate) use custom::{Content, CustomResources};
 
 pub(super) const SPAWN_RESOURCE: &str = "rust_spawn";
+const BLIP_RESOURCE: &str = "rust_blips";
+static BLIP_ARCHIVE: LazyLock<(Bytes, String)> = LazyLock::new(|| {
+    archive([
+        (
+            "fxmanifest.lua",
+            b"fx_version 'cerulean'\ngame 'gta5'\nclient_script 'blips.lua'\n",
+        ),
+        ("blips.lua", include_bytes!("client_resources/blips.lua")),
+    ])
+});
 const PISTOL_RESOURCE: &str = "rust_pistol";
 const ARCHIVE_NAME: &str = "resource.rpf";
 const SECTOR_SIZE: usize = 2048;
@@ -81,13 +91,17 @@ pub(super) fn configuration(
     let packaged = [
         (SPAWN_RESOURCE, &SPAWN_ARCHIVE),
         (PISTOL_RESOURCE, &PISTOL_ARCHIVE),
+        (BLIP_RESOURCE, &BLIP_ARCHIVE),
         #[cfg(feature = "live-onesync-probe")]
         (PROBE_RESOURCE, &PROBE_ARCHIVE),
     ];
     let resources = packaged
         .into_iter()
-        .filter(|_| !custom.custom_only)
-        .filter(|(name, _)| *name != PISTOL_RESOURCE || onesync)
+        .filter(|(name, _)| match *name {
+            BLIP_RESOURCE => onesync,
+            PISTOL_RESOURCE => onesync && !custom.custom_only,
+            _ => !custom.custom_only,
+        })
         .filter(|(name, _)| requested.is_empty() || requested.contains(name))
         .map(|(name, archive)| {
             json!({
@@ -113,6 +127,9 @@ pub(super) fn configuration(
 pub(super) fn download(resource: &str, file: &str, custom: &CustomResources) -> Option<Content> {
     if let Some(content) = custom.download(resource, file) {
         return Some(content);
+    }
+    if resource == BLIP_RESOURCE && file == ARCHIVE_NAME {
+        return Some(Content::Memory(BLIP_ARCHIVE.0.clone()));
     }
     if custom.custom_only || file != ARCHIVE_NAME {
         return None;
@@ -240,10 +257,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blip_client_keeps_coincident_markers_separate_across_replays() -> mlua::Result<()> {
+        let lua = mlua::Lua::new();
+        lua.load(
+            r#"
+source = 65535
+local serial = 0
+active = {}
+function RegisterNetEvent(name, fn) apply = fn end
+function AddEventHandler(name, fn) stop = fn end
+function GetCurrentResourceName() return 'rust_blips' end
+function CreateThread(fn) end
+function DoesBlipExist(id) return active[id] ~= nil end
+function RemoveBlip(id) assert(active[id]) active[id] = nil end
+function SetBlipSprite(id, sprite) assert(active[id]) active[id] = sprite end
+function AddBlipForCoord(x,y,z)
+    assert(x == 10 and y == 20 and z == 30)
+    serial = serial + 1
+    active[serial] = true
+    return serial
+end
+"#,
+        )
+        .exec()?;
+        lua.load(include_str!("client_resources/blips.lua"))
+            .exec()?;
+        lua.load(
+            r#"
+local point = {10,20,30}
+apply(3,'coord',point)
+apply(4,'coord',point)
+apply(4,'coord',point)
+apply(4,'sprite',280)
+assert(active[1] and active[2] == 280 and not active[3])
+source = 0
+apply(4,'remove')
+assert(active[2])
+source = 65535
+apply(3,'remove')
+apply(3,'remove')
+assert(not active[1] and active[2])
+apply(4,'remove')
+assert(next(active) == nil)
+apply(5,'coord',point)
+stop('other')
+assert(active[3])
+stop('rust_blips')
+assert(next(active) == nil)
+"#,
+        )
+        .exec()
+    }
+
+    #[test]
     fn external_game_mode_omits_local_demo_packages_and_downloads() {
         let custom = CustomResources::new(std::path::Path::new("."), false);
         let mappings = crate::config::FileServers::default();
-        for filter in [None, Some(SPAWN_RESOURCE)] {
+        let packages = configuration("http://127.0.0.1/files", None, true, &custom, &mappings);
+        assert_eq!(packages["resources"].as_array().unwrap().len(), 1);
+        assert_eq!(packages["resources"][0]["name"], BLIP_RESOURCE);
+        assert!(download(BLIP_RESOURCE, ARCHIVE_NAME, &custom).is_some());
+        assert_eq!(
+            configuration("", None, false, &custom, &mappings)["resources"],
+            json!([])
+        );
+        for filter in [Some(PISTOL_RESOURCE), Some(SPAWN_RESOURCE)] {
             let response =
                 configuration("http://127.0.0.1/files", filter, true, &custom, &mappings);
             assert_eq!(response["resources"], json!([]));
