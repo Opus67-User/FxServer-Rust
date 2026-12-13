@@ -1,5 +1,7 @@
 # Classic managed resource startup
 
+[Managed results](resource-host-comparison.md#classic-managed-execution) from the Windows 38781 runs on December 13, 2026.
+
 The [starter](../tests/fixtures/mono_starter) declares one server script.
 Its constructor writes `managed-start` through the
 `CitizenFX.Core.Debug` type. The offline check never invokes the constructor.
@@ -51,7 +53,7 @@ script name explicitly, rejects links beneath the root and limits inspection
 to 32 MiB. PEReader reads metadata without loading executable resource code.
 The check matches the name and version on a direct, concrete, non-generic
 BaseScript subclass. It cannot certify untrusted files, verify signatures,
-resolve dependencies or prove constructibility. Ticks, events, native calls, dependency loading and full Mono compatibility remain open.
+resolve dependencies or prove constructibility. See the execution tests below for the supported subset.
 
 ## Run the trusted starter on Windows
 
@@ -67,7 +69,7 @@ The test checked the exact constructor output, started and restarted the
 resource (one `managed-start` each), stopped it, rejected a replaced DLL and
 observed SecurityException on a file read in a separate approved test assembly.
 The default configuration rejected explicit and globbed managed resources.
-A manifest declaring `mono_rt2` also failed.
+A manifest declaring `mono_rt2` also failed in that revision. The enabled host now skips the approved v2 image after validation, as observed on 38781.
 
 To opt in manually, build the host in a trusted directory outside resource
 trees. Protect this directory and the server configuration from script writes.
@@ -112,5 +114,5 @@ While handlers or timers remain, the Rust server sends one tick request at
 a time and polls replies on subsequent server ticks. It stops the resource
 if a request remains unanswered for one second. Delays resume on a later
 managed tick after their elapsed time. This is a cooperative subset.
-Exact cadence, arbitrary background tasks, dependency resolution and the
+Exact cadence under other workloads, arbitrary background tasks and the
 general CitizenFX event and native APIs remain open.

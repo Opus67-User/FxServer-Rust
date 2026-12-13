@@ -1,5 +1,5 @@
 use super::{Vector, arithmetic, math, vector};
-use mlua::{Error, Lua, MultiValue, Result, Value};
+use mlua::{Error, IntoLua, Lua, MultiValue, Result, Value};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -112,9 +112,18 @@ fn construct(lua: &Lua, name: &str, kind: Kind, size: usize, args: MultiValue) -
         }
     }
     if size != 0 && len != size {
-        return Err(Error::runtime(format!(
-            "vector{size} requires 1 or {size} values"
-        )));
+        let message = format!("vector{size} requires 1 or {size} values");
+        let location = lua
+            .inspect_stack(1, |frame| {
+                Some(format!(
+                    "{}:{}: ",
+                    frame.source().short_src?,
+                    frame.current_line()?
+                ))
+            })
+            .flatten()
+            .unwrap_or_default();
+        return Err(Error::runtime(format!("{location}{message}")));
     }
     match len {
         0 => Err(Error::runtime("vector requires 1 to 4 values")),
@@ -122,12 +131,11 @@ fn construct(lua: &Lua, name: &str, kind: Kind, size: usize, args: MultiValue) -
             Ok(Value::Number(components[0] as f32 as f64))
         }
         1 => Ok(kind.scalar(components[0])),
-        _ => lua
-            .create_userdata(Vector {
-                tag: 18 + len as i8,
-                components: components.map(|v| v as f32),
-            })
-            .map(Value::UserData),
+        _ => Vector {
+            tag: 18 + len as i8,
+            components: components.map(|v| v as f32),
+        }
+        .into_lua(lua),
     }
 }
 
@@ -184,11 +192,11 @@ fn quaternion(lua: &Lua, args: MultiValue) -> Result<Value> {
             &args,
         ));
     };
-    lua.create_userdata(Vector {
+    Vector {
         tag: 23,
         components,
-    })
-    .map(Value::UserData)
+    }
+    .into_lua(lua)
 }
 
 fn rotation_between(from: Vector, to: Vector) -> [f32; 4] {

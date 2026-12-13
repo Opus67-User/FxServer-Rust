@@ -1,5 +1,5 @@
 use super::{Vector, vector};
-use mlua::{Error, Function, Lua, MetaMethod, UserDataFields, UserDataMethods, Value};
+use mlua::{Error, Function, IntoLua, Lua, MetaMethod, UserDataFields, UserDataMethods, Value};
 
 const QUATERNION: i8 = 23;
 
@@ -36,7 +36,7 @@ pub(super) fn binary<F: UserDataFields<Vector>>(fields: &mut F) {
                     };
                     Error::runtime(format!("attempt to perform {kind} on a vector value"))
                 })?;
-                Ok((false, Value::UserData(lua.create_userdata(result)?)))
+                Ok((false, result.into_lua(lua)?))
             })?;
             lua.load(
                 r#"
@@ -60,7 +60,7 @@ fn concat(lua: &Lua, left: Value, right: Value) -> mlua::Result<Value> {
     {
         v.components[v.dimensions()] = f32::from(*flag);
         v.tag += 1;
-        return lua.create_userdata(v).map(Value::UserData);
+        return v.into_lua(lua);
     }
     let string = |value: Value| {
         if vector(&value).is_some() {

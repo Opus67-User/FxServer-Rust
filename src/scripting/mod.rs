@@ -9,11 +9,12 @@ mod natives;
 mod node;
 mod runtime_helpers;
 mod scheduler;
+mod traceback;
 pub(crate) mod txadmin;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
@@ -58,6 +59,7 @@ struct StartedResource {
 }
 
 struct ScriptResources {
+    open_writers: RefCell<HashSet<PathBuf>>,
     write_permissions: RefCell<BTreeMap<String, Vec<String>>>,
     json_decode_bytes: BTreeMap<String, usize>,
     lifecycle: RefCell<Weak<lifecycle::ResourceLifecycle>>,
@@ -266,6 +268,7 @@ impl ScriptResources {
             config.txadmin.is_some(),
         ));
         Self {
+            open_writers: RefCell::default(),
             write_permissions: RefCell::new(config.resource_write_permissions.clone()),
             json_decode_bytes: config.json_decode_bytes.clone(),
             lifecycle: RefCell::default(),
@@ -524,15 +527,18 @@ fn new_vm() -> Result<Lua> {
         }
         Ok(value)
     })?;
-    let traceback = lua.create_function(|lua, level: usize| lua.traceback(None, level))?;
+    let wrappers = lua.create_table()?;
+    lua.set_named_registry_value("resource.traceback.wrappers", &wrappers)?;
+    lua.set_named_registry_value("resource.traceback.main", lua.current_thread())?;
     lua.load(include_str!("resource_base.lua"))
         .set_name("Resource base library")
         .call::<()>((
             charge_source,
             check_budget,
             MAX_SOURCE_BYTES,
-            traceback,
+            lua.create_function(traceback::format)?,
             error_value,
+            wrappers,
         ))?;
 
     // Lua pauses instruction hooks when running garbage-collection finalizers.

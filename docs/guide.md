@@ -218,6 +218,48 @@ in TOML to enable the detailed roster. The two-client PowerShell probe uses
 
 ## Performance benchmark
 
+### General Lua native dispatch
+
+On December 12, 2026, six general `Citizen.InvokeNative` workloads
+took 15.9–22.2% less time than on dev at `0f2a734` across 12 paired
+Windows release launches. The median for 2,000 metadata calls fell
+from 10.708 to 8.347 ms. All six probe checksums and all 13 standard
+Lua checksums matched. The mixed hash median rose 4.4% in the full
+suite and fell 4.4% in a shorter control. With eight persistent HTTP
+connections throughput moved from 6,888 to 6,893 requests/s and
+p95 from 2.200 to 2.222 ms. The active timer cycle median rose 0.8%.
+The initial 3.1% increase in readiness time with 128 files fell to
+0.2% in the directory swap control. Small regressions remain possible.
+
+Build both versions with `cargo build --release --locked` and run the
+[paired benchmarks and native probes](native-dispatch-performance.md#reproduction).
+The [full results](native-dispatch-performance.md) cover local
+Rust builds without game clients.
+
+### Busy Lua threads and named getters
+
+A December 12 follow-up compared two Windows releases based on
+`b213b83`. Over 200,000 background resumptions with 1,000 active Lua
+threads, median server process cycles fell 10.0%. The 10,000-sleeper
+case fell 8.1% and the empty control fell 0.6%. Registering 10,000
+timers rose from 24 to 26 ms and cancellation rose from 3 to 4 ms.
+A 5,000-call `GetResourceMetadata` batch
+fell from 4.550 to 2.829 ms and `GetConvar` from 3.363 to 2.382 ms.
+All 13 Lua checksums matched. The mixed named batch fell from
+1.079 to 0.845 ms and the mixed hash batch from 1.023 to 0.971 ms.
+The isolated `GetHashKey` batch rose 11.1%. Eight-worker keep-alive
+throughput moved from 6,504 to 6,549 req/s and p95 from 2.424 to
+2.358 ms. The paired 128-file median rose 34.2% with unchanged
+download code. Results varied across runs.
+
+Build `b213b83` and this revision separately with
+`cargo build --release --locked`, then run
+`python -B tools/timer_benchmark.py base.exe new.exe timers.json`.
+See [full results and reproduction steps](runtime-performance-followup.md)
+for Lua, HTTP, startup and the discarded packed read-ahead experiment.
+
+### Earlier timer and streaming changes
+
 On December 12 two Windows release builds ran the same 13 Lua workloads
 with matching checksums. The median for 25,000 `GetConvarInt` calls fell
 from 11.436 to 6.514 ms. The mixed named batch fell from 1.245 to 1.037 ms.

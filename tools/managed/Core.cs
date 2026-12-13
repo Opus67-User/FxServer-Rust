@@ -6,8 +6,64 @@ using System.Diagnostics;
 
 namespace CitizenFX.Core
 {
+    public sealed class EventHandlerEntry
+    {
+        private readonly List<Delegate> handlers = new List<Delegate>();
+
+        public static EventHandlerEntry operator +(EventHandlerEntry entry, Delegate handler)
+        {
+            entry.handlers.Add(handler);
+            return entry;
+        }
+
+        public static EventHandlerEntry operator -(EventHandlerEntry entry, Delegate handler)
+        {
+            int index = entry.handlers.LastIndexOf(handler);
+            if (index >= 0) entry.handlers.RemoveAt(index);
+            return entry;
+        }
+
+        internal void Invoke(object[] args)
+        {
+            foreach (var handler in handlers.ToArray()) handler.DynamicInvoke(args);
+        }
+    }
+
+    public sealed class EventHandlerDictionary
+    {
+        private readonly Dictionary<string, EventHandlerEntry> entries = new Dictionary<string, EventHandlerEntry>();
+        public EventHandlerEntry this[string name]
+        {
+            get
+            {
+                EventHandlerEntry entry;
+                if (!entries.TryGetValue(name, out entry)) entries[name] = entry = new EventHandlerEntry();
+                return entry;
+            }
+            set { entries[name] = value; }
+        }
+
+        public void Add(string name, Delegate callback) { this[name] += callback; }
+        internal void Deliver(string name, object[] args)
+        {
+            EventHandlerEntry entry;
+            if (entries.TryGetValue(name, out entry)) entry.Invoke(args);
+        }
+    }
+
     public abstract class BaseScript
     {
+        private static readonly Queue<Tuple<string, object[]>> events = new Queue<Tuple<string, object[]>>();
+        protected internal EventHandlerDictionary EventHandlers { get; private set; }
+
+        protected BaseScript() { EventHandlers = new EventHandlerDictionary(); }
+
+        public static void TriggerEvent(string name, params object[] args)
+        {
+            if (events.Count >= 256) throw new InvalidOperationException("Managed event queue full");
+            events.Enqueue(Tuple.Create(name, (object[])args.Clone()));
+        }
+
         private sealed class Handler
         {
             public Func<Task> Invoke;
@@ -38,18 +94,18 @@ namespace CitizenFX.Core
 
         public static bool NeedsTick(List<BaseScript> scripts)
         {
-            return timers.Count > 0 || scripts.Exists(script => script.handlers.Count > 0);
+            return events.Count > 0 || timers.Count > 0 || scripts.Exists(script => script.handlers.Count > 0);
         }
 
         public static void RunTick(List<BaseScript> scripts)
         {
-            long now = clock.ElapsedMilliseconds;
-            foreach (var timer in timers.ToArray())
+            for (int n = events.Count; n > 0; n--)
             {
-                if (timer.Item1 > now) continue;
-                timers.Remove(timer);
-                timer.Item2.SetResult(true);
+                var item = events.Dequeue();
+                foreach (var script in scripts) script.EventHandlers.Deliver(item.Item1, item.Item2);
             }
+            long now = clock.ElapsedMilliseconds;
+            var scheduled = timers.ToArray();
             foreach (var script in scripts)
             {
                 foreach (var handler in script.handlers.ToArray())
@@ -61,6 +117,12 @@ namespace CitizenFX.Core
                     }
                     handler.Pending = handler.Invoke();
                 }
+            }
+            foreach (var timer in scheduled)
+            {
+                if (timer.Item1 > now) continue;
+                timers.Remove(timer);
+                timer.Item2.SetResult(true);
             }
         }
     }
@@ -82,5 +144,20 @@ namespace CitizenFX.Core
             Log.Clear();
             return result;
         }
+    }
+}
+
+namespace CitizenFX.Core.Native
+{
+    public static class API
+    {
+        private static string resource;
+        public static void Initialize(string name)
+        {
+            if (resource != null) throw new InvalidOperationException("Managed resource already initialized");
+            resource = name;
+        }
+        public static string GetCurrentResourceName() { return resource; }
+        public static string GetGameName() { return "fxserver"; }
     }
 }

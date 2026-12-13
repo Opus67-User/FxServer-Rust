@@ -242,7 +242,27 @@ async function main() {
                 if (!(bytes instanceof Uint8Array) || bytes.length > 32000) throw Error('Invalid byte array');
                 return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
             }
+            function unpack(bytes) {
+                if (bytes instanceof Uint8Array && bytes.length <= 32000) {
+                    const size = bytes[0] === 0xc4 ? 1 : bytes[0] === 0xc5 ? 2 : bytes[0] === 0xc6 ? 4 : 0;
+                    if (size && bytes.length > size) {
+                        let length = 0;
+                        for (let i = 1; i <= size; i++) length = length * 256 + bytes[i];
+                        if (length === bytes.length - size - 1) return bytes.slice(size + 1).buffer;
+                    }
+                }
+                return call('unpack', toHex(bytes));
+            }
             function pack(value) {
+                if (value instanceof ArrayBuffer) {
+                    const n = value.byteLength;
+                    const header = n < 256 ? [0xc4, n] : [0xc5, n >>> 8, n & 255];
+                    if (n + header.length > 32000) throw Error('Invalid or oversized MessagePack value');
+                    const bytes = new Uint8Array(n + header.length);
+                    bytes.set(header);
+                    bytes.set(new Uint8Array(value), header.length);
+                    return bytes;
+                }
                 const hex = call('pack', value);
                 return Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
             }
@@ -327,7 +347,7 @@ async function main() {
                 MumbleIsPlayerMuted: id => call('muted', id),
                 MumbleSetPlayerMuted: (id, value) => call('mute', id, value),
                 msgpack_pack: pack,
-                msgpack_unpack: bytes => call('unpack', toHex(bytes)),
+                msgpack_unpack: unpack,
                 SetStateBagValue: (bag, key, bytes, length, replicate) => call('bag', bag, key, toHex(bytes), length, replicate),
                 NewStateBag: newStateBag,
                 GlobalState: newStateBag('global'),
@@ -415,22 +435,16 @@ async function main() {
                     const [index, source, args, raw] = parse(input);
                     if (typeof index === 'object' && typeof index?.event === 'string') {
                         deliver(index.event, source, incoming(args, raw));
-                    } else if (typeof index === 'object' && index?.callback) {
-                        try {
-                            const handler = callbacks.get(index.callback);
-                            if (!handler) throw Error('Expired Node callback');
-                            response = { value: handler(...incoming(source, args)) };
-                        } catch (error) {
-                            response = { error: reason(error) };
-                        }
                     } else if (typeof index === 'object' && index?.state) {
                         stateHandlers.get(index.state)(...source);
                     } else if (index === 0) {
                         this.dropped(source, args);
-                    } else if (typeof index === 'string') {
+                    } else if (typeof index === 'string' || index?.callback) {
                         try {
                             if (pending >= 64) throw Error('Node pending export limit exceeded');
-                            const value = registeredExports.get(index)(...incoming(source, args));
+                            const handler = typeof index === 'string' ? registeredExports.get(index) : callbacks.get(index.callback);
+                            if (!handler) throw Error('Expired Node callback');
+                            const value = handler(...incoming(source, args));
                             if (typeof value?.then === 'function') {
                                 const ticket = ++nextTicket;
                                 pending++;
@@ -475,6 +489,33 @@ async function main() {
     if (phone) initPhone(context);
     if (!library && (discover || Object.keys(sources).length)) {
         const loader = run('(' + commonJS.toString() + ')');
+        const modulesByPath = new Map();
+        function evaluate(key, resolve) {
+            const added = [];
+            function load(path) {
+                if (modulesByPath.has(path)) return modulesByPath.get(path);
+                if (!Object.hasOwn(sources, path)) throw Error('Missing ES module');
+                const mod = new vm.SourceTextModule(sources[path], { context, identifier: path });
+                modulesByPath.set(path, mod);
+                added.push(path);
+                mod.linkRequests(mod.moduleRequests.map(({specifier, attributes}) => {
+                    if (Object.keys(attributes).length) throw Error('Unsupported import attributes');
+                    return load(resolve(specifier, path));
+                }));
+                return mod;
+            }
+            try {
+                const module = load(key);
+                if (module.status === 'unlinked') module.instantiate();
+                if (module.hasAsyncGraph?.()) return 'ERR_REQUIRE_ASYNC_MODULE';
+                if (module.status === 'linked') module.evaluate({timeout: 500}).catch(() => {});
+                if (module.status !== 'evaluated') return 'ERR_MODULE_EVALUATION';
+                return module.namespace;
+            } catch (error) {
+                for (const path of added) modulesByPath.delete(path);
+                return 'ERR_MODULE_LINK_FAILURE';
+            }
+        }
         context.require = loader(key => {
             if (typeof key !== 'string') return false;
             if (Object.hasOwn(sources, key)) return sources[key];
@@ -492,7 +533,7 @@ async function main() {
             } catch {
                 return null;
             }
-        });
+        }, evaluate);
     }
     try {
         const prepare = core && initOx(context, connection, bridge);

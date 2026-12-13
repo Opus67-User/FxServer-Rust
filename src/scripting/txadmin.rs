@@ -218,6 +218,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn monitor_restores_pending_warnings_and_selects_banned_players() -> mlua::Result<()> {
+        let lua = Lua::new();
+        super::super::json::register(&lua)?;
+        lua.load(include_str!("../../tests/fixtures/monitor_actions.lua"))
+            .exec()?;
+        lua.load(include_str!("../../tools/portable/monitor/server.lua"))
+            .exec()?;
+        lua.load("checkActions()").exec()
+    }
+
+    #[test]
     fn restricts_the_intercom_to_explicit_local_monitor_settings() {
         let settings = |host, mode| {
             Intercom::from_args(
