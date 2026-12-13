@@ -1,6 +1,6 @@
 use mlua::{Error, Lua, MultiValue, Result, Table, Value};
 
-use super::{ResourceDefinition, scheduler::Awaited};
+use super::scheduler::Awaited;
 
 fn joaat(_: &Lua, args: MultiValue) -> Result<i64> {
     match args.front() {
@@ -72,7 +72,7 @@ fn get_info(lua: &Lua, (level, options): (i64, Option<String>)) -> Result<Option
     .transpose()
 }
 
-fn register_resource_tools(lua: &Lua, resource: &ResourceDefinition) -> Result<()> {
+fn register_resource_tools(lua: &Lua) -> Result<()> {
     lua.load_std_libs(mlua::StdLib::OS)?;
     let globals = lua.globals();
     let library = globals.raw_get::<Table>("os")?;
@@ -86,88 +86,11 @@ fn register_resource_tools(lua: &Lua, resource: &ResourceDefinition) -> Result<(
             Ok((cfg!(windows) && name == "OS").then_some("Windows_NT"))
         })?,
     )?;
-    globals.raw_set("os", time)?;
-    let root = resource.root.clone();
-    let display = resource.display_path.replace("//", "/").replace('\\', "/");
-    let list = lua.create_function(move |lua, (command, direct): (String, bool)| {
-        let path = command
-            .strip_prefix("ls \"")
-            .and_then(|v| v.strip_suffix("/\""))
-            .or_else(|| {
-                command
-                    .strip_prefix("dir \"")
-                    .and_then(|v| v.strip_suffix("/\" /b"))
-            });
-        let normalized = command.replace("//", "/").replace('\\', "/");
-        let path = if direct {
-            Some(normalized.trim_end_matches('/'))
-        } else {
-            path
-        };
-        let Some(relative) = path
-            .and_then(|path| path.strip_prefix(&display))
-            .and_then(|p| p.strip_prefix('/'))
-        else {
-            return Ok(None);
-        };
-        if relative.contains([':', '"', '\\', '\0'])
-            || relative
-                .split('/')
-                .any(|part| matches!(part, "" | "." | ".."))
-        {
-            return Ok(None);
-        }
-        let Ok(dir) = root.join(relative).canonicalize() else {
-            return Ok(None);
-        };
-        if !dir.starts_with(&root) {
-            return Ok(None);
-        }
-        let Ok(entries) = dir.read_dir() else {
-            return Ok(None);
-        };
-        let mut files = Vec::new();
-        let mut bytes = 0;
-        for entry in entries {
-            let entry = entry.map_err(Error::external)?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            bytes += name.len();
-            if files.len() == 4096 || bytes > super::MAX_SOURCE_BYTES as usize {
-                return Err(Error::runtime("resource directory listing limit exceeded"));
-            }
-            files.push(name);
-        }
-        files.sort();
-        lua.create_sequence_from(files).map(Some)
-    })?;
-    lua.load(
-        r#"
-local list = ...
-io = {}
-local function directory(entries)
-    if not entries then return nil end
-    local i = 0
-    local function read()
-        i = i + 1
-        return entries and entries[i]
-    end
-    return { lines = function() return read end, close = function() entries = nil return true end }
-end
-function io.popen(command, mode)
-    if mode ~= nil and mode ~= 'r' then return nil end
-    return directory(list(command, false))
-end
-function io.readdir(path)
-    return directory(list(path, true))
-end
-"#,
-    )
-    .set_name("Resource directory listing")
-    .call::<()>(list)
+    globals.raw_set("os", time)
 }
 
-pub(super) fn register(lua: &Lua, resource: &ResourceDefinition) -> Result<()> {
-    register_resource_tools(lua, resource)?;
+pub(super) fn register(lua: &Lua) -> Result<()> {
+    register_resource_tools(lua)?;
     let globals = lua.globals();
     globals.raw_set("joaat", lua.create_function(joaat)?)?;
     globals

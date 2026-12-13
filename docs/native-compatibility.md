@@ -1224,13 +1224,61 @@ embedded NUL in the resulting bytes. Both configurations allowed writing
 through the caller's own alias and denied writes to an unrelated resource.
 [Stock filesystem permissions](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/FilesystemPermissions.cpp) · [Stock file native](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/MetadataScriptFunctions.cpp#L255)
 
-The Rust console lifecycle test moves a resource to a different category and
-runs `refresh`. A running observer reads the new file through both the name
-and alias, writes through the existing grant, and resolves an explicit
-`@resource` script from the new root when restarted. A file at the previous
-location confirms the old root stays unused after refresh. Run
-`cargo test --locked --test resource_lifecycle refreshes_starts_stops_and_restarts_from_the_resource_console`.
-The equivalent remount comparison on FXServer 38781 remains open.
+### Resource streams and live mounts
+
+On Windows on 2026-12-13, the [resource I/O fixture](../tests/fixtures/resource_io/)
+matched 69 of 69 ordered records on FXServer 38781 and Rust. The
+[permission fixture](../tests/fixtures/resource_grants/) matched 32 of 32.
+Each count includes one completion marker. For either fixture, copy its
+resource folders under a fresh server data directory's `resources`, execute
+its `server.cfg` and compare the `CHECK|` lines with `expected.txt`. Run
+`cargo test --locked --test resource_lifecycle match_stock` to replay the
+committed observations against the Rust executable.
+
+- `io.readdir` and `io.open` recognize exact `@name` mounts and paths from
+  `GetResourcePath`. A provided name can resolve through the file natives
+  without creating another directory mount.
+- File handles support binary reads, numeric and line formats, seeking,
+  writes, flushing, iteration and close. On this build `file:lines()` reads
+  the file and `io.lines(path)` yields no records. Opening an existing file
+  for writing leaves its bytes intact until the first write. Each ordinary
+  write truncates at the new cursor. Append writes start at the current end.
+- Use `add_filesystem_permission observer write target` in the startup CFG
+  to grant writes to another resource. A later `read` replaces that grant.
+  Existing writable handles retain their rights until closed or remounted.
+  The tests cover the grant, an unknown operation, revocation, attempts
+  to grant a provided name, regranting, and writes from a running observer.
+  Rust accepts these changes only from trusted startup configuration.
+
+For the live move, place `moving` under `[former]`, give it version 1.2,
+`provide 'moving_alias'`, a shared script printing the phase and `data.txt`
+containing `before`. Grant the observer write access to `moving`. Capture
+the two names' states, alias path and metadata, direct and aliased native
+file reads, an aliased save, stream reads from both mounts and the full
+path, a stream write and the resulting native read. Repeat before starting
+`moving`, after starting, stopping, starting and refreshing in place,
+then after moving to `[new]`, changing the phase to `after` and refreshing.
+Repeat after ensuring `moving`, restarting the observer and refreshing again.
+
+With `@moving/shared.lua` the two runtimes matched 110 of 110 ordered
+records. With `@moving_alias/shared.lua` they matched 109 of 109.
+These counts include readiness and end markers. Both loaded the new script
+by the actual name. After the move the old alias still reported its
+original path and metadata with state `uninitialized`. Its script failed
+to load, its reads returned nil and its saves returned false. The Rust
+[console lifecycle test](../tests/resource_lifecycle.rs) also recreates
+the old path, rejects access through a previously opened handle and checks
+that a late console command cannot grant new write access.
+
+Only mounted resources are accessible. The port verifies canonical paths,
+limits a VM to 128 open files, restricts files to 16 MiB and bounds a
+directory listing to 4,096 entries and 1 MiB of names. A Windows junction
+to an unmounted test folder yielded no file or directory contents and
+allowed no writes. The limited `io.popen` directory patterns never run
+a shell. Host standard streams, arbitrary paths and temporary host files
+remain unavailable. These measurements do not cover every virtual device,
+network share, character encoding, concurrent writer or multiple providers
+of the same alias.
 
 ### Password hashing
 
