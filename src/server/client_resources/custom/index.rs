@@ -8,10 +8,10 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{MAX_FILES, StreamMetadata, sha1_hex};
+use super::{MAX_STREAM_FILES, StreamMetadata, sha1_hex};
 
 const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
-pub(super) const MAX_SNAPSHOT_FILES: usize = 2 * MAX_FILES;
+pub(super) const MAX_SNAPSHOT_FILES: usize = 2 * MAX_STREAM_FILES;
 
 pub(super) struct Location {
     directory: PathBuf,
@@ -81,7 +81,7 @@ impl Location {
         );
         let index: Index<Vec<CachedAsset>> = serde_json::from_slice(&bytes)?;
         ensure!(
-            index.paths.len() <= MAX_FILES && index.snapshot == *snapshot,
+            index.paths.len() <= MAX_STREAM_FILES && index.snapshot == *snapshot,
             "stale stream index"
         );
         Ok(index.paths)

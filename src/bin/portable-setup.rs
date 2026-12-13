@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -12,6 +13,9 @@ const REVISION: &str = "bb4991a608977650e59c647961dcf39d7ea98599";
 const BASE_HASH: &str = "5f1b6d1196577e1678255b98eb3701ce17acec6e11fb2730166cefebf7809b33";
 const HOST_HASH: &str = "6fef8c145dfc190dbd5e7ec1d6c87921d45763afec8830276b69f98ea2ab0172";
 const ARCHIVE_HASH: &str = "f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624";
+const WMIC_URL: &str =
+    "https://download.microsoft.com/download/1f01d660-d821-49b3-b247-7bc2fe9f4561/wmic_dlc.zip";
+const WMIC_HASH: &str = "6b968f0ae8fbb166e7bbf28544099cc002c03c9138de3e25b7c02dc2853b1009";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -44,6 +48,8 @@ fn download(url: &str, path: &Path) -> Result<()> {
         .args([
             "-q",
             "--fail",
+            "--silent",
+            "--show-error",
             "--location",
             "--proto",
             "=https",
@@ -78,6 +84,61 @@ fn unpack(url: &str, hash: &str, target: &Path) -> Result<()> {
         "Extraction failed. Use Windows 11 with ZIP and 7z support."
     );
     Ok(())
+}
+
+fn powershell_encoded(script: &str) -> String {
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    STANDARD.encode(utf16)
+}
+
+fn ensure_wmic(wmic: &Path) -> Result<()> {
+    if wmic.is_file() {
+        return Ok(());
+    }
+
+    let temp = tempfile::tempdir()?;
+    let archive = temp.path().join("wmic_dlc.zip");
+    download(WMIC_URL, &archive)?;
+    ensure!(
+        digest(&archive)? == WMIC_HASH,
+        "WMIC archive SHA-256 mismatch"
+    );
+
+    let archive = archive
+        .to_str()
+        .context("Invalid path to the downloaded WMIC archive")?
+        .replace('\'', "''");
+    let install = powershell_encoded(&format!(
+        "$sourceArchive = '{archive}'\n$expectedHash = '{WMIC_HASH}'\n{}",
+        include_str!("../../tools/portable/install-wmic.ps1")
+    ));
+    let elevate = powershell_encoded(&format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $ProgressPreference = 'SilentlyContinue'\n\
+         $system = [Environment]::GetFolderPath('System')\n\
+         $powershell = Join-Path $system 'WindowsPowerShell\\v1.0\\powershell.exe'\n\
+         $process = Start-Process -FilePath $powershell -WorkingDirectory $system \
+             -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {install}' \
+             -Verb RunAs -WindowStyle Hidden -Wait -PassThru\n\
+         exit $process.ExitCode"
+    ));
+    println!("WMIC is missing. Windows may ask for administrator approval to install it.");
+    let status = system("WindowsPowerShell/v1.0/powershell.exe")?
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &elevate])
+        .status()
+        .context("Cannot start the WMIC installer")?;
+    ensure!(status.success(), "WMIC installation exited with {status}");
+    ensure!(
+        wmic.is_file(),
+        "WMIC executable is still missing after installation"
+    );
+    println!("WMIC is installed.");
+    Ok(())
+}
+
+fn prepare_wmic() -> Result<()> {
+    let command = system("wbem/wmic.exe")?;
+    ensure_wmic(Path::new(command.get_program()))
 }
 
 fn install(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -181,6 +242,31 @@ fn node_runtime(root: &Path) -> Result<()> {
 }
 
 fn dashboard_resources(runtime: &Path) -> Result<()> {
+    const MENU: &[&str] = &[
+        "resource/cl_playerlist.lua",
+        "resource/menu/client/cl_webpipe.lua",
+        "resource/menu/client/cl_instructional_ui.lua",
+        "resource/menu/client/cl_main_page.lua",
+        "resource/menu/client/cl_vehicle.lua",
+        "resource/menu/client/cl_player_ids.lua",
+        "resource/menu/client/cl_ptfx.lua",
+        "resource/menu/client/cl_player_mode.lua",
+        "resource/menu/client/cl_spectate.lua",
+        "resource/menu/client/cl_trollactions.lua",
+        "resource/menu/client/cl_freeze.lua",
+        "resource/menu/vendor/freecam/utils.lua",
+        "resource/menu/vendor/freecam/config.lua",
+        "resource/menu/vendor/freecam/main.lua",
+        "resource/menu/vendor/freecam/camera.lua",
+        "resource/menu/server/sv_functions.lua",
+        "resource/menu/server/sv_main_page.lua",
+        "resource/menu/server/sv_vehicle.lua",
+        "resource/menu/server/sv_freeze_player.lua",
+        "resource/menu/server/sv_trollactions.lua",
+        "resource/menu/server/sv_player_modal.lua",
+        "resource/menu/server/sv_spectate.lua",
+        "resource/menu/server/sv_player_mode.lua",
+    ];
     const ASSETS: &[&str] = &[
         "monitor/resource/shared.lua",
         "monitor/resource/cl_main.lua",
@@ -223,6 +309,27 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
         source.starts_with(runtime.canonicalize()?),
         "Invalid dashboard resources path"
     );
+    let monitor = source.join("monitor");
+    let script_hash = |name: &str| -> Result<String> {
+        let path = monitor.join(name).canonicalize()?;
+        ensure!(
+            path.starts_with(&monitor) && path.metadata()?.len() <= 256 * 1024,
+            "Invalid monitor script {name}"
+        );
+        Ok(hex(&Sha256::digest(
+            fs::read_to_string(path)?.replace("\r\n", "\n"),
+        )))
+    };
+    let upgrade = existing
+        && script_hash("fxmanifest.lua")?
+            == "8f52cad4654a52ef3539d20b3200e6cd9721fb543d1a4d4a55b83a9cfb632c00";
+    if upgrade {
+        ensure!(
+            script_hash("server.lua")?
+                == "21caca55450a0d8b73d639defd1bf1bda1e3e1d60f03703a7a25404ccd275d35",
+            "Modified monitor server script"
+        );
+    }
     let stage = tempfile::tempdir_in(runtime)?;
     let mut sha = Sha256::new();
     for file in ASSETS {
@@ -236,7 +343,7 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
         sha.update([0]);
         sha.update(&bytes);
         sha.update([0]);
-        if !existing {
+        if !existing || (upgrade && file.starts_with("monitor/")) {
             install(&stage.path().join(file), &bytes)?;
         }
     }
@@ -244,27 +351,73 @@ fn dashboard_resources(runtime: &Path) -> Result<()> {
         hex(&sha.finalize()) == SHA256,
         "Dashboard client or system chat failed SHA-256 validation"
     );
+    let menu_root = if upgrade {
+        runtime
+            .join("citizen/system_resources/monitor")
+            .canonicalize()?
+    } else {
+        monitor.canonicalize()?
+    };
+    ensure!(
+        menu_root.starts_with(runtime.canonicalize()?),
+        "Invalid monitor path"
+    );
+    let mut sha = Sha256::new();
+    for file in MENU {
+        let path = menu_root.join(file).canonicalize()?;
+        ensure!(
+            path.starts_with(&menu_root) && path.metadata()?.len() <= 256 * 1024,
+            "Invalid menu asset {file}"
+        );
+        let bytes = fs::read(&path)?;
+        sha.update(file.as_bytes());
+        sha.update([0]);
+        sha.update(&bytes);
+        sha.update([0]);
+        if !existing || upgrade {
+            install(&stage.path().join("monitor").join(file), &bytes)?;
+        }
+    }
+    ensure!(
+        hex(&sha.finalize()) == "7840bba3684683b935a7a45ab0a87eaa9d5c219176c106b3d7610876a81d94b8",
+        "Unexpected txAdmin menu assets"
+    );
     for (name, data) in [
         (
-            "monitor/fxmanifest.lua",
+            "fxmanifest.lua",
             include_bytes!("../../tools/portable/dashboard-monitor.lua").as_slice(),
         ),
         (
-            "monitor/server.lua",
+            "server.lua",
             include_bytes!("../../tools/portable/monitor/server.lua").as_slice(),
         ),
+        (
+            "menu.lua",
+            include_bytes!("../../tools/portable/monitor/menu.lua").as_slice(),
+        ),
     ] {
-        if existing {
-            let path = source.join(name).canonicalize()?;
+        if existing && !upgrade {
             ensure!(
-                path.starts_with(&source) && digest(&path)? == hex(&Sha256::digest(data)),
+                script_hash(name)?
+                    == hex(&Sha256::digest(
+                        std::str::from_utf8(data)?.replace("\r\n", "\n")
+                    )),
                 "Unexpected dashboard resource {name}"
             );
         } else {
-            install(&stage.path().join(name), data)?;
+            install(&stage.path().join("monitor").join(name), data)?;
         }
     }
-    if !existing {
+    if upgrade {
+        let replacement = stage.path().join("monitor");
+        let backup = runtime.join("monitor-before-menu");
+        ensure!(!backup.try_exists()?, "Monitor backup already exists");
+        fs::rename(&monitor, &backup)?;
+        if let Err(error) = fs::rename(replacement, &monitor) {
+            fs::rename(backup, &monitor)?;
+            return Err(error.into());
+        }
+    } else if !existing {
         fs::rename(stage.path(), target)?;
     }
     Ok(())
@@ -309,9 +462,14 @@ fn dashboard(root: &Path, port: u16) -> Result<()> {
             "version": 2,
             "server": {"dataPath":root, "autoStart":true, "onesync":"legacy"},
             "general": {"serverName":"FxServer-Rust"},
-            "gameFeatures": {"menuEnabled":false}
+            "gameFeatures": {"menuEnabled":true}
         });
         install(&config, &serde_json::to_vec_pretty(&settings)?)?;
+    }
+    if let Err(error) = prepare_wmic() {
+        println!(
+            "WMIC setup did not complete. Starting txAdmin with limited process statistics. {error:#}"
+        );
     }
     println!("Open http://127.0.0.1:{port} to set up txAdmin.");
     let status = Command::new(host)
@@ -325,15 +483,22 @@ fn dashboard(root: &Path, port: u16) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let mode = env::args_os().nth(1);
+    if mode.as_deref() == Some("wmic".as_ref()) {
+        return prepare_wmic();
+    }
     let root = env::current_dir()?;
     ensure!(
         root.join("fxserver-rust.exe").is_file(),
         "Run from the extracted release directory"
     );
+    if mode.as_deref() == Some("dashboard-resources".as_ref()) {
+        return dashboard_resources(&root.join("txRuntime"));
+    }
     dictionary(&root).context("Failed to prepare the OneSync dictionary")?;
     resources(&root).context("Failed to install base resources")?;
     node_runtime(&root).context("Failed to prepare the portable Node runtime")?;
-    if env::args_os().nth(1).as_deref() == Some("txadmin".as_ref()) {
+    if mode.as_deref() == Some("txadmin".as_ref()) {
         let port = env::args()
             .nth(2)
             .map(|value| value.parse::<u16>())
@@ -348,6 +513,16 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_download_for_an_existing_wmic_executable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("wmic.exe");
+        fs::write(&path, b"existing")?;
+        ensure_wmic(&path)?;
+        assert_eq!(fs::read(path)?, b"existing");
+        Ok(())
+    }
 
     #[test]
     fn refuses_corrupt_dictionary_and_preserves_user_files() -> Result<()> {

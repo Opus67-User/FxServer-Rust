@@ -1,0 +1,265 @@
+use std::{rc::Rc, sync::Arc};
+
+use anyhow::{Result, ensure};
+use curl::easy::List;
+use mlua::Lua;
+use serde_json::{Value, json};
+use tokio::sync::oneshot::{self, error::TryRecvError};
+
+use super::Intercom;
+use crate::scripting::natives::players::Players;
+
+fn menu_route(method: &str, path: &str) -> bool {
+    if path == "/history/revokeAction" {
+        return method == "POST";
+    }
+    let Some((route, id)) = path.split_once("?mutex=current&netid=") else {
+        return false;
+    };
+    id.parse::<u16>()
+        .is_ok_and(|n| n != 0 && n.to_string() == id)
+        && matches!(
+            (method, route),
+            ("GET", "/player")
+                | (
+                    "POST",
+                    "/player/message"
+                        | "/player/warn"
+                        | "/player/kick"
+                        | "/player/ban"
+                        | "/player/save_note"
+                        | "/player/whitelist"
+                )
+        )
+}
+
+fn signed_identifiers(ids: &[String]) -> Option<String> {
+    let license = ids.first()?.strip_prefix("license:")?;
+    if license.len() != 40
+        || !license.bytes().all(|b| b.is_ascii_hexdigit())
+        || ids
+            .iter()
+            .any(|id| id.contains(',') || id.chars().any(char::is_control))
+    {
+        return None;
+    }
+    Some(ids.join(","))
+}
+
+impl Intercom {
+    pub(in crate::scripting) fn bind_menu(
+        &self,
+        lua: &Lua,
+        players: &Rc<Players>,
+    ) -> mlua::Result<()> {
+        let connection = self.clone();
+        let roster = Rc::downgrade(players);
+        let begin = lua.create_function(
+            move |lua, (id, method, path, body): (u16, String, String, String)| {
+                let Some(ids) = roster.upgrade().and_then(|p| p.session_identifiers(id)) else {
+                    return Ok(None);
+                };
+                let Some(identifiers) = signed_identifiers(&ids) else {
+                    return Ok(None);
+                };
+                let auth = method == "GET" && path == "/auth/self";
+                if (!auth && !menu_route(&method, &path)) || body.len() > 16384 {
+                    return Ok(None);
+                }
+                let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                    return Ok(None);
+                };
+                let client = connection.clone();
+                let (send, mut receive) = oneshot::channel();
+                runtime.spawn_blocking(move || {
+                    let payload = (method == "POST").then_some(body.as_bytes());
+                    let _ = send.send(client.menu_request(&identifiers, &path, payload));
+                });
+                let roster = roster.clone();
+                lua.create_function_mut(move |_, ()| {
+                    if !roster
+                        .upgrade()
+                        .and_then(|p| p.session_identifiers(id))
+                        .is_some_and(|current| Arc::ptr_eq(&current, &ids))
+                    {
+                        return Ok((Some(410), String::new()));
+                    }
+                    match receive.try_recv() {
+                        Ok(Ok((status, body))) => Ok((Some(status), body.to_string())),
+                        Err(TryRecvError::Empty) => Ok((None, String::new())),
+                        _ => Ok((Some(502), r#"{"error":"txAdmin unavailable"}"#.to_owned())),
+                    }
+                })
+                .map(Some)
+            },
+        )?;
+        lua.globals().raw_set("__txAdminMenuRequest", begin)
+    }
+
+    fn menu_request(
+        &self,
+        identifiers: &str,
+        path: &str,
+        payload: Option<&[u8]>,
+    ) -> Result<(u32, Value)> {
+        let mut headers = List::new();
+        headers.append(&format!("X-TxAdmin-Token: {}", self.0.token))?;
+        headers.append(&format!("X-TxAdmin-Identifiers: {identifiers}"))?;
+        let (status, data) = self.request(path, headers, payload)?;
+        if path != "/auth/self" {
+            return Ok((status, data));
+        }
+        if status != 200
+            || data.get("error").is_some()
+            || !matches!(data.get("logout"), None | Some(Value::Bool(false)))
+        {
+            return Ok((403, json!({"logout":true})));
+        }
+        let name = data["name"].as_str().unwrap_or_default();
+        ensure!(!name.trim().is_empty(), "missing txAdmin account");
+        let permissions: Vec<String> = serde_json::from_value(data["permissions"].clone())?;
+        Ok((200, json!({"name":name, "permissions":permissions})))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        ffi::OsString,
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    #[test]
+    fn rejects_lan_only_identities_and_non_menu_routes() {
+        assert!(signed_identifiers(&["ip:127.0.0.1".into()]).is_none());
+        let license = format!("license:{}", "a".repeat(40));
+        assert!(signed_identifiers(&[license.clone(), "fivem:1,discord:2".into()]).is_none());
+        assert!(signed_identifiers(&[license.clone(), "discord:1\r\n".into()]).is_none());
+        assert_eq!(
+            signed_identifiers(&[license.clone(), "fivem:42".into()]),
+            Some(format!("{license},fivem:42"))
+        );
+        assert!(menu_route("GET", "/player?mutex=current&netid=12"));
+        assert!(menu_route("POST", "/player/warn?mutex=current&netid=1"));
+        assert!(menu_route("POST", "/history/revokeAction"));
+        for path in [
+            "/auth/self",
+            "/intercom/monitor",
+            "/player?mutex=current&netid=-1",
+            "/player?mutex=current&netid=1&admin=1",
+            "/player/kick?mutex=current&netid=1",
+        ] {
+            assert!(!menu_route("GET", path));
+        }
+    }
+
+    #[test]
+    fn authentication_forwards_only_the_account_and_permissions() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let host = listener.local_addr()?.to_string();
+        let client = Intercom::from_args(
+            &[
+                "+set",
+                "txAdminServerMode",
+                "true",
+                "+set",
+                "txAdmin-luaComHost",
+                &host,
+                "+set",
+                "txAdmin-luaComToken",
+                "fixture-only",
+            ]
+            .map(OsString::from),
+        )
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            for body in [
+                r#"{"name":"fixture","permissions":["players.heal"],"csrfToken":"private"}"#,
+                r#"{"name":"fixture","logout":true,"permissions":["all_permissions"]}"#,
+                r#"{"name":"fixture","permissions":"all_permissions"}"#,
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let lines: Vec<_> = BufReader::new(&socket)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                assert_eq!(lines[0], "GET /auth/self HTTP/1.1");
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line == "X-TxAdmin-Token: fixture-only")
+                );
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line == "X-TxAdmin-Identifiers: fivem:42")
+                );
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let check = || client.menu_request("fivem:42", "/auth/self", None);
+        assert_eq!(
+            check()?,
+            (
+                200,
+                json!({"name":"fixture","permissions":["players.heal"]})
+            )
+        );
+        assert_eq!(check()?.0, 403);
+        assert!(check().is_err());
+        server.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn menu_rejects_stale_authentication_and_clears_dropped_players() -> mlua::Result<()> {
+        let lua = Lua::new();
+        lua.load(r#"
+            TX_SERVER_MODE, TX_MENU_ENABLED, source = true, true, 7
+            handlers, calls, ticks = {}, {}, {}
+            function RegisterNetEvent(name, fn) handlers[name] = fn end
+            AddEventHandler = RegisterNetEvent
+            function DoesPlayerExist(id) return id == 7 end
+            function GetGameTimer() return 100 end
+            function GetPlayers() return {'7'} end
+            function GetPlayerName() return 'tester' end
+            function SetTimeout(_, fn) table.insert(ticks, fn) end
+            function TriggerClientEvent(name, ...) calls[name] = {...} end
+            function TriggerEvent() end
+            function __txAdminMenuRequest(id, method, path)
+                assert(id == 7 and method == 'GET' and path == '/auth/self')
+                return function() return 200, 'fixture' end
+            end
+            json = {decode = function() return {name = 'fixture', permissions = {'players.heal'}} end}
+        "#).exec()?;
+        lua.load(include_str!("../../../tools/portable/monitor/menu.lua"))
+            .exec()?;
+        lua.load(
+            r#"
+            local check = handlers['txsv:checkIfAdmin']
+            local drop = handlers.playerDropped
+            check()
+            drop()
+            ticks[1]()
+            assert(not TX_ADMINS['7'] and not calls['txcl:setAdmin'])
+            check()
+            ticks[2]()
+            assert(calls['txcl:setAdmin'][2] == 'fixture')
+            assert(TX_ADMINS['7'].perms[1] == 'players.heal')
+            handlers['txAdmin:events:adminsUpdated']()
+            assert(not TX_ADMINS['7'] and calls['txcl:reAuth'])
+            handlers['txsv:webpipe:req'](1, 'GET', '/player', {}, '')
+            assert(calls['txcl:webpipe:resp'][3] == 403)
+            check()
+            ticks[3]()
+            drop()
+            assert(not TX_ADMINS['7'])
+        "#,
+        )
+        .exec()
+    }
+}

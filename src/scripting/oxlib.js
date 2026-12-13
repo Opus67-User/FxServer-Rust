@@ -38,6 +38,9 @@ async function initLibrary(context, sources, run) {
     context.Buffer = Buffer;
     run(`{
         const listen = on;
+        const resourceState = GetResourceState;
+        const name = GetCurrentResourceName();
+        globalThis.GetResourceState = target => target === name ? resourceState(target) : 'missing';
         globalThis.on = (event, fn) => event.startsWith('__cfx_export_ox_lib_')
             ? fn(callback => exports(event.slice('__cfx_export_ox_lib_'.length), callback))
             : listen(event, fn);

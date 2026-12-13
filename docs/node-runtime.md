@@ -104,6 +104,24 @@ cargo test --locked node_resource_ -- --ignored
 cargo test --locked startup_state_bags_match_stock
 ```
 
+## Server natives and compiled TypeScript
+
+Build TypeScript against the [FiveM server typings](https://docs.fivem.net/docs/scripting-manual/runtimes/javascript/#typescript-support)
+and point `server_script` at the emitted JavaScript. The local Aurum probes
+use the named and hash native entry points and read `42` through
+`exports.ox_lib.dbFindOne`. The named bridge also installs the available
+server bindings that accept JSON-compatible arguments.
+
+The dedicated `ox_lib` SQLite host uses resource-local state lookup to keep
+the optional framework user system separate from the verified SQLite path.
+It accepts the pinned stock 3.43.2 bundle and the reviewed Aurum bundle
+labeled 3.42.2.
+
+The reviewed sd-phone 1.1.4 startup scripts can load the restricted crypto
+module and their bundled bcrypt verifier. The profile keeps the Node process
+permission model and does not grant network access. The in-process media relay
+and Node HTTPS uploads are unavailable on this profile.
+
 ## Node version selection
 
 The default `node_executable` still enables JavaScript. Optionally map
