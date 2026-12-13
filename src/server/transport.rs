@@ -1809,6 +1809,7 @@ mod tests {
     mod entity_release;
     mod heli_health;
     mod remote_scene;
+    mod rpc_inventory;
     mod vehicle_lights;
 
     #[test]
