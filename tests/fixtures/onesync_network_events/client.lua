@@ -41,7 +41,9 @@ end)
 
 RegisterNetEvent(event .. 'rate', function()
     if role ~= 'sender' then return end
+    print('NETWORK-SENDER|begin|540')
     for _ = 1, 540 do TriggerServerEvent(event .. 'rate') end
+    print('NETWORK-SENDER|queued|540')
 end)
 
 CreateThread(function()

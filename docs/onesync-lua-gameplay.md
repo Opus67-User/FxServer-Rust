@@ -1071,11 +1071,9 @@ for `STATE-BAG-PROBE|failed|` or Lua errors. Compare the ordered
 records, which omit run-specific IDs. Compare client records by named
 step because the clients can log at different times.
 
-For each rate trial, use a fresh server and client session and wait for
-the state probe to complete before entering `statebag_probe_rate 100`
-in the server console. Lower `rateLimiter_stateBag_burst` and its
-refill rate to expose soft drops while allowing the trial to stay below
-the flood threshold. For a separate flood trial, use
+For each rate trial use a fresh server and client session. Run the full
+state probe in Infinity mode. For soft drops configure the limits before
+the first state packet and use the fixed-slot fixture below. For a separate flood trial, use
 `statebag_probe_rate 250` with the stock default rates. Compare the
 accepted callback count, the connection outcome and the disconnect reason.
 Keep client writes and the server tick settings equivalent and retain
@@ -1122,10 +1120,40 @@ set rateLimiter_stateBag_rate 0
 statebag_probe_rate 100
 ```
 
-The five-second report was `STATE-BAG-PROBE|rate-accepted|100|10`.
-Both players remained connected in `dynamic.json`. This override was
-tested on Rust only. Check the captured server log with
+The older Rust-only run reported 10 of 100 accepted writes. Repeating
+the commands on stock 38781 with Infinity, extended IDs, NAK and two
+Legacy 3889 clients yielded 100 of 100. The
+[stock handlers](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/packethandlers/StateBagPacketHandler.cpp)
+initialize their limiter pointers once. Rust now records the three limit
+pairs on first use per protocol and server. Peers have individual budgets.
+Strict mode still takes effect immediately. The Rust repeat matched all
+19 stock lifecycle rows and the 100-of-100 result. Compare with
 `python -B tools/onesync_delivery.py state-soft state.log`.
+
+### Fixed-slot player bag visibility
+
+On stock 38781 with fixed slots, the initial full probe timed out twice.
+On the instrumented run, server readback showed both values. The owner
+received the entity value but saw nil for the player value. The
+[stock player setup](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L297-L308)
+adds the owner as a live recipient only in big mode. A late connection
+can still receive the [initial contents](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-resources-core/src/StateBagComponent.cpp#L368-L379)
+when no explicit targets exist.
+
+Use [onesync_bag_scope](../tests/fixtures/onesync_bag_scope/) with the
+same spawn script on both runtimes, fixed slots, NAK, population off and
+13-bit IDs. Before startup set `rateLimiter_stateBag_burst 10` and
+`rateLimiter_stateBag_rate 0.1` using `set`. Connect the second client
+after `OBS|primary`. Wait for `OBS|count` and run
+`python -B tools/onesync_delivery.py state-fixed server.log`.
+
+All four observations matched with two GTA V Legacy 3889 clients per
+runtime. The server set an initial player value for the first player before
+the second connection. Only the late joiner saw it. Both saw the live global
+value and neither saw a new player key. The server accepted ten of 100
+distinct client writes in five seconds. The revision cutoff does not
+preserve an older value overwritten between admission and the first
+delivery tick. That race remains unverified.
 
 ## Reproduce with two Windows clients
 
@@ -1170,7 +1198,7 @@ Exactly one client confirmed bucket isolation. Both servers logged
 vehicle creation, cancellation of the second vehicle and removal of
 the canceled vehicle in that order.
 
-The Rust fixed-slot run and both stock big-mode loss runs reported
+The historical Rust fixed-slot run before the [player bag correction](#fixed-slot-player-bag-visibility) and both stock big-mode loss runs reported
 all three bags to both clients after reentry. The stock fixed-slot run
 timed out waiting for the bag observation. An instrumented repeat
 showed that both stock fixed-slot clients could resolve the vehicle and
