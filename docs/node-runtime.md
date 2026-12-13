@@ -73,11 +73,13 @@ Invalid or oversized results reject their calls.
 The event bridge supports onNet, RegisterNetEvent, emitNet and their
 server aliases. The MessagePack helpers handle JSON-compatible values
 within 32,000 packed bytes and the 65,536-character IPC request limit.
-Open work includes nested binary values and references, general asynchronous
+Nested ArrayBuffers and callbacks work in the tested argument trees.
+Open work includes callback-bearing return values, general asynchronous
 callback graphs, complete Citizen helpers, general Node sockets and stock
 comparison with live network events. The local player-token helper has
-no authenticated provider. Explicit .mjs and .cjs manifest entries are
-unsupported. The [managed host](mono-runtime.md) handles classic DLLs.
+no authenticated provider. Declare a .js entry script. Direct .mjs and
+.cjs declarations leave the resource started without executing the files.
+The [managed host](mono-runtime.md) handles classic DLLs.
 
 ## Stock Windows 38781 comparison
 
@@ -89,6 +91,11 @@ matching ordered records, including one completion marker per fixture.
 | [Node bridge](../tests/fixtures/node_bridge) | 66 | Lua and JS callbacks, nested events, convars, metadata, KVP, state and startup |
 | [Node API](../tests/fixtures/node_contract) | 39 | Listener removal, duplicate handlers, timers, MessagePack, eight hash calls, error and result types |
 | [Packages](../tests/fixtures/node_packages) | 38 | Entry roots, nested imports, exports, self-reference, conditions, cache and error codes |
+| [Extended](../tests/fixtures/node_extended) | 14 | Package conditions, synchronous ES modules, binary values, hashes and callbacks |
+| [Pending](../tests/fixtures/node_pending) | 3 | Awaited callbacks from Lua |
+| [Nested](../tests/fixtures/node_nested) | 8 | ArrayBuffers and function arguments in events and exports |
+| [Module graph](../tests/fixtures/node_graph) | 8 | Synchronous require, rejection before side effects and dynamic import failure |
+| [Direct scripts](../tests/fixtures/node_direct) | 5 | Execution marker and startup state for .js, .cjs and .mjs declarations |
 | [Lua startup](../tests/fixtures/startup_bags) | 14 | Immediate writes, queued changes, handler removal, old values and lifecycle order |
 
 For stock, copy each fixture's resource folders into a separate server-data

@@ -833,11 +833,26 @@ local invoke = Citizen.InvokeNative
 local first = Citizen.PointerValueIntInitialized(-7)
 local second = Citizen.PointerValueFloatInitialized(1.25)
 local values = table.pack(invoke(0x804b9f7b, first, second, first))
-assert(values.n == 3 and values[1] == -7 and values[2] == 1.25 and values[3] == -7)
+assert(values.n == 3 and values[1] == -7 and values[2] == 0.0 and values[3] == -7)
 values = table.pack(invoke(0x804b9f7b, first, Citizen.ReturnResultAnyway(), second))
-assert(values.n == 3 and values[1] == false and values[2] == -7 and values[3] == 1.25)
+assert(values.n == 3 and values[1] == false and values[2] == -7 and values[3] == 0.0)
 values = table.pack(invoke(0x387246b7, -1, first, Citizen.ResultAsString(), second))
-assert(values.n == 3 and values[1] == nil and values[2] == -7 and values[3] == 1.25)
+assert(values.n == 3 and values[1] == nil and values[2] == -7 and values[3] == 0.0)
+local vector = Citizen.PointerValueVector()
+local zero = vector3(0, 0, 0)
+local alias = 0xCE5D0E5E315DB238
+values = table.pack(invoke(alias, first, vector, Citizen.ResultAsVector()))
+assert(values.n == 3 and values[1] == zero and values[2] == -7 and values[3] == zero)
+assert(invoke(0x804b9f7b, vector) == zero)
+assert(invoke(alias, Citizen.PointerValueIntInitialized('23')) == 23)
+assert(invoke(alias, Citizen.PointerValueIntInitialized(nil)) == 0)
+assert(math.type(invoke(alias, second)) == 'float')
+for _, init in ipairs({Citizen.PointerValueFloatInitialized, Citizen.PointerValueIntInitialized}) do
+    local ok, err = pcall(init)
+    assert(not ok and err == "bad argument #1 to '?' (number expected, got no value)")
+    assert(not pcall(init, true) and not pcall(init, {}) and not pcall(init, 'abc'))
+end
+assert(not pcall(Citizen.PointerValueIntInitialized, 1.25))
 "#,
         )
         .exec()?;

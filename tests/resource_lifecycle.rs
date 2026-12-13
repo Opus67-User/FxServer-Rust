@@ -199,6 +199,24 @@ fn node_resource_stock_extended() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_graph() -> Result<()> {
+    check_stock_fixture("node_graph", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_direct_scripts() -> Result<()> {
+    check_stock_fixture("node_direct", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_nested() -> Result<()> {
+    check_stock_fixture("node_nested", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_stock_contract() -> Result<()> {
     check_stock_fixture("node_contract", true)
 }

@@ -1,0 +1,5 @@
+exports('run',function(packet) packet.nested.reply(84) end)
+AddEventHandler('nested:lua', function(packet)
+    packet.actions[1].reply(42)
+    TriggerEvent('nested:js', {actions = {{reply = function(value) print('CHECK|fromJS|' .. value) end}}})
+end)

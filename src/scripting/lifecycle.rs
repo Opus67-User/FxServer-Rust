@@ -95,6 +95,7 @@ impl ScriptRuntime {
         server_events: Option<mpsc::Sender<ServerEvent>>,
         world: Option<ScriptWorld>,
     ) -> Result<Self> {
+        super::trusted_builds::run(catalog, config)?;
         let (outbound_reply, outbound_replies) = mpsc::unbounded_channel();
         let registry = Rc::new(ScriptResources::new(
             catalog,
@@ -348,15 +349,16 @@ impl ScriptRuntime {
             tokio::select! {
                 command = commands.recv(), if console_open => {
                     match command {
-                        Some(CommandRequest::Terminal(line)) => {
+                        #[cfg(windows)]
+                        Some(CommandRequest::Fxdk(control)) => {
                             self.lifecycle.reset_budgets();
-                            for input in ConsoleInput::line(&line) {
-                                self.registry.admin.terminal(input);
-                                self.apply_commands(config);
-                                if self.quit_reason.is_some() {
-                                    break;
-                                }
-                            }
+                            self.control_sdk(control);
+                            self.apply_commands(config);
+                        }
+                        Some(CommandRequest::Terminal(line)) => self.console_line(config, &line),
+                        Some(CommandRequest::Rcon(line, reply)) => {
+                            let admin = Rc::clone(&self.registry.admin);
+                            reply(admin.capture_console(|| self.console_line(config, &line)));
                         }
                         Some(CommandRequest::Player(player, line)) => {
                             self.lifecycle.reset_budgets();
@@ -398,11 +400,18 @@ impl ScriptRuntime {
                     }
                 }
                 request = http_requests.recv(), if http_open => {
-                    if let Some(request) = request {
-                        let started = self.registry.exact(&request.resource).is_some_and(|resource| {
+                    if let Some(mut request) = request {
+                        let mut resource = self.registry.exact(&request.resource);
+                        if resource.is_none()
+                            && let Some(name) = self.registry.http.match_name(&request.resource)
+                        {
+                            request.resource = name;
+                            resource = self.registry.exact(&request.resource);
+                        }
+                        let started = resource.is_some_and(|resource| {
                             resource.status.state.get() == ResourceState::Started
                         });
-                        if let Err(error) = self.registry.http.start(request, &self.registry.references, started) {
+                        if let Err(error) = self.registry.http.start(request, &self.registry.references, started, &self.state) {
                             eprintln!("Resource HTTP request could not be dispatched: {error:#}");
                         }
                         self.apply_commands(config);
@@ -521,6 +530,53 @@ impl ScriptRuntime {
                         eprintln!("could not dispatch client state bag write: {error:#}");
                     }
                 }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn control_sdk(&self, control: crate::server::fxdk::Control) {
+        use crate::server::fxdk::{Action, Transition};
+        let name = &control.name;
+        let mut result = Transition::default();
+        if let Some(resource) = self.registry.exact(name) {
+            let running = || resource.status.state.get() == ResourceState::Started;
+            let was_running = running();
+            if matches!(control.action, Action::Stop | Action::Restart) {
+                if let Err(error) = self.lifecycle.stop_one(name) {
+                    eprintln!("FxDK could not stop {name:?}: {error:#}");
+                }
+                result.stopped = was_running && !running();
+            }
+            if matches!(control.action, Action::Start | Action::Restart) {
+                let before = running();
+                if let Err(error) = self.lifecycle.start_one(name, 0) {
+                    eprintln!("FxDK could not start {name:?}: {error:#}");
+                }
+                result.started = !before && running();
+            }
+            result.success = match control.action {
+                Action::Load(ref path) => {
+                    resource.definition.root.canonicalize().is_ok_and(|root| {
+                        root.to_string_lossy()
+                            .trim_start_matches(r"\\?\")
+                            .eq_ignore_ascii_case(path)
+                    })
+                }
+                Action::Stop => !running(),
+                Action::Start | Action::Restart => running(),
+            };
+        }
+        let _ = control.reply.send(result);
+    }
+
+    fn console_line(&mut self, config: &ServerConfig, line: &str) {
+        self.lifecycle.reset_budgets();
+        for input in ConsoleInput::line(line) {
+            self.registry.admin.terminal(input);
+            self.apply_commands(config);
+            if self.quit_reason.is_some() {
+                break;
             }
         }
     }
@@ -705,6 +761,7 @@ impl ResourceLifecycle {
         {
             eprintln!("Node tick failed for {:?}: {error:#}", resource.name);
         }
+        let mut events = None;
         let managed_failed = resource.managed.borrow_mut().as_mut().is_some_and(|host| {
             match host.tick() {
                 Ok(Some(log)) => {
@@ -718,8 +775,20 @@ impl ResourceLifecycle {
                     return true;
                 }
             }
+            events = host.take_events(&resource.name);
             host.exited()
         });
+        if let Some(batch) = events {
+            for other in self.resources.borrow().iter() {
+                if other.name != resource.name
+                    && other.active.get()
+                    && let Some(host) = other.managed.borrow_mut().as_mut()
+                    && !host.enqueue(&batch)
+                {
+                    eprintln!("Managed event queue full for {:?}", other.name);
+                }
+            }
+        }
         if managed_failed
             || resource
                 .node

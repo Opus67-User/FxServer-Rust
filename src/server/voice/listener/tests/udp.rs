@@ -56,7 +56,7 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
     let listener = TcpListener::bind((local, 0)).await?;
     let address = listener.local_addr()?;
     let socket = UdpSocket::bind(address).await?;
-    let (acceptor, certificate) = tls()?;
+    let (acceptor, certificate) = tls(false)?;
     let mut roots = RootCertStore::empty();
     roots.add(certificate)?;
     let connector = TlsConnector::from(Arc::new(
@@ -74,8 +74,8 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
     );
     let listener = crate::server::endpoints::PeerBlocks::default()
         .listener(listener, StartupState::new(&GameConfig::default()));
-    let mixed = MixedListener::new(listener, sessions.clone(), voice.clone(), acceptor);
-    let server = tokio::spawn(async move { axum::serve(mixed, Router::new()).await });
+    let mixed = MixedListener::new(listener, Some((sessions.clone(), voice.clone())), acceptor);
+    let server = tokio::spawn(async move { mixed.test_server(Router::new()).await });
     let discovery = Discovery::new("test", "", "", "2".into(), 1);
     let game = tokio::spawn(Transport::new(sessions.clone()).run(socket, discovery));
     let mut first = Peer::connect(address, &connector, "[1] First").await?;
