@@ -1,11 +1,14 @@
-use std::{
-    env,
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{env, ffi::OsString, path::PathBuf};
 
-use anyhow::{Context, Result, ensure};
+#[cfg(not(fxserver_bundle))]
+use anyhow::ensure;
+use anyhow::{Context, Result};
+#[cfg(not(fxserver_bundle))]
+use std::path::Path;
+#[cfg(fxserver_bundle)]
+mod setup;
+#[cfg(fxserver_bundle)]
+mod single;
 
 pub(crate) enum Launch {
     Dashboard,
@@ -34,6 +37,7 @@ fn dashboard_port(args: &[OsString]) -> Result<Option<u16>> {
     Ok(port)
 }
 
+#[cfg(not(fxserver_bundle))]
 fn package_root(exe: &Path, child: bool) -> Option<&Path> {
     let dir = exe.parent()?;
     if child && dir.ends_with("txRuntime") {
@@ -56,14 +60,25 @@ pub(crate) fn launch(args: &[OsString]) -> Result<Launch> {
             && setting[1].eq_ignore_ascii_case("txAdminServerMode")
             && setting[2].eq_ignore_ascii_case("true")
     });
-    let Some(package) = package_root(&exe, child) else {
+    #[cfg(fxserver_bundle)]
+    {
+        single::launch(&exe, args, child)
+    }
+
+    #[cfg(not(fxserver_bundle))]
+    legacy(&exe, args, child)
+}
+
+#[cfg(not(fxserver_bundle))]
+fn legacy(exe: &Path, args: &[OsString], child: bool) -> Result<Launch> {
+    let Some(package) = package_root(exe, child) else {
         return Ok(Launch::Game(None));
     };
     if !exe
         .parent()
         .is_some_and(|path| path.ends_with("txRuntime") && child)
     {
-        let mut setup = Command::new(package.join("portable-setup.exe"));
+        let mut setup = std::process::Command::new(package.join("portable-setup.exe"));
         setup.current_dir(package);
         let port = dashboard_port(args)?;
         if let Some(port) = port {
@@ -99,6 +114,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(not(fxserver_bundle))]
     #[test]
     fn package_is_resolved_relative_to_the_binary() -> Result<()> {
         let folder = tempfile::tempdir()?;
