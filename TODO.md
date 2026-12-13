@@ -26,6 +26,8 @@ Scope: Windows build 38781, Rust main at `1ebee4c`, and the separately published
 
 ### Additional server contracts from the source audit
 
+- [ ] Obtain a supported Cfx component hosting interface for the Rust server. Verify license authentication, Adhesive client checks and authorized Asset Escrow delivery independently. [Windows 38781 and 38790 checks](docs/svadhesive.md)
+
 See the [completed comparisons](DONE.md#additional-server-contracts-from-the-source-audit) and [local regressions](DONE.md#server-contract-regressions). The remaining live checks require provider access.
 
 - [ ] Complete signed admission and verify provider decisions with authorized linked and unlinked accounts. The [pinned-key verifier and signed process tests](docs/server-audit-comparisons.md#signed-providers-and-registration) cover both policies locally. Stock observed one linked account. Verify a provider-issued Rust server identity and key rotation. [Stock provider handling][upstream-connect] · [Rust admission](src/server/client.rs)
