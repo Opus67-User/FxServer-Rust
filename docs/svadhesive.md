@@ -33,23 +33,72 @@ are the reference. Rust loads CoreRT first and invokes each selected DLL's
 public factory once. Executable DLLs and opaque factory objects are retained
 for process lifetime. There is no hot reload or C++ shutdown bridge.
 
-**Construction is the last verified step.** Both builds returned 18 non-null
+In this factory-only mode both builds returned 18 non-null
 objects from 29 manifests. The live Rust process had CoreRT, the server
 implementation, Lua scripting and svadhesive mapped while serving HTTP.
 The plain fixture started. The authorized protected ped remained stopped.
 The Rust resource registry does not implement the Cfx server instance or
 its configuration and resource events.
 
-A separate disposable development probe exercised the public C++ lifecycle.
-On both builds the last recorded initialization step was `conhost:server`
-before the probe exited with Windows status `0xc0000005`. This does not
-identify the failing module. The server does not run that initialization
-sequence. No Cfx license value is passed to the component factories.
+## Initializing the native graph on Windows
 
-To repeat the opt-in test from the checkout, set `CFX_COMPONENT_DIR` to
+For the full set of **automatic component initializers**, put the compiled
+`fxserver-rust.exe` next to `CoreRT.dll` in a clean, trusted extraction.
+Leave the original directory layout intact. Run from the Rust server-data
+directory using the shared MSVC runtime.
+
+```powershell
+& 'C:\Artifacts\38790\fxserver-rust.exe' --cfx-init server.toml +exec server.cfg
+```
+
+CoreRT resolves paths from the process executable. The Rust host checks
+the top-level files and the original `citizen/clr2` subtree before running
+native code. The subtree digest uses the same algorithm with slash-separated
+paths relative to the extraction root. A missing Mono directory otherwise
+terminates the process during startup. The remaining files in the extraction
+are trusted inputs. Keep the directory out of resource write paths. Use
+only test configuration without secrets. Native components can see process
+arguments. This mode restricts DLL resolution to the application directory
+and System32 and keeps the verified files locked during the run.
+
+The original isolated probe called component factories and then their
+initializers directly. Its last marker was `conhost:server` before
+`0xc0000005` on both builds. That marker alone cannot identify the faulting
+module. The new path uses the CoreRT singleton and its own initialization,
+instance ownership and enumeration order. The MSVC bridge uses the
+[public component declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/client/citicore/ComponentLoader.h)
+and the exports of the two pinned builds. CoreRT sets the command line on
+construction. Rust checks every automatic instance against the manifest
+set and requires every call to return true. A duplicate, failed or missing
+initializer stops startup. Both builds completed 27 calls including
+`svadhesive`, served Rust HTTP requests and exited normally on `quit`.
+No native game loop was run.
+
+**Service activation is still open.** An isolated probe also created the
+manual `citizen:server:main` component with empty arguments on both builds.
+The Rust host deliberately stops before that step. In the stock
+[server instance](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-main/src/ServerInstance.cpp),
+`Run` fires `OnServerCreate` and schedules configuration. That event installs
+both the [resource manager](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp)
+and the [native game server](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/GameServer.cpp).
+No standalone entitlement result for the Rust resource registry was found.
+The plain resource ran with `--cfx-init`. The two invalid fixtures and
+the protected ped stayed out of `info.json`. The Rust startup guard stopped
+these resources before any provider entitlement request.
+
+On 2026-12-13 both debug and release builds passed 398 standard tests
+each with 62 ignored. Both opt-in tests passed for each build and profile.
+For each of those four combinations the live Rust process returned HTTP
+200 for `info.json` with the plain script active and exited with code 0.
+With each artifact, the debug Lua smoke test produced all 69 baseline
+Rust fixture lines in order.
+
+To repeat both opt-in tests from the checkout, set `CFX_COMPONENT_DIR` to
 one extracted artifact directory and run
 `cargo test --locked --test component_loader -- --ignored`. Repeat with
-`--release` before the test separator. The default tests exercise invalid
+`--release` before the test separator. The initialization test copies the
+Rust executable, component set and Mono files into a temporary directory.
+The default tests exercise invalid
 component sets and the dependency resolver without vendor binaries.
 
 ## Windows x64 checks on 2026-12-13

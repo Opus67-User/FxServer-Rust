@@ -1,6 +1,6 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use std::{
     fs,
     io::Write,
@@ -9,16 +9,20 @@ use std::{
 };
 
 fn launch(artifact: &Path) -> Result<Output> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fxserver-rust"));
+    command.arg("--cfx-components").arg(artifact);
+    run(command)
+}
+
+fn run(mut command: Command) -> Result<Output> {
     let directory = tempfile::tempdir()?;
     fs::create_dir(directory.path().join("resources"))?;
     fs::write(
         directory.path().join("server.toml"),
         "bind = '127.0.0.1:0'\nresources_dir = 'resources'\n",
     )?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+    let mut child = command
         .current_dir(directory.path())
-        .arg("--cfx-components")
-        .arg(artifact)
         .arg("server.toml")
         .env_remove("CFX_BENCH_LICENSE_KEY")
         .stdin(Stdio::piped())
@@ -31,6 +35,29 @@ fn launch(artifact: &Path) -> Result<Output> {
         .unwrap()
         .write_all(b"quit verification\n");
     Ok(child.wait_with_output()?)
+}
+
+fn initialize(directory: &Path) -> Result<Output> {
+    let executable = directory.join("fxserver-rust.exe");
+    fs::copy(env!("CARGO_BIN_EXE_fxserver-rust"), &executable)?;
+    let mut command = Command::new(executable);
+    command.arg("--cfx-init");
+    run(command)
+}
+
+fn copy_runtime(source: &Path, destination: &Path) -> Result<()> {
+    let kind = source.symlink_metadata()?.file_type();
+    if kind.is_file() {
+        fs::copy(source, destination)?;
+    } else {
+        ensure!(kind.is_dir(), "unexpected Mono entry");
+        fs::create_dir_all(destination)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_runtime(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -48,6 +75,54 @@ fn rejects_partial_and_forged_component_sets_before_listening() -> Result<()> {
     assert!(!forged.status.success());
     assert!(String::from_utf8_lossy(&forged.stderr).contains("no DLLs loaded"));
     assert!(!String::from_utf8_lossy(&forged.stdout).contains("listening"));
+    let init = initialize(root.path())?;
+    assert!(!init.status.success());
+    assert!(String::from_utf8_lossy(&init.stderr).contains("no DLLs loaded"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires CFX_COMPONENT_DIR pointing to an original Windows 38781 or 38790 directory"]
+fn initializes_native_graph_before_rust_startup() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let artifact = std::env::var_os("CFX_COMPONENT_DIR").unwrap();
+    for entry in fs::read_dir(&artifact)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.eq_ignore_ascii_case("components.json")
+            || entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+        {
+            fs::copy(entry.path(), folder.path().join(name))?;
+        }
+    }
+    let missing = initialize(folder.path())?;
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("citizen/clr2"));
+    copy_runtime(
+        &Path::new(&artifact).join("citizen/clr2"),
+        &folder.path().join("citizen/clr2"),
+    )?;
+    let output = initialize(folder.path())?;
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{:?}: {diagnostics} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(diagnostics.contains("verified 29 component manifests"));
+    assert!(
+        diagnostics
+            .contains("Initialized 27 native components including svadhesive through CoreRT"),
+        "{diagnostics}"
+    );
+    assert!(diagnostics.contains("remain inactive"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("FxServer-Rust HTTP status listening")
+    );
     Ok(())
 }
 

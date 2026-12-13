@@ -20,7 +20,7 @@ use anyhow::Result;
 
 use crate::config::ServerConfig;
 
-const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR] [CONFIG_PATH] [+exec server.cfg] [+set NAME VALUE]...\nWithout arguments, loads server.toml.\n--cfx-components loads verified Windows x64 component factories only. No license, anti-cheat or Asset Escrow activation.";
+const USAGE: &str = "Usage: fxserver-rust [--cfx-components DIR | --cfx-init] [CONFIG_PATH] [+exec server.cfg] [+set NAME VALUE]...\nWithout arguments, loads server.toml.\n--cfx-components loads verified Windows x64 component factories only.\n--cfx-init initializes the verified components beside the Rust executable through CoreRT.\nNeither mode activates license checks, anti-cheat or Asset Escrow.";
 static SERVER_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn main() -> Result<()> {
@@ -31,18 +31,23 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let (directory, args) = match args.as_slice() {
+    let (directory, initialize, args) = match args.as_slice() {
+        [flag, tail @ ..] if flag == "--cfx-init" => {
+            let mut path = env::current_exe()?;
+            anyhow::ensure!(path.pop(), "missing executable directory");
+            (Some(path), true, tail)
+        }
         [flag, rest @ ..] if flag == "--cfx-components" => {
             let Some((directory, tail)) = rest.split_first() else {
                 anyhow::bail!("--cfx-components needs an extracted Windows artifact directory");
             };
-            (Some(directory), tail)
+            (Some(std::path::PathBuf::from(directory)), false, tail)
         }
-        args => (None, args),
+        args => (None, false, args),
     };
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-    if directory.is_some() {
-        anyhow::bail!("--cfx-components requires Windows x64 MSVC");
+    if directory.is_some() || initialize {
+        anyhow::bail!("Cfx components require Windows x64 MSVC");
     }
     let package = match portable::launch(args)? {
         portable::Launch::Dashboard => return Ok(()),
@@ -54,7 +59,7 @@ fn main() -> Result<()> {
     let config = ServerConfig::load_args(args, package.as_deref())?;
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let _components = directory
-        .map(|path| components::windows::load(path.as_ref()))
+        .map(|path| components::windows::load(&path, initialize))
         .transpose()?;
     run(config)
 }

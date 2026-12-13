@@ -1,8 +1,12 @@
 use std::{
+    collections::BTreeSet,
     ffi::c_void,
     fs::{self, File},
     io::{self, Read},
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     ptr::{self, NonNull},
 };
@@ -14,8 +18,9 @@ use windows_sys::{
         Foundation::{FreeLibrary, HMODULE},
         System::LibraryLoader::{
             FindResourceW, GetProcAddress, LOAD_LIBRARY_AS_DATAFILE,
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-            LoadResource, LockResource, SizeofResource,
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+            LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadResource, LockResource,
+            SetDefaultDllDirectories, SizeofResource,
         },
     },
     core::w,
@@ -24,16 +29,43 @@ use windows_sys::{
 use super::{Component, plan};
 
 const FILE_SHARE_READ: u32 = 1;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const EXECUTABLE_LIBRARY: u32 = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
 
 pub(crate) struct ProcessComponents {
     _instances: Vec<NonNull<c_void>>,
+    _artifact: Artifact,
 }
 
 struct Artifact {
     root: PathBuf,
     build: u32,
-    _files: Vec<File>,
+    files: Vec<File>,
+}
+
+fn runtime_files(root: &Path, directory: &Path, names: &mut Vec<String>) -> Result<()> {
+    let metadata = directory.symlink_metadata()?;
+    ensure!(
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "linked runtime path"
+    );
+    if metadata.is_file() {
+        let name = directory
+            .strip_prefix(root)?
+            .to_str()
+            .context("non-Unicode runtime path")?;
+        names.push(name.replace('\\', "/").to_ascii_lowercase());
+        ensure!(names.len() <= 207, "unexpected Mono files");
+    } else {
+        ensure!(
+            metadata.is_dir() && directory.strip_prefix(root)?.components().count() < 16,
+            "invalid Mono directory"
+        );
+        for entry in fs::read_dir(directory)? {
+            runtime_files(root, &entry?.path(), names)?;
+        }
+    }
+    Ok(())
 }
 
 impl Artifact {
@@ -62,8 +94,40 @@ impl Artifact {
             names.len() == 100 && names.windows(2).all(|pair| pair[0] != pair[1]),
             "expected the original components.json and 99 DLLs from Windows 38781 or 38790"
         );
-        let mut hash = Sha256::new();
         let mut files = Vec::new();
+        let fingerprint = Self::fingerprint(&root, names, &mut files)?;
+        let build = match fingerprint.as_str() {
+            "c666d3528bcc1f049668193d97332bc853671c92b1abd5e6e49392601b9df5c1" => 38781,
+            "5ee9648956501050a0e5e1c8a8b692291234f6a1be6396d46c2221f787211093" => 38790,
+            _ => bail!("unrecognized Windows component set, no DLLs loaded"),
+        };
+        Ok(Self { root, build, files })
+    }
+
+    fn verify_mono(&mut self) -> Result<()> {
+        let mut names = Vec::new();
+        let citizen = self.root.join("citizen");
+        ensure!(
+            citizen.symlink_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "linked citizen directory"
+        );
+        runtime_files(&self.root, &citizen.join("clr2"), &mut names)?;
+        names.sort_unstable();
+        let expected = match self.build {
+            38781 => "9fdde517aeea6bbb923ebcf8038dc3edf636e0cfd6cd513fb62d2453b052daa3",
+            38790 => "1b2568014e13406f2f6171f362298feff221c179d23f5836e00e72b28e2628a3",
+            _ => bail!("unsupported Mono build"),
+        };
+        ensure!(
+            Self::fingerprint(&self.root, names, &mut self.files)? == expected,
+            "mismatched Mono files for Windows {}",
+            self.build
+        );
+        Ok(())
+    }
+
+    fn fingerprint(root: &Path, names: Vec<String>, files: &mut Vec<File>) -> Result<String> {
+        let mut hash = Sha256::new();
         for name in names {
             let path = root.join(&name);
             let mut file = File::options()
@@ -85,17 +149,7 @@ impl Artifact {
             hash.update(digest.finalize());
             files.push(file);
         }
-        let fingerprint: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        let build = match fingerprint.as_str() {
-            "c666d3528bcc1f049668193d97332bc853671c92b1abd5e6e49392601b9df5c1" => 38781,
-            "5ee9648956501050a0e5e1c8a8b692291234f6a1be6396d46c2221f787211093" => 38790,
-            _ => bail!("unrecognized Windows component set, no DLLs loaded"),
-        };
-        Ok(Self {
-            root,
-            build,
-            _files: files,
-        })
+        Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
     }
 
     fn library(&self, name: &str, flags: u32) -> Result<HMODULE> {
@@ -149,8 +203,82 @@ fn read_manifest(module: HMODULE, name: &str) -> Result<Component> {
     Component::from_manifest(name, bytes).with_context(|| format!("reading manifest for {name}"))
 }
 
-pub(crate) fn load(directory: &Path) -> Result<ProcessComponents> {
-    let artifact = Artifact::verify(directory)?;
+struct Initialization<'a> {
+    pending: BTreeSet<&'a str>,
+    current: String,
+}
+
+unsafe extern "C" {
+    fn cfx_initialize(
+        core: HMODULE,
+        state: *mut c_void,
+        accept: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool,
+    ) -> bool;
+}
+
+unsafe extern "C" fn accept_component(state: *mut c_void, name: *const u8, len: usize) -> bool {
+    let state = unsafe { &mut *state.cast::<Initialization<'_>>() };
+    if name.is_null() || !(1..=256).contains(&len) {
+        return false;
+    }
+    let Ok(name) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, len) }) else {
+        return false;
+    };
+    name.clone_into(&mut state.current);
+    state.pending.remove(name)
+}
+
+fn initialize_all(artifact: &Artifact, components: &[Component]) -> Result<()> {
+    ensure!(
+        !cfg!(target_feature = "crt-static"),
+        "CoreRT requires the shared MSVC runtime"
+    );
+    ensure!(
+        std::env::current_exe()?.as_os_str().encode_wide().count() < 512,
+        "executable path exceeds the CoreRT path limit"
+    );
+    let mut state = Initialization {
+        pending: components
+            .iter()
+            .filter(|c| c.manifest.automatic)
+            .map(|c| c.manifest.name.as_str())
+            .collect(),
+        current: "CoreRT".into(),
+    };
+    let count = state.pending.len();
+    ensure!(
+        state.pending.contains("svadhesive"),
+        "missing automatic svadhesive"
+    );
+    let flags = LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+    if unsafe { SetDefaultDllDirectories(flags) } == 0 {
+        return Err(io::Error::last_os_error()).context("restricting CoreRT DLL search paths");
+    }
+    let core = artifact.library("CoreRT", EXECUTABLE_LIBRARY)?;
+    let context = ptr::from_mut(&mut state).cast();
+    ensure!(
+        unsafe { cfx_initialize(core, context, accept_component) },
+        "native initialization failed at {}",
+        state.current
+    );
+    ensure!(
+        state.pending.is_empty(),
+        "missing initializers: {:?}",
+        state.pending
+    );
+    eprintln!(
+        "Initialized {count} native components including svadhesive through CoreRT. Licensing, anti-cheat and Asset Escrow remain inactive."
+    );
+    Ok(())
+}
+
+pub(crate) fn load(directory: &Path, initialize: bool) -> Result<ProcessComponents> {
+    let mut artifact = Artifact::verify(directory)?;
+    if initialize {
+        artifact
+            .verify_mono()
+            .context("expected original citizen/clr2 beside the Rust executable")?;
+    }
     let names: Vec<String> =
         serde_json::from_slice(&fs::read(artifact.root.join("components.json"))?)?;
     let components = names
@@ -167,6 +295,13 @@ pub(crate) fn load(directory: &Path) -> Result<ProcessComponents> {
         artifact.build,
         components.len()
     );
+    if initialize {
+        initialize_all(&artifact, &components)?;
+        return Ok(ProcessComponents {
+            _instances: Vec::new(),
+            _artifact: artifact,
+        });
+    }
     artifact.library("CoreRT", EXECUTABLE_LIBRARY)?;
     let instances = order
         .iter()
@@ -178,5 +313,6 @@ pub(crate) fn load(directory: &Path) -> Result<ProcessComponents> {
     );
     Ok(ProcessComponents {
         _instances: instances,
+        _artifact: artifact,
     })
 }
