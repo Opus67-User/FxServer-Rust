@@ -507,31 +507,114 @@ fn packed_value(bytes: &[u8]) -> Option<String> {
     Some(value.to_string())
 }
 
-fn messagepack(operation: &str, value: &serde_json::Value) -> Option<String> {
-    const LIMIT: usize = 32_000;
+const PACKED_LIMIT: usize = 32_000;
+
+fn packet_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(result, "{byte:02x}").unwrap();
+    }
+    result
+}
+
+fn packet_bytes(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() > PACKED_LIMIT * 2 || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect()
+}
+
+fn restore_binary(value: &mut rmpv::Value, path: &[serde_json::Value]) -> Option<()> {
+    use rmpv::Value;
+    let mut target = value;
+    for key in path {
+        target = match target {
+            Value::Array(values) => {
+                values.get_mut(usize::try_from(key.as_u64()?).ok()?.checked_sub(1)?)?
+            }
+            Value::Map(entries) => {
+                let name = key.as_str()?;
+                &mut entries
+                    .iter_mut()
+                    .find(|(k, _)| k.as_str() == Some(name))?
+                    .1
+            }
+            _ => return None,
+        };
+    }
+    *target = Value::Binary(packet_bytes(target.as_str()?)?);
+    Some(())
+}
+
+fn collect_binary(
+    value: &mut rmpv::Value,
+    path: &mut Vec<serde_json::Value>,
+    paths: &mut Vec<Vec<serde_json::Value>>,
+) -> Option<()> {
+    use rmpv::Value;
+    match value {
+        Value::Binary(bytes) => {
+            if paths.len() >= 512 {
+                return None;
+            }
+            paths.push(path.clone());
+            *value = Value::from(packet_hex(bytes));
+        }
+        Value::Array(values) => {
+            for (i, item) in values.iter_mut().enumerate() {
+                path.push((i + 1).into());
+                collect_binary(item, path, paths)?;
+                path.pop();
+            }
+        }
+        Value::Map(entries) => {
+            for (key, item) in entries {
+                path.push(key.as_str()?.into());
+                collect_binary(item, path, paths)?;
+                path.pop();
+            }
+        }
+        Value::Ext(_, _) => return None,
+        _ => {}
+    }
+    Some(())
+}
+
+fn messagepack(operation: &str, request: &serde_json::Value) -> Option<String> {
+    let value = &request[1];
     if operation == "pack" {
-        use std::fmt::Write;
-        let bytes = rmp_serde::to_vec(value).ok()?;
-        if bytes.len() > LIMIT {
+        let paths = request[2].as_array()?;
+        if paths.len() > 512 {
             return None;
         }
-        let mut reply = String::with_capacity(bytes.len() * 2 + 2);
-        reply.push('"');
-        for byte in bytes {
-            write!(reply, "{byte:02x}").ok()?;
+        let bytes = if paths.is_empty() {
+            rmp_serde::to_vec(value).ok()?
+        } else {
+            let mut value = rmpv::ext::to_value(value).ok()?;
+            for path in paths {
+                restore_binary(&mut value, path.as_array()?)?;
+            }
+            let mut bytes = Vec::new();
+            rmpv::encode::write_value(&mut bytes, &value).ok()?;
+            bytes
+        };
+        if bytes.len() > PACKED_LIMIT {
+            return None;
         }
-        reply.push('"');
-        Some(reply)
+        Some(format!("\"{}\"", packet_hex(&bytes)))
     } else {
-        let hex = value.as_str()?;
-        if hex.len() > LIMIT * 2 || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
-            return None;
+        let bytes = packet_bytes(value.as_str()?)?;
+        if !bytes.iter().any(|byte| matches!(byte, 0xc4..=0xc6)) {
+            return Some(format!("[{},[]]", packed_value(&bytes)?));
         }
-        let bytes = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
-            .collect::<Option<Vec<_>>>()?;
-        packed_value(&bytes)
+        let mut value = rmpv::decode::read_value_with_max_depth(&mut bytes.as_slice(), 128).ok()?;
+        let mut paths = Vec::new();
+        collect_binary(&mut value, &mut Vec::new(), &mut paths)?;
+        serde_json::to_string(&(value, paths)).ok()
     }
 }
 
@@ -603,7 +686,7 @@ impl Pipe {
                 return Ok(json[1].to_string());
             }
             if let Some(operation @ ("pack" | "unpack")) = json[0].as_str() {
-                message = messagepack(operation, &json[1])
+                message = messagepack(operation, &json)
                     .unwrap_or_else(|| "!Invalid or oversized MessagePack value".into())
                     .into_bytes();
                 continue;
