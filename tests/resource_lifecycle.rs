@@ -157,6 +157,18 @@ fn node_resource_stock_modules() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_pending_callback() -> Result<()> {
+    check_stock_fixture("node_pending", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_stock_extended() -> Result<()> {
+    check_stock_fixture("node_extended", true)
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_stock_contract() -> Result<()> {
     check_stock_fixture("node_contract", true)
 }
@@ -164,6 +176,11 @@ fn node_resource_stock_contract() -> Result<()> {
 #[test]
 fn configured_filesystem_permissions_match_stock() -> Result<()> {
     check_stock_fixture("resource_grants", false)
+}
+
+#[test]
+fn extended_resource_libraries() -> Result<()> {
+    check_stock_fixture("host_libraries", false)
 }
 
 #[test]

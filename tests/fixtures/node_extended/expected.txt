@@ -1,0 +1,14 @@
+CHECK|nested|42
+CHECK|numeric|ERR_INVALID_PACKAGE_CONFIG
+CHECK|blocked|ERR_PACKAGE_PATH_NOT_EXPORTED
+CHECK|list|42
+CHECK|module|{"answer":42}
+CHECK|sync|42
+CHECK|binary|[[128],"Object",[]]
+CHECK|binary|[[132,161,48,0,161,49,204,128,161,50,204,255,161,51,42],"Object",[]]
+CHECK|bin|["ArrayBuffer",[0,128,255],[196,3,0,128,255]]
+CHECK|hashLong|3078201489
+CHECK|hashInt|-1216765807
+CHECK|state|"starting"
+CHECK|callback|42
+CHECK|DONE

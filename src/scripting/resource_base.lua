@@ -31,7 +31,7 @@ function debug.traceback(message, level)
     end
     level = level == nil and 1 or integer(level)
     if not level then raise("bad argument #2 to 'traceback' (integer expected)", 2) end
-    local trace = traceback(level < 0 and 1 or level + 1)
+    local trace = traceback(level < 0 and 1 or level)
     if message == nil then return trace end
     return tostring(message) .. "\n" .. trace
 end
@@ -58,8 +58,7 @@ function load(source, name, mode, ...)
             if chunk == nil then return nil end
             if type(chunk) == "number" then chunk = tostring(chunk) end
             if type(chunk) ~= "string" then
-                failed, failure = true, "reader function must return a string"
-                return nil
+                raise("reader function must return a string", 4)
             end
             total = total + #chunk
             if total > source_limit then

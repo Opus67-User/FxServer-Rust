@@ -45,7 +45,7 @@ const SOURCE_TOTAL_LIMIT: usize = 8 * 1024 * 1024;
 const SOURCE_COUNT_LIMIT: usize = 256;
 
 fn module_file(name: &str) -> bool {
-    [".js", ".cjs", ".json"]
+    [".js", ".cjs", ".mjs", ".json"]
         .iter()
         .any(|extension| name.ends_with(extension))
 }
@@ -376,6 +376,10 @@ pub(super) fn start(
             include_str!("node.js")
         )
     } else {
+        command.args([
+            "--experimental-vm-modules",
+            "--disable-warning=ExperimentalWarning",
+        ]);
         concat!(include_str!("node_commonjs.js"), include_str!("node.js"))
     };
     command.args(["-e", include_str!("node_bootstrap.js")]);
