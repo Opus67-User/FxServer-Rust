@@ -380,16 +380,31 @@ A removed handle is invalid once the entity leaves the registry.
 
 The [fixture](../tests/fixtures/onesync-entity-release/) covers an admitted
 ENet peer's mission, random-ambient, and parked vehicle clones, a zero
-handle, and a server-created mission vehicle. Fifteen query records and
-two markers matched with both Rust clone ID widths. Windows FXServer 38781
-returns numeric 1 for the ambient clone, and false for the other live
-clones. Three calls immediately after `DeleteEntity` observed a race with
-the stock removal queue: an initial run returned false for all three
-calls; the connected run switched from false to true between the name
-and hash calls. Rust queues the script request immediately and marks the
-clone removed when replication processes the queue. The local replay
-checks Rust's immediate results (`false`, `false`, integer `0`) separately.
-No fixed parity result is asserted for those three calls.
+handle, and a server-created mission vehicle. On 2026-12-13 Windows 38781
+and Rust matched all 20 records per ID width. One initial stock peer
+timed out after the mission rows. A fresh fixed-slot run completed,
+as did Infinity. Random ambient returns numeric 1, mission and parked
+return false.
+
+The [original immediate run](../tests/fixtures/onesync-entity-release/immediate-38781.log)
+returned false, 1, 1. Replication can run between any two Lua calls.
+The replay now waits for DoesEntityExist to become false in the same
+script turn before testing the named, raw and integer forms. This
+bounded test-only poll fails on timeout. All three forms return 1
+while removal is pending. No timing exceptions remain in the comparator.
+
+The [phase probe](../tests/fixtures/onesync_delete_phases/) separately
+samples eight vehicles with no peers. Start it alone on a fresh OneSync
+server and compare OBS lines with stock.log. Each tuple contains the
+named result, raw result, integer result and existence. The probe
+alternates the first two calls on immediate reads. Before the fix Rust
+lost the flag before dispatch in seven trials and missed the polling
+window once. After the fix all 25 rows matched per width. The immediate
+sample was false, false, 0, 1 in these runs. The pending and entityRemoved
+samples were 1, 1, 1, false. After yielding and again 150 ms later the
+handle was invalid. The protected calls intentionally produce invalid
+entity diagnostics on stock. This establishes phase behavior, without
+guaranteeing which phase an unsynchronized read will observe.
 
 Start the fixture as `release_probe` with OneSync on, LAN mode and game
 build 3889. Bind TCP and UDP to a shared loopback port and configure the

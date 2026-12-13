@@ -57,6 +57,7 @@ pub(super) struct World {
     players: BTreeMap<u16, Player>,
     disabled_population: BTreeSet<i32>,
     lockdown: BTreeMap<i32, EntityLockdown>,
+    pending_removed_handles: BTreeSet<i32>,
     events: VecDeque<WorldEvent>,
     removing: Option<Box<RemovedEntity>>,
     pending_client_bag_writes: usize,
@@ -82,6 +83,7 @@ impl Default for World {
             players: BTreeMap::new(),
             disabled_population: BTreeSet::new(),
             lockdown: BTreeMap::new(),
+            pending_removed_handles: BTreeSet::new(),
             events: VecDeque::new(),
             removing: None,
             pending_client_bag_writes: 0,
@@ -1471,6 +1473,9 @@ impl ScriptWorld {
                 player.ped = None;
             }
             if world.events.len() < MAX_PENDING_EVENTS {
+                if entity.state == CloneState::Removed {
+                    world.pending_removed_handles.insert(entity.handle);
+                }
                 let bags = world.bags.detach(BagId::Entity(object_id));
                 world
                     .events
@@ -1491,7 +1496,11 @@ impl ScriptWorld {
         dispatch: impl FnOnce(i32) -> T,
     ) -> T {
         let handle = removed.entity.handle;
-        let previous = self.read().removing.replace(removed);
+        let previous = {
+            let mut world = self.read();
+            world.pending_removed_handles.remove(&handle);
+            world.removing.replace(removed)
+        };
         let result = dispatch(handle);
         self.read().removing = previous;
         result
@@ -1569,7 +1578,12 @@ impl ScriptWorld {
 
     pub(crate) fn entity_marked_as_no_longer_needed(&self, handle: i32) -> Option<bool> {
         let world = self.read();
-        let entity = world.script_entity(handle)?;
+        if world.pending_removed_handles.contains(&handle) {
+            return Some(true);
+        }
+        let entity = world
+            .script_entity(handle)
+            .or_else(|| world.entities.get(world.handles.get(&handle)?))?;
         Some(entity.state == CloneState::Removed || entity.population == 5)
     }
 
@@ -2107,6 +2121,34 @@ mod tests {
         assert!(world.allows_scene_entities(2, [3, 4].into_iter()));
         world.add_entity(4, 1, 6, 0, EntityData::default()).unwrap();
         assert!(!world.allows_scene_entities(2, [3, 4].into_iter()));
+    }
+
+    #[test]
+    fn deletion_flag_survives_detachment_until_its_own_removal_callback() {
+        let world = ScriptWorld::default();
+        world.add_player(1);
+        world.add_entity(3, 1, 0, 0, EntityData::default()).unwrap();
+        let handle = world.entity_for_object(3).unwrap().handle;
+        assert!(world.resolve_creation(handle, true));
+        world.events();
+        let marked = || world.entity_marked_as_no_longer_needed(handle);
+        world.request_entity_deletion(handle);
+        assert_eq!(marked(), Some(false));
+        assert_eq!(world.take_script_removals(), [3]);
+        assert_eq!(marked(), Some(true));
+        world.remove_entity(3);
+        assert!(world.rpc_target(handle).is_none());
+        assert!(world.script_entity(handle).is_none());
+        assert_eq!(marked(), Some(true));
+        let WorldEvent::Removed(snapshot) = world.events().remove(0) else {
+            panic!("missing removal");
+        };
+        world.add_entity(3, 1, 0, 0, EntityData::default()).unwrap();
+        let new = world.entity_for_object(3).unwrap().handle;
+        assert_eq!(world.entity_marked_as_no_longer_needed(new), Some(false));
+        assert_eq!(marked(), Some(true));
+        world.with_removed_entity(snapshot, |_| assert_eq!(marked(), Some(true)));
+        assert_eq!(marked(), None);
     }
 
     #[test]
