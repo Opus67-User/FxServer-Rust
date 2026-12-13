@@ -1,18 +1,5 @@
-use super::BitReader;
-use serde::{Serialize, Serializer};
-
-#[derive(Default)]
-struct Scalar(f32);
-
-impl Serialize for Scalar {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if self.0.fract() == 0.0 {
-            serializer.serialize_i64(self.0 as i64)
-        } else {
-            serializer.serialize_f32(self.0)
-        }
-    }
-}
+use super::{BitReader, Scalar};
+use serde::Serialize;
 
 struct Payload<'a> {
     bits: BitReader<'a>,
