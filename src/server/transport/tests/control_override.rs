@@ -319,10 +319,8 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
             assert_eq!(&relay.data()[6..], &packet.data()[7..]);
         }
     }
-    for (index, (reply, cancel)) in [(false, false), (false, true), (true, false), (true, true)]
-        .into_iter()
-        .enumerate()
-    {
+    let mut cases = Vec::new();
+    for (reply, cancel) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut fields = vec![
             (19, 12345),
             (19, (1 << 18) + 54321),
@@ -344,9 +342,58 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
         } else {
             packed_bits(&fields)
         };
+        cases.push((
+            "RESPAWN_PLAYER_PED_EVENT",
+            "respawn",
+            reply,
+            cancel,
+            payload,
+        ));
+    }
+    for cancel in [false, true] {
+        let task = packed_bits(&[(16, 49153), (10, if cancel { 1023 } else { 42 })]);
+        cases.push(("GIVE_PED_SCRIPTED_TASK_EVENT", "task", false, cancel, task));
+        let flag = u64::from(cancel);
+        let mut fields = vec![
+            (32, 0xabcdef01),
+            (32, 50),
+            (19, 12345),
+            (19, (1 << 18) + 54321),
+            (19, 222222),
+            (19, 3),
+            (19, (1 << 18) + 7),
+            (19, 201900),
+            (10, 512),
+            (3, 5),
+            (1, flag),
+        ];
+        if cancel {
+            fields.extend([
+                (sender.width, 4097),
+                (1, 1),
+                (32, 0xffff_fffe),
+                (1, 1),
+                (8, 63),
+                (8, 90),
+                (8, 1),
+                (1, 1),
+                (8, 200),
+            ]);
+        } else {
+            fields.push((3, 0));
+        }
+        cases.push((
+            "NETWORK_PTFX_EVENT",
+            "ptfx",
+            false,
+            cancel,
+            packed_bits(&fields),
+        ));
+    }
+    for (index, (name, label, reply, cancel, payload)) in cases.into_iter().enumerate() {
         let packet = game_datagram(
             &[1, receiver_id[0], receiver_id[1]],
-            "RESPAWN_PLAYER_PED_EVENT",
+            name,
             30 + index as u16,
             reply,
             &payload,
@@ -357,7 +404,15 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
             .send(DATA_CHANNEL, &packet)?;
         sender.host.flush();
         let (source, values): (String, String) = rmp_serde::from_slice(
-            &scene_notice(&mut sender.host, b"game_event_policy:respawn").await,
+            &scene_notice(
+                &mut sender.host,
+                if label == "respawn" {
+                    b"game_event_policy:respawn"
+                } else {
+                    b"game_event_policy:extra"
+                },
+            )
+            .await,
         )?;
         assert_eq!(source, sender.player.to_string());
         let relay = tokio::time::timeout(
@@ -366,7 +421,7 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
         )
         .await;
         println!(
-            "GAME-EVENT-POLICY|respawn|{reply}|{values}|{}",
+            "GAME-EVENT-POLICY|{label}|{reply}|{values}|{}",
             relay.is_ok()
         );
         assert_eq!(relay.is_ok(), !cancel);

@@ -71,15 +71,32 @@ running non-big OneSync with game build 3889. Grant
 `FX_GAME_EVENT_POLICY_ADDRESS` at that server's loopback address and run
 `cargo test --locked drives_game_event_policy_comparison -- --ignored --nocapture`.
 Repeat with equivalent settings on the second runtime and compare the
-fifteen `GAME-EVENT-POLICY` rows.
+nineteen `GAME-EVENT-POLICY` rows.
 For the extended-ID repeat, use stock OneSync On with Infinity and
 Beyond enabled, and enable `local_onesync_extended_ids` in the Rust
 configuration.
 [Recorded stock decisions](../tests/fixtures/game-event-policy/stock.log)
 
+### Scripted tasks and particle effects
+
+The [expanded fixture](../tests/fixtures/game-event-policy/) matched 19
+records per mode in fresh fixed-slot and Infinity NAK comparisons with
+two admitted peers per runtime. Four additional rows check
+`givePedScriptedTaskEvent` and `ptFxEvent`. The task uses a 16-bit
+entity ID in both modes and a 10-bit task ID. The particle effect
+uses a negotiated ID only for the attached variant. The Lua probe
+records all 23 values with fractional fields rounded to five places.
+It cancels the attached effect and the second task. The driver
+checks that the other two packets arrive byte-for-byte unchanged.
+The stock Z rotation was 33.05418. Scaling by the precomputed
+single-precision step before subtracting 1700 reproduced it.
+See the pinned [particle parser](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L5840-L5967)
+and [task parser](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L6279-L6297).
+Actual rendering, task execution and untested field combinations remain open.
+
 ### Respawn request and reply
 
-The expanded probe matched all 15 records in both fixed-slot and Infinity
+The earlier probe matched all 15 records in both fixed-slot and Infinity
 NAK sessions against Windows 38781 with two admitted ENet peers. Four rows
 exercise `respawnPlayerPedEvent` and `respawnPlayerPedReply`. The Lua handler
 checks the sender via its return event. The request has three integer
