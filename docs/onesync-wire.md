@@ -243,7 +243,20 @@ compares ordered marker lines with the checked-in reference. The game
 event fixture receives only the two administrative command grants it
 needs. Registration and listing tokens are excluded from the child
 environment. The runner exits unsuccessfully on a peer failure, timeout,
-missing or extra record, or changed value.
+missing or extra record, or unexpected value. The
+[RPC inventory](onesync-transform-rpc.md#full-rpc-inventory-comparison)
+verifies both intentional RemoveBlip differences separately at each width.
+Use `--case rpc_inventory` to run the named and hash calls alone.
+
+On 2026-12-13 Windows NAK and ARQ each matched 1,448 rows over both
+ID widths. Each mode also verified four intentional RemoveBlip differences.
+Compared with the 984-row run, each width adds 78 V2 game event rows
+and 154 matching RPC rows. During concurrent release compilation and GTA
+loading one earlier ARQ scan stopped before all RPC packets arrived.
+The inventory driver now waits for 76 packet bodies and 78 Lua results
+per invocation form, with a 12-second deadline and a brief duplicate
+check. Both full runs and three more ARQ inventory runs passed. Each
+additional ARQ run matched 308 rows and checked the four differences.
 
 The fixtures cover entity creation, release, attachments, event policy,
 arrays, aircraft controls and lock-on, boat condition, train deletion,
