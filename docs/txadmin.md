@@ -79,6 +79,17 @@ exclude unexpected fields. The final check uses an initialized preset.
 It verifies Freeroam, six downloadable resource archives, UDP status,
 32 pending admissions, refusal of the next slot and a clean quit.
 
+### Aurum Resources page
+
+On 2026-12-13 the existing txAdmin 8.1.2 dashboard on loopback port 40120
+launched the updated Rust child on port 30120 with the server-only monitor.
+The child discovered 74 resources and reported 58 active resources.
+Opening the authenticated Resources page twice sent two
+`txaReportResources` commands. The page showed entries with versions for
+`es_extended`, `ox_lib`, `oxmysql` and `sd-phone`. The console slice starting
+before the first open contained zero errors, warnings and stderr lines.
+No players were connected during this check.
+
 ### ESX with ox_lib in Preview 5
 
 Use the original [ox_lib 3.43.2 release](https://github.com/overextended/ox/releases/tag/v3.43.2).
