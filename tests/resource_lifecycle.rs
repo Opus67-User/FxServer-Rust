@@ -460,7 +460,7 @@ fn matches_stock_coordinate_result_shapes() -> Result<()> {
     assert_eq!(actual, stock);
     writeln!(input, "coords_probe_error missing")?;
     wait_for_log(&mut server, &path, |log| {
-        log.contains("Tried to access invalid entity: 187654")
+        log.contains("COORDS-DETAIL|missing|0|0|0|0|0|0")
     })?;
     Ok(())
 }
