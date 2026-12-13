@@ -1,4 +1,269 @@
-# txAdmin child lifecycle probe
+# txAdmin
+
+## Portable Windows preview
+
+Extract the Windows ZIP into a new writable directory. Run one launcher.
+The panel and game listeners use loopback. Keep the installation, txData
+and any database configuration private. Only run trusted resources.
+
+| Launch | Result |
+| --- | --- |
+| `run.cmd` | Starts the Rust game server with the included server.cfg. |
+| `FXServer.exe +exec server.cfg` | Uses server.cfg and resources in the current directory. |
+| `txAdmin.cmd` or `FXServer.exe` | Opens dashboard setup on http://127.0.0.1:40120. |
+| `FXServer.exe +set txAdminPort 40121` | Uses a different loopback dashboard port. |
+
+For a separate data folder, open a terminal there and supply the full
+executable path. In PowerShell use `& "C:\FX Server\FXServer.exe" +exec server.cfg`.
+The installation directory owns the runtime files. The current directory
+owns the game data. With no TOML the package supplies the game, voice,
+OneSync, pinned Node and monitor defaults. An existing server.toml keeps
+its custom paths and limits. Explicit OneSync CFG settings take effect.
+The private MySQL connection string selects the reviewed OxMySQL build.
+
+For Ox Core 1.5.14 see the [MariaDB setup](ox-core.md).
+
+### Why txAdmin downloads FXServer
+
+The dashboard uses the official Windows build 38781 to host txAdmin 8.1.2.
+On first use in a fresh installation the launcher verifies the archive,
+installs it in txRuntime and renames the original executable to txAdmin.exe.
+The dashboard launches a copy of fxserver-rust.exe named FXServer.exe.
+Keep txRuntime in place to reuse the installation. A fresh extraction into
+another folder downloads it again. Choose run.cmd to skip the dashboard and
+its Windows server archive. Both paths use the pinned base resources,
+OneSync dictionary and Node 26.14.0. First use needs internet access.
+
+The launcher verifies the stock client scripts, NUI and chat files against
+a combined SHA-256 and prepares a separate txRuntime/rust-resources folder.
+In a dashboard profile use `set resources_useSystemChat 1` before
+`ensure chat` to select the official system chat. The monitor supplies
+notification handlers. Authenticated menu actions and persistent ban or
+whitelist enforcement still need real provider identities.
+
+### Preview 6 verification
+
+An isolated Windows installation used a new test administrator and the
+official txAdmin 8.1.2 dashboard. The authenticated Resources page included
+the fixture name and version. Stop, start, restart, refresh and broadcast
+requests were accepted. The Rust child was stopped, started and restarted
+from the panel and returned to ONLINE. HTTP heartbeat statistics contained
+the encrypted dashboard envelope. The test stopped the game child before
+closing the private dashboard process tree. A stdin quit alone did not
+terminate the headless dashboard.
+
+A GTA V Legacy 3889 client completed a JS deferral and mounted eight
+packages. The panel reported one player. The client sent 37 and received
+38, read replicated player state 41 and the server context version 8.1.2,
+and acknowledged an announcement containing a semicolon. Kick-all
+triggered playerDropped and the client received the panel's reason.
+This checked delivery to client Lua. Visual rendering, authenticated
+in-game controls and simultaneous signed players remain unverified.
+
+An independent stock 38781 session recorded a JS deferral, joining, a
+network ping, state acknowledgement, an active player ped and a drop.
+The two tests used different probes. There is no paired live parity count.
+
+For the reproducible local checks, run the following from the source tree.
+
+```powershell
+cargo test --locked monitor_reports
+cargo test --locked --bin fxserver-rust -- portable txadmin
+python -B tools/check_server_setup.py 'C:\FX Server'
+```
+
+The first test uses a private loopback HTTP listener. It verifies the
+intercom token stays out of scripts, resource states arrive, scripts
+cannot issue panel events, escaped semicolons survive and status replies
+exclude unexpected fields. The final check uses an initialized preset.
+It verifies Freeroam, six downloadable resource archives, UDP status,
+32 pending admissions, refusal of the next slot and a clean quit.
+
+### ESX with ox_lib in Preview 5
+
+Use the original [ox_lib 3.43.2 release](https://github.com/overextended/ox/releases/tag/v3.43.2).
+Extract both folders as `resources/cfxlua-require` and `resources/ox_lib`.
+Keep the original names. The bundled manifest declares `provide 'require'`,
+so starting ox_lib starts its dependency automatically. If you already
+renamed the folder to `require`, keep that single copy.
+Keep ox_lib/dist/dummy.js, dist/server and resource/db.sql unchanged.
+Back up the resource-local ox.db and sidecars with the server stopped.
+Keep the pinned OxMySQL build and a local development database.
+After setting the endpoints, credentials and permissions below, use this
+order for the tested ESX stack.
+
+```cfg
+setr inventory:framework esx
+ensure oxmysql
+ensure ox_lib
+ensure esx_lib
+ensure es_extended
+ensure ox_inventory
+```
+
+The server checks the compiled ES modules and SQL schema before launching
+the dedicated Node host. This profile covers startup, Lua exports and
+SQLite reads. It has no general ES module loader for arbitrary resources.
+The optional ox user system, bans, framework-driven character migrations,
+remote classes and the full set of client events remain unverified.
+The Node view of resource state and convars is limited. Review upstream
+security advisories separately before use. Keep the profile on loopback.
+
+For a reproducible check, use MySQL 8.4.13, OxMySQL 2.14.4, require 1.0.2,
+ESX 1.16.3 and Ox Inventory 2.48.2. Import the ESX schema and add the
+inventory tables described below. Restart after ESX migrations. In a
+dependent server script, check the following and run
+`MySQL.scalar.await('SELECT 40 + 2')` inside `MySQL.ready`.
+
+```lua
+assert(exports.ox_lib:dbFindOne('SELECT 41 + 1 AS answer').answer == 42)
+assert(exports.es_extended:getSharedObject())
+```
+
+Preview 5 passed three separate startup checks with the original folder
+names. Starting ox_lib alone, explicitly starting require first and
+explicitly starting cfxlua-require first all reported both names as
+started, returned version 1.0.2 and loaded init.lua through the alias.
+A consumer loaded @ox_lib/init.lua and read 42 from SQLite in all three runs.
+
+A local Windows run returned 42 from SQLite and MySQL, with ox_lib,
+es_extended and ox_inventory started. The packaged dashboard reported ONLINE, loaded 218 items and reused
+txRuntime without a download. ESX reported its direct export fallback.
+The ox_lib advisory used defaults for four settings including
+sv_filterRequestControl, which was 2 in Lua but reported as 0 in Node.
+A modified server module failed the digest check. A console txaEvent for serverShuttingDown delivered the JSON
+message to a Lua listener. This bridge forwards known event names and
+does not implement the full stock administration actions. No real player
+or protected pack was part of this test.
+
+### Live Node and ESX follow-up
+
+With the same 3.43.2 release and its original folder names, the updated
+JavaScript host read sv_filterRequestControl as 2. A private database
+connection string returned the probe's fallback. A JS consumer called
+the OxMySQL scalar export with a callback and received 42 from MySQL
+8.4.13. The Lua ox_lib SQLite read also returned 42. The ESX users table
+had the uuid column after migration.
+
+A loopback initConnect probe passed the deferral sequence with OneSync
+on and the ESX identifier set to ip for an isolated local test. The ox_lib
+user table had one entry after admission. The default license identifier
+requires a real identity. Keep the development override out of public
+profiles. This check covered HTTP admission only.
+
+### External server data in Preview 3
+
+Use a separate copy of trusted server data. Back up the database before
+starting framework code. In txAdmin select the folder containing server.cfg
+and resources. Both endpoints must use 127.0.0.1 and the same free port.
+The dashboard rejects wildcard addresses before launching the server.
+With no server.toml in that folder, the packaged child supplies local game,
+voice, the OneSync dictionary and a server-only monitor from the release.
+Select OneSync in txAdmin. Explicit off disables OneSync. The default is
+legacy for up to 55 slots. Larger profiles use big mode when enabled.
+An existing server.toml keeps control of the transport and resource paths.
+
+The dashboard launcher downloads the pinned Windows x64 Node 26.14.0
+executable and verifies its SHA-256 before launch. The child uses this
+runtime unless TOML specifies another. Only run trusted resources.
+[Node API limits](node-runtime.md) still apply. Use the reviewed
+[OxMySQL 2.14.4 release](local-mysql.md) and a local database.
+Set mysql_connection_string in a private CFG before starting oxmysql.
+Use a dedicated account. Never publish the CFG. Start oxmysql and ox_lib
+before dependent ESX scripts and inventory. Install each framework's schema
+and dependencies separately. The package does not include them.
+
+Unencrypted resources with the /assetpacks dependency can enter the normal
+resource pipeline. Protected .fxap resources require Cfx entitlement
+support and cannot be loaded by this preview.
+
+### External profile verification
+
+A separate directory with spaces, server.cfg and resources, without a TOML
+file, ran under txAdmin 8.1.2 on Windows. The test used matching loopback
+endpoints on 30197, 32 slots, legacy OneSync, sv_filterRequestControl 2
+and inventory:framework esx. Import es_extended.sql in a disposable local
+MySQL 8.4.13 database and install the vehicle and license schemas needed by
+the inventory bridge. The test used minimal owned_vehicles and licenses
+tables and restarted after ESX migrations. The test CFG allowed command.add_ace
+for the trusted ox_lib and es_extended resources before they started.
+Review those permissions for your own installation. The launcher grants none.
+
+Start oxmysql 2.14.4, ox_lib 3.36.4, esx_lib, es_extended 1.16.3 and
+ox_inventory 2.48.2. The test added a JavaScript log marker at dist/dummy.js
+to ox_lib to exercise the older manifest pattern. A separate resource with
+/onesync and /assetpacks dependencies loaded a JS marker and a Lua probe.
+The probe read the ESX shared object, checked the filter value and verified
+that the connection string was private. SELECT 40 + 2 returned 42 with
+both URL and semicolon CFG formats. After schema setup and restart the
+unemployed job and water item exports returned tables. ESX initialized,
+inventory reported 218 items and txAdmin reported ONLINE. ESX used its
+direct export fallback for inventory. Node reported an experimental network
+permission warning. No original private server pack or game client was used.
+
+### Earlier previews
+
+Preview 2 replaces the PowerShell launch scripts with a Rust executable.
+If preview 1 fails with `UnauthorizedAccess` while loading `setup-server.ps1`,
+extract the new ZIP into a separate directory and use the new launchers.
+Keep existing resources and configuration backed up. No execution policy
+change is needed. The bootstrap uses the Windows copies of curl.exe and
+tar.exe, checks the pinned downloads and keeps existing resource files.
+The source build and packaging commands below are for maintainers.
+
+The Windows regression test ran both releases with the process environment
+`PSExecutionPolicyPreference=Restricted`. Preview 1 returned
+`UnauthorizedAccess`. Preview 2 started twice from an extracted path with
+spaces and reused the installed files on restart. The dashboard returned
+HTTP 200 and host status reported ONLINE with 32 slots. A separate copy
+preserved an edited spawnmanager script and rejected a corrupt dictionary
+without overwriting it. The ZIP contains no PowerShell scripts.
+
+Extract the entire release into a new writable directory. Run either
+`run.cmd` for direct play or `txAdmin.cmd` for the dashboard. The latter
+downloads the pinned stock Windows 38781 artifact once and checks its SHA-256
+before extraction. Its unmodified host launches as `txRuntime/txAdmin.exe`.
+The managed child at `txRuntime/FXServer.exe` is a copy of the Rust executable.
+The host runs locally on [port 40120](http://127.0.0.1:40120). Use the PIN
+from the console to create the first administrator, then start the server.
+Keep the generated `txData` directory private. See the [launcher guide](../tools/portable/README.txt).
+
+In child mode, the server reads the working directory's `server.toml` before
+applying the command line and CFG. It preserves empty arguments and excludes
+the intercom token from script convars. The server-only monitor starts from
+TOML and sends a structured heartbeat every three seconds on descriptor 3.
+The panel validates HTTP health separately. The monitor reports joins and
+drops with numeric session IDs, names and empty identifier and hardware
+token lists. Player administration, bans,
+resource controls, in-game menus and HTTP intercom are not implemented.
+Windows without WMIC can report unavailable process statistics.
+
+To package from a clean checkout, run PowerShell 7 with the MSVC Rust
+toolchain and the x64 Visual Studio runtime redistributable installed.
+Set `$crt` to the full path of the signed x64 Microsoft.VC143.CRT
+vcruntime140.dll in the Visual Studio Redist directory.
+
+```powershell
+./tools/package-windows.ps1 -Destination "$env:TEMP/fx-build" -RuntimeDll $crt
+```
+
+For the December 12, 2026 Windows check, the extracted package started twice
+from a path containing spaces using a free game port. The second launch
+reused the downloaded data. With the original port settings and downloaded
+assets, `python -B tools/check_server_setup.py PATH` checked Freeroam, status,
+UDP discovery, 32 synthetic pending admissions, refusal of the 33rd and six
+resource archive hashes. These are not 32 game clients.
+The txAdmin 8.1.2 run used a disposable test administrator through the host's
+environment configuration. Its authenticated host status reported ONLINE
+with 32 slots. The dashboard returned HTTP 200 and the child binary matched
+the extracted executable. Neither test credentials nor the downloaded
+official artifact are packaged. A GTA V Legacy 3889 client mounted all six
+client resources and started spawnmanager. Both the authenticated panel
+status and the Rust status endpoint reported one player and returned to
+zero after client shutdown and peer timeout. The same Rust child stayed
+online beyond the 45-second boot timeout.
+
+## Child lifecycle probe
 
 Run from the checkout with Node.js and a trusted, unmodified Windows FXServer
 38781 monitor directory. The probe executes its JavaScript entry point, so

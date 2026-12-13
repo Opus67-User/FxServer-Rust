@@ -1,0 +1,611 @@
+use std::{
+    cell::Cell,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    rc::Rc,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+
+use super::{ResourceDefinition, ScriptResources, read_source, resolve_file, startup_script_paths};
+
+use crate::{
+    config::{SharedStartupState, StartupState},
+    server::ScriptWorld,
+};
+use mlua::{Function, Lua};
+use sha2::{Digest, Sha256};
+
+pub(super) struct Host {
+    child: Child,
+    pipe: Rc<Pipe>,
+    initial: Option<Vec<u8>>,
+    pub(super) after_lua: bool,
+    callbacks: Option<(Function, Function)>,
+}
+
+struct Pipe {
+    input: mpsc::SyncSender<Vec<u8>>,
+    output: mpsc::Receiver<Vec<u8>>,
+    timers: Cell<bool>,
+    failed: Cell<bool>,
+    started: Cell<bool>,
+    depth: Cell<usize>,
+    deadline: Cell<Instant>,
+    requests: Cell<usize>,
+    modules: Option<ModuleTree>,
+}
+
+const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
+const SOURCE_TOTAL_LIMIT: usize = 8 * 1024 * 1024;
+const SOURCE_COUNT_LIMIT: usize = 256;
+
+fn module_file(name: &str) -> bool {
+    [".js", ".cjs", ".json"]
+        .iter()
+        .any(|extension| name.ends_with(extension))
+}
+
+struct ModuleTree {
+    root: PathBuf,
+    lookups: Cell<usize>,
+    files: Cell<usize>,
+    bytes: Cell<usize>,
+}
+
+impl ModuleTree {
+    fn source(&self, name: &str) -> Result<Option<String>> {
+        ensure!(
+            name.len() <= 2048
+                && module_file(name)
+                && !name.contains(['*', '?', '\\', ':', '\0'])
+                && name.split('/').all(|part| !matches!(part, "" | "." | "..")),
+            "invalid Node module path"
+        );
+        ensure!(
+            self.lookups.get() < 4096,
+            "Node module lookup limit exceeded"
+        );
+        self.lookups.set(self.lookups.get() + 1);
+        let path = match self.root.join(name).canonicalize() {
+            Ok(path) => path,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            path.starts_with(&self.root) && path.to_str().is_some_and(module_file),
+            "Node module outside resource"
+        );
+        if path.is_dir() {
+            return Ok(None);
+        }
+        ensure!(
+            self.files.get() < SOURCE_COUNT_LIMIT,
+            "Node module count limit exceeded"
+        );
+        let remain = SOURCE_TOTAL_LIMIT - self.bytes.get();
+        let data = read_source(&path, "Node module", SOURCE_FILE_LIMIT.min(remain as u64))?;
+        let source = String::from_utf8(data).context("Node module must be UTF-8")?;
+        self.files.set(self.files.get() + 1);
+        self.bytes.set(self.bytes.get() + source.len());
+        Ok(Some(source))
+    }
+}
+
+pub(super) fn script_digest(source: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(source) {
+        write!(digest, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    digest
+}
+
+pub(super) fn javascript(path: &str) -> bool {
+    [".js", ".cjs", ".mjs"]
+        .iter()
+        .any(|extension| path.ends_with(extension))
+}
+
+pub(super) fn check_runtime(enabled: bool, name: &str, system: bool, script: &str) -> Result<()> {
+    let kind = if system {
+        "system resource"
+    } else {
+        "resource"
+    };
+    if javascript(script) {
+        ensure!(
+            enabled,
+            "{kind} {name} requires the JavaScript server runtime ({script})"
+        );
+        ensure!(
+            script.ends_with(".js"),
+            "unsupported Node module format: {script}"
+        );
+    }
+    Ok(())
+}
+
+fn ox_lib_modules(root: &Path) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut modules = std::collections::BTreeMap::new();
+    let mut bundle = Vec::new();
+    for file in [
+        "Entity-EyEvSWOK.js",
+        "Ped-y3ROqPc4.js",
+        "callback-Ii_aLvpi.js",
+        "remote-class-D9jSi8j1.js",
+        "server.js",
+        "streaming-Cuw7nJ2T.js",
+        "utils-FqvtmpKf.js",
+    ] {
+        let path = resolve_file(root, &root.join("dist/server").join(file))?;
+        let source = read_source(&path, "ox_lib module", 256 * 1024)?;
+        bundle.extend_from_slice(file.as_bytes());
+        bundle.push(0);
+        bundle.extend_from_slice(&source);
+        bundle.push(0);
+        modules.insert(format!("./{file}"), String::from_utf8(source)?);
+    }
+    ensure!(
+        script_digest(&bundle)
+            == "953af732d188b2d1095b0756e2799e5e52916f83bee04cdc8f32325d9b4b9d4f",
+        "Expected the original ox_lib 3.43.2 server modules"
+    );
+    let schema = resolve_file(root, &root.join("resource/db.sql"))?;
+    let sql = read_source(&schema, "ox_lib schema", 64 * 1024)?;
+    ensure!(
+        script_digest(&sql) == "cc5509a8ff73b2830df92538a69330f3cfcfab3586609dd5da391879f3b2c60e",
+        "Expected the original ox_lib 3.43.2 database schema"
+    );
+    modules.insert("resource/db.sql".into(), String::from_utf8(sql)?);
+    Ok(modules)
+}
+
+pub(super) struct Runtime<'a> {
+    pub(super) database_url: Option<&'a str>,
+    pub(super) default: &'a Path,
+    pub(super) versions: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
+}
+
+pub(super) fn start(
+    runtime: Option<Runtime<'_>>,
+    digest: Option<&str>,
+    local_oxmysql: bool,
+    state: &SharedStartupState,
+    name: &str,
+    definition: &ResourceDefinition,
+    resources: &ScriptResources,
+) -> Result<Option<Host>> {
+    let mut scripts = Vec::new();
+    let mut bytes = 0;
+    for declaration in definition.metadata.scripts() {
+        let Ok(script) = std::str::from_utf8(declaration) else {
+            continue;
+        };
+        if script.ends_with(".lua") || (!javascript(script) && !script.contains(['*', '?'])) {
+            continue;
+        }
+        let (root, paths) = startup_script_paths(resources, &definition.root, script)?;
+        ensure!(
+            !javascript(script) || !paths.is_empty(),
+            "no scripts matched {script}"
+        );
+        for relative in paths {
+            let filename = relative.to_string_lossy();
+            if script.contains(['*', '?']) {
+                check_runtime(runtime.is_some(), name, definition.system, &filename)?;
+            }
+            if !javascript(&filename) {
+                continue;
+            }
+            let file = resolve_file(&root, &root.join(&relative))?;
+            let source = read_source(&file, "JavaScript", SOURCE_FILE_LIMIT)?;
+            bytes += source.len();
+            ensure!(
+                bytes <= SOURCE_TOTAL_LIMIT && scripts.len() < SOURCE_COUNT_LIMIT,
+                "JavaScript resource source limit exceeded"
+            );
+            scripts.push((
+                filename.into_owned(),
+                String::from_utf8(source).context("JavaScript must be UTF-8")?,
+            ));
+        }
+    }
+    let core = local_oxmysql && name == "ox_core";
+    let digest = if core {
+        const CORE_HASH: &str = "8b459e8452aa7f82da9166b01d73ffdca77c90dca226701cff34d68568ddb3d6";
+        ensure!(
+            digest.is_none_or(|pin| pin.eq_ignore_ascii_case(CORE_HASH)),
+            "Ox Core requires the reviewed 1.5.14 bundle"
+        );
+        Some(CORE_HASH)
+    } else {
+        digest
+    };
+    let library = name == "ox_lib"
+        && scripts.len() == 1
+        && scripts[0].0.replace('\\', "/") == "dist/dummy.js"
+        && scripts[0].1.trim() == r#"require("./dist/server/server.js");"#;
+    let mut modules = if library {
+        ensure!(digest.is_none(), "ox_lib uses its own module pins");
+        ox_lib_modules(&definition.root)?
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    let declarations = definition.metadata.entries(b"node_module");
+    ensure!(
+        !library || declarations.is_empty(),
+        "ox_lib cannot load extra modules"
+    );
+    let discover = !library && declarations.is_empty() && !scripts.is_empty() && digest.is_none();
+    let module_tree = discover.then(|| ModuleTree {
+        root: definition.root.clone(),
+        lookups: Cell::new(0),
+        files: Cell::new(scripts.len()),
+        bytes: Cell::new(bytes),
+    });
+    for declaration in declarations {
+        let pattern = std::str::from_utf8(declaration).context("invalid Node module path")?;
+        ensure!(
+            digest.is_none(),
+            "pinned Node resources cannot load additional modules"
+        );
+        let root = &definition.root;
+        let paths = super::manifest::file_paths(root, pattern)?;
+        ensure!(!paths.is_empty(), "no modules matched {pattern}");
+        for relative in paths {
+            let key = relative
+                .to_str()
+                .context("invalid module filename")?
+                .replace('\\', "/");
+            ensure!(module_file(&key), "unsupported Node module {key}");
+            if modules.contains_key(&key) {
+                continue;
+            }
+            let file = resolve_file(root, &root.join(&relative))?;
+            let source = read_source(&file, "Node module", SOURCE_FILE_LIMIT)?;
+            bytes += source.len();
+            ensure!(
+                bytes <= SOURCE_TOTAL_LIMIT && scripts.len() + modules.len() < SOURCE_COUNT_LIMIT,
+                "JavaScript resource source limit exceeded"
+            );
+            modules.insert(
+                key,
+                String::from_utf8(source).context("Node module must be UTF-8")?,
+            );
+        }
+    }
+    let database = local_oxmysql && name == "oxmysql";
+    if database {
+        ensure!(
+            digest.is_some_and(|value| value.eq_ignore_ascii_case(crate::config::OXMYSQL_HASH)),
+            "local_oxmysql requires the reviewed OxMySQL 2.14.4 bundle"
+        );
+    }
+    if scripts.is_empty() && !database && !core {
+        return Ok(None);
+    }
+    if let Some(expected) = digest {
+        ensure!(
+            scripts.len() == 1,
+            "Node module profile requires one script in {name}"
+        );
+        let actual = script_digest(scripts[0].1.as_bytes());
+        ensure!(
+            actual.eq_ignore_ascii_case(expected),
+            "Node script SHA-256 mismatch in {name}"
+        );
+    }
+    ensure!(
+        !core || StartupState::read(state).text_convar("sv_lan") == "true",
+        "Ox Core requires local LAN mode"
+    );
+    let input = if database || core {
+        let url = std::env::var("FXSERVER_OXMYSQL_URL")
+            .ok()
+            .or_else(|| runtime.as_ref()?.database_url.map(str::to_owned))
+            .context("local_oxmysql requires FXSERVER_OXMYSQL_URL or mysql_connection_string")?;
+        if core {
+            serde_json::to_vec(&(name, scripts, false, modules, url))?
+        } else {
+            serde_json::to_vec(&(&scripts[0].1, url))?
+        }
+    } else {
+        serde_json::to_vec(&(name, scripts, digest.is_some(), modules, (), discover))?
+    };
+    let runtime = runtime.context("missing node_executable")?;
+    let selected = definition
+        .metadata
+        .entries(b"node_version")
+        .first()
+        .filter(|_| !database && !core)
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .and_then(|version| runtime.versions.get_key_value(version));
+    let executable = selected.map_or(runtime.default, |(_, path)| path.as_path());
+    ensure!(executable.is_absolute(), "node_executable must be absolute");
+    let mut command = Command::new(executable);
+    command.env_clear();
+    #[cfg(windows)]
+    command.env(
+        "SystemRoot",
+        std::env::var_os("SystemRoot").context("missing Windows system root")?,
+    );
+    command.args(["--permission", "--max-old-space-size=64", "--no-addons"]);
+    let runner = if library {
+        let root = &definition.root;
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let path = root.join(format!("ox.db{suffix}"));
+            match path.symlink_metadata() {
+                Ok(metadata) => ensure!(
+                    metadata.is_file() && resolve_file(root, &path)? == path,
+                    "Unsafe ox_lib database file"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        command.current_dir(root).args([
+            "--experimental-vm-modules",
+            "--disable-warning=ExperimentalWarning",
+            "--allow-fs-read=ox.db",
+            "--allow-fs-write=ox.db",
+        ]);
+        concat!(include_str!("oxlib.js"), include_str!("node.js"))
+    } else if database {
+        command.arg("--allow-net");
+        concat!(
+            include_str!("local_database.js"),
+            include_str!("oxmysql.js")
+        )
+    } else if core {
+        command.arg("--allow-net");
+        concat!(
+            include_str!("local_database.js"),
+            include_str!("oxcore.js"),
+            include_str!("node.js")
+        )
+    } else {
+        concat!(include_str!("node_commonjs.js"), include_str!("node.js"))
+    };
+    command.args(["-e", include_str!("node_bootstrap.js")]);
+    command.arg(runner.len().to_string());
+    if let Some((version, _)) = selected {
+        command.arg(version);
+    }
+    let child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("could not launch Node")?;
+    let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    let (output_tx, output_rx) = mpsc::sync_channel(1);
+    let mut host = Host {
+        child,
+        pipe: Rc::new(Pipe {
+            input: input_tx,
+            output: output_rx,
+            timers: Cell::new(false),
+            failed: Cell::new(false),
+            started: Cell::new(false),
+            depth: Cell::new(0),
+            deadline: Cell::new(Instant::now()),
+            requests: Cell::new(0),
+            modules: module_tree,
+        }),
+        after_lua: core || library,
+        initial: Some(input),
+        callbacks: None,
+    };
+    let mut stdin = host.child.stdin.take().context("missing Node input")?;
+    let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
+    thread::Builder::new().spawn(move || {
+        if stdin.write_all(runner.as_bytes()).is_err() {
+            return;
+        }
+        while let Ok(message) = input_rx.recv() {
+            if message.is_empty()
+                || stdin
+                    .write_all(&message)
+                    .and_then(|_| stdin.write_all(b"\n"))
+                    .is_err()
+            {
+                break;
+            }
+            let mut line = Vec::new();
+            if stdout
+                .by_ref()
+                .take(1024 * 1024)
+                .read_until(b'\n', &mut line)
+                .is_err()
+                || !line.ends_with(b"\n")
+                || output_tx.send(line).is_err()
+            {
+                break;
+            }
+        }
+    })?;
+    Ok(Some(host))
+}
+
+fn packed_value(bytes: &[u8]) -> Option<String> {
+    let value = rmp_serde::from_slice::<serde_json::Value>(bytes).ok()?;
+    Some(value.to_string())
+}
+
+fn messagepack(operation: &str, value: &serde_json::Value) -> Option<String> {
+    const LIMIT: usize = 32_000;
+    if operation == "pack" {
+        use std::fmt::Write;
+        let bytes = rmp_serde::to_vec(value).ok()?;
+        if bytes.len() > LIMIT {
+            return None;
+        }
+        let mut reply = String::with_capacity(bytes.len() * 2 + 2);
+        reply.push('"');
+        for byte in bytes {
+            write!(reply, "{byte:02x}").ok()?;
+        }
+        reply.push('"');
+        Some(reply)
+    } else {
+        let hex = value.as_str()?;
+        if hex.len() > LIMIT * 2 || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+            return None;
+        }
+        let bytes = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+            .collect::<Option<Vec<_>>>()?;
+        packed_value(&bytes)
+    }
+}
+
+impl Pipe {
+    fn exchange(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
+        let depth = self.depth.get();
+        ensure!(!self.failed.get(), "Node host unavailable");
+        ensure!(depth < 16, "Node callback nesting limit exceeded");
+        if depth == 0 {
+            self.requests.set(0);
+            self.deadline
+                .set(Instant::now() + Duration::from_secs(if self.started.get() { 1 } else { 5 }));
+        } else {
+            message.insert(0, b'@');
+        }
+        self.depth.set(depth + 1);
+        let result = self.run(message, handler);
+        self.depth.set(depth);
+        if result.is_err() {
+            self.failed.set(true);
+        }
+        result
+    }
+
+    fn run(&self, mut message: Vec<u8>, handler: &Function) -> Result<String> {
+        let deadline = self.deadline.get();
+        while self.requests.get() < 256 {
+            self.input.try_send(message).context("sending Node input")?;
+            let response = self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .context("waiting for Node response")?;
+            let json: serde_json::Value = serde_json::from_slice(&response)?;
+            if json[0] == "module" {
+                let tree = self
+                    .modules
+                    .as_ref()
+                    .context("unexpected Node module request")?;
+                message =
+                    match tree.source(json[1].as_str().context("invalid Node module request")?) {
+                        Ok(source) => serde_json::to_vec(&source)?,
+                        Err(_) => b"!Node module unavailable or exceeds resource limits".to_vec(),
+                    };
+                continue;
+            }
+            self.requests.set(self.requests.get() + 1);
+            if json[0] == "ready" {
+                self.started.set(true);
+                self.timers
+                    .set(json[2].as_bool().context("invalid Node timer state")?);
+                return Ok(json[1].to_string());
+            }
+            if let Some(operation @ ("pack" | "unpack")) = json[0].as_str() {
+                message = messagepack(operation, &json[1])
+                    .unwrap_or_else(|| "!Invalid or oversized MessagePack value".into())
+                    .into_bytes();
+                continue;
+            }
+            message = match handler.call::<String>(std::str::from_utf8(&response)?) {
+                Ok(reply) if !reply.is_empty() => reply.into_bytes(),
+                _ => b"!Resource callback failed".to_vec(),
+            };
+        }
+        anyhow::bail!("Node callback request limit exceeded")
+    }
+}
+
+impl Host {
+    pub(super) fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
+        let pipe = Rc::downgrade(&self.pipe);
+        let initial = Cell::new(self.initial.take());
+        let dispatch = lua.create_function(move |_, (message, request): (String, Function)| {
+            let pipe = pipe
+                .upgrade()
+                .ok_or_else(|| mlua::Error::runtime("Node host stopped"))?;
+            let message = initial.take().unwrap_or_else(|| message.into_bytes());
+            pipe.exchange(message, &request)
+                .map_err(mlua::Error::external)
+        })?;
+        let world = world.clone();
+        let read_bag = lua.create_function(move |_, (bag, key): (String, String)| {
+            let bag = bag.split('\0').next().unwrap_or_default();
+            let key = key.split('\0').next().unwrap_or_default();
+            Ok(world
+                .state_bag_value(bag.as_bytes(), key.as_bytes())
+                .as_deref()
+                .and_then(packed_value))
+        })?;
+        self.callbacks = Some(
+            lua.load(include_str!("node.lua"))
+                .set_name("Node bridge")
+                .call((dispatch, read_bag))?,
+        );
+        Ok(())
+    }
+
+    pub(super) fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
+        if !self.pipe.timers.get() {
+            return None;
+        }
+        let pipe = Rc::clone(&self.pipe);
+        let (handler, settle) = self.callbacks.clone()?;
+        Some(move || {
+            let completed = pipe.exchange(b"null".to_vec(), &handler)?;
+            if completed != "[]"
+                && let Err(error) = settle.call::<()>(completed)
+            {
+                pipe.failed.set(true);
+                return Err(error.into());
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn exited(&mut self) -> bool {
+        self.pipe.failed.get() || !matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.pipe.failed.set(true);
+        if let Some((_, settle)) = self.callbacks.take()
+            && let Some(_owner) = settle.weak_lua().try_upgrade()
+            && let Err(error) = settle.call::<()>(())
+        {
+            eprintln!("Could not cancel pending Node exports: {error:#}");
+        }
+        if self.pipe.input.try_send(Vec::new()).is_ok() {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while Instant::now() < deadline {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
