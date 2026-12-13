@@ -296,6 +296,40 @@ running, including aurum_admin and aurum_anticheat, two POST requests to
 messages and a connection token. No in-game spawn or stock comparison
 was tested. These changes are local to the external profile and resource.
 
+### Aurum map and clothing delivery on Windows
+
+On 2026-12-13 the external SLBK11_MissionRow manifest was corrected to
+load `client/main.lua`. Both paletopd declarations now reference
+`stream/interiorproxies.meta`. The external startup list enables the
+existing groups [mlo], [border], [vegetation], [vehicles] and [clothes].
+There is no [clothing] directory in this profile.
+
+The Rust server accepts up to 16,384 stream files per resource. The
+archive limit remains 4,096. Map layouts (.ymap) and map manifests (.ymf)
+are streamed and older indexes missing these files are rebuilt.
+
+Two isolated runs (cold and cached) and the restarted txAdmin server on
+port 30120 returned these counts through getConfiguration.
+
+| Resource | Stream files |
+| --- | ---: |
+| SLBK11_MissionRow | 48 |
+| paletopd | 29 |
+| zpack_01 | 6,233 |
+| zpack_02 | 9,016 |
+| zpack_03 | 6,781 |
+
+After initConnect, send the session token in X-CitizenFX-Token for
+getConfiguration and /files requests. For each run, 26 downloads matched
+the advertised SHA-1 hashes. These covered all five resource.rpf archives,
+five layouts and one map manifest per MLO, and the first, 4,097th and last
+stream entry per clothing pack. Both map archives contained the corrected
+source file bytes. The live server reported 87 resources. The initial
+isolated pack build and the full server restart each logged a watchdog
+warning around 45 seconds. A request before OxMySQL initialization failed
+and admission succeeded after startup. In-game rendering and stock parity
+were not tested.
+
 ### External server data in Preview 3
 
 Use a separate copy of trusted server data. Back up the database before
