@@ -1,6 +1,16 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=CFX_ESCROW_BRIDGE");
     println!("cargo:rustc-check-cfg=cfg(cfx_escrow_bridge)");
+    println!("cargo:rerun-if-env-changed=FXSERVER_BUNDLE");
+    println!("cargo:rustc-check-cfg=cfg(fxserver_bundle)");
+    if let Some(dir) = std::env::var_os("FXSERVER_BUNDLE") {
+        assert_eq!(std::env::var("TARGET").unwrap(), "x86_64-pc-windows-msvc");
+        let dir = std::path::Path::new(&dir)
+            .canonicalize()
+            .expect("Windows package inputs");
+        println!("cargo:rustc-env=FXSERVER_BUNDLE={}", dir.display());
+        println!("cargo:rustc-cfg=fxserver_bundle");
+    }
     let sources = [
         "src/scripting/natives/invoke_fast.c",
         "src/scripting/natives/named_fast.c",

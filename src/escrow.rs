@@ -32,7 +32,7 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
         .parent()
         .filter(|dir| dir.ends_with("escrowRuntime"))
         .and_then(Path::parent)
-        .filter(|root| root.join("portable-setup.exe").is_file());
+        .filter(|root| cfg!(fxserver_bundle) || root.join("portable-setup.exe").is_file());
     let mut config = ServerConfig::load_startup(args, package, Some(&mut key))?;
     ensure!(
         config.local_game

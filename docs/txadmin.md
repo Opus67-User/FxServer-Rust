@@ -4,15 +4,18 @@
 
 ## Portable Windows preview
 
-Extract the Windows ZIP into a new writable directory. Run one launcher.
+Place Preview 9's single `FXServer.exe` in a new private writable folder
+on Windows 11 x64. Double-click it for txAdmin. Setup creates editable
+files alongside it and downloads verified dependencies on first use.
+Keep the generated folders for future launches. Run one mode at a time.
 The panel and game listeners use loopback. Keep the installation, txData
 and any database configuration private. Only run trusted resources.
 
 | Launch | Result |
 | --- | --- |
-| `run.cmd` | Starts the Rust game server with the included server.cfg. |
+| `FXServer.exe --setup` | Prepares the base files without starting a service. |
 | `FXServer.exe +exec server.cfg` | Uses server.cfg and resources in the current directory. |
-| `txAdmin.cmd` or `FXServer.exe` | Opens dashboard setup on http://127.0.0.1:40120. |
+| `FXServer.exe` | Opens dashboard setup on http://127.0.0.1:40120. |
 | `FXServer.exe +set txAdminPort 40121` | Uses a different loopback dashboard port. |
 
 For a separate data folder, open a terminal there and supply the full
@@ -25,14 +28,36 @@ The private MySQL connection string selects the reviewed OxMySQL build.
 
 For Ox Core 1.5.14 see the [MariaDB setup](ox-core.md).
 
+### Single executable build and verification
+
+Build the [Escrow bridge](asset-escrow.md#build-and-run) first and set
+`CFX_ESCROW_BRIDGE` to its path. From the repository root run
+
+```powershell
+.\tools\package-windows.ps1 -SingleFile -Destination D:\Builds\Preview9
+```
+
+Distribute only the top-level `FXServer.exe`. The package subdirectory
+contains build inputs. The MSVC runtime is statically linked. No separate
+setup program or Rust toolchain is required on the target machine. WMIC
+installation is optional via `FXServer.exe --install-wmic` for process
+statistics and can require administrator approval.
+
+In a fresh folder with only the executable, the default launch served
+txAdmin on 40120 and installed a byte-identical Rust game child. The
+test stopped at the dashboard setup page. In a separate fresh folder,
+two standalone launches served eight resources on 30120. The second
+preserved a changed hostname, restored a missing example script and
+needed no downloads.
+
 ### Why txAdmin downloads FXServer
 
 The dashboard uses the official Windows build 38781 to host txAdmin 8.1.2.
 On first use in a fresh installation the launcher verifies the archive,
 installs it in txRuntime and renames the original executable to txAdmin.exe.
-The dashboard launches a copy of fxserver-rust.exe named FXServer.exe.
-Keep txRuntime in place to reuse the installation. A fresh extraction into
-another folder downloads it again. Choose run.cmd to skip the dashboard and
+The dashboard launches an identical copy of the Rust executable from txRuntime.
+Keep txRuntime in place to reuse the installation. A fresh installation in
+another folder downloads it again. Choose `FXServer.exe +exec server.cfg` to skip the dashboard and
 its Windows server archive. Both paths use the pinned base resources,
 OneSync dictionary and Node 26.14.0. First use needs internet access.
 
@@ -58,7 +83,7 @@ client. The monitor clears access on disconnect or an admin list update.
 The WebPipe bridge permits player lookup, messages, warnings, kicks, bans,
 notes, whitelisting and action revocation. It constructs its own headers.
 
-Run `portable-setup.exe dashboard-resources` in the portable installation
+With the legacy ZIP, run `portable-setup.exe dashboard-resources`
 to prepare the resources without launching the dashboard. The installer
 keeps the previous recognized monitor in `txRuntime/monitor-before-menu`.
 Restart the game server to load the updated binary and resource.
