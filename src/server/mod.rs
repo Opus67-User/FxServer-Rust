@@ -63,6 +63,15 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
     #[cfg(windows)]
     let sdk = fxdk::connect(config).await?;
     let state = StartupState::new(config);
+    let monitor_mode = !config.local_game
+        && config.bind.ip().is_loopback()
+        && config
+            .tcp_endpoints
+            .iter()
+            .all(|address| address.ip().is_loopback())
+        && StartupState::read(&state)
+            .convar(b"monitorMode")
+            .is_some_and(|mode| mode != b"0");
     let listing = listing::Listing::configured(&state);
     let onesync_settings = config.onesync_settings();
     let mut onesync = if let Some(settings) = onesync_settings {
@@ -161,16 +170,19 @@ pub(super) async fn run(config: &ServerConfig) -> Result<()> {
         let http2 =
             crate::config::console_bool(&StartupState::read(&state).text_convar("sv_netHttp2"));
         let (tls, _) = voice::tls(http2)?;
-        let app = status
-            .merge(client::router(
+        let app = if monitor_mode && started_resources.iter().any(|name| name == "monitor") {
+            axum::Router::new().fallback(resource_http::monitor)
+        } else {
+            status.merge(client::router(
                 sessions.clone(),
                 address,
                 onesync_settings,
                 packages,
                 state.clone(),
             ))
-            .layer(axum::Extension(resource_http_tx))
-            .layer(axum::Extension(incoming));
+        }
+        .layer(axum::Extension(resource_http_tx))
+        .layer(axum::Extension(incoming));
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
             println!(

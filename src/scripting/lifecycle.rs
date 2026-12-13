@@ -393,8 +393,15 @@ impl ScriptRuntime {
                     }
                 }
                 request = http_requests.recv(), if http_open => {
-                    if let Some(request) = request {
-                        let started = self.registry.exact(&request.resource).is_some_and(|resource| {
+                    if let Some(mut request) = request {
+                        let mut resource = self.registry.exact(&request.resource);
+                        if resource.is_none()
+                            && let Some(name) = self.registry.http.match_name(&request.resource)
+                        {
+                            request.resource = name;
+                            resource = self.registry.exact(&request.resource);
+                        }
+                        let started = resource.is_some_and(|resource| {
                             resource.status.state.get() == ResourceState::Started
                         });
                         if let Err(error) = self.registry.http.start(request, &self.registry.references, started, &self.state) {

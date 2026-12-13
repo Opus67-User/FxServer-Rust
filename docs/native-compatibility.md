@@ -763,9 +763,44 @@ requests. The fixture checks an escaped path with a query string, the method
 and peer address, two cookies, text containing NUL, binary bytes including
 `ff`, the callback after an interrupted upload, and the 404 after resource
 stop. Rust exposes lowercase request header keys. FXServer preserves the
-sent spelling, so the comparison uses a lowercase request header. Monitor
-routing remains open.
+sent spelling, so the comparison uses a lowercase request header.
 [Lua fixture and ordered records](../tests/fixtures/resource-http/)
+
+### Monitor HTTP routing and server root
+
+Use an isolated copy of build 38781 without its bundled monitor. In each
+runtime start two Lua resources called `monitor` and `other` that respond
+through `SetHttpHandler` with their own name and `req.path`. Set
+`web_baseUrl` to `fixture-abc123.users.cfx.re`. Start fresh instances
+with `monitorMode` set to 0 and 1 before starting either resource. Wait
+for both resources to start before sending requests.
+
+All 30 status and handler-path observations matched across both modes.
+The 15 GET targets were `/`, `/other?x=3`, `/Other/abc`, `/other//x`,
+`/monitor/x?y=z`, `/test`, `/test/abc?x=3`, `/monitor/abc`, `/other/abc`,
+`/info.json`, `/other`, `/players.json`, `/metrics`, `/client` and `/monitor/`.
+Normal routing stripped the resource name, preserved repeated slashes and
+queries, accepted a bare resource name and rejected a bare name with a query.
+Monitor mode delivered all targets unchanged to the monitor. The comparison
+checked only the status on responses outside the fixture handlers.
+
+Rust restricts the catch-all handler to a dedicated loopback instance with
+`local_game = false` and a monitor started at boot. Only use this option with
+a trusted monitor, which receives the full request including headers. A
+script changing the convar at runtime cannot take over a game server's
+HTTP endpoints. A stock restart after changing the flag from 1 to 0 kept
+the catch-all route but stripped the monitor prefix length from unrelated
+paths. Rust keeps its startup route selection until process exit.
+
+Seven separate root probes matched the status, presence of the version key,
+redirect destination and redirect body. Start with `web_baseUrl` set to
+`fixture.invalid` and GET `/`. Set it successively to
+`fixture-abc123.users.cfx.re`, `fixture.invalid` and
+`fixture-x-abc123.users.cfx.re`. GET `/` and `/?x=3` after each change.
+The two matching hosts returned a 302 to `https://cfx.re/join/abc123` with
+`Redirecting...`. The queried URLs returned 404. The 200 response identifies
+the actual runtime, so the version string differs. Rust only forms a redirect
+for an alphanumeric join code. No redirect was followed.
 
 For the rate comparison, register two Lua handlers named probe and
 observer that send `ok`. Use a persistent HTTP/1.1 connection and empty
@@ -933,6 +968,36 @@ The Rust trace records the main Lua scheduler, resource startup, and
 script event scopes. Stock runtime-specific resource profiling,
 screenshots, and allocator counters remain outside this capture.
 [Lua fixture and ordered records](../tests/fixtures/resource-profiler/) · [Perfetto Chrome JSON support](https://perfetto.dev/docs/getting-started/other-formats)
+
+### Resource timing and allocation probe
+
+Start [profile_memory](../tests/fixtures/profile_memory/) on a fresh instance.
+Run `profiler record 16`, wait for `CHECK|bytes|131072` and the end of the
+recording, then run `profiler saveJSON memory.json`. Inspect `traceEvents`
+by name and phase. The Lua thread keeps eight 16 KiB strings until the
+final concatenation. Both Windows 38781 and Rust returned the expected
+byte count. Two captures per runtime produced the same event counts.
+
+| Trace field or slice | Stock 38781 | Rust |
+| --- | ---: | ---: |
+| Total events | 148 | 83 |
+| BeginFrame / DrawFrame | 16 / 15 | 16 / 16 |
+| Resource Manager Tick begin / end | 16 / 15 | 0 / 0 |
+| tick (profile_memory) begin / end | 9 / 9 | 16 / 16 |
+| fixture.allocate begin / end | 8 / 8 | 8 / 8 |
+| Screenshot | 15 | 0 |
+| UpdateCounters | 0 | 0 |
+
+The second pair had median `fixture.allocate` durations of 119 and 158.5
+microseconds respectively, and median resource tick durations of 338 and
+285 microseconds. These are trace observations from a Windows host during
+other builds with a debug Rust executable. The different tick populations
+and host load preclude speed conclusions. Stock emitted the source thread
+slices and had `id` and snapshot fields absent on Rust. The recording ended
+with one more manager begin than end. Neither capture supplied allocator
+totals for the Lua workload. The [stock writer](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-core/src/Profiler.cpp)
+conditions `UpdateCounters` on a nonzero memory sample. This trace cannot
+establish memory accounting parity.
 
 ## Client resource downloads and streaming
 

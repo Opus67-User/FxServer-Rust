@@ -88,6 +88,15 @@ impl Output {
 }
 
 impl Handlers {
+    pub(in crate::scripting) fn match_name(&self, name: &str) -> Option<String> {
+        let registered = self.registered.borrow();
+        let mut matches = registered
+            .keys()
+            .filter(|key| key.eq_ignore_ascii_case(name));
+        let first = matches.next()?;
+        matches.next().is_none().then(|| first.clone())
+    }
+
     pub(in crate::scripting) fn remove_resource(&self, resource: &str) {
         self.limits.borrow_mut().remove(resource);
         self.registered.borrow_mut().remove(resource);
