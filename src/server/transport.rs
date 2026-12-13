@@ -1092,8 +1092,8 @@ impl GameHost {
             self.disconnect(peer);
             return;
         }
-        if let Some(onesync) = &mut self.onesync {
-            onesync.add_peer(id);
+        if let (Some(onesync), Some(slot)) = (&mut self.onesync, slot) {
+            onesync.add_peer_at(id, slot);
             onesync.set_player_name(id, &player.name);
         }
         if self.trace_enabled {

@@ -220,6 +220,15 @@ Implementation landed in [the resource lifecycle merge](https://github.com/Panda
 
 ## Network events and OneSync
 
+- [x] Compare live creates, updates and removals with stock in [ARQ](docs/onesync-wire.md#local-arq-recovery) and NAK modes under the same loss schedule and verify the surviving client's entity state. [Acknowledgment evidence](docs/onesync-wire.md#local-nak-recovery) [Paired evidence](docs/onesync-control.md)
+- [x] Compare attachment-relative colshape positions and enter/leave events on moving attached entities, then repeat after detach and deletion. [Colshape observations](docs/native-compatibility.md#live-colshape-events) [Paired evidence](docs/onesync-control.md)
+- [x] Repeat the two-client type-8 pickup placement comparison against
+  Windows FXServer 38781 after the `DoesEntityExist` result fix. Check the
+  live and deleted handle through the named and hash paths. [Placement comparison](docs/onesync-lua-gameplay.md#type-8-pickup-placement) [Paired evidence](docs/onesync-control.md)
+
+- [x] Compare the [seven new entity hashes](docs/native-compatibility.md#server-entity-hash-dispatch) on stock. All 11 ordered rows matched on Windows FXServer 38781 and Rust. [Reference](tests/fixtures/native_bridge_entities/stock-38781.txt)
+- [x] Compare the arguments and visibility of `entityCreating`, `entityCreated`, `entityRemoved`, `playerEnteredScope`, `playerLeftScope`, and player/entity bucket changes for two local players. Verify cancellation, late join and scope reentry without duplicate notifications. [Control and removal evidence](docs/onesync-control.md) · [Stock game state](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp) · [Stock natives](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp)
+
 - [x] Compare server-created vehicles and objects, owner assignment, and state bag visibility with two stock GTA V clients. All eight ordered records matched Windows FXServer 38781, including both clients' observations after explicit deletion. [Live verification](docs/onesync-server-entities.md#live-creation-ownership-and-deletion)
 - [x] Compare explicit deletion, orphan modes, owner disconnect and retargeting with stock GTA V clients. Eight creation and deletion records and seven orphan-mode records matched Windows FXServer 38781 with two GTA V Legacy 3889 clients. [Lifecycle evidence](docs/onesync-server-entities.md#live-orphan-policy)
 - [x] Compare culling overrides against stock while crossing the distance and bucket boundaries. Verify the world-grid exception. All eight controlled records matched Windows FXServer 38781 with two 3889 clients in fixed-slot OneSync on each runtime. [Live culling evidence](docs/onesync-wire.md#culling-overrides)
