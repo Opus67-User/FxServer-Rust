@@ -140,6 +140,28 @@ from startup through both visits, and the host stderr file was empty.
 The dashboard remained ONLINE with the three fixtures and monitor
 running and zero players connected.
 
+### Live Aurum resources on Ubuntu
+
+On 2026-12-13, an isolated profile on the same VM ran the enabled Aurum
+resource configuration under txAdmin 8.1.2 with Rust revision `33ead65`.
+The guest used Node 26.14.0 and MariaDB 11.8.6. The database was initialized
+with the Aurum schema and selected reference rows. Foreign-key names were
+regenerated for the older MariaDB version. Player data and production
+credentials were excluded. The profile kept the Asset Escrow maps stopped.
+
+The first launch failed to initialize OxMySQL in the generic Node host.
+Enabling `local_oxmysql` with the reviewed digest and setting the same
+ESX JSON size limit as the Windows profile resolved the startup failures.
+The clean txAdmin restart reached ONLINE with 60 active resources and zero
+players. OxMySQL connected, ESX initialized, and sd-phone reported ready.
+
+Both authenticated visits to Resources triggered `txaReportResources` and
+showed the same 20 named folder groups, including `[core]`,
+`[aurum_addons]/[ox]`, and `[aurum_addons]/[sd]`. The Live Console
+rendered colored output from ESX, ox_inventory, and SD resources. The clean
+startup and both page visits produced zero errors, warnings, or child
+stderr lines. The browser also logged zero errors and warnings.
+
 ### ESX with ox_lib in Preview 5
 
 Use the original [ox_lib 3.43.2 release](https://github.com/overextended/ox/releases/tag/v3.43.2).
