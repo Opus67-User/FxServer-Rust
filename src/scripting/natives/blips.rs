@@ -34,7 +34,11 @@ impl Creation {
             Self::Area => BlipOperation::Area([x, y, z, a, b]),
             Self::Coordinate => BlipOperation::Coordinate([x, y, z]),
             Self::Entity => {
-                BlipOperation::Entity(world.blip_entity_context(entity_handle(world, x)?)?)
+                let handle = entity_handle(world, x)?;
+                BlipOperation::Entity {
+                    handle,
+                    context: world.blip_entity_context(handle)?,
+                }
             }
             Self::Radius => BlipOperation::Radius([x, y, z, a]),
         })

@@ -569,6 +569,134 @@ async fn drives_game_event_policy_comparison() -> Result<()> {
             ]),
         ),
     ]);
+    for (label, ammo) in [
+        ("give-zero", 0),
+        ("give-positive", 32767),
+        ("give-negative-zero", 0x8000),
+    ] {
+        cases.push((
+            "GIVE_WEAPON_EVENT",
+            label,
+            false,
+            false,
+            packed_bits(&[(id, 17), (32, 34), (16, ammo), (1, 0)]),
+        ));
+    }
+    for (label, kind) in [
+        ("object", 0),
+        ("vehicle-basic", 1),
+        ("component", 2),
+        ("ped-explicit", 3),
+    ] {
+        let mut fields = vec![
+            (2, kind),
+            (32, 23),
+            (4, 2),
+            (25, 1),
+            (1, u64::from(kind == 3)),
+        ];
+        if kind == 3 {
+            fields.extend([(32, 123), (16, 456), (32, 789)]);
+        }
+        fields.extend([(1, 0), (1, 1), (16, 23), (16, 0x8010), (16, 45)]);
+        if kind == 3 {
+            fields.extend([(32, 887), (1, 0), ped, (1, 1), (16, 54321)]);
+        } else {
+            fields.extend([(id, 123), ped]);
+        }
+        if kind < 2 {
+            fields.extend([(16, 11), (16, 22), (16, 33)]);
+        }
+        if kind == 1 {
+            fields.push((1, 0));
+        }
+        if kind >= 2 {
+            fields.push((5, 25));
+        }
+        fields.push((2, 0));
+        cases.push((
+            "WEAPON_DAMAGE_EVENT",
+            label,
+            false,
+            false,
+            packed_bits(&fields),
+        ));
+    }
+    cases.push((
+        "WEAPON_DAMAGE_EVENT",
+        "reply-empty",
+        true,
+        true,
+        packed_bits(&[(14, 0), (32, 0), (1, 0)]),
+    ));
+    for (label, count) in [("fire-none", 0), ("fire-ground", 1), ("fire-limit", 7)] {
+        let mut fields = vec![(3, count)];
+        for i in 0..count {
+            fields.extend([
+                (4, i),
+                (2, 0),
+                (19, 23),
+                (19, 33),
+                (19, 44),
+                (id, 15),
+                (6, 3),
+                (16, 0),
+                (16, 0),
+                (1, 0),
+                (16, 100 + i),
+            ]);
+        }
+        cases.push(("FIRE_EVENT", label, false, true, packed_bits(&fields)));
+    }
+    cases.push((
+        "START_PROJECTILE_EVENT",
+        "projectile-basic",
+        false,
+        false,
+        packed_bits(&[
+            ped,
+            (32, 33),
+            hash,
+            (32, 0),
+            (32, 0),
+            (32, 0),
+            (id, 100),
+            (48, 0),
+            (17, 0),
+            (3, 0),
+            (id, 10),
+            (id, 20),
+            (1, 0),
+            (16, 45),
+        ]),
+    ));
+    cases.push((
+        "EXPLOSION_EVENT",
+        "explosion-basic",
+        false,
+        false,
+        packed_bits(&[
+            (16, 45),
+            ped,
+            (id, 23),
+            (id, 56),
+            (8, 5),
+            (8, 0),
+            (22, 300),
+            (22, 400),
+            (22, 500),
+            (1, 0),
+            (16, 345),
+            (8, 0),
+            (7, 0),
+            (id, 12),
+            (48, 0),
+            (2, 0),
+            (32, 567),
+            (32, 765),
+            (1, 0),
+        ]),
+    ));
     for (index, (name, label, reply, cancel, payload)) in cases.into_iter().enumerate() {
         let single = [1, receiver_id[0], receiver_id[1]];
         let repeated = [
