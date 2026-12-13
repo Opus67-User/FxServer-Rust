@@ -13,7 +13,7 @@ pub(crate) mod txadmin;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
@@ -58,6 +58,7 @@ struct StartedResource {
 }
 
 struct ScriptResources {
+    open_writers: RefCell<HashSet<PathBuf>>,
     write_permissions: RefCell<BTreeMap<String, Vec<String>>>,
     json_decode_bytes: BTreeMap<String, usize>,
     lifecycle: RefCell<Weak<lifecycle::ResourceLifecycle>>,
@@ -265,6 +266,7 @@ impl ScriptResources {
             Rc::clone(&convar_listeners),
         ));
         Self {
+            open_writers: RefCell::default(),
             write_permissions: RefCell::new(config.resource_write_permissions.clone()),
             json_decode_bytes: config.json_decode_bytes.clone(),
             lifecycle: RefCell::default(),

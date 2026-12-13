@@ -167,6 +167,11 @@ fn configured_filesystem_permissions_match_stock() -> Result<()> {
 }
 
 #[test]
+fn overlapping_resource_streams_match_stock() -> Result<()> {
+    check_stock_fixture("mount_overlap", false)
+}
+
+#[test]
 fn virtual_resource_files_match_stock() -> Result<()> {
     check_stock_fixture("resource_io", false)
 }
