@@ -3,6 +3,8 @@ mod client_resources;
 mod discovery;
 mod endpoints;
 mod event_limits;
+#[cfg(windows)]
+pub(crate) mod fxdk;
 mod instance;
 mod latent_events;
 mod listing;
@@ -17,7 +19,6 @@ mod voice;
 
 use std::{
     io::{self, BufRead},
-    net::SocketAddr,
     sync::Arc,
     thread,
     time::Duration,
@@ -37,7 +38,6 @@ pub(crate) use script_events::{
 pub(crate) use sessions::{PlayerSnapshot, Sessions};
 
 use anyhow::{Context, Result};
-use axum::serve::ListenerExt;
 use tokio::{
     net::{TcpListener, UdpSocket},
     sync::{mpsc, watch},
@@ -45,7 +45,7 @@ use tokio::{
 };
 
 use crate::{
-    config::ServerConfig,
+    config::{ServerConfig, StartupState},
     scripting::{CommandRequest, ScriptRuntime},
     watchdog::{Lane, Monitor},
 };
@@ -71,17 +71,23 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         catalog,
     ) = instance::on_server_create(config, citizen)?;
     let config = &config;
+    #[cfg(windows)]
+    let sdk = fxdk::connect(config).await?;
+    let monitor_mode = !config.local_game
+        && config.bind.ip().is_loopback()
+        && config
+            .tcp_endpoints
+            .iter()
+            .all(|address| address.ip().is_loopback())
+        && StartupState::read(&state)
+            .convar(b"monitorMode")
+            .is_some_and(|mode| mode != b"0");
     let listing = listing::Listing::configured(&state);
     let onesync_settings = config.onesync_settings();
     let world = onesync
         .as_mut()
         .map(|onesync| onesync.create_script_world());
     let mut endpoints = endpoints::Bound::bind(config).await?;
-    let voice_tls = config
-        .local_voice
-        .then(voice::tls)
-        .transpose()?
-        .map(|(acceptor, _)| acceptor);
     let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
     let (server_events, outgoing) = mpsc::channel(64);
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
@@ -152,16 +158,22 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         });
     }
     if let Some(address) = primary_tcp {
-        let app = status
-            .merge(client::router(
+        let http2 =
+            crate::config::console_bool(&StartupState::read(&state).text_convar("sv_netHttp2"));
+        let (tls, _) = voice::tls(http2)?;
+        let app = if monitor_mode && started_resources.iter().any(|name| name == "monitor") {
+            axum::Router::new().fallback(resource_http::monitor)
+        } else {
+            status.merge(client::router(
                 sessions.clone(),
                 address,
                 onesync_settings,
                 packages,
                 state.clone(),
             ))
-            .layer(axum::Extension(resource_http_tx))
-            .layer(axum::Extension(incoming));
+        }
+        .layer(axum::Extension(resource_http_tx))
+        .layer(axum::Extension(incoming));
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
             println!(
@@ -171,22 +183,13 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             let listener = peer_blocks.listener(listener, state.clone());
             let app = app.clone().layer(axum::Extension(address));
             let graceful = shutdown.subscribe();
-            let voice = voice.clone().zip(voice_tls.clone()).zip(sessions.clone());
+            let mixed = voice::MixedListener::new(
+                listener,
+                sessions.clone().zip(voice.clone()),
+                tls.clone(),
+            );
             listeners.spawn(async move {
-                let app = app.into_make_service_with_connect_info::<SocketAddr>();
-                let shutdown = wait_for_shutdown(graceful);
-                let result = if let Some(((voice, tls), sessions)) = voice {
-                    axum::serve(
-                        voice::MixedListener::new(listener, sessions, voice, tls).tap_io(|_| {}),
-                        app,
-                    )
-                    .with_graceful_shutdown(shutdown)
-                    .await
-                } else {
-                    axum::serve(listener.tap_io(|_| {}), app)
-                        .with_graceful_shutdown(shutdown)
-                        .await
-                };
+                let result = mixed.run(app, graceful).await;
                 result.with_context(|| format!("HTTP server failed on {address}"))
             });
         }
@@ -199,6 +202,11 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     }
 
     let (command_tx, commands) = read_resource_console()?;
+    #[cfg(windows)]
+    if let Some(sdk) = sdk {
+        fxdk::launch(sdk, command_tx.clone()).await?;
+    }
+    let discovery = discovery.with_console(command_tx.clone(), state.clone());
     let (output_tx, output_rx) = mpsc::channel(32);
     let game_shutdown = shutdown.subscribe();
     let network_watchdog = Arc::clone(&watchdog);

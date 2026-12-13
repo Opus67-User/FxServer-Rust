@@ -3,6 +3,7 @@ using System.Text;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Diagnostics;
+using System.IO;
 
 namespace CitizenFX.Core
 {
@@ -54,6 +55,8 @@ namespace CitizenFX.Core
     public abstract class BaseScript
     {
         private static readonly Queue<Tuple<string, object[]>> events = new Queue<Tuple<string, object[]>>();
+        private static readonly List<string> outbound = new List<string>();
+        private static int outboundLength;
         protected internal EventHandlerDictionary EventHandlers { get; private set; }
 
         protected BaseScript() { EventHandlers = new EventHandlerDictionary(); }
@@ -61,7 +64,75 @@ namespace CitizenFX.Core
         public static void TriggerEvent(string name, params object[] args)
         {
             if (events.Count >= 256) throw new InvalidOperationException("Managed event queue full");
+            string frame = EncodeEvent(name, args);
+            if (frame != null && outboundLength + frame.Length <= 32768)
+            {
+                outbound.Add(frame);
+                outboundLength += frame.Length;
+            }
             events.Enqueue(Tuple.Create(name, (object[])args.Clone()));
+        }
+
+        private static string EncodeEvent(string name, object[] args)
+        {
+            if (String.IsNullOrEmpty(name) || name.Length > 1024 || args.Length > 64) return null;
+            using (var buffer = new MemoryStream())
+            using (var writer = new BinaryWriter(buffer))
+            {
+                writer.Write(name);
+                writer.Write((byte)args.Length);
+                foreach (object value in args)
+                {
+                    if (value == null) writer.Write((byte)0);
+                    else if (value is string && ((string)value).Length <= 8192) { writer.Write((byte)1); writer.Write((string)value); }
+                    else if (value is int) { writer.Write((byte)2); writer.Write((int)value); }
+                    else if (value is bool) { writer.Write((byte)3); writer.Write((bool)value); }
+                    else if (value is double) { writer.Write((byte)4); writer.Write((double)value); }
+                    else if (value is float) { writer.Write((byte)5); writer.Write((float)value); }
+                    else if (value is long) { writer.Write((byte)6); writer.Write((long)value); }
+                    else return null;
+                    if (buffer.Length > 24576) return null;
+                }
+                return Convert.ToBase64String(buffer.ToArray());
+            }
+        }
+
+        public static string DrainEvents()
+        {
+            string frames = String.Join(",", outbound.ToArray());
+            outbound.Clear();
+            outboundLength = 0;
+            return frames;
+        }
+
+        public static void DeliverEvent(List<BaseScript> scripts, string sender, string frame)
+        {
+            using (var reader = new BinaryReader(new MemoryStream(Convert.FromBase64String(frame))))
+            {
+                string name = reader.ReadString();
+                var args = new object[reader.ReadByte()];
+                for (int i = 0; i < args.Length; i++)
+                {
+                    switch (reader.ReadByte())
+                    {
+                        case 0: break;
+                        case 1: args[i] = reader.ReadString(); break;
+                        case 2: args[i] = reader.ReadInt32(); break;
+                        case 3: args[i] = reader.ReadBoolean(); break;
+                        case 4: args[i] = reader.ReadDouble(); break;
+                        case 5: args[i] = reader.ReadSingle(); break;
+                        case 6: args[i] = reader.ReadInt64(); break;
+                        default: throw new InvalidDataException("Invalid managed event argument");
+                    }
+                }
+                string previous = Native.API.Invoking;
+                Native.API.Invoking = sender;
+                try
+                {
+                    foreach (var script in scripts) script.EventHandlers.Deliver(name, args);
+                }
+                finally { Native.API.Invoking = previous; }
+            }
         }
 
         private sealed class Handler
@@ -152,6 +223,25 @@ namespace CitizenFX.Core.Native
     public static class API
     {
         private static string resource;
+        [ThreadStatic] internal static string Invoking;
+        public static string GetInvokingResource() { return Invoking; }
+        public static int GetHashKey(string value)
+        {
+            unchecked
+            {
+                uint hash = 0;
+                foreach (byte input in Encoding.UTF8.GetBytes(value ?? ""))
+                {
+                    if (input == 0) break;
+                    int lower = input >= 65 && input <= 90 ? input + 32 : input;
+                    hash = (hash + (uint)(sbyte)lower) * 1025;
+                    hash ^= hash >> 6;
+                }
+                hash *= 9;
+                hash ^= hash >> 11;
+                return (int)(hash * 32769);
+            }
+        }
         public static void Initialize(string name)
         {
             if (resource != null) throw new InvalidOperationException("Managed resource already initialized");

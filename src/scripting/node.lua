@@ -125,18 +125,40 @@ local function callable(value)
 end
 local function arguments(event, ...)
     local values, refs = {}, {}
+    local function project(value, path)
+        if #path > 64 then error("Node value nesting limit exceeded") end
+        if callable(value) then
+            if #refs >= 512 then error("Lua callback limit exceeded") end
+            refs[#refs + 1] = {{unpack(path)}, remember(value)}
+            return null
+        end
+        if type(value) ~= "table" then return value end
+        local copy
+        for key, child in next, value do
+            path[#path + 1] = key
+            local replacement = project(child, path)
+            path[#path] = nil
+            if not rawequal(child, replacement) then
+                if not copy then
+                    copy = {}
+                    for k, v in next, value do copy[k] = v end
+                end
+                copy[key] = replacement
+            end
+        end
+        return copy or value
+    end
     for i = 1, select("#", ...) do
         local value = select(i, ...)
-        if callable(value) then
-            refs[#refs + 1] = {i, remember(value)}
-            value = nil
-        elseif event == "playerConnecting" and i == 3 and type(value) == "table" then
+        if event == "playerConnecting" and i == 3 and type(value) == "table" then
             local methods = {}
             for name, fn in pairs(value) do
                 if callable(fn) then methods[name] = remember(fn) end
             end
             refs[#refs + 1] = {i, methods}
             value = nil
+        else
+            value = project(value, {i})
         end
         if value == nil then value = null end
         values[i] = value
@@ -153,8 +175,10 @@ end
 local function incoming(packet)
     local values = packet.values
     for _, pair in ipairs(packet.callbacks) do
-        local index, id = pair[1], pair[2]
-        values[index] = function(...)
+        local path, id = pair[1], pair[2]
+        local parent = values
+        for i = 1, #path - 1 do parent = parent[path[i]] end
+        parent[path[#path]] = function(...)
             local data, refs = arguments(nil, ...)
             local reply = decode(dispatch(encode({{callback = id}, data, refs}), request))
             if reply.error then error(reply.error) end

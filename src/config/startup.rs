@@ -44,6 +44,7 @@ pub(crate) enum StartupCommand {
     },
     Assign(ConsoleInput),
     PlayersToken(PlayersToken),
+    RconPassword(PlayersToken),
     PerfCredentials(crate::metrics::CredentialUpdate),
     ProfileToken(PlayersToken),
     Console(ConsoleInput),
@@ -62,6 +63,7 @@ impl StartupCommand {
         match self {
             Self::Console(command) => return Some(command),
             Self::PlayersToken(token) => StartupState::write(state).set_players_token(*token),
+            Self::RconPassword(token) => StartupState::write(state).rcon_password = *token,
             Self::PerfCredentials(update) => {
                 StartupState::write(state).perf_credentials.update(update)
             }
@@ -218,6 +220,8 @@ pub(super) fn configure(
                 config.database_url.0 = Some((*value).to_owned());
             } else if name == "sv_playerstoken" {
                 config.players_token = PlayersToken::new(value);
+            } else if name == "rcon_password" {
+                config.rcon_password = PlayersToken::new(value);
             } else if crate::metrics::Credentials::field(&name).is_some() {
                 config.convars.insert(name, (*value).to_owned());
             } else if name == "sv_profiledatatoken" {
@@ -553,6 +557,13 @@ fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command
         && key.eq_ignore_ascii_case("mysql_connection_string")
     {
         return Some(Command::Database((*url).to_owned()));
+    }
+    if let ("set", [name, value]) = (lower.as_str(), args)
+        && name.eq_ignore_ascii_case("rcon_password")
+    {
+        return Some(Command::Action(StartupCommand::RconPassword(
+            PlayersToken::new(value),
+        )));
     }
     if let ("set", [name, value]) = (lower.as_str(), args)
         && name.eq_ignore_ascii_case("sv_playersToken")

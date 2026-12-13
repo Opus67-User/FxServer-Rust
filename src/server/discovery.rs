@@ -1,15 +1,16 @@
 use std::{
     collections::HashMap,
     fmt::Write,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, RwLock},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use anyhow::{Context, Result};
 use tokio::net::UdpSocket;
 
-use crate::config::{StartupState, console_bool};
+use crate::config::{SharedStartupState, StartupState, console_bool};
+use crate::scripting::CommandRequest;
 
 use super::sessions::Sessions;
 
@@ -24,6 +25,13 @@ pub(super) struct Discovery {
     status: Arc<RwLock<DiscoveryStatus>>,
     sessions: Option<Sessions>,
     status_limit: Arc<Mutex<HashMap<IpAddr, StatusQuota>>>,
+    console: Option<Arc<RemoteConsole>>,
+}
+
+struct RemoteConsole {
+    state: SharedStartupState,
+    commands: tokio::sync::mpsc::Sender<CommandRequest>,
+    limits: Mutex<HashMap<IpAddr, StatusQuota>>,
 }
 
 #[derive(Clone)]
@@ -66,12 +74,83 @@ impl Discovery {
             })),
             sessions: None,
             status_limit: Arc::default(),
+            console: None,
         }
     }
 
     pub(super) fn with_sessions(mut self, sessions: Option<Sessions>) -> Self {
         self.sessions = sessions;
         self
+    }
+
+    pub(super) fn with_console(
+        mut self,
+        commands: tokio::sync::mpsc::Sender<CommandRequest>,
+        state: SharedStartupState,
+    ) -> Self {
+        self.console = Some(Arc::new(RemoteConsole {
+            commands,
+            state,
+            limits: Mutex::default(),
+        }));
+        self
+    }
+
+    pub(super) fn handle_rcon(&self, packet: &[u8], peer: SocketAddr, sockets: &Arc<[UdpSocket]>) {
+        let address = peer.ip().to_canonical();
+        let Some(console) = &self.console else { return };
+        if !address.is_loopback() || packet.len() > 4096 {
+            return;
+        }
+        let Some(data) = packet.strip_prefix(OOB_PREFIX) else {
+            return;
+        };
+        if !data
+            .get(..4)
+            .is_some_and(|name| name.eq_ignore_ascii_case(b"rcon"))
+            || !matches!(data.get(4), Some(b' ' | b'\n'))
+        {
+            return;
+        }
+        let Ok(line) = std::str::from_utf8(&data[5..]) else {
+            return;
+        };
+        let Some((password, command)) = line.split_once([' ', '\n']) else {
+            return;
+        };
+        if password.is_empty()
+            || command.is_empty()
+            || line.contains('\0')
+            || !Self::take_token(&console.limits, address, Instant::now(), 0.2)
+        {
+            return;
+        }
+        let sockets = Arc::clone(sockets);
+        let reply = move |text: String| {
+            let mut response = b"\xff\xff\xff\xffprint ".to_vec();
+            let limit = text.floor_char_boundary(65_507 - response.len());
+            response.extend_from_slice(&text.as_bytes()[..limit]);
+            tokio::spawn(async move {
+                for socket in sockets.iter() {
+                    let _ = socket.send_to(&response, peer).await;
+                }
+            });
+        };
+        let configured = StartupState::read(&console.state).rcon_password;
+        if !configured.enabled() {
+            reply("The server must set rcon_password to be able to use this command.\n".into());
+        } else if !configured.matches(password) {
+            reply("Invalid password.\n".into());
+        } else {
+            console
+                .limits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&address);
+            let _ = console
+                .commands
+                .try_send(CommandRequest::Rcon(command.to_owned(), Box::new(reply)));
+        }
     }
 
     pub(super) fn with_getstatus(self, state: &StartupState) -> Self {
@@ -123,6 +202,8 @@ impl Discovery {
                 for socket in sockets.iter() {
                     let _ = socket.send_to(&response, peer).await;
                 }
+            } else {
+                self.handle_rcon(&packet[..len], peer, &sockets);
             }
         }
     }
@@ -215,12 +296,22 @@ impl Discovery {
     }
 
     fn take_status_token(&self, peer: IpAddr, now: Instant) -> bool {
-        let mut limits = self
-            .status_limit
+        Self::take_token(&self.status_limit, peer, now, 1.0)
+    }
+
+    fn take_token(
+        limits: &Mutex<HashMap<IpAddr, StatusQuota>>,
+        peer: IpAddr,
+        now: Instant,
+        rate: f64,
+    ) -> bool {
+        let mut limits = limits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if limits.len() >= MAX_STATUS_PEERS && !limits.contains_key(&peer) {
-            limits.retain(|_, quota| now.duration_since(quota.updated) < Duration::from_secs(5));
+            limits.retain(|_, quota| {
+                now.duration_since(quota.updated).as_secs_f64() * rate < STATUS_BURST
+            });
             if limits.len() >= MAX_STATUS_PEERS {
                 return false;
             }
@@ -229,8 +320,9 @@ impl Discovery {
             updated: now,
             available: STATUS_BURST,
         });
-        quota.available =
-            (quota.available + now.duration_since(quota.updated).as_secs_f64()).min(STATUS_BURST);
+        quota.available = (quota.available
+            + now.duration_since(quota.updated).as_secs_f64() * rate)
+            .min(STATUS_BURST);
         quota.updated = quota.updated.max(now);
         if quota.available < 1.0 {
             return false;
@@ -251,6 +343,7 @@ fn info_field(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn limits_udp_status_burst_by_peer_and_refills() {

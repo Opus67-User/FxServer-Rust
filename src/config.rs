@@ -128,7 +128,11 @@ impl PlayersToken {
         Self((!token.is_empty()).then(|| Sha256::digest(token.as_bytes()).into()))
     }
 
-    fn matches(self, token: &str) -> bool {
+    pub(crate) fn enabled(self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn matches(self, token: &str) -> bool {
         self.0.is_some_and(|expected| {
             !token.is_empty() && bool::from(expected.ct_eq(Sha256::digest(token).as_slice()))
         })
@@ -147,6 +151,7 @@ pub(crate) struct StartupState {
     replication_revision: u64,
     convar_readers: HashMap<Vec<u8>, HashSet<String>>,
     players_token: PlayersToken,
+    pub(crate) rcon_password: PlayersToken,
     pub(crate) perf_credentials: crate::metrics::Credentials,
     pub(crate) metrics: crate::metrics::Metrics,
     profile_token: PlayersToken,
@@ -202,6 +207,7 @@ impl StartupState {
             replication_revision: 0,
             convar_readers: HashMap::new(),
             players_token: config.players_token,
+            rcon_password: config.rcon_password,
             perf_credentials: crate::metrics::Credentials::from_convars(&config.convars),
             metrics: crate::metrics::Metrics::default(),
             profile_token: config.profile_token,
@@ -512,6 +518,14 @@ impl StartupState {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct TrustedBuild {
+    pub(crate) directory: PathBuf,
+    pub(crate) system_resources: PathBuf,
+    pub(crate) configs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ManagedConfig {
     pub(crate) host: PathBuf,
     pub(crate) assemblies: BTreeMap<String, String>,
@@ -534,11 +548,16 @@ impl std::fmt::Debug for DatabaseUrl {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ServerConfig {
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub(crate) fxdk_pipe: Option<String>,
     pub(crate) bind: SocketAddr,
     pub(crate) tcp_endpoints: Vec<SocketAddr>,
     pub(crate) udp_endpoints: Vec<SocketAddr>,
     #[serde(skip)]
     players_token: PlayersToken,
+    #[serde(skip)]
+    rcon_password: PlayersToken,
     #[serde(skip)]
     profile_token: PlayersToken,
     pub(crate) local_game: bool,
@@ -552,6 +571,7 @@ pub(crate) struct ServerConfig {
     pub(crate) resources_dir: PathBuf,
     pub(crate) system_resources_dir: Option<PathBuf>,
     pub(crate) managed: Option<ManagedConfig>,
+    pub(crate) trusted_builds: BTreeMap<String, TrustedBuild>,
     pub(crate) watchdog: WatchdogSettings,
     #[serde(skip)]
     pub(crate) server_root: PathBuf,
@@ -617,10 +637,13 @@ pub(crate) struct OneSyncSettings {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            fxdk_pipe: None,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
             tcp_endpoints: Vec::new(),
             udp_endpoints: Vec::new(),
             players_token: PlayersToken(None),
+            rcon_password: PlayersToken::default(),
             profile_token: PlayersToken::default(),
             local_game: false,
             local_builtin_resources: true,
@@ -637,6 +660,7 @@ impl Default for ServerConfig {
             resources_dir: PathBuf::from("resources"),
             system_resources_dir: None,
             managed: None,
+            trusted_builds: BTreeMap::new(),
             watchdog: Default::default(),
             server_root: PathBuf::from("."),
             json_decode_bytes: BTreeMap::new(),
@@ -736,6 +760,9 @@ impl ServerConfig {
         config.convars.retain(|name, value| {
             if name.eq_ignore_ascii_case("sv_playersToken") {
                 config.players_token = PlayersToken::new(value);
+                false
+            } else if name.eq_ignore_ascii_case("rcon_password") {
+                config.rcon_password = PlayersToken::new(value);
                 false
             } else if name.eq_ignore_ascii_case("sv_profileDataToken") {
                 config.profile_token = PlayersToken::new(value);

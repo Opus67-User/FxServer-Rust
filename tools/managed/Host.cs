@@ -35,8 +35,17 @@ public sealed class Runner : MarshalByRefObject
         return Reply();
     }
 
-    public string Tick()
+    public string Tick(string frames)
     {
+        if (frames.Length != 0)
+        {
+            foreach (string frame in frames.Split(','))
+            {
+                int split = frame.IndexOf(':');
+                string sender = Encoding.UTF8.GetString(Convert.FromBase64String(frame.Substring(0, split)));
+                BaseScript.DeliverEvent(scripts, sender, frame.Substring(split + 1));
+            }
+        }
         BaseScript.RunTick(scripts);
         return Reply();
     }
@@ -44,7 +53,9 @@ public sealed class Runner : MarshalByRefObject
     private string Reply()
     {
         string prefix = BaseScript.NeedsTick(scripts) ? "TICK " : "OK ";
-        return prefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(Debug.Drain()));
+        string events = BaseScript.DrainEvents();
+        return prefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(Debug.Drain()))
+            + (events.Length == 0 ? "" : " " + events);
     }
 }
 
@@ -72,8 +83,21 @@ internal static class Host
             var domain = AppDomain.CreateDomain("Resource", null, setup, grants);
             var runner = (Runner)domain.CreateInstanceAndUnwrap(typeof(Runner).Assembly.FullName, typeof(Runner).FullName);
             Console.WriteLine(runner.Start(image, args.Length > 0 ? args[0] : ""));
-            while (input.BaseStream.ReadByte() == 1)
-                Console.WriteLine(runner.Tick());
+            for (;;)
+            {
+                int operation = input.BaseStream.ReadByte();
+                if (operation == -1) break;
+                if (operation == 1) Console.WriteLine(runner.Tick(""));
+                else if (operation == 2)
+                {
+                    int size = input.ReadInt32();
+                    if (size <= 0 || size > 65536) throw new InvalidDataException("Invalid managed event batch");
+                    byte[] data = input.ReadBytes(size);
+                    if (data.Length != size) throw new EndOfStreamException();
+                    Console.WriteLine(runner.Tick(Encoding.ASCII.GetString(data)));
+                }
+                else throw new InvalidDataException("Invalid managed operation");
+            }
             GC.KeepAlive(runner);
             return 0;
         }

@@ -114,5 +114,8 @@ While handlers or timers remain, the Rust server sends one tick request at
 a time and polls replies on subsequent server ticks. It stops the resource
 if a request remains unanswered for one second. Delays resume on a later
 managed tick after their elapsed time. This is a cooperative subset.
+The [cross-resource probe](resource-host-comparison.md#classic-managed-execution)
+also covers a background task without a Tick handler, its cleanup, a
+round trip between two classic hosts and two additional native results.
 Exact cadence under other workloads, arbitrary background tasks and the
 general CitizenFX event and native APIs remain open.
