@@ -54,9 +54,16 @@ struct StartedResource {
     managed: RefCell<Option<managed::Host>>,
     active: Cell<bool>,
     name: String,
-    _lua: Lua,
+    lua: Option<Lua>,
     node: RefCell<Option<node::Host>>,
     status: Rc<ResourceStatus>,
+}
+
+#[cfg(test)]
+impl StartedResource {
+    fn test_lua(&self) -> &Lua {
+        self.lua.as_ref().expect("expected a Lua resource")
+    }
 }
 
 struct ScriptResources {
@@ -67,6 +74,7 @@ struct ScriptResources {
     registry: RefCell<ResourceRegistry>,
     client_packages: RefCell<CustomResources>,
     snapshot: RefCell<Vec<Rc<str>>>,
+    snapshot_current: Cell<bool>,
     shapes: Rc<RefCell<Shapes>>,
     players: Rc<Players>,
     events: Rc<Events>,
@@ -279,6 +287,7 @@ impl ScriptResources {
                 config.local_builtin_resources,
             )),
             snapshot: RefCell::default(),
+            snapshot_current: Cell::new(false),
             shapes: Rc::default(),
             players: Rc::new(Players::new(sessions)),
             events: Rc::default(),
@@ -350,6 +359,9 @@ impl ScriptResources {
     }
 
     fn snapshot_count(&self) -> i32 {
+        if self.snapshot_current.get() {
+            return self.snapshot.borrow().len() as i32;
+        }
         let registry = self.registry.borrow();
         let mut snapshot = self.snapshot.borrow_mut();
         snapshot.clear();
@@ -362,6 +374,7 @@ impl ScriptResources {
                     .0,
             )
         }));
+        self.snapshot_current.set(true);
         snapshot.len() as i32
     }
 
@@ -626,7 +639,7 @@ fn read_source(path: &Path, language: &str, limit: u64) -> Result<Vec<u8>> {
     );
     let file = File::open(path)
         .with_context(|| format!("could not open {language} file {}", path.display()))?;
-    let mut source = Vec::new();
+    let mut source = Vec::with_capacity(metadata.len().min(limit) as usize);
     file.take(limit + 1)
         .read_to_end(&mut source)
         .with_context(|| format!("could not read {language} file {}", path.display()))?;
@@ -665,7 +678,7 @@ mod tests {
         for resource in runtime.lifecycle.resources.borrow().iter() {
             ensure!(
                 resource
-                    ._lua
+                    .test_lua()
                     .globals()
                     .get::<bool>("fixture_verified")
                     .unwrap_or(false),
@@ -703,7 +716,11 @@ mod tests {
         let resource = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
         for _ in 0..2 {
             process_world();
-            scheduler::tick(&resource._lua, &resource.name, std::time::Instant::now());
+            scheduler::tick(
+                resource.test_lua(),
+                &resource.name,
+                std::time::Instant::now(),
+            );
         }
         verify_resource_assertions(&runtime)
     }
@@ -1016,7 +1033,7 @@ fixture_verified = true",
         let catalog = ResourceCatalog::discover(&fixtures)?;
         let runtime = start_scripts(&catalog, &["cfxlua_host_probe"])?;
         let resources = runtime.lifecycle.resources.borrow();
-        let lua = &resources[0]._lua;
+        let lua = resources[0].test_lua();
         let records = lua
             .globals()
             .raw_get::<Table>("CfxLuaHostProbeRecords")?
@@ -1097,7 +1114,7 @@ assert(debug.traceback("hello", 1):find("hello\nstack traceback:", 1, true))
         let catalog = ResourceCatalog::discover(&fixtures)?;
         let runtime = start_scripts(&catalog, &["msgpack_pack_probe"])?;
         let resources = runtime.lifecycle.resources.borrow();
-        let lua = &resources[0]._lua;
+        let lua = resources[0].test_lua();
         assert!(
             lua.load("return msgpack.pack()")
                 .exec()
@@ -1151,7 +1168,7 @@ fixture_verified = true
         let catalog = ResourceCatalog::discover(&fixtures)?;
         let runtime = start_scripts(&catalog, &["cfxlua_json_probe"])?;
         let resources = runtime.lifecycle.resources.borrow();
-        let lua = &resources[0]._lua;
+        let lua = resources[0].test_lua();
         let records = lua
             .globals()
             .raw_get::<Table>("JsonProbeRecords")?
@@ -1300,7 +1317,13 @@ assert(not json.getoption('with_hole') and json.encode({[2] = 2}, {pretty = fals
         for name in ["caller", "target", "idle"] {
             let resource = root.path().join(name);
             fs::create_dir(&resource)?;
-            write_manifest(resource.join("fxmanifest.lua"), "")?;
+            let script = if name == "caller" {
+                fs::write(resource.join("caller.lua"), "")?;
+                "server_script 'caller.lua'"
+            } else {
+                ""
+            };
+            write_manifest(resource.join("fxmanifest.lua"), script)?;
         }
         let catalog = ResourceCatalog::discover(root.path())?;
         let mut config = ServerConfig::default();
@@ -1311,12 +1334,13 @@ assert(not json.getoption('with_hole') and json.encode({[2] = 2}, {pretty = fals
         let resources = runtime.lifecycle.resources.borrow().clone();
         let caller = &resources[0];
         let target = &resources[1];
-        caller._lua.load(
+        assert!(target.lua.is_none());
+        caller.test_lua().load(
             "assert(ScheduleResourceTick('missing') == false)\nassert(ScheduleResourceTick('idle') == false)"
         ).exec()?;
         assert!(!caller.status.tick_requested.get() && !target.status.tick_requested.get());
         caller
-            ._lua
+            .test_lua()
             .load(
                 r#"
 assert(ScheduleResourceTick('target\0ignored') == false)
@@ -1332,7 +1356,11 @@ assert(Citizen.InvokeNative(0xb88a73ad, 'target', Citizen.ResultAsInteger()) == 
             "ScheduleResourceTick(nil)",
             "Citizen.InvokeNative(0xb88a73ad, nil)",
         ] {
-            let error = caller._lua.load(call).exec().expect_err("missing name");
+            let error = caller
+                .test_lua()
+                .load(call)
+                .exec()
+                .expect_err("missing name");
             assert!(
                 error
                     .to_string()
@@ -1340,7 +1368,7 @@ assert(Citizen.InvokeNative(0xb88a73ad, 'target', Citizen.ResultAsInteger()) == 
             );
         }
         let _ = StartupState::write(&state).set_convar(b"monitorMode", b"1");
-        caller._lua.load(
+        caller.test_lua().load(
             "assert(ScheduleResourceTick('caller') == false)\nassert(ScheduleResourceTick(nil) == false)"
         ).exec()?;
         assert!(!caller.status.tick_requested.get());
@@ -1423,7 +1451,7 @@ fixture_verified = true
             .cloned()
             .context("first resource did not start")?;
         first
-            ._lua
+            .test_lua()
             .load(
                 "assert(GetResourceState('first') == 'started')\n\
              assert(GetResourceState('second') == 'started')",
@@ -1431,7 +1459,7 @@ fixture_verified = true
             .exec()?;
         for invalid in ["", "nil", "false", "0", "-0.0"] {
             let error = first
-                ._lua
+                .test_lua()
                 .load(format!("GetResourceState({invalid})"))
                 .exec()
                 .expect_err("null resource names must fail");
@@ -1534,7 +1562,7 @@ fixture_verified = true
         let runtime = start_scripts(&catalog, &["alias"])?;
         verify_resource_assertions(&runtime)?;
         let started = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
-        let lua = &started._lua;
+        let lua = started.test_lua();
         lua.load("assert(GetResourceState('replaced') == 'started')")
             .exec()?;
         let error = lua
@@ -1956,7 +1984,7 @@ fixture_verified = true
         let runtime = start_scripts(&catalog, &["broken"])?;
         assert!(
             runtime.lifecycle.resources.borrow()[0]
-                ._lua
+                .test_lua()
                 .globals()
                 .get::<bool>("second_ran")?
         );

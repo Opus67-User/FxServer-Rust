@@ -296,7 +296,10 @@ mod tests {
             .first()
             .cloned()
             .context("stack trace probe resource")?;
-        let actual: Vec<String> = resource._lua.globals().get("format_stack_observations")?;
+        let actual: Vec<String> = resource
+            .test_lua()
+            .globals()
+            .get("format_stack_observations")?;
         let expected = include_str!("../../../tests/fixtures/format-stack-stock.txt").lines();
         assert_eq!(actual, expected.collect::<Vec<_>>());
         Ok(())

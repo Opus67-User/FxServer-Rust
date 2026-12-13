@@ -37,7 +37,7 @@ pub(crate) struct CustomResources {
 
 struct Resource {
     archive: Bytes,
-    configuration: Value,
+    configuration: super::Package,
     file_bytes: usize,
 }
 
@@ -147,7 +147,7 @@ impl CustomResources {
     pub(super) fn configuration<'a>(
         &'a self,
         requested: &'a [&str],
-    ) -> impl Iterator<Item = Value> + 'a {
+    ) -> impl Iterator<Item = super::Package> + 'a {
         self.packages
             .iter()
             .filter(move |(name, _)| requested.is_empty() || requested.contains(&name.as_str()))
@@ -288,11 +288,7 @@ fn build(
             checked_read(root, &root.join(path), &mut remaining)?,
         );
     }
-    let (archive, archive_hash) = package(
-        files
-            .iter()
-            .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
-    );
+    let (archive, archive_hash) = package(files);
     if let Some(((location, snapshot), assets)) = index.zip(snapshot).zip(index_update) {
         location.save(snapshot, assets).ok();
     }
@@ -300,11 +296,11 @@ fn build(
     Ok((
         Resource {
             archive,
-            configuration: json!({
-                "name": name,
-                "files": { (ARCHIVE_NAME): archive_hash },
-                "streamFiles": stream_configuration,
-            }),
+            configuration: super::Package::new(
+                name,
+                archive_hash,
+                serde_json::value::to_raw_value(&stream_configuration)?,
+            ),
             file_bytes: archive_budget - remaining,
         },
         streams,
@@ -517,6 +513,14 @@ impl StreamFile {
 
 impl StreamMetadata {
     fn read(root: &Path, path: &Path, bytes: &[u8]) -> Result<Self> {
+        Ok(Self {
+            hash: sha1_hex(bytes),
+            size: bytes.len(),
+            header: Self::header(root, path, bytes)?,
+        })
+    }
+
+    fn header(root: &Path, path: &Path, bytes: &[u8]) -> Result<Option<ResourceHeader>> {
         let mut raw_path = OsString::from(path.as_os_str());
         raw_path.push(".stream_raw");
         let raw_path = Path::new(&raw_path);
@@ -531,11 +535,7 @@ impl StreamMetadata {
             Err(error) if error.kind() == ErrorKind::NotFound => ResourceHeader::parse(bytes)?,
             Err(error) => return Err(error.into()),
         };
-        Ok(Self {
-            hash: sha1_hex(bytes),
-            size: bytes.len(),
-            header,
-        })
+        Ok(header)
     }
 
     fn cache(&self) -> Value {
@@ -735,7 +735,7 @@ mod tests {
             "client_scripts",
             catalog.resource("client_scripts").unwrap(),
         )?;
-        let config = custom.configuration(&[]).next().unwrap();
+        let config = serde_json::to_value(custom.configuration(&[]).next().unwrap())?;
         assert_eq!(config["name"], "client_scripts");
         assert_eq!(config["streamFiles"], json!({}));
         let archive = custom
@@ -777,7 +777,7 @@ data_file 'VEHICLE_METADATA_FILE' 'data/vehicles.meta'
         let catalog = ResourceCatalog::discover(directory.path())?;
         let mut custom = CustomResources::default();
         custom.start("vehicles", catalog.resource("vehicles").unwrap())?;
-        let resource = custom.configuration(&["vehicles"]).next().unwrap();
+        let resource = serde_json::to_value(custom.configuration(&["vehicles"]).next().unwrap())?;
         let stream = &resource["streamFiles"]["demo.yft"];
         assert_eq!(stream["hash"], sha1_hex(&asset));
         assert_eq!(stream["size"], 16);
