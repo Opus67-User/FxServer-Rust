@@ -214,6 +214,11 @@ fn extended_resource_libraries() -> Result<()> {
 }
 
 #[test]
+fn resource_traceback_matches_stock() -> Result<()> {
+    check_stock_fixture("traceback", false)
+}
+
+#[test]
 fn overlapping_resource_streams_match_stock() -> Result<()> {
     check_stock_fixture("mount_overlap", false)
 }

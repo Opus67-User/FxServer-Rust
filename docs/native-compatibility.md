@@ -146,7 +146,7 @@ check the remaining instruction budget after protected execution and
 before entering a custom error handler. The loader also checks it after
 calling readers and returning from the Lua parser. Native runtime errors
 reach the handler as strings. Arbitrary Lua error objects retain their
-identity. Only `traceback` is exposed in the debug table. File loaders,
+identity. The debug table exposes `traceback` and limited `getinfo`. File loaders,
 debug hooks, local variables and registry access remain unavailable.
 
 Run `cargo test --locked compares_resource_text_loading_with_stock_records`
@@ -154,7 +154,9 @@ for the [23 reference observations](../tests/fixtures/cfxlua_host_probe/stock.re
 and local reader, mode, size and result checks. Run
 `cargo test --locked protected_calls_cannot_resume_after_budget_exhaustion`
 for nested calls, handlers, infinite readers and repeated compilation.
-Reader behavior and exact traceback text still need independent stock runs.
+The [embedded Lua comparison](resource-host-comparison.md#embedded-lua)
+matched all 116 library records including reader behavior and all 24
+additional traceback records on Windows 38781.
 
 ### Resource vector operations
 
