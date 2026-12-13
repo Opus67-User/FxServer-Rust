@@ -27,7 +27,13 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
         "--cfx-escrow requires a Windows x64 build with the optional Cfx bridge. See docs/svadhesive.md"
     );
     let mut key = Zeroizing::new(String::new());
-    let mut config = ServerConfig::load_startup(args, None, Some(&mut key))?;
+    let exe = std::env::current_exe()?;
+    let package = exe
+        .parent()
+        .filter(|dir| dir.ends_with("escrowRuntime"))
+        .and_then(Path::parent)
+        .filter(|root| root.join("portable-setup.exe").is_file());
+    let mut config = ServerConfig::load_startup(args, package, Some(&mut key))?;
     ensure!(
         config.local_game
             && config.bind.ip().is_loopback()
