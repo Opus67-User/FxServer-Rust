@@ -27,9 +27,9 @@ use super::{
         state_bags::{SentBags, ingress as state_bag_ingress},
     },
     script_events::{
-        BlipOperation, ClientEvent, EntityRpc, EventBudget, GameEventBudget, GameEventRelay,
-        GameEvents, IncomingEvent, MAX_BLIP_ENTRIES, PlayerDrop, ResourceEventDecision,
-        ServerEvent, split_client_event,
+        BlipOperation, ClientEvent, EntityRpc, EventBudget, EventLimits, GameEventBudget,
+        GameEventRelay, GameEvents, IncomingEvent, MAX_BLIP_ENTRIES, PlayerDrop,
+        ResourceEventDecision, ServerEvent, split_client_event,
     },
     sessions::{ConnectedPlayer, PeerStatistics, PlayerSnapshot, PlayerUpdate, Sessions},
 };
@@ -198,6 +198,7 @@ struct GameHost {
     sessions: Sessions,
     onesync: Option<OneSync>,
     script_events: Option<GameEvents>,
+    reliable_limits: Option<EventLimits>,
     host_player: Option<HostPlayer>,
     waiting_order: VecDeque<PeerID>,
     pending_drops: VecDeque<PlayerDrop>,
@@ -361,6 +362,7 @@ impl GameHost {
             sessions,
             onesync,
             script_events,
+            reliable_limits: None,
             host_player: None,
             waiting_order: VecDeque::new(),
             pending_drops: VecDeque::new(),
@@ -713,14 +715,18 @@ impl GameHost {
         let Some(state) = self.peers.get_mut(&peer) else {
             return;
         };
-        let decision = state.script_budget.consume(
-            Instant::now(),
-            Some(name.len() + payload.len()),
-            self.script_events
-                .as_ref()
-                .map(|events| StartupState::read(&events.state))
-                .as_deref(),
-        );
+        let limits = self.reliable_limits.get_or_insert_with(|| {
+            EventLimits::read(
+                self.script_events
+                    .as_ref()
+                    .map(|events| StartupState::read(&events.state))
+                    .as_deref(),
+            )
+        });
+        let decision =
+            state
+                .script_budget
+                .consume(Instant::now(), Some(name.len() + payload.len()), *limits);
         match decision {
             ResourceEventDecision::Accept => {}
             ResourceEventDecision::Throttle => return,
@@ -802,9 +808,11 @@ impl GameHost {
                 let Some((name, payload)) = complete else {
                     return;
                 };
-                let decision = state
-                    .latent_script_budget
-                    .consume(now, None, Some(&settings));
+                let decision = state.latent_script_budget.consume(
+                    now,
+                    None,
+                    EventLimits::read(Some(&settings)),
+                );
                 drop(settings);
                 match decision {
                     ResourceEventDecision::Accept => {
