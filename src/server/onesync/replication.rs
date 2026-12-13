@@ -1097,12 +1097,6 @@ impl Replication {
                 ClientClone::Frame(_) => {}
             }
         }
-        if let Some(world) = &self.script_world {
-            world.update_player_focus(
-                net_id,
-                self.focus_position(net_id, self.player_vehicle(net_id)),
-            );
-        }
         Some(CloneAckBatch {
             frame,
             acks,
@@ -4273,7 +4267,7 @@ SetConvar("seat_result", "verified")
         assert_eq!(world.set_player_bucket(10, 5), Some(0));
         assert_eq!(world.set_player_bucket(20, 6), Some(0));
         assert_eq!(world.set_player_bucket(30, 8), Some(0));
-        let (token, handle, owner) = world.reserve_vehicle([0.0, 0.0]).unwrap();
+        let (token, handle, owner) = world.reserve_vehicle([0.0; 3]).unwrap();
         assert_eq!(owner, 10);
         for (peer, clones) in [
             (
@@ -4483,7 +4477,7 @@ SetConvar("seat_result", "verified")
         }
 
         assert_eq!(world.set_player_bucket(20, 7), Some(0));
-        let (token, handle, owner) = world.reserve_vehicle([0.0, 0.0]).unwrap();
+        let (token, handle, owner) = world.reserve_vehicle([0.0; 3]).unwrap();
         assert_eq!(owner, 10);
         assert!(
             world
@@ -4558,7 +4552,7 @@ SetConvar("seat_result", "verified")
         assert!(sync.players[&20].visible.contains_key(&3));
         assert_eq!(sync.state_bag_updates(20, &mut sent).len(), 1);
 
-        let (token, rejected, owner) = world.reserve_vehicle([0.0, 0.0]).unwrap();
+        let (token, rejected, owner) = world.reserve_vehicle([0.0; 3]).unwrap();
         let mut clone = land_entity(4, 0, 2);
         if let ClientClone::Create { creation_token, .. } = &mut clone {
             *creation_token = token;
