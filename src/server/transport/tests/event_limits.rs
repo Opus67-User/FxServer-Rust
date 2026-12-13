@@ -177,6 +177,11 @@ end)
         client.flush();
         expect_report(&mut observer, 1, 1, 1).await?;
         expect_report(&mut observer, 1, 2, 2).await?;
+        if matches!(input, Input::Resource | Input::StateBag) {
+            let mut settings = StartupState::write(&state);
+            settings.set_convar(b"rateLimiter_netEvent_burst", b"1");
+            settings.set_convar(b"rateLimiter_stateBag_burst", b"1");
+        }
         observer
             .peer_mut(other)
             .send(GAME_CHANNEL, &input.packet(2, 6))?;

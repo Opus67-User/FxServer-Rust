@@ -71,11 +71,26 @@ running non-big OneSync with game build 3889. Grant
 `FX_GAME_EVENT_POLICY_ADDRESS` at that server's loopback address and run
 `cargo test --locked drives_game_event_policy_comparison -- --ignored --nocapture`.
 Repeat with equivalent settings on the second runtime and compare the
-eleven `GAME-EVENT-POLICY` rows.
+fifteen `GAME-EVENT-POLICY` rows.
 For the extended-ID repeat, use stock OneSync On with Infinity and
 Beyond enabled, and enable `local_onesync_extended_ids` in the Rust
 configuration.
 [Recorded stock decisions](../tests/fixtures/game-event-policy/stock.log)
+
+### Respawn request and reply
+
+The expanded probe matched all 15 records in both fixed-slot and Infinity
+NAK sessions against Windows 38781 with two admitted ENet peers. Four rows
+exercise `respawnPlayerPedEvent` and `respawnPlayerPedReply`. The Lua handler
+checks the sender via its return event. The request has three integer
+coordinates, signed 32-bit fields, the 13-bit or 16-bit f70 reference, four
+booleans and three optional integers. Omitting the optional block gives
+three zeros. Replies expose `respawnFailedResult`. The fixture cancels one
+request and one reply and compares the two forwarded packet bodies. An
+initial Infinity experiment using a 13-bit reference shifted the remaining
+fields on stock. The corrected probe uses the negotiated width.
+See the [pinned parser](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/state/ServerGameState.cpp#L5500-L5573).
+This verifies Lua and wire behavior only.
 
 The [per-entity request-control comparison](onesync-lua-gameplay.md#request-control-filtering-per-entity)
 also matched 21 forwarding decisions on stock and Rust, including filter
