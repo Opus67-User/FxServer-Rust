@@ -9,6 +9,7 @@ See the [open roadmap](TODO.md) and [compatibility findings](docs/native-compati
 
 ## Node packages and character persistence
 
+- [x] Run supported server natives by name and hash from JavaScript and use the same host for compiled TypeScript. Both probes called the local `ox_lib` SQLite export and returned `42`. [Node native and TypeScript checks](docs/node-runtime.md#server-natives-and-compiled-typescript)
 - [x] Support [Node version selection and installed CommonJS packages](docs/node-runtime.md#node-version-selection) and compare conditional package exports with stock build 38781.
 - [x] Report the local OneSync mode at startup and compare single-client QBCore and ESX character save and reload plus Qbox offline persistence. [Dependencies, fixtures and results](docs/runtime-verification.md#package-and-character-checks-on-2026-12-12)
 - [x] Compare stock chat initialization and targeted delivery on a real client. [Chat fixture and results](docs/runtime-verification.md#node-and-chat-checks)

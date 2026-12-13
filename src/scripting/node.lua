@@ -1,6 +1,16 @@
-local dispatch, registrations = ...
+local dispatch, registrations, core, nativeHandlers = ...
 local decode, encode, unpack = json.decode, json.encode, table.unpack
 local owner = GetCurrentResourceName()
+local nativeInvoker = Citizen.InvokeNative
+local resultMarkers = {
+    integer = Citizen.ResultAsInteger(),
+    long = Citizen.ResultAsLong(),
+    float = Citizen.ResultAsFloat(),
+    string = Citizen.ResultAsString(),
+    vector = Citizen.ResultAsVector(),
+    object = Citizen.ResultAsObject2(function() end),
+}
+local vectorOptions = {vectorarray = true}
 local playerNatives = {
     GetNumResourceMetadata = GetNumResourceMetadata,
     GetResourceMetadata = GetResourceMetadata,
@@ -32,14 +42,43 @@ local function rememberPed(entry)
         GetPedArmour = GetPedArmour(ped)
     }
 end
+local function reply(ok, value)
+    if not ok then return encode({error = tostring(value)}) end
+    local encoded, result = pcall(encode, {value = value}, vectorOptions)
+    if encoded then return result end
+    return encode({error = tostring(result)})
+end
+
+local function nativeCall(key, mode, count, args)
+    if type(args) ~= "table" or math.type(count) ~= "integer" or count < 0 or count > 32 then
+        error("Invalid Node native arguments")
+    end
+    local handler = nativeHandlers[key]
+    if type(key) == "string" and handler then
+        return handler(unpack(args, 1, count))
+    end
+    if type(key) == "number" and handler then
+        if mode ~= nil then
+            local marker = resultMarkers[mode]
+            if not marker then error("Invalid Node native result override") end
+            count = count + 1
+            args[count] = marker
+        end
+        return nativeInvoker(key, unpack(args, 1, count))
+    end
+    error("Unsupported Node native: " .. tostring(key))
+end
+
 local function request(input)
     local args = decode(input)
     local op, key, value = args[1], args[2], args[3]
     if op == "export" then
-        local resource = exports[owner]
-        local result = resource[key](resource, unpack(args, 3))
-        if result == nil then return "null" end
-        return encode(result)
+        return reply(pcall(function()
+            local resource = exports[key]
+            return resource[value](resource, unpack(args[5], 1, args[4]))
+        end))
+    elseif op == "native" then
+        return reply(pcall(nativeCall, key, value, args[4], args[5]))
     elseif owner == "ox_lib" and op == "library" then
         if key == "file" then
             return encode(LoadResourceFile(owner, value))
@@ -119,7 +158,7 @@ local function request(input)
     return "null"
 end
 local startup = decode(registrations or dispatch("", request))
-if not registrations and owner == "ox_core" then
+if core then
     CreateThread(function()
         while true do
             Wait(250)

@@ -108,7 +108,7 @@ The runtime facilities below have their own compatibility status.
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
 | CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM runs Lua threads and timers and resumes yielding local handlers and exports. Callable and vector payloads transfer between resource VMs. Network event delivery and full CfxLua primitive semantics remain pending. |
-| JavaScript host | Node.js server resource runtime. | Pending. |
+| JavaScript host | Node.js server resource runtime. | Opt-in Node host with named and hash server native calls and synchronous exports. Compiled TypeScript uses the same host. [Coverage and local ox_lib checks](node-runtime.md#server-natives-and-compiled-typescript) |
 | C# host | Mono server resource runtime. | Pending. |
 
 [Lua scheduler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/scheduler.lua) · [Lua native loader](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/data/shared/citizen/scripting/lua/natives_loader.lua) · [Node.js host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-node/src/NodeScriptRuntime.cpp) · [C# host](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-scripting-mono-v2/src/MonoScriptRuntime.cpp)
