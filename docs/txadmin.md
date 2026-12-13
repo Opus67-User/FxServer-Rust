@@ -330,6 +330,51 @@ warning around 45 seconds. A request before OxMySQL initialization failed
 and admission succeeded after startup. In-game rendering and stock parity
 were not tested.
 
+### FiveM visual checks for Aurum
+
+On 2026-12-13 an isolated loopback instance used the deployed Windows
+binary from e9ee88d and the original Aurum stream directory. It loaded
+SLBK11_MissionRow, paletopd, zaidersu_clothing_meta, zpack_01 through
+zpack_03, zpack_gov and zpack_repl with a temporary client probe.
+This excluded ESX, saved characters and the clothing menu.
+
+On GTA V Legacy 3889, the Mission Row lobby at (440.84, -983.14, 30.69)
+and Paleto reception at (-447.25, 6013.15, 31.72) had visible walls,
+desks, lighting and furnishings. GetInteriorAtCoords and
+GetInteriorFromEntity agreed (137473 and 273665 respectively).
+IsInteriorReady and HasCollisionLoadedAroundEntity succeeded at both
+points. Client cache entries matched the server hashes for the custom
+slb2k11_shell2 and v_47_sahp_shell models, both YTYPs, the police
+collision files, MRPD_SmokerBalkon.ymap and paleto_mlo.ymap.
+
+On local male and female freemode peds, select component 11, texture 0
+with SetPedCollectionComponentVariation. Check the collection name and
+local index after preloading. The 3889 client reported all six expected
+pairs and cached all twelve matching YDD and YTD hashes.
+
+| Pack | Male collection and local index | Female collection and local index |
+| --- | --- | --- |
+| zpack_01 | zaidersu_m_001 / 41 | zaidersu_f_001 / 125 |
+| zpack_02 | zaidersu_m_002 / 0 | zaidersu_f_002 / 0 |
+| zpack_03 | zaidersu_m_002 / 119 | zaidersu_f_002 / 120 |
+
+With the Aurum content setting of 3258 and executable 3889, both interiors
+again rendered with the same IDs and collision checks. The Mission Row
+shell and both Paleto shells reported loaded at their respective sites.
+All six collection checks passed again. Three additional female tops
+(zaidersu_f_001 / 146, zaidersu_f_002 / 76 and 235) also preloaded and
+returned the requested collection, local index and texture on 3258.
+
+Visible fit issues remain. With torso component 3 set to 15, the open
+male shirt at index 119 exposed part of the upper arm through a sleeve.
+Female index 125 showed substantial torso clipping on both runs. The
+lower part of index 120 overlapped the default jeans on 3889. The 3258
+test used female undershirt 14 and legs 15. All three additional outfits
+showed body clipping in this combination. The tests did not establish
+which torso and leg combinations the pack expects. They cover two
+interior viewpoints and nine distinct garments, not every room, garment
+or texture variant.
+
 ### External server data in Preview 3
 
 Use a separate copy of trusted server data. Back up the database before
