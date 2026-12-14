@@ -1,0 +1,530 @@
+use super::{
+    BOAT_TYPE, Bits, Coordinates, EntityData, NodeData, PLAYER_TYPE, SyncTree, TRAIN_TYPE,
+    VehicleSeat, aircraft, appearance, codec, health, is_vehicle, ped_state, ped_tasks,
+    player_sync, player_wanted, train_state, vehicle_state,
+};
+
+impl SyncTree {
+    pub(super) fn entity_data(&mut self, net_type: u8) -> EntityData {
+        self.update_flags(net_type);
+        let vehicle = is_vehicle(net_type);
+        if vehicle
+            && let Some(decoded) = self.nodes[11]
+                .as_ref()
+                .and_then(|node| appearance::vehicle(node.reader()))
+        {
+            self.appearance = decoded;
+        }
+        if net_type == TRAIN_TYPE
+            && let Some(decoded) = self.nodes[24].as_ref().and_then(|node| {
+                train_state::decode(node.reader(), codec::id_width(self.extended_ids))
+            })
+        {
+            self.train = decoded;
+        }
+        let health_index = match net_type {
+            vehicle if is_vehicle(vehicle) => Some(14),
+            6 => Some(12),
+            PLAYER_TYPE => Some(9),
+            _ => None,
+        };
+        let decoded = health_index
+            .and_then(|index| self.nodes[index].as_ref())
+            .and_then(|node| {
+                if vehicle {
+                    health::vehicle(
+                        node.reader(),
+                        self.health,
+                        codec::id_width(self.extended_ids),
+                    )
+                } else {
+                    health::ped(
+                        node.reader(),
+                        self.health,
+                        codec::id_width(self.extended_ids),
+                    )
+                }
+            });
+        if let Some(value) = decoded {
+            self.health = value;
+        }
+        if net_type == 4
+            && let Some(decoded) = self.nodes[25]
+                .as_ref()
+                .and_then(|node| health::heli(node.reader(), self.health.heli))
+        {
+            self.health.heli = decoded;
+        }
+        let (model, population) = self.model_and_population(net_type);
+        let (rotation, desired_heading) = match net_type {
+            vehicle if is_vehicle(vehicle) => (self.vehicle_rotation().unwrap_or_default(), 0.0),
+            6 => self.ped_rotation(16).unwrap_or_default(),
+            PLAYER_TYPE => self.ped_rotation(17).unwrap_or_default(),
+            _ => Default::default(),
+        };
+        let (velocity, angular_velocity) = if vehicle {
+            let velocity = self.nodes[19]
+                .as_ref()
+                .and_then(|node| node.reader().velocity(12, 0.0625))
+                .unwrap_or_default();
+            let angular_velocity = self.nodes[20]
+                .as_ref()
+                .and_then(|node| {
+                    let mut bits = node.reader();
+                    if bits.read(1)? != 0 {
+                        return Some([0.0; 3]);
+                    }
+                    bits.velocity(10, 0.03125)
+                })
+                .unwrap_or_default();
+            (velocity, angular_velocity)
+        } else {
+            ([0.0; 3], [0.0; 3])
+        };
+        let ped_vehicle = match net_type {
+            PLAYER_TYPE => self.ped_vehicle(4),
+            6 => self.ped_vehicle(5),
+            _ => None,
+        };
+        let seat = ped_vehicle.and_then(|(vehicle, index)| {
+            Some(VehicleSeat {
+                vehicle,
+                index: index?,
+            })
+        });
+        let exiting_vehicle =
+            ped_vehicle.and_then(|(vehicle, index)| index.is_none().then_some(vehicle));
+        let position = self.decoded_position(net_type);
+        if net_type == PLAYER_TYPE {
+            self.player_sync.position = self.coordinates(net_type, 0.0);
+            self.player_sync.vehicle = ped_vehicle.map(|(vehicle, _)| vehicle);
+            if let Some(camera) = self.nodes[30]
+                .as_ref()
+                .and_then(|node| player_sync::camera(node.reader()))
+            {
+                self.player_sync.camera = camera;
+            }
+            if let Some(state) = self.nodes[7].as_ref().and_then(|node| {
+                player_sync::game_state(node.reader(), codec::id_width(self.extended_ids))
+            }) {
+                self.player_sync.voice = state.voice;
+                if let Some(protection) = state.protection {
+                    self.player_sync.protection = protection;
+                }
+                if let Some(modifiers) = state.modifiers {
+                    self.player_sync.modifiers = modifiers;
+                }
+            }
+        }
+        EntityData {
+            coordinates: Coordinates {
+                has_position: position.is_some(),
+                position: position.unwrap_or_else(|| self.coordinates(net_type, 512.0)),
+                seat,
+            },
+            exiting_vehicle,
+            model,
+            population,
+            velocity,
+            angular_velocity,
+            rotation,
+            desired_heading,
+            health: self.health,
+            flags: self.flags,
+            appearance: self.appearance,
+            player_sync: self.player_sync,
+            train: (net_type == TRAIN_TYPE).then_some(self.train),
+        }
+    }
+
+    fn update_flags(&mut self, net_type: u8) {
+        let (physical, script, info, vehicle) = match net_type {
+            vehicle if is_vehicle(vehicle) => (4, 6, Some(9), Some(5)),
+            6 => (4, 7, Some(10), None),
+            PLAYER_TYPE => (3, 6, None, None),
+            5 | 7 => (4, 6, Some(9), None),
+            _ => return,
+        };
+        let reader = |index: usize| self.nodes[index].as_ref().map(NodeData::reader);
+        let attachment_node = match net_type {
+            PLAYER_TYPE => 8,
+            6 => 11,
+            _ => 10,
+        };
+        let attachment = reader(attachment_node).and_then(|mut bits| {
+            let target = if bits.read(1)? != 0 {
+                let target = bits.read(codec::id_width(self.extended_ids))? as u16;
+                (target != 0).then_some(target)
+            } else {
+                None
+            };
+            Some(target)
+        });
+        if let Some(target) = attachment {
+            self.flags.attachment_target = target;
+        }
+        if let Some(visible) = reader(physical).and_then(|mut bits| bits.read(1)) {
+            self.flags.visible = visible != 0;
+        }
+        if let Some(state) = reader(script).and_then(|mut bits| bits.read(2)) {
+            self.flags.uses_collision = state & 2 != 0;
+            self.flags.frozen = state & 1 != 0;
+        }
+        if let Some(info) = info {
+            let hash = reader(info).and_then(|mut bits| {
+                if bits.read(1)? != 0 {
+                    bits.read(32)
+                } else {
+                    Some(0)
+                }
+            });
+            let previous = self.flags.script_hash.unwrap_or_default();
+            self.flags.script_hash = Some(hash.map_or(previous, |value| value as u32));
+        }
+        if let Some(bits) = vehicle.and_then(reader) {
+            vehicle_state::update(bits, &mut self.flags, codec::id_width(self.extended_ids));
+        }
+        if let Some((game_state, movement)) = match net_type {
+            PLAYER_TYPE => Some((4, 10)),
+            6 => Some((5, 13)),
+            _ => None,
+        } {
+            let id_width = codec::id_width(self.extended_ids);
+            if let Some(state) =
+                reader(game_state).and_then(|bits| ped_state::game_state(bits, id_width))
+            {
+                self.flags.action_mode = state.action_mode;
+                self.flags.handcuffed = state.handcuffed;
+                self.flags.current_weapon = state.weapon;
+                self.flags.flashlight = state.flashlight;
+            }
+            if let Some([stealth, strafing, ragdoll]) =
+                reader(movement).and_then(ped_state::movement)
+            {
+                self.flags.stealth_movement = stealth;
+                self.flags.strafing = strafing;
+                self.flags.ragdoll = ragdoll;
+            }
+        }
+        if net_type == 4
+            && let Some(controls) =
+                reader(26).and_then(|bits| aircraft::helicopter_controls(bits, self.flags.aircraft))
+        {
+            self.flags.aircraft = controls;
+        }
+        if net_type == 9 {
+            if let Some(gear) = reader(25).and_then(|mut bits| bits.read(3)) {
+                self.flags.aircraft.landing_gear = gear as u8;
+            }
+            if let Some(nozzle) = reader(26).and_then(aircraft::plane_flight_nozzle) {
+                self.flags.aircraft.flight_nozzle_position = nozzle;
+            }
+        }
+        if net_type == BOAT_TYPE
+            && let Some(condition) = reader(24).and_then(vehicle_state::boat_condition)
+        {
+            self.flags.boat = condition;
+        }
+        if vehicle.is_some()
+            && let Some(damage) = reader(12).and_then(vehicle_state::damage)
+        {
+            self.flags.vehicle_damage = damage;
+        }
+        let ai_node = match net_type {
+            6 => Some(14),
+            PLAYER_TYPE => Some(11),
+            _ => None,
+        };
+        if let Some(relationship_group) = ai_node.and_then(reader).and_then(|mut bits| {
+            let hash = bits.read(32)?;
+            bits.skip(32)?;
+            Some(hash as i32)
+        }) {
+            self.flags.ped_relationship_group = relationship_group;
+        }
+        let task_node = match net_type {
+            6 => Some(18),
+            PLAYER_TYPE => Some(19),
+            _ => None,
+        };
+        if let Some(task) = task_node.and_then(reader).and_then(ped_tasks::read) {
+            self.flags.ped_script_task = task;
+        }
+        if net_type == 9
+            && let Some(lock_on) = reader(25)
+                .and_then(|bits| aircraft::plane_lock_on(bits, codec::id_width(self.extended_ids)))
+        {
+            self.flags.aircraft_lock_on = lock_on;
+        }
+        if net_type == PLAYER_TYPE
+            && let Some(wanted) =
+                reader(31).and_then(|bits| player_wanted::read(bits, self.flags.wanted))
+        {
+            self.flags.wanted = wanted;
+        }
+        if is_vehicle(net_type)
+            && let Some(value) = reader(21).and_then(|mut bits| bits.read_signed(10))
+        {
+            self.flags.steering_angle = (value as f32 / 511.0) * (180.0 / std::f32::consts::PI);
+        }
+    }
+
+    fn ped_rotation(&self, index: usize) -> Option<([f32; 3], f32)> {
+        let mut reader = self.nodes[index].as_ref()?.reader();
+        let degrees = |value: i32| {
+            let radians = (value as f32 / 127.0) * std::f32::consts::TAU;
+            (f64::from(radians) * 180.0 / f64::from(std::f32::consts::PI)) as f32
+        };
+        let current = degrees(reader.read_signed(8)?);
+        let desired = degrees(reader.read_signed(8)?);
+        Some(([0.0, 0.0, current], desired))
+    }
+
+    fn vehicle_rotation(&self) -> Option<[f32; 3]> {
+        let mut reader = self.nodes[18].as_ref()?.reader();
+        let largest = reader.read(2)?;
+        const COMPONENT_LIMIT: f32 = 1.0 / f32::from_bits(0x3fb5_04f7);
+        let minimum = -COMPONENT_LIMIT;
+        let range = -2.0 * minimum;
+        let mut quaternion = [0.0; 4];
+        let mut remaining = 1.0;
+        for (index, component) in quaternion.iter_mut().enumerate() {
+            if index != largest {
+                *component = reader.read(11)? as f32 * (1.0 / 2047.0) * range + minimum;
+                remaining -= *component * *component;
+            }
+        }
+        quaternion[largest] = remaining.sqrt();
+        let [x, y, z, w] = quaternion;
+        let right = [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y + z * w),
+            2.0 * (x * z - y * w),
+        ];
+        let forward = [
+            2.0 * (x * y - z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z + x * w),
+        ];
+        let up = [
+            2.0 * (x * z + y * w),
+            2.0 * (y * z - x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ];
+        let yaw = (-forward[0]).atan2(forward[1]);
+        let pitch = forward[2].atan2((right[2] * right[2] + up[2] * up[2]).sqrt());
+        let (sine, cosine) = yaw.sin_cos();
+        let roll = (cosine * up[0] + sine * up[1]).atan2(cosine * right[0] + sine * right[1]);
+        Some([pitch, roll, yaw].map(f32::to_degrees))
+    }
+
+    pub(super) fn model_and_population(&self, net_type: u8) -> (u32, u8) {
+        let read_node = |index: usize| self.nodes[index].as_ref().map(NodeData::reader);
+        match net_type {
+            vehicle if is_vehicle(vehicle) => {
+                let mut creation = read_node(0);
+                let model = creation.as_mut().and_then(|bits| bits.read(32));
+                let population = read_node(8)
+                    .and_then(|mut bits| {
+                        bits.read(35)?;
+                        if bits.read(1)? != 0 {
+                            bits.read(16)?;
+                        }
+                        bits.read(4)
+                    })
+                    .or_else(|| creation.as_mut()?.read(4));
+                (
+                    model.unwrap_or_default() as u32,
+                    population.unwrap_or_default() as u8,
+                )
+            }
+            6 => {
+                let mut creation = read_node(0);
+                let population = creation.as_mut().and_then(|bits| {
+                    bits.read(2)?;
+                    bits.read(4)
+                });
+                let model = creation.as_mut().and_then(|bits| bits.read(32));
+                let population = read_node(9)
+                    .and_then(|mut bits| bits.read(4))
+                    .or(population);
+                (
+                    model.unwrap_or_default() as u32,
+                    population.unwrap_or_default() as u8,
+                )
+            }
+            3 => (
+                read_node(0)
+                    .and_then(|mut bits| bits.read(32))
+                    .unwrap_or_default() as u32,
+                0,
+            ),
+            5 => (
+                read_node(0)
+                    .and_then(|mut bits| {
+                        bits.read(5)?;
+                        bits.read(32)
+                    })
+                    .unwrap_or_default() as u32,
+                0,
+            ),
+            PLAYER_TYPE => (
+                read_node(12)
+                    .and_then(|mut bits| bits.read(32))
+                    .unwrap_or_default() as u32,
+                0,
+            ),
+            _ => (0, 0),
+        }
+    }
+
+    pub(super) fn coordinates(&self, net_type: u8, horizontal_origin: f32) -> [f32; 3] {
+        let (sector_node, offset_node, player) = match net_type {
+            vehicle if is_vehicle(vehicle) => (16, Some(17), false),
+            6 => (27, Some(28), false),
+            7 => (16, None, false),
+            PLAYER_TYPE => (28, Some(29), true),
+            _ => return [0.0; 3],
+        };
+        let mut sector = self.nodes[sector_node].as_ref().map(NodeData::reader);
+        let mut offset = offset_node.and_then(|index| self.sector_offset(index, player));
+        let mut sector = |width, default| {
+            sector
+                .as_mut()
+                .and_then(|bits| bits.read(width))
+                .map_or(default, |value| value as f32)
+        };
+        let mut offset = |divisor: f32| {
+            offset
+                .as_mut()
+                .and_then(|bits| bits.read(12))
+                .map_or(0.0, |value| (value as f32 / 4095.0) * divisor)
+        };
+        [
+            (sector(10, horizontal_origin) - 512.0) * 54.0 + offset(54.0),
+            (sector(10, horizontal_origin) - 512.0) * 54.0 + offset(54.0),
+            sector(6, 0.0) * 69.0 + offset(69.0) - 1700.0,
+        ]
+    }
+
+    pub(super) fn decoded_position(&self, net_type: u8) -> Option<[f32; 3]> {
+        if net_type == 3 {
+            let (mut raw, [x, y]) = self.door_position_bits()?;
+            let z = raw.read(19)? as f32 * (4416.0 / 524287.0) - 1700.0;
+            return Some([x, y, z]);
+        }
+        let (sector_node, offset_node, player) = match net_type {
+            5 => (16, 17, false),
+            vehicle if is_vehicle(vehicle) => (16, 17, false),
+            6 => (27, 28, false),
+            7 => return Some(self.coordinates(net_type, 512.0)),
+            8 => return self.pickup_placement_position(),
+            PLAYER_TYPE => (28, 29, true),
+            _ => return None,
+        };
+        let (mut sector, mut offset) = self.position_bits(sector_node, offset_node, player)?;
+        let resolution = if net_type == 5 && offset.read(1)? != 0 {
+            20
+        } else {
+            12
+        };
+        let [x, y] = Self::sector_xy(&mut sector, &mut offset, resolution)?;
+        let delta_z = offset.read(resolution)? as f32 * (69.0 / ((1 << resolution) - 1) as f32);
+        let z = sector.read(6)? as f32 * 69.0 + delta_z - 1700.0;
+        Some([x, y, z])
+    }
+
+    pub(super) fn position(
+        &self,
+        sector_node: usize,
+        offset_node: usize,
+        player: bool,
+    ) -> Option<[f32; 2]> {
+        let (mut sector, mut offset) = self.position_bits(sector_node, offset_node, player)?;
+        Self::sector_xy(&mut sector, &mut offset, 12)
+    }
+
+    fn position_bits(
+        &self,
+        sector_node: usize,
+        offset_node: usize,
+        player: bool,
+    ) -> Option<(Bits<'_>, Bits<'_>)> {
+        let sector = self.nodes[sector_node].as_ref()?.reader();
+        let offset = self.sector_offset(offset_node, player)?;
+        Some((sector, offset))
+    }
+
+    pub(super) fn object_position(&self) -> Option<[f32; 2]> {
+        let mut sector = self.nodes[16].as_ref()?.reader();
+        let mut offset = self.nodes[17].as_ref()?.reader();
+        let resolution = if offset.read(1)? == 0 { 12 } else { 20 };
+        Self::sector_xy(&mut sector, &mut offset, resolution)
+    }
+
+    fn sector_xy(
+        sector: &mut Bits<'_>,
+        offset: &mut Bits<'_>,
+        resolution: usize,
+    ) -> Option<[f32; 2]> {
+        let max_offset = ((1 << resolution) - 1) as f32;
+        let mut axis = || {
+            Some(
+                (sector.read(10)? as f32 - 512.0) * 54.0
+                    + offset.read(resolution)? as f32 * (54.0 / max_offset),
+            )
+        };
+        Some([axis()?, axis()?])
+    }
+
+    pub(super) fn door_position(&self) -> Option<[f32; 2]> {
+        Some(self.door_position_bits()?.1)
+    }
+
+    fn door_position_bits(&self) -> Option<(Bits<'_>, [f32; 2])> {
+        let mut raw = self.nodes[0].as_ref()?.reader();
+        raw.read(32)?;
+        let horizontal = Self::absolute_xy(&mut raw)?;
+        Some((raw, horizontal))
+    }
+
+    pub(super) fn pickup_placement_position(&self) -> Option<[f32; 3]> {
+        let mut raw = self.nodes[0].as_ref()?.reader();
+        if raw.read(1)? != 0 {
+            return Some([0.0; 3]);
+        }
+        let [x, y] = Self::absolute_xy(&mut raw)?;
+        let z = raw.read(19)? as f32 * (4416.0 / 524287.0) - 1700.0;
+        Some([x, y, z])
+    }
+
+    fn absolute_xy(raw: &mut Bits<'_>) -> Option<[f32; 2]> {
+        let mut axis = || {
+            let negative = raw.read(1)? != 0;
+            let magnitude = raw.read(18)? as f32 * (27648.0 / 262143.0);
+            Some(if negative { -magnitude } else { magnitude })
+        };
+        Some([axis()?, axis()?])
+    }
+
+    fn sector_offset(&self, node: usize, player: bool) -> Option<Bits<'_>> {
+        let mut offset = self.nodes[node].as_ref()?.reader();
+        if player && offset.read(1)? != 0 {
+            offset.read(2)?;
+            if offset.read(1)? != 0 {
+                offset.read(codec::id_width(self.extended_ids) + 38)?;
+            }
+        }
+        Some(offset)
+    }
+
+    pub(super) fn player_vehicle(&self) -> Option<u16> {
+        let (vehicle, seat) = self.ped_vehicle(4)?;
+        seat.map(|_| vehicle)
+    }
+
+    fn ped_vehicle(&self, node: usize) -> Option<(u16, Option<u8>)> {
+        let mut state = self.nodes[node].as_ref()?.reader();
+        ped_state::vehicle(&mut state, codec::id_width(self.extended_ids))?
+    }
+}
