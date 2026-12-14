@@ -36,9 +36,13 @@ function start(source, connection) {
     }
     const { port, database, user, password } = settings;
     const api = new Map();
-    const modules = new Set(['buffer', 'crypto', 'events', 'perf_hooks', 'stream', 'stream/web',
+    const modules = new Set(['assert', 'path', 'buffer', 'crypto', 'events', 'perf_hooks', 'stream', 'stream/web',
         'string_decoder', 'timers', 'url', 'util', 'zlib', 'diagnostics_channel']);
-    const runtime = Object.freeze({ env: Object.freeze({}), nextTick: process.nextTick, version: process.version });
+    const runtime = Object.freeze({
+        env: Object.freeze({}), stderr: Object.freeze({ fd: 2 }),
+        nextTick: process.nextTick, version: process.version
+    });
+    const deny = () => { throw Error('Database driver file access disabled'); };
     const quiet = () => {};
     function status(message) {
         if (typeof message !== 'string') return;
@@ -53,8 +57,11 @@ function start(source, connection) {
             const key = id.replace(/^node:/, '');
             if (modules.has(key)) return require('node:' + key);
             if (key === 'process') return runtime;
-            if (key === 'fs') return { promises: {} };
-            if (['net', 'http', 'https', 'tls'].includes(key)) return {};
+            if (key === 'tty') return { isatty: () => false };
+            if (key === 'fs') return {
+                promises: {}, stat: deny, readFile: deny, writeFile: deny, readdir: deny, mkdir: deny
+            };
+            if (['net', 'http', 'https', 'tls', 'os'].includes(key)) return {};
             throw Error('Unsupported driver dependency');
         },
         exports: (name, fn) => api.set(name, fn),

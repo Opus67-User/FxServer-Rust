@@ -335,10 +335,6 @@ pub(super) fn configure_with_license(
     }
     if config.portable && config.database_url.0.is_some() {
         config.local_oxmysql = true;
-        config
-            .node_module_sha256
-            .entry("oxmysql".into())
-            .or_insert_with(|| super::OXMYSQL_HASH.into());
     }
     config.startup_commands = replay;
     config.validate().context("invalid startup configuration")?;

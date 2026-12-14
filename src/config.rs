@@ -69,9 +69,6 @@ pub(crate) struct ManagedConfig {
     pub(crate) dependencies: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-pub(crate) const OXMYSQL_HASH: &str =
-    "510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c";
-
 #[derive(Clone, Default)]
 pub(crate) struct DatabaseUrl(pub(crate) Option<String>);
 

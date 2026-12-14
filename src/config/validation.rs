@@ -103,7 +103,7 @@ impl ServerConfig {
             );
         }
         ensure!(
-            !self.local_oxmysql || self.node_module_sha256.contains_key("oxmysql"),
+            !self.local_oxmysql || self.portable || self.node_module_sha256.contains_key("oxmysql"),
             "local_oxmysql requires a pinned oxmysql Node module"
         );
         Ok(())

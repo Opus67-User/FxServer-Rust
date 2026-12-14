@@ -1,8 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $DashboardPort = 40120
 $source = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot '../tools/portable/network-setup.ps1')
-. ([scriptblock]::Create($source.Replace('exit (Select-NetworkMode)', '')))
+. ([scriptblock]::Create($source.Substring(0, $source.IndexOf('$mode = Select-NetworkMode'))))
 
+$interactiveSetup = $false
 function Assert-Equal($Actual, $Expected) {
     if ($Actual -ne $Expected) { throw "Expected $Expected, received $Actual" }
 }
@@ -44,6 +45,7 @@ $gateway.Table[1].InternalClient = $gateway.Address
 $gateway.Table[0].Enabled = $false
 Assert-Equal (Get-PortState $gateway 30120 @('TCP')) 'conflict'
 
+function Write-Setup { }
 function Show-Question { $script:answers.Dequeue() }
 function Show-Notice { }
 function Get-GatewayState { $script:gateway }

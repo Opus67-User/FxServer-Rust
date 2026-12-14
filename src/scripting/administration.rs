@@ -538,7 +538,10 @@ impl Administration {
                 self.diagnostic("add_filesystem_permission is only executable before the server finished execution.\n");
             }
             ("add_convar_permission", [resource, operation, variable]) => {
-                if *operation == "read" && !private_convar(variable) {
+                if *operation == "read"
+                    && (!private_convar(variable)
+                        || variable.eq_ignore_ascii_case("mysql_connection_string"))
+                {
                     StartupState::write(&self.state)
                         .grant_convar_read(resource, variable.as_bytes());
                 }

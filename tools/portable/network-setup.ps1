@@ -1,20 +1,59 @@
 $ErrorActionPreference = 'Stop'
 
+$interactiveSetup = ![Console]::IsOutputRedirected -and ![Console]::IsInputRedirected
+$summary = @()
+$startRow = $null
+
+function Write-Setup([string]$Text, [string]$Color = 'Gray', [switch]$Inline) {
+    $paint = $interactiveSetup -and $null -eq $env:NO_COLOR
+    if ($paint) {
+        $old = [Console]::ForegroundColor
+        [Console]::ForegroundColor = $Color
+    }
+    try {
+        if ($Inline) { [Console]::Write($Text) } else { [Console]::WriteLine($Text) }
+    } finally {
+        if ($paint) { [Console]::ForegroundColor = $old }
+    }
+}
+
+function Show-Step([string]$Title) {
+    if ($interactiveSetup) {
+        if ($null -eq $script:startRow) { $script:startRow = [Console]::CursorTop }
+        $row = [Math]::Min($script:startRow, [Console]::CursorTop)
+        $end = [Console]::CursorTop
+        for ($i = $row; $i -le $end; $i++) {
+            [Console]::SetCursorPosition(0, $i)
+            [Console]::Write(' ' * ([Console]::BufferWidth - 1))
+        }
+        [Console]::SetCursorPosition(0, $row)
+    }
+    Write-Setup '  FXSERVER' Cyan -Inline
+    Write-Setup "  /  $Title" White
+    Write-Setup ''
+}
+
 function Show-Question([string]$Text) {
     while ($true) {
-        [Console]::Write("$Text (y/n): ")
-        $answer = [Console]::ReadLine()
-        if ($null -eq $answer) { exit 13 }
+        Write-Setup "  $Text " White -Inline
+        Write-Setup '(y/n): ' Cyan -Inline
+        if ($interactiveSetup) {
+            do { $answer = [string][Console]::ReadKey($true).KeyChar } until ($answer -in 'y','n')
+        } else {
+            $answer = [Console]::ReadLine()
+            [Console]::WriteLine()
+            if ($null -eq $answer) { exit 13 }
+        }
         switch ($answer.Trim()) {
             'y' { return 'Yes' }
             'n' { return 'No' }
-            default { [Console]::WriteLine('Please enter y or n.') }
+            default { Write-Setup 'Please enter y or n.' Yellow }
         }
     }
 }
 
-function Show-Notice([string]$Text) {
-    [Console]::WriteLine($Text)
+function Show-Notice([string]$Text, [string]$Color = 'Yellow') {
+    $script:summary += [pscustomobject]@{ Text = $Text; Color = $Color }
 }
 
 function Get-GatewayState {
@@ -30,7 +69,7 @@ function Get-GatewayState {
         if ($null -eq $table) { return }
         [pscustomobject]@{ Address = $address; Table = $table; Nat = $nat }
     } catch {
-        Write-Host "UPnP: $($_.Exception.Message)"
+        return
     }
 }
 
@@ -109,59 +148,87 @@ function Enable-PortForwarding($Gateway, [int]$Port, [string[]]$Protocols, [stri
         }
         Enable-PortFirewall $Port $Protocols
         if ($State -eq 'unknown') {
-            Show-Notice "Windows Firewall configured. Check the router manually for port $Port ($($Protocols -join '/')). External access is unverified."
+            Show-Notice "$Port   Firewall configured. Check router forwarding manually."
         } else {
-            Show-Notice "Router and Windows Firewall configured for port $Port ($($Protocols -join '/')). Test access from another network."
+            Show-Notice "$Port   Router and firewall configured. Test from another network." Green
         }
     } catch {
         $reason = $_.Exception.Message
         foreach ($protocol in $added) {
             try { $Gateway.Table.Remove($Port, $protocol) } catch { $reason += " Check the router for $Port/$protocol." }
         }
-        Show-Notice "Could not configure port $Port. $reason"
+        Show-Notice "Could not configure port $Port. $reason" Red
     }
 }
 
 function Request-Port($Gateway, [string]$Service, [int]$Port, [string[]]$Protocols) {
+    $title = "$Service  /  $Port $($Protocols -join '/')"
+    Show-Step $title
+    Write-Setup '  Checking port forwarding...' Cyan
     $state = Get-PortState $Gateway $Port $Protocols
-    $title = "$Service - $Port $($Protocols -join '/')"
     $status = switch ($state) {
-        'mapped' { 'The router already forwards this port to this computer.' }
-        'missing' { 'Port forwarding is missing for at least one protocol.' }
-        'unknown' { 'UPnP unavailable. Check port forwarding on the router manually.' }
-        'conflict' { 'The router has a conflicting rule. It will be left unchanged.' }
+        'mapped' { 'The router already forwards this port.' }
+        'missing' { 'Port forwarding is incomplete.' }
+        'unknown' { 'UPnP unavailable. Check router forwarding manually.' }
+        'conflict' { 'Conflicting router rule. No changes made.' }
     }
-    Show-Notice "$title - $status"
     if ($Service -eq 'txAdmin') {
-        Show-Notice 'txAdmin uses unencrypted HTTP. Use HTTPS or a VPN for remote access.'
-        if ((Show-Question 'Allow remote access to txAdmin on all interfaces (0.0.0.0)?') -ne 'Yes') { return $false }
+        Show-Step $title
+        Write-Setup '  The panel uses unencrypted HTTP. Use HTTPS or a VPN for remote access.' Yellow
+        Write-Setup '  Choose N to keep the panel on this computer.'
+        Write-Setup ''
+        if ((Show-Question 'Allow remote access to txAdmin (0.0.0.0)?') -ne 'Yes') { return $false }
     }
-    if ($state -eq 'conflict') { return $true }
-    if ($state -eq 'mapped' -and (Test-PortFirewall $Port $Protocols)) {
-        Show-Notice "$title - Windows Firewall rules found."
+    if ($state -eq 'conflict') {
+        Show-Notice "$Port   $status"
         return $true
     }
-    $action = if ($state -eq 'missing') {
-        "Forward port $Port for $Service on the router (UPnP) and allow it through Windows Firewall?"
-    } else {
-        "Allow port $Port for $Service through Windows Firewall?"
+    if ($state -eq 'mapped' -and (Test-PortFirewall $Port $Protocols)) {
+        Show-Notice "$Port   Router and firewall already configured." Green
+        return $true
     }
-    Show-Notice 'Windows may request administrator approval.'
+    Show-Step $title
+    Write-Setup "  $status" Yellow
+    Write-Setup '  Windows may request administrator approval.'
+    Write-Setup ''
+    $action = if ($state -eq 'missing') {
+        "Forward port $Port via UPnP and allow it through Windows Firewall?"
+    } else {
+        "Allow port $Port through Windows Firewall?"
+    }
     if ((Show-Question $action) -eq 'Yes') {
+        Show-Step $title
+        Write-Setup '  Applying settings...' Cyan
         Enable-PortForwarding $Gateway $Port $Protocols $state
+    } else {
+        Show-Notice "$Port   No changes made. $status"
     }
     return $true
 }
 
 function Select-NetworkMode {
-    Show-Notice 'Online (0.0.0.0) allows other players to connect. Local (127.0.0.1) only allows this computer.'
-    $choice = Show-Question 'Run an online FiveM server? Choose n for local play.'
+    Show-Step 'Network setup'
+    Write-Setup '  Y   Online   ' Green -Inline
+    Write-Setup '0.0.0.0      Allow other players to connect'
+    Write-Setup '  N   Local    ' Cyan -Inline
+    Write-Setup '127.0.0.1    Only this computer'
+    Write-Setup ''
+    $choice = Show-Question 'Run an online FiveM server?'
     if ($choice -eq 'No') { return 10 }
     if ($choice -ne 'Yes') { return 13 }
+    Show-Step 'Network setup'
+    Write-Setup '  Checking your router for UPnP support...' Cyan
     $gateway = Get-GatewayState
     [void](Request-Port $gateway 'FiveM' 30120 @('TCP','UDP'))
     if (Request-Port $gateway 'txAdmin' $DashboardPort @('TCP')) { return 12 }
     return 11
 }
 
-exit (Select-NetworkMode)
+$mode = Select-NetworkMode
+Show-Step 'Network settings'
+$game = if ($mode -eq 10) { 'Local' } else { 'Online' }
+$panel = if ($mode -eq 12) { 'Remote access enabled' } else { 'Local only' }
+Write-Setup "  FiveM    $game     |    txAdmin    $panel" Green
+foreach ($item in $summary) { Write-Setup "  $($item.Text)" $item.Color }
+Write-Setup ''
+exit $mode

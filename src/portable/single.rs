@@ -88,7 +88,6 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
         return Ok(Launch::Dashboard);
     }
     let dashboard = dashboard_options(args)?;
-    crate::console::info!("FxServer-Rust | {}", root.display());
     install_notices(root)?;
     if let Some(options) = dashboard {
         setup::dashboard(root, &GAME_HOST, options.port, options.use_cfx)?;

@@ -101,9 +101,18 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
         &["+exec", "server.cfg"].map(OsString::from),
         path,
     )?;
+    assert_eq!(defaults.startup_convars()["sv_statebagstrictmode"], "true");
+    assert_eq!(
+        defaults.startup_convars()["sv_protectserverentities"],
+        "true"
+    );
     let settings = defaults.onesync_settings().unwrap();
     assert!(settings.big && settings.extended_ids && settings.population);
     fs::write(path.join("network-mode.txt"), "online")?;
+    fs::write(
+        path.join("sql.cfg"),
+        "set sv_stateBagStrictMode false\nset sv_protectServerEntities false\nset mysql_connection_string \"mysql://user:private_test@localhost/schema\"\n",
+    )?;
     let mut online = ServerConfig::default();
     online.portable_profile(path, true, true)?;
     configure(
@@ -111,6 +120,11 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
         &["+exec", "server.cfg"].map(OsString::from),
         path,
     )?;
+    assert_eq!(online.startup_convars()["sv_statebagstrictmode"], "false");
+    assert_eq!(
+        online.startup_convars()["sv_protectserverentities"],
+        "false"
+    );
     assert!(online.bind.ip().is_unspecified());
     assert!(online.tcp_endpoints[0].ip().is_unspecified());
     assert!(online.udp_endpoints[0].ip().is_unspecified());
@@ -130,10 +144,7 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
         assert!(config.udp_endpoints[0].ip().is_loopback());
         assert!(config.local_oxmysql);
         assert_eq!(config.json_decode_bytes["es_extended"], 1_300_000);
-        assert_eq!(
-            config.node_module_sha256["oxmysql"],
-            crate::config::OXMYSQL_HASH
-        );
+        assert!(!config.node_module_sha256.contains_key("oxmysql"));
         assert!(!format!("{config:?}").contains("private_test"));
         let state = StartupState::new(&config);
         for command in &config.startup_commands {
@@ -164,6 +175,9 @@ fn portable_toml_keeps_user_defaults_and_honours_explicit_cfg_overrides() -> Res
     config
         .json_decode_bytes
         .insert("es_extended".into(), 1_300_000);
+    config
+        .node_module_sha256
+        .insert("oxmysql".into(), "a".repeat(64));
     config.portable_profile(root, false, false)?;
     configure(
         &mut config,
@@ -191,10 +205,7 @@ fn portable_toml_keeps_user_defaults_and_honours_explicit_cfg_overrides() -> Res
     assert_eq!(config.max_clients(), 64);
     assert!(config.local_onesync_big && config.local_onesync_extended_ids);
     assert!(config.local_onesync_population && config.local_oxmysql);
-    assert_eq!(
-        config.node_module_sha256["oxmysql"],
-        crate::config::OXMYSQL_HASH
-    );
+    assert_eq!(config.node_module_sha256["oxmysql"], "a".repeat(64));
     assert_eq!(config.convars["sv_master1"], "");
     assert_eq!(config.convars["sv_registermulticastdns"], "false");
     assert!(!format!("{config:?}").contains("private-dsn"));

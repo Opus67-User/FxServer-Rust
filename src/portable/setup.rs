@@ -46,7 +46,6 @@ fn system(name: &str) -> Result<Command> {
 }
 
 fn download(url: &str, path: &Path) -> Result<()> {
-    crate::console::info!("Downloading {url}");
     let status = system("curl.exe")?
         .args([
             "-q",
@@ -630,13 +629,20 @@ pub(crate) fn escrow(root: &Path, binary: impl Host) -> Result<()> {
     install_host(binary, &runtime, "fxserver-rust.exe")
 }
 
+fn setup_status(text: &str) {
+    #[cfg(fxserver_bundle)]
+    if crate::console::colors_enabled() {
+        println!("  \x1b[96mFXSERVER\x1b[0m  /  \x1b[97m{text}\x1b[0m");
+        return;
+    }
+    println!("  FXSERVER  /  {text}");
+}
+
 fn dashboard_base(root: &Path, runtime: &Path) -> Result<()> {
     if runtime.try_exists()? {
         return runtime_dependencies(root);
     }
-    crate::console::info!(
-        "Installing the official FXServer 38781 runtime for the txAdmin dashboard in txRuntime. The game server runs on Rust."
-    );
+    setup_status("Installing txAdmin and OneSync. This may take a minute...");
     std::thread::scope(|scope| {
         let archive = scope.spawn(|| -> Result<()> {
             let stage = tempfile::tempdir_in(root)?;
@@ -739,6 +745,7 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
             "WMIC setup did not complete. Starting txAdmin with limited process statistics. {error:#}"
         );
     }
+    setup_status("Starting txAdmin...");
     let status = dashboard_command(root, &runtime, port, use_cfx, mode)
         .status()
         .context("Failed to start txAdmin")?;
