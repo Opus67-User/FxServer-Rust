@@ -9,55 +9,55 @@
   <path d="M44 106H1156 M44 298H1156 M44 490H1156" stroke="#393939"/>
   <g transform="translate(44 134)">
     <text y="15" font-size="25" fill="#ddd">KVP reads</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−68.4%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">10.047 → 3.175 ms</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−69.8%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">9.181 → 2.777 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="80.91" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="77.42" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(427 134)">
     <text y="15" font-size="25" fill="#ddd">GetConvarInt</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−52.2%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">11.059 → 5.285 ms</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−53.6%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">10.108 → 4.690 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="122.34" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="118.78" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(810 134)">
     <text y="15" font-size="25" fill="#ddd">GetHashKey</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−49.5%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">3.006 → 1.517 ms</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−42.5%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">2.853 → 1.641 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="129.17" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="147.26" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(44 326)">
     <text y="15" font-size="25" fill="#ddd">Named natives</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−42.5%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">1.210 → 0.696 ms</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−43.1%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">1.089 → 0.619 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="147.17" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="145.60" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(427 326)">
     <text y="15" font-size="25" fill="#ddd">Resource files</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−33.8%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">187.205 → 123.857 ms</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−27.5%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">143.608 → 104.110 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="169.37" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="185.59" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
   <g transform="translate(810 326)">
     <text y="15" font-size="25" fill="#ddd">Resource registry</text>
-    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">+24.5%</text>
-    <text y="117" font-size="22" fill="#c6c6c6">33.727 → 41.991 ms</text>
+    <text x="-2" y="82" font-size="64" letter-spacing="-2" font-weight="700">−24.8%</text>
+    <text y="117" font-size="22" fill="#c6c6c6">28.434 → 21.389 ms</text>
     <rect y="136" width="336" height="6" rx="3" fill="#353535"/>
-    <rect y="136" width="318.73" height="6" rx="3" fill="#fff"/>
+    <rect y="136" width="192.57" height="6" rx="3" fill="#fff"/>
     <path d="M256 130V148" stroke="#000" stroke-width="7"/>
     <path d="M256 130V148" stroke="#aaa" stroke-width="3"/>
   </g>
