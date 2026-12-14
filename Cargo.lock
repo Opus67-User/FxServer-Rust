@@ -473,6 +473,7 @@ dependencies = [
  "futures-util",
  "fxserver-mumble",
  "getrandom 0.4.3",
+ "hashlink",
  "hyper-util",
  "lz4_flex",
  "mlua",

@@ -25,6 +25,7 @@ use super::{
     manifest::admission::{Admission, Dependencies},
     natives::{self, build_tasks::BuildState, kvp::KvpStore},
     scheduler, start_resource,
+    tick_queue::TickQueue,
 };
 
 #[cfg(test)]
@@ -53,6 +54,8 @@ pub(crate) struct ScriptRuntime {
 
 pub(super) struct ResourceLifecycle {
     pub(super) resources: RefCell<Vec<Rc<StartedResource>>>,
+    ticks: Rc<RefCell<TickQueue>>,
+    budget_epoch: Rc<Cell<u64>>,
     registry: Rc<ScriptResources>,
     state: SharedStartupState,
     kvp_store: Rc<KvpStore>,
@@ -124,6 +127,8 @@ impl ScriptRuntime {
         }
         let lifecycle = Rc::new(ResourceLifecycle {
             resources: RefCell::default(),
+            ticks: Rc::default(),
+            budget_epoch: Rc::default(),
             registry: Rc::clone(&registry),
             state: Arc::clone(&state),
             kvp_store: Rc::new(KvpStore::new(&config.server_root, Arc::clone(&state))),
@@ -314,7 +319,11 @@ impl ScriptRuntime {
         self.registry
             .resource_scans
             .deliver(&self.registry.references);
-        let resources = self.lifecycle.resources.borrow().clone();
+        let resources = if profiling {
+            self.lifecycle.resources.borrow().clone()
+        } else {
+            self.lifecycle.ticks.borrow().ready(now)
+        };
         for resource in resources {
             self.lifecycle.tick_resource(&resource, now, metrics);
         }
@@ -442,7 +451,7 @@ impl ResourceLifecycle {
             host.exited()
         });
         if let Some(batch) = events {
-            for other in self.resources.borrow().iter() {
+            for other in self.ticks.borrow().managed() {
                 if other.name != resource.name
                     && other.active.get()
                     && let Some(host) = other.managed.borrow_mut().as_mut()
@@ -755,7 +764,7 @@ impl ResourceLifecycle {
                 .borrow_mut()
                 .start(name, &resource.definition)?;
         }
-        self.resources.borrow_mut().push(Rc::new(StartedResource {
+        let started = Rc::new(StartedResource {
             protected: RefCell::new(protected),
             managed: RefCell::new(managed),
             active: Cell::new(true),
@@ -763,7 +772,9 @@ impl ResourceLifecycle {
             lua,
             node: RefCell::new(node),
             status: Rc::clone(&resource.status),
-        }));
+        });
+        TickQueue::attach(&self.ticks, &started, &self.budget_epoch);
+        self.resources.borrow_mut().push(started);
         self.resource_revision
             .set(self.resource_revision.get().wrapping_add(1));
         self.notifications
@@ -833,6 +844,7 @@ impl ResourceLifecycle {
         };
         if let Some(stopped) = stopped {
             stopped.active.set(false);
+            self.ticks.borrow_mut().detach(&stopped);
             stopped.protected.take();
             stopped.managed.take();
             stopped.node.take();
@@ -909,10 +921,7 @@ impl ResourceLifecycle {
     }
 
     fn reset_budgets(&self) {
-        for resource in self.resources.borrow().iter() {
-            if let Some(lua) = &resource.lua {
-                scheduler::reset_budget(lua);
-            }
-        }
+        self.budget_epoch
+            .set(self.budget_epoch.get().wrapping_add(1));
     }
 }

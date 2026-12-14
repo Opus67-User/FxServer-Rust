@@ -10,6 +10,7 @@ mod natives;
 mod node;
 mod runtime_helpers;
 mod scheduler;
+mod tick_queue;
 mod traceback;
 mod trusted_builds;
 pub(crate) mod txadmin;
@@ -47,7 +48,36 @@ const MAX_INSTRUCTIONS: u32 = 1_000_000;
 const HOOK_INTERVAL: u32 = 1_000;
 const SOURCE_BYTES_PER_INSTRUCTION: u32 = 16;
 
-struct InstructionBudget(Cell<u32>);
+struct InstructionBudget {
+    remaining: Cell<u32>,
+    epoch: std::cell::OnceCell<Rc<Cell<u64>>>,
+    last_reset: Cell<u64>,
+}
+
+impl InstructionBudget {
+    fn new(amount: u32) -> Self {
+        Self {
+            remaining: Cell::new(amount),
+            epoch: Default::default(),
+            last_reset: Cell::new(0),
+        }
+    }
+
+    fn attach(&self, epoch: &Rc<Cell<u64>>) {
+        self.last_reset.set(epoch.get());
+        self.epoch.set(Rc::clone(epoch)).expect("new resource VM");
+    }
+
+    fn get(&self) -> u32 {
+        if let Some(epoch) = self.epoch.get()
+            && self.last_reset.get() != epoch.get()
+        {
+            self.last_reset.set(epoch.get());
+            self.remaining.set(MAX_INSTRUCTIONS);
+        }
+        self.remaining.get()
+    }
+}
 
 pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
@@ -110,6 +140,7 @@ struct ScriptResource {
 struct ResourceStatus {
     state: Cell<ResourceState>,
     tick_requested: Cell<bool>,
+    registration: RefCell<Option<Rc<tick_queue::Registration>>>,
     own_lua_state: RefCell<Option<OwnLuaState>>,
 }
 
@@ -123,6 +154,7 @@ impl ResourceStatus {
         Self {
             state: Cell::new(ResourceState::Stopped),
             tick_requested: Cell::new(false),
+            registration: RefCell::default(),
             own_lua_state: RefCell::new(None),
         }
     }
@@ -445,7 +477,7 @@ fn start_resource(
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
-            .is_some_and(|budget| budget.0.get() == 0)
+            .is_some_and(|budget| budget.get() == 0)
         {
             break;
         }
@@ -482,7 +514,7 @@ fn start_resource(
             }
             if lua
                 .app_data_ref::<InstructionBudget>()
-                .is_some_and(|budget| budget.0.get() == 0)
+                .is_some_and(|budget| budget.get() == 0)
             {
                 break;
             }
@@ -545,8 +577,9 @@ impl<'a> StartupScripts<'a> {
         }
         let (base, paths) = startup_script_paths(resources, root, script)?;
         let paths: Rc<[PathBuf]> = paths.into();
-        if script.contains(['*', '?']) && self.cached + paths.len() <= 4096 {
-            self.cached += paths.len();
+        let cost = paths.len().max(1);
+        if !script.starts_with('@') && script.contains(['*', '?']) && self.cached + cost <= 4096 {
+            self.cached += cost;
             self.patterns.insert(script.to_owned(), paths.clone());
         }
         Ok((base, paths))
@@ -645,7 +678,7 @@ fn new_vm() -> Result<Lua> {
         })?,
     )?;
 
-    lua.set_app_data(InstructionBudget(Cell::new(MAX_INSTRUCTIONS)));
+    lua.set_app_data(InstructionBudget::new(MAX_INSTRUCTIONS));
     lua.set_hook(instruction_triggers(), instruction_hook)?;
     Ok(lua)
 }
@@ -663,8 +696,8 @@ fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
     let remaining = lua
         .app_data_ref::<InstructionBudget>()
         .expect("VM instruction budget");
-    let budget = remaining.0.get().saturating_sub(instructions);
-    remaining.0.set(budget);
+    let budget = remaining.get().saturating_sub(instructions);
+    remaining.remaining.set(budget);
     if budget == 0 {
         return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
     }

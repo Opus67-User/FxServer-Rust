@@ -26,6 +26,7 @@ pub(crate) use packed::Content;
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_ARCHIVE_FILES: usize = 4096;
+const MAX_OPEN_ARCHIVE_FILES: usize = 64;
 const MAX_STREAM_FILES: usize = 16_384;
 const MAX_DEPTH: usize = 32;
 
@@ -286,7 +287,8 @@ fn build(
             .to_str()
             .context("invalid archive path")?
             .replace('\\', "/");
-        let file = checked_open(root, &root.join(path))?;
+        let path = root.join(path);
+        let file = checked_open(root, &path)?;
         let metadata = file.metadata()?;
         ensure!(
             metadata.is_file() && metadata.len() <= MAX_FILE_BYTES.min(remaining) as u64,
@@ -294,9 +296,14 @@ fn build(
         );
         let size = metadata.len() as usize;
         remaining -= size;
-        files.insert(filename, (file, size));
+        let source = if files.len() < MAX_OPEN_ARCHIVE_FILES {
+            ArchiveSource::Open(file)
+        } else {
+            ArchiveSource::Reopen(path)
+        };
+        files.insert(filename, (source, size));
     }
-    let archive = read_archive(files)?;
+    let archive = read_archive(root, files)?;
     let archive_hash = sha1_hex(&archive);
     if let Some(((location, snapshot), assets)) = index.zip(snapshot).zip(index_update) {
         location.save(snapshot, assets).ok();
@@ -316,9 +323,18 @@ fn build(
     ))
 }
 
-fn read_archive(files: BTreeMap<String, (fs::File, usize)>) -> Result<Bytes> {
+enum ArchiveSource {
+    Open(fs::File),
+    Reopen(PathBuf),
+}
+
+fn read_archive(root: &Path, files: BTreeMap<String, (ArchiveSource, usize)>) -> Result<Bytes> {
     let mut archive = rpf2_header(files.iter().map(|(name, (_, size))| (name.as_str(), *size)));
-    for (name, (mut file, size)) in files {
+    for (name, (source, size)) in files {
+        let mut file = match source {
+            ArchiveSource::Open(file) => file,
+            ArchiveSource::Reopen(path) => checked_open(root, &path)?,
+        };
         let offset = archive.len();
         let end = offset + size;
         archive.resize(end.next_multiple_of(SECTOR_SIZE), 0);
@@ -754,6 +770,7 @@ mod tests {
     #[test]
     fn archive_reads_are_exact_and_keep_sector_padding() -> Result<()> {
         let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
         let mut files = BTreeMap::new();
         let mut reference = BTreeMap::new();
         for (i, size) in [0, 3, SECTOR_SIZE, SECTOR_SIZE + 1].into_iter().enumerate() {
@@ -761,13 +778,27 @@ mod tests {
             let data = vec![i as u8; size];
             let path = temp.path().join(i.to_string());
             fs::write(&path, &data)?;
-            files.insert(name.clone(), (fs::File::open(path)?, size));
+            let source = if i % 2 == 0 {
+                ArchiveSource::Open(fs::File::open(path)?)
+            } else {
+                ArchiveSource::Reopen(path)
+            };
+            files.insert(name.clone(), (source, size));
             reference.insert(name, data);
         }
-        assert_eq!(read_archive(files)?, super::super::package(reference).0);
+        assert_eq!(
+            read_archive(&root, files)?,
+            super::super::package(reference).0
+        );
         for planned in [2, 4] {
             let file = fs::File::open(temp.path().join("1"))?;
-            assert!(read_archive(BTreeMap::from([("a".into(), (file, planned))])).is_err());
+            assert!(
+                read_archive(
+                    &root,
+                    BTreeMap::from([("a".into(), (ArchiveSource::Open(file), planned))])
+                )
+                .is_err()
+            );
         }
         Ok(())
     }

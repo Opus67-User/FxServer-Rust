@@ -229,7 +229,7 @@ fn numeric_math_calls_expose_call_and_return_hooks() -> Result<()> {
 #[test]
 fn counts_instructions_across_chunks_and_metamethod_calls() -> Result<()> {
     let lua = new_vm()?;
-    lua.set_app_data(InstructionBudget(Cell::new(HOOK_INTERVAL)));
+    lua.set_app_data(InstructionBudget::new(HOOK_INTERVAL));
     lua.load("local total = 0; for _ = 1, 100 do total = total + 1 end; first = total")
         .exec()?;
     let error = lua

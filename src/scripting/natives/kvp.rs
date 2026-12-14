@@ -2,7 +2,7 @@ mod journal;
 
 use std::{
     cell::{Ref, RefCell},
-    collections::{BTreeSet, HashMap, hash_map::RandomState},
+    collections::{BTreeSet, hash_map::RandomState},
     fs,
     hash::BuildHasher,
     path::{Path, PathBuf},
@@ -104,17 +104,24 @@ impl KeyFilter {
 
 #[derive(Default)]
 struct ReadCache {
-    values: HashMap<Vec<u8>, Vec<u8>>,
+    values: hashlink::LinkedHashMap<Vec<u8>, Vec<u8>>,
     key: Vec<u8>,
 }
 
 impl ReadCache {
     fn insert(&mut self, value: &[u8]) {
         if self.key.len() <= MAX_CACHED_KEY_BYTES && value.len() <= MAX_CACHED_VALUE_BYTES {
-            if self.values.len() == MAX_CACHED_KEYS {
-                self.values.clear();
+            if self.values.len() == MAX_CACHED_KEYS
+                && let Some((mut old_key, mut old_value)) = self.values.pop_front()
+            {
+                old_key.clear();
+                old_key.extend_from_slice(&self.key);
+                old_value.clear();
+                old_value.extend_from_slice(value);
+                self.values.insert(old_key, old_value);
+            } else {
+                self.values.insert(self.key.clone(), value.to_vec());
             }
-            self.values.insert(self.key.clone(), value.to_vec());
         }
     }
 }
@@ -326,7 +333,8 @@ impl KvpStore {
         let mut cache = self.read_cache.borrow_mut();
         let key = if key.len() <= MAX_CACHED_KEY_BYTES {
             Self::write_key(&mut cache.key, resource, c_string(key));
-            if let Some(value) = cache.values.get(&cache.key) {
+            let ReadCache { key, values } = &mut *cache;
+            if let Some(value) = values.to_back(key) {
                 return decode(value).map(Some);
             }
             None
