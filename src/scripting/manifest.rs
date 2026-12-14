@@ -50,6 +50,10 @@ impl Manifest {
     }
 }
 
+#[cfg(any(
+    test,
+    all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+))]
 pub(crate) fn read(path: &Path) -> Result<Manifest> {
     evaluate(path, source(path)?)
 }
