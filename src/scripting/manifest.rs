@@ -12,7 +12,7 @@ use anyhow::Result;
 use mlua::{Error, LuaString, Table, Value};
 use serde_json::Value as JsonValue;
 
-use super::{exec_file, new_vm};
+use super::{MAX_SOURCE_BYTES, exec_source, new_vm, read_source};
 
 const MAX_SCRIPTS: usize = 128;
 const MAX_METADATA_ENTRIES: usize = 4096;
@@ -51,6 +51,14 @@ impl Manifest {
 }
 
 pub(crate) fn read(path: &Path) -> Result<Manifest> {
+    evaluate(path, source(path)?)
+}
+
+pub(crate) fn source(path: &Path) -> Result<Vec<u8>> {
+    read_source(path, "Lua", MAX_SOURCE_BYTES)
+}
+
+pub(crate) fn evaluate(path: &Path, source: Vec<u8>) -> Result<Manifest> {
     let lua = new_vm()?;
     lua.globals().raw_set("load", Value::Nil)?;
     let metadata = Rc::new(RefCell::new(Manifest::default()));
@@ -125,7 +133,7 @@ setmetatable(globals, {
     .set_name("resource manifest metadata")
     .exec()?;
 
-    exec_file(&lua, path, None)?;
+    exec_source(&lua, path, None, source)?;
     let mut manifest = std::mem::take(&mut *metadata.borrow_mut());
     if path
         .file_name()
