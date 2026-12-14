@@ -74,7 +74,7 @@ The receiving client applies the spatial attenuation.
 Run `cargo test --locked --bin fxserver-rust server::voice` for the
 codec, shared game socket, mixed UDP and TLS routing, nonce recovery,
 mute, replay rejection and channel tests. The optional
-[two-client audio test](mumble-audio-test.md) checks independent Opus
+[two-client audio test](#two-client-mumble-audio-check) checks independent Opus
 encoding and decoding over both transports.
 
 `cargo test --locked multiplexes_http_and_tunnels_voice_for_admitted_players`
@@ -148,3 +148,131 @@ voice-server coexistence still need direct comparison.
 Pinned references [server transport](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/server.cpp),
 [legacy message declarations](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/Mumble.proto),
 and [embedded voice client](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-mumble/src/MumbleClient.cpp).
+
+## Two-client Mumble audio check
+
+Use Python on PATH with PyAV built with the libopus encoder and decoder.
+The following commands use Python 3.12 in an activated virtual environment.
+
+```sh
+python -m pip install av==16.0.1
+cargo test --locked relays_decodable_mumble_audio_between_tls_clients -- --ignored --nocapture
+```
+
+For the UDP check install PyCryptodome and expose the
+[PyMumble 1.6.1](https://pypi.org/project/pymumble/1.6.1/) module
+`pymumble_py3.crypto` on the same Python path. The Windows run used
+only `pymumble_py3/crypto.py` from the source distribution in an empty
+directory under `pymumble_py3`, without an `__init__.py`. Set
+`PYTHONPATH` to the parent of this package directory. This avoids
+loading desktop audio dependencies. The source archive SHA-256 was
+`c17300413dbf2d754a8b1edf0bb599320bc50bc31b799fc8c91ce1d4ca6774fa`.
+
+```sh
+python -m pip install pycryptodome
+cargo test --locked --bin fxserver-rust server::voice -- --include-ignored --nocapture
+```
+
+In UDP mode both clients exchange four encrypted pings before sending
+Opus. The client transmits exactly the original payload length plus four
+header bytes because PyMumble returns a block-padded buffer. The receiving
+client must decrypt each datagram independently.
+
+Each ignored Rust test starts a fresh loopback listener on an ephemeral port,
+admits two players directly through the game session API, and gives the
+[Python clients](../tools/mumble_audio.py) the temporary public certificate.
+Both TLS connections verify the certificate and hostname, authenticate
+with distinct roster names and exchange Mumble control frames. Both set
+the same plugin context before sending positional audio. The fixture
+uses no microphone, playback device, game installation or registration key.
+
+Each direction carries 25 mono Opus packets of 20 ms at 48 kHz, with the
+end-of-transmission bit on the last packet. The receiver checks the sender
+session, sequence, encoded bytes and four-float position and range suffix.
+It decodes the received payload and checks for 960 samples per packet.
+After excluding the first frame for codec startup, sine and cosine
+projections at the transmitted frequency must account for at least 90%
+of the measured power. RMS must be between 4,000 and 12,000 in signed
+16-bit sample units.
+
+The fixture measures loopback delivery and decoding. Real-time latency,
+spatial playback and retail-client audio parity remain unmeasured.
+
+On Windows with Python 3.12 and PyAV 16.0.1, the isolated Rust listener
+delivered 50 of 50 packets through TLS and 50 of 50 through UDP. Each
+receiver decoded 24,000 samples per transport with identical measurements.
+
+| Sender to receiver | Tone | RMS | Power at tone |
+| --- | ---: | ---: | ---: |
+| First to Second | 500 Hz | 8,479.4 | 99.5% |
+| Second to First | 1,000 Hz | 8,487.8 | 98.3% |
+
+## Voice target and listener checks
+
+Run the loopback suite with `cargo test --locked -j2 --bin fxserver-rust server::voice`.
+The case `multiplexes_http_and_tunnels_voice_for_admitted_players` uses two
+authenticated TLS streams and a local game roster. It sends Mumble protobuf
+updates and tunneled Opus frames to the Rust server.
+
+On 2026-12-12 Windows revision `7948f78bd` passed all nine voice tests,
+including the [two audio decoding checks](#two-client-mumble-audio-check). For both
+TLS and encrypted UDP, each direction delivered 25 Opus packets and
+24,000 decoded samples. The generated 500 Hz and 1,000 Hz tones accounted
+for 99.5% and 98.3% of the measured signal power respectively. These
+measurements use generated audio and do not test microphone capture or
+in-game playback.
+
+### Control messages
+
+The pinned [UserState handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/messagehandler.cpp#L435-L633)
+applies self-deaf and self-mute before checking a requested channel. A missing
+destination ends processing before listener changes or plugin context changes.
+A valid update with a plugin context applies channel and listener changes
+before it stores the context privately. It skips the UserState broadcast, including
+the echo to the sender. The test checks the next queued packet on both
+connections and verifies that matching contexts preserve position and distance.
+
+### Ordinary UserState changes
+
+For the supported client fields, the relay forwards the edited request.
+Session and actor (protobuf fields 1 and 2) come from the authenticated
+connection. The relay strips the name and ignores requests for another
+session. Self-deafening forces self-mute on. Clearing self-mute also clears
+self-deaf. Both corrections are included in the outgoing change. Joining a
+channel that the player already listens to appends its listener removal.
+
+The transmitted listener lists preserve order, repeated IDs and unknown IDs.
+Only existing channels enter the stored subscription set. A subsequent mute
+change omits those lists. A new connection still receives the full stored
+state, including the authenticated name and the unique valid subscriptions.
+
+Two intentional limits apply to these changes.
+
+- The [reference mute handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/voip-server-mumble/src/messagehandler.cpp#L491-L508)
+  accepts a mute field for the selected user. Rust keeps server mute under
+  server control and strips the client-supplied field. Self-mute remains a
+  separate client setting.
+- Rust drops a request if either listener list exceeds 257 entries, counting
+  duplicates. This allows one entry per supported channel plus the root and
+  bounds the size of the repeated fields sent to every recipient.
+
+### Radio and proximity
+
+The [pma-voice radio commands](https://github.com/AvarianKnight/pma-voice/blob/6c9d96ed7a02e30912f1a0ce92629bf9afbbca8c/client/module/radio.lua)
+add radio recipients during transmission and clear player targets on release
+before restoring call recipients. The [proximity code](https://github.com/AvarianKnight/pma-voice/blob/6c9d96ed7a02e30912f1a0ce92629bf9afbbca8c/client/init/proximity.lua)
+also sets channel targets and listener subscriptions.
+
+The test models a radio exchange without an active call. With the receiver
+outside the targeted channel and unsubscribed, a combined session and channel
+target delivers sequence 22. Replacing the same target with just the channel
+must suppress 23. An invalid join combined with a listener addition must
+suppress 26. A valid subscription combined with a private context update
+restores delivery of 28 without resending the target or announcing the update.
+Loopback packets share the outgoing queue with relayed speech and state
+updates, so unexpected earlier packets fail the check.
+
+This is local protocol coverage. No pma-voice client scripts, game clients or
+stock 38781 comparison ran for these cases. See
+[local Mumble voice](local-mumble-voice.md) for prior transport evidence
+and limits.

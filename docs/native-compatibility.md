@@ -39,9 +39,8 @@ the Lua runtime. The same **376 of 385** server hashes are registered with
 The other 9 are pending. These totals count registered entry points.
 Behavioral comparisons are recorded separately below.
 
-The startup test checks that every canonical name marked in the DONE
-checklist resolves to a Lua function and that every registered canonical
-entry is marked. All four inventory aliases resolve to the same Lua
+The startup test compares missing bindings with the [open native list](../TODO.md#missing-lua-natives)
+and checks named registrations against hash support. All four inventory aliases resolve to the same Lua
 function as their canonical name. Run
 `cargo test --locked startup_native_bindings_match_the_canonical_checklist`.
 
@@ -53,7 +52,7 @@ and by hash. [Stock Lua and V2 event comparison](onesync-lua-gameplay.md#remote-
 
 | Lua natives | Behavior covered locally |
 | --- | --- |
-| `GetCurrentResourceName`, `GetResourceState` | Owning resource, startup states, and manifest `provide` aliases. Runtime stop and restart transitions remain pending. |
+| `GetCurrentResourceName`, `GetResourceState` | Owning resource, startup states, and manifest `provide` aliases. Stop and restart transitions are covered by the [lifecycle tests](../tests/resource_lifecycle.rs). |
 | `IsDuplicityVersion`, `GetGameName`, `GetGameBuildNumber`, `GetHashKey` | Server identity, build and hash behavior, including Lua result types and conversion edge cases derived from the reference build. |
 | `GetGameTimer` | Elapsed monotonic server time in integer milliseconds, shared across Lua resource VMs. |
 | `GetInstanceId` | Opaque pseudorandom integer per Lua resource VM, using the Windows reference range of 0 through 32767. |
@@ -107,7 +106,7 @@ The runtime facilities below have their own compatibility status.
 | Facility | Reference FXServer | FxServer-Rust |
 | --- | --- | --- |
 | Lua resource host | CfxLua with a scheduler and per-resource script environments. | Isolated Lua 5.4 VMs execute local shared and server scripts at startup with source, memory, and instruction limits. |
-| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM runs Lua threads and timers and resumes yielding local handlers and exports. Callable and vector payloads transfer between resource VMs. Network event delivery and full CfxLua primitive semantics remain pending. |
+| CfxLua helpers | Scheduler functions such as `Citizen.Wait`, `CreateThread` and `SetTimeout`, event registration, exports, and the `Citizen.InvokeNative` bridge. | The VM runs Lua threads and timers and resumes yielding local handlers and exports. Callable and vector payloads transfer between resource VMs. See [network event tests](latent-resource-events.md) and [CfxLua coverage](cfxlua.md). |
 | JavaScript host | Node.js server resource runtime. | [Node, CommonJS, cross-runtime events and state bags](node-runtime.md#stock-windows-38781-comparison) have scoped comparisons. |
 | C# host | Mono server resource runtime. | [Classic managed host](mono-runtime.md) with limited coverage. |
 
@@ -581,8 +580,7 @@ Compare lines starting at the `CFGPROBE|` marker to the
 The Rust loader caches local configs by command path, rejects circular includes
 and bounds file sizes, include depth, and command count. Known credential
 convars such as the stock license key are left out of the Rust script and
-status state. VFS paths such as `@resource/file.cfg` and client replication of
-`setr` remain separate work.
+status state. Startup supports [`exec @resource/file.cfg`](txadmin.md#load-configuration-from-a-resource). The CFG probe does not test client replication of `setr`.
 
 ## Server configuration and administration
 
