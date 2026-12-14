@@ -2,7 +2,9 @@ use super::*;
 
 fn tick(peer: &mut LatentPeer, now: Instant, send: impl FnMut(Packet)) {
     let mut budget = MAX_SEND_PER_TICK;
-    peer.tick(now, Duration::from_millis(20), &mut budget, send);
+    if peer.prepare_tick(now, true) {
+        peer.send_due(now, Duration::from_millis(20), &mut budget, send);
+    }
 }
 
 fn v2(id: u64, index: usize, count: usize, data: &[u8]) -> Packet {
@@ -239,6 +241,42 @@ fn reserves_complete_transfers_and_reclaims_expired_capacity() {
 }
 
 #[test]
+fn disabled_reassembly_expires_both_formats_and_unsent_data_without_transmitting() {
+    let settings = StartupState::new(&crate::config::ServerConfig::default());
+    let settings = StartupState::read(&settings);
+    let mut peer = LatentPeer::default();
+    let now = Instant::now();
+    let legacy = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x80, 0, 0x80, 0x10, 0];
+    let second = v2(1, 1, 2, b"x");
+    for (version, packet) in [
+        (Version::Legacy, legacy.as_slice()),
+        (Version::V2, &second.data()[4..]),
+    ] {
+        assert!(matches!(
+            peer.receive(&settings, version, packet, now),
+            Receive::Data { complete: None, .. }
+        ));
+    }
+    let complete = v2(2, 0, 1, b"\x01\0a\x90");
+    assert!(matches!(
+        peer.receive(&settings, Version::V2, &complete.data()[4..], now),
+        Receive::Data {
+            complete: Some(_),
+            ..
+        }
+    ));
+    peer.enqueue(1, outgoing_payload(b"test", &[0x90]), 0, now);
+    assert!(!peer.prepare_tick(now + ENTRY_LIFETIME - CLEANUP_INTERVAL, false));
+    assert_eq!(peer.pending_count, 2);
+    assert_eq!(peer.received.len(), 3);
+    assert_eq!(peer.sending.len(), 1);
+    assert!(!peer.prepare_tick(now + ENTRY_LIFETIME, false));
+    assert_eq!((peer.pending_count, peer.pending_bytes), (0, 0));
+    assert!(peer.received.is_empty() && peer.sending.is_empty());
+    assert!(!peer.prepare_tick(now + ENTRY_LIFETIME, true));
+}
+
+#[test]
 fn v2_pacing_caps_bursts_and_waits_after_the_last_fragment() {
     let mut peer = LatentPeer::default();
     let now = Instant::now();
@@ -249,7 +287,7 @@ fn v2_pacing_caps_bursts_and_waits_after_the_last_fragment() {
     let mut previous = 0;
     for (elapsed, expected) in [(20, 19), (120, 83), (140, 84), (390, 84), (392, 85)] {
         let mut budget = MAX_SEND_PER_TICK;
-        peer.tick(
+        peer.send_due(
             now + Duration::from_millis(elapsed),
             Duration::from_millis(elapsed - previous),
             &mut budget,
@@ -275,7 +313,7 @@ fn v2_transfers_share_the_tick_budget_and_resume_with_the_next_event() {
     for (elapsed, expected) in [(20, 1), (40, 2)] {
         let mut budget = 2;
         let mut ids = Vec::new();
-        peer.tick(
+        peer.send_due(
             now + Duration::from_millis(elapsed),
             Duration::from_millis(20),
             &mut budget,

@@ -565,6 +565,74 @@ fn drive_player_administration(tcp: SocketAddr, udp: SocketAddr) -> Result<()> {
     Ok(())
 }
 
+fn drive_reliable_refill(tcp: SocketAddr, udp: SocketAddr) -> Result<()> {
+    ensure!(
+        tcp.ip().is_loopback() && udp.ip().is_loopback(),
+        "fixture is loopback-only"
+    );
+    let guid = 660_000 + u64::from(std::process::id()) * 2;
+    let mut first = PlayerPeer::connect(tcp, udp, guid)?;
+    first.claim_legacy_host()?;
+    let mut second = PlayerPeer::connect(tcp, udp, guid + 1)?;
+    assert_ne!(first.id, second.id);
+    let start = Instant::now();
+    for (round, millis) in [0, 200, 750, 1250, 3500, 3750].into_iter().enumerate() {
+        while start.elapsed() < Duration::from_millis(millis) {
+            first.host.service()?;
+            second.host.service()?;
+            thread::sleep(Duration::from_millis(2));
+        }
+        for offset in 1..=6 {
+            let sequence = round * 10 + offset;
+            first.send_event("refill:input", (sequence,))?;
+            second.send_event("refill:input", (sequence + 100,))?;
+        }
+        println!("round {round} sent at {} ms", start.elapsed().as_millis());
+    }
+    for (peer, base) in [(&mut first, 0), (&mut second, 100)] {
+        peer.send("refill_report")?;
+        let (source, received): (u16, Vec<usize>) =
+            peer.wait_player_event(b"refill:result\0", |_| true)?;
+        assert_eq!(source, peer.id);
+        println!("peer {source} received {received:?}");
+        assert_eq!(
+            received,
+            [1, 2, 3, 4, 21, 31, 41, 42, 43, 44].map(|n| n + base)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated loopback FXServer with the event-refill fixture"]
+fn drives_reliable_event_refill() -> Result<()> {
+    let endpoint = std::env::var("FX_REFILL_ADDRESS")?.parse()?;
+    drive_reliable_refill(endpoint, endpoint)
+}
+
+#[test]
+fn reliable_event_refill_under_simultaneous_load() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/event-refill");
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nresources_dir = '{}'\n",
+            fixtures.join("resources").display()
+        ),
+    )?;
+    fs::copy(fixtures.join("server.cfg"), root.join("server.cfg"))?;
+    let mut server = Server::launch(root, &["server.toml", "+exec", "server.cfg"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    drive_reliable_refill(tcp, udp)?;
+    server.send("quit verification")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires an isolated stock FXServer with the temporary ban fixture"]
 fn drives_stock_lan_temporary_ban() -> Result<()> {
