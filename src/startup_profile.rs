@@ -10,8 +10,12 @@ thread_local! {
     static ACTIVE: RefCell<Option<Profile>> = const { RefCell::new(None) };
 }
 
+pub(crate) fn enabled() -> bool {
+    std::env::var("FXSERVER_STARTUP_PROFILE").as_deref() == Ok("1")
+}
+
 pub(crate) fn init() {
-    if std::env::var("FXSERVER_STARTUP_PROFILE").as_deref() == Ok("1") {
+    if enabled() {
         ACTIVE.set(Some(Profile::default()));
     }
 }

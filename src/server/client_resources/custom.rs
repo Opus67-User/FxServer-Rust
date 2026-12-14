@@ -14,7 +14,10 @@ use serde_json::{Value, json};
 
 use crate::{resources::ResourceDefinition, scripting::manifest};
 
-use super::{ARCHIVE_NAME, BLIP_RESOURCE, PISTOL_RESOURCE, SPAWN_RESOURCE, package, sha1_hex};
+use super::{
+    ARCHIVE_NAME, BLIP_RESOURCE, PISTOL_RESOURCE, SECTOR_SIZE, SPAWN_RESOURCE, rpf2_header,
+    sha1_hex,
+};
 
 mod index;
 mod packed;
@@ -283,12 +286,18 @@ fn build(
             .to_str()
             .context("invalid archive path")?
             .replace('\\', "/");
-        files.insert(
-            filename,
-            checked_read(root, &root.join(path), &mut remaining)?,
+        let file = checked_open(root, &root.join(path))?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file() && metadata.len() <= MAX_FILE_BYTES.min(remaining) as u64,
+            "invalid or oversized resource file {filename}"
         );
+        let size = metadata.len() as usize;
+        remaining -= size;
+        files.insert(filename, (file, size));
     }
-    let (archive, archive_hash) = package(files);
+    let archive = read_archive(files)?;
+    let archive_hash = sha1_hex(&archive);
     if let Some(((location, snapshot), assets)) = index.zip(snapshot).zip(index_update) {
         location.save(snapshot, assets).ok();
     }
@@ -305,6 +314,22 @@ fn build(
         },
         streams,
     ))
+}
+
+fn read_archive(files: BTreeMap<String, (fs::File, usize)>) -> Result<Bytes> {
+    let mut archive = rpf2_header(files.iter().map(|(name, (_, size))| (name.as_str(), *size)));
+    for (name, (mut file, size)) in files {
+        let offset = archive.len();
+        let end = offset + size;
+        archive.resize(end.next_multiple_of(SECTOR_SIZE), 0);
+        file.read_exact(&mut archive[offset..end])
+            .with_context(|| format!("reading archive file {name}"))?;
+        ensure!(
+            file.read(&mut [0])? == 0,
+            "archive file changed size: {name}"
+        );
+    }
+    Ok(archive.into())
 }
 
 struct RestoredStreams {
@@ -723,6 +748,27 @@ mod tests {
             bulk.headers()[axum::http::header::CONTENT_LENGTH],
             "33554432"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn archive_reads_are_exact_and_keep_sector_padding() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut files = BTreeMap::new();
+        let mut reference = BTreeMap::new();
+        for (i, size) in [0, 3, SECTOR_SIZE, SECTOR_SIZE + 1].into_iter().enumerate() {
+            let name = format!("ui/{i}.bin");
+            let data = vec![i as u8; size];
+            let path = temp.path().join(i.to_string());
+            fs::write(&path, &data)?;
+            files.insert(name.clone(), (fs::File::open(path)?, size));
+            reference.insert(name, data);
+        }
+        assert_eq!(read_archive(files)?, super::super::package(reference).0);
+        for planned in [2, 4] {
+            let file = fs::File::open(temp.path().join("1"))?;
+            assert!(read_archive(BTreeMap::from([("a".into(), (file, planned))])).is_err());
+        }
         Ok(())
     }
 

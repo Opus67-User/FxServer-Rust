@@ -696,12 +696,12 @@ impl ResourceLifecycle {
         } else {
             None
         };
-        let managed = super::managed::start(
-            self.managed.as_ref(),
-            name,
-            &resource.definition,
-            &self.registry,
-        )?;
+        let mut scripts = super::StartupScripts::new(&resource.definition);
+        let managed =
+            super::managed::start(self.managed.as_ref(), name, &mut scripts, &self.registry)?;
+        if managed.is_some() {
+            scripts.invalidate();
+        }
         ensure!(
             name != "ox_core" || !self.local_oxmysql || self.local_game,
             "Ox Core requires local game mode"
@@ -718,9 +718,12 @@ impl ResourceLifecycle {
             self.local_oxmysql,
             &self.state,
             name,
-            &resource.definition,
+            &mut scripts,
             &self.registry,
         )?;
+        if node.is_some() {
+            scripts.invalidate();
+        }
         let lua = if native_lua && node.is_none() {
             None
         } else if metadata.scripts().next().is_some()
@@ -731,7 +734,7 @@ impl ResourceLifecycle {
         {
             let lua = start_resource(
                 name,
-                &resource.definition,
+                &mut scripts,
                 Rc::clone(&self.registry),
                 Arc::clone(&self.state),
                 Rc::clone(&self.kvp_store),
@@ -866,7 +869,9 @@ impl ResourceLifecycle {
     }
 
     fn refresh(&self, config: &ServerConfig) -> Result<()> {
-        let catalog = ResourceCatalog::from_config(config)?;
+        let catalog = ResourceCatalog::refreshed(config, |name| {
+            self.registry.exact(name).map(|r| Rc::clone(&r.definition))
+        })?;
         let moved: Vec<_> = catalog
             .discovery_names()
             .filter(|name| {
