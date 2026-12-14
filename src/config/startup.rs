@@ -9,6 +9,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::de::IgnoredAny;
 
+use crate::resources::ResourceCatalog;
+
 use super::{
     ConvarMode, MAX_CLIENTS, PlayersToken, ServerConfig, SharedStartupState, StartupState,
     console_decimal,
@@ -269,7 +271,7 @@ pub(super) fn configure_with_license(
         }
     }
 
-    let files = load_files(root, &commands)?;
+    let files = load_files(config, root, &commands)?;
     let mut replay = Vec::new();
     let mut remaining = MAX_COMMANDS;
     expand(
@@ -432,7 +434,7 @@ pub(crate) fn private_convar(name: &str) -> bool {
         .any(|entry| entry.eq_ignore_ascii_case(name))
 }
 
-fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
+fn load_files(config: &ServerConfig, root: &Path, commands: &[Command]) -> Result<Files> {
     fn exec_names(commands: &[Command]) -> impl Iterator<Item = &String> {
         commands.iter().filter_map(|command| match command {
             Command::Exec(name) => Some(name),
@@ -442,6 +444,7 @@ fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
 
     let mut pending: VecDeque<_> = exec_names(commands).cloned().collect();
     let mut files = Files::new();
+    let mut catalog = None;
     let mut bytes_remaining = MAX_TOTAL_BYTES;
     while let Some(name) = pending.pop_front() {
         if files.contains_key(&name) {
@@ -451,7 +454,10 @@ fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
             files.len() < MAX_FILES,
             "too many startup configuration files"
         );
-        let file = load_file(root, &name, &mut bytes_remaining)?;
+        if name.starts_with('@') && catalog.is_none() {
+            catalog = Some(ResourceCatalog::from_config(config)?);
+        }
+        let file = load_file(root, catalog.as_ref(), &name, &mut bytes_remaining)?;
         if let Some(file) = &file {
             pending.extend(exec_names(&file.commands).cloned());
         }
@@ -460,16 +466,43 @@ fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
     Ok(files)
 }
 
-fn load_file(root: &Path, name: &str, bytes_remaining: &mut u64) -> Result<Option<ConfigFile>> {
-    if name.is_empty() || name.starts_with('@') {
+fn load_file(
+    root: &Path,
+    catalog: Option<&ResourceCatalog>,
+    name: &str,
+    bytes_remaining: &mut u64,
+) -> Result<Option<ConfigFile>> {
+    if name.is_empty() {
         return Ok(None);
     }
-    let requested = root.join(name);
+    let (requested, boundary) = if let Some(reference) = name.strip_prefix('@') {
+        let Some((resource, file)) = reference.split_once(['/', '\\']) else {
+            return Ok(None);
+        };
+        let Some(definition) = catalog.and_then(|catalog| catalog.resource(resource)) else {
+            return Ok(None);
+        };
+        let Ok(relative) = crate::scripting::manifest::relative_path(file) else {
+            return Ok(None);
+        };
+        (definition.root.join(relative), Some(&definition.root))
+    } else {
+        (root.join(name), None)
+    };
     let path = match requested.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("cannot resolve config {name}")),
     };
+    if let Some(directory) = boundary
+        && (!path.starts_with(directory)
+            || !path.is_file()
+            || path
+                .file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case(".fxap")))
+    {
+        return Ok(None);
+    }
     ensure!(path.is_file(), "not a regular configuration file: {name}");
     let limit = MAX_FILE_BYTES.min(*bytes_remaining);
     let mut bytes = Vec::new();
@@ -757,6 +790,85 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn exec_resource_cfg_replays_nested_commands_before_start() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let resources = root.path().join("custom");
+        let menu = resources.join("[scripts]/vMenu.Enhanced");
+        fs::create_dir_all(menu.join("config"))?;
+        fs::write(
+            menu.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'",
+        )?;
+        fs::write(
+            root.path().join("server.cfg"),
+            "exec \"@vMenu.Enhanced/config/configuration.cfg\"\nensure vMenu.Enhanced",
+        )?;
+        fs::write(
+            menu.join("config/configuration.cfg"),
+            "setr menu_enabled true\nexec @vMenu.Enhanced/config/permissions.cfg",
+        )?;
+        fs::write(
+            menu.join("config/permissions.cfg"),
+            "add_ace group.admin menu.use allow",
+        )?;
+        let mut config = ServerConfig {
+            resources_dir: resources,
+            ..Default::default()
+        };
+        let args = ["+exec", "server.cfg"].map(OsString::from);
+        configure(&mut config, &args, root.path())?;
+        assert_eq!(config.convars["menu_enabled"], "true");
+        assert!(matches!(config.startup_commands.as_slice(), [
+            StartupCommand::Set {mode: ConvarMode::Replicated, ..},
+            StartupCommand::Console(ace),
+            StartupCommand::Console(start)
+        ] if ace.name == "add_ace" && start.name == "ensure"));
+        fs::write(
+            menu.join("config/permissions.cfg"),
+            "exec @vMenu.Enhanced/config/./configuration.cfg",
+        )?;
+        assert!(
+            configure(&mut config, &args, root.path())
+                .unwrap_err()
+                .to_string()
+                .contains("cyclic exec")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_and_nonlocal_resource_configs_are_not_executed() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let menu = root.path().join("menu");
+        fs::create_dir(&menu)?;
+        fs::write(menu.join("fxmanifest.lua"), "game 'gta5'")?;
+        fs::write(root.path().join("outside.cfg"), "set escaped true")?;
+        fs::write(menu.join(".fxap"), "set escaped true")?;
+        let mut config = ServerConfig {
+            resources_dir: root.path().into(),
+            ..Default::default()
+        };
+        for path in [
+            "@missing/file.cfg",
+            "@menu/missing.cfg",
+            "@menu",
+            "@menu/../outside.cfg",
+            "@menu//outside.cfg",
+            "@menu/.fxap",
+        ] {
+            configure(
+                &mut config,
+                &["+exec", path].map(OsString::from),
+                root.path(),
+            )?;
+            assert!(
+                matches!(config.startup_commands.as_slice(), [StartupCommand::Notice { message, .. }] if message == &format!("No such config file: {path}"))
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
