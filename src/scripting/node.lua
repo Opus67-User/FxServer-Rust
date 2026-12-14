@@ -166,6 +166,7 @@ local function arguments(event, ...)
     return values, refs
 end
 local pending, stopped = {}, false
+local nextExport, waitingExports = 0, 0
 local new, await = promise.new, Citizen.Await
 local function waitFor(ticket)
     local result = new()
@@ -214,9 +215,26 @@ request = function(input)
             end)
         end
     elseif op == "export" then
+        if waitingExports >= 64 then error("Node pending export limit exceeded") end
         local resource = exports[key]
-        local result = resource[value](resource, incoming(args[4]))
-        if result ~= nil then return encode(result) end
+        local invoke = resource[value]
+        local ticket, ok, result
+        local yielded = Citizen.CreateThreadNow(function()
+            ok, result = pcall(invoke, resource, incoming(args[4]))
+            if not ticket or stopped then return end
+            waitingExports = waitingExports - 1
+            local encoded, reply = pcall(encode, {{returned = ticket, ok = ok}, result})
+            if not encoded then reply = encode({{returned = ticket, ok = false}}) end
+            dispatch(reply, request)
+        end)
+        if not yielded then
+            if not ok then error(result) end
+            return encode({value = result})
+        end
+        nextExport = nextExport + 1
+        waitingExports = waitingExports + 1
+        ticket = nextExport
+        return encode({ticket = ticket})
     elseif op == "callback" then
         local fn = assert(callbacks[key], "Expired Lua callback")
         local result = fn(incoming(value))

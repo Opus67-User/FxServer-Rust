@@ -215,13 +215,16 @@ async function main() {
                 if (!localOnly || active) call('emit', event, outgoing(args));
                 if (localOnly) deliver(event, '', args);
             }
+            const waitingExports = new Map();
             const resourceExports = new Proxy(register, {
                 get(target, resource) {
                     if (typeof resource !== 'string' || Object.hasOwn(target, resource)) return Reflect.get(target, resource);
                     return new Proxy({}, {
                         get: (_, key) => (...args) => {
                             if (resource === name && registeredExports.has(key)) return registeredExports.get(key)(...args);
-                            return call('export', resource, key, outgoing(args));
+                            const reply = call('export', resource, key, outgoing(args));
+                            if (!reply.ticket) return reply.value ?? null;
+                            return new Promise((resolve, reject) => waitingExports.set(reply.ticket, {resolve, reject}));
                         }
                     });
                 }
@@ -285,7 +288,7 @@ async function main() {
                     if (size && bytes.length > size) {
                         let length = 0;
                         for (let i = 1; i <= size; i++) length = length * 256 + bytes[i];
-                        if (length === bytes.length - size - 1) return bytes.slice(size + 1).buffer;
+                        if (length === bytes.length - size - 1) return Uint8Array.from(bytes.subarray(size + 1)).buffer;
                     }
                 }
                 const [value, paths] = call('unpack', toHex(bytes));
@@ -484,7 +487,12 @@ async function main() {
                 },
                 command(input) {
                     const [index, source, args, raw] = parse(input);
-                    if (typeof index === 'object' && typeof index?.event === 'string') {
+                    if (index?.returned) {
+                        const pending = waitingExports.get(index.returned);
+                        waitingExports.delete(index.returned);
+                        if (index.ok) pending?.resolve(source ?? null);
+                        else pending?.reject(Error('Resource callback failed'));
+                    } else if (typeof index === 'object' && typeof index?.event === 'string') {
                         deliver(index.event, source, incoming(args, raw));
                     } else if (typeof index === 'object' && index?.state) {
                         stateHandlers.get(index.state)(...source);
@@ -547,6 +555,7 @@ async function main() {
         context.input = input;
         return run('host.nested(input)');
     };
+    if (!library && !core && !phone) run('(' + installBuffer.toString() + ')')(bufferCodec);
     if (modules) run('(' + isolatedModules.toString() + ')()');
     if (phone) initPhone(context);
     if (!library && (discover || Object.keys(sources).length)) {
@@ -605,13 +614,21 @@ async function main() {
             }
         }, evaluate);
     }
+    let failure;
     try {
         const prepare = core && initOx(context, connection, bridge);
         if (library) await initLibrary(context, sources, run);
         else for (const [filename, source] of scripts) {
-            run(source, filename);
+            try {
+                run(source, filename);
+            } catch (error) {
+                if (core) throw error;
+                failure = ['failed', filename, String(error).split(/[\r\n]/, 1)[0].slice(0, 1024)];
+                return;
+            }
         }
         if (core) await prepare();
+        await new Promise(resolve => setImmediate(resolve));
         run('host.start()');
         for (;;) {
             if (core || library || phone) await new Promise(resolve => setImmediate(resolve));
@@ -630,9 +647,84 @@ async function main() {
             if (level === 'warn') console.error('[WARN] %s', message);
             if (level === 'info') console.error('%s', message);
         }
+        if (failure) write(JSON.stringify(failure));
     }
 }
 main();
+function bufferCodec(operation, value, encoding) {
+    if (typeof value !== 'string' || typeof encoding !== 'string') return;
+    try {
+        if (operation === 'encoding') return Buffer.isEncoding(encoding);
+        if (operation === 'length') return Buffer.byteLength(value, encoding);
+        if (operation === 'encode') return Buffer.from(value, encoding).toString('latin1');
+        if (operation === 'decode') return Buffer.from(value, 'latin1').toString(encoding);
+    } catch {}
+}
+function installBuffer(codec) {
+    function convert(operation, value, encoding) {
+        const result = codec(operation, value, encoding || 'utf8');
+        if (result === undefined) throw TypeError('Unknown buffer encoding');
+        return result;
+    }
+    class Buffer extends Uint8Array {
+        static from(data, encoding, length) {
+            if (typeof data === 'string') {
+                const raw = convert('encode', data, typeof encoding === 'string' ? encoding : 'utf8');
+                const result = new Buffer(raw.length);
+                for (let i = 0; i < raw.length; i++) result[i] = raw.charCodeAt(i);
+                return result;
+            }
+            if (data instanceof ArrayBuffer) return new Buffer(data, encoding, length);
+            if (data?.type === 'Buffer' && Array.isArray(data.data)) data = data.data;
+            if (data == null || typeof data !== 'object') throw TypeError('Expected buffer data');
+            return new Buffer(data);
+        }
+        static alloc(size, fill = 0, encoding) {
+            const result = Buffer.allocUnsafe(size);
+            if (typeof fill === 'number') return result.fill(fill);
+            const bytes = Buffer.from(fill, encoding);
+            if (!bytes.length) return result;
+            for (let i = 0; i < result.length; i++) result[i] = bytes[i % bytes.length];
+            return result;
+        }
+        static allocUnsafe(size) {
+            if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) throw RangeError('Invalid buffer size');
+            return new Buffer(size);
+        }
+        static isBuffer(value) { return value instanceof Buffer; }
+        static isEncoding(encoding) { return codec('encoding', '', encoding) === true; }
+        static byteLength(value, encoding) {
+            if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value.byteLength;
+            return convert('length', value, encoding);
+        }
+        static concat(list, length = list.reduce((size, item) => size + item.length, 0)) {
+            const result = Buffer.allocUnsafe(length);
+            let offset = 0;
+            for (const item of list) {
+                if (!(item instanceof Uint8Array)) throw TypeError('Expected a byte array');
+                if (offset >= length) break;
+                result.set(item.subarray(0, length - offset), offset);
+                offset += item.length;
+            }
+            return result;
+        }
+        slice(start, end) { return this.subarray(start, end); }
+        equals(other) { return this.length === other.length && this.every((v, i) => v === other[i]); }
+        toJSON() { return {type: 'Buffer', data: Array.from(this)}; }
+        toString(encoding = 'utf8', start = 0, end = this.length) {
+            let raw = '';
+            const stop = Math.min(this.length, Math.max(0, end));
+            for (let i = Math.max(0, start); i < stop; i += 8192) {
+                raw += String.fromCharCode(...this.subarray(i, Math.min(i + 8192, stop)));
+            }
+            return convert('decode', raw, encoding);
+        }
+    }
+    const builtin = globalThis.require;
+    const buffer = { Buffer };
+    globalThis.Buffer = Buffer;
+    globalThis.require = id => id === 'buffer' || id === 'node:buffer' ? buffer : builtin(id);
+}
 function isolatedModules() {
     const original = require;
     function denied() {
@@ -668,23 +760,13 @@ function isolatedModules() {
             return list.length !== 0;
         }
     }
-    class Buffer extends Uint8Array {
-        static from(data, encoding = 'utf8') {
-            if (typeof data !== 'string') return new Buffer(data);
-            if (!/^utf-?8$/i.test(encoding)) return denied();
-            return new Buffer([...unescape(encodeURIComponent(data))].map(c => c.charCodeAt(0)));
-        }
-        static alloc(size, fill = 0) { return new Buffer(size).fill(fill); }
-        static allocUnsafe(size) { return new Buffer(size); }
-        static isBuffer(value) { return value instanceof Buffer; }
-    }
     const process = Object.freeze({
         env: Object.freeze(Object.create(null)),
         nextTick: (fn, ...args) => Promise.resolve().then(() => fn(...args))
     });
     const modules = new Map(Object.entries({
         perf_hooks: { performance: { now: host.now } },
-        process, buffer: { Buffer }, events: Object.assign(EventEmitter, { EventEmitter }),
+        process, events: Object.assign(EventEmitter, { EventEmitter }),
         timers: { setTimeout, clearTimeout, setInterval, clearInterval },
         net: { connect: denied, createConnection: denied },
         tls: { connect: denied, createSecureContext: denied },
@@ -702,7 +784,7 @@ function isolatedModules() {
         }
     }));
     Object.assign(globalThis, {
-        process, Buffer, URLSearchParams: denied,
+        process, URLSearchParams: denied,
         require(id) {
             const module = modules.get(id.replace(/^node:/, ''));
             return module || original(id);

@@ -26,7 +26,7 @@ let pending = 0;
 let sequence = 0;
 let connected = false;
 
-function start(source, connection) {
+function start(source, connection, resource, filename) {
     let settings;
     try {
         settings = localDatabase(connection);
@@ -65,14 +65,14 @@ function start(source, connection) {
             throw Error('Unsupported driver dependency');
         },
         exports: (name, fn) => api.set(name, fn),
-        GetCurrentResourceName: () => 'oxmysql',
+        GetCurrentResourceName: () => resource,
         GetConvar: (key, fallback) => key === 'mysql_connection_string' ? 'mysql://127.0.0.1/local' : fallback,
         GetConvarInt: (key, fallback) => key === 'mysql_versioncheck' ? 0 : fallback,
         RegisterCommand: quiet, ScheduleResourceTick: quiet, TriggerEvent: quiet, on: quiet, onNet: quiet,
         console: { log: status, warn: quiet, error: quiet }
     }, { codeGeneration: { strings: false, wasm: false } });
     context.global = context;
-    vm.runInContext(source, context, { filename: 'oxmysql/dist/build.js', timeout: 500 });
+    vm.runInContext(source, context, { filename, timeout: 500 });
     const driver = context.require_promise();
     const createPool = driver.createPool;
     driver.createPool = options => createPool({

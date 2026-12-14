@@ -1285,6 +1285,107 @@ fn drives_replicated_convar_comparison_peer() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_database_exports_and_network_events_survive_resource_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind = '127.0.0.1:0'\nlocal_game = true\nnode_executable = {node}\nlocal_oxmysql = true\n"
+        ),
+    )?;
+    let owner = root.join("resources/framework");
+    let consumer = root.join("resources/consumer");
+    fs::create_dir_all(owner.join("lib/oxmysql"))?;
+    fs::create_dir_all(&consumer)?;
+    let manifest = "fx_version 'cerulean'\ngame 'gta5'\n";
+    fs::write(
+        owner.join("fxmanifest.lua"),
+        format!("{manifest}server_scripts {{'helper.js','lib/oxmysql/build.js','server.lua'}}"),
+    )?;
+    fs::write(
+        owner.join("lib/oxmysql/build.js"),
+        r#"
+        function require_promise() { return {createPool() {}}; }
+        if (GetCurrentResourceName() !== 'framework') throw Error('driver owner');
+        if (GetConvar('mysql_connection_string', '') !== 'mysql://127.0.0.1/local') throw Error('driver convar');
+        for (const method of ['query', 'single', 'scalar', 'insert', 'update', 'prepare',
+                              'rawExecute', 'transaction', 'execute', 'fetch']) {
+            exports(method + '_async', async (query, params, caller) => {
+                if (caller !== 'consumer' || query !== 'SELECT ?') throw Error('wrong caller');
+                return params[0];
+            });
+        }
+        exports('startTransaction', () => {});
+        exports('awaitConnection', () => {});
+        exports('isReady', () => true);
+        "#,
+    )?;
+    fs::write(
+        owner.join("helper.js"),
+        r#"
+        if (typeof process !== 'undefined') throw Error('unexpected driver access');
+        const {Buffer} = require('node:buffer');
+        if (Buffer !== global.Buffer || require('buffer').Buffer !== Buffer) throw Error('buffer aliases');
+        exports('label', value => Buffer.from(value, 'hex').toString('utf8'));
+        "#,
+    )?;
+    fs::write(
+        owner.join("server.lua"),
+        "exports('add', function(value) return value + 1 end)\nprint('FRAMEWORK_READY')",
+    )?;
+    fs::write(
+        consumer.join("fxmanifest.lua"),
+        format!("{manifest}server_script 'consumer.js'"),
+    )?;
+    fs::write(
+        consumer.join("consumer.js"),
+        r#"
+        onNet('database:request', async (value, label) => {
+            const player = Number(global.source);
+            const result = exports.framework.add(value);
+            const text = exports.framework.label(label);
+            const answer = await exports.framework.scalar_async('SELECT ?', [result]);
+            exports.framework.scalar('SELECT ?', [answer], row => {
+                emitNet('database:reply', player, row, text);
+            });
+        });
+        "#,
+    )?;
+    let mut server = Server::launch_with_env(
+        root,
+        &["server.toml", "+ensure", "framework", "+ensure", "consumer"],
+        &[("FXSERVER_OXMYSQL_URL", "mysql://fixture@127.0.0.1/fixture")],
+    )?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut peer = PlayerPeer::connect(tcp, udp, 424242)?;
+    for value in [41, 42] {
+        if value == 42 {
+            server.send("restart framework")?;
+            server.wait_for_count(root, "FRAMEWORK_READY", 2)?;
+        }
+        let name = b"database:request\0";
+        let mut packet = rage_hash("msgServerEvent").to_le_bytes().to_vec();
+        packet.extend_from_slice(&u16::try_from(name.len())?.to_le_bytes());
+        packet.extend_from_slice(name);
+        packet.extend(rmp_serde::to_vec(&(value, "c3a172"))?);
+        peer.host
+            .peer_mut(peer.peer)
+            .send(0, &Packet::reliable(packet))?;
+        peer.host.flush();
+        let result: (i32, String) = peer.wait_player_event(b"database:reply\0", |_| true)?;
+        assert_eq!(result, (value + 1, "ár".into()));
+    }
+    server.send("quit verification")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
 fn gates_commands_from_an_admitted_peer_on_the_secondary_udp_endpoint() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
