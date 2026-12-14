@@ -341,12 +341,15 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
         print("PANEL|buffer|raw")
     "#,
     )?;
+    let http = TcpListener::bind("127.0.0.1:0")?;
+    let server_address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     fs::write(
         root.join("server.toml"),
-        "bind = '127.0.0.1:0'\nlocal_game = true\nsystem_resources_dir = 'system_resources'\n\
-         start_resources = ['monitor', 'probe']\n",
+        format!(
+            "bind = '{server_address}'\nlocal_game = true\nsystem_resources_dir = 'system_resources'\n\
+         start_resources = ['monitor', 'probe']\n"
+        ),
     )?;
-    let http = TcpListener::bind("127.0.0.1:0")?;
     http.set_nonblocking(true)?;
     let address = http.local_addr()?.to_string();
     let (mut server, mut input) = launch_with_args(
@@ -365,7 +368,7 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     )?;
     let log_file = root.join("server.log");
     let log = wait_for_log(&mut server, &log_file, |log| {
-        log.contains("PANEL|buffer|raw") && log.contains("connect 127.0.0.1:")
+        log.contains("PANEL|buffer|raw") && log.contains("READY TO JOIN")
     })?;
     assert!(log.contains("[        script:probe] \x1b[0mPANEL|probe"));
     assert!(log.contains("\x1b[32mREADY TO JOIN"));
@@ -374,12 +377,11 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     assert!(!log.contains("HTTP status listening") && !log.contains("UDP discovery listening"));
     assert!(log.contains("[           resources] \x1b[0mStarted resource probe"));
     assert!(log.contains("\x1b[32mPANEL|color\tacross arguments\x1b[0m\n"));
-    let server_address = log
-        .split_once("\x1b[32mconnect ")
-        .and_then(|(_, tail)| tail.split_once('\x1b'))
-        .context("missing FiveM connect command")?
-        .0
-        .parse::<SocketAddr>()?;
+    assert!(!log.contains("On this PC") && !log.contains("connect 127.0.0.1:"));
+    assert!(
+        log.lines()
+            .any(|line| line.contains("[       fxserver-rust] ") && line.contains("READY TO JOIN"))
+    );
     intercom_request(
         &http,
         "monitor",

@@ -135,17 +135,10 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         .first()
         .map(TcpListener::local_addr)
         .transpose()?;
-    let join_address = match (primary_tcp, endpoints.udp.as_slice()) {
-        (Some(tcp), [udp])
-            if sessions.is_some()
-                && crate::console::styled()
-                && endpoints.tcp.len() == 1
-                && tcp == udp.local_addr()? =>
-        {
-            Some(tcp)
-        }
-        _ => None,
-    };
+    let show_banner = sessions.is_some()
+        && crate::console::styled()
+        && endpoints.tcp.len() == 1
+        && matches!(endpoints.udp.as_slice(), [udp] if Some(udp.local_addr()?) == primary_tcp);
     if config.escrow.is_none()
         && let Some((registration, address)) =
             registration::Registration::configured().zip(primary_tcp)
@@ -196,7 +189,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         };
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
-            if join_address.is_none() {
+            if !show_banner {
                 crate::console::info!(
                     "{}HTTP status listening on http://{address} ({} resources discovered)",
                     if crate::console::styled() {
@@ -227,7 +220,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             });
         }
     }
-    if join_address.is_none() {
+    if !show_banner {
         for socket in &endpoints.udp {
             crate::console::info!(
                 "{}UDP discovery listening on {}",
@@ -263,8 +256,8 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                         .with_convars(state)
                         .with_commands(command_tx, output_rx)
                         .run_many(endpoints.udp, discovery, game_shutdown, move || {
-                            if let Some(address) = join_address {
-                                crate::console::game_ready(address, started, slots);
+                            if show_banner {
+                                crate::console::game_ready(started, slots);
                             }
                         })
                         .await
