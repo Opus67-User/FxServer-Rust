@@ -155,7 +155,7 @@ impl Events {
             return;
         }
         if let Err(error) = self.dispatch(&event.name, &event.payload, Some(event.source), None) {
-            eprintln!("could not dispatch a client resource event: {error:#}");
+            crate::console::error!("could not dispatch a client resource event: {error:#}");
         }
     }
 
@@ -209,7 +209,7 @@ impl Events {
     pub(in crate::scripting) fn trigger_joining(&self, source: u16, previous: u32) {
         match rmp_serde::to_vec(&(previous.to_string(),)) {
             Ok(payload) => self.trigger_player_event(b"playerJoining", &payload, source.into()),
-            Err(error) => eprintln!("could not serialize playerJoining: {error:#}"),
+            Err(error) => crate::console::error!("could not serialize playerJoining: {error:#}"),
         }
     }
 
@@ -251,7 +251,7 @@ impl Events {
         if let Err(error) = self.dispatch_with(event, true, None, |route| {
             route.deliver_internal(event, payload, source)
         }) {
-            eprintln!("could not dispatch a player event: {error:#}");
+            crate::console::error!("could not dispatch a player event: {error:#}");
         }
     }
 
@@ -259,7 +259,7 @@ impl Events {
         match self.trigger(name, arguments) {
             Ok(allowed) => allowed,
             Err(error) => {
-                eprintln!("could not dispatch a game event: {error:#}");
+                crate::console::error!("could not dispatch a game event: {error:#}");
                 false
             }
         }
@@ -324,7 +324,7 @@ impl Events {
                     continue;
                 }
                 if let Err(error) = deliver(entry) {
-                    eprintln!(
+                    crate::console::error!(
                         "resource {:?} could not deliver an event: {error:#}",
                         entry.resource
                     );
@@ -586,7 +586,7 @@ pub(super) fn register(
     let latent = lua.create_function(
         move |_, (event, target, payload, length, bps): (Value, Value, Value, Value, Value)| {
             if !StartupState::read(&state).latent_events_enabled() {
-                eprintln!("TRIGGER_LATENT_CLIENT_EVENT_INTERNAL requires setr sv_enableNetEventReassembly true");
+                crate::console::error!("TRIGGER_LATENT_CLIENT_EVENT_INTERNAL requires setr sv_enableNetEventReassembly true");
                 return Ok(Value::Integer(VOID_RESULT_SENTINEL));
             }
             let name = text(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
@@ -634,7 +634,11 @@ pub(super) fn register(
             .is_some_and(|budget| budget.0.get() != 0)
             && let Err(error) = scheduler::run_immediate(lua, handler)
         {
-            eprintln!("resource {resource:?} local event handler failed: {error:#}");
+            crate::console::line(
+                &format!("script:{resource}"),
+                format_args!("resource {resource:?} local event handler failed: {error:#}"),
+                true,
+            );
         }
         Ok(())
     })?;

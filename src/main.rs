@@ -4,6 +4,7 @@
 ))]
 mod components;
 mod config;
+mod console;
 mod escrow;
 mod hash;
 mod metrics;
@@ -53,6 +54,7 @@ fn main() -> Result<()> {
     if let [flag, tail @ ..] = args.as_slice()
         && flag == "--cfx-escrow"
     {
+        console::init(false);
         let config = escrow::configure(tail)?;
         return run(config, None);
     }

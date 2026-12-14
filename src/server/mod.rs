@@ -178,8 +178,13 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         .layer(axum::Extension(incoming));
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
-            println!(
-                "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
+            crate::console::info!(
+                "{}HTTP status listening on http://{address} ({} resources discovered)",
+                if crate::console::styled() {
+                    ""
+                } else {
+                    "FxServer-Rust "
+                },
                 catalog.names().count()
             );
             let listener = peer_blocks.listener(listener, state.clone());
@@ -197,8 +202,13 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         }
     }
     for socket in &endpoints.udp {
-        println!(
-            "FxServer-Rust UDP discovery listening on {}",
+        crate::console::info!(
+            "{}UDP discovery listening on {}",
+            if crate::console::styled() {
+                ""
+            } else {
+                "FxServer-Rust "
+            },
             socket.local_addr()?
         );
     }
@@ -260,7 +270,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         }
     };
     if let Some(reason) = reason {
-        println!("-> Quitting: {reason}");
+        crate::console::info!("-> Quitting: {reason}");
         shutdown.send_replace(Some(reason));
         let transport_result = loop {
             tokio::select! {

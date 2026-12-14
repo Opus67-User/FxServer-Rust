@@ -43,7 +43,7 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
     for (index, (_, name, _, warning)) in BINDINGS.iter().copied().enumerate() {
         let dispatch = lua.create_function(move |_, ()| {
             if !WARNED[index].swap(true, Ordering::Relaxed) {
-                eprintln!("Warning: [natives] {warning}");
+                crate::console::error!("Warning: [natives] {warning}");
             }
             Ok(0)
         })?;

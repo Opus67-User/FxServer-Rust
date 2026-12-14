@@ -44,7 +44,7 @@ fn system(name: &str) -> Result<Command> {
 }
 
 fn download(url: &str, path: &Path) -> Result<()> {
-    println!("Downloading {url}");
+    crate::console::info!("Downloading {url}");
     let status = system("curl.exe")?
         .args([
             "-q",
@@ -123,7 +123,9 @@ fn ensure_wmic(wmic: &Path) -> Result<()> {
              -Verb RunAs -WindowStyle Hidden -Wait -PassThru\n\
          exit $process.ExitCode"
     ));
-    println!("WMIC is missing. Windows may ask for administrator approval to install it.");
+    crate::console::info!(
+        "WMIC is missing. Windows may ask for administrator approval to install it."
+    );
     let status = system("WindowsPowerShell/v1.0/powershell.exe")?
         .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &elevate])
         .status()
@@ -133,7 +135,7 @@ fn ensure_wmic(wmic: &Path) -> Result<()> {
         wmic.is_file(),
         "WMIC executable is still missing after installation"
     );
-    println!("WMIC is installed.");
+    crate::console::info!("WMIC is installed.");
     Ok(())
 }
 
@@ -451,7 +453,9 @@ fn install_host(binary: &[u8], runtime: &Path, name: &str) -> Result<()> {
 pub(crate) fn escrow(root: &Path, binary: &[u8]) -> Result<()> {
     let runtime = root.join("escrowRuntime");
     if !runtime.try_exists()? {
-        println!("Preparing verified Cfx 38781 components for the Rust Asset Escrow host.");
+        crate::console::info!(
+            "Preparing verified Cfx 38781 components for the Rust Asset Escrow host."
+        );
         let archive = tempfile::tempdir_in(root)?;
         unpack(ARCHIVE_URL, ARCHIVE_HASH, archive.path())?;
         let stage = tempfile::tempdir_in(root)?;
@@ -482,7 +486,7 @@ pub(crate) fn dashboard(root: &Path, binary: &[u8], port: u16, auto_wmic: bool) 
     let runtime = root.join("txRuntime");
     let host = runtime.join("txAdmin.exe");
     if !runtime.try_exists()? {
-        println!(
+        crate::console::info!(
             "Installing the official FXServer 38781 runtime for the txAdmin dashboard in txRuntime. The game server runs on Rust."
         );
         let stage = tempfile::tempdir_in(root)?;
@@ -511,11 +515,11 @@ pub(crate) fn dashboard(root: &Path, binary: &[u8], port: u16, auto_wmic: bool) 
         install(&config, &serde_json::to_vec_pretty(&settings)?)?;
     }
     if auto_wmic && let Err(error) = prepare_wmic() {
-        println!(
+        crate::console::info!(
             "WMIC setup did not complete. Starting txAdmin with limited process statistics. {error:#}"
         );
     }
-    println!("Open http://127.0.0.1:{port} to set up txAdmin.");
+    crate::console::info!("Open http://127.0.0.1:{port} to set up txAdmin.");
     let status = Command::new(host)
         .current_dir(runtime)
         .env_remove("CFX_BENCH_LICENSE_KEY")

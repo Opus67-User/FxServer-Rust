@@ -1,3 +1,7 @@
+mod console {
+    pub(crate) use std::println as info;
+}
+
 #[path = "../portable/setup.rs"]
 mod setup;
 

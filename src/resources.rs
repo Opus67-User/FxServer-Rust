@@ -192,7 +192,7 @@ impl ResourceCatalog {
                 }
                 if name.starts_with('[') && name.ends_with(']') {
                     if find_manifest(&path)?.is_some() {
-                        eprintln!("resource category {name:?} contains a manifest");
+                        crate::console::error!("resource category {name:?} contains a manifest");
                         if let Some(messages) = &mut messages {
                             messages.push(ScanMessage {
                                 kind: "warning",
@@ -216,7 +216,7 @@ impl ResourceCatalog {
                         entry.insert(path.clone());
                     }
                     Entry::Occupied(entry) => {
-                        eprintln!(
+                        crate::console::error!(
                             "duplicate resource name {:?}: keeping {}, ignoring {}",
                             name,
                             entry.get().display(),
@@ -279,7 +279,11 @@ impl ResourceCatalog {
                     }
                     Err(error) => {
                         order.remove(&name);
-                        eprintln!("resource {name:?} failed to load: {error:#}");
+                        crate::console::line(
+                            &format!("script:{name}"),
+                            format_args!("resource {name:?} failed to load: {error:#}"),
+                            true,
+                        );
                         if let Some(messages) = &mut messages {
                             let detail = format!("{error:#}");
                             messages.push(ScanMessage {
