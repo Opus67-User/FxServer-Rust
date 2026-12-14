@@ -11,6 +11,12 @@
 | [Mumble](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/local-mumble-voice.md) | Both clients negotiated UDP. Synthetic audio decoded over UDP and TLS. Live spatial playback remains unverified. |
 | [Server access](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/server-audit-comparisons.md) | Local gameplay only. Public listing and internet play are pending. |
 
+## Lua HTTP request headers
+
+The Windows [38781 HTTP/1.1 capture](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#resource-scoped-http-handlers) recorded four spellings of a request header. The Rust [Lua handler](../tests/fixtures/resource-http/probe.lua) matched all four recorded cases on a single pipelined connection. Each reply kept `Content-Type` and the supplied spelling of `X-MixTest`, `X-MIXTEST`, `x-mixtest` or `x-MixTEST`. Run `cargo test --locked --test native_startup serves_resource_http_through_the_script_vm` to repeat the Rust check.
+
+Hyper normalizes field names. The HTTP/1 listener tracks the spelling separately for each connection. Only fields and values accepted by Hyper reach Lua. If the spelling tracker loses alignment or exceeds its 512 KiB buffer limit, the connection falls back to normalized names. HTTP/2 keeps its lowercase names. Fragmented bodies, chunk extensions, trailers and repeated fields have Rust unit coverage in `cargo test --locked server::resource_http`. Those cases still lack a stock comparison.
+
 ## Local checks
 
 ```sh

@@ -22,7 +22,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 ## Tools and services
 
-- [ ] Preserve HTTP/1.1 header case and compare Cfx relay URLs. Test metrics through a remote proxy, cooldown and recovery.
+- [ ] Compare Cfx relay URLs. Test metrics through a remote proxy, cooldown and recovery.
 - [ ] Compare watchdog termination, profiler frame timings and allocation counters on Windows.
 - [ ] Add RedM manifest and session support, RDR3 replication and mount state.
 - [ ] Verify Tebex ownership, authenticated player tokens, listing privacy and temporary bans with authorized accounts.

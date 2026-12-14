@@ -8,6 +8,17 @@ local function hex(value)
 end
 
 SetHttpHandler(function(request, response)
+    if request.path == '/case' then
+        local names = {}
+        for key, value in pairs(request.headers) do
+            if key:lower() == 'x-mixtest' or key:lower() == 'content-type' then
+                names[#names + 1] = key .. '=' .. value
+            end
+        end
+        table.sort(names)
+        response.send(table.concat(names, '|'))
+        return
+    end
     if request.path == '/callback-registration' then
         request.setDataHandler(function(body)
             request.setCancelHandler(function() end)

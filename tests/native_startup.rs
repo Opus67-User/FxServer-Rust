@@ -1921,6 +1921,30 @@ fn serves_resource_http_through_the_script_vm() -> Result<()> {
             .spawn()?,
     );
     let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let variants = ["X-MixTest", "X-MIXTEST", "x-mixtest", "x-MixTEST"];
+    for (index, key) in variants.iter().enumerate() {
+        let connection = if index == variants.len() - 1 {
+            "close"
+        } else {
+            "keep-alive"
+        };
+        write!(
+            stream,
+            "GET /http_fixture/case HTTP/1.1\r\nHost: localhost\r\nConnection: {connection}\r\nContent-Type: text/plain\r\n{key}: v\r\n\r\n"
+        )?;
+    }
+    let mut replies = String::new();
+    stream.read_to_string(&mut replies)?;
+    assert_eq!(replies.matches("HTTP/1.1 200 OK").count(), variants.len());
+    let mut replies = replies.as_str();
+    for key in variants {
+        replies = replies
+            .split_once(&format!("Content-Type=text/plain|{key}=v"))
+            .context("missing original HTTP/1.1 header spelling")?
+            .1;
+    }
     let (status, body) = request_http(
         address,
         "GET",
