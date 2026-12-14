@@ -4,7 +4,7 @@
 
 ## Portable Windows preview
 
-Place Preview 12's single `FXServer.exe` in a new private writable folder
+Place Preview 13's single `FXServer.exe` in a new private writable folder
 on Windows 11 x64. Double-click it for txAdmin. Setup creates editable
 files alongside it and downloads verified dependencies on first use.
 Keep the generated folders for future launches. Run one mode at a time.
@@ -17,6 +17,26 @@ and any database configuration private. Only run trusted resources.
 | `FXServer.exe +exec server.cfg` | Uses server.cfg and resources in the current directory. |
 | `FXServer.exe` | Opens dashboard setup on http://127.0.0.1:40120. |
 | `FXServer.exe +set txAdminPort 40121` | Uses a different loopback dashboard port. |
+
+### Console channels
+
+The interactive terminal and the txAdmin game process label each line.
+The label uses a 20-character field and a stable channel color following
+the Windows 38781 console layout. Long labels show their first 20 characters.
+
+```text
+[       script:garage] Ready
+[           resources] Started resource garage
+[     script:dispatch] Dispatch online
+[       fxserver-rust] HTTP status listening on http://127.0.0.1:30120 (2 resources discovered)
+```
+
+Lua `print` and Node console messages support `^0` through `^9` colors.
+Use `^7` to reset. Set the `NO_COLOR` environment variable before launching
+to keep the labels without ANSI colors. Redirected standalone output,
+Lua console listeners and `GetConsoleBuffer()` retain their raw messages.
+The dashboard's own messages and external runtime diagnostics may use
+their own formatting.
 
 ### Load configuration from a resource
 

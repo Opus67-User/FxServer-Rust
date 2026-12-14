@@ -134,7 +134,7 @@ pub(super) fn start(
     let dependencies = dependency_directory(config, name, &definition.root)?;
     let (host, log) = Host::launch(&config.host, image, name, dependencies)?;
     for line in log.lines() {
-        println!("[script:{name}] {line}");
+        crate::console::managed(name, line);
     }
     Ok(Some(host))
 }

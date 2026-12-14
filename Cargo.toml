@@ -46,7 +46,7 @@ tower-service = "0.3"
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Performance", "Win32_System_LibraryLoader"] }
 
 [build-dependencies]
 cc = "1"

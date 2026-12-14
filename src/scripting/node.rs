@@ -11,10 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{
-    ResourceDefinition, ScriptResources, natives::console_output::terminal_text, read_source,
-    resolve_file, startup_script_paths,
-};
+use super::{ResourceDefinition, ScriptResources, read_source, resolve_file, startup_script_paths};
 
 use crate::{
     config::{SharedStartupState, StartupState},
@@ -41,7 +38,7 @@ struct Pipe {
     deadline: Cell<Instant>,
     requests: Cell<usize>,
     modules: Option<ModuleTree>,
-    color_console: bool,
+    resource: String,
 }
 
 const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -461,7 +458,7 @@ pub(super) fn start(
             deadline: Cell::new(Instant::now()),
             requests: Cell::new(0),
             modules: module_tree,
-            color_console: resources.txadmin.is_some(),
+            resource: name.to_owned(),
         }),
         after_lua: core || library,
         initial: Some(input),
@@ -637,14 +634,26 @@ impl Pipe {
 
     fn print_messages(&self, entries: &serde_json::Value) {
         if let Some(messages) = entries.as_array() {
+            let channel = format!("script:{}", self.resource);
             for entry in messages {
                 if let Some(message) = entry[1].as_str() {
-                    let text = terminal_text(message.as_bytes(), self.color_console);
-                    let message = String::from_utf8_lossy(&text);
+                    let message = if crate::console::styled() {
+                        message
+                            .strip_prefix(&format!("[{}] ", self.resource))
+                            .unwrap_or(message)
+                    } else {
+                        message
+                    };
                     match entry[0].as_str() {
-                        Some("info") => println!("{message}"),
-                        Some("warn") => eprintln!("[WARN] {message}"),
-                        Some("error") => eprintln!("[ERROR] {message}"),
+                        Some("info") => {
+                            crate::console::line(&channel, format_args!("{message}"), false)
+                        }
+                        Some("warn") => {
+                            crate::console::line(&channel, format_args!("[WARN] {message}"), true)
+                        }
+                        Some("error") => {
+                            crate::console::line(&channel, format_args!("[ERROR] {message}"), true)
+                        }
                         _ => {}
                     }
                 }
@@ -767,7 +776,7 @@ impl Drop for Host {
             && let Some(_owner) = settle.weak_lua().try_upgrade()
             && let Err(error) = settle.call::<()>(())
         {
-            eprintln!("Could not cancel pending Node exports: {error:#}");
+            crate::console::error!("Could not cancel pending Node exports: {error:#}");
         }
         if self.pipe.input.try_send(Vec::new()).is_ok() {
             let deadline = Instant::now() + Duration::from_millis(250);

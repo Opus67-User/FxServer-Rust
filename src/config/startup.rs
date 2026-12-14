@@ -81,10 +81,10 @@ impl StartupCommand {
                 if state.convar(name.as_bytes()).is_some() || early_convar(name) {
                     state.update_convar(name.as_bytes(), value.as_bytes(), ConvarMode::Plain);
                 } else {
-                    eprintln!("No such command {name}.");
+                    crate::console::error!("No such command {name}.");
                 }
             }
-            Self::Notice { message, .. } => eprintln!("{message}"),
+            Self::Notice { message, .. } => crate::console::error!("{message}"),
         }
         None
     }
@@ -324,7 +324,9 @@ pub(super) fn configure_with_license(
             .chain(&mut config.udp_endpoints)
         {
             if address.ip().is_unspecified() {
-                eprintln!("Portable preview limits wildcard endpoint {address} to loopback");
+                crate::console::error!(
+                    "Portable preview limits wildcard endpoint {address} to loopback"
+                );
                 address.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
             }
         }
@@ -355,7 +357,7 @@ fn early_pass(
                     if let Some(file) = &files[name] {
                         blocks.push_back(&file.commands);
                     } else if !name.starts_with('@') {
-                        eprintln!("No such config file: {name}");
+                        crate::console::error!("No such config file: {name}");
                     }
                 }
                 Command::Action(StartupCommand::Set { name, value, mode }) => {
@@ -379,7 +381,7 @@ fn early_pass(
                     message,
                     early: true,
                 }) => {
-                    eprintln!("{message}");
+                    crate::console::error!("{message}");
                 }
                 _ => {}
             }

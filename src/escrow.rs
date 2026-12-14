@@ -60,7 +60,7 @@ pub(crate) fn configure_game(
             config.escrow_lua_resources.is_empty(),
             "Trusted Escrow Lua requires sv_licenseKey in the active txAdmin profile CFG"
         );
-        eprintln!(
+        crate::console::error!(
             "txAdmin: no sv_licenseKey in the active CFG. Starting local development mode without Asset Escrow."
         );
         return Ok(config);
@@ -150,9 +150,13 @@ fn authenticate(
             }),
         "unexpected Cfx server metadata"
     );
-    eprintln!(
-        "Windows {} Cfx license authentication succeeded. Rust owns the game transport.",
-        String::from_utf8_lossy(&ready)
+    crate::console::line(
+        crate::console::SERVER,
+        format_args!(
+            "Windows {} Cfx license authentication succeeded. Rust owns the game transport.",
+            String::from_utf8_lossy(&ready)
+        ),
+        !crate::console::styled(),
     );
     Ok(vars)
 }
@@ -391,7 +395,7 @@ impl Service {
                 .insert(name.into(), source.into());
         }
         if source != name {
-            eprintln!("Cfx maps resource {source:?} to client mount {name:?}");
+            crate::console::error!("Cfx maps resource {source:?} to client mount {name:?}");
         }
         Ok(Asset {
             name: name.to_owned(),
@@ -564,7 +568,7 @@ impl Drop for Asset {
             .process
             .request(json!({"op":"stop","name":self.name}));
         if !matches!(result, Ok((Value::Bool(true), _))) {
-            eprintln!("Cfx could not stop protected resource {:?}", self.name);
+            crate::console::error!("Cfx could not stop protected resource {:?}", self.name);
         }
     }
 }

@@ -1481,7 +1481,7 @@ fn register_vehicle_light_queries(
 fn deprecated_tail_rotor_health(entity: ScriptEntity) -> f32 {
     static WARNING: Once = Once::new();
     WARNING.call_once(|| {
-        eprintln!("Warning: [natives] GET_HELI_TAIL_ROTOR_HEALTH is deprecated because there is no tail motor. Use GET_HELI_REAR_ROTOR_HEALTH instead.");
+        crate::console::error!("Warning: [natives] GET_HELI_TAIL_ROTOR_HEALTH is deprecated because there is no tail motor. Use GET_HELI_REAR_ROTOR_HEALTH instead.");
     });
     entity.health.heli.rear_rotor as f32
 }
