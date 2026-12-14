@@ -6,16 +6,39 @@ using System.Security;
 using System.Security.Permissions;
 using System.Text;
 using CitizenFX.Core;
+using CitizenFX.Core.Native;
+
+public sealed class Convars : MarshalByRefObject, IConvars
+{
+    private readonly BinaryReader input;
+    private readonly int thread = Environment.CurrentManagedThreadId;
+
+    public Convars(BinaryReader reader) { input = reader; }
+    public override object InitializeLifetimeService() { return null; }
+    public byte[] Read(string kind, string name)
+    {
+        if (Environment.CurrentManagedThreadId != thread)
+            throw new InvalidOperationException("Convar lookup outside managed script tick");
+        if (name == null || name.Length > 16384) return null;
+        Console.WriteLine("CONVAR " + kind + " " + Convert.ToBase64String(Encoding.UTF8.GetBytes(name)));
+        int size = input.ReadInt32();
+        if (size == -1) return null;
+        if (size < 0 || size > 1024 * 1024) throw new InvalidDataException("Invalid convar length");
+        var data = input.ReadBytes(size);
+        if (data.Length != size) throw new EndOfStreamException();
+        return data;
+    }
+}
 
 public sealed class Runner : MarshalByRefObject
 {
     private readonly List<BaseScript> scripts = new List<BaseScript>();
 
-    public string Start(byte[] image, string name)
+    public string Start(byte[] image, string name, IConvars convars)
     {
         if (AppDomain.CurrentDomain.IsFullyTrusted)
             throw new SecurityException("Expected restricted resource domain");
-        CitizenFX.Core.Native.API.Initialize(name);
+        API.Initialize(name, convars);
         var assembly = Assembly.Load(image);
         bool classic = false;
         foreach (var reference in assembly.GetReferencedAssemblies())
@@ -86,7 +109,8 @@ internal static class Host
             grants.AddPermission(new SecurityPermission(SecurityPermissionFlag.Execution));
             var domain = AppDomain.CreateDomain("Resource", null, setup, grants);
             var runner = (Runner)domain.CreateInstanceAndUnwrap(typeof(Runner).Assembly.FullName, typeof(Runner).FullName);
-            Console.WriteLine(runner.Start(image, args.Length > 0 ? args[0] : ""));
+            var convars = new Convars(input);
+            Console.WriteLine(runner.Start(image, args.Length > 0 ? args[0] : "", convars));
             for (;;)
             {
                 int operation = input.BaseStream.ReadByte();
@@ -103,6 +127,7 @@ internal static class Host
                 else throw new InvalidDataException("Invalid managed operation");
             }
             GC.KeepAlive(runner);
+            GC.KeepAlive(convars);
             return 0;
         }
         catch (Exception error)

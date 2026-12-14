@@ -450,6 +450,29 @@ impl PlayerPeer {
         }
     }
 
+    fn poll_player_event<R: serde::de::DeserializeOwned>(
+        &mut self,
+        event: &[u8],
+    ) -> Result<Option<R>> {
+        while let Some(packet) = self.host.service()?.map(rusty_enet::Event::no_ref) {
+            match packet {
+                EventNoRef::Receive { packet, .. }
+                    if packet
+                        .data()
+                        .starts_with(&rage_hash("msgNetEvent").to_le_bytes())
+                        && packet.data().get(8..8 + event.len()) == Some(event) =>
+                {
+                    return Ok(Some(rmp_serde::from_slice(
+                        &packet.data()[8 + event.len()..],
+                    )?));
+                }
+                EventNoRef::Disconnect { .. } => anyhow::bail!("player {} disconnected", self.id),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
     fn wait_player_event<R: serde::de::DeserializeOwned>(
         &mut self,
         event: &[u8],
@@ -457,17 +480,10 @@ impl PlayerPeer {
     ) -> Result<R> {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            if let Some(EventNoRef::Receive { packet, .. }) =
-                self.host.service()?.map(rusty_enet::Event::no_ref)
-                && packet
-                    .data()
-                    .starts_with(&rage_hash("msgNetEvent").to_le_bytes())
-                && packet.data().get(8..8 + event.len()) == Some(event)
+            if let Some(value) = self.poll_player_event(event)?
+                && matching(&value)
             {
-                let value = rmp_serde::from_slice(&packet.data()[8 + event.len()..])?;
-                if matching(&value) {
-                    return Ok(value);
-                }
+                return Ok(value);
             }
             ensure!(Instant::now() < deadline, "missing player event: {event:?}");
             thread::sleep(Duration::from_millis(5));
@@ -619,60 +635,127 @@ fn reliable_event_refill_under_simultaneous_load() -> Result<()> {
     )
 }
 
-fn drive_population(tcp: SocketAddr, udp: SocketAddr) -> Result<()> {
+fn drive_population<const PLAYERS: usize, const ROUNDS: u64, const BURST: u64>(
+    tcp: SocketAddr,
+    udp: SocketAddr,
+) -> Result<()> {
     ensure!(
         tcp.ip().is_loopback() && udp.ip().is_loopback(),
         "fixture is loopback-only"
     );
-    let guid = 770_000 + u64::from(std::process::id()) * 16;
-    let mut players = Vec::new();
-    for index in 0..16 {
-        let mut player = PlayerPeer::connect(tcp, udp, guid + index)?;
-        if index == 0 {
+    let guid = 770_000 + u64::from(std::process::id()) * 128;
+    let mut players = Vec::with_capacity(PLAYERS);
+    let mut ids = std::collections::BTreeSet::new();
+    for index in 0..PLAYERS {
+        let mut player = PlayerPeer::connect(tcp, udp, guid + index as u64)
+            .with_context(|| format!("admitting player {}", index + 1))?;
+        ensure!(ids.insert(player.id), "duplicate player {}", player.id);
+        if index == 0 && PLAYERS <= 32 {
             player.claim_legacy_host()?;
         }
         players.push(player);
+        service_population(&mut players)?;
     }
     let start = Instant::now();
-    for round in 0..32 {
+    for round in 0..ROUNDS {
         while start.elapsed() < Duration::from_millis(round * 125) {
-            for player in &mut players {
-                player.host.service()?;
-            }
+            service_population(&mut players)?;
             thread::sleep(Duration::from_millis(2));
         }
         for player in &mut players {
-            for offset in 0..4 {
+            for offset in 0..BURST {
+                let sequence = round * BURST + offset;
                 player.send_event(
                     "refill:input",
                     (
-                        u64::from(player.id) * 1000 + round * 4 + offset,
-                        round == 31 && offset == 3,
+                        u64::from(player.id) * 1000 + sequence,
+                        sequence + 1 == ROUNDS * BURST,
                     ),
                 )?;
             }
         }
     }
-    for player in &mut players {
-        let (source, received): (u16, Vec<u64>) =
-            player.wait_player_event(b"refill:result\0", |_| true)?;
-        assert_eq!(source, player.id);
-        let base = u64::from(source) * 1000;
-        assert_eq!(received, (base..base + 128).collect::<Vec<_>>());
+    let deadline = Instant::now() + TIMEOUT;
+    let event = b"refill:result\0";
+    while !ids.is_empty() {
+        for player in &mut players {
+            while let Some((source, received)) =
+                player.poll_player_event::<(u16, Vec<u64>)>(event)?
+            {
+                ensure!(
+                    source == player.id && ids.remove(&source),
+                    "unexpected report from {source}"
+                );
+                let base = u64::from(source) * 1000;
+                ensure!(
+                    received.iter().copied().eq(base..base + ROUNDS * BURST),
+                    "player {source} received {} events, first mismatch at {:?}",
+                    received.len(),
+                    received
+                        .iter()
+                        .zip(base..)
+                        .position(|(value, expected)| *value != expected)
+                );
+            }
+        }
+        ensure!(Instant::now() < deadline, "missing reports from {ids:?}");
+        thread::sleep(Duration::from_millis(2));
+    }
+    println!(
+        "{PLAYERS} players, {} ordered events in {:?}",
+        PLAYERS as u64 * ROUNDS * BURST,
+        start.elapsed()
+    );
+    Ok(())
+}
+
+fn service_population(players: &mut [PlayerPeer]) -> Result<()> {
+    for player in players {
+        while let Some(event) = player.host.service()? {
+            ensure!(
+                !matches!(event, rusty_enet::Event::Disconnect { .. }),
+                "player {} disconnected",
+                player.id
+            );
+        }
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated loopback FXServer with matching slots and refill"]
+fn drives_sustained_population_load() -> Result<()> {
+    let endpoint = std::env::var("FX_REFILL_ADDRESS")?.parse()?;
+    match std::env::var("FX_REFILL_PLAYERS").as_deref() {
+        Ok("32") | Err(std::env::VarError::NotPresent) => {
+            drive_population::<32, 240, 1>(endpoint, endpoint)
+        }
+        Ok("64") => drive_population::<64, 240, 1>(endpoint, endpoint),
+        Ok("128") => drive_population::<128, 240, 1>(endpoint, endpoint),
+        _ => anyhow::bail!("FX_REFILL_PLAYERS must be 32, 64 or 128"),
+    }
+}
+
+#[test]
+#[ignore = "requires FX_ONESYNC_DICTIONARY for sustained OneSync big mode"]
+fn sustained_population_load() -> Result<()> {
+    let dictionary = fs::canonicalize(std::env::var("FX_ONESYNC_DICTIONARY")?)?;
+    ensure!(dictionary.is_file(), "missing OneSync dictionary");
+    with_event_server(32, "ensure refill\n", drive_population::<32, 240, 1>)?;
+    with_event_server(64, "ensure refill\n", drive_population::<64, 240, 1>)?;
+    with_event_server(128, "ensure refill\n", drive_population::<128, 240, 1>)
 }
 
 #[test]
 #[ignore = "requires an isolated loopback FXServer with refill and default rate limits"]
 fn drives_population_load() -> Result<()> {
     let endpoint = std::env::var("FX_REFILL_ADDRESS")?.parse()?;
-    drive_population(endpoint, endpoint)
+    drive_population::<16, 32, 4>(endpoint, endpoint)
 }
 
 #[test]
 fn simultaneous_population_load_preserves_all_sequences() -> Result<()> {
-    with_event_server(16, "ensure refill\n", drive_population)
+    with_event_server(16, "ensure refill\n", drive_population::<16, 32, 4>)
 }
 
 fn with_event_server(
@@ -683,10 +766,19 @@ fn with_event_server(
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/event-refill");
+    let sync = if count > 32 {
+        fs::copy(
+            std::env::var("FX_ONESYNC_DICTIONARY")?,
+            root.join("dictionary.bin"),
+        )?;
+        "local_onesync = true\nlocal_onesync_big = true\nonesync_dictionary = 'dictionary.bin'\n"
+    } else {
+        ""
+    };
     fs::write(
         root.join("server.toml"),
         format!(
-            "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = {count}\nresources_dir = '{}'\n",
+            "bind = '127.0.0.1:0'\nlocal_game = true\n{sync}max_clients = {count}\nresources_dir = '{}'\n",
             fixtures.join("resources").display()
         ),
     )?;

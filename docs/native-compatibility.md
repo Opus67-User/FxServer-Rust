@@ -13,6 +13,18 @@
 
 ## Network event delivery
 
+The sustained Windows loopback comparison matched all 224 per-peer sequence reports and 53,760 events per host. Each row represents a separate run. These figures measure delivery under a fixed workload, not maximum capacity.
+
+| Concurrent ENet sessions | Mode | Windows FXServer 38781 | Rust |
+| ---: | --- | ---: | ---: |
+| 32 | Legacy host without OneSync | 7,680 / 7,680 | 7,680 / 7,680 |
+| 64 | OneSync big | 15,360 / 15,360 | 15,360 / 15,360 |
+| 128 | OneSync big | 30,720 / 30,720 | 30,720 / 30,720 |
+
+For the sustained test set `FX_ONESYNC_DICTIONARY` to an installed `onesync-dictionary.bin` and run `cargo test --locked --test server_administration -- --ignored --exact sustained_population_load --nocapture`. The driver admits separate loopback ENet sessions and services all peers while waiting for the Lua reports. Each peer sends one numbered event every 125 ms for 240 rounds. The run checks ID uniqueness, reply routing and every sequence in order. Connection setup is outside the 30-second event window.
+
+For stock use the isolated LAN setup below with only `ensure refill`, default rate limits, matching `sv_maxclients` and `FX_REFILL_PLAYERS` set to 32, 64 or 128. Use OneSync on for 64 and 128. Set `FX_REFILL_ADDRESS` to the loopback endpoint and run `cargo test --locked --test server_administration -- --ignored --exact drives_sustained_population_load --nocapture`. These sessions do not render GTA, spawn a populated world or run framework scripts.
+
 The 16-peer loopback comparison used 32 rounds of four reliable events per connection, spaced 125 ms apart with default limits. Each final event requests its own sequence report inside the Lua handler. A separate command could report before the last event was handled on either host. All 48 per-peer sequences matched across three runs per host, with 6,144 of 6,144 inputs in order on each host. These ENet sessions exercise the event path without rendering or signed players.
 
 Run `cargo test --locked --test server_administration simultaneous_population_load_preserves_all_sequences`. For stock use the loopback configuration below with 16 slots and only `ensure refill` in place of the fixture CFG. Leave the event limits at defaults and run `cargo test --locked --test server_administration drives_population_load -- --ignored` with `FX_REFILL_ADDRESS` set to the stock endpoint.
@@ -72,6 +84,9 @@ On Windows 38781 with OneSync on, create a ped with `CreatePed` and an automobil
 Run `cargo test --locked exposes_replicated_peds_and_vehicles_through_lua_entity_pools` for named calls, integer hash results and invalid handles. The Rust fixture uses a replicated player in a vehicle. Stock used a server-created pedestrian. These checks cover eight named outcomes across equivalent entity categories. The hash assertions are Rust-only.
 
 ## Local integration checks
+
+- On a fresh Windows 38781 OneSync server, start [native_bridge_aliases](../tests/fixtures/native_bridge_aliases) and [native_bridge_entities](../tests/fixtures/native_bridge_entities). The new capture matched all 40 alias and pointer cases, the completion marker and 11 entity records in the two reference files. Run `cargo test --locked --bin fxserver-rust scripting::natives::invoke::tests` to compare Rust with the same files, including failure text, type tags, multi-value returns and entity side effects.
+- Run `cargo test --locked reused_vehicle_id_does_not_restore_a_deleted_seat_on_partial_player_sync`. A player occupies a vehicle which is removed and recreated with a new generation. The Rust test checks focus, the transmitted seat node, preservation of trailing bits, a partial update without a seat and a later explicit seat assignment. This is a simulated replication test. Live ownership migration still needs a client comparison.
 
 - `deletion_supersedes_an_unacknowledged_vehicle_cull` checks that deletion replaces an outstanding out-of-scope removal in both acknowledgement modes and survives retransmission.
 - `mumble_udp_shares_the_game_port_and_routes_in_both_directions` tests encrypted loopback audio after two expired UDP routes swap endpoints. It does not measure in-game playback.

@@ -269,7 +269,7 @@ return string_argument(set_game_type, "00000000f90b7469", 1),
     globals.raw_set("SetConvarServerInfo", set_server_info)
 }
 
-fn parse_integer(value: &[u8]) -> Option<i32> {
+pub(in crate::scripting) fn parse_integer(value: &[u8]) -> Option<i32> {
     if value.eq_ignore_ascii_case(b"true") {
         return Some(1);
     }

@@ -706,8 +706,13 @@ impl ResourceLifecycle {
             None
         };
         let mut scripts = super::StartupScripts::new(&resource.definition);
-        let managed =
-            super::managed::start(self.managed.as_ref(), name, &mut scripts, &self.registry)?;
+        let managed = super::managed::start(
+            self.managed.as_ref(),
+            name,
+            &mut scripts,
+            &self.registry,
+            &state,
+        )?;
         if managed.is_some() {
             scripts.invalidate();
         }

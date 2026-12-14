@@ -274,6 +274,11 @@ namespace CitizenFX.Core
 
 namespace CitizenFX.Core.Native
 {
+    public interface IConvars
+    {
+        byte[] Read(string kind, string name);
+    }
+
     public static class API
     {
         private static string resource;
@@ -296,10 +301,31 @@ namespace CitizenFX.Core.Native
                 return (int)(hash * 32769);
             }
         }
-        public static void Initialize(string name)
+        private static IConvars convars;
+        public static void Initialize(string name, IConvars reader)
         {
             if (resource != null) throw new InvalidOperationException("Managed resource already initialized");
             resource = name;
+            convars = reader;
+        }
+        public static string GetConvar(string name, string fallback)
+        {
+            byte[] data = convars.Read("s", name);
+            return data == null ? (fallback == null ? null : fallback.Split('\0')[0]) : Encoding.UTF8.GetString(data);
+        }
+        public static int GetConvarInt(string name, int fallback)
+        {
+            byte[] data = convars.Read("i", name);
+            return data == null ? fallback : BitConverter.ToInt32(data, 0);
+        }
+        public static bool GetConvarBool(string name, bool fallback)
+        {
+            return GetConvarInt(name, fallback ? 1 : 0) != 0;
+        }
+        public static float GetConvarFloat(string name, float fallback)
+        {
+            byte[] data = convars.Read("f", name);
+            return data == null ? fallback : BitConverter.ToSingle(data, 0);
         }
         public static string GetCurrentResourceName() { return resource; }
         public static string GetGameName() { return "fxserver"; }

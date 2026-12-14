@@ -1,3 +1,9 @@
+alias_records = {}
+local function record(line)
+    alias_records[#alias_records + 1] = line
+    print(line)
+end
+
 local function probe(id, hash, ...)
     local result = table.pack(pcall(Citizen.InvokeNative, hash, ...))
     local parts = {'CHECK', id, tostring(result.n - 1)}
@@ -5,7 +11,7 @@ local function probe(id, hash, ...)
         local value = result[index]
         parts[#parts + 1] = type(value) .. '=' .. tostring(value)
     end
-    print(table.concat(parts, '|'))
+    record(table.concat(parts, '|'))
 end
 CreateThread(function()
     for _, pair in ipairs({
@@ -28,7 +34,7 @@ CreateThread(function()
         if ok then
             probe(id, 0xCE5D0E5E315DB238, result, Citizen.ResultAsInteger())
         else
-            print('CHECK|' .. id .. '|' .. result)
+            record('CHECK|' .. id .. '|' .. result)
         end
     end
     for _, kind in ipairs({'Int', 'Float'}) do
@@ -53,5 +59,5 @@ CreateThread(function()
     probe('unknown_return_vec', 0xCE5D0E5E315DB238, Citizen.ResultAsVector())
     probe('vector_with_args', 0x4CFFC65454C93A49, 1.5, 2.5, 3.5, Citizen.ResultAsVector())
     probe('vector_repeat', 0x804B9F7B, v, v, first)
-    print('CHECK|DONE')
+    record('CHECK|DONE')
 end)
