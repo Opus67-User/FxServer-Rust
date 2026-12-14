@@ -2,7 +2,7 @@ use std::{ffi::OsString, path::Path, process::Command};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Launch, dashboard_port, setup};
+use super::{Launch, dashboard_options, setup};
 
 const GAME_HOST: &[u8] = include_bytes!(concat!(env!("FXSERVER_BUNDLE"), "/escrow-host.exe"));
 
@@ -46,14 +46,14 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
         setup::prepare_wmic()?;
         return Ok(Launch::Dashboard);
     }
-    let port = dashboard_port(args)?;
+    let dashboard = dashboard_options(args)?;
     crate::console::info!("FxServer-Rust | {}", root.display());
     defaults(root)?;
-    setup::base(root)?;
-    if let Some(port) = port {
-        setup::dashboard(root, GAME_HOST, port, false)?;
+    if let Some(options) = dashboard {
+        setup::dashboard(root, GAME_HOST, options.port, options.use_cfx)?;
         return Ok(Launch::Dashboard);
     }
+    setup::base(root)?;
     if matches!(args, [flag] if flag == "--setup") {
         crate::console::info!(
             "Setup complete. Start FXServer.exe for txAdmin or FXServer.exe +exec server.cfg for standalone."

@@ -16,6 +16,8 @@ For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](do
 
 ## Performance benchmark
 
+**txAdmin on main** · Five warm launches with the same profile gave a median **0.76 s** to the first dashboard response and **0.93 s** to the Rust server. To compare, alternate normal launches with `FXServer.exe --txadmin-cfx`. [Setup and controls](docs/benchmarks.md#txadmin-startup)
+
 Windows · FXServer 38781 vs Rust · Intel Core i7-13700H
 
 Rust finished **16 of 18 Lua workloads faster in both launch orders**. All checksums matched. The resource registry took 24.5% longer.

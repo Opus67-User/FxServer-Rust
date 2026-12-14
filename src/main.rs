@@ -37,13 +37,17 @@ fn main() -> Result<()> {
     LazyLock::force(&SERVER_START);
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if matches!(args.as_slice(), [flag] if flag == "--txadmin-monitor") {
+        return components::windows::monitor();
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if matches!(args.as_slice(), [flag] if flag == "--cfx-escrow-worker") {
         return components::windows::worker();
     }
     if matches!(args.as_slice(), [arg] if arg == "-h" || arg == "--help") {
         #[cfg(fxserver_bundle)]
         println!(
-            "FXServer.exe starts txAdmin on loopback. Use --setup to prepare the folder, +exec server.cfg for standalone, --escrow for licensed local resources, or --install-wmic for optional process statistics."
+            "FXServer.exe starts txAdmin on loopback with the bundled Node 22 runtime. Use --txadmin-cfx for the original dashboard host, --setup to prepare the folder, +exec server.cfg for standalone, --escrow for licensed local resources, or --install-wmic for optional process statistics."
         );
         println!("{USAGE}");
         #[cfg(windows)]
