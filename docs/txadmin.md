@@ -1,17 +1,17 @@
 # txAdmin
 
 1. Put [FXServer.exe](../README.md#set-up-a-local-fivem-server-on-windows) in a private writable folder on Windows 11 x64. Double-click it and open [txAdmin](http://127.0.0.1:40120).
-2. Select your server data folder. Edit that profile's `server.cfg`, then start the game. Choose the network mode described below when using a current development build.
+2. Use the txAdmin setup wizard to deploy a recipe or select an existing server data folder. Start the server from txAdmin.
 3. Connect in FiveM with `connect 127.0.0.1:30120`. The in-game `/tx` menu requires a signed player linked to a txAdmin administrator.
 
-First launch installs the game files and verified Cfx components in parallel. Setup can reuse an exact SHA-256 match for Node 26 from `Program Files\nodejs`. To upgrade, stop the game and dashboard, keep `txRuntime` and `txData`, and replace only the top-level EXE.
+The default launcher installs runtime dependencies and license notices. txAdmin manages the profile, `server.cfg` and resources. The launcher leaves existing server files alone. Standalone commands and `--setup` still install the starter files. Setup can reuse an exact SHA-256 match for Node 26 from `Program Files\nodejs`. To upgrade, stop the game and dashboard, keep `txRuntime` and `txData`, and replace only the top-level EXE.
 
 The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on the Node 22 runtime from build 38781. The private panel stays on loopback and skips the startup public IP checks. Later diagnostics and HTTPS requests use normal routing. The game and [Asset Escrow](asset-escrow.md) still run in a separate Rust process.
 
 | Launch | Purpose |
 | --- | --- |
 | `FXServer.exe --network-setup` | Repeat network selection, then exit |
-| `FXServer.exe --setup` | Prepare files without starting the dashboard |
+| `FXServer.exe --setup` | Install standalone starter files without starting the dashboard |
 | `FXServer.exe +set txAdminPort 40121` | Change the dashboard port |
 | `FXServer.exe --txadmin-cfx` | Use the original Cfx dashboard host with the same profile and Rust game server |
 | `FXServer.exe +exec server.cfg` | Run standalone from the current data directory |
@@ -19,7 +19,7 @@ The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on th
 
 ## Network setup
 
-The single-file Windows build asks on first launch. **Yes** selects Online, **No** selects Local and **Cancel** exits. The launcher saves the choice in `network-mode.txt` beside the executable. Stop the server and dashboard before changing the choice. For unattended setup, pre-create the file with one of these values.
+The single-file Windows build asks in the console on first launch. Enter `y` for Online or `n` for Local and press Enter. Online setup asks separately about port forwarding and remote txAdmin access. The launcher saves the choice in `network-mode.txt` beside the executable. Stop the server and dashboard before changing the choice. For unattended setup, pre-create the file with one of these values.
 
 | Value | Game TCP and UDP | txAdmin TCP |
 | --- | --- | --- |

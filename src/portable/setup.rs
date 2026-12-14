@@ -632,7 +632,7 @@ pub(crate) fn escrow(root: &Path, binary: impl Host) -> Result<()> {
 
 fn dashboard_base(root: &Path, runtime: &Path) -> Result<()> {
     if runtime.try_exists()? {
-        return base(root);
+        return runtime_dependencies(root);
     }
     crate::console::info!(
         "Installing the official FXServer 38781 runtime for the txAdmin dashboard in txRuntime. The game server runs on Rust."
@@ -648,7 +648,7 @@ fn dashboard_base(root: &Path, runtime: &Path) -> Result<()> {
             fs::rename(stage.path(), runtime)?;
             Ok(())
         });
-        let installed = base(root);
+        let installed = runtime_dependencies(root);
         archive
             .join()
             .map_err(|_| anyhow::anyhow!("Dashboard installer stopped"))??;
@@ -733,24 +733,12 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
     );
     dashboard_resources(&runtime).context("Failed to prepare dashboard resources")?;
     install_host(binary, &runtime, "FXServer.exe")?;
-    let data = root.join("txData");
-    let config = data.join("default/config.json");
-    if !config.try_exists()? {
-        let settings = serde_json::json!({
-            "version": 2,
-            "server": {"dataPath":root, "autoStart":true, "onesync":"on"},
-            "general": {"serverName":"FxServer-Rust"},
-            "gameFeatures": {"menuEnabled":true}
-        });
-        install(&config, &serde_json::to_vec_pretty(&settings)?)?;
-    }
     #[cfg(not(fxserver_bundle))]
     if use_cfx && let Err(error) = prepare_wmic() {
         crate::console::info!(
             "WMIC setup did not complete. Starting txAdmin with limited process statistics. {error:#}"
         );
     }
-    crate::console::info!("Open http://127.0.0.1:{port} to set up txAdmin.");
     let status = dashboard_command(root, &runtime, port, use_cfx, mode)
         .status()
         .context("Failed to start txAdmin")?;
@@ -758,11 +746,14 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
     Ok(())
 }
 
-pub(crate) fn base(root: &Path) -> Result<()> {
+fn runtime_dependencies(root: &Path) -> Result<()> {
     dictionary(root).context("Failed to prepare the OneSync dictionary")?;
-    resources(root).context("Failed to install base resources")?;
-    node_runtime(root).context("Failed to prepare the portable Node runtime")?;
-    Ok(())
+    node_runtime(root).context("Failed to prepare the portable Node runtime")
+}
+
+pub(crate) fn base(root: &Path) -> Result<()> {
+    runtime_dependencies(root)?;
+    resources(root).context("Failed to install base resources")
 }
 
 #[cfg(test)]

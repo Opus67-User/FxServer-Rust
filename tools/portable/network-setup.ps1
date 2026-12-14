@@ -1,12 +1,20 @@
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
 
-function Show-Question([string]$Title, [string]$Text, [string]$Buttons = 'YesNo', [string]$Default = 'Button2') {
-    [System.Windows.Forms.MessageBox]::Show($Text, $Title, $Buttons, 'Question', $Default).ToString()
+function Show-Question([string]$Text) {
+    while ($true) {
+        [Console]::Write("$Text (y/n): ")
+        $answer = [Console]::ReadLine()
+        if ($null -eq $answer) { exit 13 }
+        switch ($answer.Trim()) {
+            'y' { return 'Yes' }
+            'n' { return 'No' }
+            default { [Console]::WriteLine('Please enter y or n.') }
+        }
+    }
 }
 
 function Show-Notice([string]$Text) {
-    [void][System.Windows.Forms.MessageBox]::Show($Text, 'FxServer-Rust', 'OK', 'Information')
+    [Console]::WriteLine($Text)
 }
 
 function Get-GatewayState {
@@ -83,7 +91,7 @@ function Enable-PortFirewall([int]$Port, [string[]]$Protocols) {
     $system = [Environment]::GetFolderPath('System')
     $shell = Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
     $process = Start-Process -FilePath $shell -WorkingDirectory $system -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded" -Verb RunAs -WindowStyle Hidden -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw 'A Windows tűzfalszabály létrehozása nem sikerült.' }
+    if ($process.ExitCode -ne 0) { throw 'Could not create the Windows Firewall rule.' }
 }
 
 function Enable-PortForwarding($Gateway, [int]$Port, [string[]]$Protocols, [string]$State) {
@@ -93,24 +101,24 @@ function Enable-PortForwarding($Gateway, [int]$Port, [string[]]$Protocols, [stri
             foreach ($protocol in $Protocols) {
                 $current = Get-PortState $Gateway $Port @($protocol)
                 if ($current -eq 'mapped') { continue }
-                if ($current -ne 'missing') { throw 'A router beállítása megváltozott.' }
+                if ($current -ne 'missing') { throw 'The router configuration changed.' }
                 [void]$Gateway.Table.Add($Port, $protocol, $Port, $Gateway.Address, $true, "FxServer-Rust $Port $protocol")
                 $added += $protocol
             }
-            if ((Get-PortState $Gateway $Port $Protocols) -ne 'mapped') { throw 'Az UPnP-átirányítás nem ellenőrizhető.' }
+            if ((Get-PortState $Gateway $Port $Protocols) -ne 'mapped') { throw 'Could not verify UPnP forwarding.' }
         }
         Enable-PortFirewall $Port $Protocols
         if ($State -eq 'unknown') {
-            Show-Notice "A Windows tűzfal beállítva. A routeren kézzel ellenőrizd a portot ($Port, $($Protocols -join '/')). A külső elérés nem igazolt."
+            Show-Notice "Windows Firewall configured. Check the router manually for port $Port ($($Protocols -join '/')). External access is unverified."
         } else {
-            Show-Notice "A router és a Windows tűzfal beállítva ($Port, $($Protocols -join '/')). A külső elérést másik hálózatról ellenőrizd."
+            Show-Notice "Router and Windows Firewall configured for port $Port ($($Protocols -join '/')). Test access from another network."
         }
     } catch {
         $reason = $_.Exception.Message
         foreach ($protocol in $added) {
-            try { $Gateway.Table.Remove($Port, $protocol) } catch { $reason += " Ellenőrizd a routeren: $Port/$protocol." }
+            try { $Gateway.Table.Remove($Port, $protocol) } catch { $reason += " Check the router for $Port/$protocol." }
         }
-        Show-Notice "A port beállítása nem sikerült ($Port). $reason"
+        Show-Notice "Could not configure port $Port. $reason"
     }
 }
 
@@ -118,37 +126,36 @@ function Request-Port($Gateway, [string]$Service, [int]$Port, [string[]]$Protoco
     $state = Get-PortState $Gateway $Port $Protocols
     $title = "$Service - $Port $($Protocols -join '/')"
     $status = switch ($state) {
-        'mapped' { 'A router már erre a gépre irányítja a portot.' }
-        'missing' { 'A routeren hiányzik az átirányítás legalább egy protokollhoz.' }
-        'unknown' { 'A router nem adott UPnP-választ. Ellenőrizd az átirányítást kézzel. A Windows tűzfal külön beállítható.' }
-        'conflict' { 'A routeren ütköző szabály van. Nem írom felül.' }
+        'mapped' { 'The router already forwards this port to this computer.' }
+        'missing' { 'Port forwarding is missing for at least one protocol.' }
+        'unknown' { 'UPnP unavailable. Check port forwarding on the router manually.' }
+        'conflict' { 'The router has a conflicting rule. It will be left unchanged.' }
     }
+    Show-Notice "$title - $status"
     if ($Service -eq 'txAdmin') {
-        $message = "$status`n`nEngedélyezed a txAdmin webfelületet minden hálózati csatolón (0.0.0.0)?`nA panel HTTP-t használ. Nyilvános eléréshez használj HTTPS-t vagy VPN-t. Nem esetén csak ezen a gépen lesz elérhető."
-        if ((Show-Question $title $message) -ne 'Yes') { return $false }
+        Show-Notice 'txAdmin uses unencrypted HTTP. Use HTTPS or a VPN for remote access.'
+        if ((Show-Question 'Allow remote access to txAdmin on all interfaces (0.0.0.0)?') -ne 'Yes') { return $false }
     }
+    if ($state -eq 'conflict') { return $true }
     if ($state -eq 'mapped' -and (Test-PortFirewall $Port $Protocols)) {
-        Write-Host "$title - UPnP and Windows Firewall rules found."
-        return $true
-    }
-    if ($state -eq 'conflict') {
-        Show-Notice "$title`n$status"
+        Show-Notice "$title - Windows Firewall rules found."
         return $true
     }
     $action = if ($state -eq 'missing') {
-        "Szeretnéd, hogy megnyissam a $Service portját a routeren (UPnP) és a Windows tűzfalon?"
+        "Forward port $Port for $Service on the router (UPnP) and allow it through Windows Firewall?"
     } else {
-        'Szeretnéd, hogy engedélyezzem a portot a Windows tűzfalon?'
+        "Allow port $Port for $Service through Windows Firewall?"
     }
-    if ($Service -eq 'FiveM') { $action += ' Így más játékosok is csatlakozhatnak a megfelelő hálózati beállításokkal.' }
-    if ((Show-Question $title "$status`n`n$action`nEhhez a Windows rendszergazdai jóváhagyást kérhet.") -eq 'Yes') {
+    Show-Notice 'Windows may request administrator approval.'
+    if ((Show-Question $action) -eq 'Yes') {
         Enable-PortForwarding $Gateway $Port $Protocols $state
     }
     return $true
 }
 
 function Select-NetworkMode {
-    $choice = Show-Question 'FxServer-Rust - Hálózati mód' "Online szervert szeretnél indítani?`n`nIgen - ONLINE (0.0.0.0), minden IPv4 hálózati csatolón.`nNem - LOCAL (127.0.0.1), csak ezen a gépen.`nMégse - kilépés." 'YesNoCancel' 'Button1'
+    Show-Notice 'Online (0.0.0.0) allows other players to connect. Local (127.0.0.1) only allows this computer.'
+    $choice = Show-Question 'Run an online FiveM server? Choose n for local play.'
     if ($choice -eq 'No') { return 10 }
     if ($choice -ne 'Yes') { return 13 }
     $gateway = Get-GatewayState
