@@ -153,6 +153,47 @@ impl Intercom {
         }
     }
 
+    pub(crate) async fn check_join(
+        &self,
+        name: &str,
+        identifiers: &[String],
+    ) -> Result<(), String> {
+        if !identifiers.iter().any(|id| !id.starts_with("ip:")) {
+            return Err("\n[txAdmin] Bans or whitelisting require a player identifier. Check sv_lan and signed admission.".into());
+        }
+        let payload = json!({
+            "txAdminToken": self.0.token,
+            "playerName": name,
+            "playerIds": identifiers,
+            "playerHwids": [],
+        });
+        let panel = self.clone();
+        let response = tokio::task::spawn_blocking(move || {
+            panel.request(
+                "/player/checkJoin",
+                List::new(),
+                Some(&serde_json::to_vec(&payload)?),
+            )
+        })
+        .await;
+        if let Ok(Ok((200, body))) = response
+            && body["error"].is_null()
+        {
+            match body["allow"].as_bool() {
+                Some(true) => return Ok(()),
+                Some(false) => {
+                    let reason = body["reason"]
+                        .as_str()
+                        .filter(|text| !text.is_empty() && !text.contains(&self.0.token))
+                        .unwrap_or("[txAdmin] Connection refused.");
+                    return Err(format!("\n{reason}"));
+                }
+                None => {}
+            }
+        }
+        Err("\n[txAdmin] Failed to validate your banlist/whitelist status. Try again in a few minutes.".into())
+    }
+
     fn post(&self, path: &str, data: Value) -> Result<()> {
         let (status, body) = self.request(
             &format!("/intercom/{path}"),

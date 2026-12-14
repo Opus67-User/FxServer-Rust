@@ -3,6 +3,21 @@ use std::fs;
 use super::*;
 
 #[test]
+fn line_comments_end_command_splitting_without_changing_quoted_values() {
+    for comment in [
+        "# setup; visszaallitas: old",
+        "// setup; visszaallitas: old",
+    ] {
+        assert!(ConsoleInput::line(comment).next().is_none());
+        let line = format!("echo \"#1; //2\"; echo https://example.test/a#b {comment}");
+        let commands = ConsoleInput::line(&line).collect::<Vec<_>>();
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].args, ["#1; //2"]);
+        assert_eq!(commands[1].args, ["https://example.test/a#b"]);
+    }
+}
+
+#[test]
 fn exec_resource_cfg_replays_nested_commands_before_start() -> Result<()> {
     let root = tempfile::tempdir()?;
     let resources = root.path().join("custom");

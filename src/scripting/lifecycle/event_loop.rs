@@ -22,7 +22,7 @@ impl ScriptRuntime {
     fn nucleus_connected(&self, host: &str) {
         {
             let mut state = StartupState::write(&self.state);
-            if state.convar(b"web_baseUrl").is_none() {
+            if state.convar(b"web_baseUrl").is_none_or(<[u8]>::is_empty) {
                 state.set_convar(b"web_baseUrl", host.as_bytes());
             }
         }

@@ -306,6 +306,7 @@ async fn uses_the_advertised_clone_width_in_admitted_onesync_sessions() -> Resul
             }),
             watch::channel(Default::default()).1,
             StartupState::new(&config),
+            None,
         );
         let http = tokio::spawn(async move {
             axum::serve(

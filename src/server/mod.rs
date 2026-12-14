@@ -185,6 +185,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                 onesync_settings,
                 packages,
                 state.clone(),
+                config.txadmin.clone(),
             ))
         };
         for listener in endpoints.tcp {

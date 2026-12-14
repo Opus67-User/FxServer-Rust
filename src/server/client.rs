@@ -20,9 +20,10 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 
-use crate::config::{SharedStartupState, StartupState};
-
-use crate::config::OneSyncSettings;
+use crate::{
+    config::{OneSyncSettings, SharedStartupState, StartupState, console_bool},
+    scripting::txadmin::Intercom,
+};
 
 use super::{
     client_resources,
@@ -43,6 +44,7 @@ struct ClientState {
     onesync: Option<OneSyncSettings>,
     custom_resources: watch::Receiver<client_resources::CustomResources>,
     startup: SharedStartupState,
+    txadmin: Option<Intercom>,
 }
 
 pub(super) fn router(
@@ -51,6 +53,7 @@ pub(super) fn router(
     onesync: Option<OneSyncSettings>,
     custom_resources: watch::Receiver<client_resources::CustomResources>,
     startup: SharedStartupState,
+    txadmin: Option<Intercom>,
 ) -> Router {
     Router::new()
         .route("/client", any(handle))
@@ -66,6 +69,7 @@ pub(super) fn router(
             onesync,
             custom_resources,
             startup,
+            txadmin,
         }))
 }
 
@@ -229,9 +233,6 @@ async fn init_connect(
         Ok(request) => request,
         Err(reason) => return connect_line(error(reason)).into_response(),
     };
-    let Some(events) = events else {
-        return connect_line(admission.complete(Ok(Map::new()), None)).into_response();
-    };
     let reservation = match admission.sessions.reserve_connecting(
         admission.address.ip(),
         admission.guid,
@@ -240,6 +241,27 @@ async fn init_connect(
     ) {
         Ok(reservation) => reservation,
         Err(reason) => return connect_line(error(reason)).into_response(),
+    };
+    let check_join = {
+        let settings = StartupState::read(&state.startup);
+        console_bool(&settings.text_convar("txAdminServerMode"))
+            && console_bool(&settings.text_convar("txAdmin-checkPlayerJoin"))
+    };
+    if check_join {
+        let Some(panel) = &state.txadmin else {
+            return connect_line(error("[txAdmin] Player validation is unavailable."))
+                .into_response();
+        };
+        if let Err(reason) = panel
+            .check_join(&admission.name, &admission.identifiers)
+            .await
+        {
+            return connect_line(error(reason)).into_response();
+        }
+    }
+    let Some(events) = events else {
+        return connect_line(admission.complete(Ok(Map::new()), Some(&reservation)))
+            .into_response();
     };
     let (notices, receiver) = mpsc::channel(16);
     let finish = notices

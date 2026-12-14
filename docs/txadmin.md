@@ -51,6 +51,14 @@ The packaged game host also passed same-machine checks with a temporary profile.
 
 To verify LAN visibility, browse for `_cfx._udp.local` on a second machine on the same subnet, check the advertised port against the first TCP game endpoint and repeat with discovery disabled after the previous record expires.
 
+## Ban and whitelist checks
+
+When txAdmin enables `txAdmin-checkPlayerJoin`, the Rust game host asks the local panel's `/player/checkJoin` route for a decision using the verified player identifiers and name. The host requires a non-IP identifier. With only an IP address, check the signed admission setup and `sv_lan`. A missing panel connection, timeout, invalid response or denial stops admission. A positive response still requires the resource's `playerConnecting` handlers and any deferred card to finish successfully.
+
+The Rust host checks before dispatching the resource handlers. This keeps the panel decision separate from the framework's card even if the framework expects a custom monitor patch. The resource may still print its own patch warning. Hardware tokens are unavailable in this bridge, so the hardware ID list is empty. The host makes one request with a two-second timeout. The stock 38781 Lua monitor retries and runs its own deferral.
+
+Run `cargo test --locked txadmin_and_framework_must_both_allow_a_signed_join` for a loopback panel fixture with a signed test ticket. For the Windows check, run txAdmin 8.1.2 with a disposable local profile, the packaged game host and `tests/fixtures/admission_card`. Use the test server ID and public key from the signed admission test with the linked ticket in `tests/fixtures/audit-ticket.json`. With ban checks on and the panel whitelist disabled, accepting the resource card admitted the test identity and declining it rejected the connection. In separate `adminOnly` and `approvedLicense` profiles the panel rejected the identity before any card appeared. These HTTP checks used a test resource and a test identity. Live FiveM rendering and persistent moderation remain unverified.
+
 ## OneSync and the in-game panel
 
 New local OneSync presets and portable installations enable Infinity (`onesync on`), extended IDs and population. Existing txAdmin profiles keep their saved mode. In an older profile select **On** in the OneSync setting and restart the game server. Check the active CFG for an explicit `set onesync_population false` if ambient population remains disabled.
@@ -78,6 +86,10 @@ To check the bindings on Windows, set `TXADMIN_TEST_BINARY` to the absolute path
 For the packaged check, use a fresh, disposable local profile. Launch with `TXHOST_DEFAULT_ACCOUNT=LocalTest:1234567` to exercise txAdmin 8.1.2 master creation with a generated temporary password. Stop the dashboard and unset that variable. In the disposable fixture, set a known test password hash and remove the temporary flag before restarting. The local dashboard accepted the master login and password change, accepted the new password in a fresh session and rejected the old one. This check covers the account store and password routes. It excludes the external Cfx.re OAuth flow.
 
 ## Resource configuration
+
+At a token boundary outside quoted text, `#` or `//` starts a line comment. A semicolon inside that comment will not run another command. Put a comment marker before standalone notes such as `# visszaallitas:`.
+
+Resources can read `web_baseUrl` before public registration finishes. A registration response fills a missing or empty value and preserves an explicitly configured hostname. The licensed package does not automatically register a public web address. A loader that needs the public hostname should wait for `_cfx_internal:nucleusConnected` where registration is available, or use its fallback. Only set `web_baseUrl` manually when a real reachable host already serves the required routes.
 
 Use the resource name without category folders. Review permission grants before loading a CFG. The resource needs a manifest but can be stopped.
 
