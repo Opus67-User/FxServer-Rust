@@ -94,6 +94,15 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
         path.join("sql.cfg"),
         "set mysql_connection_string \"mysql://user:private_test@localhost/schema\"\n",
     )?;
+    let mut defaults = ServerConfig::default();
+    defaults.portable_profile(path, true, true);
+    configure(
+        &mut defaults,
+        &["+exec", "server.cfg"].map(OsString::from),
+        path,
+    )?;
+    let settings = defaults.onesync_settings().unwrap();
+    assert!(settings.big && settings.extended_ids && settings.population);
     for mode in ["on", "legacy", "off"] {
         let mut config = ServerConfig::default();
         config.portable_profile(path, true, true);

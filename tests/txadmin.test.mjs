@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { win32 } from 'node:path';
@@ -43,18 +43,19 @@ async function loadMonitor(spawnSync, execPath = 'C:\\Server Folder\\txRuntime\\
         createConnection(options) { return options; }
     }
     const https = { Agent, globalAgent: new Agent({ keepAlive: true }) };
+    const children = { spawn, spawnSync };
     const host = {
-        process: { cwd: () => cwd, execPath },
+        process: { cwd: () => cwd, execPath, platform: process.platform, env: process.env },
         queueMicrotask,
         require(name) {
             if (name === 'node:path') return win32;
             if (name === 'node:https') return https;
-            if (name === 'node:child_process') return { spawnSync };
+            if (name === 'node:child_process') return children;
             modules.push(name);
         },
     };
     runInNewContext(source, host);
-    return { host, modules, cwd, agent: https.globalAgent };
+    return { host, modules, cwd, children, agent: https.globalAgent };
 }
 
 test('master creation and login send password data only over stdin and fail closed', async () => {
@@ -128,4 +129,28 @@ test('only the initial loopback address probes are skipped, later diagnostics us
     assert.equal(update.rejectUnauthorized, true);
     const other = { host: hosts[0], localAddress: '192.0.2.1' };
     assert.equal(agent.createConnection(other), other);
+});
+
+test('the Windows monitor supplies pidtree and pidusage data without WMIC', {
+    skip: process.platform !== 'win32',
+}, async () => {
+    const { children } = await loadMonitor();
+    function query(args) {
+        return new Promise((resolve, reject) => {
+            const child = children.spawn('wmic', args, { windowsVerbatimArguments: true });
+            let data = '';
+            child.stdout.on('data', chunk => data += chunk);
+            child.on('error', reject);
+            child.on('close', code => code === 0 ? resolve(data.trim().split(/\r\n/)) : reject(new Error(data)));
+        });
+    }
+    const tree = await query(['PROCESS', 'get', 'ParentProcessId,ProcessId']);
+    assert.ok(tree.includes(process.ppid + ' ' + process.pid));
+    const stats = await query(['PROCESS', 'where', '"ProcessId=' + process.pid + ' or ProcessId=' + process.ppid + '"',
+        'get', 'CreationDate,KernelModeTime,ParentProcessId,ProcessId,UserModeTime,WorkingSetSize']);
+    const row = stats.slice(1).map(line => line.split(' ')).find(fields => Number(fields[3]) === process.pid);
+    assert.equal(row.length, 6);
+    assert.match(row[0], /^\d{14}\.\d{6}\+000$/);
+    assert.equal(Number(row[2]), process.ppid);
+    assert.ok(Number(row[5]) > 0);
 });

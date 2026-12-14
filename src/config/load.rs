@@ -77,6 +77,8 @@ impl ServerConfig {
         if external {
             self.local_game = true;
             self.local_onesync = true;
+            self.local_onesync_big = true;
+            self.local_onesync_extended_ids = true;
             self.local_onesync_population = true;
             self.local_voice = true;
             self.local_builtin_resources = false;

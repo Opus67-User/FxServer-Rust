@@ -258,6 +258,77 @@ fn node_runtime(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn panel_assets(runtime: &Path, destination: &Path, installing: bool) -> Result<()> {
+    let source = if installing {
+        runtime.join("citizen/system_resources/monitor")
+    } else {
+        destination.join("nui/dashboard")
+    }
+    .canonicalize()?;
+    ensure!(
+        source.starts_with(runtime.canonicalize()?),
+        "Invalid panel directory"
+    );
+    let mut sha = Sha256::new();
+    let mut client = String::from("local assets = {\n");
+    for file in include_str!("../../tools/portable/panel-files.txt").lines() {
+        let path = source.join(file).canonicalize()?;
+        ensure!(
+            path.starts_with(&source) && path.metadata()?.len() <= 2 * 1024 * 1024,
+            "Invalid panel asset {file}"
+        );
+        let bytes = fs::read(path)?;
+        sha.update(file.as_bytes());
+        sha.update([0]);
+        sha.update(&bytes);
+        sha.update([0]);
+        if installing {
+            install(&destination.join("nui/dashboard").join(file), &bytes)?;
+        }
+        let url = file
+            .strip_prefix("panel/")
+            .or_else(|| file.strip_prefix("web/public/"))
+            .unwrap();
+        client.push_str(&format!("    ['/{url}'] = 'nui/dashboard/{file}',\n"));
+    }
+    ensure!(
+        hex(&sha.finalize()) == "bb05c0192f9c58b3d01e087b130bf67857918cf4e049c3059a70a2578520defb",
+        "Unexpected txAdmin panel assets"
+    );
+    client.push_str("}\n");
+    let original = destination
+        .join("resource/menu/client/cl_webpipe.lua")
+        .canonicalize()?;
+    ensure!(
+        original.starts_with(destination.canonicalize()?),
+        "Invalid WebPipe source"
+    );
+    let original = fs::read_to_string(original)?;
+    let marker = "    local id = pipeCallbackCounter";
+    ensure!(original.contains(marker), "Unexpected WebPipe client");
+    client.push_str(&original.replacen(
+        marker,
+        &format!(
+            "{}\n{marker}",
+            include_str!("../../tools/portable/monitor/assets.lua").replace("\r\n", "\n")
+        ),
+        1,
+    ));
+    let path = destination.join("webpipe.lua");
+    if installing {
+        install(&path, client.as_bytes())?;
+    } else {
+        ensure!(
+            path.canonicalize()?
+                .starts_with(destination.canonicalize()?)
+                && path.metadata()?.len() == client.len() as u64
+                && fs::read(path)? == client.as_bytes(),
+            "Unexpected WebPipe client"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
     const MENU: &[&str] = &[
         "resource/cl_playerlist.lua",
@@ -337,6 +408,9 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
             fs::read_to_string(path)?.replace("\r\n", "\n"),
         )))
     };
+    let old_menu = existing
+        && script_hash("fxmanifest.lua")?
+            == "7129632eeb6de642ed0a17a431929f59130ad88c301841dc48ceaf930a581429";
     let upgrade = existing
         && script_hash("fxmanifest.lua")?
             == "8f52cad4654a52ef3539d20b3200e6cd9721fb543d1a4d4a55b83a9cfb632c00";
@@ -350,6 +424,19 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
             "Modified monitor server script"
         );
     }
+    if old_menu {
+        ensure!(
+            script_hash("menu.lua")?
+                == "c75a168ec1185069e846c31e196dd546fc203a5cd9f898306ed46d0068bc5d50"
+                && matches!(
+                    script_hash("server.lua")?.as_str(),
+                    "87ca8c12c95346f493d43aa31bccef78a2cf7953f8362e9f9512fa957890d891"
+                        | "ac5a9e5adf321372af59545159bb64934db177f3d2f5967548cfd03557ff0cc6"
+                ),
+            "Modified monitor scripts"
+        );
+    }
+    let upgrade = upgrade || old_menu;
     let stage = tempfile::tempdir_in(runtime)?;
     let mut sha = Sha256::new();
     for file in ASSETS {
@@ -402,7 +489,13 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
         hex(&sha.finalize()) == "7840bba3684683b935a7a45ab0a87eaa9d5c219176c106b3d7610876a81d94b8",
         "Unexpected txAdmin menu assets"
     );
-    let mut server_update = None;
+    let installing = !existing || upgrade;
+    let staged = stage.path().join("monitor");
+    panel_assets(
+        runtime,
+        if installing { &staged } else { &monitor },
+        installing,
+    )?;
     for (name, data) in [
         (
             "fxmanifest.lua",
@@ -419,12 +512,6 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
     ] {
         if existing && !upgrade {
             let hash = script_hash(name)?;
-            if name == "server.lua"
-                && hash == "ac5a9e5adf321372af59545159bb64934db177f3d2f5967548cfd03557ff0cc6"
-            {
-                server_update = Some(data);
-                continue;
-            }
             ensure!(
                 hash == hex(&Sha256::digest(
                     std::str::from_utf8(data)?.replace("\r\n", "\n")
@@ -435,13 +522,13 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
             install(&stage.path().join("monitor").join(name), data)?;
         }
     }
-    if let Some(data) = server_update {
-        let mut update = tempfile::NamedTempFile::new_in(&monitor)?;
-        update.write_all(data)?;
-        update.persist(monitor.join("server.lua"))?;
-    } else if upgrade {
+    if upgrade {
         let replacement = stage.path().join("monitor");
-        let backup = runtime.join("monitor-before-menu");
+        let backup = runtime.join(if old_menu {
+            "monitor-before-panel"
+        } else {
+            "monitor-before-menu"
+        });
         ensure!(!backup.try_exists()?, "Monitor backup already exists");
         fs::rename(&monitor, &backup)?;
         if let Err(error) = fs::rename(replacement, &monitor) {
@@ -606,14 +693,14 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
     if !config.try_exists()? {
         let settings = serde_json::json!({
             "version": 2,
-            "server": {"dataPath":root, "autoStart":true, "onesync":"legacy"},
+            "server": {"dataPath":root, "autoStart":true, "onesync":"on"},
             "general": {"serverName":"FxServer-Rust"},
             "gameFeatures": {"menuEnabled":true}
         });
         install(&config, &serde_json::to_vec_pretty(&settings)?)?;
     }
     #[cfg(not(fxserver_bundle))]
-    if let Err(error) = prepare_wmic() {
+    if use_cfx && let Err(error) = prepare_wmic() {
         crate::console::info!(
             "WMIC setup did not complete. Starting txAdmin with limited process statistics. {error:#}"
         );

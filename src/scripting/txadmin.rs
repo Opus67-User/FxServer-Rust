@@ -176,12 +176,17 @@ impl Intercom {
         Ok(())
     }
 
-    fn request(
+    fn request(&self, path: &str, headers: List, payload: Option<&[u8]>) -> Result<(u32, Value)> {
+        let (status, response) = self.request_bytes(path, headers, payload)?;
+        Ok((status, serde_json::from_slice(&response)?))
+    }
+
+    fn request_bytes(
         &self,
         path: &str,
         mut headers: List,
         payload: Option<&[u8]>,
-    ) -> Result<(u32, Value)> {
+    ) -> Result<(u32, Vec<u8>)> {
         let mut handle = Easy::new();
         handle.url(&format!("http://{}{path}", self.0.destination))?;
         handle.proxy("")?;
@@ -205,7 +210,7 @@ impl Intercom {
             })?;
             transfer.perform()?;
         }
-        Ok((handle.response_code()?, serde_json::from_slice(&response)?))
+        Ok((handle.response_code()?, response))
     }
 }
 

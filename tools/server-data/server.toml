@@ -4,5 +4,7 @@ local_game = true
 local_voice = true
 local_builtin_resources = false
 local_onesync = true
+local_onesync_big = true
+local_onesync_extended_ids = true
 local_onesync_population = true
 onesync_dictionary = "onesync-dictionary.bin"
