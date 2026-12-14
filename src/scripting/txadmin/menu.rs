@@ -164,6 +164,7 @@ impl Intercom {
     fn panel_request(&self, identifiers: &str, path: &str) -> Result<(u32, String)> {
         let (status, data) = self.request_bytes(path, self.menu_headers(identifiers)?, None)?;
         let html = String::from_utf8(data)?
+            .replace("nui://monitor/panel/", "https://monitor/WebPipe/")
             .replace("nui://monitor/web/public/", "https://monitor/WebPipe/");
         Ok((status, html))
     }
@@ -266,8 +267,7 @@ mod tests {
         Ok(client)
     }
 
-    #[test]
-    fn panel_keeps_the_webpipe_base_and_serves_legacy_assets_through_it() -> Result<()> {
+    fn fetch_panel(path: &'static str, body: &'static str) -> Result<String> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let client = test_client(&listener)?;
         let server = std::thread::spawn(move || {
@@ -277,20 +277,46 @@ mod tests {
                 .map_while(Result::ok)
                 .take_while(|line| !line.is_empty())
                 .collect();
-            assert_eq!(lines[0], "GET /legacy/serverLog?refresh12345678 HTTP/1.1");
+            assert_eq!(lines[0], format!("GET {path} HTTP/1.1"));
             assert!(
                 lines
                     .iter()
                     .any(|line| line == "X-TxAdmin-Identifiers: fivem:42")
             );
-            let body = r#"<base href="https://monitor/WebPipe/"><script src="nui://monitor/web/public/js/txadmin/base.js?txVer=8.1.2"></script>"#;
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         });
-        let (status, html) =
-            client.panel_request("fivem:42", "/legacy/serverLog?refresh12345678")?;
+        let (status, html) = client.panel_request("fivem:42", path)?;
         server.join().unwrap();
         assert_eq!(status, 200);
         assert!(html.contains(r#"<base href="https://monitor/WebPipe/">"#));
+        Ok(html)
+    }
+
+    #[test]
+    fn panel_loads_the_dashboard_module_and_stylesheet_through_webpipe() -> Result<()> {
+        let html = fetch_panel(
+            "/server/server-log?refresh12345678",
+            r#"<base href="https://monitor/WebPipe/">
+            <script type="module" crossorigin src="nui://monitor/panel/index-dwavp5le.v800.js"></script>
+            <link rel="stylesheet" crossorigin href="nui://monitor/panel/index-l7rafwnv.v800.css">"#,
+        )?;
+        for file in ["index-dwavp5le.v800.js", "index-l7rafwnv.v800.css"] {
+            assert!(
+                include_str!("../../../tools/portable/panel-files.txt")
+                    .lines()
+                    .any(|entry| entry == format!("panel/{file}"))
+            );
+            assert!(html.contains(&format!("https://monitor/WebPipe/{file}")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn panel_serves_legacy_assets_through_webpipe() -> Result<()> {
+        let html = fetch_panel(
+            "/legacy/serverLog?refresh12345678",
+            r#"<base href="https://monitor/WebPipe/"><script src="nui://monitor/web/public/js/txadmin/base.js?txVer=8.1.2"></script>"#,
+        )?;
         assert!(html.contains("https://monitor/WebPipe/js/txadmin/base.js?txVer=8.1.2"));
         Ok(())
     }
