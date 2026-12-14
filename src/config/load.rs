@@ -37,7 +37,7 @@ impl ServerConfig {
                 }
             };
             if let Some(package) = package {
-                config.portable_profile(package, !from_toml, tx_child);
+                config.portable_profile(package, !from_toml, tx_child)?;
             }
             startup::configure_with_license(&mut config, args, &root, license)?;
             return Ok(config);
@@ -45,7 +45,7 @@ impl ServerConfig {
 
         let mut config = Self::load(Path::new(first))?;
         if let Some(package) = package {
-            config.portable_profile(package, false, false);
+            config.portable_profile(package, false, false)?;
             config.validate()?;
         }
         if !rest.is_empty() {
@@ -55,7 +55,12 @@ impl ServerConfig {
         Ok(config)
     }
 
-    pub(super) fn portable_profile(&mut self, package: &Path, external: bool, dashboard: bool) {
+    pub(super) fn portable_profile(
+        &mut self,
+        package: &Path,
+        external: bool,
+        dashboard: bool,
+    ) -> Result<()> {
         self.node_executable
             .get_or_insert_with(|| package.join("node.exe"));
         self.portable = true;
@@ -85,6 +90,13 @@ impl ServerConfig {
             self.onesync_dictionary = Some(package.join("onesync-dictionary.bin"));
             self.max_clients = Some(32);
         }
+        self.online = self.local_game
+            && crate::network::NetworkMode::load(package)?
+                .is_some_and(|mode| mode != crate::network::NetworkMode::Local);
+        if self.online {
+            self.bind.set_ip(std::net::Ipv4Addr::UNSPECIFIED.into());
+        }
+        Ok(())
     }
 
     pub(crate) fn load(path: &Path) -> Result<Self> {

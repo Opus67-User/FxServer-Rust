@@ -95,7 +95,7 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
         "set mysql_connection_string \"mysql://user:private_test@localhost/schema\"\n",
     )?;
     let mut defaults = ServerConfig::default();
-    defaults.portable_profile(path, true, true);
+    defaults.portable_profile(path, true, true)?;
     configure(
         &mut defaults,
         &["+exec", "server.cfg"].map(OsString::from),
@@ -103,9 +103,22 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
     )?;
     let settings = defaults.onesync_settings().unwrap();
     assert!(settings.big && settings.extended_ids && settings.population);
+    fs::write(path.join("network-mode.txt"), "online")?;
+    let mut online = ServerConfig::default();
+    online.portable_profile(path, true, true)?;
+    configure(
+        &mut online,
+        &["+exec", "server.cfg"].map(OsString::from),
+        path,
+    )?;
+    assert!(online.bind.ip().is_unspecified());
+    assert!(online.tcp_endpoints[0].ip().is_unspecified());
+    assert!(online.udp_endpoints[0].ip().is_unspecified());
+    assert_eq!(online.startup_convars()["sv_lan"], "false");
+    fs::write(path.join("network-mode.txt"), "local")?;
     for mode in ["on", "legacy", "off"] {
         let mut config = ServerConfig::default();
-        config.portable_profile(path, true, true);
+        config.portable_profile(path, true, true)?;
         configure(
             &mut config,
             &["+set", "onesync", mode, "+exec", "server.cfg"].map(OsString::from),
@@ -151,7 +164,7 @@ fn portable_toml_keeps_user_defaults_and_honours_explicit_cfg_overrides() -> Res
     config
         .json_decode_bytes
         .insert("es_extended".into(), 1_300_000);
-    config.portable_profile(root, false, false);
+    config.portable_profile(root, false, false)?;
     configure(
         &mut config,
         &["+set", "sv_hostname", "Local"].map(OsString::from),

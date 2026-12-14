@@ -69,9 +69,11 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
         })
         .transpose()?;
     server.voice = config.local_voice.then(Voice::default);
-    server.sessions = config
-        .local_game
-        .then(|| Sessions::new(config.max_clients()).with_voice(server.voice.clone()));
+    server.sessions = config.local_game.then(|| {
+        Sessions::new(config.max_clients())
+            .with_online(config.online)
+            .with_voice(server.voice.clone())
+    });
     Ok(())
 }
 

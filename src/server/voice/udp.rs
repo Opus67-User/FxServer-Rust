@@ -89,7 +89,7 @@ impl Voice {
         packet: &[u8],
     ) -> bool {
         let ip = remote.ip().to_canonical();
-        if !ip.is_loopback() || !(5..=MAX_DATAGRAM).contains(&packet.len()) {
+        if !(5..=MAX_DATAGRAM).contains(&packet.len()) {
             return false;
         }
         let mut state = self.state();

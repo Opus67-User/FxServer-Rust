@@ -2,6 +2,28 @@ use super::*;
 use std::net::Ipv4Addr;
 
 #[test]
+fn remote_sessions_require_online_mode_and_keep_the_original_ip() {
+    let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let other = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
+    let sessions = Sessions::default();
+    assert!(sessions.admit(ip, 42, "Remote".into()).is_err());
+    let sessions = sessions.with_online(true);
+    let token = sessions.admit(ip, 42, "Remote".into()).unwrap();
+    assert!(!sessions.authorizes_http(other, &token));
+    assert!(sessions.authorizes_http(ip, &token));
+    assert!(
+        sessions
+            .connect(SocketAddr::new(other, 30121), "42", &token)
+            .is_none()
+    );
+    assert!(
+        sessions
+            .connect(SocketAddr::new(ip, 30121), "42", &token)
+            .is_some()
+    );
+}
+
+#[test]
 fn keeps_a_dropped_network_id_reserved_until_transport_cleanup() {
     let sessions = Sessions::default();
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);

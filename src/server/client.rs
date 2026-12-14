@@ -58,7 +58,11 @@ pub(super) fn router(
         .with_state(Arc::new(ClientState {
             verifier: ticket::Verifier::configured().map(Arc::new),
             sessions,
-            file_server: format!("http://{address}/files"),
+            file_server: if address.ip().is_unspecified() {
+                "https://%s/files".into()
+            } else {
+                format!("http://{address}/files")
+            },
             onesync,
             custom_resources,
             startup,
@@ -73,14 +77,14 @@ async fn handle(State(state): State<Arc<ClientState>>, request: Request) -> Resp
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .copied();
-    let local_session = state
-        .sessions
-        .as_ref()
-        .zip(peer)
-        .filter(|(_, ConnectInfo(peer))| {
-            peer.ip().to_canonical().is_loopback()
-                && !request.headers().contains_key(header::ORIGIN)
-        });
+    let local_session =
+        state
+            .sessions
+            .as_ref()
+            .zip(peer)
+            .filter(|(sessions, ConnectInfo(peer))| {
+                sessions.allows_peer(peer.ip()) && !request.headers().contains_key(header::ORIGIN)
+            });
     let admission_events = request
         .extensions()
         .get::<Arc<super::HttpEndpoint>>()
@@ -387,7 +391,7 @@ async fn parse_connection(
     let onesync = client.onesync;
     let mut identifiers = if let Some(verified) = &mut cfx {
         std::mem::take(&mut verified.identifiers)
-    } else if state.convar(b"sv_lan") == Some(b"true") {
+    } else if peer.ip().to_canonical().is_loopback() && state.convar(b"sv_lan") == Some(b"true") {
         Vec::new()
     } else {
         let ticket =

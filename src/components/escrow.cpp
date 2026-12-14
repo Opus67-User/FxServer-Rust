@@ -207,7 +207,7 @@ class ResourceHost final : public fx::ServerInstanceBase {
     static fwRefContainer<net::HttpRequest> request(const json& input, const std::string& filename = {}) {
         sockaddr_in address{};
         address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_addr.s_addr = htonl(input.at("ip").get<uint32_t>());
         address.sin_port = htons(input.at("port").get<uint16_t>());
         net::PeerAddress peer(reinterpret_cast<sockaddr*>(&address), sizeof(address));
         net::HeaderMap headers;

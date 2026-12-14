@@ -132,6 +132,7 @@ impl ServerConfig {
         );
         ensure!(
             !self.local_game
+                || self.online
                 || self
                     .tcp_endpoints
                     .iter()

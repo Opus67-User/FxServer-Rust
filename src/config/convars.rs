@@ -119,7 +119,7 @@ impl ServerConfig {
             .unwrap_or(DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE)
             .to_string();
         variables.insert("sv_hostname".into(), self.hostname.clone());
-        if self.escrow.is_some() {
+        if self.escrow.is_some() || self.online {
             variables.insert("sv_lan".into(), "false".into());
         }
         variables.insert("sv_maxclients".into(), self.max_clients().to_string());

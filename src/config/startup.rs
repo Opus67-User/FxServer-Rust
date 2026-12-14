@@ -325,10 +325,10 @@ pub(super) fn configure_with_license(
             .iter_mut()
             .chain(&mut config.udp_endpoints)
         {
-            if address.ip().is_unspecified() {
-                crate::console::error!(
-                    "Portable preview limits wildcard endpoint {address} to loopback"
-                );
+            if config.online && address.is_ipv4() && address.ip().is_loopback() {
+                address.set_ip(std::net::Ipv4Addr::UNSPECIFIED.into());
+            } else if !config.online && address.ip().is_unspecified() {
+                crate::console::error!("Local mode limits wildcard endpoint {address} to loopback");
                 address.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
             }
         }

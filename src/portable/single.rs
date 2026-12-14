@@ -15,7 +15,7 @@ const NOTICES: setup::BundledFile = setup::BundledFile {
     sha256: env!("NOTICES_SHA256"),
 };
 
-fn defaults(root: &Path) -> Result<()> {
+fn defaults(root: &Path, mode: crate::network::NetworkMode) -> Result<()> {
     macro_rules! bundled {
         ($($name:literal),+ $(,)?) => {
             $( {
@@ -27,8 +27,21 @@ fn defaults(root: &Path) -> Result<()> {
             } )+
         }
     }
+    let cfg = root.join("server.cfg");
+    if !cfg.try_exists()? {
+        let template = include_str!(concat!(env!("FXSERVER_BUNDLE"), "/server.cfg"));
+        if mode == crate::network::NetworkMode::Local {
+            setup::install(
+                &cfg,
+                template
+                    .replace("0.0.0.0:30120", "127.0.0.1:30120")
+                    .as_bytes(),
+            )?;
+        } else {
+            setup::install(&cfg, template.as_bytes())?;
+        }
+    }
     bundled!(
-        "server.cfg",
         "server.toml",
         "LICENSE",
         "licenses/cfx-LICENSE",
@@ -58,9 +71,21 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
         setup::prepare_wmic()?;
         return Ok(Launch::Dashboard);
     }
+    if let [flag, options @ ..] = args
+        && flag == "--network-setup"
+    {
+        let port = super::dashboard_port(options)?.context("Expected +set txAdminPort PORT")?;
+        setup::network_setup(root, port, true)?;
+        return Ok(Launch::Dashboard);
+    }
     let dashboard = dashboard_options(args)?;
     crate::console::info!("FxServer-Rust | {}", root.display());
-    defaults(root)?;
+    let mode = setup::network_setup(
+        root,
+        dashboard.as_ref().map_or(40120, |options| options.port),
+        false,
+    )?;
+    defaults(root, mode)?;
     if let Some(options) = dashboard {
         setup::dashboard(root, &GAME_HOST, options.port, options.use_cfx)?;
         return Ok(Launch::Dashboard);
@@ -113,10 +138,10 @@ mod tests {
     fn repeat_setup_keeps_edits_and_replaces_missing_defaults() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
-        defaults(root)?;
+        defaults(root, crate::network::NetworkMode::Local)?;
         std::fs::write(root.join("server.cfg"), "custom")?;
         std::fs::remove_file(root.join("server.toml"))?;
-        defaults(root)?;
+        defaults(root, crate::network::NetworkMode::Local)?;
         assert_eq!(std::fs::read(root.join("server.cfg"))?, b"custom");
         assert!(root.join("server.toml").is_file());
         assert!(!root.join("portable-setup.exe").exists());
