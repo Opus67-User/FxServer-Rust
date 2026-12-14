@@ -1,0 +1,229 @@
+use super::*;
+
+#[test]
+fn refresh_preserves_enumeration_and_activates_new_server_scripts() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let mut config = ServerConfig::default();
+    config.resources_dir = root.to_owned();
+    config.start_resources = vec!["client".into(), "exporter".into()];
+    let manifest = "fx_version 'cerulean'\ngame 'gta5'\n";
+    for (name, declaration) in [
+        ("client", "client_script 'main.lua'"),
+        ("exporter", "server_export 'GetCurrentResourceName'"),
+    ] {
+        let path = root.join(name);
+        std::fs::create_dir(&path)?;
+        std::fs::write(
+            path.join("fxmanifest.lua"),
+            format!("{manifest}{declaration}"),
+        )?;
+    }
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    let resources = runtime.lifecycle.resources.borrow().clone();
+    assert!(resources[0].lua.is_none());
+    let lua = resources[1].test_lua();
+    lua.load(
+        "assert(GetNumResources()==2) first=GetResourceByFindIndex(0) assert(GetNumResources()==2)",
+    )
+    .exec()?;
+    std::fs::create_dir(root.join("added"))?;
+    std::fs::write(root.join("added/fxmanifest.lua"), manifest)?;
+    std::fs::write(
+        root.join("client/fxmanifest.lua"),
+        format!("{manifest}server_script 'main.lua'"),
+    )?;
+    std::fs::write(
+        root.join("client/main.lua"),
+        "answer=exports.exporter:GetCurrentResourceName()",
+    )?;
+    runtime.lifecycle.stop_one("client")?;
+    runtime.lifecycle.refresh(&config)?;
+    lua.load("assert(GetResourceByFindIndex(0)==first and GetResourceByFindIndex(2)==nil) assert(GetNumResources()==3 and GetResourceByFindIndex(2)~=nil)").exec()?;
+    runtime.lifecycle.start_one("client", 0)?;
+    let active = runtime.lifecycle.resources.borrow();
+    assert_eq!(
+        active
+            .last()
+            .unwrap()
+            .test_lua()
+            .globals()
+            .get::<String>("answer")?,
+        "exporter"
+    );
+    Ok(())
+}
+
+#[test]
+fn startup_wait_resumes_after_the_other_scripts_have_started() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resource = root.join("waiter");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'first.lua', 'second.lua'}",
+    )?;
+    std::fs::write(
+        resource.join("first.lua"),
+        "stage = 1\nWait(0)\nassert(stage == 2)\nstage = 3",
+    )?;
+    std::fs::write(resource.join("second.lua"), "assert(stage == 1)\nstage = 2")?;
+    let mut config = ServerConfig::default();
+    config.start_resources.push("waiter".into());
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    let waiter = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+    assert_eq!(waiter.test_lua().globals().get::<i64>("stage")?, 2);
+    runtime.tick(&crate::metrics::Metrics::default());
+    assert_eq!(waiter.test_lua().globals().get::<i64>("stage")?, 3);
+    Ok(())
+}
+
+#[test]
+fn delivers_watched_startup_writes_before_server_start_notifications() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let observer = root.join("observe");
+    std::fs::create_dir(&observer)?;
+    std::fs::write(
+        observer.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.lua'",
+    )?;
+    std::fs::write(
+        observer.join("test.lua"),
+        r#"
+            GlobalState.initial = 1
+            assert(GlobalState.initial == 1)
+            local called, observed = 0, false
+            AddStateBagChangeHandler("kept", "global", function(_, _, value)
+                called = called + 1
+                observed = GlobalState.kept == nil and value == 42
+            end)
+            GlobalState.kept = 42
+            local cookie = AddStateBagChangeHandler("removed", "global", function() called = -1 end)
+            GlobalState.removed = 4
+            RemoveStateBagChangeHandler(cookie)
+            GlobalState.other = 3
+            assert(not GlobalState.kept and not GlobalState.removed and not GlobalState.other)
+            AddEventHandler("onResourceStart", function()
+                early = GlobalState.kept == nil and called == 0
+            end)
+            AddEventHandler("onServerResourceStart", function()
+                ready = observed and GlobalState.kept == 42 and GlobalState.removed == 4 and GlobalState.other == 3 and called == 1
+            end)
+        "#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.start_resources.push("observe".into());
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    runtime.tick(&crate::metrics::Metrics::default());
+    let resources = runtime.lifecycle.resources.borrow();
+    resources[0]
+        .test_lua()
+        .load("assert(early and ready)")
+        .exec()?;
+    Ok(())
+}
+
+#[test]
+fn configured_system_resources_follow_the_lua_lifecycle_and_reject_javascript() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let config_path = root.join("server.toml");
+    std::fs::write(
+        &config_path,
+        "resources_dir = 'local'\nsystem_resources_dir = 'external'\nstart_resources = ['chat']",
+    )?;
+    let config = ServerConfig::load(&config_path)?;
+    assert!(ResourceCatalog::from_config(&config).is_err());
+    for (resource, manifest) in [
+        ("local/chat", "server_script 'different.lua'"),
+        ("citizen/system_resources/unused", ""),
+        (
+            "external/chat",
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+        ),
+        ("external/monitor", "shared_script 'shared.js'"),
+        ("external/yarn", "server_script 'builder.js'"),
+        (
+            "external/webpack",
+            "dependency 'yarn'\nserver_script 'builder.js'",
+        ),
+    ] {
+        let resource = root.join(resource);
+        std::fs::create_dir_all(&resource)?;
+        std::fs::write(resource.join("fxmanifest.lua"), manifest)?;
+    }
+    let chat = root.join("external/chat");
+    std::fs::write(chat.join("server.lua"), "runs = (runs or 0) + 1")?;
+    let catalog = ResourceCatalog::from_config(&config)?;
+    assert!(catalog.resource("unused").is_none());
+    assert_eq!(catalog.resource("chat").unwrap().root, chat.canonicalize()?);
+
+    let mut runtime = ScriptRuntime::start_with_state(
+        &catalog,
+        &config,
+        crate::config::StartupState::new(&config),
+        None,
+        None,
+        None,
+    )?;
+    assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
+    assert_eq!(
+        runtime.lifecycle.resources.borrow()[0]
+            .test_lua()
+            .globals()
+            .get::<u32>("runs")?,
+        1
+    );
+    runtime.lifecycle.resources.borrow()[0]
+        .test_lua()
+        .globals()
+        .set("runs", 9)?;
+    for input in ConsoleInput::line("refresh; restart chat") {
+        runtime.registry.admin.terminal(input);
+    }
+    runtime.apply_commands(&config);
+    assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
+    assert_eq!(
+        runtime.lifecycle.resources.borrow()[0]
+            .test_lua()
+            .globals()
+            .get::<u32>("runs")?,
+        1
+    );
+
+    for name in ["monitor", "yarn", "webpack"] {
+        let error = runtime
+            .lifecycle
+            .start_one(name, 0)
+            .err()
+            .context("unexpected start")?;
+        assert!(
+            error
+                .to_string()
+                .contains("requires the JavaScript server runtime")
+        );
+        let (_, resource) = runtime.registry.find(name).unwrap();
+        assert_eq!(resource.status.state.get().as_str(), "stopped");
+    }
+    assert_eq!(runtime.names().collect::<Vec<_>>(), ["chat"]);
+    for input in ConsoleInput::line("stop chat") {
+        runtime.registry.admin.terminal(input);
+    }
+    runtime.apply_commands(&config);
+    assert!(runtime.lifecycle.resources.borrow().is_empty());
+    assert_eq!(
+        runtime
+            .registry
+            .find("chat")
+            .unwrap()
+            .1
+            .status
+            .state
+            .get()
+            .as_str(),
+        "stopped"
+    );
+    Ok(())
+}

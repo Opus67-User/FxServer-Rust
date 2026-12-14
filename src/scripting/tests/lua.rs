@@ -1,0 +1,262 @@
+use super::*;
+
+#[test]
+fn runtime_helpers_support_framework_startup_and_promise_waiters() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let resource = root.path().join("helper");
+    fs::create_dir(&resource)?;
+    write_manifest(
+        resource.join("fxmanifest.lua"),
+        "server_script 'server.lua'",
+    )?;
+    fs::create_dir_all(resource.join("locales"))?;
+    fs::write(resource.join("locales/en.json"), "{}")?;
+    fs::write(
+        resource.join("server.lua"),
+        r#"
+assert(os.getenv('PATH') == nil and os.execute == nil and os.remove == nil and not io.open("C:/Windows/win.ini"))
+assert(type(os.time()) == 'number' and type(os.date('%Y')) == 'string')
+local root = GetResourcePath('helper'):gsub('//', '/'):gsub('\\', '/')
+local dir = assert(io.popen('ls "'..root..'/locales/"'))
+local listing = assert(io.readdir(GetResourcePath('helper')..'/locales'))
+assert(listing:lines()() == 'en.json' and listing:close())
+assert(not io.readdir(root..'/../') and not io.readdir('C:/Windows'))
+local nextFile = dir:lines()
+assert(nextFile() == 'en.json' and nextFile() == nil and dir:close())
+assert(not io.popen('ls "'..root..'/../"') and not io.popen('echo test'))
+assert(not io.popen('ls "'..root..'/locales/"', 'w'))
+local mt = {}
+local t = setmetatable({a=1,{},false}, mt)
+local n = table.clone(t)
+assert(n[1] == t[1] and n.a == 1 and not getmetatable(n))
+assert(table.type(n) == 'mixed' and table.type({1}) == 'array' and table.type({k=true}) == 'hash')
+assert(table.wipe(t) == t and getmetatable(t) == mt and table.type(t) == 'empty')
+assert(table.type(table.create(0, 3)) == 'empty' and not pcall(table.create, -1, 0))
+assert(string.strjoin('-', string.strsplit('ab','cabcbd')) == 'c--c-d')
+assert(string.strjoin('|', string.strsplit(',', '1,2,3', 2)) == '1|2,3')
+assert(select('#', string.strsplit('.', 'a..bc.d.')) == 5)
+assert(pcall(TriggerClientEvent, 'test', -1, {callback = function() end}))
+assert(joaat('ADDER') == -1216765807 and joaat('abc') == -317513893)
+assert(joaat('a'..string.char(0)..'b') == 1528948502)
+assert(joaat(string.char(195,169)) == 26298542)
+assert(joaat(true) == 1 and joaat(false) == 0 and joaat(1.9) == 0)
+assert(joaat(4294967295) == 4294967295 and not pcall(joaat, {}))
+local function inspect()
+    local frame = debug.getinfo(1, 'Sl')
+    assert(frame.short_src == '@helper/server.lua' and frame.source == '@@helper/server.lua', frame.source)
+    assert(frame.what == 'Lua' and frame.currentline > 0 and frame.func == nil)
+    assert(debug.getinfo(999, 'S') == nil and debug.getlocal == nil and debug.getregistry == nil)
+end
+inspect()
+local p, first, second = promise.new()
+assert(p.state == 0)
+assert(Citizen.CreateThreadNow(function() first = Citizen.Await(p) end))
+assert(Citizen.CreateThreadNow(function() second = Citizen.Await(p) end))
+assert(first == nil and second == nil)
+local child = p:next(function(v) return v + 1 end)
+assert(p:resolve(42) == p and p.state == 3 and p.value == 42)
+assert(first == 42 and second == 42 and Citizen.Await(child) == 43)
+assert(p:reject('late').value == 42)
+local rejected = promise.new():reject('failure')
+assert(rejected.state == 4 and not pcall(Citizen.Await, rejected))
+assert(rejected:next(nil, function(e) return e end).value == 'failure')
+assert(not Citizen.CreateThreadNow(function() first = 0 end) and first == 0)
+fixture_verified = true
+"#,
+    )?;
+    let catalog = ResourceCatalog::discover(root.path())?;
+    let runtime = start_scripts(&catalog, &["helper"])?;
+    verify_resource_assertions(&runtime)
+}
+
+#[test]
+fn compares_resource_text_loading_with_stock_records() -> Result<()> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let catalog = ResourceCatalog::discover(&fixtures)?;
+    let runtime = start_scripts(&catalog, &["cfxlua_host_probe"])?;
+    let resources = runtime.lifecycle.resources.borrow();
+    let lua = resources[0].test_lua();
+    let records = lua
+        .globals()
+        .raw_get::<Table>("CfxLuaHostProbeRecords")?
+        .sequence_values::<String>()
+        .collect::<mlua::Result<Vec<_>>>()?;
+    let stock = include_str!("../../../tests/fixtures/cfxlua_host_probe/stock.records")
+        .lines()
+        .collect::<Vec<_>>();
+    assert_eq!(records, stock);
+
+    lua.load(
+            r#"
+assert(assert(load("return 5"))() == 5)
+assert(assert(load("return 5", nil, "bt"))() == 5)
+assert(assert(load("return marker", nil, "t", {marker = 9}))() == 9)
+assert(assert(load("return _ENV", nil, "t", nil))() == nil)
+local chunk, message = load("return )", "=bad source", "t")
+assert(chunk == nil and message:find("bad source:1:", 1, true))
+chunk, message = load(string.char(27) .. "Lua", nil, "bt")
+assert(chunk == nil and message:find("binary chunk", 1, true))
+chunk, message = load("return true", nil, "b")
+assert(chunk == nil and message:find("text chunk", 1, true))
+chunk, message = load("return true", nil, "b\0t")
+assert(chunk == nil and message:find("text chunk", 1, true))
+local source = "--" .. string.rep("x", 1024 * 1024 - 2)
+assert(load(source))
+chunk, message = load(source .. "x")
+assert(chunk == nil and message == "Lua source exceeds the byte limit")
+local pieces = {"return ", "marker + ", 2, ""}
+local chunk = assert(load(function() return table.remove(pieces, 1) end, "=chunks", "t", {marker=40}))
+assert(chunk() == 42 and #pieces == 0)
+local first = true
+chunk, message = load(function()
+    if first then first = false return source end
+    return "x"
+end)
+assert(chunk == nil and message == "Lua source exceeds the byte limit")
+chunk, message = load(function() error("reader stopped", 0) end)
+assert(chunk == nil and message == "reader stopped")
+chunk, message = load(function() return string.char(27) .. "Lua" end)
+assert(chunk == nil and message:find("binary chunk", 1, true))
+local result = table.pack(pcall(function(...) return ... end, nil, 7, nil))
+assert(result.n == 4 and result[1] and result[2] == nil and result[3] == 7 and result[4] == nil)
+local marker = {}
+local ok, err = pcall(error, marker, 0)
+assert(not ok and err == marker and debug.traceback(marker) == marker)
+assert(debug.sethook == nil and debug.getupvalue == nil and debug.getlocal == nil)
+assert(debug.traceback("hello", 1):find("hello\nstack traceback:", 1, true))
+"#,
+        )
+        .exec()?;
+    let compiled_loop = lua
+        .load("assert(load('while true do end'))()")
+        .exec()
+        .unwrap_err();
+    assert!(
+        compiled_loop
+            .to_string()
+            .contains("Lua instruction budget exceeded")
+    );
+
+    scheduler::reset_budget(lua);
+    let repeated_compiles = lua
+            .load("local source = '--' .. string.rep('x', 1024 * 1024 - 2); while true do assert(load(source)) end")
+            .exec()
+            .unwrap_err();
+    assert!(
+        repeated_compiles
+            .to_string()
+            .contains("Lua instruction budget exceeded")
+    );
+    Ok(())
+}
+
+#[test]
+fn allows_table_metatables_without_finalizers() -> Result<()> {
+    let lua = new_vm()?;
+    lua.load("assert(setmetatable({}, {__index = { value = 42 }}).value == 42)")
+        .exec()?;
+
+    let error = lua
+        .load("setmetatable({}, { __gc = function() end })")
+        .exec()
+        .expect_err("the restricted VM must reject table finalizers");
+    assert!(
+        error
+            .to_string()
+            .contains("Lua table finalizers are disabled")
+    );
+    Ok(())
+}
+
+#[test]
+fn protected_calls_cannot_resume_after_budget_exhaustion() -> Result<()> {
+    for source in [
+        "while true do pcall(function() while true do end end) end",
+        "pcall(pcall, function() while true do end end)",
+        "xpcall(function() while true do end end, function() handled = true end)",
+        "xpcall(error, function() while true do end end, 'failure')",
+        "load(function() while true do end end)",
+        "pcall(function() while true do load(string.rep(' ', 65536)) end end)",
+    ] {
+        let lua = new_vm()?;
+        let error = lua.load(source).exec().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Lua instruction budget exceeded"),
+            "{source}: {error}"
+        );
+        assert!(lua.globals().raw_get::<Value>("handled")?.is_nil());
+        scheduler::reset_budget(&lua);
+        assert!(lua.load("return pcall(function() end)").eval::<bool>()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn stops_resource_scripts_that_exhaust_the_instruction_budget() -> Result<()> {
+    let lua = new_vm()?;
+    let error = lua
+        .load("while true do end")
+        .exec()
+        .expect_err("infinite script");
+    assert!(
+        format!("{error:#}").contains("Lua instruction budget exceeded"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cfxlua_syntax_in_server_files_and_loaded_chunks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let directory = root.path().join("syntax");
+    fs::create_dir(&directory)?;
+    write_manifest(directory.join("fxmanifest.lua"), "server_script 'test.lua'")?;
+    fs::write(
+        directory.join("test.lua"),
+        r#"
+assert(`ADDER` == -1216765807 and `adder` == GetHashKey("adder"))
+assert(`` == 0 and `a\0b` ~= `a`)
+assert(type `adder` == "number" and "`a`" == [[`a`]])
+local calls, t = 0, { count = 3, [1] = 4 }
+local function key()
+    calls += 1
+    return "count"
+end
+local function receiver()
+    calls += 1
+    return t
+end
+receiver()[key()] *= 1 + 2
+assert(t.count == 9 and calls == 2)
+receiver()[1] -= 2
+receiver().count /= 3
+assert(t.count == 3 and t[1] == 2 and calls == 4)
+local missing, disabled = nil, false
+missing?[key()].value += receiver()
+disabled?:method(key())
+assert(missing?.field.sub == nil and disabled?.field == false and calls == 4)
+assert(receiver()?[key()] == 3 and calls == 6)
+assert(t?.missing?.field == nil)
+assert(not pcall(function() return t?.missing.field end))
+local chunk = assert(load([[
+    local flags = 3
+    flags <<= 2
+    flags |= 1
+    flags >>= 1
+    flags &= 5
+    flags ^= 3
+    return (...)?.count, flags, `ADDER`
+]], "=syntax", "t", {}))
+local count, flags, hash = chunk(t)
+assert(count == 3 and flags == 7 and hash == -1216765807)
+assert(not load("local x <const> = 1 x += 2"))
+assert(not load("return x?"))
+assert(not load("return `unterminated"))
+fixture_verified = true
+"#,
+    )?;
+    let catalog = ResourceCatalog::discover(root.path())?;
+    verify_resource_assertions(&start_scripts(&catalog, &["syntax"])?)
+}
