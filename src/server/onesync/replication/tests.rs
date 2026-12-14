@@ -14,6 +14,28 @@ mod trees;
 
 #[test]
 #[ignore = "release performance probe"]
+fn p2_profile_radius_distribution() {
+    let world = ScriptWorld::default();
+    for i in 0..1024 {
+        let x = (i * 73 % 89) as f32 - 44.;
+        let y = (i * 31 % 53) as f32 - 26.;
+        world
+            .spawn(0xeb70965f, SpawnKind::Automobile, [x, y, 0., 0.], 0)
+            .unwrap();
+    }
+    let models = BTreeSet::new();
+    crate::performance::measure("radius_mixed", 101, |i| {
+        let origin = [(i % 7) as f32, 0., 0.];
+        let hits = world.entities_in_radius(origin, 36., 2, true, &models);
+        assert!(hits.len() > 600);
+        hits.into_iter().fold(0u64, |sum, handle| {
+            sum.wrapping_mul(31).wrapping_add(handle as u64)
+        })
+    });
+}
+
+#[test]
+#[ignore = "release performance probe"]
 fn p2_profile_replication() {
     use crate::performance::{measure, report};
     use std::sync::atomic::Ordering::Relaxed;

@@ -23,24 +23,22 @@ impl ScriptWorld {
         let world = self.read();
         let limit = radius * radius;
         let [ox, oy, oz] = origin;
-        let mut matches: Vec<_> = world
-            .entities
-            .values()
-            .filter(|entity| {
-                i32::from(entity.kind) == kind
-                    && entity.state != CloneState::Removed
-                    && (models.is_empty() || models.contains(&(entity.model as i32)))
-            })
-            .filter_map(|entity| {
-                let [x, y, z] = world.entity_position(entity);
-                let [dx, dy, dz] = [x - ox, y - oy, z - oz];
-                let distance = dx * dx + dy * dy + dz * dz;
-                if distance >= limit {
-                    return None;
-                }
-                Some((entity.creation, entity.handle, distance))
-            })
-            .collect();
+        let mut matches = Vec::with_capacity(world.entities.len().min(128));
+        for entity in world.entities.values() {
+            if i32::from(entity.kind) != kind
+                || entity.state == CloneState::Removed
+                || (!models.is_empty() && !models.contains(&(entity.model as i32)))
+            {
+                continue;
+            }
+            let [x, y, z] = world.entity_position(entity);
+            let [dx, dy, dz] = [x - ox, y - oy, z - oz];
+            let distance = dx * dx + dy * dy + dz * dz;
+            if distance >= limit {
+                continue;
+            }
+            matches.push((entity.creation, entity.handle, distance));
+        }
         drop(world);
         if sort_by_distance {
             matches.sort_unstable_by(|left, right| {

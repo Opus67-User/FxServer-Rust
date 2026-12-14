@@ -151,6 +151,20 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
     assert_eq!(first.receive().await?, [0x20, 10]);
     assert!(!voice.state().udp_routes.contains_key(&first_route));
     assert_eq!(voice.state().udp_routes.get(&new_route), Some(&1));
+    first
+        .tcp
+        .target(vec![Target {
+            session: vec![2],
+            ..Default::default()
+        }])
+        .await?;
+    first.tcp.write(CRYPT_SETUP, CryptSetup::default()).await?;
+    first.tcp.next(CRYPT_SETUP).await?;
+    first
+        .udp
+        .send(&first.crypt.seal(&[0x80 | 30, 11, 3, 0xf8, 0xff, 0xfe]))
+        .await?;
+    assert_eq!(second.receive().await?, [0x83, 1, 11, 3, 0xf8, 0xff, 0xfe]);
     drop(old_socket);
     sessions.disconnect(first_game, 1);
     first.udp.send(&first.crypt.seal(&opus)).await?;
