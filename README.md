@@ -8,7 +8,7 @@ full FXServer compatibility are still in development.
 
 ## Set up a local FiveM server on Windows
 
-1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.13/FXServer.exe) into a new writable folder on Windows 11 x64.
+1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.14/FXServer.exe) into a new writable folder on Windows 11 x64.
 2. Double-click it and set up [txAdmin](docs/txadmin.md) at http://127.0.0.1:40120. First launch needs internet.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
@@ -16,7 +16,7 @@ For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](do
 
 ## Performance benchmark
 
-**txAdmin on main** · Five warm launches with the same profile gave a median **0.76 s** to the first dashboard response and **0.93 s** to the Rust server. To compare, alternate normal launches with `FXServer.exe --txadmin-cfx`. [Setup and controls](docs/benchmarks.md#txadmin-startup)
+**txAdmin in Preview 14** · Five warm launches with the same profile gave a median **0.76 s** to the first dashboard response and **0.93 s** to the Rust server. To compare, alternate normal launches with `FXServer.exe --txadmin-cfx`. [Setup and controls](docs/benchmarks.md#txadmin-startup)
 
 Windows · FXServer 38781 vs Rust · Intel Core i7-13700H
 
