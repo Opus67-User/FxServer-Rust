@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 
-FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
 SCENARIOS = {
     "legacy": ("onesync_control_live", ("PROBE", "LIVE")),
     "big": ("onesync_control_live", ("PROBE", "LIVE")),

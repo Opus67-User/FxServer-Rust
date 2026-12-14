@@ -57,7 +57,7 @@ reproducible evidence in the relevant documentation.
 | Networking | `src/server/transport/` handles connections and packets. Under `src/server/onesync/`, `world/` exposes script operations and `replication/` synchronizes clients. |
 | Manifests and native calls | `src/scripting/manifest.rs` reads script declarations. `src/scripting/natives.rs` registers native families, and the modules in `src/scripting/natives/` implement their behavior. |
 | HTTP | `src/server/mod.rs` binds and shuts down the listener. `src/server/status.rs` owns routes and serialized startup status. |
-| Evidence | `tests/fixtures/native_parity/` runs on both servers. `tools/native_parity.py` compares logs, `tools/native_inventory.py` verifies the inventory, and `tools/server_benchmark.py` measures HTTP and Lua workloads. |
+| Evidence | `tests/fixtures/native_parity/` runs on both servers. `tools/native_parity.py` compares logs, `tools/native_inventory.py` verifies the inventory, and `tools/benchmarks/server_benchmark.py` measures HTTP and Lua workloads. |
 
 Keep Lua handles in their owning VM. Update lifecycle state through the
 shared owner so a resource's private Lua state slot and other resource VMs
