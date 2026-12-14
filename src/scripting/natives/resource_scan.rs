@@ -10,7 +10,7 @@ use std::{
 use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
 
 use super::{
-    arguments::{c_string, string_argument},
+    arguments::{c_string, required_string, string_argument},
     references::{References, RetainedReference},
 };
 use crate::resources::{ResourceCatalog, ResourceScan, ScanMessage};
@@ -185,13 +185,8 @@ pub(super) fn register(
 ) -> mlua::Result<Function> {
     let raw = lua.create_function(
         move |_, (path, callback): (Option<LuaString>, Option<LuaString>)| {
-            let missing = |index| {
-                Error::runtime(format!(
-                    "native {HASH:016x}: Argument at index {index} was null."
-                ))
-            };
-            let path = path.ok_or_else(|| missing(0))?;
-            let callback = callback.ok_or_else(|| missing(1))?;
+            let path = required_string(path, HASH, 0)?;
+            let callback = required_string(callback, HASH, 1)?;
             let bytes = path.as_bytes();
             let path = std::str::from_utf8(c_string(&bytes)).map_err(Error::external)?;
             if let Some(callback) = references.retain(c_string(&callback.as_bytes()))? {

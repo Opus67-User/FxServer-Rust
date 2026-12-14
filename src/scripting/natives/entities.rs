@@ -3,13 +3,13 @@ use std::{collections::BTreeSet, rc::Rc, sync::Once};
 use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
 
 use super::{
-    arguments::{c_string, scalar_argument, string_argument},
+    arguments::{c_string, convert_string, scalar_argument, string_argument},
     players::player_id,
     vectors::Vector,
 };
 use crate::{
     hash::rage_hash,
-    scripting::{ScriptResources, administration::invalid_argument},
+    scripting::ScriptResources,
     server::{OrphanMode, ScriptEntity, ScriptWorld, ServerEvent, SpawnKind},
 };
 
@@ -818,9 +818,7 @@ pub(super) fn register(
     globals.raw_set(
         "GetGamePool",
         lua.create_function(move |lua, name: Value| {
-            let name = string
-                .call::<Option<LuaString>>(name)?
-                .ok_or_else(|| invalid_argument(0x2b9d_4f50, 0))?;
+            let name = convert_string(&string, name, 0x2b9d_4f50, 0)?;
             let kind = match c_string(&name.as_bytes()) {
                 b"CPed" => 1,
                 b"CVehicle" => 2,
@@ -1042,9 +1040,7 @@ pub(super) fn register(
         "SetRoutingBucketEntityLockdownMode",
         lua.create_function(move |_, (bucket, mode): (Value, Value)| {
             let bucket = bucket_slot.call::<i32>(bucket)?;
-            let mode = stringify
-                .call::<Option<LuaString>>(mode)?
-                .ok_or_else(|| invalid_argument(0xa0f2_201f, 1))?;
+            let mode = convert_string(&stringify, mode, 0xa0f2_201f, 1)?;
             if let Some(world) = &write {
                 world.set_lockdown(bucket, c_string(&mode.as_bytes()));
             }
