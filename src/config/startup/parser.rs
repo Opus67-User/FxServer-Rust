@@ -56,10 +56,8 @@ pub(super) fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Opt
         )));
     }
     if let [value] = args
-        && ((matches!(lower.as_str(), "sv_master1" | "sv_master2" | "sv_master3")
-            && value.is_empty())
-            || (lower == "sv_registermulticastdns"
-                && matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "off")))
+        && matches!(lower.as_str(), "sv_master1" | "sv_master2" | "sv_master3")
+        && value.is_empty()
     {
         return Some(Command::Action(StartupCommand::Set {
             name: lower,

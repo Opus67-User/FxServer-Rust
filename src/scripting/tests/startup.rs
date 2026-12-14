@@ -37,6 +37,8 @@ assert(GetConvar('mapname', '') == 'Actual map')
 assert(GetConvarInt('sv_maxclients', 0) == 64)
 assert(GetConvar('mixedcase', '') == 'TRUE')
 assert(GetConvarBool('MIXEDCASE', false) == 1)
+assert(GetConvar('sv_registerMulticastDns', '') == 'true')
+assert(GetConvarBool('SV_REGISTERMULTICASTDNS', false) == 1)
 assert(GetConvar('PATH', 'unset') == 'unset')
 fixture_verified = true
 "#,

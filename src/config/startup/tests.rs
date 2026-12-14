@@ -82,6 +82,51 @@ fn missing_and_nonlocal_resource_configs_are_not_executed() -> Result<()> {
 }
 
 #[test]
+fn multicast_dns_is_a_plain_boolean_before_and_after_cfg_replay() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for (commands, expected) in [
+        ("", "true"),
+        ("sv_registerMulticastDns false", "false"),
+        ("SV_REGISTERMULTICASTDNS 0", "false"),
+        ("set sv_registerMulticastDns off", "false"),
+        (
+            "sv_registerMulticastDns false\nsv_registerMulticastDns 1",
+            "true",
+        ),
+        (
+            "set sv_registerMulticastDns 0\nsv_registerMulticastDns TRUE",
+            "true",
+        ),
+    ] {
+        fs::write(root.path().join("server.cfg"), commands)?;
+        let mut config = ServerConfig::default();
+        configure(
+            &mut config,
+            &["+exec", "server.cfg"].map(OsString::from),
+            root.path(),
+        )?;
+        let state = StartupState::new(&config);
+        assert_eq!(
+            StartupState::read(&state).text_convar("sv_registerMulticastDns"),
+            expected
+        );
+        for command in &config.startup_commands {
+            assert!(command.apply(&state).is_none());
+        }
+        let state = StartupState::read(&state);
+        assert_eq!(state.text_convar("sv_registerMulticastDns"), expected);
+        for vars in [state.server_info(), state.replicated_convars()] {
+            assert!(
+                !vars
+                    .keys()
+                    .any(|name| name.eq_ignore_ascii_case("sv_registerMulticastDns"))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path();

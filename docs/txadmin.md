@@ -39,6 +39,18 @@ The launcher asks before adding missing mappings and [Windows Firewall rules](ht
 
 Run `powershell.exe -NoProfile -NonInteractive -File tests/network-setup.ps1` for simulated decisions. The packaged test used a disposable profile on ports 32178 and 42178. Local bound both to loopback. Online accepted HTTP, TLS and UDP getinfo on the host's non-loopback IPv4 address while the panel stayed private. The audit ticket fixture obtained a session and resource configuration. An unsigned request was rejected. This check did not use an external player or modify a real gateway or firewall.
 
+### LAN discovery
+
+On Windows, Online mode advertises the game on the local network by default. Windows publishes the computer name as `<computer>._cfx._udp.local` with the first bound TCP game port, including a custom port. This follows the service format of [FXServer 38781](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-net/src/TcpListenManager.cpp#L107-L219). The Rust host waits for game transport startup and uses the actual bound port when the requested port is zero. It skips Local mode, loopback and IPv6 listeners. The dashboard and the private Escrow worker do not advertise a game.
+
+To disable the announcement, add `sv_registerMulticastDns false` to the active `server.cfg` and restart the game server. The setting is read once at startup. Discovery uses [Windows DNS-SD](https://learn.microsoft.com/en-us/windows/win32/api/windns/nf-windns-dnsserviceregister) for the lifetime of the game process. If the API is unavailable or registration fails, direct connections remain available. Discovery leaves the firewall, port forwarding and Cfx directory settings unchanged.
+
+Run `cargo test --locked --bin fxserver-rust server::mdns -- --include-ignored` on Windows. The tests check the service name, port, request lifetime and mode selection. The opt-in test registered a synthetic service with an ephemeral port on the Windows loopback interface and received a successful callback. A separate resolve attempt on that interface returned Windows error 10051.
+
+The packaged game host also passed same-machine checks with a temporary profile. Local kept the default setting. Online used `sv_registerMulticastDns false` and Online with remote txAdmin used `set SV_REGISTERMULTICASTDNS 0`. In all three cases Lua read the expected value, `/info.json` omitted the setting and UDP `getinfo` returned the requested challenge and server name. The Online checks used the host's non-loopback IPv4 address.
+
+To verify LAN visibility, browse for `_cfx._udp.local` on a second machine on the same subnet, check the advertised port against the first TCP game endpoint and repeat with discovery disabled after the previous record expires.
+
 ## OneSync and the in-game panel
 
 New local OneSync presets and portable installations enable Infinity (`onesync on`), extended IDs and population. Existing txAdmin profiles keep their saved mode. In an older profile select **On** in the OneSync setting and restart the game server. Check the active CFG for an explicit `set onesync_population false` if ambient population remains disabled.

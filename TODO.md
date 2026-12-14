@@ -48,5 +48,5 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 ## LAN and public hosting
 
 - [ ] Verify signed admission with linked and unlinked accounts, key rotation and provider-issued server identity.
-- [ ] Support off-host discovery, mDNS, downloads, join and reconnect. Verify LAN before internet play.
+- [ ] Verify [Windows mDNS discovery](docs/txadmin.md#lan-discovery), UDP responses, downloads, join and reconnect from a second LAN computer before testing internet play.
 - [ ] Complete Cfx registration, verify the callback and confirm public directory visibility.

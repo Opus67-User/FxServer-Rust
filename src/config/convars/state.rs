@@ -236,6 +236,7 @@ impl StartupState {
             | b"sv_enhancedhostsupport"
             | b"sv_enforcesteamauth"
             | b"sv_lan"
+            | b"sv_registermulticastdns"
             | b"sv_statebagstrictmode"
             | b"sv_httpfileserverproxyonly"
             | b"resources_usesystemchat"

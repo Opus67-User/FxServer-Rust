@@ -6,6 +6,8 @@ mod event_limits;
 mod instance;
 mod latent_events;
 mod listing;
+#[cfg(windows)]
+mod mdns;
 mod onesync;
 pub(crate) mod registration;
 pub(crate) mod resource_http;
@@ -92,6 +94,13 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         .as_mut()
         .map(|onesync| onesync.create_script_world());
     let mut endpoints = endpoints::Bound::bind(config).await?;
+    let primary_tcp = endpoints
+        .tcp
+        .first()
+        .map(TcpListener::local_addr)
+        .transpose()?;
+    #[cfg(windows)]
+    let mdns_port = mdns::game_port(config, &StartupState::read(&state), primary_tcp);
     let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
     let (server_events, outgoing) = mpsc::channel(64);
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
@@ -126,11 +135,6 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     let (shutdown, _) = watch::channel::<Option<String>>(None);
     let (resource_http_tx, resource_http_rx) = mpsc::channel(64);
     let mut listeners = JoinSet::new();
-    let primary_tcp = endpoints
-        .tcp
-        .first()
-        .map(TcpListener::local_addr)
-        .transpose()?;
     let show_banner = sessions.is_some()
         && crate::console::styled()
         && endpoints.tcp.len() == 1
@@ -248,6 +252,10 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                         .with_convars(state)
                         .with_commands(command_tx, output_rx)
                         .run_many(endpoints.udp, discovery, game_shutdown, move || {
+                            #[cfg(windows)]
+                            if let Some(port) = mdns_port {
+                                mdns::announce(port);
+                            }
                             if show_banner {
                                 crate::console::game_ready(started, slots);
                             }
