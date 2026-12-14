@@ -32,6 +32,6 @@ At eight HTTP workers with keep-alive, Rust served **11,963 vs 6,483 requests/s*
 
 In a synthetic 96-player test across eight routing buckets, OneSync frame time fell **67%** (1.014 → 0.333 ms). Both builds matched all 20 live State Bags checks with two FiveM clients. Warm startup with 512 manifests and 128 Lua VMs was nearly unchanged at 404 → 406 ms.
 
-For 500 Lua iterations, named calls took 0.652 → 0.563 ms and hashed calls took 0.715 → 0.709 ms. Eight keep-alive workers served 16,482 → 16,525 requests/s (p95 0.92 → 0.96 ms). Fresh TCP throughput fell 5.3% in longer rounds.
+With eight native HTTP workers opening fresh TCP connections on Windows loopback, the server handled **36,736 → 39,635 requests/s (+7.9%)**. Response p95 fell from 280 to 259 µs. The original Python test measured 8,278 → 8,010 requests/s (−3.2%), with 36 wins per build. For 500 Lua iterations, named calls took 0.556 → 0.555 ms and hashed calls took 0.660 → 0.665 ms.
 
-Build both revisions with `cargo build --release --locked --bin fxserver-rust`. [P2 results and reproduction steps](docs/benchmarks.md#network-and-game-ticks) · [Raw samples](docs/observations/2026-12-14/p2.json)
+Build both revisions with `cargo build --release --locked --bin fxserver-rust`. Run `python -B tools/benchmarks/tcp_phases.py tcp.json before.exe after.exe` in both launch orders. [TCP measurements](docs/benchmarks.md#fresh-tcp-connections) · [P2 results](docs/benchmarks.md#network-and-game-ticks)

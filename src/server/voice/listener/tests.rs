@@ -366,6 +366,109 @@ async fn check_opus(mode: &'static str) -> Result<()> {
     Ok(())
 }
 
+async fn http_test_listener() -> Result<(MixedListener, SocketAddr)> {
+    let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let address = tcp.local_addr()?;
+    let listener = crate::server::endpoints::PeerBlocks::default()
+        .listener(tcp, StartupState::new(&GameConfig::default()));
+    let listener = MixedListener::new(listener, None, tls(false)?.0);
+    Ok((listener, address))
+}
+
+#[tokio::test]
+async fn fresh_requests_pass_idle_and_pending_connections_and_shutdown_drains_responses()
+-> Result<()> {
+    let (listener, address) = http_test_listener().await?;
+    let gate = Arc::new(tokio::sync::Barrier::new(CONNECTION_WORKERS + 1));
+    let pending = gate.clone();
+    let app = Router::new()
+        .route(
+            "/peer",
+            get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.to_string() }),
+        )
+        .route(
+            "/slow",
+            get(move || {
+                let pending = pending.clone();
+                async move {
+                    pending.wait().await;
+                    pending.wait().await;
+                    "finished"
+                }
+            }),
+        );
+    let (stop, shutdown) = watch::channel(None);
+    let server = tokio::spawn(listener.run(app, shutdown));
+    timeout(IO_TIMEOUT, async {
+        let _idle = TcpStream::connect(address).await?;
+        let mut fragmented = TcpStream::connect(address).await?;
+        fragmented.write_all(b"G").await?;
+        let mut waiting = Vec::new();
+        for _ in 0..CONNECTION_WORKERS {
+            let mut socket = TcpStream::connect(address).await?;
+            socket
+                .write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await?;
+            waiting.push(socket);
+        }
+        gate.wait().await;
+        let fresh = TcpStream::connect(address).await?;
+        let request = b"GET /peer HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        for (mut socket, remaining) in [(fresh, &request[..]), (fragmented, &request[1..])] {
+            let expected = socket.local_addr()?.to_string();
+            socket.write_all(remaining).await?;
+            let mut reply = String::new();
+            socket.read_to_string(&mut reply).await?;
+            assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with(&expected));
+        }
+        stop.send_replace(Some("test".into()));
+        gate.wait().await;
+        for mut socket in waiting {
+            let mut reply = String::new();
+            socket.read_to_string(&mut reply).await?;
+            assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("finished"));
+        }
+        server.await??;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_panicking_handler_only_closes_its_own_connection() -> Result<()> {
+    let (listener, address) = http_test_listener().await?;
+    let app = Router::new().fallback(|uri: axum::http::Uri| async move {
+        assert_ne!(uri.path(), "/fail", "intentional request failure");
+        "healthy"
+    });
+    let (stop, shutdown) = watch::channel(None);
+    let server = tokio::spawn(listener.run(app, shutdown));
+    timeout(IO_TIMEOUT, async {
+        let mut failing = TcpStream::connect(address).await?;
+        failing
+            .write_all(b"GET /fail HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        match failing.read(&mut [0]).await {
+            Ok(0) => {}
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+            other => panic!("expected closed connection, got {other:?}"),
+        }
+        for _ in 0..CONNECTION_WORKERS {
+            let mut socket = TcpStream::connect(address).await?;
+            socket
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await?;
+            let mut reply = String::new();
+            socket.read_to_string(&mut reply).await?;
+            assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("healthy"));
+        }
+        stop.send_replace(Some("test".into()));
+        server.await??;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
 #[tokio::test]
 async fn negotiates_tls_http_versions_with_and_without_voice() -> Result<()> {
     for (http2, with_voice) in [(false, false), (true, false), (true, true)] {
