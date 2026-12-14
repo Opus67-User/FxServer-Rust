@@ -12,6 +12,7 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     config::ServerConfig,
     scripting::manifest::{self, Manifest},
+    startup_profile::Stage,
 };
 
 pub(crate) use self::registry_order::RegistryOrder;
@@ -246,7 +247,10 @@ impl ResourceCatalog {
                     order.remove(&name);
                     continue;
                 };
-                match Self::load_resource(root, &path, &manifest, system_root) {
+                let timer = Stage::Manifest.start(&name);
+                let loaded = Self::load_resource(root, &path, &manifest, system_root);
+                drop(timer);
+                match loaded {
                     Ok(resource) => {
                         if messages.is_some() {
                             metadata_bytes += resource

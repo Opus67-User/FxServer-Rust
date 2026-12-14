@@ -32,6 +32,7 @@ use crate::{
     config::SharedStartupState,
     resources::{RegistryOrder, ResourceCatalog, ResourceDefinition},
     server::{CustomResources, Sessions},
+    startup_profile::Stage,
 };
 
 use self::natives::{
@@ -408,10 +409,13 @@ fn start_resource(
     node: Option<&mut node::Host>,
     native_lua: bool,
 ) -> Result<Lua> {
+    let vm = Stage::Vm.start(name);
     let lua = new_vm()?;
     lua.set_app_data(state.clone());
+    drop(vm);
     let _watch = crate::watchdog::resource(name, || "start".into());
     let _span = crate::profiler::resource(&state, name, "start");
+    let registration = Stage::Natives.start(name);
     natives::register(&lua, name, Rc::clone(&resources), state.clone(), kvp_store)?;
     scheduler::register(&lua)?;
     runtime_helpers::register(&lua)?;
@@ -420,6 +424,7 @@ fn start_resource(
     }
     json::register(&lua)?;
     msgpack::register(&lua)?;
+    drop(registration);
     if name == "monitor"
         && let Some(connection) = &resources.txadmin
     {
@@ -434,6 +439,7 @@ fn start_resource(
     if native_lua {
         return Ok(lua);
     }
+    let _scripts = Stage::Scripts.start(name);
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
