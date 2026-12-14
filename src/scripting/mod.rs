@@ -403,13 +403,14 @@ impl ResourceState {
 
 fn start_resource(
     name: &str,
-    definition: &ResourceDefinition,
+    scripts: &mut StartupScripts<'_>,
     resources: Rc<ScriptResources>,
     state: SharedStartupState,
     kvp_store: Rc<KvpStore>,
     node: Option<&mut node::Host>,
     native_lua: bool,
 ) -> Result<Lua> {
+    let definition = scripts.definition;
     let vm = Stage::Vm.start(name);
     let lua = new_vm()?;
     lua.set_app_data(state.clone());
@@ -454,7 +455,7 @@ fn start_resource(
         if !script.contains(".lua") && !script.contains(['*', '?']) {
             continue;
         }
-        let (root, paths) = match startup_script_paths(&resources, &definition.root, script) {
+        let (root, paths) = match scripts.paths(&resources, script) {
             Ok(source) => source,
             Err(error) => {
                 crate::console::line(
@@ -475,7 +476,7 @@ fn start_resource(
             );
             continue;
         }
-        for relative in paths {
+        for relative in paths.iter() {
             if !relative.to_string_lossy().contains(".lua") {
                 continue;
             }
@@ -490,6 +491,7 @@ fn start_resource(
             } else {
                 format!("@{name}/{}", relative.to_string_lossy().replace('\\', "/"))
             };
+            scripts.invalidate();
             let result = resolve_file(&root, &root.join(relative))
                 .and_then(|file| exec_file(&lua, &file, Some(&reference)));
             if let Err(error) = result {
@@ -509,6 +511,45 @@ fn protected_resource(resource: &ResourceDefinition) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error).context("could not check Asset Escrow metadata"),
         Ok(_) => Ok(true),
+    }
+}
+
+struct StartupScripts<'a> {
+    definition: &'a ResourceDefinition,
+    patterns: HashMap<String, Rc<[PathBuf]>>,
+    cached: usize,
+}
+
+impl<'a> StartupScripts<'a> {
+    fn new(definition: &'a ResourceDefinition) -> Self {
+        Self {
+            definition,
+            patterns: HashMap::new(),
+            cached: 0,
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.patterns.clear();
+        self.cached = 0;
+    }
+
+    fn paths(
+        &mut self,
+        resources: &ScriptResources,
+        script: &str,
+    ) -> Result<(PathBuf, Rc<[PathBuf]>)> {
+        let root = &self.definition.root;
+        if let Some(paths) = self.patterns.get(script) {
+            return Ok((root.clone(), paths.clone()));
+        }
+        let (base, paths) = startup_script_paths(resources, root, script)?;
+        let paths: Rc<[PathBuf]> = paths.into();
+        if script.contains(['*', '?']) && self.cached + paths.len() <= 4096 {
+            self.cached += paths.len();
+            self.patterns.insert(script.to_owned(), paths.clone());
+        }
+        Ok((base, paths))
     }
 }
 

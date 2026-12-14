@@ -17,7 +17,7 @@ use crate::{
 };
 
 pub(crate) use self::registry_order::RegistryOrder;
-use self::startup::Discovery;
+use self::startup::Lookup;
 pub(crate) use self::startup::StartupCatalog;
 
 #[derive(Debug)]
@@ -47,12 +47,13 @@ pub(crate) struct ResourceDefinition {
     pub(crate) display_path: String,
     pub(crate) categories: Vec<String>,
     pub(crate) system: bool,
+    fingerprint: Option<(PathBuf, [u8; 32])>,
 }
 
 impl ResourceCatalog {
     #[cfg(test)]
     pub(crate) fn discover(root: &Path) -> Result<Self> {
-        Self::discover_with_chat(root, None, true, Discovery::Fresh)
+        Self::discover_with_chat(root, None, true, None)
     }
 
     pub(crate) fn from_config(config: &ServerConfig) -> Result<Self> {
@@ -60,7 +61,19 @@ impl ResourceCatalog {
             &config.resources_dir,
             config.system_resources_dir.as_deref(),
             config.use_system_chat(),
-            Discovery::Fresh,
+            None,
+        )
+    }
+
+    pub(crate) fn refreshed(
+        config: &ServerConfig,
+        lookup: impl Fn(&str) -> Option<Rc<ResourceDefinition>>,
+    ) -> Result<Self> {
+        Self::discover_with_chat(
+            &config.resources_dir,
+            config.system_resources_dir.as_deref(),
+            config.use_system_chat(),
+            Some(&lookup),
         )
     }
 
@@ -68,7 +81,7 @@ impl ResourceCatalog {
         root: &Path,
         system_root: Option<&Path>,
         use_system_chat: bool,
-        mut discovery: Discovery<'_>,
+        discovery: Lookup<'_>,
     ) -> Result<Self> {
         let root = std::path::absolute(root).context("could not resolve resources directory")?;
         let system_root = if let Some(path) = system_root {
@@ -90,9 +103,9 @@ impl ResourceCatalog {
             registry_order: RegistryOrder::new(),
             discovery_names: Vec::new(),
         };
-        catalog.scan(&root, false, use_system_chat, &mut discovery, None)?;
+        catalog.scan(&root, false, use_system_chat, discovery, None)?;
         if let Some(system_root) = system_root {
-            catalog.scan(&system_root, true, use_system_chat, &mut discovery, None)?;
+            catalog.scan(&system_root, true, use_system_chat, discovery, None)?;
         }
         Ok(catalog)
     }
@@ -104,13 +117,7 @@ impl ResourceCatalog {
             discovery_names: Vec::new(),
         };
         let mut messages = Vec::new();
-        catalog.scan(
-            root,
-            false,
-            false,
-            &mut Discovery::Fresh,
-            Some(&mut messages),
-        )?;
+        catalog.scan(root, false, false, None, Some(&mut messages))?;
         let resources = catalog
             .resources
             .into_iter()
@@ -149,7 +156,7 @@ impl ResourceCatalog {
         root: &Path,
         system_root: bool,
         use_system_chat: bool,
-        discovery: &mut Discovery<'_>,
+        discovery: Lookup<'_>,
         mut messages: Option<&mut Vec<ScanMessage>>,
     ) -> Result<()> {
         let mut categories = VecDeque::from([root.to_path_buf()]);
@@ -311,7 +318,7 @@ impl ResourceCatalog {
         manifest: &Path,
         system: bool,
         name: &str,
-        discovery: &mut Discovery<'_>,
+        discovery: Lookup<'_>,
     ) -> Result<Rc<ResourceDefinition>> {
         let _timer = Stage::Manifest.start(name);
         let root = path
@@ -337,21 +344,21 @@ impl ResourceCatalog {
             scan_path.trim_end_matches('/'),
             relative.to_string_lossy().replace('\\', "/")
         );
-        let metadata = if matches!(discovery, Discovery::Fresh) {
-            manifest::read(&manifest)?
-        } else {
-            let source = manifest::source(&manifest)?;
-            if let Some(resource) = discovery.cached(name, &manifest, &source)
-                && resource.root == root
-                && resource.system == system
-                && resource.display_path == display_path
-                && resource.categories == categories
-            {
-                return Ok(resource);
-            }
-            manifest::evaluate(&manifest, source)?
-        };
+        let source = manifest::source(&manifest)?;
+        let fingerprint = startup::fingerprint(&manifest, &source);
+        if fingerprint.is_some()
+            && let Some(resource) = discovery.and_then(|lookup| lookup(name))
+            && resource.fingerprint == fingerprint
+            && resource.root == root
+            && resource.system == system
+            && resource.display_path == display_path
+            && resource.categories == categories
+        {
+            return Ok(resource);
+        }
+        let metadata = manifest::evaluate(&manifest, source)?;
         Ok(Rc::new(ResourceDefinition {
+            fingerprint,
             root,
             metadata,
             display_path,
@@ -383,7 +390,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Discovery, ResourceCatalog};
+    use super::ResourceCatalog;
 
     #[test]
     fn finds_sorted_resources_in_categories_only() {
@@ -461,8 +468,7 @@ mod tests {
                 .starts_with(system.canonicalize().unwrap())
         );
 
-        let catalog =
-            ResourceCatalog::discover_with_chat(&local, None, false, Discovery::Fresh).unwrap();
+        let catalog = ResourceCatalog::discover_with_chat(&local, None, false, None).unwrap();
         assert!(
             catalog
                 .resource("chat")

@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
     ptr::{self, NonNull},
     sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -92,6 +93,46 @@ struct Artifact {
     files: Vec<File>,
 }
 
+#[test]
+fn component_hashes_preserve_input_order_and_hold_read_locks() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let mut names = Vec::new();
+    let mut expected = Sha256::new();
+    for (i, length) in [0, 900_000, 17, 1, 65_536, 65_537, 9]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("{}.dll", 9 - i);
+        let bytes = vec![i as u8; length];
+        fs::write(root.join(&name), &bytes)?;
+        expected.update(name.as_bytes());
+        expected.update([0]);
+        expected.update(Sha256::digest(&bytes));
+        names.push(name);
+    }
+    let mut locks = Vec::new();
+    let actual = Artifact::fingerprint(root, names.clone(), &mut locks)?;
+    assert_eq!(
+        actual,
+        expected
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    assert_eq!(locks.len(), names.len());
+    for name in &names {
+        assert!(File::options().write(true).open(root.join(name)).is_err());
+    }
+    drop(locks);
+    fs::remove_file(root.join(names.last().unwrap()))?;
+    let mut locks = Vec::new();
+    assert!(Artifact::fingerprint(root, names, &mut locks).is_err());
+    assert!(locks.is_empty());
+    Ok(())
+}
+
 fn runtime_files(root: &Path, directory: &Path, names: &mut Vec<String>) -> Result<()> {
     let metadata = directory.symlink_metadata()?;
     ensure!(
@@ -119,6 +160,10 @@ fn runtime_files(root: &Path, directory: &Path, names: &mut Vec<String>) -> Resu
 
 impl Artifact {
     fn verify(directory: &Path) -> Result<Self> {
+        Ok(Self::verify_timed(directory)?.0)
+    }
+
+    fn verify_timed(directory: &Path) -> Result<(Self, Duration)> {
         let root = directory
             .canonicalize()
             .context("cannot resolve component directory")?;
@@ -144,13 +189,15 @@ impl Artifact {
             "expected the original components.json and 99 DLLs from Windows 38781 or 38790"
         );
         let mut files = Vec::new();
+        let started = Instant::now();
         let fingerprint = Self::fingerprint(&root, names, &mut files)?;
+        let elapsed = started.elapsed();
         let build = match fingerprint.as_str() {
             "c666d3528bcc1f049668193d97332bc853671c92b1abd5e6e49392601b9df5c1" => 38781,
             "5ee9648956501050a0e5e1c8a8b692291234f6a1be6396d46c2221f787211093" => 38790,
             _ => bail!("unrecognized Windows component set, no DLLs loaded"),
         };
-        Ok(Self { root, build, files })
+        Ok((Self { root, build, files }, elapsed))
     }
 
     fn verify_mono(&mut self) -> Result<()> {
@@ -176,26 +223,51 @@ impl Artifact {
     }
 
     fn fingerprint(root: &Path, names: Vec<String>, files: &mut Vec<File>) -> Result<String> {
-        let mut hash = Sha256::new();
+        let mut locked = Vec::with_capacity(names.len());
         for name in names {
-            let path = root.join(&name);
-            let mut file = File::options()
+            let file = File::options()
                 .read(true)
                 .share_mode(FILE_SHARE_READ)
-                .open(&path)
+                .open(root.join(&name))
                 .with_context(|| format!("cannot lock {name}"))?;
-            let mut digest = Sha256::new();
-            let mut buffer = [0; 65536];
-            loop {
-                let count = file.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                digest.update(&buffer[..count]);
+            locked.push((name, file, [0u8; 32]));
+        }
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4);
+        let batch = locked.len().div_ceil(workers).max(1);
+        std::thread::scope(|scope| -> Result<()> {
+            let mut jobs = Vec::new();
+            for group in locked.chunks_mut(batch) {
+                jobs.push(scope.spawn(move || -> Result<()> {
+                    let mut buffer = [0; 65536];
+                    for (name, file, result) in group {
+                        let mut digest = Sha256::new();
+                        loop {
+                            let count = file
+                                .read(&mut buffer)
+                                .with_context(|| format!("cannot hash {name}"))?;
+                            if count == 0 {
+                                break;
+                            }
+                            digest.update(&buffer[..count]);
+                        }
+                        *result = digest.finalize().into();
+                    }
+                    Ok(())
+                }));
             }
+            for job in jobs {
+                job.join()
+                    .map_err(|_| anyhow::anyhow!("component verification worker stopped"))??;
+            }
+            Ok(())
+        })?;
+        let mut hash = Sha256::new();
+        for (name, file, digest) in locked {
             hash.update(name.as_bytes());
             hash.update([0]);
-            hash.update(digest.finalize());
+            hash.update(digest);
             files.push(file);
         }
         Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())

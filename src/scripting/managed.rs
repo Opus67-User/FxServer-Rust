@@ -12,9 +12,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
-use super::{
-    MAX_SOURCE_BYTES, ResourceDefinition, ScriptResources, resolve_file, startup_script_paths,
-};
+use super::{MAX_SOURCE_BYTES, ScriptResources, StartupScripts, resolve_file};
 use crate::config::ManagedConfig;
 
 pub(super) fn digest(image: &[u8]) -> String {
@@ -81,9 +79,10 @@ fn dependency_directory(
 pub(super) fn start(
     config: Option<&ManagedConfig>,
     name: &str,
-    definition: &ResourceDefinition,
+    scripts: &mut StartupScripts<'_>,
     resources: &ScriptResources,
 ) -> Result<Option<Host>> {
+    let definition = scripts.definition;
     let mut selected = None;
     for declaration in definition.metadata.scripts() {
         let Ok(script) = std::str::from_utf8(declaration) else {
@@ -97,9 +96,9 @@ pub(super) fn start(
             !dll || assembly(script),
             "unsupported managed server runtime script {script}"
         );
-        let (root, paths) = startup_script_paths(resources, &definition.root, script)?;
+        let (root, paths) = scripts.paths(resources, script)?;
         ensure!(!dll || !paths.is_empty(), "no assemblies matched {script}");
-        for relative in paths {
+        for relative in paths.iter() {
             if !assembly(&relative.to_string_lossy()) {
                 continue;
             }
@@ -117,7 +116,7 @@ pub(super) fn start(
                 "only one managed assembly per resource is supported"
             );
             ensure!(!script.starts_with('@'), "managed assemblies must be local");
-            let image = trusted_image(&root, &relative, hash, name)?;
+            let image = trusted_image(&root, relative, hash, name)?;
             if v2 {
                 eprintln!(
                     "[script:{name}] mono_rt2 support ended on 2026-06-30, skipped loading {}",

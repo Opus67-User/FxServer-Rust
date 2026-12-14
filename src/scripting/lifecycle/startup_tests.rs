@@ -1,6 +1,89 @@
 use super::*;
 
 #[test]
+fn script_globs_are_rechecked_after_a_lua_write() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let resource = temp.path().join("probe");
+    std::fs::create_dir_all(resource.join("generated"))?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'writer.lua', 'generated/*'}",
+    )?;
+    std::fs::write(
+        resource.join("writer.lua"),
+        "assert(SaveResourceFile('probe','generated/created.lua','did_run=true', -1)==1)",
+    )?;
+    let mut config = ServerConfig::default();
+    config.resources_dir = temp.path().to_owned();
+    config.start_resources = vec!["probe".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::from_config(&config)?, &config)?;
+    let resources = runtime.lifecycle.resources.borrow();
+    assert!(resources[0].test_lua().globals().get::<bool>("did_run")?);
+    Ok(())
+}
+
+#[test]
+fn refresh_reuses_only_unchanged_literal_metadata_and_keeps_provider_order() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let mut config = ServerConfig::default();
+    config.resources_dir = root.to_owned();
+    for (name, extra) in [
+        ("one", "provide 'provider'"),
+        ("two", "provide 'provider'"),
+        ("script", "local v='abc'\nversion(v)"),
+    ] {
+        std::fs::create_dir(root.join(name))?;
+        std::fs::write(
+            root.join(name).join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\n{extra}"),
+        )?;
+    }
+    let catalog = ResourceCatalog::from_config(&config)?;
+    let runtime = ScriptRuntime::start(&catalog, &config)?;
+    let registry = &runtime.registry;
+    let provider = registry.find("provider").unwrap().0;
+    let literal = registry.exact("one").unwrap();
+    let script = registry.exact("script").unwrap();
+    runtime.lifecycle.refresh(&config)?;
+    assert!(Rc::ptr_eq(
+        &registry.exact("one").unwrap().definition,
+        &literal.definition
+    ));
+    assert!(!Rc::ptr_eq(
+        &registry.exact("script").unwrap().definition,
+        &script.definition
+    ));
+    assert_eq!(registry.find("provider").unwrap().0, provider);
+    let file = root.join("one/fxmanifest.lua");
+    let timestamp = file.metadata()?.modified()?;
+    std::fs::write(
+        &file,
+        "fx_version 'cerulean'\ngame 'gta5'\nprovide 'replaced'",
+    )?;
+    std::fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(timestamp)?;
+    runtime.lifecycle.refresh(&config)?;
+    assert_eq!(&*registry.find("provider").unwrap().0, "two");
+    assert_eq!(&*registry.find("replaced").unwrap().0, "one");
+    std::fs::create_dir(root.join("[moved]"))?;
+    std::fs::rename(root.join("one"), root.join("[moved]/one"))?;
+    std::fs::remove_file(root.join("two/fxmanifest.lua"))?;
+    let updated = ResourceCatalog::refreshed(&config, |name| {
+        registry.exact(name).map(|r| r.definition.clone())
+    })?;
+    assert!(updated.resource("two").is_none());
+    runtime.lifecycle.refresh(&config)?;
+    assert_eq!(
+        registry.exact("one").unwrap().definition.root,
+        root.join("[moved]/one").canonicalize()?
+    );
+    Ok(())
+}
+
+#[test]
 fn refresh_preserves_enumeration_and_activates_new_server_scripts() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

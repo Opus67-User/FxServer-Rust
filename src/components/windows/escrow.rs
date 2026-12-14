@@ -76,11 +76,13 @@ impl Bridge {
         ensure!(!BRIDGE.is_empty(), "missing resource bridge");
         let binary = std::env::current_exe()?;
         let root = binary.parent().context("missing Cfx directory")?;
-        let mut artifact = Artifact::verify(root)?;
+        let (mut artifact, component_time) = Artifact::verify_timed(root)?;
         let mut names = Vec::new();
         runtime_files(&artifact.root, &artifact.root.join("citizen"), &mut names)?;
         names.sort_unstable();
+        let started = std::time::Instant::now();
         let fingerprint = Artifact::fingerprint(&artifact.root, names, &mut artifact.files)?;
+        let hash_time = component_time + started.elapsed();
         let expected = match artifact.build {
             38781 => "2831c6a63c46630ba8996f7dafdcc14eb56ca1875b98a3b2a7d375e10a16d8dc",
             38790 => "6c3980e81e142b212af01d92ee198d2d68004ae9ea4a8e3f36e9215e7cb72189",
@@ -117,6 +119,9 @@ impl Bridge {
         let services =
             initialize_graph(&artifact, &components, true)?.context("missing resource services")?;
         write_packet(output, artifact.build.to_string().as_bytes())?;
+        if crate::startup_profile::enabled() {
+            write_packet(output, &(hash_time.as_micros() as u64).to_le_bytes())?;
+        }
         let key = Zeroizing::new(read_packet(input, 256)?);
         let settings = read_packet(input, 4096)?;
         let bootstrap: Bootstrap = unsafe { std::mem::transmute(bootstrap) };

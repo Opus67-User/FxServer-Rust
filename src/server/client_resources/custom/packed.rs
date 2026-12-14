@@ -3,7 +3,7 @@ use std::{
     fs::{self, File},
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -24,11 +24,62 @@ const MAX_PACK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TABLE_BYTES: u64 = 8 * 1024 * 1024;
 const DOWNLOAD_CHUNK_BYTES: usize = 1024 * 1024;
 
+pub(crate) struct PackFile {
+    file: File,
+    #[cfg(not(any(windows, unix)))]
+    position: std::sync::Mutex<()>,
+}
+
+impl PackFile {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            #[cfg(not(any(windows, unix)))]
+            position: std::sync::Mutex::new(()),
+        }
+    }
+
+    #[cfg(unix)]
+    fn read(&self, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        self.file.read_exact_at(bytes, offset)
+    }
+
+    #[cfg(windows)]
+    fn read(&self, mut bytes: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+        use std::os::windows::fs::FileExt;
+        while !bytes.is_empty() {
+            match self.file.seek_read(bytes, offset) {
+                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                Ok(n) => {
+                    offset += n as u64;
+                    bytes = &mut bytes[n..];
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    fn read(&self, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
+        let _guard = self
+            .position
+            .lock()
+            .map_err(|_| std::io::Error::other("stream pack lock poisoned"))?;
+        let mut reader = &self.file;
+        reader.seek(SeekFrom::Start(offset))?;
+        reader.read_exact(bytes)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Content {
     Memory(Bytes),
     Packed {
-        file: Arc<Mutex<File>>,
+        file: Arc<PackFile>,
         offset: u64,
         size: usize,
     },
@@ -58,13 +109,7 @@ impl Content {
                         tokio::task::spawn_blocking(move || {
                             let length = remaining.min(DOWNLOAD_CHUNK_BYTES);
                             let mut bytes = vec![0; length];
-                            {
-                                let mut reader = file.lock().map_err(|_| {
-                                    std::io::Error::other("stream pack lock poisoned")
-                                })?;
-                                reader.seek(SeekFrom::Start(offset))?;
-                                reader.read_exact(&mut bytes)?;
-                            }
+                            file.read(&mut bytes, offset)?;
                             Ok(Some((
                                 Bytes::from(bytes),
                                 (file, offset + length as u64, remaining - length),
@@ -333,7 +378,7 @@ fn entries(
     } else {
         None
     };
-    let file = Arc::new(Mutex::new(file));
+    let file = Arc::new(PackFile::new(file));
     let mut offset = 0;
     let mut entries = Packed::new();
     for (path, metadata) in paths.iter().zip(table) {
@@ -535,7 +580,7 @@ mod tests {
         pack.write_all(&vec![1; size])?;
         pack.write_all(&vec![2; size])?;
         pack.write_all(b"table")?;
-        let file = Arc::new(Mutex::new(pack));
+        let file = Arc::new(PackFile::new(pack));
         let download = |offset| Content::Packed {
             file: file.clone(),
             offset,
@@ -544,6 +589,12 @@ mod tests {
         let (first, second) = tokio::try_join!(download(0).bytes(), download(size as u64).bytes())?;
         assert_eq!(first, vec![1; size]);
         assert_eq!(second, vec![2; size]);
+        let mut cancelled = download(0).response().into_body().into_data_stream();
+        use futures_util::StreamExt;
+        assert_eq!(cancelled.next().await.unwrap()?.len(), DOWNLOAD_CHUNK_BYTES);
+        drop(cancelled);
+        assert_eq!(download(size as u64).bytes().await?, vec![2; size]);
+        assert!(download((size * 2) as u64).bytes().await.is_err());
         Ok(())
     }
 }

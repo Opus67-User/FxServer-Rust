@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{ResourceDefinition, ScriptResources, read_source, resolve_file, startup_script_paths};
+use super::{ScriptResources, StartupScripts, read_source, resolve_file};
 
 use crate::{
     config::{SharedStartupState, StartupState},
@@ -184,9 +184,10 @@ pub(super) fn start(
     local_oxmysql: bool,
     state: &SharedStartupState,
     name: &str,
-    definition: &ResourceDefinition,
+    plan: &mut StartupScripts<'_>,
     resources: &ScriptResources,
 ) -> Result<Option<Host>> {
+    let definition = plan.definition;
     let mut scripts = Vec::new();
     let mut bytes = 0;
     for declaration in definition.metadata.scripts() {
@@ -196,12 +197,12 @@ pub(super) fn start(
         if script.ends_with(".lua") || (!javascript(script) && !script.contains(['*', '?'])) {
             continue;
         }
-        let (root, paths) = startup_script_paths(resources, &definition.root, script)?;
+        let (root, paths) = plan.paths(resources, script)?;
         ensure!(
             !script.ends_with(".js") || !paths.is_empty(),
             "no scripts matched {script}"
         );
-        for relative in paths {
+        for relative in paths.iter() {
             let filename = relative.to_string_lossy();
             if script.contains(['*', '?']) {
                 check_runtime(runtime.is_some(), name, definition.system, &filename)?;
@@ -209,7 +210,7 @@ pub(super) fn start(
             if !filename.ends_with(".js") {
                 continue;
             }
-            let file = resolve_file(&root, &root.join(&relative))?;
+            let file = resolve_file(&root, &root.join(relative))?;
             let source = read_source(&file, "JavaScript", SOURCE_FILE_LIMIT)?;
             bytes += source.len();
             ensure!(
