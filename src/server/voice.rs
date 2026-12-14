@@ -1,6 +1,4 @@
-mod crypt;
 mod listener;
-mod protocol;
 mod routing;
 mod udp;
 
@@ -13,6 +11,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 use super::PlayerSnapshot;
+use fxserver_mumble::{crypt, protocol};
 use protocol::*;
 
 pub(super) use listener::{MixedListener, tls};

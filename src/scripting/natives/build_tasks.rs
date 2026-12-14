@@ -5,10 +5,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use mlua::{Error, Function, Lua, LuaString, MultiValue, Table, Value};
+use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
 
 use super::{
-    arguments::{c_string, string_argument},
+    arguments::{c_string, required_string, string_argument},
     references::{References, RetainedReference, callable},
 };
 
@@ -199,13 +199,8 @@ pub(super) fn register(
     let owner: Rc<str> = Rc::from(owner);
     let raw = lua.create_function(
         move |_, (id, identity): (Option<LuaString>, Option<LuaString>)| {
-            let missing = |index| {
-                Error::runtime(format!(
-                    "native {HASH:016x}: Argument at index {index} was null."
-                ))
-            };
-            let id = id.ok_or_else(|| missing(0))?;
-            let identity = identity.ok_or_else(|| missing(1))?;
+            let id = required_string(id, HASH, 0)?;
+            let identity = required_string(identity, HASH, 1)?;
             let mut key = c_string(&id.as_bytes()).to_vec();
             key.push(b'_');
             key.extend_from_slice(owner.as_bytes());

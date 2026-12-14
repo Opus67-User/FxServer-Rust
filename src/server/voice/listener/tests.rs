@@ -353,7 +353,7 @@ async fn check_opus(mode: &'static str) -> Result<()> {
     let server = tokio::spawn(async move { mixed.test_server(Router::new()).await });
     let result = tokio::task::spawn_blocking(move || {
         std::process::Command::new("python")
-            .args(["-B", "tools/mumble_audio.py"])
+            .args(["-B", "tools/verification/mumble_audio.py"])
             .arg(port.to_string())
             .arg(cert_path)
             .arg(mode)

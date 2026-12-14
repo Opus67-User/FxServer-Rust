@@ -5,7 +5,7 @@ param(
     [Parameter(ParameterSetName='Single',Mandatory)][switch]$SingleFile
 )
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 $dest = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 if (Test-Path -LiteralPath $dest) { throw 'Choose a new output directory.' }
 if (!$SingleFile) {
@@ -21,7 +21,7 @@ if (!$SingleFile) {
 Push-Location -LiteralPath $root
 try {
     if (!$env:CFX_ESCROW_BRIDGE -or !(Test-Path -LiteralPath $env:CFX_ESCROW_BRIDGE -PathType Leaf)) {
-        throw 'Build the Cfx bridge and set CFX_ESCROW_BRIDGE as described in docs/asset-escrow.md.'
+        throw 'Build the Cfx bridge and set CFX_ESCROW_BRIDGE as described in docs/svadhesive.md.'
     }
     if (!$SingleFile) {
         if ($env:FXSERVER_BUNDLE) { throw 'Unset FXSERVER_BUNDLE for a legacy build.' }

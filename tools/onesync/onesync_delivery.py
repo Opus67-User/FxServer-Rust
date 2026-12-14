@@ -1,7 +1,7 @@
 import argparse
 from pathlib import Path
 
-FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
 SCENARIOS = {
     "network-default": (
         "onesync_network_events",

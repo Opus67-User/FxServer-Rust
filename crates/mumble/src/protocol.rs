@@ -1,34 +1,34 @@
 use std::{io, sync::Arc};
 
-use prost::Message;
+pub use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub(super) const VERSION: u16 = 0;
-pub(super) const AUDIO: u16 = 1;
-pub(super) const AUTHENTICATE: u16 = 2;
-pub(super) const PING: u16 = 3;
-pub(super) const REJECT: u16 = 4;
-pub(super) const SERVER_SYNC: u16 = 5;
-pub(super) const CHANNEL_REMOVE: u16 = 6;
-pub(super) const CHANNEL_STATE: u16 = 7;
-pub(super) const USER_REMOVE: u16 = 8;
-pub(super) const USER_STATE: u16 = 9;
-pub(super) const CRYPT_SETUP: u16 = 15;
-pub(super) const VOICE_TARGET: u16 = 19;
-pub(super) const CODEC_VERSION: u16 = 21;
+pub const VERSION: u16 = 0;
+pub const AUDIO: u16 = 1;
+pub const AUTHENTICATE: u16 = 2;
+pub const PING: u16 = 3;
+pub const REJECT: u16 = 4;
+pub const SERVER_SYNC: u16 = 5;
+pub const CHANNEL_REMOVE: u16 = 6;
+pub const CHANNEL_STATE: u16 = 7;
+pub const USER_REMOVE: u16 = 8;
+pub const USER_STATE: u16 = 9;
+pub const CRYPT_SETUP: u16 = 15;
+pub const VOICE_TARGET: u16 = 19;
+pub const CODEC_VERSION: u16 = 21;
 
 const HEADER_SIZE: usize = 6;
 const MAX_FRAME: usize = 8192;
 const MAX_AUDIO: usize = 1024;
 const OPUS: u8 = 4 << 5;
 
-pub(super) type Packet = Arc<[u8]>;
+pub type Packet = Arc<[u8]>;
 
-pub(super) fn encode(kind: u16, message: impl Message) -> Packet {
+pub fn encode(kind: u16, message: impl Message) -> Packet {
     frame(kind, &message.encode_to_vec())
 }
 
-pub(super) fn tunneled_audio(packet: &[u8]) -> Option<&[u8]> {
+pub fn tunneled_audio(packet: &[u8]) -> Option<&[u8]> {
     let (header, audio) = packet.split_at_checked(HEADER_SIZE)?;
     header.starts_with(&AUDIO.to_be_bytes()).then_some(audio)
 }
@@ -42,12 +42,12 @@ fn frame(kind: u16, data: &[u8]) -> Packet {
 }
 
 #[derive(Default)]
-pub(super) struct Frames {
+pub struct Frames {
     buffer: Vec<u8>,
 }
 
 impl Frames {
-    pub(super) async fn receive(
+    pub async fn receive(
         &mut self,
         stream: &mut (impl AsyncRead + Unpin),
     ) -> io::Result<(u16, Vec<u8>)> {
@@ -78,18 +78,18 @@ impl Frames {
     }
 }
 
-pub(super) async fn send(stream: &mut (impl AsyncWrite + Unpin), packet: &[u8]) -> io::Result<()> {
+pub async fn send(stream: &mut (impl AsyncWrite + Unpin), packet: &[u8]) -> io::Result<()> {
     stream.write_all(packet).await?;
     stream.flush().await
 }
 
-pub(super) struct RelayAudio {
-    pub(super) target: u8,
-    pub(super) full: Packet,
-    pub(super) unpositioned: Packet,
+pub struct RelayAudio {
+    pub target: u8,
+    pub full: Packet,
+    pub unpositioned: Packet,
 }
 
-pub(super) fn relay_audio(session: u32, data: &[u8]) -> Option<RelayAudio> {
+pub fn relay_audio(session: u32, data: &[u8]) -> Option<RelayAudio> {
     let (&header, payload) = data.split_first()?;
     let target = header & 0x1f;
     if header & 0xe0 != OPUS || data.len() > MAX_AUDIO {
@@ -156,131 +156,131 @@ fn write_int(buffer: &mut Vec<u8>, value: u32) {
 }
 
 #[derive(Message)]
-pub(super) struct Version {
+pub struct Version {
     #[prost(uint32, tag = "1")]
-    pub(super) version: u32,
+    pub version: u32,
     #[prost(string, tag = "2")]
-    pub(super) release: String,
+    pub release: String,
     #[prost(string, tag = "4")]
-    pub(super) os_version: String,
+    pub os_version: String,
 }
 
 #[derive(Message)]
-pub(super) struct Authenticate {
+pub struct Authenticate {
     #[prost(string, tag = "1")]
-    pub(super) username: String,
+    pub username: String,
     #[prost(bool, tag = "5")]
-    pub(super) opus: bool,
+    pub opus: bool,
 }
 
 #[derive(Message)]
-pub(super) struct Ping {
+pub struct Ping {
     #[prost(uint64, optional, tag = "1")]
-    pub(super) timestamp: Option<u64>,
+    pub timestamp: Option<u64>,
     #[prost(uint32, optional, tag = "2")]
-    pub(super) good: Option<u32>,
+    pub good: Option<u32>,
 }
 
 #[derive(Message)]
-pub(super) struct Reject {
+pub struct Reject {
     #[prost(uint32, tag = "1")]
-    pub(super) kind: u32,
+    pub kind: u32,
     #[prost(string, tag = "2")]
-    pub(super) reason: String,
+    pub reason: String,
 }
 
 #[derive(Message)]
-pub(super) struct ServerSync {
+pub struct ServerSync {
     #[prost(uint32, tag = "1")]
-    pub(super) session: u32,
+    pub session: u32,
     #[prost(uint32, tag = "2")]
-    pub(super) max_bandwidth: u32,
+    pub max_bandwidth: u32,
 }
 
 #[derive(Message)]
-pub(super) struct ChannelState {
+pub struct ChannelState {
     #[prost(uint32, optional, tag = "1")]
-    pub(super) channel_id: Option<u32>,
+    pub channel_id: Option<u32>,
     #[prost(uint32, optional, tag = "2")]
-    pub(super) parent: Option<u32>,
+    pub parent: Option<u32>,
     #[prost(string, tag = "3")]
-    pub(super) name: String,
+    pub name: String,
     #[prost(bool, optional, tag = "8")]
-    pub(super) temporary: Option<bool>,
+    pub temporary: Option<bool>,
 }
 
 #[derive(Message, PartialEq)]
-pub(super) struct UserState {
+pub struct UserState {
     #[prost(uint32, optional, tag = "1")]
-    pub(super) session: Option<u32>,
+    pub session: Option<u32>,
     #[prost(uint32, optional, tag = "2")]
-    pub(super) actor: Option<u32>,
+    pub actor: Option<u32>,
     #[prost(string, optional, tag = "3")]
-    pub(super) name: Option<String>,
+    pub name: Option<String>,
     #[prost(uint32, optional, tag = "5")]
-    pub(super) channel_id: Option<u32>,
+    pub channel_id: Option<u32>,
     #[prost(bool, optional, tag = "6")]
-    pub(super) mute: Option<bool>,
+    pub mute: Option<bool>,
     #[prost(bool, optional, tag = "9")]
-    pub(super) self_mute: Option<bool>,
+    pub self_mute: Option<bool>,
     #[prost(bool, optional, tag = "10")]
-    pub(super) self_deaf: Option<bool>,
+    pub self_deaf: Option<bool>,
     #[prost(bytes, optional, tag = "12")]
-    pub(super) plugin_context: Option<Vec<u8>>,
+    pub plugin_context: Option<Vec<u8>>,
     #[prost(uint32, repeated, packed = "false", tag = "21")]
-    pub(super) listening_channel_add: Vec<u32>,
+    pub listening_channel_add: Vec<u32>,
     #[prost(uint32, repeated, packed = "false", tag = "22")]
-    pub(super) listening_channel_remove: Vec<u32>,
+    pub listening_channel_remove: Vec<u32>,
 }
 
 #[derive(Message)]
-pub(super) struct VoiceTarget {
+pub struct VoiceTarget {
     #[prost(uint32, tag = "1")]
-    pub(super) id: u32,
+    pub id: u32,
     #[prost(message, repeated, tag = "2")]
-    pub(super) targets: Vec<Target>,
+    pub targets: Vec<Target>,
 }
 
 #[derive(Clone, Message)]
-pub(super) struct Target {
+pub struct Target {
     #[prost(uint32, repeated, packed = "false", tag = "1")]
-    pub(super) session: Vec<u32>,
+    pub session: Vec<u32>,
     #[prost(uint32, optional, tag = "2")]
-    pub(super) channel_id: Option<u32>,
+    pub channel_id: Option<u32>,
     #[prost(bool, tag = "5")]
-    pub(super) children: bool,
+    pub children: bool,
 }
 
 #[derive(Message)]
-pub(super) struct UserRemove {
+pub struct UserRemove {
     #[prost(uint32, required, tag = "1")]
-    pub(super) session: u32,
+    pub session: u32,
 }
 
 #[derive(Message)]
-pub(super) struct ChannelRemove {
+pub struct ChannelRemove {
     #[prost(uint32, required, tag = "1")]
-    pub(super) channel_id: u32,
+    pub channel_id: u32,
 }
 
 #[derive(Message)]
-pub(super) struct CryptSetup {
+pub struct CryptSetup {
     #[prost(bytes, tag = "1")]
-    pub(super) key: Vec<u8>,
+    pub key: Vec<u8>,
     #[prost(bytes, tag = "2")]
-    pub(super) client_nonce: Vec<u8>,
+    pub client_nonce: Vec<u8>,
     #[prost(bytes, tag = "3")]
-    pub(super) server_nonce: Vec<u8>,
+    pub server_nonce: Vec<u8>,
 }
 
 #[derive(Message)]
-pub(super) struct CodecVersion {
+pub struct CodecVersion {
     #[prost(int32, required, tag = "1")]
-    pub(super) alpha: i32,
+    pub alpha: i32,
     #[prost(int32, required, tag = "2")]
-    pub(super) beta: i32,
+    pub beta: i32,
     #[prost(bool, required, tag = "3")]
-    pub(super) prefer_alpha: bool,
+    pub prefer_alpha: bool,
     #[prost(bool, optional, tag = "4")]
-    pub(super) opus: Option<bool>,
+    pub opus: Option<bool>,
 }

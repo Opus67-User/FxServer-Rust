@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.onesync_control import FIXTURES, check_loss, compare
+from tools.onesync.onesync_control import FIXTURES, check_loss, compare
 
 
 class ControlLogTests(unittest.TestCase):
