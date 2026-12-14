@@ -236,7 +236,7 @@ pub(crate) fn file_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
     }
 }
 
-fn relative_path(name: &str) -> mlua::Result<PathBuf> {
+pub(crate) fn relative_path(name: &str) -> mlua::Result<PathBuf> {
     let mut path = PathBuf::new();
     for segment in name.split(['/', '\\']) {
         if segment.is_empty() || segment == ".." || segment.contains([':', '\0']) {
