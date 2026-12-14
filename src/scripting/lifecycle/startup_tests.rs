@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn repeated_runaway_scripts_cannot_reset_the_resource_startup_limit() -> Result<()> {
+    use super::super::{MAX_RESOURCE_START_INSTRUCTIONS, MAX_SCRIPT_START_INSTRUCTIONS};
+    use std::fs;
+
+    let root = tempfile::tempdir()?;
+    let resource = root.path().join("probe");
+    fs::create_dir(&resource)?;
+    let repeats = MAX_RESOURCE_START_INSTRUCTIONS.div_ceil(MAX_SCRIPT_START_INSTRUCTIONS);
+    let declarations = "server_script 'loop.lua'\n".repeat(repeats as usize);
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        format!("fx_version 'cerulean'\ngame 'gta5'\n{declarations}"),
+    )?;
+    fs::write(resource.join("loop.lua"), "while true do end")?;
+    let catalog = ResourceCatalog::discover(root.path())?;
+    let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;
+    let failure = runtime
+        .lifecycle
+        .start_one("probe", 0)
+        .err()
+        .context("startup limit was ignored")?;
+    assert!(format!("{failure:#}").contains("instructions per resource"));
+    assert!(runtime.names().next().is_none());
+    fs::write(resource.join("loop.lua"), "fixture_verified = true")?;
+    runtime.lifecycle.start_one("probe", 0)?;
+    assert!(
+        runtime.lifecycle.resources.borrow()[0]
+            .test_lua()
+            .globals()
+            .get::<bool>("fixture_verified")?
+    );
+    Ok(())
+}
+
+#[test]
 fn tick_queue_tracks_nested_timers_budgets_and_restart_order() -> Result<()> {
     let temp = tempfile::tempdir()?;
     for name in ["first", "second", "idle"] {

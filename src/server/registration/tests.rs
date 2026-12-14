@@ -121,6 +121,7 @@ async fn registration_dispatches_lua_callback_and_targeted_notices() -> Result<(
         listening.join("probe.lua"),
         r##"
 assert(GetConvar("web_baseUrl", "before") == "before")
+SetConvar("web_baseUrl", "")
 SetConvar("probe_text", "one needle two")
 SetConvar("probe_count", "  +11tail")
 SetConvar("probe_empty", "")

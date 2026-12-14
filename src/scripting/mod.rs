@@ -43,8 +43,11 @@ use self::natives::{
 };
 
 pub(crate) const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+const MAX_SCRIPT_SOURCE_BYTES: u64 = 8 * MAX_SOURCE_BYTES;
 const MAX_LUA_MEMORY: usize = 16 * 1024 * 1024;
 const MAX_INSTRUCTIONS: u32 = 1_000_000;
+const MAX_SCRIPT_START_INSTRUCTIONS: u32 = 8 * MAX_INSTRUCTIONS;
+const MAX_RESOURCE_START_INSTRUCTIONS: u32 = 32 * MAX_INSTRUCTIONS;
 const HOOK_INTERVAL: u32 = 1_000;
 const SOURCE_BYTES_PER_INSTRUCTION: u32 = 16;
 
@@ -474,13 +477,8 @@ fn start_resource(
         return Ok(lua);
     }
     let _scripts = Stage::Scripts.start(name);
+    let mut remaining = MAX_RESOURCE_START_INSTRUCTIONS;
     for script in definition.metadata.scripts() {
-        if lua
-            .app_data_ref::<InstructionBudget>()
-            .is_some_and(|budget| budget.get() == 0)
-        {
-            break;
-        }
         let Ok(script) = std::str::from_utf8(script) else {
             continue;
         };
@@ -512,12 +510,6 @@ fn start_resource(
             if !relative.to_string_lossy().contains(".lua") {
                 continue;
             }
-            if lua
-                .app_data_ref::<InstructionBudget>()
-                .is_some_and(|budget| budget.get() == 0)
-            {
-                break;
-            }
             let reference = if script.starts_with('@') {
                 script.to_owned()
             } else {
@@ -525,7 +517,11 @@ fn start_resource(
             };
             scripts.invalidate();
             let result = resolve_file(&root, &root.join(relative))
-                .and_then(|file| exec_file(&lua, &file, Some(&reference)));
+                .and_then(|file| exec_file(&lua, &file, &reference, &mut remaining));
+            ensure!(
+                remaining > 0,
+                "Lua instruction budget exceeded while starting {reference} ({MAX_RESOURCE_START_INSTRUCTIONS} instructions per resource)"
+            );
             if let Err(error) = result {
                 crate::console::line(
                     &format!("script:{name}"),
@@ -535,6 +531,7 @@ fn start_resource(
             }
         }
     }
+    scheduler::reset_budget(&lua);
     Ok(lua)
 }
 
@@ -704,9 +701,17 @@ fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
     Ok(())
 }
 
-fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
-    let source = read_source(path, "Lua", MAX_SOURCE_BYTES)?;
-    exec_source(lua, path, reference, source)
+fn exec_file(lua: &Lua, path: &Path, reference: &str, remaining: &mut u32) -> Result<()> {
+    let source = read_source(path, "Lua", MAX_SCRIPT_SOURCE_BYTES)?;
+    let allowance = (*remaining).min(MAX_SCRIPT_START_INSTRUCTIONS);
+    let budget = || {
+        lua.app_data_ref::<InstructionBudget>()
+            .expect("VM instruction budget")
+    };
+    budget().remaining.set(allowance);
+    let result = exec_source(lua, path, Some(reference), source);
+    *remaining -= allowance.saturating_sub(budget().get());
+    result
 }
 
 fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>) -> Result<()> {

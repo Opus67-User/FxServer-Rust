@@ -127,13 +127,16 @@ pub(super) fn split_commands(mut line: &str) -> Vec<&str> {
         let mut quoted = false;
         let mut end = 0;
         while let Some(&next) = line.as_bytes().get(end) {
-            if !quoted
-                && matches!(next, b'[' | b'{')
-                && (end == 0 || line.as_bytes()[end - 1] <= b' ')
-                && let Some(length) = json_prefix(&line[end..])
-            {
-                end += length;
-                continue;
+            if !quoted && (end == 0 || line.as_bytes()[end - 1] <= b' ') {
+                let rest = &line[end..];
+                if next == b'#' || rest.starts_with("//") {
+                    end = line.len();
+                    break;
+                }
+                if let Some(length) = json_prefix(rest) {
+                    end += length;
+                    continue;
+                }
             }
             if next == b'"' {
                 quoted = !quoted;

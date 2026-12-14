@@ -74,11 +74,20 @@ fn launch(root: &Path) -> Result<(Server, ChildStdin)> {
 }
 
 fn launch_with_args(root: &Path, args: &[&str]) -> Result<(Server, ChildStdin)> {
+    launch_with_env(root, args, &[])
+}
+
+fn launch_with_env(
+    root: &Path,
+    args: &[&str],
+    vars: &[(&str, &str)],
+) -> Result<(Server, ChildStdin)> {
     let log = File::create(root.join("server.log"))?;
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
             .arg(root.join("server.toml"))
             .args(args)
+            .envs(vars.iter().copied())
             .env_remove("NO_COLOR")
             .current_dir(root)
             .stdin(Stdio::piped())
@@ -342,7 +351,7 @@ fn intercom_request(listener: &TcpListener, route: &str, response: &str) -> Resu
     let mut lines = reader.by_ref().lines();
     assert_eq!(
         lines.next().context("missing request line")??,
-        format!("POST /intercom/{route} HTTP/1.1")
+        format!("POST {route} HTTP/1.1")
     );
     let mut length = 0;
     for line in lines {
@@ -365,6 +374,118 @@ fn intercom_request(listener: &TcpListener, route: &str, response: &str) -> Resu
     let value: Value = serde_json::from_slice(&body)?;
     assert_eq!(value["txAdminToken"], "test-only-private");
     Ok(value)
+}
+
+fn client_request(address: SocketAddr, body: &str) -> Result<String> {
+    let mut connection = TcpStream::connect_timeout(&address, Duration::from_secs(2))?;
+    connection.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(
+        connection,
+        "POST /client HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )?;
+    let mut reply = String::new();
+    connection.read_to_string(&mut reply)?;
+    let (_, body) = reply
+        .split_once("\r\n\r\n")
+        .context("missing client response")?;
+    Ok(body.to_owned())
+}
+
+#[test]
+fn txadmin_and_framework_must_both_allow_a_signed_join() -> Result<()> {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/audit-ticket.json"))?;
+    for (response, name, rejection) in [
+        (
+            r#"{"allow":false,"reason":"Panel denied"}"#,
+            "Probe",
+            Some("Panel denied"),
+        ),
+        (r#"{"allow":"yes"}"#, "Probe", Some("Failed to validate")),
+        (r#"{"allow":true}"#, "Blocked", Some("Framework denied")),
+        (r#"{"allow":true}"#, "Probe", None),
+    ] {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let http = TcpListener::bind("127.0.0.1:0")?;
+        http.set_nonblocking(true)?;
+        let panel = http.local_addr()?.to_string();
+        let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        resource(
+            &root.join("resources"),
+            "framework",
+            r#"
+            AddEventHandler("playerConnecting", function(name, _, d)
+                d.defer()
+                Wait(0)
+                if name == "Blocked" then return d.done("Framework denied") end
+                d.handover({checked=true})
+                d.done()
+            end)
+            "#,
+        )?;
+        fs::write(
+            root.join("server.toml"),
+            format!(
+                "bind = '{address}'\nlocal_game = true\nstart_resources = ['framework']\n[convars]\nsv_lan = 'false'\n"
+            ),
+        )?;
+        let (mut server, _input) = launch_with_env(
+            root,
+            &[
+                "+set",
+                "txAdminServerMode",
+                "true",
+                "+set",
+                "txAdmin-luaComHost",
+                &panel,
+                "+set",
+                "txAdmin-luaComToken",
+                "test-only-private",
+                "+set",
+                "txAdmin-checkPlayerJoin",
+                "true",
+            ],
+            &[
+                ("CFX_SERVER_ID", "fixture"),
+                ("CFX_TICKET_PUBLIC_KEY", fixture["key"].as_str().unwrap()),
+            ],
+        )?;
+        wait_for_log(&mut server, &root.join("server.log"), |log| {
+            log.contains("READY TO JOIN")
+        })?;
+        let form = form_urlencoded::Serializer::new(format!(
+            "method=initConnect&protocol=12&name={name}&guid=42&identifiers=steam%3Aforged"
+        ))
+        .append_pair("cfxTicket2", fixture["linked"].as_str().unwrap())
+        .finish();
+        let (payload, reply) = thread::scope(|scope| -> Result<_> {
+            let request = scope.spawn(|| intercom_request(&http, "/player/checkJoin", response));
+            let reply = client_request(address, &form)?;
+            Ok((request.join().unwrap()?, reply))
+        })?;
+        assert_eq!(payload["playerName"], name);
+        assert_eq!(payload["playerHwids"], serde_json::json!([]));
+        let ids = payload["playerIds"].as_array().unwrap();
+        assert_eq!(ids.len(), 3);
+        assert!(!ids.contains(&Value::from("steam:forged")));
+        assert!(ids.contains(&Value::from("ip:127.0.0.1")));
+        assert!(!reply.contains("test-only-private"));
+        let last: Value = serde_json::from_str(reply.lines().last().context("missing outcome")?)?;
+        if let Some(reason) = rejection {
+            assert!(
+                last["error"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(reason)),
+                "{reply}"
+            );
+            assert!(last["token"].is_null());
+        } else {
+            assert!(last["token"].is_string());
+            assert_eq!(last["handover"]["checked"], true);
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -444,11 +565,11 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     );
     intercom_request(
         &http,
-        "monitor",
+        "/intercom/monitor",
         r#"{"$statsVersion":1,"jwe":"demo","unexpected":"hidden"}"#,
     )?;
     writeln!(input, "txaReportResources")?;
-    let report = intercom_request(&http, "resources", "{}")?;
+    let report = intercom_request(&http, "/intercom/resources", "{}")?;
     let list = report["resources"]
         .as_array()
         .context("missing resources")?;
@@ -489,19 +610,10 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
         response.contains("demo") && !response.contains("unexpected"),
         "{response}"
     );
-    let admission = |id| -> Result<String> {
-        let mut connection = TcpStream::connect_timeout(&server_address, Duration::from_secs(2))?;
-        connection.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let admission = |id| {
         let body =
             format!("method=initConnect&name=MonitorTest&guid={id}&protocol=12&gameName=gta5");
-        write!(
-            connection,
-            "POST /client HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )?;
-        let mut reply = String::new();
-        connection.read_to_string(&mut reply)?;
-        Ok(reply)
+        client_request(server_address, &body)
     };
     let countdown =
         r#"txaEvent "scheduledRestart" "{\"secondsRemaining\":60,\"translatedMessage\":\"soon\"}""#;

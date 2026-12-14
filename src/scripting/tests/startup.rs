@@ -260,6 +260,86 @@ fn validates_resource_names_before_executing_any_scripts() -> Result<()> {
 }
 
 #[test]
+fn large_shared_script_and_busy_glob_keep_startup_order_and_restore_vm_limits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let resource = root.path().join("[pvp]/framework");
+    fs::create_dir_all(resource.join("src/shared"))?;
+    fs::create_dir_all(resource.join("src/server/systems"))?;
+    write_manifest(
+        resource.join("fxmanifest.lua"),
+        "shared_script 'src/shared/translations.lua'\nserver_scripts {'src/server/systems/*.lua','last.lua'}",
+    )?;
+    let text = "szöveg".repeat(180_000);
+    assert!(text.len() > MAX_SOURCE_BYTES as usize);
+    fs::write(
+        resource.join("src/shared/translations.lua"),
+        format!("translations = {{ hu = '{text}' }}"),
+    )?;
+    fs::write(
+        resource.join("src/server/systems/f5v3.lua"),
+        r#"
+        assert(#translations.hu == 1260000)
+        local sum = 0
+        for i = 1, 1600000 do sum = sum + i end
+        result = sum
+        "#,
+    )?;
+    fs::write(
+        resource.join("last.lua"),
+        r#"
+        assert(result == 1280000800000)
+        local chunk, message = load(translations.hu)
+        assert(not chunk and message == 'Lua source exceeds the byte limit')
+        fixture_verified = true
+        "#,
+    )?;
+    let runtime = start_scripts(&ResourceCatalog::discover(root.path())?, &["framework"])?;
+    verify_resource_assertions(&runtime)?;
+    let resources = runtime.lifecycle.resources.borrow();
+    let lua = resources[0].test_lua();
+    assert!(lua.app_data_ref::<InstructionBudget>().unwrap().get() <= MAX_INSTRUCTIONS);
+    let error = lua
+        .load("local n = 0 for i = 1, 1600000 do n = n + i end")
+        .exec()
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Lua instruction budget exceeded")
+    );
+    Ok(())
+}
+
+#[test]
+fn startup_limits_a_runaway_file_and_rejects_oversize_and_binary_scripts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let resource = root.path().join("probe");
+    fs::create_dir(&resource)?;
+    write_manifest(
+        resource.join("fxmanifest.lua"),
+        "server_scripts {'large.lua','binary.lua','loop.lua','after.lua'}",
+    )?;
+    let mut oversized = b"oversized_ran = true".to_vec();
+    oversized.resize(MAX_SCRIPT_SOURCE_BYTES as usize + 1, b' ');
+    fs::write(resource.join("large.lua"), oversized)?;
+    let binary = new_vm()?
+        .load("binary_ran = true")
+        .into_function()?
+        .dump(false);
+    fs::write(resource.join("binary.lua"), binary)?;
+    fs::write(
+        resource.join("loop.lua"),
+        "entered = true while true do end",
+    )?;
+    fs::write(
+        resource.join("after.lua"),
+        "assert(entered and not oversized_ran and not binary_ran) fixture_verified = true",
+    )?;
+    let runtime = start_scripts(&ResourceCatalog::discover(root.path())?, &["probe"])?;
+    verify_resource_assertions(&runtime)
+}
+
+#[test]
 fn continues_with_later_scripts_after_a_lua_failure() -> Result<()> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("broken");
