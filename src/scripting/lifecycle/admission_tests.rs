@@ -1,0 +1,160 @@
+use super::*;
+
+#[test]
+fn plain_assetpacks_start_but_protected_files_require_entitlement() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for name in ["plain", "protected", "undeclared", "consumer"] {
+        let resource = root.join(name);
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\ndependency '/assetpacks'",
+        )?;
+    }
+    std::fs::write(root.join("protected/.fxap"), "")?;
+    std::fs::write(root.join("undeclared/.fxap"), "invalid-test")?;
+    std::fs::write(
+        root.join("undeclared/fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'",
+    )?;
+    std::fs::write(root.join("undeclared/test.lua"), "imported = true")?;
+    std::fs::write(root.join("consumer/local.lua"), "loaded = true")?;
+    std::fs::write(
+        root.join("consumer/fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'@undeclared/test.lua', 'local.lua'}",
+    )?;
+    let catalog = ResourceCatalog::discover(root)?;
+    let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;
+    runtime.lifecycle.start_one("plain", 0)?;
+    for name in ["protected", "undeclared"] {
+        let error = runtime
+            .lifecycle
+            .start_one(name, 0)
+            .err()
+            .context("unexpected protected start")?;
+        assert!(format!("{error:#}").contains("entitlement"), "{error:#}");
+        let (_, entry) = runtime.lifecycle.registry.find(name).unwrap();
+        assert!(entry.status.state.get() == ResourceState::Stopped);
+    }
+    runtime.lifecycle.start_one("consumer", 0)?;
+    let resources = runtime.lifecycle.resources.borrow();
+    let consumer = resources.iter().find(|r| r.name == "consumer").unwrap();
+    consumer
+        .test_lua()
+        .load(
+            r#"
+                assert(loaded and not imported)
+                assert(LoadResourceFile("undeclared", ".fxap") == nil)
+                assert(LoadResourceFile("undeclared", "test.lua") == nil)
+                assert(not io.open("@undeclared/test.lua", "r"))
+                assert(not SaveResourceFile("consumer", ".FXAP", "blocked", -1))
+            "#,
+        )
+        .exec()?;
+    Ok(())
+}
+
+#[test]
+fn local_oxmysql_rejects_an_unreviewed_pin_and_modified_source() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resource = root.join("oxmysql");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'build.js'",
+    )?;
+    let source = b"throw Error('must never execute')";
+    std::fs::write(resource.join("build.js"), source)?;
+    let catalog = ResourceCatalog::discover(root)?;
+    for (hash, reason) in [
+        (
+            crate::scripting::node::script_digest(source),
+            "reviewed OxMySQL",
+        ),
+        (
+            "510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c".to_owned(),
+            "SHA-256 mismatch",
+        ),
+    ] {
+        let path = root.join("server.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "node_executable = '{}'\nlocal_oxmysql = true\n[node_module_sha256]\noxmysql = '{hash}'",
+                resource.join("build.js").display()
+            ),
+        )?;
+        let config = ServerConfig::load(&path)?;
+        let runtime = ScriptRuntime::start(&catalog, &config)?;
+        let error = runtime
+            .lifecycle
+            .start_one("oxmysql", 0)
+            .err()
+            .context("unexpected database host")?;
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+        assert!(runtime.names().next().is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn ox_core_refuses_unreviewed_server_code_before_starting_node() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resource = root.join("ox_core");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.js'",
+    )?;
+    std::fs::write(
+        resource.join("server.js"),
+        "throw Error('must never execute')",
+    )?;
+    let catalog = ResourceCatalog::discover(root)?;
+    let mut config = ServerConfig::default();
+    config.local_game = true;
+    config.node_executable = Some(resource.join("server.js"));
+    config.local_oxmysql = true;
+    let runtime = ScriptRuntime::start(&catalog, &config)?;
+    let error = runtime
+        .lifecycle
+        .start_one("ox_core", 0)
+        .err()
+        .context("unexpected Ox Core start")?;
+    assert!(format!("{error:#}").contains("SHA-256 mismatch"));
+    assert!(runtime.names().next().is_none());
+    Ok(())
+}
+
+#[test]
+fn unavailable_server_runtimes_fail_closed_for_local_resources() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    for (name, script) in [
+        ("explicit", "a.js"),
+        ("glob", "*.*"),
+        ("managed", "server.net.dll"),
+    ] {
+        let resource = directory.path().join(name);
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\nserver_script '{script}'"),
+        )?;
+        std::fs::write(resource.join("a.js"), "throw Error('disabled')")?;
+    }
+    let catalog = ResourceCatalog::discover(directory.path())?;
+    let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;
+    for name in ["explicit", "glob", "managed"] {
+        let error = runtime
+            .lifecycle
+            .start_one(name, 0)
+            .err()
+            .context("unexpected start")?;
+        assert!(error.to_string().contains("server runtime"), "{error:#}");
+        assert!(runtime.names().next().is_none());
+    }
+    Ok(())
+}
