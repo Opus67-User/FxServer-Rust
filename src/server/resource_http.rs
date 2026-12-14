@@ -1,3 +1,5 @@
+pub(super) mod header_case;
+
 use std::{
     collections::HashMap,
     convert::Infallible,
@@ -105,7 +107,7 @@ pub(crate) struct Request {
     pub(crate) path: String,
     pub(crate) address: SocketAddr,
     pub(crate) method: String,
-    pub(crate) headers: HeaderMap,
+    pub(crate) headers: Vec<(String, axum::http::HeaderValue)>,
     pub(crate) body: oneshot::Receiver<Option<Bytes>>,
     pub(crate) head: oneshot::Sender<Option<(StatusCode, HeaderMap)>>,
     pub(crate) chunks: mpsc::UnboundedSender<Bytes>,
@@ -149,7 +151,7 @@ async fn dispatch(parts: &Parts, body: Body, resource: &str, path: &str) -> Opti
         path: path.to_owned(),
         address,
         method: parts.method.as_str().to_owned(),
-        headers: parts.headers.clone(),
+        headers: header_case::script_headers(parts),
         body: input,
         head,
         chunks,

@@ -277,6 +277,21 @@ async fn serve_http(
         .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(wait);
+    let capture = (!h2).then(Arc::<crate::server::resource_http::header_case::Capture>::default);
+    let observer = capture.clone();
+    let stream = tokio_util::io::InspectReader::new(stream, move |bytes| {
+        if let Some(capture) = &observer {
+            capture.observe(bytes);
+        }
+    });
+    let app = tower::ServiceBuilder::new()
+        .map_request(move |mut request: axum::http::Request<_>| {
+            if let Some(capture) = &capture {
+                capture.attach(&mut request);
+            }
+            request
+        })
+        .service(app);
     let connection = builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
     tokio::pin!(connection);
     tokio::select! {
