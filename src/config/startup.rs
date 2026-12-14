@@ -26,6 +26,7 @@ const MAX_COMMANDS: usize = 16_384;
 
 const EARLY_CONVARS: &[&str] = &[
     "sv_maxclients",
+    "sv_registermulticastdns",
     "sv_filterrequestcontrol",
     "sv_filterrequestcontrolsettletimer",
     "onesync",

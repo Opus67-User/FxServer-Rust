@@ -188,13 +188,13 @@ impl ServerConfig {
             .to_string();
         let unlimited = variables.entry(LATENT_UNLIMITED.into()).or_default();
         *unlimited = console_bool(unlimited).to_string();
-        let latent_events = variables
-            .entry(LATENT_EVENTS_ENABLED.into())
-            .or_insert_with(|| "true".into());
-        *latent_events = console_bool(latent_events).to_string();
-        for (name, default) in GAME_EVENT_CONVARS
-            .into_iter()
-            .chain(ONESYNC_REPLICATION_CONVARS)
+        for (name, default) in [
+            (LATENT_EVENTS_ENABLED, true),
+            ("sv_registermulticastdns", true),
+        ]
+        .into_iter()
+        .chain(GAME_EVENT_CONVARS)
+        .chain(ONESYNC_REPLICATION_CONVARS)
         {
             let value = variables
                 .entry(name.to_owned())
