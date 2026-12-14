@@ -22,11 +22,6 @@ fn main() -> Result<()> {
     if mode.as_deref() == Some("dashboard-resources".as_ref()) {
         return dashboard_resources(&root.join("txRuntime"));
     }
-    base(&root)?;
-    if mode.as_deref() == Some("escrow".as_ref()) {
-        return escrow(&root, &std::fs::read(root.join("fxserver-rust.exe"))?)
-            .context("Failed to prepare Asset Escrow");
-    }
     if mode.as_deref() == Some("txadmin".as_ref()) {
         let port = env::args()
             .nth(2)
@@ -34,13 +29,20 @@ fn main() -> Result<()> {
             .transpose()
             .context("Invalid txAdmin port")?
             .unwrap_or(40120);
-        dashboard(
+        return dashboard(
             &root,
             &std::fs::read(root.join("fxserver-rust.exe"))?,
             port,
-            true,
+            env::args_os()
+                .nth(3)
+                .is_some_and(|arg| arg == "--txadmin-cfx"),
         )
-        .context("Failed to run txAdmin")?;
+        .context("Failed to run txAdmin");
+    }
+    base(&root)?;
+    if mode.as_deref() == Some("escrow".as_ref()) {
+        return escrow(&root, &std::fs::read(root.join("fxserver-rust.exe"))?)
+            .context("Failed to prepare Asset Escrow");
     }
     Ok(())
 }

@@ -1,8 +1,6 @@
 use std::{env, ffi::OsString, path::PathBuf};
 
-#[cfg(not(fxserver_bundle))]
-use anyhow::ensure;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 #[cfg(not(fxserver_bundle))]
 use std::path::Path;
 #[cfg(fxserver_bundle)]
@@ -37,6 +35,22 @@ fn dashboard_port(args: &[OsString]) -> Result<Option<u16>> {
         port = Some(number);
     }
     Ok(port)
+}
+
+#[derive(Debug, PartialEq)]
+struct Dashboard {
+    port: u16,
+    use_cfx: bool,
+}
+
+fn dashboard_options(args: &[OsString]) -> Result<Option<Dashboard>> {
+    let use_cfx = args.first().is_some_and(|flag| flag == "--txadmin-cfx");
+    let port = dashboard_port(if use_cfx { &args[1..] } else { args })?;
+    ensure!(
+        !use_cfx || port.is_some(),
+        "--txadmin-cfx only accepts +set txAdminPort PORT"
+    );
+    Ok(port.map(|port| Dashboard { port, use_cfx }))
 }
 
 #[cfg(not(fxserver_bundle))]
@@ -83,13 +97,16 @@ fn legacy(exe: &Path, args: &[OsString], child: bool) -> Result<Launch> {
     {
         let mut setup = std::process::Command::new(package.join("portable-setup.exe"));
         setup.current_dir(package);
-        let port = dashboard_port(args)?;
-        if let Some(port) = port {
-            setup.arg("txadmin").arg(port.to_string());
+        let dashboard = dashboard_options(args)?;
+        if let Some(options) = &dashboard {
+            setup.arg("txadmin").arg(options.port.to_string());
+            if options.use_cfx {
+                setup.arg("--txadmin-cfx");
+            }
         }
         let result = setup.status().context("Failed to launch portable setup")?;
         ensure!(result.success(), "Portable setup exited with {result}");
-        if port.is_some() {
+        if dashboard.is_some() {
             return Ok(Launch::Dashboard);
         }
     }
@@ -99,6 +116,35 @@ fn legacy(exe: &Path, args: &[OsString], child: bool) -> Result<Launch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_dashboard_defaults_to_node_and_accepts_explicit_cfx_host() -> Result<()> {
+        assert_eq!(
+            dashboard_options(&[])?,
+            Some(Dashboard {
+                port: 40120,
+                use_cfx: false
+            })
+        );
+        assert_eq!(
+            dashboard_options(
+                &["--txadmin-cfx", "+set", "txAdminPort", "40200"].map(OsString::from)
+            )?,
+            Some(Dashboard {
+                port: 40200,
+                use_cfx: true
+            })
+        );
+        assert!(
+            dashboard_options(&["--txadmin-cfx", "+exec", "server.cfg"].map(OsString::from))
+                .is_err()
+        );
+        assert_eq!(
+            dashboard_options(&["+exec", "server.cfg"].map(OsString::from))?,
+            None
+        );
+        Ok(())
+    }
 
     #[test]
     fn only_a_dashboard_launch_consumes_the_panel_port() -> Result<()> {
