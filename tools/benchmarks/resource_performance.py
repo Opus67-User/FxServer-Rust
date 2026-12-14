@@ -108,15 +108,17 @@ def peak_mib(process):
 
 
 @contextmanager
-def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovered=None):
+def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovered=None, toml=None):
     directory = tempfile.TemporaryDirectory() if workdir is None else nullcontext(workdir)
     with directory as work, ThreadPoolExecutor(1) as pool:
         config = Path(work) / "server.toml"
         args = [binary, config]
         if exec_cfg:
             args.extend(["+exec", exec_cfg])
-        config.write_text('bind="127.0.0.1:0"\nlocal_game=true\nresources_dir='
-                          + json.dumps(str(root / "resources")) + '\nstart_resources=' + json.dumps([] if exec_cfg else names))
+        if toml is None:
+            toml = ('bind="127.0.0.1:0"\nlocal_game=true\nresources_dir='
+                    + json.dumps(str(root / "resources")) + '\nstart_resources=' + json.dumps([] if exec_cfg else names))
+        config.write_text(toml)
         start = time.perf_counter()
         proc = subprocess.Popen(args, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -129,7 +131,10 @@ def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovere
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
             info = json.loads(request(connection, "GET", "/info.json"))
             ready = (time.perf_counter() - start) * 1000
-            assert set(names) == {n for n in info["resources"] if n.startswith("probe")}
+            if case == "freeroam":
+                assert set(info["resources"]) == set(names) | {"hardcap"}
+            else:
+                assert set(names) == {n for n in info["resources"] if n.startswith("probe")}
             yield proc, connection, pool, {
                 "ready_ms": ready,
                 "ready_mcycles": process_cycles(proc.pid) / 1e6,

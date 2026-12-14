@@ -2,12 +2,24 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from statistics import median
 
 from resource_performance import MANIFEST, running
 from startup_stream_benchmark import download
+
+
+def freeroam(root, data):
+    template = Path(__file__).resolve().parents[1] / "server-data"
+    shutil.copytree(data / "resources", root / "resources")
+    shutil.copyfile(data / "onesync-dictionary.bin", root / "onesync-dictionary.bin")
+    toml = (template / "server.toml").read_text().replace("127.0.0.1:30120", "127.0.0.1:0")
+    lines = (template / "server.cfg").read_text().splitlines()
+    (root / "server.cfg").write_text("\n".join(line for line in lines if not line.startswith("endpoint_add_")))
+    names = [line.split()[1] for line in lines if line.startswith("ensure ")]
+    return names, {"exec_cfg": "server.cfg", "toml": toml}
 
 
 def startup(root, count, vms=None, at=False, mixed=False):
@@ -52,11 +64,16 @@ def edit_stream(root, hashes):
     hashes[name] = hashlib.sha1(data).hexdigest()
 
 
-def compare(binaries, rounds, case, *, layout=None, **startup_options):
+def compare(binaries, rounds, case, *, layout=None, data=None, **startup_options):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         hashes = streams(root, *layout) if layout else {}
-        names, options = (["probe000"], {}) if hashes else startup(root, **startup_options)
+        if data:
+            names, options = freeroam(root, data)
+        elif hashes:
+            names, options = ["probe000"], {}
+        else:
+            names, options = startup(root, **startup_options)
         samples = {binary.stem: {} for binary in binaries}
         roots = {}
         for i, binary in enumerate(binaries):
@@ -70,7 +87,7 @@ def compare(binaries, rounds, case, *, layout=None, **startup_options):
             for i in range(count):
                 for binary in binaries if i % 2 == 0 else binaries[::-1]:
                     work = None if phase == "first" else roots[binary]
-                    with running(binary, root, names, "scaling", workdir=work, **options) as (_, conn, _, row):
+                    with running(binary, root, names, case, workdir=work, **options) as (_, conn, _, row):
                         if hashes:
                             row.update(download(conn, hashes))
                     if hashes and work:
@@ -98,13 +115,18 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--rounds", type=int, default=9)
-    parser.add_argument("--suite", choices=["all", "startup", "streams"], default="all")
+    parser.add_argument("--suite", choices=["all", "startup", "streams", "freeroam"], default="all")
+    parser.add_argument("--server-data", type=Path, help="Include a clean six-resource setup from setup-server.ps1")
     args = parser.parse_args()
     binaries = [p.resolve(strict=True) for p in args.binaries]
     if not __debug__ or args.rounds < 1 or len({p.stem for p in binaries}) != len(binaries):
         parser.error("Use distinct executable names, positive rounds and Python without -O")
     samples = {}
-    if args.suite != "streams":
+    if args.suite == "freeroam" and not args.server_data:
+        parser.error("Pass --server-data for the Freeroam suite")
+    if args.server_data and args.suite in ("all", "freeroam"):
+        samples["freeroam"] = compare(binaries, args.rounds, "freeroam", data=args.server_data)
+    if args.suite in ("all", "startup"):
         for count in (128, 512):
             for at in (False, True):
                 case = ("at" if at else "direct") + str(count)
@@ -114,7 +136,7 @@ def main():
             case = f"vm{vms}"
             samples[case] = compare(binaries, args.rounds, case, count=128, vms=vms)
         samples["at_vm128"] = compare(binaries, args.rounds, "at_vm128", count=128, vms=128, at=True)
-    if args.suite != "startup":
+    if args.suite in ("all", "streams"):
         for files, mib in ((1, 4), (256, 4), (512, 4), (1024, 4), (1024, 31), (1024, 32)):
             case = f"stream{files}_{mib}"
             samples[case] = compare(binaries, args.rounds, case, layout=(files, mib))
