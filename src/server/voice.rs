@@ -3,8 +3,8 @@ mod routing;
 mod udp;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::IpAddr,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -27,6 +27,7 @@ pub(crate) struct Voice(Arc<Mutex<State>>);
 struct State {
     channels: BTreeMap<u32, Channel>,
     players: BTreeMap<u16, Member>,
+    udp_routes: HashMap<SocketAddr, u16>,
     next_channel: u32,
     next_session: u32,
 }
@@ -341,7 +342,9 @@ impl Lease {
             return;
         };
         if sender.session == self.session && sender.media.allow_audio(data.len()) {
-            sender.media.use_tunnel();
+            if let Some(remote) = sender.media.take_route() {
+                state.udp_routes.remove(&remote);
+            }
             state.audio(self.player, self.session, data);
         }
     }
@@ -378,7 +381,10 @@ impl State {
     }
 
     fn remove(&mut self, player: u16) {
-        if let Some(member) = self.players.remove(&player) {
+        if let Some(mut member) = self.players.remove(&player) {
+            if let Some(remote) = member.media.take_route() {
+                self.udp_routes.remove(&remote);
+            }
             member.closing.send_replace(true);
             for other in self.players.values_mut() {
                 for target in other.targets.values_mut() {

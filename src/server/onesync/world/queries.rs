@@ -41,9 +41,15 @@ impl ScriptWorld {
                 Some((entity.creation, entity.handle, distance))
             })
             .collect();
-        matches.sort_unstable_by_key(|&(creation, _, _)| creation);
+        drop(world);
         if sort_by_distance {
-            matches.sort_by(|left, right| left.2.total_cmp(&right.2));
+            matches.sort_unstable_by(|left, right| {
+                left.2
+                    .total_cmp(&right.2)
+                    .then_with(|| left.0.cmp(&right.0))
+            });
+        } else {
+            matches.sort_unstable_by_key(|&(creation, _, _)| creation);
         }
         matches.into_iter().map(|(_, handle, _)| handle).collect()
     }

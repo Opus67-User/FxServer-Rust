@@ -77,14 +77,12 @@ impl GameHost {
                 (rpc.target, message("msgRpcNative", &[&rpc.encode()]))
             }
         };
-        for (&peer, state) in &self.peers {
-            if state
-                .player
-                .as_ref()
-                .is_some_and(|player| target.is_none_or(|target| target == player.id))
-            {
+        if let Some(id) = target {
+            if let Some(&peer) = self.player_peers.get(&id) {
                 let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
             }
+        } else {
+            self.broadcast(&packet);
         }
         self.host.flush();
     }
@@ -103,18 +101,11 @@ impl GameHost {
             }
             return;
         };
-        for (&peer, state) in &self.peers {
-            if state
-                .player
-                .as_ref()
-                .is_some_and(|player| player.id == owner)
-            {
-                let body = rpc.operation.encode(rpc.resource, context);
-                let packet = message("msgRpcNative", &[&body]);
-                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
-                self.host.flush();
-                return;
-            }
+        if let Some(&peer) = self.player_peers.get(&owner) {
+            let body = rpc.operation.encode(rpc.resource, context);
+            let packet = message("msgRpcNative", &[&body]);
+            let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+            self.host.flush();
         }
     }
 
