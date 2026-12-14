@@ -31,7 +31,8 @@ pub(super) struct Host {
 struct Pipe {
     input: mpsc::SyncSender<Vec<u8>>,
     output: mpsc::Receiver<Vec<u8>>,
-    timers: Cell<bool>,
+    poll: Cell<bool>,
+    next_timer: Cell<Option<Instant>>,
     failed: Cell<bool>,
     started: Cell<bool>,
     depth: Cell<usize>,
@@ -452,7 +453,8 @@ pub(super) fn start(
         pipe: Rc::new(Pipe {
             input: input_tx,
             output: output_rx,
-            timers: Cell::new(false),
+            poll: Cell::new(false),
+            next_timer: Cell::new(None),
             failed: Cell::new(false),
             started: Cell::new(false),
             depth: Cell::new(0),
@@ -686,8 +688,18 @@ impl Pipe {
             self.requests.set(self.requests.get() + 1);
             if json[0] == "ready" {
                 self.started.set(true);
-                self.timers
-                    .set(json[2].as_bool().context("invalid Node timer state")?);
+                let delay = &json[2];
+                self.poll.set(delay.as_bool().unwrap_or(false));
+                self.next_timer.set(if delay.is_boolean() {
+                    None
+                } else {
+                    let ms = delay.as_u64().context("invalid Node timer state")?;
+                    Some(
+                        Instant::now()
+                            .checked_add(Duration::from_millis(ms))
+                            .context("invalid Node timer deadline")?,
+                    )
+                });
                 self.print_messages(&json[3]);
                 return Ok(json[1].to_string());
             }
@@ -747,8 +759,12 @@ impl Host {
         Ok(())
     }
 
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.pipe.next_timer.get()
+    }
+
     pub(super) fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
-        if !self.pipe.timers.get() {
+        if !self.pipe.poll.get() && self.deadline().is_none_or(|due| due > Instant::now()) {
             return None;
         }
         let pipe = Rc::clone(&self.pipe);

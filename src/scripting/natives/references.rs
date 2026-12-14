@@ -286,7 +286,7 @@ impl References {
     ) -> mlua::Result<Option<mlua::Result<MultiValue>>> {
         if lua
             .app_data_ref::<InstructionBudget>()
-            .is_some_and(|budget| budget.0.get() == 0)
+            .is_some_and(|budget| budget.get() == 0)
         {
             return Err(Error::runtime("Lua instruction budget exceeded"));
         }

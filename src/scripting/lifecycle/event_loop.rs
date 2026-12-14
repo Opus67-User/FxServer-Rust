@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     config::{ConsoleInput, ServerConfig, StartupState},
-    scripting::{ResourceState, administration::CommandRequest, managed, scheduler},
+    scripting::{ResourceState, administration::CommandRequest},
     server::{
         IncomingEvent, PlayerDrop, PlayerSnapshot, ScriptWorld, ServerEvent, WorldEvent,
         registration::notices,
@@ -95,18 +95,10 @@ impl ScriptRuntime {
             let time = Instant::now();
             let deadline = self
                 .lifecycle
-                .resources
+                .ticks
                 .borrow()
-                .iter()
-                .filter_map(|resource| {
-                    let lua = resource.lua.as_ref().and_then(scheduler::next_deadline);
-                    let managed = resource
-                        .managed
-                        .borrow()
-                        .as_ref()
-                        .and_then(managed::Host::deadline);
-                    lua.into_iter().chain(managed).min()
-                })
+                .deadline()
+                .into_iter()
                 .chain(
                     (self.registry.world.is_some() && self.registry.shapes.borrow().has_shapes())
                         .then_some(self.next_colshape_tick),
@@ -215,11 +207,8 @@ impl ScriptRuntime {
                     self.apply_commands(config);
                     tokio::task::yield_now().await;
                 }
-                () = std::future::ready(()), if self.lifecycle.resources.borrow().iter().any(|resource| resource.status.tick_requested.get()) => {
-                    let requested: Vec<_> = self.lifecycle.resources.borrow().iter()
-                        .filter(|resource| resource.status.tick_requested.replace(false))
-                        .cloned()
-                        .collect();
+                () = std::future::ready(()), if self.lifecycle.ticks.borrow().has_requests() => {
+                    let requested = self.lifecycle.ticks.borrow_mut().take_requests();
                     let now = Instant::now();
                     for resource in requested {
                         self.lifecycle.tick_resource(&resource, now, &metrics);
