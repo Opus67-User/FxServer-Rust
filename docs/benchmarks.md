@@ -196,16 +196,58 @@ Eight keep-alive workers delivered 19,441 then 19,326 req/s at 0.75 then 0.77 ms
 
 ## FXServer 38781 vs FxServer-Rust
 
-On Windows with an i7-13700H, Rust `dad84fb3b` was faster on 16 of 18 Lua workloads in both launch orders. All checksums matched. Registry reads were slower and password timing varied by order.
+Windows 11 x64 · i7-13700H · [Preview 15](https://github.com/Pandatean/FxServer-Rust/releases/tag/v0.1.0-preview.15) · [Raw samples](observations/2026-12-14/preview15.json)
 
-| HTTP, 8 keep-alive workers | Rust | FXServer |
-| --- | ---: | ---: |
-| Requests per second | 11,963 | 6,483 |
-| p95 latency | 1.37 ms | 2.02 ms |
+With 128 Lua resources, the median time to all startup markers and a valid `/dynamic.json` response was 1,150 ms on stock and 518 ms on Rust (−54.9%). Rust finished first in all five pairs after one warm-up pair. Both servers were already installed. Stock authenticated its license. Rust ran standalone without Escrow. This includes polling time and excludes txAdmin.
 
-Stock closed some connections and led with 32 fresh TCP workers. These local tests do not measure gameplay latency or player capacity.
+Rust finished 17 of 18 Lua workloads faster in both launch orders. All checksums matched. Times are medians over 18 batches per server. Negative changes mean less time.
 
-[Raw data](observations/2026-12-12/stock-vs-rust.json) · [Reproduce](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/benchmarks.md#reproduce)
+| Lua workload | Iterations | Stock ms | Rust ms | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Lua arithmetic | 25,000 | 0.168 | 0.054 | -67.6% |
+| GetHashKey | 25,000 | 2.853 | 1.641 | -42.5% |
+| GetConvarInt | 25,000 | 10.108 | 4.690 | -53.6% |
+| Resource state | 25,000 | 3.936 | 1.491 | -62.1% |
+| Lua simulation | 25,000 | 1.263 | 0.849 | -32.8% |
+| Named natives | 500 | 1.089 | 0.619 | -43.1% |
+| Native hashes | 500 | 0.797 | 0.710 | -10.9% |
+| Resource registry | 5,000 | 28.434 | 21.389 | -24.8% |
+| KVP reads | 5,000 | 9.181 | 2.777 | -69.8% |
+| KVP mutations | 2,000 | 14.840 | 8.183 | -44.9% |
+| KVP scan | 300 | 2.882 | 2.409 | -16.4% |
+| Resource files | 1,000 | 143.608 | 104.110 | -27.5% |
+| Password check (mixed) | 3 | 275.796 | 269.326 | -2.3% |
+| Implicit integer | 2,000 | 0.652 | 0.453 | -30.5% |
+| Explicit integer | 2,000 | 0.724 | 0.458 | -36.8% |
+| KVP misses | 2,000 | 1.121 | 0.376 | -66.5% |
+| Mutations and flush | 2,000 | 17.014 | 9.465 | -44.4% |
+| Retained writes and flush | 2,000 | 9.081 | 5.805 | -36.1% |
+
+Loopback HTTP medians across 14 rounds. Each cell gives requests/s and p95 in ms. The status bodies were 126–127 bytes on stock and 126 bytes on Rust. Stock closed some keep-alive connections.
+
+| HTTP workers | Stock | Rust | Throughput change |
+| --- | ---: | ---: | ---: |
+| Keep-alive × 1 | 663 / 12.46 | 7,447 / 0.19 | +1024.0% |
+| Keep-alive × 8 | 8,784 / 1.87 | 12,761 / 1.28 | +45.3% |
+| Keep-alive × 32 | 9,894 / 6.63 | 12,061 / 5.23 | +21.9% |
+| Fresh TCP × 1 | 82 / 16.85 | 86 / 16.81 | +5.2% |
+| Fresh TCP × 8 | 5,193 / 1.83 | 5,655 / 1.77 | +8.9% |
+| Fresh TCP × 32 | 7,425 / 6.54 | 7,695 / 6.20 | +3.6% |
+
+At eight fresh TCP workers the Python result changed direction with launch order (5,338 → 4,022 and 5,176 → 6,348 requests/s). A separate native client measured **26,992 → 40,421 requests/s (+49.8%)**, p95 349 → 253 µs. Rust won all 24 pairs. These tests measure local server workloads. They do not predict gameplay latency or player capacity.
+
+### Reproduce Preview 15
+
+Run the downloaded EXE with `--setup` first. Use the original Windows 38781 binary for `$stock`, Preview 15 for `$rust` and a private `CFX_BENCH_LICENSE_KEY` for the temporary stock CFG.
+
+```powershell
+python -B tools/benchmarks/stock_startup.py --stock $stock --rust $rust --output startup.json
+python -B tools/benchmarks/server_benchmark.py --stock $stock --rust $rust --output base.json
+```
+
+Repeat the second command with each of `--dispatch-only`, `--kvp-misses` and `--kvp-flush`. Run all four again with `--reverse-order` and unique output names. For the native comparison compile `tools/benchmarks/tcp_phases.rs` with `rustc --edition=2024 -O`. Use `server_benchmark.launch` with empty resources for each server and `tcp_phases.sample(driver, server, 8, 200)` for one warm-up and 12 alternating pairs per launch order. Check the response digest within each server.
+
+[Earlier comparison](observations/2026-12-12/stock-vs-rust.json)
 
 ## Resource startup
 
