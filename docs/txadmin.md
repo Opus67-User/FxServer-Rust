@@ -4,7 +4,7 @@
 
 ## Portable Windows preview
 
-Place Preview 9's single `FXServer.exe` in a new private writable folder
+Place Preview 10's single `FXServer.exe` in a new private writable folder
 on Windows 11 x64. Double-click it for txAdmin. Setup creates editable
 files alongside it and downloads verified dependencies on first use.
 Keep the generated folders for future launches. Run one mode at a time.
@@ -38,7 +38,9 @@ Build the [Escrow bridge](asset-escrow.md#build-and-run) first and set
 ```
 
 Distribute only the top-level `FXServer.exe`. The package subdirectory
-contains build inputs. The MSVC runtime is statically linked. No separate
+contains build inputs. The launcher links the MSVC runtime statically.
+The embedded Rust Escrow host uses the shared runtime provided with
+the verified Cfx components. No separate
 setup program or Rust toolchain is required on the target machine. WMIC
 installation is optional via `FXServer.exe --install-wmic` for process
 statistics and can require administrator approval.

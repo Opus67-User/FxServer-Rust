@@ -64,6 +64,11 @@ try {
         $oldBundle = $env:FXSERVER_BUNDLE
         $oldFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
         try {
+            $env:FXSERVER_BUNDLE = $null
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $null
+            cargo rustc --locked --release --bin fxserver-rust -- --cfg fxserver_escrow_host
+            if ($LASTEXITCODE) { throw 'Shared CRT Escrow host build failed.' }
+            [IO.File]::Copy((Join-Path $metadata.target_directory 'release/fxserver-rust.exe'), "$stage/escrow-host.exe")
             $env:FXSERVER_BUNDLE = $stage
             $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
             cargo build --locked --release --target x86_64-pc-windows-msvc --bin fxserver-rust

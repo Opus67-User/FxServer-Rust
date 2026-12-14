@@ -15,7 +15,7 @@ for encrypted server scripts or production readiness.
 
 ## Portable release
 
-Place the Preview 9 executable in a fresh private writable directory on
+Place the Preview 10 executable in a fresh private writable directory on
 Windows 11 x64. Run `.\FXServer.exe --setup` there to create the defaults.
 Put your entire licensed resource under `resources\[local]`, including
 the hidden `.fxap`. Add its `ensure` line to `server.cfg` and supply your
@@ -28,9 +28,30 @@ to `127.0.0.1:30120`. Keep your key and licensed assets private.
 The first Escrow launch downloads the pinned 38781 Windows
 archive, verifies SHA-256 and installs the component set in `escrowRuntime`.
 The original executable is discarded. Later starts reuse the components.
-The Escrow launcher runs separately from txAdmin. Preview 9 passed a clean
-component install and rejected startup without a key. The licensed script
-checks below used the development executable.
+The Escrow launcher runs separately from txAdmin.
+
+### Upgrading Preview 9
+
+Stop the server and replace only the top-level `FXServer.exe`. Leave
+`server.cfg`, `server.toml`, resources and `escrowRuntime` in place.
+Start `FXServer.exe --escrow` again. The launcher replaces the old
+Rust host automatically. An executed private CFG or the environment
+variable above still needs to supply a valid registration key.
+
+Preview 9 copied the static CRT launcher into the worker directory.
+CoreRT requires the shared MSVC runtime, so the worker exited before
+accepting the key. The parent reported `failed to fill whole buffer`.
+A missing-key test stopped too early to catch this failure.
+
+Preview 10 embeds a separate shared CRT Rust host. Run
+`python -B tools/check_escrow_bootstrap.py path/to/FXServer.exe`
+on Windows to test a clean download and replacement of a stale child.
+The check requires the worker's 38781 readiness message without sending
+a key. In a separate licensed upgrade test, two starts authenticated
+and served eight resources on loopback. Both preserved the edited
+hostname and reused the installed components. The second start left
+the child binary untouched. The licensed Lua checks below used the
+development executable.
 
 The Preview 8 ZIP passed a fresh install and a second launch from a path
 with spaces. Both launches authenticated, started the licensed ped with
@@ -108,7 +129,7 @@ commands. Avoid a second resource with the normalized name.
 
 ## Trusted Lua resources
 
-Use Preview 9 or rebuild both the bridge and host. Preview 8 only supports
+Use Preview 10 or rebuild both the bridge and host. Preview 8 only supports
 client assets. In the top level of the local TOML configuration above,
 opt in by exact resource name. Only list code you trust to run under your
 Windows account. The worker uses CfxLua and does not apply the Rust
