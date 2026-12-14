@@ -21,6 +21,7 @@ pub(crate) struct Sessions {
 
 struct Registry {
     slots: Vec<Option<Session>>,
+    next_expiry: Option<Instant>,
     by_id: HashMap<u16, usize>,
     next_net_id: u16,
     legacy_host: Option<PlayerSnapshot>,
@@ -32,6 +33,29 @@ struct Registry {
 }
 
 impl Registry {
+    fn track_expiry(&mut self, expires: Instant) {
+        if self.next_expiry.is_none_or(|next| expires < next) {
+            self.next_expiry = Some(expires);
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        if self.next_expiry.is_none_or(|next| next > now) {
+            return;
+        }
+        self.next_expiry = None;
+        for index in 0..self.slots.len() {
+            let Some(session) = self.slots[index].as_ref().filter(|s| !s.dropping) else {
+                continue;
+            };
+            if session.expires <= now {
+                self.remove(index);
+            } else {
+                self.track_expiry(session.expires);
+            }
+        }
+    }
+
     fn remove(&mut self, index: usize) {
         if let Some(session) = self.slots[index].take() {
             if let Some(id) = session.id {
@@ -160,6 +184,7 @@ impl Sessions {
         Self {
             capacity,
             entries: Arc::new(Mutex::new(Registry {
+                next_expiry: None,
                 slots: std::iter::repeat_with(|| None)
                     .take(usize::from(capacity))
                     .collect(),
@@ -332,6 +357,7 @@ impl Sessions {
                 entries.order.insert(guid.to_string());
             }
             let now = Instant::now();
+            entries.track_expiry(now + JOIN_TIMEOUT);
             let name = reservation
                 .and_then(|entry| entries.connecting.get(&entry.id))
                 .map_or(name, |entry| entry.name.clone());
@@ -407,8 +433,9 @@ impl Sessions {
             None => slot_index,
         };
         entries.by_id.insert(id, index);
-        let session = entries.slots[index].as_mut()?;
         let now = Instant::now();
+        entries.track_expiry(now + CONNECTED_TIMEOUT);
+        let session = entries.slots[index].as_mut()?;
         session.id = Some(id);
         session.peer = Some(peer);
         session.last_seen = now;
@@ -810,15 +837,7 @@ impl Sessions {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let now = Instant::now();
-        for index in 0..entries.slots.len() {
-            if entries.slots[index]
-                .as_ref()
-                .is_some_and(|session| !session.dropping && session.expires <= now)
-            {
-                entries.remove(index);
-            }
-        }
+        entries.expire(Instant::now());
         entries
     }
 }
