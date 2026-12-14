@@ -265,7 +265,7 @@ No vendor binary is included in this repository.
 ## Resource startup comparison
 
 This baseline uses Rust without `--cfx-escrow`. See the
-[licensed run](asset-escrow.md#observed-results) for the opt-in results.
+[licensed run](asset-escrow.md#preview-8-client-asset-results) for the opt-in results.
 
 Use separate temporary server-data directories and loopback endpoints.
 Use a private temporary CFG with an authorized key for stock only.
