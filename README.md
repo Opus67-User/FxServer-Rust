@@ -8,27 +8,29 @@ full FXServer compatibility are still in development.
 
 ## Set up a local FiveM server on Windows
 
-1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.14/FXServer.exe) into a new writable folder on Windows 11 x64.
+1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.15/FXServer.exe) into a new writable folder on Windows 11 x64.
 2. Double-click it and set up [txAdmin](docs/txadmin.md) at http://127.0.0.1:40120. First launch needs internet.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
 For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](docs/asset-escrow.md#portable-release), put `sv_licenseKey` in the active private CFG. txAdmin starts the Rust server with Escrow automatically. [Build from source](docs/guide.md)
 
-## Performance benchmark
+## Preview 15 vs FXServer 38781
 
-**txAdmin in Preview 14** · Five warm launches with the same profile gave a median **0.76 s** to the first dashboard response and **0.93 s** to the Rust server. To compare, alternate normal launches with `FXServer.exe --txadmin-cfx`. [Setup and controls](docs/benchmarks.md#txadmin-startup)
+Windows 11 x64 · i7-13700H · [Preview 15 release notes](https://github.com/Pandatean/FxServer-Rust/releases/tag/v0.1.0-preview.15)
 
-Windows · FXServer 38781 vs Rust · Intel Core i7-13700H
+| Local benchmark | Stock | Rust |
+| --- | ---: | ---: |
+| Startup with 128 Lua resources | 1.150 s | 0.518 s |
+| HTTP keep-alive, 8 workers | 8,784 req/s | 12,761 req/s |
+| Fresh TCP, 8 native workers | 26,992 req/s | 40,421 req/s |
 
-Rust finished **16 of 18 Lua workloads faster in both launch orders**. All checksums matched. The resource registry took 24.5% longer.
+Stock authenticated its license during startup and closed some keep-alive connections. Rust ran without Escrow. Rust finished **17 of 18 Lua workloads** faster in both launch orders. All checksums matched.
 
-![Selected Lua results. Rust cut KVP read time by 68.4%, integer setting reads by 52.2% and resource file reads by 33.8%.](docs/images/benchmarks.svg)
+![Lua batch times fell by 69.8% for KVP reads, 53.6% for GetConvarInt and 24.8% for the resource registry.](docs/images/benchmarks.svg)
 
-At eight HTTP workers with keep-alive, Rust served **11,963 vs 6,483 requests/s** with **1.37 vs 2.02 ms p95**. Stock closed some connections. With 32 workers and fresh TCP, stock led.
+[Results and reproduction steps](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust) · [Raw measurements](docs/observations/2026-12-14/preview15.json)
 
-[All results and reproduction steps](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust) · [Raw data](docs/observations/2026-12-12/stock-vs-rust.json)
-
-## Performance on main
+## Earlier Rust builds compared
 
 In a synthetic 96-player test across eight routing buckets, OneSync frame time fell **67%** (1.014 → 0.333 ms). Both builds matched all 20 live State Bags checks with two FiveM clients. Warm startup with 512 manifests and 128 Lua VMs was nearly unchanged at 404 → 406 ms.
 
