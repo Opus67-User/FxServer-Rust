@@ -12,6 +12,29 @@ pub(super) static VFS: Builtin = Builtin::new(
 );
 pub(super) static INVOKER: Builtin =
     Builtin::new("Startup native invoker", include_str!("natives/invoke.lua"));
+pub(super) static MANIFEST: Builtin = Builtin::new(
+    "resource manifest metadata",
+    include_str!("manifest/metadata.lua"),
+);
+pub(super) static COLLECTIONS: Builtin =
+    Builtin::new("Resource collections", include_str!("collections.lua"));
+pub(super) static PROMISE: Builtin = Builtin::new("Citizen.Await", include_str!("promise.lua"));
+pub(super) static ITERATION: Builtin = Builtin::new(
+    "Vector iteration",
+    include_str!("natives/vectors/iteration.lua"),
+);
+pub(super) static EXPORTS: Builtin =
+    Builtin::new("Resource exports", include_str!("natives/exports.lua"));
+pub(super) static REFERENCE_WAIT: Builtin = Builtin::new(
+    "Await function reference",
+    include_str!("natives/reference_wait.lua"),
+);
+pub(super) static STATE_BAGS: Builtin =
+    Builtin::new("State bag helpers", include_str!("natives/state_bags.lua"));
+pub(super) static REQUEST: Builtin =
+    Builtin::new("Outbound HTTP", include_str!("natives/outbound_http.lua"));
+pub(super) static PLAYERS: Builtin =
+    Builtin::new("Server player helpers", include_str!("natives/players.lua"));
 
 pub(super) struct Builtin {
     name: &'static str,
