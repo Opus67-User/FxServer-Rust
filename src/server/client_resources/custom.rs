@@ -354,7 +354,7 @@ fn restore_streams(
                 "too many stream files"
             );
             let file = match (packed.get(&relative_path), saved_metadata) {
-                (Some(file), _) => file.clone(),
+                (Some(file), _) => file.claim(&mut remaining)?,
                 (_, Some(metadata)) => StreamFile {
                     relative_path: relative_path.clone(),
                     bytes: Content::Memory(Bytes::from(checked_read(root, &path, &mut remaining)?)),
@@ -397,7 +397,7 @@ fn stream_entry<'a>(
         std::collections::btree_map::Entry::Vacant(entry) => {
             ensure!(count < MAX_STREAM_FILES, "too many stream files");
             let file = match packed.get(path.strip_prefix(root)?) {
-                Some(file) => file.clone(),
+                Some(file) => file.claim(remaining)?,
                 None => StreamFile::read(root, path, remaining)?,
             };
             streams.file_bytes += file.bytes.resident_bytes();
@@ -501,6 +501,13 @@ fn checked_read(root: &Path, path: &Path, remaining: &mut usize) -> Result<Vec<u
 }
 
 impl StreamFile {
+    fn claim(&self, remaining: &mut usize) -> Result<Self> {
+        *remaining = remaining
+            .checked_sub(self.bytes.resident_bytes())
+            .context("resource file exceeds the download budget")?;
+        Ok(self.clone())
+    }
+
     fn read(root: &Path, path: &Path, budget: &mut usize) -> Result<Self> {
         let bytes = checked_read(root, path, budget)?;
         Ok(Self {
