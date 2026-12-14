@@ -16,6 +16,14 @@ The current `dev` Windows build offers [Local or Online setup](docs/txadmin.md#n
 
 For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](docs/asset-escrow.md#portable-release), put `sv_licenseKey` in the active private CFG. txAdmin starts the Rust server with Escrow automatically. [Build from source](docs/guide.md)
 
+## Large streaming resources on dev
+
+The server now prepares [large packs](docs/guide.md#large-streaming-resources) with up to 16 workers. For a 26,296-file clothing pack, median startup fell from 5.85 to 4.22 s with a new cache and from 0.39 to 0.28 s with a reused cache. The control needed higher limits to load the pack. All 26,296 downloads matched their source files. One of three new-cache runs took 13.09 s.
+
+On the same Windows machine, eight-worker HTTP keep-alive throughput was 18,069 → 18,120 requests/s (p95 0.771 → 0.793 ms). Fresh TCP fell from 5,946 to 4,164 requests/s in Python (p95 1.274 → 1.395 ms). The native driver timed out at full load and measured 35,499 → 36,099 requests/s at reduced load (p95 277 → 278 µs). Median Lua batches of 500 iterations took 0.602 → 0.556 ms for named calls and 0.689 → 0.665 ms for hashes. All 13 checksums matched.
+
+Build both versions with `cargo build --release --locked --bin fxserver-rust`. Run `stream_pack_benchmark.py` with three trials and `rust_pair_benchmark.py` with the two release executables. [Controls, commands and measurement limits](docs/benchmarks.md#large-streaming-resources)
+
 ## Preview 15 vs FXServer 38781
 
 Windows 11 x64 · i7-13700H · [Preview 15 release notes](https://github.com/Pandatean/FxServer-Rust/releases/tag/v0.1.0-preview.15)

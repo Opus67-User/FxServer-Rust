@@ -27,7 +27,7 @@ const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_ARCHIVE_FILES: usize = 4096;
 const MAX_OPEN_ARCHIVE_FILES: usize = 64;
-const MAX_STREAM_FILES: usize = 16_384;
+const MAX_STREAM_FILES: usize = 65_536;
 const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Default)]
@@ -130,10 +130,7 @@ impl CustomResources {
         let mut budget = if duplicate.is_some() {
             MAX_FILE_BYTES
         } else {
-            ensure!(
-                existing.is_none_or(|files| files.entries.len() < MAX_STREAM_FILES),
-                "too many stream files"
-            );
+            check_stream_capacity(existing.map_or(0, |files| files.entries.len()))?;
             self.remaining()
         };
         let file = StreamFile::read(root, path, &mut budget)?;
@@ -238,17 +235,19 @@ fn build(
         remaining = budget;
         (configuration, migration)
     } else {
-        let mut stream_names = BTreeSet::new();
+        let save_index = packed.is_empty()
+            || !streams.entries.is_empty()
+            || index.as_ref().is_some_and(index::Location::exists);
         let mut configuration = BTreeMap::new();
         for path in candidates {
             let file = stream_name(&path)?;
-            if !stream_names.insert(file.to_owned()) {
+            if configuration.contains_key(file) {
                 continue;
             }
             let entry = stream_entry(root, &path, file, &mut streams, &mut remaining, &packed)?;
             configuration.insert(file.to_owned(), entry.metadata.configuration());
         }
-        let assets = index.as_ref().zip(snapshot.as_ref()).map(|_| {
+        let assets = (save_index && index.is_some() && snapshot.is_some()).then(|| {
             streams
                 .entries
                 .values()
@@ -390,10 +389,7 @@ fn restore_streams(
                 }
             }
         } else {
-            ensure!(
-                streams.entries.len() < MAX_STREAM_FILES,
-                "too many stream files"
-            );
+            check_stream_capacity(streams.entries.len())?;
             let file = match (packed.get(&relative_path), saved_metadata) {
                 (Some(file), _) => file.claim(&mut remaining)?,
                 (_, Some(metadata)) => StreamFile {
@@ -436,7 +432,7 @@ fn stream_entry<'a>(
     match streams.entries.entry(name.to_owned()) {
         std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
         std::collections::btree_map::Entry::Vacant(entry) => {
-            ensure!(count < MAX_STREAM_FILES, "too many stream files");
+            check_stream_capacity(count)?;
             let file = match packed.get(path.strip_prefix(root)?) {
                 Some(file) => file.claim(remaining)?,
                 None => StreamFile::read(root, path, remaining)?,
@@ -485,11 +481,19 @@ fn find_streams(
                 ));
             }
             if stream_extension(&path) {
-                ensure!(streams.len() < MAX_STREAM_FILES, "too many stream files");
+                check_stream_capacity(streams.len())?;
                 streams.push(path);
             }
         }
     }
+    Ok(())
+}
+
+fn check_stream_capacity(count: usize) -> Result<()> {
+    ensure!(
+        count < MAX_STREAM_FILES,
+        "stream file limit exceeded ({MAX_STREAM_FILES} per resource)"
+    );
     Ok(())
 }
 
@@ -694,7 +698,13 @@ mod tests {
     }
 
     #[test]
-    fn stream_catalog_exceeds_archive_limit_on_cold_and_warm_start() -> Result<()> {
+    fn stream_limit_applies_before_adding_the_next_entry() {
+        assert!(check_stream_capacity(MAX_STREAM_FILES - 1).is_ok());
+        assert!(check_stream_capacity(MAX_STREAM_FILES).is_err());
+    }
+
+    #[test]
+    fn large_clothing_catalog_uses_the_pack_table_on_cold_and_warm_start() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().join("clothes");
         let stream = root.join("stream");
@@ -703,7 +713,8 @@ mod tests {
             root.join("fxmanifest.lua"),
             "fx_version 'cerulean'\ngame 'gta5'",
         )?;
-        for id in 0..=MAX_ARCHIVE_FILES {
+        let count = 16_385;
+        for id in 0..count {
             fs::write(stream.join(format!("{id}.ytd")), b"texture")?;
         }
         let catalog = ResourceCatalog::discover(directory.path())?;
@@ -711,11 +722,12 @@ mod tests {
         for _ in 0..2 {
             let mut custom = CustomResources::new(directory.path(), true);
             custom.start("clothes", definition)?;
-            assert_eq!(
-                custom.streams["clothes"].entries.len(),
-                MAX_ARCHIVE_FILES + 1
-            );
-            assert!(custom.download("clothes", "4096.ytd").is_some());
+            assert_eq!(custom.streams["clothes"].entries.len(), count);
+            assert!(custom.download("clothes", "16384.ytd").is_some());
+            let index = index::Location::new(directory.path(), &definition.root).unwrap();
+            let path = index.pack_path()?;
+            assert!(path.is_file());
+            assert!(!path.with_extension("").exists());
         }
         Ok(())
     }

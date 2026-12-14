@@ -20,8 +20,8 @@ use super::{MAX_FILE_BYTES, StreamFile, StreamMetadata, checked_open, index};
 const PACK_THRESHOLD: u64 = 32 * 1024 * 1024;
 const PACK_FILE_THRESHOLD: usize = 512;
 const PACK_BUFFER_BYTES: usize = 512 * 1024;
-const MAX_PACK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-const MAX_TABLE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_PACK_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+const MAX_TABLE_BYTES: u64 = 16 * 1024 * 1024;
 const DOWNLOAD_CHUNK_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct PackFile {
@@ -166,10 +166,22 @@ pub(super) fn prepare(
     if candidates.is_empty() || (resident && candidates.len() < PACK_FILE_THRESHOLD) {
         return Ok(Packed::new());
     }
-    ensure!(size <= MAX_PACK_BYTES, "stream pack exceeds disk budget");
+    ensure!(
+        size <= MAX_PACK_BYTES,
+        "stream pack needs {size} bytes, limit is {MAX_PACK_BYTES} per resource"
+    );
     let path = location.pack_path()?;
+    let parallelism = std::thread::available_parallelism().map_or(1, usize::from);
     if size < 256 * 1024 * 1024 || candidates.len() < BUCKETS {
-        return prepare_file(root, candidates, snapshot, &path, size, resident);
+        return prepare_file(
+            root,
+            candidates,
+            snapshot,
+            &path,
+            size,
+            resident,
+            parallelism.min(4),
+        );
     }
     if path
         .symlink_metadata()
@@ -180,30 +192,70 @@ pub(super) fn prepare(
             return Ok(legacy);
         }
     }
+    prepare_buckets(root, candidates, snapshot, &path, parallelism)
+}
+
+fn prepare_buckets(
+    root: &Path,
+    candidates: &[PathBuf],
+    snapshot: &index::Snapshot,
+    path: &Path,
+    parallelism: usize,
+) -> Result<Packed> {
     let mut groups: [Vec<PathBuf>; BUCKETS] = std::array::from_fn(|_| Vec::new());
     for candidate in candidates {
         groups[bucket(candidate)].push(candidate.clone());
     }
-    let mut result = Packed::new();
-    for (number, (paths, snapshot)) in groups.into_iter().zip(snapshot.buckets()).enumerate() {
-        if paths.is_empty() {
-            continue;
+    let buckets = groups
+        .into_iter()
+        .zip(snapshot.buckets())
+        .enumerate()
+        .filter(|(_, (paths, _))| !paths.is_empty())
+        .collect::<Vec<_>>();
+    let workers = parallelism.min(buckets.len());
+    let packs = run_workers((0..workers).collect(), |start| {
+        let mut packed = Packed::new();
+        for (number, (paths, snapshot)) in buckets.iter().skip(start).step_by(workers) {
+            let file = if *number == 0 {
+                path.to_owned()
+            } else {
+                path.with_extension(format!("pack-{number}"))
+            };
+            packed.append(&mut prepare_file(
+                root,
+                paths,
+                snapshot,
+                &file,
+                snapshot.stream_size()?,
+                false,
+                1,
+            )?);
         }
-        let file = if number == 0 {
-            path.clone()
-        } else {
-            path.with_extension(format!("pack-{number}"))
-        };
-        result.append(&mut prepare_file(
-            root,
-            &paths,
-            &snapshot,
-            &file,
-            snapshot.stream_size()?,
-            false,
-        )?);
+        Ok(packed)
+    })?;
+    Ok(packs.into_iter().flatten().collect())
+}
+
+fn run_workers<I: Send, T: Send>(
+    inputs: Vec<I>,
+    work: impl Fn(I) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    if inputs.len() <= 1 {
+        return inputs.into_iter().map(work).collect();
     }
-    Ok(result)
+    std::thread::scope(|scope| {
+        let work = &work;
+        let jobs = inputs
+            .into_iter()
+            .map(|input| scope.spawn(move || work(input)))
+            .collect::<Vec<_>>();
+        jobs.into_iter()
+            .map(|job| {
+                job.join()
+                    .map_err(|_| anyhow::anyhow!("stream cache worker panicked"))?
+            })
+            .collect()
+    })
 }
 
 pub(super) const BUCKETS: usize = 16;
@@ -284,6 +336,7 @@ fn prepare_file(
     path: &Path,
     size: u64,
     resident: bool,
+    workers: usize,
 ) -> Result<Packed> {
     let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
     if let Ok(packed) = load(root, candidates, path, &key, size, resident) {
@@ -291,9 +344,6 @@ fn prepare_file(
     }
     let mut temporary =
         tempfile::NamedTempFile::new_in(path.parent().context("missing stream cache directory")?)?;
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(4);
     let lengths = snapshot.stream_lengths();
     let mut offsets = Vec::with_capacity(candidates.len() + 1);
     offsets.push(0u64);
@@ -301,36 +351,24 @@ fn prepare_file(
         offsets.push(offsets.last().unwrap() + lengths[path.strip_prefix(root)?]);
     }
     ensure!(offsets.last() == Some(&size), "inconsistent stream lengths");
-    let table = std::thread::scope(|scope| -> Result<Vec<StreamMetadata>> {
-        let mut jobs = Vec::new();
-        for range in worker_ranges(&offsets, workers) {
-            let spans = &offsets[range.start..=range.end];
-            let paths = &candidates[range];
-            let mut output = temporary.reopen()?;
-            jobs.push(scope.spawn(move || -> Result<Vec<StreamMetadata>> {
-                output.seek(SeekFrom::Start(spans[0]))?;
-                let mut table = Vec::with_capacity(paths.len());
-                let mut output = BufWriter::with_capacity(PACK_BUFFER_BYTES, output);
-                let mut buffer = vec![0u8; PACK_BUFFER_BYTES];
-                for (path, pair) in paths.iter().zip(spans.windows(2)) {
-                    table.push(
-                        write_asset(root, path, pair[1] - pair[0], &mut buffer, &mut output)
-                            .with_context(|| format!("could not pack {}", path.display()))?,
-                    );
-                }
-                output.flush()?;
-                Ok(table)
-            }));
-        }
-        let mut table = Vec::with_capacity(candidates.len());
-        for job in jobs {
-            table.extend(
-                job.join()
-                    .map_err(|_| anyhow::anyhow!("stream cache worker panicked"))??,
+    let tables = run_workers(worker_ranges(&offsets, workers), |range| {
+        let spans = &offsets[range.start..=range.end];
+        let paths = &candidates[range];
+        let mut output = temporary.reopen()?;
+        output.seek(SeekFrom::Start(spans[0]))?;
+        let mut table = Vec::with_capacity(paths.len());
+        let mut output = BufWriter::with_capacity(PACK_BUFFER_BYTES, output);
+        let mut buffer = vec![0u8; PACK_BUFFER_BYTES];
+        for (path, pair) in paths.iter().zip(spans.windows(2)) {
+            table.push(
+                write_asset(root, path, pair[1] - pair[0], &mut buffer, &mut output)
+                    .with_context(|| format!("could not pack {}", path.display()))?,
             );
         }
+        output.flush()?;
         Ok(table)
     })?;
+    let table = tables.into_iter().flatten().collect::<Vec<_>>();
     temporary.seek(SeekFrom::Start(size))?;
     let encoded = serde_json::to_vec(&table)?;
     ensure!(
@@ -454,6 +492,38 @@ mod tests {
 
     async fn download(resources: &CustomResources, name: &str) -> Result<Bytes> {
         resources.download("assets", name).unwrap().bytes().await
+    }
+
+    #[tokio::test]
+    async fn bucket_packs_reuse_the_same_layout_across_worker_counts() -> Result<()> {
+        let (directory, catalog) = stream_fixture(64)?;
+        let root = &catalog.resource("assets").unwrap().root;
+        let location = index::Location::new(directory.path(), root).unwrap();
+        let path = location.pack_path()?;
+        let mut candidates = Vec::new();
+        let mut snapshot = Vec::new();
+        for id in 0..64 {
+            let relative = PathBuf::from(format!("stream/{id}.ytd"));
+            let file = root.join(&relative);
+            fs::write(&file, [id; 32])?;
+            snapshot.push((relative, 32, file.metadata()?.modified()?));
+            candidates.push(file);
+        }
+        let snapshot = index::Snapshot::from_entries(snapshot);
+        let prepare = |workers| prepare_buckets(root, &candidates, &snapshot, &path, workers);
+        let first = prepare(3)?;
+        fs::rename(root.join("stream"), root.join("offline"))?;
+        let warm = prepare(32)?;
+        for files in [first, warm] {
+            assert_eq!(files.len(), candidates.len());
+            for id in 0..64 {
+                let file = &files[Path::new(&format!("stream/{id}.ytd"))];
+                assert_eq!(file.metadata.hash, sha1_hex(&[id; 32]));
+                assert_eq!(file.bytes.resident_bytes(), 0);
+                assert_eq!(file.bytes.clone().bytes().await?.as_ref(), &[id; 32]);
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
