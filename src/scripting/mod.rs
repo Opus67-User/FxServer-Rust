@@ -1,4 +1,5 @@
 mod administration;
+mod builtin;
 mod json;
 mod lifecycle;
 mod managed;
@@ -574,16 +575,14 @@ fn new_vm() -> Result<Lua> {
     let wrappers = lua.create_table()?;
     lua.set_named_registry_value("resource.traceback.wrappers", &wrappers)?;
     lua.set_named_registry_value("resource.traceback.main", lua.current_thread())?;
-    lua.load(include_str!("resource_base.lua"))
-        .set_name("Resource base library")
-        .call::<()>((
-            charge_source,
-            check_budget,
-            MAX_SOURCE_BYTES,
-            lua.create_function(traceback::format)?,
-            error_value,
-            wrappers,
-        ))?;
+    builtin::RESOURCE_BASE.load(&lua)?.call::<()>((
+        charge_source,
+        check_budget,
+        MAX_SOURCE_BYTES,
+        lua.create_function(traceback::format)?,
+        error_value,
+        wrappers,
+    ))?;
 
     // Lua pauses instruction hooks when running garbage-collection finalizers.
     let set_metatable: Function = globals.raw_get("setmetatable")?;
