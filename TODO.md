@@ -15,7 +15,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 - [ ] Verify network arrays in GTA and simultaneous state bag writes at the rate limit, including initial player bag replacement.
 - [ ] Check RPC effects during ownership changes, tied positions, pending creation, disconnect and ID reuse. Recheck variable NPC, appearance and moving vehicle outcomes.
 - [ ] Compare legacy game events, optional fields and in-game effects across the installed builds.
-- [ ] Match latent event payload limits, pacing and cleanup for both versions. Measure reliable event refill under simultaneous load.
+- [ ] Compare latent event payload limits, pacing and [cleanup](docs/native-compatibility.md#network-event-delivery) with stock for both versions.
 - [ ] Compare Mumble playback at different distances, whispers, listeners, fallback under loss and external voice coexistence.
 - [ ] Check pool allocation and title changes during failed downloads. Test pure mode, enhanced host, ScriptHook, incompatible builds and interrupted joins and cleanup.
 

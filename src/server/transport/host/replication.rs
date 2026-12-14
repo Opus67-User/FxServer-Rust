@@ -161,29 +161,30 @@ impl GameHost {
         for peer in frames {
             self.send_frame(peer);
         }
-        if self.latent_events_enabled() {
-            let now = Instant::now();
-            let elapsed = now.duration_since(self.last_latent_tick);
-            self.last_latent_tick = now;
+        let enabled = self.latent_events_enabled();
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_latent_tick);
+        self.last_latent_tick = now;
+        let mut peers: Vec<_> = self
+            .peers
+            .iter_mut()
+            .filter_map(|(&peer, state)| {
+                (state.player.is_some() && state.latent.prepare_tick(now, enabled))
+                    .then_some((peer, &mut state.latent))
+            })
+            .collect();
+        if !peers.is_empty() {
             let mut budget = MAX_SEND_PER_TICK;
-            let mut peers: Vec<_> = self
-                .peers
-                .iter_mut()
-                .filter(|(_, state)| state.player.is_some() && state.latent.has_transfers())
-                .collect();
-            let count = peers.len();
-            if count > 0 {
-                self.latent_cursor %= count;
-                peers.rotate_left(self.latent_cursor);
-                for (offset, (&peer, state)) in peers.into_iter().enumerate() {
-                    let connection = self.host.peer_mut(peer);
-                    state.latent.tick(now, elapsed, &mut budget, |packet| {
-                        let _ = connection.send(DATA_CHANNEL, &packet);
-                    });
-                    if budget == 0 {
-                        self.latent_cursor += offset + 1;
-                        break;
-                    }
+            self.latent_cursor %= peers.len();
+            peers.rotate_left(self.latent_cursor);
+            for (offset, (peer, latent)) in peers.into_iter().enumerate() {
+                let connection = self.host.peer_mut(peer);
+                latent.send_due(now, elapsed, &mut budget, |packet| {
+                    let _ = connection.send(DATA_CHANNEL, &packet);
+                });
+                if budget == 0 {
+                    self.latent_cursor += offset + 1;
+                    break;
                 }
             }
         }

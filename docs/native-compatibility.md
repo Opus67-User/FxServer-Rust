@@ -11,6 +11,21 @@
 | [Mumble](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/local-mumble-voice.md) | Both clients negotiated UDP. Synthetic audio decoded over UDP and TLS. Live spatial playback remains unverified. |
 | [Server access](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/server-audit-comparisons.md) | Local gameplay only. Public listing and internet play are pending. |
 
+## Network event delivery
+
+On Windows, two loopback ENet peers sent six reliable events each at 0, 200, 750, 1250, 3500 and 3750 ms. The [fixture](../tests/fixtures/event-refill) sets a burst of four and a refill rate of two events per second. Lua recorded the following accepted events for each peer.
+
+| Target time (ms) | 0 | 200 | 750 | 1250 | 3500 | 3750 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows FXServer 38781 | 4 | 0 | 1 | 1 | 4 | 0 |
+| Rust | 4 | 0 | 1 | 1 | 4 | 0 |
+
+Across three trials per host all six per-player sequences matched, including the first accepted event after each wait. Each host delivered 60 of 216 attempts. These are acceptance counts for a custom event rate. The test allows scheduling margin around refill boundaries and uses LAN peers without a GTA client.
+
+Run `cargo test --locked --test server_administration reliable_event_refill_under_simultaneous_load -- --nocapture`. For stock, copy the fixture into an isolated server profile. Use a private CFG with a valid license, loopback TCP and UDP on the same port, `sv_lan true`, `sv_maxclients 2`, `sv_enforceGameBuild 3889` and `exec server.cfg`. Set `FX_REFILL_ADDRESS` to that loopback endpoint and run `cargo test --locked --test server_administration drives_reliable_event_refill -- --ignored --nocapture`. Repeat each run three times.
+
+Rust now expires inactive transfers before distributing the outbound fragment budget, even with `sv_enableNetEventReassembly` disabled. Run `cargo test --locked server::latent_events`. A simulated clock verified that incomplete legacy and V2 uploads, a completed transfer ID and a queued default-rate send remained at 119 seconds and expired at 120 seconds. Re-enabling delivery left no stale send. The timeout comparison with stock remains open.
+
 ## Lua coordinates and output pointers
 
 The [coordinate probe](../tests/native_invoke/coordinate_probe/probe.lua) matched all 53 [Windows FXServer 38781 records](../tests/native_invoke/coordinate_probe/stock-38781.txt) at resource startup with OneSync on and no players connected. The probe checks the following cases.

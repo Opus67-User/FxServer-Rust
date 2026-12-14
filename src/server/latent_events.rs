@@ -406,19 +406,8 @@ impl LatentPeer {
         true
     }
 
-    pub(super) fn has_transfers(&self) -> bool {
-        !self.received.is_empty() || !self.sending.is_empty()
-    }
-
-    pub(super) fn tick(
-        &mut self,
-        now: Instant,
-        elapsed: Duration,
-        budget: &mut usize,
-        mut send: impl FnMut(Packet),
-    ) {
-        let elapsed = elapsed.min(MAX_SEND_CATCHUP);
-        if now >= self.next_cleanup {
+    pub(super) fn prepare_tick(&mut self, now: Instant, enabled: bool) -> bool {
+        if !self.received.is_empty() && now >= self.next_cleanup {
             self.next_cleanup = now + CLEANUP_INTERVAL;
             self.received.retain(|_, entry| match entry {
                 Received::Complete { updated, .. } => now.duration_since(*updated) < ENTRY_LIFETIME,
@@ -435,6 +424,17 @@ impl LatentPeer {
         }
         self.sending
             .retain(|event| event.remaining != 0 && !event.expired(now));
+        enabled && !self.sending.is_empty()
+    }
+
+    pub(super) fn send_due(
+        &mut self,
+        now: Instant,
+        elapsed: Duration,
+        budget: &mut usize,
+        mut send: impl FnMut(Packet),
+    ) {
+        let elapsed = elapsed.min(MAX_SEND_CATCHUP);
         for _ in 0..self.sending.len() {
             if *budget == 0 {
                 break;
