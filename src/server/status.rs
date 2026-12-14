@@ -308,6 +308,14 @@ pub(super) fn router(
         StatusResponses::new(state.clone(), started_resources, sessions.clone());
     let (responses, receiver) = watch::channel(responses);
     let state_for_perf = state.clone();
+    let perf = any(
+        move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
+              Extension(endpoint): Extension<Arc<super::HttpEndpoint>>,
+              headers: HeaderMap| {
+            let state = state_for_perf.clone();
+            async move { crate::metrics::serve(&state, peer.ip(), endpoint.local.ip(), &headers) }
+        },
+    );
     let profile = state.clone();
     let app = Router::new()
         .route(
@@ -319,19 +327,8 @@ pub(super) fn router(
                 )
             }),
         )
-        .route(
-            "/perf",
-            any(
-                move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
-                      Extension(endpoint): Extension<Arc<super::HttpEndpoint>>,
-                      headers: HeaderMap| {
-                    let state = state_for_perf.clone();
-                    async move {
-                        crate::metrics::serve(&state, peer.ip(), endpoint.local.ip(), &headers)
-                    }
-                },
-            ),
-        )
+        .route("/perf", perf.clone())
+        .route("/perf/", perf)
         .route(
             "/profileData.json",
             any(move |uri: Uri| async move { profile_data(&profile, &uri) }),

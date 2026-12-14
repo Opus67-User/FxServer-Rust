@@ -2255,10 +2255,10 @@ end)
         request_http(address, "GET", "/perf", "", "")?,
         (401, b"Unauthorized.".to_vec()),
     );
-    assert_eq!(request_http(address, "GET", "/perf", rotated, "")?.0, 401);
+    assert_eq!(request_http(address, "GET", "/perf/", rotated, "")?.0, 401);
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
-        let (status, body) = request_http(address, "GET", "/perf", initial, "")?;
+        let (status, body) = request_http(address, "GET", "/perf/", initial, "")?;
         assert_eq!(status, 200);
         let body = String::from_utf8(body)?;
         if body.contains("resourceTickTime_count{resource=\"perf_fixture\"}") {

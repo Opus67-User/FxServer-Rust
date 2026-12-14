@@ -18,7 +18,7 @@ client_scripts {
     'resource/shared.lua',
     'resource/cl_main.lua',
     'resource/cl_playerlist.lua',
-    'resource/menu/client/cl_webpipe.lua',
+    'webpipe.lua',
     'resource/menu/client/cl_base.lua',
     'resource/menu/client/cl_functions.lua',
     'resource/menu/client/cl_instructional_ui.lua',

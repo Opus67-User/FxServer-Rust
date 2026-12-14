@@ -1,6 +1,30 @@
 const path = require('node:path');
 const https = require('node:https');
-const { spawnSync } = require('node:child_process');
+const children = require('node:child_process');
+const { spawnSync, spawn } = children;
+
+function processQuery(args) {
+    if (!Array.isArray(args) || args[0] !== 'PROCESS') return;
+    if (args.length === 3 && args[1] === 'get' && args[2] === 'ParentProcessId,ProcessId') {
+        return "'ParentProcessId ProcessId'; Get-CimInstance Win32_Process -Property ParentProcessId,ProcessId | ForEach-Object { $_.ParentProcessId,$_.ProcessId -join ' ' }";
+    }
+    const columns = 'CreationDate,KernelModeTime,ParentProcessId,ProcessId,UserModeTime,WorkingSetSize';
+    if (args.length !== 5 || args[1] !== 'where' || args[3] !== 'get' || args[4] !== columns
+        || !/^"ProcessId=\d+(?: or ProcessId=\d+)*"$/.test(args[2])) return;
+    return "'" + columns + "'; Get-CimInstance Win32_Process -Filter '" + args[2].slice(1, -1) +
+        "' | ForEach-Object { ($_.CreationDate.ToUniversalTime().ToString('yyyyMMddHHmmss.ffffff') + '+000')," +
+        "$_.KernelModeTime,$_.ParentProcessId,$_.ProcessId,$_.UserModeTime,$_.WorkingSetSize -join ' ' }";
+}
+
+if (process.platform === 'win32') {
+    children.spawn = function (command, args, options) {
+        const query = command === 'wmic' && processQuery(args);
+        if (!query) return spawn(command, args, options);
+        const shell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        return spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'; " + query],
+            { windowsHide: true, timeout: 10000 });
+    };
+}
 
 const runtime = process.cwd();
 const monitor = path.join(runtime, 'citizen', 'system_resources', 'monitor');

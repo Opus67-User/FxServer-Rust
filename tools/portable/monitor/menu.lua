@@ -13,13 +13,13 @@ local function replyWhenReady(id, session, poll, callback, waitForAuth)
         if waitForAuth and session.checking then
             return SetTimeout(50, receive)
         end
-        local status, body = poll()
+        local status, body, html = poll()
         if not status then
             SetTimeout(50, receive)
         elseif status == 410 then
             sessions[id], TX_ADMINS[id] = nil, nil
         else
-            callback(status, body)
+            callback(status, body, html)
         end
     end
     SetTimeout(0, receive)
@@ -117,8 +117,12 @@ RegisterNetEvent('txsv:webpipe:req', function(callback, method, path, _, body)
     local src = tonumber(source)
     local id = tostring(src)
     if type(callback) ~= 'number' or not math.tointeger(callback) or callback < 1 or callback > 2048 then return end
-    local function respond(status, data)
-        TriggerClientEvent('txcl:webpipe:resp', src, callback, status, data, {['Content-Type'] = 'application/json'})
+    local function respond(status, data, html)
+        local headers = {['Content-Type'] = html and 'text/html; charset=utf-8' or 'application/json'}
+        if html then
+            headers['Content-Security-Policy'] = 'frame-ancestors https://monitor/ https://cfx-nui-monitor/ nui://game/'
+        end
+        TriggerClientEvent('txcl:webpipe:resp', src, callback, status, data, headers)
     end
     local session = sessions[id]
     if not session or not TX_ADMINS[id] then return respond(403, '{}') end
@@ -129,14 +133,14 @@ RegisterNetEvent('txsv:webpipe:req', function(callback, method, path, _, body)
     local poll = request(src, method, path, body)
     if not poll then return respond(403, '{}') end
     table.insert(session.pending, respond)
-    replyWhenReady(id, session, poll, function(status, data)
+    replyWhenReady(id, session, poll, function(status, data, html)
         for i, pending in ipairs(session.pending) do
             if pending == respond then
                 table.remove(session.pending, i)
                 break
             end
         end
-        respond(status, data)
+        respond(status, data, html)
     end, true)
 end)
 

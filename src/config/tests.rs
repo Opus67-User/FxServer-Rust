@@ -26,7 +26,8 @@ fn configures_the_local_onesync_preset_for_the_3889_executable() -> Result<()> {
     let config = ServerConfig::load(&path)?;
     assert!(config.local_onesync);
     assert!(config.local_onesync_population);
-    assert!(!config.onesync_settings().unwrap().extended_ids);
+    assert!(config.onesync_settings().unwrap().extended_ids);
+    assert_eq!(config.startup_convars()["onesync"], "on");
     assert!(config.bind.ip().is_loopback());
     assert_eq!(config.max_clients(), MAX_LOCAL_ONESYNC_CLIENTS);
     assert_eq!(

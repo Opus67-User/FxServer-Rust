@@ -9,7 +9,59 @@ use tokio::sync::oneshot::{self, error::TryRecvError};
 use super::Intercom;
 use crate::scripting::natives::players::Players;
 
+fn panel_page(path: &str) -> bool {
+    matches!(
+        path.split('?').next().unwrap_or_default(),
+        "/" | "/server/server-log"
+            | "/legacy/serverLog"
+            | "/admins"
+            | "/legacy/adminManager"
+            | "/players"
+            | "/history"
+            | "/server/resources"
+            | "/legacy/resources"
+            | "/system/diagnostics"
+            | "/system/action-log"
+            | "/system/console-log"
+            | "/insights/player-drops"
+            | "/allowlist"
+            | "/legacy/allowlist"
+            | "/ban-identifiers"
+    )
+}
+
 fn menu_route(method: &str, path: &str) -> bool {
+    if path.len() > 500
+        || path
+            .bytes()
+            .any(|b| !(33..=126).contains(&b) || matches!(b, b'#' | b'\\'))
+    {
+        return false;
+    }
+    if method == "GET"
+        && (panel_page(path)
+            || matches!(
+                path.split('?').next().unwrap_or_default(),
+                "/serverLog/partial"
+                    | "/player/search"
+                    | "/player/stats"
+                    | "/history/search"
+                    | "/history/stats"
+                    | "/history/action"
+                    | "/diagnostics/getDiagnostics"
+                    | "/playerDropsData"
+                    | "/systemLog/action"
+                    | "/systemLog/console"
+                    | "/whitelist/requests"
+                    | "/whitelist/approvals"
+                    | "/settings/banTemplates"
+                    | "/perfChartData/svMain"
+                    | "/perfChartData/svNetwork"
+                    | "/perfChartData/svSync"
+            ))
+    {
+        return true;
+    }
     if path == "/history/revokeAction" {
         return method == "POST";
     }
@@ -62,6 +114,7 @@ impl Intercom {
                 let Some(identifiers) = signed_identifiers(&ids) else {
                     return Ok(None);
                 };
+                let path = format!("/{}", path.trim_start_matches('/'));
                 let auth = method == "GET" && path == "/auth/self";
                 if (!auth && !menu_route(&method, &path)) || body.len() > 16384 {
                     return Ok(None);
@@ -69,11 +122,19 @@ impl Intercom {
                 let Ok(runtime) = tokio::runtime::Handle::try_current() else {
                     return Ok(None);
                 };
+                let html = panel_page(&path);
                 let client = connection.clone();
                 let (send, mut receive) = oneshot::channel();
                 runtime.spawn_blocking(move || {
                     let payload = (method == "POST").then_some(body.as_bytes());
-                    let _ = send.send(client.menu_request(&identifiers, &path, payload));
+                    let result = if html {
+                        client.panel_request(&identifiers, &path)
+                    } else {
+                        client
+                            .menu_request(&identifiers, &path, payload)
+                            .map(|(status, data)| (status, data.to_string()))
+                    };
+                    let _ = send.send(result);
                 });
                 let roster = roster.clone();
                 lua.create_function_mut(move |_, ()| {
@@ -82,12 +143,16 @@ impl Intercom {
                         .and_then(|p| p.session_identifiers(id))
                         .is_some_and(|current| Arc::ptr_eq(&current, &ids))
                     {
-                        return Ok((Some(410), String::new()));
+                        return Ok((Some(410), String::new(), false));
                     }
                     match receive.try_recv() {
-                        Ok(Ok((status, body))) => Ok((Some(status), body.to_string())),
-                        Err(TryRecvError::Empty) => Ok((None, String::new())),
-                        _ => Ok((Some(502), r#"{"error":"txAdmin unavailable"}"#.to_owned())),
+                        Ok(Ok((status, body))) => Ok((Some(status), body, html)),
+                        Err(TryRecvError::Empty) => Ok((None, String::new(), false)),
+                        _ => Ok((
+                            Some(502),
+                            r#"{"error":"txAdmin unavailable"}"#.to_owned(),
+                            false,
+                        )),
                     }
                 })
                 .map(Some)
@@ -96,16 +161,27 @@ impl Intercom {
         lua.globals().raw_set("__txAdminMenuRequest", begin)
     }
 
+    fn panel_request(&self, identifiers: &str, path: &str) -> Result<(u32, String)> {
+        let (status, data) = self.request_bytes(path, self.menu_headers(identifiers)?, None)?;
+        let html = String::from_utf8(data)?
+            .replace("nui://monitor/web/public/", "https://monitor/WebPipe/");
+        Ok((status, html))
+    }
+
+    fn menu_headers(&self, identifiers: &str) -> Result<List> {
+        let mut headers = List::new();
+        headers.append(&format!("X-TxAdmin-Token: {}", self.0.token))?;
+        headers.append(&format!("X-TxAdmin-Identifiers: {identifiers}"))?;
+        Ok(headers)
+    }
+
     fn menu_request(
         &self,
         identifiers: &str,
         path: &str,
         payload: Option<&[u8]>,
     ) -> Result<(u32, Value)> {
-        let mut headers = List::new();
-        headers.append(&format!("X-TxAdmin-Token: {}", self.0.token))?;
-        headers.append(&format!("X-TxAdmin-Identifiers: {identifiers}"))?;
-        let (status, data) = self.request(path, headers, payload)?;
+        let (status, data) = self.request(path, self.menu_headers(identifiers)?, payload)?;
         if path != "/auth/self" {
             return Ok((status, data));
         }
@@ -146,6 +222,20 @@ mod tests {
         assert!(menu_route("POST", "/player/warn?mutex=current&netid=1"));
         assert!(menu_route("POST", "/history/revokeAction"));
         for path in [
+            "/admins?name=Example",
+            "/legacy/adminManager?name=Example",
+            "/systemLog/action",
+            "/systemLog/console",
+            "/server/server-log?refresh12345678",
+            "/legacy/serverLog",
+            "/serverLog/partial?dir=older&ref=1234567890123",
+        ] {
+            assert!(menu_route("GET", path));
+            assert!(!menu_route("POST", path));
+        }
+        assert!(!menu_route("GET", "/server/server-log/../intercom/monitor"));
+        assert!(!menu_route("GET", "/server/server-log?refresh\r\nX-Test:1"));
+        for path in [
             "/auth/self",
             "/intercom/monitor",
             "/player?mutex=current&netid=-1",
@@ -156,9 +246,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn authentication_forwards_only_the_account_and_permissions() -> Result<()> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
+    fn test_client(listener: &TcpListener) -> Result<Intercom> {
         let host = listener.local_addr()?.to_string();
         let client = Intercom::from_args(
             &[
@@ -175,6 +263,42 @@ mod tests {
             .map(OsString::from),
         )
         .unwrap();
+        Ok(client)
+    }
+
+    #[test]
+    fn panel_keeps_the_webpipe_base_and_serves_legacy_assets_through_it() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = test_client(&listener)?;
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let lines: Vec<_> = BufReader::new(&socket)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            assert_eq!(lines[0], "GET /legacy/serverLog?refresh12345678 HTTP/1.1");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line == "X-TxAdmin-Identifiers: fivem:42")
+            );
+            let body = r#"<base href="https://monitor/WebPipe/"><script src="nui://monitor/web/public/js/txadmin/base.js?txVer=8.1.2"></script>"#;
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        });
+        let (status, html) =
+            client.panel_request("fivem:42", "/legacy/serverLog?refresh12345678")?;
+        server.join().unwrap();
+        assert_eq!(status, 200);
+        assert!(html.contains(r#"<base href="https://monitor/WebPipe/">"#));
+        assert!(html.contains("https://monitor/WebPipe/js/txadmin/base.js?txVer=8.1.2"));
+        Ok(())
+    }
+
+    #[test]
+    fn authentication_forwards_only_the_account_and_permissions() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = test_client(&listener)?;
         let server = std::thread::spawn(move || {
             for body in [
                 r#"{"name":"fixture","permissions":["players.heal"],"csrfToken":"private"}"#,
@@ -239,6 +363,9 @@ mod tests {
                 if path == '/player?mutex=current&netid=7' then
                     return function() return 200, 'player' end
                 end
+                if path == '/server/server-log?refresh12345678' then
+                    return function() return 200, '<html>panel</html>', true end
+                end
                 assert(path == '/auth/self')
                 return function() return authStatus or 200, 'fixture' end
             end
@@ -265,6 +392,12 @@ mod tests {
                 handlers['txsv:webpipe:req'](n, 'GET', '/player?mutex=current&netid=7', {}, '')
             end
             local reply = 'txcl:webpipe:resp'
+            handlers['txsv:webpipe:req'](10, 'GET', '/server/server-log?refresh12345678', {}, '')
+            step()
+            assert(calls[reply][4] == '<html>panel</html>')
+            assert(calls[reply][5]['Content-Type'] == 'text/html; charset=utf-8')
+            assert(calls[reply][5]['Content-Security-Policy']:find('cfx%-nui%-monitor'))
+            calls[reply], replies = nil, {}
             lookup(1)
             check()
             step()

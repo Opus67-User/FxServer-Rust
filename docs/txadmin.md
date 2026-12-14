@@ -16,6 +16,18 @@ The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on th
 | `FXServer.exe +exec server.cfg` | Run standalone from the current data directory |
 | `FXServer.exe --escrow` | Run standalone with licensed assets |
 
+## OneSync and the in-game panel
+
+New local OneSync presets and portable installations enable Infinity (`onesync on`), extended IDs and population. Existing txAdmin profiles keep their saved mode. In an older profile select **On** in the OneSync setting and restart the game server. Check the active CFG for an explicit `set onesync_population false` if ambient population remains disabled.
+
+The in-game panel opens the server log through WebPipe. The launcher checks 66 static assets from the pinned monitor and includes them in the client download. The client serves these files after the stock visibility and origin checks. HTML and log data go through the server using the current signed player session and the loopback txAdmin API. The bridge permits selected pages and read operations plus the existing player actions. It does not expose arbitrary dashboard routes or forward browser credentials. The first upgrade from the previous menu preserves its monitor folder in `txRuntime/monitor-before-panel`.
+
+The default Node host uses Windows PowerShell CIM for the process tree and memory samples. The original Cfx dashboard host can still require WMIC. Both `/perf` and the dashboard's `/perf/` use the same metrics handler and credentials.
+
+Run `cargo test --locked txadmin::menu` to check authentication, HTML, legacy script links, route filtering and session changes. For a packaged check, start a disposable profile, request `/perf/` from the game port, and check for 15 buckets each for `svMain`, `svSync` and `svNetwork`. Leave the server running for at least one minute and check the dashboard console for process or metrics errors. In an isolated Windows run with txAdmin 8.1.2 and zero players, the first data record in `txData/default/data/stats_svRuntime.json` contained 2,947 network ticks, 2,947 sync ticks, 1,006 main ticks and 26.02 MiB of game server memory. The separate Node heap field was null. The Rust monitor does not load the stock game-side V8 heap reporter.
+
+A local Lua callback probe returned the expected byte lengths for all 66 files and rejected an invalid origin. Rendering inside FiveM and two-player moderation still need signed client verification.
+
 ## Master account passwords
 
 The Node dashboard provides synchronous `GetPasswordHash` and `VerifyPasswordHash` calls through the Rust game host. Each call uses a short-lived process with a private stdin pipe. Passwords stay out of command arguments and logs. The host shares the Lua natives' bcrypt implementation and writes `$2a$` hashes at cost 11.
