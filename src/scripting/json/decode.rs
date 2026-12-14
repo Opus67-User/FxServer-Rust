@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use mlua::{Error, Lua, Result, Table, Value, Variadic};
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value as Json, value::RawValue};
 
 use super::{DecodeLimit, MAX_BYTES, MAX_DEPTH, set_metatable};
@@ -57,15 +58,15 @@ pub(super) fn decode(
         b"Infinity" | b"Inf" => Value::Number(f64::INFINITY),
         b"-Infinity" | b"-Inf" => Value::Number(f64::NEG_INFINITY),
         _ => {
-            let parsed = parse_json(&input);
-            let extensions = if extended || parsed.is_err() {
+            let parsed = (!extended).then(|| parse_json(&input));
+            let extensions = if parsed.as_ref().is_none_or(|value| value.is_err()) {
                 DecodeExtensions::scan(&input, extended)
             } else {
                 None
             };
             if let Some(extensions) = extensions {
                 let normalized = remove_trailing_commas(&extensions.normalized);
-                if let Err(error) = serde_json::from_slice::<Json>(&normalized) {
+                if let Err(error) = serde_json::from_slice::<Validated>(&normalized) {
                     return decode_error_at(
                         lua,
                         &normalized,
@@ -78,7 +79,7 @@ pub(super) fn decode(
                     serde_json::from_slice(&normalized).map_err(Error::external)?;
                 extensions.decode(lua, raw, &normalized, &null, metas, 0)?
             } else {
-                match parsed {
+                match parsed.unwrap_or_else(|| parse_json(&input)) {
                     Ok(value) => decode_value(lua, value, &null, metas, 0)?,
                     Err(error) => return decode_error_at(lua, &input, error, None, comment_issue),
                 }
@@ -89,6 +90,71 @@ pub(super) fn decode(
         value,
         Value::Integer(input.len() as i64 + 1),
     ]))
+}
+
+struct Validated;
+
+impl<'de> Deserialize<'de> for Validated {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
+        input.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for Validated {
+    type Value = Self;
+
+    fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut values: A) -> std::result::Result<Self, A::Error> {
+        while values.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut values: A) -> std::result::Result<Self, A::Error> {
+        while values.next_entry::<Self, Self>()?.is_some() {}
+        Ok(self)
+    }
+}
+
+#[test]
+fn validation_matches_tree_errors_for_normalized_json() {
+    for input in [
+        br#"{"x\u0020y":[null,0,true,-1,1.25]}"#.to_vec(),
+        br#"[0,{"key":"\uD800"}]"#.to_vec(),
+        br#"[0,1e9999]"#.to_vec(),
+        b"[0,\n{\"x\":}]".to_vec(),
+        b"[0,\"\xff\"]".to_vec(),
+        format!("{}0{}", "[".repeat(130), "]".repeat(130)).into_bytes(),
+    ] {
+        let expected = serde_json::from_slice::<Json>(&input)
+            .err()
+            .map(|e| e.to_string());
+        let actual = serde_json::from_slice::<Validated>(&input)
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(actual, expected);
+    }
 }
 
 fn remove_comments(input: &[u8]) -> (Cow<'_, [u8]>, Option<usize>) {

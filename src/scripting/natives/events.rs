@@ -352,6 +352,8 @@ impl Route {
             }
             let (args, count) = messagepack::unpack_network(&lua, payload)?;
             (Value::Table(args), Some(count))
+        } else if matches!(payload, [0x90] | [0xdc, 0, 0] | [0xdd, 0, 0, 0, 0]) {
+            (Value::Table(lua.create_table()?), None)
         } else {
             (messagepack::unpack(&lua, payload)?, None)
         };
@@ -510,6 +512,12 @@ pub(super) fn register(
     globals.raw_set(
         "TriggerEvent",
         lua.create_function(move |lua, (event, args): (Value, MultiValue)| {
+            if args.is_empty() {
+                let event = convert_string(&stringify, event, TRIGGER, 0)?;
+                return bus
+                    .trigger_empty(c_string(&event.as_bytes()))
+                    .map(trigger_result);
+            }
             let payload = messagepack::pack_for(lua, args)?;
             let event = convert_string(&stringify, event, TRIGGER, 0)?;
             bus.trigger(c_string(&event.as_bytes()), &payload)
@@ -623,7 +631,7 @@ pub(super) fn register(
     let run_handler = lua.create_function(move |lua, handler: Function| {
         if lua
             .app_data_ref::<InstructionBudget>()
-            .is_some_and(|budget| budget.0.get() != 0)
+            .is_some_and(|budget| budget.get() != 0)
             && let Err(error) = scheduler::run_immediate(lua, handler)
         {
             crate::console::line(
@@ -755,6 +763,32 @@ mod tests {
         events.disconnect_clients();
         lua.load("TriggerClientEvent('close', -1)\nassert(not pcall(TriggerClientEvent, '', -1))")
             .exec()?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_local_events_preserve_nested_cancellation_in_each_vm() -> anyhow::Result<()> {
+        let events = Rc::new(Events::default());
+        let source = r#"
+            calls = 0
+            AddEventHandler('inner', function(...)
+                assert(select('#', ...) == 0)
+                CancelEvent()
+            end)
+            AddEventHandler('outer', function(...)
+                assert(select('#', ...) == 0)
+                assert(TriggerEvent('inner') == false)
+                calls = calls + 1
+            end)
+        "#;
+        let first = event_vm(&events, source)?;
+        let second = event_vm(&events, source)?;
+        for bytes in [&[0x90][..], &[0xdc, 0, 0], &[0xdd, 0, 0, 0, 0]] {
+            assert!(events.trigger(b"outer", bytes)?);
+        }
+        for lua in [first, second] {
+            assert_eq!(lua.globals().get::<u32>("calls")?, 3);
+        }
         Ok(())
     }
 

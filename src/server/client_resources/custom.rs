@@ -14,7 +14,10 @@ use serde_json::{Value, json};
 
 use crate::{resources::ResourceDefinition, scripting::manifest};
 
-use super::{ARCHIVE_NAME, BLIP_RESOURCE, PISTOL_RESOURCE, SPAWN_RESOURCE, package, sha1_hex};
+use super::{
+    ARCHIVE_NAME, BLIP_RESOURCE, PISTOL_RESOURCE, SECTOR_SIZE, SPAWN_RESOURCE, rpf2_header,
+    sha1_hex,
+};
 
 mod index;
 mod packed;
@@ -23,6 +26,7 @@ pub(crate) use packed::Content;
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_ARCHIVE_FILES: usize = 4096;
+const MAX_OPEN_ARCHIVE_FILES: usize = 64;
 const MAX_STREAM_FILES: usize = 16_384;
 const MAX_DEPTH: usize = 32;
 
@@ -283,12 +287,24 @@ fn build(
             .to_str()
             .context("invalid archive path")?
             .replace('\\', "/");
-        files.insert(
-            filename,
-            checked_read(root, &root.join(path), &mut remaining)?,
+        let path = root.join(path);
+        let file = checked_open(root, &path)?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file() && metadata.len() <= MAX_FILE_BYTES.min(remaining) as u64,
+            "invalid or oversized resource file {filename}"
         );
+        let size = metadata.len() as usize;
+        remaining -= size;
+        let source = if files.len() < MAX_OPEN_ARCHIVE_FILES {
+            ArchiveSource::Open(file)
+        } else {
+            ArchiveSource::Reopen(path)
+        };
+        files.insert(filename, (source, size));
     }
-    let (archive, archive_hash) = package(files);
+    let archive = read_archive(root, files)?;
+    let archive_hash = sha1_hex(&archive);
     if let Some(((location, snapshot), assets)) = index.zip(snapshot).zip(index_update) {
         location.save(snapshot, assets).ok();
     }
@@ -305,6 +321,31 @@ fn build(
         },
         streams,
     ))
+}
+
+enum ArchiveSource {
+    Open(fs::File),
+    Reopen(PathBuf),
+}
+
+fn read_archive(root: &Path, files: BTreeMap<String, (ArchiveSource, usize)>) -> Result<Bytes> {
+    let mut archive = rpf2_header(files.iter().map(|(name, (_, size))| (name.as_str(), *size)));
+    for (name, (source, size)) in files {
+        let mut file = match source {
+            ArchiveSource::Open(file) => file,
+            ArchiveSource::Reopen(path) => checked_open(root, &path)?,
+        };
+        let offset = archive.len();
+        let end = offset + size;
+        archive.resize(end.next_multiple_of(SECTOR_SIZE), 0);
+        file.read_exact(&mut archive[offset..end])
+            .with_context(|| format!("reading archive file {name}"))?;
+        ensure!(
+            file.read(&mut [0])? == 0,
+            "archive file changed size: {name}"
+        );
+    }
+    Ok(archive.into())
 }
 
 struct RestoredStreams {
@@ -723,6 +764,42 @@ mod tests {
             bulk.headers()[axum::http::header::CONTENT_LENGTH],
             "33554432"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn archive_reads_are_exact_and_keep_sector_padding() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let mut files = BTreeMap::new();
+        let mut reference = BTreeMap::new();
+        for (i, size) in [0, 3, SECTOR_SIZE, SECTOR_SIZE + 1].into_iter().enumerate() {
+            let name = format!("ui/{i}.bin");
+            let data = vec![i as u8; size];
+            let path = temp.path().join(i.to_string());
+            fs::write(&path, &data)?;
+            let source = if i % 2 == 0 {
+                ArchiveSource::Open(fs::File::open(path)?)
+            } else {
+                ArchiveSource::Reopen(path)
+            };
+            files.insert(name.clone(), (source, size));
+            reference.insert(name, data);
+        }
+        assert_eq!(
+            read_archive(&root, files)?,
+            super::super::package(reference).0
+        );
+        for planned in [2, 4] {
+            let file = fs::File::open(temp.path().join("1"))?;
+            assert!(
+                read_archive(
+                    &root,
+                    BTreeMap::from([("a".into(), (ArchiveSource::Open(file), planned))])
+                )
+                .is_err()
+            );
+        }
         Ok(())
     }
 

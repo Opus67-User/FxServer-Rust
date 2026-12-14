@@ -129,6 +129,7 @@ fn authenticate(
     output: &mut impl Read,
     key: Zeroizing<String>,
     settings: Value,
+    profile: bool,
 ) -> Result<BTreeMap<String, String>> {
     let ready = read_packet(output, 64).context(
         "Cfx resource host stopped before authentication. No key was sent. Check the Escrow host and component installation"
@@ -137,9 +138,27 @@ fn authenticate(
         matches!(ready.as_slice(), b"38781" | b"38790"),
         "Cfx artifact or bridge rejected"
     );
+    let timing = if profile {
+        let bytes = read_packet(output, 8)?;
+        let micros = u64::from_le_bytes(
+            bytes
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("invalid Cfx timing"))?,
+        );
+        Some((micros, std::time::Instant::now()))
+    } else {
+        None
+    };
     write_packet(input, key.as_bytes())?;
     write_packet(input, &serde_json::to_vec(&settings)?)?;
     let data = read_packet(output, 8192).context("Cfx license authentication failed")?;
+    if let Some((hash_us, started)) = timing {
+        crate::console::info!(
+            "Cfx startup hash_ms={:.3} auth_ms={:.3}",
+            hash_us as f64 / 1000.0,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     let vars: BTreeMap<String, String> = serde_json::from_slice(&data)?;
     ensure!(
         vars.get("sv_licenseKeyToken")
@@ -289,6 +308,10 @@ impl Service {
             command.creation_flags(0x08000000);
         }
         command.env_clear();
+        let profile = crate::startup_profile::enabled();
+        if profile {
+            command.env("FXSERVER_STARTUP_PROFILE", "1");
+        }
         for name in [
             "SYSTEMROOT",
             "WINDIR",
@@ -325,7 +348,7 @@ impl Service {
         std::thread::Builder::new()
             .name("cfx-resources".into())
             .spawn(move || {
-                let init = authenticate(&mut input, &mut output, key, settings);
+                let init = authenticate(&mut input, &mut output, key, settings, profile);
                 let failed = init.is_err();
                 if ready.send(init).is_err() || failed {
                     return;
@@ -578,6 +601,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_timing_frame_fails_before_sending_a_key() -> Result<()> {
+        let mut challenge = Vec::new();
+        write_packet(&mut challenge, b"38781")?;
+        write_packet(&mut challenge, b"bad")?;
+        let mut sent = Vec::new();
+        let key = Zeroizing::new("not-a-real-key".to_owned());
+        assert!(authenticate(&mut sent, &mut &challenge[..], key, json!({}), true).is_err());
+        assert!(sent.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn framing_rejects_truncation_and_oversized_messages() -> Result<()> {
         let mut data = Vec::new();
         write_packet(&mut data, b"one\0two")?;
@@ -597,7 +632,7 @@ mod tests {
         write_packet(&mut challenge, b"wrong artifact")?;
         let mut sent = Vec::new();
         let key = Zeroizing::new("not-a-real-key".to_owned());
-        let result = authenticate(&mut sent, &mut &challenge[..], key, json!({}));
+        let result = authenticate(&mut sent, &mut &challenge[..], key, json!({}), false);
         assert!(result.is_err());
         assert!(sent.is_empty());
         Ok(())
@@ -615,7 +650,7 @@ mod tests {
             write_packet(&mut challenge, b"38781")?;
             write_packet(&mut challenge, &serde_json::to_vec(&response)?)?;
             let key = Zeroizing::new("not-a-real-key".to_owned());
-            let error = authenticate(&mut io::sink(), &mut &challenge[..], key, json!({}))
+            let error = authenticate(&mut io::sink(), &mut &challenge[..], key, json!({}), false)
                 .expect_err("unsafe public metadata");
             assert!(!error.to_string().contains("not-a-real-key"));
         }

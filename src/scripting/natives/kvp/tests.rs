@@ -3,6 +3,26 @@ use std::fs;
 use anyhow::Result;
 
 use super::*;
+
+#[test]
+fn cache_retains_hot_keys_during_a_scan_and_replaces_overwritten_entries() {
+    let mut cache = ReadCache {
+        key: b"hot".to_vec(),
+        ..Default::default()
+    };
+    cache.insert(b"initial");
+    for index in 0..MAX_CACHED_KEYS * 2 {
+        assert_eq!(cache.values.to_back(&b"hot"[..]).unwrap(), b"initial");
+        cache.key = index.to_le_bytes().to_vec();
+        cache.insert(b"cold");
+    }
+    assert_eq!(cache.values.len(), MAX_CACHED_KEYS);
+    assert!(!cache.values.contains_key(&0usize.to_le_bytes()[..]));
+    cache.key = b"hot".to_vec();
+    cache.values.remove(&cache.key);
+    cache.insert(b"replacement");
+    assert_eq!(&cache.values[&b"hot"[..]], b"replacement");
+}
 use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
 fn test_store(root: &Path) -> Rc<KvpStore> {

@@ -1,6 +1,159 @@
 use super::*;
 
 #[test]
+fn tick_queue_tracks_nested_timers_budgets_and_restart_order() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    for name in ["first", "second", "idle"] {
+        let dir = temp.path().join(name);
+        std::fs::create_dir(&dir)?;
+        std::fs::write(
+            dir.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.lua'",
+        )?;
+        std::fs::write(
+            dir.join("test.lua"),
+            r#"
+            step = 0
+            if GetCurrentResourceName() ~= 'idle' then
+                SetTimeout(0, function()
+                    step = 1
+                    SetTimeout(0, function() step = 2 end)
+                end)
+            end
+        "#,
+        )?;
+    }
+    let mut config = ServerConfig::default();
+    config.resources_dir = temp.path().to_owned();
+    config.start_resources = vec!["first".into(), "second".into(), "idle".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::from_config(&config)?, &config)?;
+    let lifecycle = Rc::clone(&runtime.lifecycle);
+    let ready = || {
+        lifecycle
+            .ticks
+            .borrow()
+            .ready(Instant::now())
+            .into_iter()
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ready(), ["first", "second"]);
+    let idle = Rc::clone(&lifecycle.resources.borrow()[2]);
+    let lua = idle.test_lua();
+    lua.load("ScheduleResourceTick('first')").exec()?;
+    lifecycle.stop_one("first")?;
+    assert!(!lifecycle.ticks.borrow().has_requests());
+    lifecycle.start_one("first", 0)?;
+    assert_eq!(ready(), ["second", "first"]);
+    lua.load("ScheduleResourceTick('first') ScheduleResourceTick('first')")
+        .exec()?;
+    assert_eq!(lifecycle.ticks.borrow_mut().take_requests().len(), 1);
+    assert!(super::super::charge_instruction_budget(lua, u32::MAX).is_err());
+    let metrics = crate::metrics::Metrics::default();
+    for expected in [1, 2] {
+        runtime.tick(&metrics);
+        super::super::charge_instruction_budget(lua, 0)?;
+        assert_eq!(
+            lifecycle.resources.borrow()[0]
+                .test_lua()
+                .globals()
+                .get::<i32>("step")?,
+            expected
+        );
+    }
+    assert!(lifecycle.ticks.borrow().deadline().is_none());
+    lua.load("t = SetTimeout(60000, function() end)").exec()?;
+    assert!(lifecycle.ticks.borrow().deadline().is_some());
+    assert!(ready().is_empty());
+    lua.load("assert(ClearTimeout(t))").exec()?;
+    assert!(lifecycle.ticks.borrow().deadline().is_none());
+    Ok(())
+}
+
+#[test]
+fn script_globs_are_rechecked_after_a_lua_write() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let resource = temp.path().join("probe");
+    std::fs::create_dir_all(resource.join("generated"))?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'writer.lua', 'generated/*'}",
+    )?;
+    std::fs::write(
+        resource.join("writer.lua"),
+        "assert(SaveResourceFile('probe','generated/created.lua','did_run=true', -1)==1)",
+    )?;
+    let mut config = ServerConfig::default();
+    config.resources_dir = temp.path().to_owned();
+    config.start_resources = vec!["probe".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::from_config(&config)?, &config)?;
+    let resources = runtime.lifecycle.resources.borrow();
+    assert!(resources[0].test_lua().globals().get::<bool>("did_run")?);
+    Ok(())
+}
+
+#[test]
+fn refresh_reuses_only_unchanged_literal_metadata_and_keeps_provider_order() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let mut config = ServerConfig::default();
+    config.resources_dir = root.to_owned();
+    for (name, extra) in [
+        ("one", "provide 'provider'"),
+        ("two", "provide 'provider'"),
+        ("script", "local v='abc'\nversion(v)"),
+    ] {
+        std::fs::create_dir(root.join(name))?;
+        std::fs::write(
+            root.join(name).join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\n{extra}"),
+        )?;
+    }
+    let catalog = ResourceCatalog::from_config(&config)?;
+    let runtime = ScriptRuntime::start(&catalog, &config)?;
+    let registry = &runtime.registry;
+    let provider = registry.find("provider").unwrap().0;
+    let literal = registry.exact("one").unwrap();
+    let script = registry.exact("script").unwrap();
+    runtime.lifecycle.refresh(&config)?;
+    assert!(Rc::ptr_eq(
+        &registry.exact("one").unwrap().definition,
+        &literal.definition
+    ));
+    assert!(!Rc::ptr_eq(
+        &registry.exact("script").unwrap().definition,
+        &script.definition
+    ));
+    assert_eq!(registry.find("provider").unwrap().0, provider);
+    let file = root.join("one/fxmanifest.lua");
+    let timestamp = file.metadata()?.modified()?;
+    std::fs::write(
+        &file,
+        "fx_version 'cerulean'\ngame 'gta5'\nprovide 'replaced'",
+    )?;
+    std::fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(timestamp)?;
+    runtime.lifecycle.refresh(&config)?;
+    assert_eq!(&*registry.find("provider").unwrap().0, "two");
+    assert_eq!(&*registry.find("replaced").unwrap().0, "one");
+    std::fs::create_dir(root.join("[moved]"))?;
+    std::fs::rename(root.join("one"), root.join("[moved]/one"))?;
+    std::fs::remove_file(root.join("two/fxmanifest.lua"))?;
+    let updated = ResourceCatalog::refreshed(&config, |name| {
+        registry.exact(name).map(|r| r.definition.clone())
+    })?;
+    assert!(updated.resource("two").is_none());
+    runtime.lifecycle.refresh(&config)?;
+    assert_eq!(
+        registry.exact("one").unwrap().definition.root,
+        root.join("[moved]/one").canonicalize()?
+    );
+    Ok(())
+}
+
+#[test]
 fn refresh_preserves_enumeration_and_activates_new_server_scripts() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

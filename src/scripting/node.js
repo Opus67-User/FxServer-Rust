@@ -107,6 +107,21 @@ async function main() {
             const name = resourceName;
             const listeners = new Map();
             const timers = new Map();
+            let nextTimer = Infinity;
+            function timerDelay() {
+                if (keepAlive) return true;
+                if (completed.length) return 0;
+                if (nextTimer === undefined) {
+                    nextTimer = Infinity;
+                    for (const timer of timers.values()) nextTimer = Math.min(nextTimer, timer.due);
+                }
+                if (nextTimer === Infinity) return false;
+                return Math.min(2147483647, Math.max(0, Math.ceil(nextTimer - Date.now())));
+            }
+            function removeTimer(key) {
+                if (timers.get(key)?.due === nextTimer) nextTimer = undefined;
+                timers.delete(key);
+            }
             const messages = [];
             let messageLength = 0, messageCount = 0;
             let state = 'starting';
@@ -317,6 +332,7 @@ async function main() {
                 const key = ++id;
                 const timer = {fn, interval, repeat, args, due: Date.now() + interval};
                 timers.set(key, timer);
+                if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
                 if (tick) return key;
                 let referenced = true, closed = false;
                 const handle = {
@@ -325,12 +341,14 @@ async function main() {
                     hasRef() { return referenced; },
                     refresh() {
                         if (!closed) {
+                            if (timer.due === nextTimer) nextTimer = undefined;
                             timer.due = Date.now() + interval;
                             timers.set(key, timer);
+                            if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
                         }
                         return handle;
                     },
-                    close() { closed = true; timers.delete(key); return handle; },
+                    close() { closed = true; removeTimer(key); return handle; },
                     [Symbol.toPrimitive]() { return key; }
                 };
                 timer.handle = handle;
@@ -346,7 +364,7 @@ async function main() {
             function cancel(key) {
                 const handle = timers.get(Number(key))?.handle;
                 if (handle) handle.close();
-                else timers.delete(Number(key));
+                else removeTimer(Number(key));
             }
             function emitNet(...args) { call('client', ...args); }
             function onNet(event, fn) {
@@ -452,14 +470,14 @@ async function main() {
                     };
                     response = {};
                     active = true;
-                    return stringify(['ready', registered, keepAlive || timers.size > 0 || completed.length > 0, this.flush()]);
+                    return stringify(['ready', registered, timerDelay(), this.flush()]);
                 },
                 nested(input) {
                     const previous = response;
                     response = {};
                     try {
                         this.command(input);
-                        return stringify(['ready', response, keepAlive || timers.size > 0 || completed.length > 0, this.flush()]);
+                        return stringify(['ready', response, timerDelay(), this.flush()]);
                     } finally {
                         response = previous;
                     }
@@ -504,9 +522,20 @@ async function main() {
                 tick() {
                     response = { tick: true };
                     const now = Date.now();
-                    for (const [key, timer] of [...timers]) {
-                        if (timer.due > now || !timers.has(key)) continue;
-                        if (timer.repeat) timer.due = now + timer.interval;
+                    if (nextTimer > now) return;
+                    const due = [];
+                    nextTimer = Infinity;
+                    for (const [key, timer] of timers) {
+                        if (timer.due <= now) due.push(key);
+                        else nextTimer = Math.min(nextTimer, timer.due);
+                    }
+                    for (const key of due) {
+                        const timer = timers.get(key);
+                        if (!timer || timer.due > now) continue;
+                        if (timer.repeat) {
+                            timer.due = now + timer.interval;
+                            if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
+                        }
                         else timers.delete(key);
                         timer.fn.apply(timer.handle, timer.args);
                     }
