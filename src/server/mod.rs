@@ -106,6 +106,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             world,
         )
     })?;
+    crate::startup_profile::finish();
     let started_resources: Vec<_> = scripts.names().collect();
     let (package_sender, packages) = watch::channel(scripts.client_packages());
     let peer_blocks = endpoints::PeerBlocks::default();
