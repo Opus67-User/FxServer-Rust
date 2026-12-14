@@ -8,11 +8,11 @@ full FXServer compatibility are still in development.
 
 ## Set up a local FiveM server on Windows
 
-1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.10/FXServer.exe) into a new writable folder on Windows 11 x64.
+1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-preview.11/FXServer.exe) into a new writable folder on Windows 11 x64.
 2. Double-click it and set up [txAdmin](docs/txadmin.md#portable-windows-preview) at http://127.0.0.1:40120. First launch needs internet.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
-For standalone play run `.\FXServer.exe +exec server.cfg`. For [licensed assets and Lua](docs/asset-escrow.md#portable-release) use `.\FXServer.exe --escrow`. [Build from source](docs/guide.md#quick-start)
+For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](docs/asset-escrow.md#portable-release), put `sv_licenseKey` in the active private CFG. txAdmin starts the Rust server with Escrow automatically. [Build from source](docs/guide.md#quick-start)
 
 For source builds, see [Windows FxDK resource control](docs/fxdk.md),
 [trusted yarn and webpack builds](docs/resource-host-comparison.md#builders-and-chat),
