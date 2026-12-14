@@ -59,7 +59,8 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
         return Ok(Launch::Dashboard);
     }
     if matches!(args, [flag] if flag == "--escrow") {
-        setup::escrow(root, exe)?;
+        let host = include_bytes!(concat!(env!("FXSERVER_BUNDLE"), "/escrow-host.exe"));
+        setup::escrow(root, host)?;
         let status = Command::new(root.join("escrowRuntime/fxserver-rust.exe"))
             .current_dir(root)
             .args(["--cfx-escrow", "server.toml", "+exec", "server.cfg"])
