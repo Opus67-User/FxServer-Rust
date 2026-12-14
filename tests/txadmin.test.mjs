@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { win32 } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { health, selectModule } from '../tools/txadmin.mjs';
 
 test('health accepts an optional limit and coerces a numeric string', () => {
@@ -28,4 +31,62 @@ test('module selection records requests without loading a module', () => {
     const source = "if (IsDuplicityVersion()) require(GetConvar('mode', 'fallback'))";
     assert.deepEqual(selectModule(source, {}), ['fallback']);
     assert.deepEqual(selectModule(source, { mode: 'child' }), ['child']);
+});
+
+async function loadMonitor() {
+    const source = await readFile(new URL('../src/portable/monitor.cjs', import.meta.url), 'utf8');
+    const cwd = 'C:\\Server Folder\\txRuntime';
+    const modules = [];
+    class Agent {
+        constructor(options) { this.options = options; }
+        createConnection(options) { return options; }
+    }
+    const https = { Agent, globalAgent: new Agent({ keepAlive: true }) };
+    const host = {
+        process: { cwd: () => cwd },
+        queueMicrotask,
+        require(name) {
+            if (name === 'node:path') return win32;
+            if (name === 'node:https') return https;
+            modules.push(name);
+        },
+    };
+    runInNewContext(source, host);
+    return { host, modules, cwd, agent: https.globalAgent };
+}
+
+test('the portable host loads the installed monitor with only its server metadata', async () => {
+    const { host, modules, cwd } = await loadMonitor();
+    const monitor = win32.join(cwd, 'citizen', 'system_resources', 'monitor');
+    assert.deepEqual(modules, [win32.join(monitor, 'entrypoint.js')]);
+    assert.equal(host.IsDuplicityVersion(), true);
+    assert.equal(host.GetCurrentResourceName(), 'monitor');
+    assert.equal(host.GetResourcePath('monitor'), monitor);
+    assert.equal(host.GetResourcePath('other'), null);
+    assert.equal(host.GetResourceMetadata('monitor', 'version', 0), '8.1.2');
+    assert.equal(host.GetResourceMetadata('monitor', 'version', 1), null);
+    assert.equal(host.GetConvar('monitorMode'), 'true');
+    assert.equal(host.GetConvar('txAdminServerMode', 'false'), 'false');
+    assert.equal(host.GetConvar('citizen_root'), cwd + win32.sep);
+    assert.equal(host.GetConvar('sv_licenseKey', 'missing'), 'missing');
+});
+
+test('only the initial loopback address probes are skipped, later diagnostics use normal routing', async () => {
+    const { agent } = await loadMonitor();
+    assert.equal(agent.options.keepAlive, true);
+    const options = { localAddress: '127.0.0.1', port: 443, rejectUnauthorized: true };
+    const hosts = ['api.myip.com', 'ipv4.jsonip.com', 'api.ipify.org', 'www.l2.io', 'api.my-ip.io'];
+    for (const host of hosts) {
+        const probe = { ...options, host };
+        const error = await new Promise(resolve => {
+            assert.equal(agent.createConnection(probe, resolve), undefined);
+        });
+        assert.match(error.message, /public IP/);
+        assert.equal(agent.createConnection(probe).host, host);
+    }
+    const update = agent.createConnection({ ...options, host: 'changelogs-live.fivem.net' });
+    assert.equal(update.localAddress, undefined);
+    assert.equal(update.rejectUnauthorized, true);
+    const other = { host: hosts[0], localAddress: '192.0.2.1' };
+    assert.equal(agent.createConnection(other), other);
 });

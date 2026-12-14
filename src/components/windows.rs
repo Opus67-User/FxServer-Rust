@@ -30,7 +30,9 @@ use windows_sys::{
 use super::{Component, plan};
 
 mod escrow;
+mod monitor;
 pub(crate) use escrow::worker;
+pub(crate) use monitor::monitor;
 
 const FILE_SHARE_READ: u32 = 1;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;

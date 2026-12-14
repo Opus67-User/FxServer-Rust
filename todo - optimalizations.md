@@ -23,7 +23,7 @@ Windows x64 · i7-13700H · [1158e5860](https://github.com/Pandatean/FxServer-Ru
 
 ## P1 · Launch, refresh and downloads
 
-- [ ] [Portable EXE](src/portable/setup.rs) — Separate first install, warm txAdmin launch and child restart. Overlap independent downloads. Keep digest checks and user files intact.
+- [ ] [Portable EXE](src/portable/setup.rs) — Measure child restart time separately from [dashboard startup](docs/txadmin.md) on large profiles with licensed assets.
 - [ ] [Cfx startup](src/components/windows.rs) — Time file hashing separately from authentication. Test bounded read-ahead while retaining file locks and digest order.
 - [ ] [Refresh](src/scripting/lifecycle.rs) — Reuse unchanged literal manifests by content. Re-evaluate dynamic ones. Test provider order, moves and removals.
 - [ ] [Script globs](src/scripting/manifest/globs.rs) — Share ordered wildcard matches across managed, Node and Lua loaders within a stable phase. Recheck paths after builds or writes.
