@@ -290,6 +290,38 @@ impl Bags {
     }
 }
 
+#[test]
+#[ignore = "release performance probe"]
+fn p2_profile_state_bags() {
+    let mut bags = Bags::default();
+    let mut sent = SentBags::default();
+    for index in 0..2048 {
+        assert!(bags.set(BagId::Global, &index.to_string().into_bytes(), &[1], true));
+    }
+    loop {
+        let batch = bags.updates(&mut sent, u64::MAX, |_| true);
+        if batch.is_empty() {
+            break;
+        }
+        for update in batch {
+            update.mark_sent(&mut sent);
+        }
+    }
+    crate::performance::measure("bag_delta", 201, |i| {
+        let key = (i % 64).to_string();
+        assert!(bags.set(BagId::Global, key.as_bytes(), &[2 + (i / 64) as u8], true));
+        let mut batch = bags.updates(&mut sent, u64::MAX, |_| true);
+        assert_eq!(batch.len(), 1);
+        let update = batch.pop().unwrap();
+        let checksum = crc32fast::hash(&update.payload);
+        update.mark_sent(&mut sent);
+        checksum.into()
+    });
+    crate::performance::measure("bag_clean", 201, |_| {
+        bags.updates(&mut sent, u64::MAX, |_| true).len() as u64
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
