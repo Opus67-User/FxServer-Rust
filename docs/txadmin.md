@@ -19,7 +19,7 @@ The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on th
 
 ## Network setup
 
-The single-file Windows build asks in the console on first launch. Enter `y` for Online or `n` for Local and press Enter. Online setup asks separately about port forwarding and remote txAdmin access. The launcher saves the choice in `network-mode.txt` beside the executable. Stop the server and dashboard before changing the choice. For unattended setup, pre-create the file with one of these values.
+The single-file Windows build asks in the console on first launch. Enter `y` for Online or `n` for Local with a single keypress. Online setup asks separately about port forwarding and remote txAdmin access. The launcher saves the choice in `network-mode.txt` beside the executable. Stop the server and dashboard before changing the choice. For unattended setup, pre-create the file with one of these values.
 
 | Value | Game TCP and UDP | txAdmin TCP |
 | --- | --- | --- |
@@ -40,6 +40,8 @@ Run `powershell.exe -NoProfile -NonInteractive -File tests/network-setup.ps1` fo
 ## OneSync and the in-game panel
 
 New local OneSync presets and portable installations enable Infinity (`onesync on`), extended IDs and population. Existing txAdmin profiles keep their saved mode. In an older profile select **On** in the OneSync setting and restart the game server. Check the active CFG for an explicit `set onesync_population false` if ambient population remains disabled.
+
+Portable profiles without a `server.toml` default to `sv_stateBagStrictMode true` and `sv_protectServerEntities true`. Explicit CFG settings take precedence. Check resources that depend on client-side state bag writes before deploying.
 
 The in-game panel opens the server log through WebPipe. The launcher checks 66 static assets from the pinned monitor and includes them in the client download. The client serves these files after the stock visibility and origin checks. HTML and log data go through the server using the current signed player session and the loopback txAdmin API. The bridge permits selected pages and read operations plus the existing player actions. It does not expose arbitrary dashboard routes or forward browser credentials. The first upgrade from the previous menu preserves its monitor folder in `txRuntime/monitor-before-panel`.
 

@@ -89,6 +89,11 @@ impl ServerConfig {
             self.local_builtin_resources = false;
             self.onesync_dictionary = Some(package.join("onesync-dictionary.bin"));
             self.max_clients = Some(32);
+            for name in ["sv_statebagstrictmode", "sv_protectserverentities"] {
+                self.convars
+                    .entry(name.into())
+                    .or_insert_with(|| "true".into());
+            }
         }
         self.online = self.local_game
             && crate::network::NetworkMode::load(package)?

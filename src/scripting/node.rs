@@ -173,6 +173,8 @@ fn ox_lib_modules(root: &Path) -> Result<std::collections::BTreeMap<String, Stri
     Ok(modules)
 }
 
+mod oxmysql;
+
 pub(super) struct Runtime<'a> {
     pub(super) database_url: Option<&'a str>,
     pub(super) default: &'a Path,
@@ -224,6 +226,7 @@ pub(super) fn start(
             ));
         }
     }
+    let database = local_oxmysql && name == "oxmysql";
     let core = local_oxmysql && name == "ox_core";
     let digest = if core {
         const CORE_HASH: &str = "8b459e8452aa7f82da9166b01d73ffdca77c90dca226701cff34d68568ddb3d6";
@@ -295,8 +298,12 @@ pub(super) fn start(
         !phone || declarations.is_empty(),
         "sd-phone cannot load extra modules in the cryptography profile"
     );
-    let discover =
-        !library && !phone && declarations.is_empty() && !scripts.is_empty() && digest.is_none();
+    let discover = !database
+        && !library
+        && !phone
+        && declarations.is_empty()
+        && !scripts.is_empty()
+        && digest.is_none();
     let module_tree = discover.then(|| ModuleTree {
         root: definition.root.clone(),
         lookups: Cell::new(0),
@@ -306,7 +313,7 @@ pub(super) fn start(
     for declaration in declarations {
         let pattern = std::str::from_utf8(declaration).context("invalid Node module path")?;
         ensure!(
-            digest.is_none(),
+            !database && digest.is_none(),
             "pinned Node resources cannot load additional modules"
         );
         let root = &definition.root;
@@ -334,24 +341,31 @@ pub(super) fn start(
             );
         }
     }
-    let database = local_oxmysql && name == "oxmysql";
-    if database {
-        ensure!(
-            digest.is_some_and(|value| value.eq_ignore_ascii_case(crate::config::OXMYSQL_HASH)),
-            "local_oxmysql requires the reviewed OxMySQL 2.14.4 bundle"
-        );
-    }
     if scripts.is_empty() && !database && !core {
         return Ok(None);
     }
-    if let Some(expected) = digest {
+    if database || digest.is_some() {
         ensure!(
             scripts.len() == 1,
             "Node module profile requires one script in {name}"
         );
-        let actual = script_digest(scripts[0].1.as_bytes());
+    }
+    if database || core {
         ensure!(
-            actual.eq_ignore_ascii_case(expected),
+            StartupState::read(state).can_read_convar(Some(name), b"mysql_connection_string"),
+            "{name} cannot read mysql_connection_string under the configured convar permissions"
+        );
+    }
+    if database {
+        let version = definition
+            .metadata
+            .entries(b"version")
+            .first()
+            .and_then(|v| std::str::from_utf8(v).ok());
+        oxmysql::verify(scripts[0].1.as_bytes(), digest, version)?;
+    } else if let Some(expected) = digest {
+        ensure!(
+            script_digest(scripts[0].1.as_bytes()).eq_ignore_ascii_case(expected),
             "Node script SHA-256 mismatch in {name}"
         );
     }

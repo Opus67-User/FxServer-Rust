@@ -42,6 +42,11 @@ fn enable_colors() -> bool {
     std::env::var_os("TERM").is_none_or(|term| term != "dumb")
 }
 
+#[cfg(fxserver_bundle)]
+pub(crate) fn colors_enabled() -> bool {
+    OUTPUT.get().is_some_and(|out| out.colors)
+}
+
 pub(crate) fn styled() -> bool {
     OUTPUT.get().is_some_and(|out| out.styled)
 }
