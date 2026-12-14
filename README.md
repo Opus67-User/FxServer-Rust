@@ -30,8 +30,8 @@ At eight HTTP workers with keep-alive, Rust served **11,963 vs 6,483 requests/s*
 
 ## Performance on main
 
-With 512 manifests and 128 Lua VMs, warm startup took **399 → 386 ms** and `refresh` took **93 → 53 ms**. The licensed txAdmin game process took 12.39 → 12.20 s across three pairs. Idle CPU cycles fell 26% with 128 VMs.
+In a synthetic 96-player test across eight routing buckets, OneSync frame time fell **67%** (1.014 → 0.333 ms). Both builds matched all 20 live State Bags checks with two FiveM clients. Warm startup with 512 manifests and 128 Lua VMs was nearly unchanged at 404 → 406 ms.
 
-For 500 Lua iterations, named calls took 0.593 → 0.613 ms and hashed calls took 0.718 → 0.719 ms. Eight keep-alive workers served 18,075 → 18,049 req/s (p95 0.84 → 0.77 ms). Fresh TCP throughput varied by run.
+For 500 Lua iterations, named calls took 0.652 → 0.563 ms and hashed calls took 0.715 → 0.709 ms. Eight keep-alive workers served 16,482 → 16,525 requests/s (p95 0.92 → 0.96 ms). Fresh TCP throughput fell 5.3% in longer rounds.
 
-Build both revisions with `cargo build --release --locked --bin fxserver-rust` and run `python -B tools/benchmarks/runtime_scaling.py runtime.json before.exe after.exe`. [Revisions, controls and raw results](docs/benchmarks.md#runtime-and-refresh)
+Build both revisions with `cargo build --release --locked --bin fxserver-rust`. [P2 results and reproduction steps](docs/benchmarks.md#network-and-game-ticks) · [Raw samples](docs/observations/2026-12-14/p2.json)
