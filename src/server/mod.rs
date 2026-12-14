@@ -135,6 +135,17 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         .first()
         .map(TcpListener::local_addr)
         .transpose()?;
+    let join_address = match (primary_tcp, endpoints.udp.as_slice()) {
+        (Some(tcp), [udp])
+            if sessions.is_some()
+                && crate::console::styled()
+                && endpoints.tcp.len() == 1
+                && tcp == udp.local_addr()? =>
+        {
+            Some(tcp)
+        }
+        _ => None,
+    };
     if config.escrow.is_none()
         && let Some((registration, address)) =
             registration::Registration::configured().zip(primary_tcp)
@@ -185,15 +196,17 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         };
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
-            crate::console::info!(
-                "{}HTTP status listening on http://{address} ({} resources discovered)",
-                if crate::console::styled() {
-                    ""
-                } else {
-                    "FxServer-Rust "
-                },
-                catalog.names().count()
-            );
+            if join_address.is_none() {
+                crate::console::info!(
+                    "{}HTTP status listening on http://{address} ({} resources discovered)",
+                    if crate::console::styled() {
+                        ""
+                    } else {
+                        "FxServer-Rust "
+                    },
+                    catalog.names().count()
+                );
+            }
             let listener = peer_blocks.listener(listener, state.clone());
             let endpoint = HttpEndpoint {
                 local: address,
@@ -214,16 +227,18 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             });
         }
     }
-    for socket in &endpoints.udp {
-        crate::console::info!(
-            "{}UDP discovery listening on {}",
-            if crate::console::styled() {
-                ""
-            } else {
-                "FxServer-Rust "
-            },
-            socket.local_addr()?
-        );
+    if join_address.is_none() {
+        for socket in &endpoints.udp {
+            crate::console::info!(
+                "{}UDP discovery listening on {}",
+                if crate::console::styled() {
+                    ""
+                } else {
+                    "FxServer-Rust "
+                },
+                socket.local_addr()?
+            );
+        }
     }
 
     let (command_tx, commands) = read_resource_console()?;
@@ -235,6 +250,8 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     let (output_tx, output_rx) = mpsc::channel(32);
     let game_shutdown = shutdown.subscribe();
     let network_watchdog = Arc::clone(&watchdog);
+    let started = started_resources.len();
+    let slots = config.max_clients();
     let mut game = JoinSet::new();
     game.spawn(async move {
         network_watchdog
@@ -245,7 +262,11 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                         .with_script_events(game_events)
                         .with_convars(state)
                         .with_commands(command_tx, output_rx)
-                        .run_many(endpoints.udp, discovery, game_shutdown)
+                        .run_many(endpoints.udp, discovery, game_shutdown, move || {
+                            if let Some(address) = join_address {
+                                crate::console::game_ready(address, started, slots);
+                            }
+                        })
                         .await
                 } else {
                     run_discovery(endpoints.udp, discovery, game_shutdown).await

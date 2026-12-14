@@ -78,7 +78,8 @@ impl Transport {
     #[cfg(test)]
     pub(super) async fn run(self, socket: UdpSocket, discovery: Discovery) -> Result<()> {
         let (_shutdown, receiver) = watch::channel(None);
-        self.run_many(vec![socket], discovery, receiver).await
+        self.run_many(vec![socket], discovery, receiver, || {})
+            .await
     }
 }
 

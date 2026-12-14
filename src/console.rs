@@ -65,6 +65,41 @@ macro_rules! error {
 }
 pub(crate) use error;
 
+pub(crate) fn game_ready(address: std::net::SocketAddr, started: usize, slots: u16) {
+    let banner = join_banner(address, started, slots);
+    let colors = OUTPUT.get().is_some_and(|output| output.colors);
+    let _ = io::stdout()
+        .lock()
+        .write_all(&terminal_text(banner.as_bytes(), colors));
+}
+
+fn join_banner(mut address: std::net::SocketAddr, started: usize, slots: u16) -> String {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    if address.ip().is_unspecified() {
+        address.set_ip(if address.is_ipv4() {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    let resources = if started == 1 {
+        "resource"
+    } else {
+        "resources"
+    };
+    let capacity = if slots == 1 { "slot" } else { "slots" };
+    format!(
+        r#"
+^5  _____  ^4 __   __    ^0FXSERVER^5-RUST
+^5 |  ___| ^4 \ \ / /    ^2READY TO JOIN
+^5 | |_    ^4  \ V /     ^0{started}^7 {resources} started  ^5|  ^0{slots}^7 {capacity}
+^5 |  _|   ^4  /   \     ^7On this PC, open FiveM and press ^3F8
+^5 |_|     ^4 /_/ \_\    ^2connect {address}^7
+
+"#
+    )
+}
+
 pub(crate) fn managed(name: &str, text: &str) {
     if styled() {
         line(&format!("script:{name}"), format_args!("{text}"), false);
@@ -197,6 +232,24 @@ mod tests {
         let mut bytes = Vec::new();
         super::render(&mut bytes, channel, message, colors, error).unwrap();
         bytes
+    }
+
+    #[test]
+    fn ready_banner_uses_a_connectable_address_and_the_bound_port() {
+        for (bind, target) in [
+            ("0.0.0.0:30120", "127.0.0.1:30120"),
+            ("[::]:30121", "[::1]:30121"),
+            ("192.0.2.10:32178", "192.0.2.10:32178"),
+        ] {
+            let banner = join_banner(bind.parse().unwrap(), 78, 48);
+            let plain = terminal_text(banner.as_bytes(), false);
+            let plain = std::str::from_utf8(&plain).unwrap();
+            assert!(plain.contains("READY TO JOIN"));
+            assert!(plain.contains("78 resources started  |  48 slots"));
+            assert!(plain.contains(&format!("connect {target}\n")));
+            assert!(!plain.contains(['^', '\x1b']));
+            assert!(terminal_text(banner.as_bytes(), true).contains(&0x1b));
+        }
     }
 
     #[test]
