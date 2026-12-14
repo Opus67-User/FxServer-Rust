@@ -2,11 +2,10 @@ use std::rc::Rc;
 
 use mlua::{Error, Function, Lua, LuaString, Table, Value};
 
-use super::super::arguments::{c_string, scalar_argument, string_argument};
+use super::super::arguments::{c_string, convert_string, scalar_argument, string_argument};
 use super::super::players::player_id;
 use super::{entity, int};
 use crate::scripting::ScriptResources;
-use crate::scripting::administration::invalid_argument;
 
 pub(super) fn register(
     lua: &Lua,
@@ -155,9 +154,7 @@ pub(super) fn register(
         "SetRoutingBucketEntityLockdownMode",
         lua.create_function(move |_, (bucket, mode): (Value, Value)| {
             let bucket = bucket_slot.call::<i32>(bucket)?;
-            let mode = stringify
-                .call::<Option<LuaString>>(mode)?
-                .ok_or_else(|| invalid_argument(0xa0f2_201f, 1))?;
+            let mode = convert_string(&stringify, mode, 0xa0f2_201f, 1)?;
             if let Some(world) = &write {
                 world.set_lockdown(bucket, c_string(&mode.as_bytes()));
             }

@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
 };
 
-use mlua::{Error, Function, Lua, MultiValue, Table, Value};
+use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use crate::{
     config::{
@@ -645,12 +645,6 @@ fn object_id_summary(counts: &ObjectIdCounts) -> String {
         format!("{:.2}", (used as f32 / sent as f32) * 100.0)
     };
     format!("{used}/{sent} object IDs used/sent ({percent} percent)")
-}
-
-pub(super) fn invalid_argument(hash: u32, position: usize) -> Error {
-    Error::runtime(format!(
-        "native {hash:016x}: Argument at index {position} was null."
-    ))
 }
 
 #[cfg(test)]
