@@ -284,6 +284,41 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "release performance probe"]
+    fn p2_profile_metrics() {
+        let state = StartupState::new(&crate::config::ServerConfig::default());
+        let metrics = StartupState::read(&state).metrics.clone();
+        for i in 0..384 {
+            metrics.observe_resource(&format!("resource_{i}"), Duration::from_micros(450));
+        }
+        let addr = IpAddr::from([127, 0, 0, 1]);
+        let mut waits = Vec::new();
+        std::thread::scope(|scope| {
+            let (request, work) = std::sync::mpsc::sync_channel(0);
+            let (ack, started) = std::sync::mpsc::sync_channel(0);
+            scope.spawn(move || {
+                for () in work {
+                    ack.send(()).unwrap();
+                    let response = serve(&state, addr, addr, &HeaderMap::new());
+                    assert_eq!(response.status(), StatusCode::OK);
+                }
+            });
+            for _ in 0..65 {
+                request.send(()).unwrap();
+                started.recv().unwrap();
+                let ready = Instant::now() + Duration::from_micros(100);
+                while Instant::now() < ready {
+                    std::hint::spin_loop();
+                }
+                let start = Instant::now();
+                metrics.observe_loop(Loop::Sync, Duration::from_millis(1));
+                waits.push(start.elapsed().as_nanos() as u64);
+            }
+        });
+        crate::performance::report("scrape_tick", waits, 65);
+    }
+
+    #[test]
     fn public_rate_is_per_peer_and_refills() {
         let mut samples = Samples::default();
         let now = Instant::now();

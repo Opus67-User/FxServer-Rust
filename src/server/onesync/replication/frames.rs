@@ -5,6 +5,10 @@ use super::{
     StreamScope, UPDATE, Visibility, codec, control, is_vehicle,
 };
 
+#[cfg(test)]
+pub(super) static WORLD_HOLD_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 impl Replication {
     #[cfg(test)]
     pub(super) fn frame(&mut self, net_id: u16, now_millis: u64) -> Option<Vec<Vec<u8>>> {
@@ -18,6 +22,8 @@ impl Replication {
         population: Option<&Population>,
     ) -> Option<Vec<Vec<u8>>> {
         let world = self.script_world.as_ref().map(ScriptWorld::read);
+        #[cfg(test)]
+        let lock_start = std::time::Instant::now();
         let bucket = world
             .as_ref()
             .and_then(|world| world.player_bucket(net_id))
@@ -345,6 +351,11 @@ impl Replication {
             known.sent_revision = entity.revision;
             known.last_sync_millis = (self.settings.arq || create.is_none()).then_some(now_millis);
         }
+        #[cfg(test)]
+        WORLD_HOLD_NS.fetch_add(
+            lock_start.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         drop(world);
         if let Some(world) = &self.script_world {
             for (player, entered) in scope_events {
