@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 
 use super::{Launch, dashboard_port, setup};
 
+const GAME_HOST: &[u8] = include_bytes!(concat!(env!("FXSERVER_BUNDLE"), "/escrow-host.exe"));
+
 fn defaults(root: &Path) -> Result<()> {
     macro_rules! bundled {
         ($($name:literal),+ $(,)?) => {
@@ -49,7 +51,7 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
     defaults(root)?;
     setup::base(root)?;
     if let Some(port) = port {
-        setup::dashboard(root, exe, port, false)?;
+        setup::dashboard(root, GAME_HOST, port, false)?;
         return Ok(Launch::Dashboard);
     }
     if matches!(args, [flag] if flag == "--setup") {
@@ -59,8 +61,7 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
         return Ok(Launch::Dashboard);
     }
     if matches!(args, [flag] if flag == "--escrow") {
-        let host = include_bytes!(concat!(env!("FXSERVER_BUNDLE"), "/escrow-host.exe"));
-        setup::escrow(root, host)?;
+        setup::escrow(root, GAME_HOST)?;
         let status = Command::new(root.join("escrowRuntime/fxserver-rust.exe"))
             .current_dir(root)
             .args(["--cfx-escrow", "server.toml", "+exec", "server.cfg"])

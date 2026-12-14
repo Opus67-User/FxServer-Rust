@@ -30,8 +30,13 @@ fn main() -> Result<()> {
             .transpose()
             .context("Invalid txAdmin port")?
             .unwrap_or(40120);
-        dashboard(&root, &root.join("fxserver-rust.exe"), port, true)
-            .context("Failed to run txAdmin")?;
+        dashboard(
+            &root,
+            &std::fs::read(root.join("fxserver-rust.exe"))?,
+            port,
+            true,
+        )
+        .context("Failed to run txAdmin")?;
     }
     Ok(())
 }

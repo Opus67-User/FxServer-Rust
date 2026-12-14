@@ -88,11 +88,15 @@ fn main() -> Result<()> {
         match portable::launch(args)? {
             portable::Launch::Dashboard => return Ok(()),
             portable::Launch::Game(package) => package,
+            #[cfg(not(fxserver_bundle))]
+            portable::Launch::Managed(root) => {
+                let config = escrow::configure_game(args, Some(&root), true)?;
+                start_trace();
+                return run(config, None);
+            }
         }
     };
-    if let Err(error) = structured_trace::init() {
-        eprintln!("Could not start structured trace output: {error}");
-    }
+    start_trace();
     let config = ServerConfig::load_args(args, package.as_deref())?;
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let _components = directory
@@ -103,6 +107,12 @@ fn main() -> Result<()> {
         .filter(|_| initialize)
         .map(|path| path.join("citizen"));
     run(config, citizen)
+}
+
+fn start_trace() {
+    if let Err(error) = structured_trace::init() {
+        eprintln!("Could not start structured trace output: {error}");
+    }
 }
 
 #[tokio::main]
