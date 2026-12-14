@@ -102,9 +102,7 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         }
         lua.create_table_with_capacity(array, hash)
     })?;
-    lua.load(include_str!("collections.lua"))
-        .set_name("Resource collections")
-        .call::<()>(create)?;
+    super::builtin::COLLECTIONS.load(lua)?.call::<()>(create)?;
     let waiter = lua.create_function(|lua, ()| {
         let pending = Awaited::default();
         let token = lua.create_userdata(pending.clone())?;
@@ -114,8 +112,6 @@ pub(super) fn register(lua: &Lua) -> Result<()> {
         })?;
         Ok((token, wake))
     })?;
-    lua.load(include_str!("promise.lua"))
-        .set_name("Citizen.Await")
-        .call::<()>(waiter)?;
+    super::builtin::PROMISE.load(lua)?.call::<()>(waiter)?;
     Ok(())
 }

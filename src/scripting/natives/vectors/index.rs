@@ -128,8 +128,8 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
     let metafield = lua.create_function(|_, (value, name): (Value, mlua::LuaString)| {
         super::metafield(&value, name.to_str()?.as_ref())
     })?;
-    lua.load(include_str!("iteration.lua"))
-        .set_name("Vector iteration")
+    crate::scripting::builtin::ITERATION
+        .load(lua)?
         .call::<()>((is_vector, next, metafield))
 }
 
