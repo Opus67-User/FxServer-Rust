@@ -129,12 +129,17 @@ pub(crate) struct Metrics(Arc<Mutex<Samples>>);
 
 #[derive(Default)]
 struct Samples {
-    ticks: [Histogram; LOOPS.len()],
-    resources: BTreeMap<String, Histogram>,
+    counters: Counters,
     peers: HashMap<IpAddr, Rate>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
+struct Counters {
+    ticks: [Histogram; LOOPS.len()],
+    resources: BTreeMap<String, Histogram>,
+}
+
+#[derive(Clone, Default)]
 struct Histogram {
     bins: [u64; BUCKETS.len()],
     count: u64,
@@ -208,7 +213,9 @@ impl Samples {
             false
         }
     }
+}
 
+impl Counters {
     fn format(&self) -> String {
         let mut text =
             String::from("# HELP tickTime Time spent on server ticks\n# TYPE tickTime histogram\n");
@@ -235,22 +242,25 @@ impl Metrics {
     }
 
     pub(crate) fn observe_loop(&self, loop_name: Loop, duration: Duration) {
-        self.lock().ticks[loop_name as usize].observe(duration);
+        self.lock().counters.ticks[loop_name as usize].observe(duration);
     }
 
     pub(crate) fn observe_resource(&self, resource: &str, duration: Duration) {
         let mut samples = self.lock();
-        if let Some(histogram) = samples.resources.get_mut(resource) {
+        if let Some(histogram) = samples.counters.resources.get_mut(resource) {
             histogram.observe(duration);
         } else {
             let mut histogram = Histogram::default();
             histogram.observe(duration);
-            samples.resources.insert(resource.to_owned(), histogram);
+            samples
+                .counters
+                .resources
+                .insert(resource.to_owned(), histogram);
         }
     }
 
     pub(crate) fn remove_resource(&self, name: &str) {
-        self.lock().resources.remove(name);
+        self.lock().counters.resources.remove(name);
     }
 }
 
@@ -276,7 +286,9 @@ pub(crate) fn serve(
     {
         return (StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded.").into_response();
     }
-    ([(header::CONTENT_TYPE, "text/plain")], samples.format()).into_response()
+    let snapshot = samples.counters.clone();
+    drop(samples);
+    ([(header::CONTENT_TYPE, "text/plain")], snapshot.format()).into_response()
 }
 
 #[cfg(test)]

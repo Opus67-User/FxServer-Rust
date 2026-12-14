@@ -122,6 +122,7 @@ impl Transport {
 struct GameHost {
     host: Host<GameSocket>,
     peers: HashMap<PeerID, GamePeer>,
+    player_peers: HashMap<u16, PeerID>,
     sessions: Sessions,
     onesync: Option<OneSync>,
     script_events: Option<GameEvents>,
@@ -256,6 +257,7 @@ impl GameHost {
         Ok(Self {
             host,
             peers: HashMap::new(),
+            player_peers: HashMap::new(),
             sessions,
             onesync,
             script_events,
@@ -287,6 +289,9 @@ impl GameHost {
                     let Some(address) = self.host.peer(peer).address() else {
                         continue;
                     };
+                    if self.peers.contains_key(&peer) {
+                        self.remove(peer, "Disconnected.", CLIENT_DROP_RESOURCE, 2);
+                    }
                     self.peers.insert(
                         peer,
                         GamePeer {
@@ -404,11 +409,7 @@ impl GameHost {
         let Some((id, _)) = self.sessions.command_principals(player) else {
             return;
         };
-        let Some((&peer, _)) = self
-            .peers
-            .iter()
-            .find(|(_, state)| state.player.as_ref().is_some_and(|player| player.id == id))
-        else {
+        let Some(&peer) = self.player_peers.get(&id) else {
             return;
         };
         let args = rmp_serde::to_vec(&(text,)).expect("console output serializes to MessagePack");

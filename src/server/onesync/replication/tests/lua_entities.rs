@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn radius_query_excludes_boundary_and_orders_ties_by_creation() {
+    let world = ScriptWorld::default();
+    let spawn = |x| {
+        world
+            .spawn(0xeb70965f, SpawnKind::Automobile, [x, 0., 0., 0.], 0)
+            .unwrap()
+    };
+    let first = spawn(-3.);
+    let second = spawn(3.);
+    let near = spawn(1.);
+    let _boundary = spawn(4.);
+    let query = |sorted| world.entities_in_radius([0.; 3], 4., 2, sorted, &BTreeSet::new());
+    assert_eq!(query(false), [first, second, near]);
+    assert_eq!(query(true), [near, first, second]);
+}
+
+#[test]
 fn matches_stock_entity_radius_queries_through_lua() -> anyhow::Result<()> {
     use crate::{
         config::{ServerConfig, StartupState},
@@ -373,6 +390,11 @@ fn exposes_replicated_peds_and_vehicles_through_lua_entity_pools() -> anyhow::Re
     assert_eq!(
         world.entity_coordinates(rider.handle),
         Some([-108.0, 0.0, 94.0])
+    );
+    assert!(
+        world
+            .entities_in_radius([-108., 0., 94.], 0.5, 1, true, &BTreeSet::new())
+            .contains(&rider.handle)
     );
     let mut deceased = SyncTree::empty(&PLAYER_TREE);
     deceased.nodes[9] = Some(ped_health(Some(200), 0, 0));

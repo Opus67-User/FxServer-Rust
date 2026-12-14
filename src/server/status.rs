@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get},
 };
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -22,6 +23,15 @@ use crate::{
     config::{SharedStartupState, StartupState},
     hash::rage_hash,
 };
+
+#[derive(Serialize)]
+struct PlayerStatus<'a> {
+    endpoint: &'static str,
+    id: u16,
+    identifiers: &'a [String],
+    name: &'a str,
+    ping: i32,
+}
 
 #[derive(Clone)]
 struct StatusRoutes {
@@ -229,23 +239,34 @@ impl StatusResponses {
                         })
                         .is_some_and(|(_, token)| state.authorizes_players_view(&token));
                 drop(state);
-                let players = if authenticated {
-                    live.sessions
-                        .player_status()
-                        .into_iter()
-                        .map(|(id, name, identifier, ping)| {
-                            json!({ "id": id, "name": name, "identifiers": [identifier],
-                                "endpoint": "127.0.0.1", "ping": ping })
-                        })
-                        .collect::<Vec<_>>()
+                let mut bytes = Vec::new();
+                let mut serializer = serde_json::Serializer::new(&mut bytes);
+                if authenticated {
+                    let players = live.sessions.player_status();
+                    serializer.collect_seq(players.iter().map(|(id, name, identifier, ping)| {
+                        PlayerStatus {
+                            endpoint: "127.0.0.1",
+                            id: *id,
+                            identifiers: std::slice::from_ref(identifier),
+                            name,
+                            ping: *ping,
+                        }
+                    }))
                 } else {
-                    vec![
-                        json!({ "id": 0, "name": "Player", "identifiers": [],
-                        "endpoint": "127.0.0.1", "ping": 0 });
-                        live.sessions.connected_count()
-                    ]
-                };
-                Bytes::from(json!(players).to_string())
+                    let anonymous = PlayerStatus {
+                        endpoint: "127.0.0.1",
+                        id: 0,
+                        identifiers: &[],
+                        name: "Player",
+                        ping: 0,
+                    };
+                    serializer.collect_seq(std::iter::repeat_n(
+                        &anonymous,
+                        live.sessions.connected_count(),
+                    ))
+                }
+                .expect("player status serializes to JSON");
+                Bytes::from(bytes)
             },
         )
     }

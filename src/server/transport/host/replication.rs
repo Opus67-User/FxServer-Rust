@@ -198,11 +198,7 @@ impl GameHost {
             onesync.prune_arrays();
             let occupied = onesync.process_world(now);
             for (id, grid) in onesync.population_updates(now) {
-                if let Some((&peer, _)) = self
-                    .peers
-                    .iter()
-                    .find(|(_, state)| state.player.as_ref().is_some_and(|player| player.id == id))
-                {
+                if let Some(&peer) = self.player_peers.get(&id) {
                     let packet = message("msgWorldGrid3", &[&grid]);
                     if self
                         .host
