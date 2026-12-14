@@ -1,0 +1,145 @@
+use super::{
+    BitOutput, Bits, CREATE, EntityFlags, Health, MAX_TREE_BITS, NODE_COUNT, Node, NodeData,
+    NodeKind, PlayerSync, SyncTree, TrainState, UPDATE, VehicleAppearance, codec,
+};
+
+impl SyncTree {
+    pub(super) fn new(schema: &'static Node, payload: &[u8], extended_ids: bool) -> Option<Self> {
+        let mut tree = Self {
+            extended_ids,
+            ..Self::empty(schema)
+        };
+        tree.apply(CREATE, payload)?;
+        tree.nodes[0].as_ref().filter(|data| data.len != 0)?;
+        Some(tree)
+    }
+
+    pub(super) fn empty(schema: &'static Node) -> Self {
+        Self {
+            schema,
+            nodes: [const { None }; NODE_COUNT],
+            extended_ids: false,
+            health: Health::default(),
+            flags: EntityFlags::default(),
+            appearance: VehicleAppearance::default(),
+            player_sync: PlayerSync::default(),
+            train: TrainState::default(),
+        }
+    }
+
+    pub(super) fn apply(&mut self, mode: u8, payload: &[u8]) -> Option<u32> {
+        if payload.is_empty() {
+            return Some(0);
+        }
+        let mut reader = Bits::new(payload);
+        let additional = mode == UPDATE && reader.read(1)? != 0;
+        let mut next = self.nodes.clone();
+        let changed = self.schema.parse(
+            &mut reader,
+            mode,
+            additional,
+            codec::id_width(self.extended_ids),
+            &mut next,
+        )?;
+        if next.iter().flatten().map(|node| node.len).sum::<usize>() > MAX_TREE_BITS {
+            return None;
+        }
+        self.nodes = next;
+        Some(changed)
+    }
+
+    pub(super) fn encode(&self, mode: u8, first: bool) -> Option<Vec<u8>> {
+        self.encode_nodes(mode, first, u32::MAX)
+    }
+
+    pub(super) fn encode_nodes(&self, mode: u8, first: bool, selected: u32) -> Option<Vec<u8>> {
+        let mut writer = BitOutput::default();
+        if mode == UPDATE {
+            writer.write(1, 1);
+        }
+        let wrote = self
+            .schema
+            .emit(&mut writer, mode, first, &self.nodes, selected);
+        wrote.then_some(writer.bytes)
+    }
+}
+
+impl Node {
+    fn parse(
+        &self,
+        reader: &mut Bits<'_>,
+        mode: u8,
+        additional: bool,
+        node_length_bits: usize,
+        nodes: &mut [Option<NodeData>],
+    ) -> Option<u32> {
+        if self.modes & mode == 0 || (self.additional && !additional) {
+            return Some(0);
+        }
+        if self.gate & mode != 0 && reader.read(1)? == 0 {
+            return Some(0);
+        }
+        let mut changed = 0;
+        match self.kind {
+            NodeKind::Group(children) => {
+                for child in children {
+                    changed |= child.parse(reader, mode, additional, node_length_bits, nodes)?;
+                }
+            }
+            NodeKind::Data(index) => {
+                changed |= 1 << index;
+                let len = reader.read(node_length_bits)?;
+                let mut output = BitOutput::default();
+                for _ in 0..len {
+                    output.write(1, reader.read(1)?);
+                }
+                nodes[index] = (len != 0).then_some(NodeData {
+                    bits: output.bytes,
+                    len,
+                });
+            }
+        }
+        Some(changed)
+    }
+
+    fn emit(
+        &self,
+        output: &mut BitOutput,
+        mode: u8,
+        first: bool,
+        nodes: &[Option<NodeData>],
+        selected: u32,
+    ) -> bool {
+        if self.modes & mode == 0 || (self.additional && mode == CREATE) {
+            return false;
+        }
+        match self.kind {
+            NodeKind::Group(children) => {
+                if self.gate & mode != 0 {
+                    output.write(1, 1);
+                }
+                let mut wrote = false;
+                for child in children {
+                    wrote |= child.emit(output, mode, first, nodes, selected);
+                }
+                wrote
+            }
+            NodeKind::Data(index) => {
+                let data = nodes[index]
+                    .as_ref()
+                    .filter(|_| (!first || self.additional) && selected & (1 << index) != 0);
+                if self.gate & mode != 0 {
+                    output.write(1, usize::from(data.is_some()));
+                }
+                let Some(data) = data else {
+                    return false;
+                };
+                let mut reader = Bits::new(&data.bits);
+                for _ in 0..data.len {
+                    output.write(1, reader.read(1).unwrap_or_default());
+                }
+                true
+            }
+        }
+    }
+}

@@ -1,0 +1,384 @@
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use tokio::sync::mpsc;
+
+use crate::{
+    config::{ConsoleInput, ServerConfig, StartupState},
+    scripting::{ResourceState, administration::CommandRequest, managed, scheduler},
+    server::{
+        IncomingEvent, PlayerDrop, PlayerSnapshot, ScriptWorld, ServerEvent, WorldEvent,
+        registration::notices,
+    },
+};
+
+use super::ScriptRuntime;
+
+const TICK: Duration = Duration::from_millis(15);
+
+impl ScriptRuntime {
+    fn nucleus_connected(&self, host: &str) {
+        {
+            let mut state = StartupState::write(&self.state);
+            if state.convar(b"web_baseUrl").is_none() {
+                state.set_convar(b"web_baseUrl", host.as_bytes());
+            }
+        }
+        let url = format!("https://{host}/");
+        crate::structured_trace::nucleus_connected(&url);
+        if let Err(error) = self
+            .registry
+            .events
+            .trigger_resource(b"_cfx_internal:nucleusConnected", &url)
+        {
+            crate::console::error!("Could not dispatch registration event: {error:#}");
+        }
+    }
+
+    fn server_notices(&self, bytes: &[u8]) {
+        let result = notices::process(
+            bytes,
+            &self.state,
+            |name| {
+                self.registry
+                    .exact(name)
+                    .is_some_and(|resource| resource.status.state.get() == ResourceState::Started)
+            },
+            |message| self.registry.admin.server_notice(message),
+        );
+        if let Err(error) = result {
+            self.registry
+                .admin
+                .server_notice(&format!("Notice error: {error}\n"));
+        }
+    }
+
+    pub(crate) fn player_dropped(&self, notice: PlayerDrop) {
+        self.lifecycle.reset_budgets();
+        if let Some(source) = notice.source() {
+            self.registry.events.trigger_player_drop(
+                source.into(),
+                notice.reason.as_bytes(),
+                notice.resource,
+                notice.code,
+            );
+        }
+    }
+
+    pub(crate) async fn run(
+        &mut self,
+        config: &ServerConfig,
+        mut commands: mpsc::Receiver<CommandRequest>,
+        command_output: mpsc::Sender<(PlayerSnapshot, String)>,
+        client_events: &mut mpsc::Receiver<IncomingEvent>,
+        mut http_requests: mpsc::Receiver<crate::server::resource_http::Request>,
+        mut publish: impl FnMut(&Self),
+    ) -> String {
+        let mut console_open = true;
+        let mut network_open = true;
+        let mut http_open = true;
+        let metrics = crate::config::StartupState::read(&self.state)
+            .metrics
+            .clone();
+        let mut next_tick = Instant::now();
+        let mut idle_tick = next_tick + Duration::from_millis(50);
+        loop {
+            crate::watchdog::check_in();
+            if let Some(reason) = self.quit_reason.take() {
+                return reason;
+            }
+            let revision = self.lifecycle.resource_revision.get();
+            let stream_revision = self.registry.client_packages.borrow().stream_revision();
+            let status_revision = crate::config::StartupState::read(&self.state).status_revision();
+            let time = Instant::now();
+            let deadline = self
+                .lifecycle
+                .resources
+                .borrow()
+                .iter()
+                .filter_map(|resource| {
+                    let lua = resource.lua.as_ref().and_then(scheduler::next_deadline);
+                    let managed = resource
+                        .managed
+                        .borrow()
+                        .as_ref()
+                        .and_then(managed::Host::deadline);
+                    lua.into_iter().chain(managed).min()
+                })
+                .chain(
+                    (self.registry.world.is_some() && self.registry.shapes.borrow().has_shapes())
+                        .then_some(self.next_colshape_tick),
+                )
+                .chain((!self.lifecycle.notifications.borrow().is_empty()).then_some(time))
+                .chain((!self.lifecycle.pending_builds.borrow().is_empty()).then_some(time + TICK))
+                .chain(self.registry.http.pending().then_some(next_tick))
+                .chain(
+                    self.registry
+                        .resource_scans
+                        .pending()
+                        .then_some(time + TICK),
+                )
+                .chain(std::iter::once(idle_tick))
+                .chain(
+                    crate::config::StartupState::read(&self.state)
+                        .profiler
+                        .recording()
+                        .then_some(next_tick),
+                )
+                .min()
+                .map(|deadline| deadline.max(next_tick));
+            tokio::select! {
+                command = commands.recv(), if console_open => {
+                    match command {
+                        #[cfg(windows)]
+                        Some(CommandRequest::Fxdk(control)) => {
+                            self.lifecycle.reset_budgets();
+                            self.control_sdk(control);
+                            self.apply_commands(config);
+                        }
+                        Some(CommandRequest::Terminal(line)) => self.console_line(config, &line),
+                        Some(CommandRequest::Rcon(line, reply)) => {
+                            let admin = Rc::clone(&self.registry.admin);
+                            reply(admin.capture_console(|| self.console_line(config, &line)));
+                        }
+                        Some(CommandRequest::Player(player, line)) => {
+                            self.lifecycle.reset_budgets();
+                            if let Some(output) = self.registry.admin.player(&player, &line) {
+                                let _ = command_output.try_send((player, output));
+                            }
+                            self.apply_commands(config);
+                        }
+                        None => console_open = false,
+                    }
+                }
+                event = client_events.recv(), if network_open => {
+                    if let Some(event) = event {
+                        self.lifecycle.reset_budgets();
+                        match event {
+                            IncomingEvent::PlayerJoining { source, previous } => self.registry.events.trigger_joining(source, previous),
+                            IncomingEvent::PlayerDropped(notice) => self.player_dropped(notice),
+                            IncomingEvent::CardSubmission { source, data } => {
+                                if let Err(error) = self.registry.events.submit_card(source, &data) {
+                                    crate::console::error!("could not dispatch card submission: {error:#}");
+                                }
+                            }
+                            IncomingEvent::Connecting(request) => self.registry.events.trigger_connecting(request),
+                            IncomingEvent::Resource(event) => self.registry.events.trigger_network(&event),
+                            IncomingEvent::NucleusConnected(host) => self.nucleus_connected(&host),
+                            IncomingEvent::ServerNotices(bytes) => self.server_notices(&bytes),
+                            IncomingEvent::Game { name, arguments, relay } => {
+                                if relay.source.id().is_some()
+                                    && self.registry.events.trigger_game(name, &arguments)
+                                    && let Some(server) = &self.registry.server_events
+                                {
+                                    let _ = server.try_send(ServerEvent::RelayGame(relay));
+                                }
+                            }
+                        }
+                        self.apply_commands(config);
+                    } else {
+                        network_open = false;
+                    }
+                }
+                request = http_requests.recv(), if http_open => {
+                    if let Some(mut request) = request {
+                        let mut resource = self.registry.exact(&request.resource);
+                        if resource.is_none()
+                            && let Some(name) = self.registry.http.match_name(&request.resource)
+                        {
+                            request.resource = name;
+                            resource = self.registry.exact(&request.resource);
+                        }
+                        let started = resource.is_some_and(|resource| {
+                            resource.status.state.get() == ResourceState::Started
+                        });
+                        if let Err(error) = self.registry.http.start(request, &self.registry.references, started, &self.state) {
+                            crate::console::error!("Resource HTTP request could not be dispatched: {error:#}");
+                        }
+                        self.apply_commands(config);
+                    } else {
+                        http_open = false;
+                    }
+                }
+                reply = self.outbound_replies.recv() => {
+                    if let Some(reply) = reply {
+                        if let Err(error) = self.registry.outbound_http.complete(reply, &self.registry.events) {
+                            crate::console::error!("Outbound script HTTP response could not be delivered: {error:#}");
+                        }
+                        self.apply_commands(config);
+                    }
+                }
+                () = wait_for_world(self.registry.world.as_ref()) => {
+                    self.dispatch_world_events();
+                    self.apply_commands(config);
+                    tokio::task::yield_now().await;
+                }
+                () = std::future::ready(()), if self.lifecycle.resources.borrow().iter().any(|resource| resource.status.tick_requested.get()) => {
+                    let requested: Vec<_> = self.lifecycle.resources.borrow().iter()
+                        .filter(|resource| resource.status.tick_requested.replace(false))
+                        .cloned()
+                        .collect();
+                    let now = Instant::now();
+                    for resource in requested {
+                        self.lifecycle.tick_resource(&resource, now, &metrics);
+                    }
+                    self.apply_commands(config);
+                    tokio::task::yield_now().await;
+                }
+                () = wait_for_tick(deadline) => {
+                    let started = Instant::now();
+                    self.tick(&metrics);
+                    self.registry.http.poll(&self.registry.references, Instant::now());
+                    self.apply_commands(config);
+                    metrics.observe_loop(crate::metrics::Loop::Main, started.elapsed());
+                    let finished = Instant::now();
+                    next_tick = finished + TICK;
+                    idle_tick = finished + Duration::from_millis(50);
+                    tokio::task::yield_now().await;
+                }
+            }
+            if self.registry.events.dispatch_player_renames() {
+                self.apply_commands(config);
+            }
+            if self.lifecycle.resource_revision.get() != revision
+                || self.registry.client_packages.borrow().stream_revision() != stream_revision
+                || crate::config::StartupState::read(&self.state).status_revision()
+                    != status_revision
+            {
+                publish(self);
+            }
+        }
+    }
+
+    pub(super) fn dispatch_world_events(&self) {
+        let Some(world) = &self.registry.world else {
+            return;
+        };
+        self.lifecycle.reset_budgets();
+        for event in world.events() {
+            match event {
+                WorldEvent::Creating(handle) => {
+                    if world.entity_for_handle(handle).is_none() {
+                        continue;
+                    }
+                    let allowed = self
+                        .registry
+                        .events
+                        .trigger_args(b"entityCreating", [mlua::Value::Integer(i64::from(handle))])
+                        .unwrap_or(false);
+                    if world.resolve_creation(handle, allowed)
+                        && let Err(error) = self.registry.events.trigger_args(
+                            b"entityCreated",
+                            [mlua::Value::Integer(i64::from(handle))],
+                        )
+                    {
+                        crate::console::error!("could not dispatch entityCreated: {error:#}");
+                    }
+                }
+                WorldEvent::ServerCreated(handle) => {
+                    if let Err(error) = self.registry.events.trigger_args(
+                        b"serverEntityCreated",
+                        [mlua::Value::Integer(i64::from(handle))],
+                    ) {
+                        crate::console::error!("could not dispatch serverEntityCreated: {error:#}");
+                    }
+                }
+                WorldEvent::Scope {
+                    observer,
+                    player,
+                    entered,
+                } => {
+                    if let Err(error) = self
+                        .registry
+                        .events
+                        .trigger_scope(observer, player, entered)
+                    {
+                        crate::console::error!("could not dispatch player scope event: {error:#}");
+                    }
+                }
+                WorldEvent::Removed(removed) => {
+                    if let Err(error) = world.with_removed_entity(removed, |handle| {
+                        self.registry.events.trigger_args(
+                            b"entityRemoved",
+                            [mlua::Value::Integer(i64::from(handle))],
+                        )
+                    }) {
+                        crate::console::error!("could not dispatch entityRemoved: {error:#}");
+                    }
+                }
+                WorldEvent::StateBagWrite(update) => {
+                    if let Err(error) = self.registry.state_bags.write_from_client(&update) {
+                        crate::console::error!(
+                            "could not dispatch client state bag write: {error:#}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn control_sdk(&self, control: crate::server::fxdk::Control) {
+        use crate::server::fxdk::{Action, Transition};
+        let name = &control.name;
+        let mut result = Transition::default();
+        if let Some(resource) = self.registry.exact(name) {
+            let running = || resource.status.state.get() == ResourceState::Started;
+            let was_running = running();
+            if matches!(control.action, Action::Stop | Action::Restart) {
+                if let Err(error) = self.lifecycle.stop_one(name) {
+                    crate::console::error!("FxDK could not stop {name:?}: {error:#}");
+                }
+                result.stopped = was_running && !running();
+            }
+            if matches!(control.action, Action::Start | Action::Restart) {
+                let before = running();
+                if let Err(error) = self.lifecycle.start_one(name, 0) {
+                    crate::console::error!("FxDK could not start {name:?}: {error:#}");
+                }
+                result.started = !before && running();
+            }
+            result.success = match control.action {
+                Action::Load(ref path) => {
+                    resource.definition.root.canonicalize().is_ok_and(|root| {
+                        root.to_string_lossy()
+                            .trim_start_matches(r"\\?\")
+                            .eq_ignore_ascii_case(path)
+                    })
+                }
+                Action::Stop => !running(),
+                Action::Start | Action::Restart => running(),
+            };
+        }
+        let _ = control.reply.send(result);
+    }
+
+    fn console_line(&mut self, config: &ServerConfig, line: &str) {
+        self.lifecycle.reset_budgets();
+        for input in ConsoleInput::line(line) {
+            self.registry.admin.terminal(input);
+            self.apply_commands(config);
+            if self.quit_reason.is_some() {
+                break;
+            }
+        }
+    }
+}
+
+async fn wait_for_world(world: Option<&ScriptWorld>) {
+    if let Some(world) = world {
+        world.changed().await;
+    } else {
+        std::future::pending().await
+    }
+}
+
+async fn wait_for_tick(deadline: Option<Instant>) {
+    if let Some(deadline) = deadline {
+        tokio::time::sleep_until(deadline.into()).await;
+    } else {
+        std::future::pending().await
+    }
+}
