@@ -15,7 +15,7 @@ for encrypted server scripts or production readiness.
 
 ## Portable release
 
-### txAdmin on Preview 11
+### txAdmin
 
 1. Stop the dashboard and game. Replace the top-level `FXServer.exe`
    or put it in a fresh writable folder on Windows 11 x64. Double-click
@@ -45,56 +45,14 @@ registration keys on the command line.
 for a separate licensed launch without txAdmin. This mode also accepts
 `CFX_BENCH_LICENSE_KEY` and installs components in `escrowRuntime`.
 
-### Managed startup checks
+### Verification
 
-Preview 11 served the txAdmin setup page on 40120. The installed
-child was exercised directly with `+set txAdminServerMode true +exec
-server.cfg` and an in-memory test key, without an Escrow argument.
-The local profile ran eight resources including monitor. The nested
-profile CFG test used synthetic values and checked failure before
-listening. A no-key development start succeeded. Dashboard enrollment,
-authenticated panel controls and live clients were outside this test.
-
-The isolated [RoadPhone shared check](#encrypted-shared-lua) passed
-with the monitor active before and after the resource restart. Cfx rejected
-tuff-hud with the current key in both managed and standalone runs without giving a specific
-reason. Prior successful HUD checks used a different registration key.
-
-To test a licensed resource on the installed child in a temporary
-profile, pass `--txadmin-child` to the verifier, use `txRuntime` as
-the artifact directory and `txRuntime\FXServer.exe` as the binary.
-
-### Upgrading Preview 9
-
-Stop the server and replace only the top-level `FXServer.exe`. Leave
-`server.cfg`, `server.toml`, resources and `escrowRuntime` in place.
-Start `FXServer.exe --escrow` again. The launcher replaces the old
-Rust host automatically. An executed private CFG or the environment
-variable above still needs to supply a valid registration key.
-
-Preview 9 copied the static CRT launcher into the worker directory.
-CoreRT requires the shared MSVC runtime, so the worker exited before
-accepting the key. The parent reported `failed to fill whole buffer`.
-A missing-key test stopped too early to catch this failure.
-
-Preview 10 embeds a separate shared CRT Rust host. Run
-`python -B tools/check_escrow_bootstrap.py path/to/FXServer.exe`
-on Windows to test a clean download and replacement of a stale child.
-The check requires the worker's 38781 readiness message without sending
-a key. In a separate licensed upgrade test, two starts authenticated
-and served eight resources on loopback. Both preserved the edited
-hostname and reused the installed components. The second start left
-the child binary untouched. The licensed Lua checks below used the
-development executable.
-
-The Preview 8 ZIP passed a fresh install and a second launch from a path
-with spaces. Both launches authenticated, started the licensed ped with
-the base resources, stopped and restarted the ped, then exited cleanly.
-The second launch reused the downloads. The standalone setup probe also
-verified all seven archives including the OneSync client package
-`rust_blips`, 32 pending admissions and refusal of the 33rd. Debug and
-release each passed 422 tests with 67 ignored. Live client measurements
-below used the bridge before packaging.
+On Windows, txAdmin Start and Restart both authenticated with the active
+profile's private CFG and ran the isolated [RoadPhone shared Lua probe](#encrypted-shared-lua).
+This does not cover the full phone application. Use `--txadmin-child` with
+the verifier to test the installed child directly. Run
+`python -B tools/check_escrow_bootstrap.py path/to/FXServer.exe` to check worker
+startup without a key. See [earlier upgrade checks](https://github.com/Pandatean/FxServer-Rust/blob/63d34b2a2430a656f41d016026d2d321d38b86ff/docs/asset-escrow.md#managed-startup-checks).
 
 ## Build and run
 
