@@ -4,7 +4,16 @@ use anyhow::{Context, Result, ensure};
 
 use super::{Launch, dashboard_options, setup};
 
-const GAME_HOST: &[u8] = include_bytes!(concat!(env!("FXSERVER_BUNDLE"), "/escrow-host.exe"));
+const GAME_HOST: setup::BundledFile = setup::BundledFile {
+    compressed: include_bytes!(concat!(env!("OUT_DIR"), "/escrow-host.exe.zlib")),
+    size: env!("GAME_HOST_SIZE"),
+    sha256: env!("GAME_HOST_SHA256"),
+};
+const NOTICES: setup::BundledFile = setup::BundledFile {
+    compressed: include_bytes!(concat!(env!("OUT_DIR"), "/THIRD-PARTY.txt.zlib")),
+    size: env!("NOTICES_SIZE"),
+    sha256: env!("NOTICES_SHA256"),
+};
 
 fn defaults(root: &Path) -> Result<()> {
     macro_rules! bundled {
@@ -24,12 +33,15 @@ fn defaults(root: &Path) -> Result<()> {
         "LICENSE",
         "licenses/cfx-LICENSE",
         "licenses/cfx-COPYING.LIB",
-        "THIRD-PARTY.txt",
         "resources/[local]/example/fxmanifest.lua",
         "resources/[local]/example/server.lua",
         "system_resources/monitor/fxmanifest.lua",
         "system_resources/monitor/server.lua",
     );
+    let notices = root.join("THIRD-PARTY.txt");
+    if !notices.try_exists()? {
+        setup::install(&notices, &NOTICES.decode()?).context("Cannot install THIRD-PARTY.txt")?;
+    }
     Ok(())
 }
 
@@ -50,7 +62,7 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
     crate::console::info!("FxServer-Rust | {}", root.display());
     defaults(root)?;
     if let Some(options) = dashboard {
-        setup::dashboard(root, GAME_HOST, options.port, options.use_cfx)?;
+        setup::dashboard(root, &GAME_HOST, options.port, options.use_cfx)?;
         return Ok(Launch::Dashboard);
     }
     setup::base(root)?;
@@ -61,7 +73,7 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
         return Ok(Launch::Dashboard);
     }
     if matches!(args, [flag] if flag == "--escrow") {
-        setup::escrow(root, GAME_HOST)?;
+        setup::escrow(root, &GAME_HOST)?;
         let status = Command::new(root.join("escrowRuntime/fxserver-rust.exe"))
             .current_dir(root)
             .args(["--cfx-escrow", "server.toml", "+exec", "server.cfg"])
@@ -75,6 +87,28 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_files_match_package_inputs() -> Result<()> {
+        let package = Path::new(env!("FXSERVER_BUNDLE"));
+        assert!(GAME_HOST.decode()? == std::fs::read(package.join("escrow-host.exe"))?);
+        assert!(NOTICES.decode()? == std::fs::read(package.join("THIRD-PARTY.txt"))?);
+        Ok(())
+    }
+
+    #[test]
+    fn matching_host_skips_decode() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let runtime = dir.path().join("escrowRuntime");
+        std::fs::create_dir(&runtime)?;
+        setup::escrow(dir.path(), &GAME_HOST)?;
+        let damaged = setup::BundledFile {
+            compressed: b"invalid",
+            ..GAME_HOST
+        };
+        setup::escrow(dir.path(), &damaged)
+    }
+
     #[test]
     fn repeat_setup_keeps_edits_and_replaces_missing_defaults() -> Result<()> {
         let temp = tempfile::tempdir()?;

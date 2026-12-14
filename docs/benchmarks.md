@@ -1,5 +1,22 @@
 # Benchmarks
 
+## Windows single-file size
+
+On Windows x64 with Rust 1.100.1 MSVC and the same 38781 bridge, the top-level `FXServer.exe` shrank from 34,325,504 bytes at `b5242120c` to 23,107,072 bytes (−32.7%). The shared-CRT game host still occupies 16,317,952 bytes on disk once installed. The launcher embeds it as a 6,437,178-byte zlib stream. The third-party notices take 41,947 bytes compressed.
+
+The launcher checks the installed host against the build-time SHA-256 digest. A missing or stale host triggers bounded decompression and verification before atomic replacement. Standalone play skips host extraction. The first install still downloads external components.
+
+To reproduce, [build the bridge](svadhesive.md) once and run `cargo xtask package` with a fresh destination on each revision. Measure the top-level EXE with `(Get-Item .\FXServer.exe).Length`. From the repository root, set `$package` to the new absolute destination and run the following in a fresh PowerShell session with `CFX_ESCROW_BRIDGE` set.
+
+```powershell
+python -B tools/verification/check_escrow_bootstrap.py "$package/FXServer.exe"
+$env:FXSERVER_BUNDLE = "$package/package"
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+cargo test --locked --release --bin fxserver-rust --target x86_64-pc-windows-msvc portable::
+```
+
+In a new writable directory, launch a copy of the top-level EXE with `+set txAdminPort PORT` on an available port. Check the loopback dashboard and compare `txRuntime/FXServer.exe` and `THIRD-PARTY.txt` byte for byte with `package/escrow-host.exe` and `package/THIRD-PARTY.txt`. The Escrow probe checks first launch, stale host repair and worker readiness without a registration key.
+
 ## Fresh TCP connections
 
 Windows 11 x64, i7-13700H, release builds [b534de9a](https://github.com/Pandatean/FxServer-Rust/commit/b534de9a377cf1371e751422864c24bb2c00baae) → [564cc29d](https://github.com/Pandatean/FxServer-Rust/commit/564cc29df9b69594d010103a1a9928a1cc0781fb). [Raw samples](observations/2026-12-14/tcp.json).

@@ -454,17 +454,64 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
     Ok(())
 }
 
-fn install_host(binary: &[u8], runtime: &Path, name: &str) -> Result<()> {
+#[cfg(any(test, fxserver_bundle))]
+pub(crate) struct BundledFile {
+    pub(crate) compressed: &'static [u8],
+    pub(crate) size: &'static str,
+    pub(crate) sha256: &'static str,
+}
+
+#[cfg(any(test, fxserver_bundle))]
+impl BundledFile {
+    pub(crate) fn decode(&self) -> Result<Vec<u8>> {
+        let size = self.size.parse()?;
+        let bytes = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(self.compressed, size)
+            .map_err(|_| anyhow::anyhow!("Cannot decompress bundled file"))?;
+        ensure!(
+            bytes.len() == size && hex(&Sha256::digest(&bytes)) == self.sha256,
+            "Bundled file failed integrity check"
+        );
+        Ok(bytes)
+    }
+}
+
+pub(crate) trait Host {
+    fn sha256(&self) -> String;
+    fn into_bytes(self) -> Result<Vec<u8>>;
+}
+
+impl Host for Vec<u8> {
+    fn sha256(&self) -> String {
+        hex(&Sha256::digest(self))
+    }
+
+    fn into_bytes(self) -> Result<Vec<u8>> {
+        Ok(self)
+    }
+}
+
+#[cfg(any(test, fxserver_bundle))]
+impl Host for &BundledFile {
+    fn sha256(&self) -> String {
+        self.sha256.to_owned()
+    }
+
+    fn into_bytes(self) -> Result<Vec<u8>> {
+        self.decode().context("Cannot restore game host")
+    }
+}
+
+fn install_host(host: impl Host, runtime: &Path, name: &str) -> Result<()> {
     let child = runtime.join(name);
-    if !child.try_exists()? || digest(&child)? != hex(&Sha256::digest(binary)) {
+    if !child.try_exists()? || digest(&child)? != host.sha256() {
         let mut staged = tempfile::NamedTempFile::new_in(runtime)?;
-        staged.write_all(binary)?;
+        staged.write_all(&host.into_bytes()?)?;
         staged.persist(child)?;
     }
     Ok(())
 }
 
-pub(crate) fn escrow(root: &Path, binary: &[u8]) -> Result<()> {
+pub(crate) fn escrow(root: &Path, binary: impl Host) -> Result<()> {
     let runtime = root.join("escrowRuntime");
     if !runtime.try_exists()? {
         crate::console::info!(
@@ -540,7 +587,7 @@ fn dashboard_command(root: &Path, runtime: &Path, port: u16, use_cfx: bool) -> C
     command
 }
 
-pub(crate) fn dashboard(root: &Path, binary: &[u8], port: u16, use_cfx: bool) -> Result<()> {
+pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool) -> Result<()> {
     ensure!(port > 0, "Invalid txAdmin port");
     let runtime = root.join("txRuntime");
     dashboard_base(root, &runtime)?;
@@ -632,6 +679,21 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_host_does_not_replace_an_existing_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let child = dir.path().join("host.exe");
+        fs::write(&child, b"old")?;
+        let file = BundledFile {
+            compressed: b"invalid",
+            size: "3",
+            sha256: "invalid",
+        };
+        assert!(install_host(&file, dir.path(), "host.exe").is_err());
+        assert_eq!(fs::read(child)?, b"old");
+        Ok(())
+    }
+
+    #[test]
     fn escrow_installs_and_refreshes_only_the_rust_host_in_an_existing_runtime() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
@@ -639,7 +701,7 @@ mod tests {
         fs::create_dir(&runtime)?;
         fs::write(runtime.join("components.json"), b"keep")?;
         for bytes in [b"one", b"two", b"two"] {
-            escrow(root, bytes)?;
+            escrow(root, bytes.to_vec())?;
             assert_eq!(fs::read(runtime.join("fxserver-rust.exe"))?, bytes);
             assert_eq!(fs::read(runtime.join("components.json"))?, b"keep");
             assert!(!runtime.join("FXServer.exe").exists());
