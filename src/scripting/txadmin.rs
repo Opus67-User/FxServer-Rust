@@ -113,7 +113,7 @@ impl Intercom {
         let request = self.clone();
         runtime.spawn_blocking(move || {
             if let Err(error) = request.post(path, data) {
-                eprintln!("txAdmin {path} request failed: {error}");
+                crate::console::error!("txAdmin {path} request failed: {error}");
             }
             request.pending(report).store(false, Ordering::Release);
         });

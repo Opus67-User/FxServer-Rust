@@ -1,10 +1,9 @@
-use std::{io::Write, rc::Rc};
+use std::rc::Rc;
 
 use mlua::{Function, Lua, LuaString, MultiValue, Table, Value};
 
 use super::{
     arguments::{c_string, scalar_argument, string_argument},
-    console_output::terminal_text,
     players::player_id,
 };
 use crate::scripting::{ScriptResources, administration::invalid_argument};
@@ -38,7 +37,6 @@ pub(super) fn register(
     let tostring: Function = globals.raw_get("tostring")?;
     let channel = format!("script:{resource}");
     let references = Rc::clone(&resources.references);
-    let color_console = resources.txadmin.is_some();
     globals.raw_set(
         "print",
         lua.create_function(move |_, values: MultiValue| {
@@ -56,19 +54,8 @@ pub(super) fn register(
                     admin.capture_print(&String::from_utf8_lossy(&part));
                 }
             } else {
-                {
-                    let mut stdout = std::io::stdout().lock();
-                    if color_console {
-                        stdout
-                            .write_all(&terminal_text(&parts.concat(), true))
-                            .map_err(mlua::Error::external)?;
-                    } else {
-                        for part in &parts {
-                            stdout.write_all(part).map_err(mlua::Error::external)?;
-                        }
-                    }
-                    stdout.flush().map_err(mlua::Error::external)?;
-                }
+                crate::console::write(&channel, &parts.concat(), false)
+                    .map_err(mlua::Error::external)?;
                 for part in parts {
                     admin.console.record(&references, &channel, c_string(&part));
                 }

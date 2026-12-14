@@ -226,7 +226,7 @@ impl ScriptRuntime {
                 break;
             };
             if let Err(error) = self.lifecycle.stop_one(&name) {
-                eprintln!("Couldn't stop resource {name}: {error:#}");
+                crate::console::error!("Couldn't stop resource {name}: {error:#}");
                 break;
             }
         }
@@ -250,7 +250,7 @@ impl ScriptRuntime {
             .events
             .trigger_resource(b"_cfx_internal:nucleusConnected", &url)
         {
-            eprintln!("Could not dispatch registration event: {error:#}");
+            crate::console::error!("Could not dispatch registration event: {error:#}");
         }
     }
 
@@ -378,7 +378,7 @@ impl ScriptRuntime {
                             IncomingEvent::PlayerDropped(notice) => self.player_dropped(notice),
                             IncomingEvent::CardSubmission { source, data } => {
                                 if let Err(error) = self.registry.events.submit_card(source, &data) {
-                                    eprintln!("could not dispatch card submission: {error:#}");
+                                    crate::console::error!("could not dispatch card submission: {error:#}");
                                 }
                             }
                             IncomingEvent::Connecting(request) => self.registry.events.trigger_connecting(request),
@@ -412,7 +412,7 @@ impl ScriptRuntime {
                             resource.status.state.get() == ResourceState::Started
                         });
                         if let Err(error) = self.registry.http.start(request, &self.registry.references, started, &self.state) {
-                            eprintln!("Resource HTTP request could not be dispatched: {error:#}");
+                            crate::console::error!("Resource HTTP request could not be dispatched: {error:#}");
                         }
                         self.apply_commands(config);
                     } else {
@@ -422,7 +422,7 @@ impl ScriptRuntime {
                 reply = self.outbound_replies.recv() => {
                     if let Some(reply) = reply {
                         if let Err(error) = self.registry.outbound_http.complete(reply, &self.registry.events) {
-                            eprintln!("Outbound script HTTP response could not be delivered: {error:#}");
+                            crate::console::error!("Outbound script HTTP response could not be delivered: {error:#}");
                         }
                         self.apply_commands(config);
                     }
@@ -491,7 +491,7 @@ impl ScriptRuntime {
                             [mlua::Value::Integer(i64::from(handle))],
                         )
                     {
-                        eprintln!("could not dispatch entityCreated: {error:#}");
+                        crate::console::error!("could not dispatch entityCreated: {error:#}");
                     }
                 }
                 WorldEvent::ServerCreated(handle) => {
@@ -499,7 +499,7 @@ impl ScriptRuntime {
                         b"serverEntityCreated",
                         [mlua::Value::Integer(i64::from(handle))],
                     ) {
-                        eprintln!("could not dispatch serverEntityCreated: {error:#}");
+                        crate::console::error!("could not dispatch serverEntityCreated: {error:#}");
                     }
                 }
                 WorldEvent::Scope {
@@ -512,7 +512,7 @@ impl ScriptRuntime {
                         .events
                         .trigger_scope(observer, player, entered)
                     {
-                        eprintln!("could not dispatch player scope event: {error:#}");
+                        crate::console::error!("could not dispatch player scope event: {error:#}");
                     }
                 }
                 WorldEvent::Removed(removed) => {
@@ -522,12 +522,14 @@ impl ScriptRuntime {
                             [mlua::Value::Integer(i64::from(handle))],
                         )
                     }) {
-                        eprintln!("could not dispatch entityRemoved: {error:#}");
+                        crate::console::error!("could not dispatch entityRemoved: {error:#}");
                     }
                 }
                 WorldEvent::StateBagWrite(update) => {
                     if let Err(error) = self.registry.state_bags.write_from_client(&update) {
-                        eprintln!("could not dispatch client state bag write: {error:#}");
+                        crate::console::error!(
+                            "could not dispatch client state bag write: {error:#}"
+                        );
                     }
                 }
             }
@@ -544,14 +546,14 @@ impl ScriptRuntime {
             let was_running = running();
             if matches!(control.action, Action::Stop | Action::Restart) {
                 if let Err(error) = self.lifecycle.stop_one(name) {
-                    eprintln!("FxDK could not stop {name:?}: {error:#}");
+                    crate::console::error!("FxDK could not stop {name:?}: {error:#}");
                 }
                 result.stopped = was_running && !running();
             }
             if matches!(control.action, Action::Start | Action::Restart) {
                 let before = running();
                 if let Err(error) = self.lifecycle.start_one(name, 0) {
-                    eprintln!("FxDK could not start {name:?}: {error:#}");
+                    crate::console::error!("FxDK could not start {name:?}: {error:#}");
                 }
                 result.started = !before && running();
             }
@@ -586,7 +588,7 @@ impl ScriptRuntime {
             match self.registry.admin.take_effect() {
                 Some(Effect::Resource(command)) => {
                     if let Err(error) = self.lifecycle.command(config, &command, self.configured) {
-                        eprintln!("{error:#}");
+                        crate::console::error!("{error:#}");
                     }
                 }
                 Some(Effect::Quit(reason)) => {
@@ -597,7 +599,7 @@ impl ScriptRuntime {
             }
         }
         while self.registry.admin.take_effect().is_some() {}
-        eprintln!("Console command execution limit exceeded.");
+        crate::console::error!("Console command execution limit exceeded.");
     }
 
     fn dispatch_colshape_events(&mut self, now: Instant) {
@@ -629,7 +631,7 @@ impl ScriptRuntime {
                     mlua::Value::Integer(i64::from(shape)),
                 ],
             ) {
-                eprintln!("could not dispatch colshape event: {error:#}");
+                crate::console::error!("could not dispatch colshape event: {error:#}");
             }
         }
     }
@@ -663,7 +665,7 @@ impl ScriptRuntime {
                 .profiler
                 .end_frame()
         {
-            println!("Stopped the recording");
+            crate::console::info!("Stopped the recording");
         }
         let pending: Vec<_> = self
             .lifecycle
@@ -678,12 +680,12 @@ impl ScriptRuntime {
                 Ok(BuildState::Ready) => {
                     self.lifecycle.pending_builds.borrow_mut().remove(&name);
                     if let Err(error) = self.lifecycle.start_one(&name, 0) {
-                        eprintln!("Couldn't start resource {name}: {error:#}");
+                        crate::console::error!("Couldn't start resource {name}: {error:#}");
                     }
                 }
                 Err(error) => {
                     self.lifecycle.pending_builds.borrow_mut().remove(&name);
-                    eprintln!("Couldn't start resource {name}: {error:#}");
+                    crate::console::error!("Couldn't start resource {name}: {error:#}");
                 }
             }
         }
@@ -736,7 +738,7 @@ impl ResourceLifecycle {
             Ok(success) => success,
             Err(error) => {
                 let action = if running { "start" } else { "stop" };
-                eprintln!("Couldn't {action} resource {name}: {error:#}");
+                crate::console::error!("Couldn't {action} resource {name}: {error:#}");
                 false
             }
         }
@@ -759,19 +761,22 @@ impl ResourceLifecycle {
         if let Some(tick) = tick
             && let Err(error) = tick()
         {
-            eprintln!("Node tick failed for {:?}: {error:#}", resource.name);
+            crate::console::error!("Node tick failed for {:?}: {error:#}", resource.name);
         }
         let mut events = None;
         let managed_failed = resource.managed.borrow_mut().as_mut().is_some_and(|host| {
             match host.tick() {
                 Ok(Some(log)) => {
                     for line in log.lines() {
-                        println!("[script:{}] {line}", resource.name);
+                        crate::console::managed(&resource.name, line);
                     }
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    eprintln!("Managed tick failed for {:?}: {error:#}", resource.name);
+                    crate::console::error!(
+                        "Managed tick failed for {:?}: {error:#}",
+                        resource.name
+                    );
                     return true;
                 }
             }
@@ -785,7 +790,7 @@ impl ResourceLifecycle {
                     && let Some(host) = other.managed.borrow_mut().as_mut()
                     && !host.enqueue(&batch)
                 {
-                    eprintln!("Managed event queue full for {:?}", other.name);
+                    crate::console::error!("Managed event queue full for {:?}", other.name);
                 }
             }
         }
@@ -796,9 +801,9 @@ impl ResourceLifecycle {
                 .as_mut()
                 .is_some_and(super::node::Host::exited)
         {
-            eprintln!("Resource host exited for {:?}", resource.name);
+            crate::console::error!("Resource host exited for {:?}", resource.name);
             if let Err(error) = self.stop_one(&resource.name) {
-                eprintln!("Could not stop {:?}: {error:#}", resource.name);
+                crate::console::error!("Could not stop {:?}: {error:#}", resource.name);
             }
             return;
         }
@@ -866,7 +871,7 @@ impl ResourceLifecycle {
             );
             for resource in resources {
                 if let Err(error) = self.command_resource(command, &resource, configured) {
-                    eprintln!("{error:#}");
+                    crate::console::error!("{error:#}");
                 }
             }
             return Ok(());
@@ -908,7 +913,7 @@ impl ResourceLifecycle {
 
     fn start_requested(&self, requested: &str) {
         if let Err(error) = self.start_one(requested, 0) {
-            eprintln!("Couldn't start resource {requested}: {error:#}");
+            crate::console::error!("Couldn't start resource {requested}: {error:#}");
         }
     }
 
@@ -1107,10 +1112,13 @@ impl ResourceLifecycle {
         let dependants = self.dependencies.borrow_mut().take_pending(name);
         for dependant in dependants {
             if let Err(error) = self.start_one(&dependant, depth + 1) {
-                eprintln!("Couldn't start resource {dependant}: {error:#}");
+                crate::console::error!("Couldn't start resource {dependant}: {error:#}");
             }
         }
         resource.status.set(ResourceState::Started)?;
+        if crate::console::styled() {
+            crate::console::line("resources", format_args!("Started resource {name}"), false);
+        }
         Ok(StartOutcome::Started)
     }
 
@@ -1182,6 +1190,9 @@ impl ResourceLifecycle {
             resource.status.set(ResourceState::Stopped)?;
         }
         self.registry.client_packages.borrow_mut().stop(name);
+        if crate::console::styled() {
+            crate::console::line("resources", format_args!("Stopped resource {name}"), false);
+        }
         Ok(())
     }
 
@@ -1220,13 +1231,17 @@ impl ResourceLifecycle {
         self.registry
             .events
             .trigger_empty(b"onResourceListRefresh")?;
-        println!("Refreshed resources.");
+        crate::console::info!("Refreshed resources.");
         Ok(())
     }
 
     fn notify(&self, event: &[u8], name: &str) {
         if let Err(error) = self.registry.events.trigger_resource(event, name) {
-            eprintln!("resource {name:?} could not deliver lifecycle event: {error:#}");
+            crate::console::line(
+                &format!("script:{name}"),
+                format_args!("resource {name:?} could not deliver lifecycle event: {error:#}"),
+                true,
+            );
         }
     }
 

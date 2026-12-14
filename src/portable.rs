@@ -62,6 +62,7 @@ pub(crate) fn launch(args: &[OsString]) -> Result<Launch> {
             && setting[1].eq_ignore_ascii_case("txAdminServerMode")
             && setting[2].eq_ignore_ascii_case("true")
     });
+    crate::console::init(child);
     #[cfg(fxserver_bundle)]
     {
         single::launch(&exe, args, child)

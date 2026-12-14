@@ -47,7 +47,7 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
         return Ok(Launch::Dashboard);
     }
     let port = dashboard_port(args)?;
-    println!("FxServer-Rust | {}", root.display());
+    crate::console::info!("FxServer-Rust | {}", root.display());
     defaults(root)?;
     setup::base(root)?;
     if let Some(port) = port {
@@ -55,7 +55,7 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
         return Ok(Launch::Dashboard);
     }
     if matches!(args, [flag] if flag == "--setup") {
-        println!(
+        crate::console::info!(
             "Setup complete. Start FXServer.exe for txAdmin or FXServer.exe +exec server.cfg for standalone."
         );
         return Ok(Launch::Dashboard);
