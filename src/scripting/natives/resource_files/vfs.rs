@@ -12,7 +12,7 @@ use mlua::{
 
 use super::{open_regular_file, writable_file};
 use crate::scripting::{
-    MAX_LUA_MEMORY, MAX_SOURCE_BYTES, ResourceStatus, ScriptResource, ScriptResources,
+    MAX_LUA_MEMORY, MAX_SOURCE_BYTES, ResourceStatus, ScriptResource, ScriptResources, builtin,
 };
 
 struct Handle<const DIRECTORY: bool>;
@@ -317,7 +317,14 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
         },
     )?;
     let close = lua.create_function(|_, file: AnyUserData| file.destroy())?;
-    lua.load(include_str!("vfs.lua"))
-        .set_name("Resource files")
-        .call::<()>((handle, list, open, size, read, write, MAX_LUA_MEMORY, close))
+    builtin::VFS.load(lua)?.call::<()>((
+        handle,
+        list,
+        open,
+        size,
+        read,
+        write,
+        MAX_LUA_MEMORY,
+        close,
+    ))
 }

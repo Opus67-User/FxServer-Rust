@@ -7,6 +7,7 @@ unsafe extern "C-unwind" {
 }
 
 use super::{arguments::data_metafield, convars::FloatWordBindings};
+use crate::scripting::builtin;
 
 include!(concat!(env!("OUT_DIR"), "/server_hashes.rs"));
 
@@ -628,28 +629,6 @@ struct ResultMarker;
 
 impl UserData for ResultMarker {}
 
-fn invoker_chunk(lua: &Lua) -> mlua::Result<Function> {
-    static BYTECODE: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
-    const NAME: &str = "Startup native invoker";
-    let bytes = if let Some(bytes) = BYTECODE.get() {
-        bytes
-    } else {
-        let compiler = Lua::new_with(mlua::StdLib::STRING, mlua::LuaOptions::default())?;
-        let chunk = compiler
-            .load(include_str!("invoke.lua"))
-            .set_name(NAME)
-            .into_function()?;
-        let strings: Table = compiler.globals().raw_get("string")?;
-        let dump: Function = strings.raw_get("dump")?;
-        let bytes: mlua::LuaString = dump.call(chunk)?;
-        BYTECODE.get_or_init(|| bytes.as_bytes().to_vec().into_boxed_slice())
-    };
-    lua.load(bytes.as_ref())
-        .set_mode(mlua::chunk::ChunkMode::Binary)
-        .set_name(NAME)
-        .into_function()
-}
-
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
@@ -722,7 +701,7 @@ pub(super) fn register(
             .map(|value| mlua::Value::Number(f64::from(value)))
             .collect())
     })?;
-    let citizen: Table = invoker_chunk(lua)?.call((
+    let citizen: Table = builtin::INVOKER.load(lua)?.call((
         natives,
         markers,
         data_metafield(lua)?,
