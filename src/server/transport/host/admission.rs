@@ -120,6 +120,7 @@ impl GameHost {
         } else {
             None
         };
+        self.player_peers.insert(id, peer);
         let player = state.player.insert(Player {
             id,
             identity,
@@ -322,6 +323,9 @@ impl GameHost {
         let Some(player) = state.player else {
             return;
         };
+        if self.player_peers.get(&player.id) == Some(&peer) {
+            self.player_peers.remove(&player.id);
+        }
         if self.script_events.is_some()
             && let Some(snapshot) = self.sessions.begin_transport_drop(player.id, state.address)
         {

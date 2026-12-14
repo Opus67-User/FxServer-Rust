@@ -90,9 +90,7 @@ impl Node {
                 changed |= 1 << index;
                 let len = reader.read(node_length_bits)?;
                 let mut output = BitOutput::default();
-                for _ in 0..len {
-                    output.write(1, reader.read(1)?);
-                }
+                output.copy_from(reader, len)?;
                 nodes[index] = (len != 0).then_some(NodeData {
                     bits: output.bytes,
                     len,
@@ -135,8 +133,13 @@ impl Node {
                     return false;
                 };
                 let mut reader = Bits::new(&data.bits);
-                for _ in 0..data.len {
-                    output.write(1, reader.read(1).unwrap_or_default());
+                let available = data.len.min(reader.remaining());
+                output
+                    .copy_from(&mut reader, available)
+                    .expect("bounded node length");
+                if available < data.len {
+                    output.offset += data.len - available;
+                    output.bytes.resize(output.offset.div_ceil(8), 0);
                 }
                 true
             }

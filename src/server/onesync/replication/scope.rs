@@ -81,6 +81,17 @@ impl StreamScope<'_> {
         if !self.bucket_allows(recipient, object) {
             return None;
         }
+        self.relevant_in_bucket(recipient, object, entity, position, known)
+    }
+
+    pub(super) fn relevant_in_bucket(
+        &self,
+        recipient: Recipient,
+        object: u16,
+        entity: &Entity,
+        position: Option<[f32; 3]>,
+        known: bool,
+    ) -> Option<bool> {
         if !self.settings.distance_culling
             || self.position_allows(recipient, object, position, known)
             || recipient.id == entity.owner && entity.entity_type == PLAYER_TYPE

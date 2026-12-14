@@ -155,6 +155,11 @@ end
 """
     probes = {"empty": benchmark.LuaWorkload("fire()", iterations=1000, setup=setup,
                                              finish="assert(hits == 1000)\n")}
+    probes["resourcepath"] = benchmark.LuaWorkload(
+        "(GetResourcePath(resource) == expected and 1 or 0)",
+        iterations=5000,
+        setup="local expected = assert(GetResourcePath(resource))\n",
+    )
     for label, size in (("resident", 1024), ("scan", 2048), ("mixed", 2048)):
         setup = f"""
 local keys = {{}}

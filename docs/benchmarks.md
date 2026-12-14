@@ -1,5 +1,56 @@
 # Benchmarks
 
+## Network and game ticks
+
+Windows 11 x64, i7-13700H, release builds [b1c9d90f](https://github.com/Pandatean/FxServer-Rust/commit/b1c9d90f99e6a1b57f760bd806a18bbbd8a4908a) → [28d43178](https://github.com/Pandatean/FxServer-Rust/commit/28d431785cfb2f4adf0ebf7e987d3b791580e552). [Raw samples](observations/2026-12-14/p2.json). Each cell shows median / p95 in µs, aggregated by taking the median across 11 alternating pairs after one warm-up pair.
+
+| Synthetic workload | Before | After |
+| --- | ---: | ---: |
+| OneSync frames for 96 players in 8 buckets | 1,014.2 / 1,056.7 | 332.8 / 355.2 |
+| World lock held across those frames | 1,007.5 / 1,049.2 | 280.4 / 303.2 |
+| 100 owner selections from 96 candidates | 2,472.3 / 2,566.4 | 83.2 / 94.5 |
+| Parse and re-encode a 4,093-bit node | 11.4 / 12.4 | 0.7 / 0.8 |
+| One changed key among 2,048 global keys | 127.5 / 138.3 | 0.8 / 1.0 |
+| No changed keys, same bag | 130.9 / 137.7 | <0.1 / 0.1 |
+| 192 session lookups in 1,024 slots | 136.8 / 145.8 | 7.0 / 7.2 |
+| Radius query, 96 coincident players | 0.8 / 0.9 | 0.6 / 0.7 |
+| Radius query, 1,024 scattered vehicles | 16.0 / 22.5 | 13.7 / 18.2 |
+| 64 encrypted Mumble packets on established routes | 40.8 / 43.3 | 18.9 / 19.8 |
+| Public `/players.json`, 192 entries | 260.3 / 299.6 | 12.2 / 13.1 |
+| Record a tick during a 384-resource metrics scrape | 271.3 / 329.2 | 0.1 / 0.2 |
+
+All 12 checks were stable across both builds. The frame probe counts fragment bytes and excludes socket delivery. Lock time sums the holds per round. Mumble includes packet sealing and opening with no audio forwarding. The metrics probe times one counter write 100 µs into a concurrent scrape. Zero-duration samples are below the 0.1 µs timer resolution. Median process cycles across this fixed suite fell from 1,325 to 293 million. Live server CPU usage depends on the workload.
+
+**Two-client check.** Two local FiveM 3889 clients ran [the same fixture](../tests/fixtures/onesync-state-bags) on each build with OneSync Big, extended IDs and population off. Both matched all 19 reference records covering visibility, owner changes, rejected writes and deletion. Each accepted 100/100 subsequent writes with `statebag_probe_rate 100`. Check the server log with `python -B tools/onesync/onesync_delivery.py state-soft server.log`.
+
+**Wire checks.** [Replay](../tools/onesync/onesync_replay.py) matched 540 reference records with default acknowledgements and 540 with `--arq`, covering 13- and 16-bit IDs. The two intentional `RemoveBlip` differences remained in each of four configurations. Pass the clone dictionary and repeat `--case` for `rpc_inventory`, `onesync-entity-creation`, `onesync-entity-release`, `entity-attachment-query`, `onesync-train-deletion`, `onesync-player-control` and `onesync-vehicle-access`.
+
+**Startup controls.** Across 14 warm pairs with 512 manifests and 128 Lua VMs, readiness took 403.8 → 405.7 ms (6 wins). First pairs were 835 → 459 and 399 → 678 ms in opposite launch orders. Peak working set was 84.65 → 84.64 MiB. Refresh took 54.2 → 56.2 ms. Separate 128-VM idle runs used 8.17 → 8.35 million cycles/s. The file batch took 12.0 → 13.3 ms and 32 outbound requests took 3.60 → 4.77 ms on one connection. No startup improvement was established.
+
+**Lua and HTTP controls.** All 13 Lua checksums matched across both orders. For 500 iterations, named calls took 0.652 → 0.563 ms and hashed calls took 0.715 → 0.709 ms. The combined registry probe took 15.35 → 15.93 ms. Separately, 5,000 `GetResourcePath` reads with an equality check took 1.675 → 1.668 ms. Eight keep-alive workers served 16,482 → 16,525 requests/s (p95 0.92 → 0.96 ms). With fresh TCP, eight workers served 6,864 → 5,252 requests/s (p95 1.53 → 1.61 ms) over 320 requests per round. The first extended TCP control timed out on connect. After the loopback connections cleared, 12 more rounds gave 4,349 → 5,324 requests/s at 320 requests and 6,097 → 5,773 at 1,600 (p95 1.56 → 1.54 ms). The short-run direction varied.
+
+### Reproduce P2
+
+Use the release build and control commands [below](#runtime-and-refresh) with the current tools. Run `runtime_scaling.py` with `--rounds 8` and the standard controls in both launch orders. Run the separate TCP control once and `resource_performance.py` with `--rounds 7 --cases idle registry`. The control suite uses `/dynamic.json`. The player roster probe measures serialization separately.
+
+For the tick comparison, [2e53bea5](https://github.com/Pandatean/FxServer-Rust/commit/2e53bea50d5449b589dbfd0138fec55902f29ab0) adds instrumentation to the baseline. This PowerShell example uses the updated checkout, adds the two extra tests to a temporary baseline copy and compares both builds.
+
+```powershell
+$base = Join-Path $env:TEMP "p2-$([guid]::NewGuid())"
+New-Item -ItemType Directory $base
+git archive --format=tar -o "$base/source.tar" 2e53bea
+tar -xf "$base/source.tar" -C $base
+git diff 16da1e1 28d4317 --output="$base/extra.patch" -- src/server/onesync/replication/tests.rs src/server/voice.rs
+git -C $base apply --no-index --ignore-whitespace extra.patch
+foreach ($version in 'before','after') {
+    $root = if ($version -eq 'before') { $base } else { $PWD.Path }
+    $messages = cargo test --manifest-path "$root/Cargo.toml" --release --locked --bin fxserver-rust --no-run --message-format=json
+    $binary = $messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object executable
+    Copy-Item -LiteralPath $binary.executable -Destination "$base/$version-full.exe"
+}
+python -B tools/benchmarks/network_ticks.py "$base/ticks.json" "$base/before-full.exe" "$base/after-full.exe" --rounds 11
+```
+
 ## Runtime and refresh
 
 Windows 11 x64, i7-13700H, release builds [4a3b3d12](https://github.com/Pandatean/FxServer-Rust/commit/4a3b3d12979c0f2807e271025f34c0ac6f979e60) → [89a38883](https://github.com/Pandatean/FxServer-Rust/commit/89a38883c65485c22e212f3e3a461161cd9a1d3c). [Paired samples](observations/2026-12-14/p1.json). Times are medians in ms unless noted. Startup ends at a successful loopback `/info.json`.
