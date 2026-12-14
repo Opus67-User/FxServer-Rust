@@ -1,0 +1,12 @@
+[package]
+name = "fxserver-mumble"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+aes = { version = "0.9", features = ["zeroize"] }
+prost = "0.14"
+subtle.workspace = true
+tokio = { workspace = true, features = ["io-util"] }

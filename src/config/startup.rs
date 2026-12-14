@@ -1,3 +1,5 @@
+mod parser;
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::OsString,
@@ -7,7 +9,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use serde::de::IgnoredAny;
+use parser::{license_arguments, parse_command, split_commands, tokenize};
+
+use crate::resources::{ResourceCatalog, StartupCatalog};
 
 use super::{
     ConvarMode, MAX_CLIENTS, PlayersToken, ServerConfig, SharedStartupState, StartupState,
@@ -79,10 +83,10 @@ impl StartupCommand {
                 if state.convar(name.as_bytes()).is_some() || early_convar(name) {
                     state.update_convar(name.as_bytes(), value.as_bytes(), ConvarMode::Plain);
                 } else {
-                    eprintln!("No such command {name}.");
+                    crate::console::error!("No such command {name}.");
                 }
             }
-            Self::Notice { message, .. } => eprintln!("{message}"),
+            Self::Notice { message, .. } => crate::console::error!("{message}"),
         }
         None
     }
@@ -269,7 +273,7 @@ pub(super) fn configure_with_license(
         }
     }
 
-    let files = load_files(root, &commands)?;
+    let (files, catalog) = load_files(config, root, &commands)?;
     let mut replay = Vec::new();
     let mut remaining = MAX_COMMANDS;
     expand(
@@ -322,7 +326,9 @@ pub(super) fn configure_with_license(
             .chain(&mut config.udp_endpoints)
         {
             if address.ip().is_unspecified() {
-                eprintln!("Portable preview limits wildcard endpoint {address} to loopback");
+                crate::console::error!(
+                    "Portable preview limits wildcard endpoint {address} to loopback"
+                );
                 address.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
             }
         }
@@ -335,7 +341,9 @@ pub(super) fn configure_with_license(
             .or_insert_with(|| super::OXMYSQL_HASH.into());
     }
     config.startup_commands = replay;
-    config.validate().context("invalid startup configuration")
+    config.validate().context("invalid startup configuration")?;
+    config.startup_catalog = catalog;
+    Ok(())
 }
 
 fn early_pass(
@@ -353,7 +361,7 @@ fn early_pass(
                     if let Some(file) = &files[name] {
                         blocks.push_back(&file.commands);
                     } else if !name.starts_with('@') {
-                        eprintln!("No such config file: {name}");
+                        crate::console::error!("No such config file: {name}");
                     }
                 }
                 Command::Action(StartupCommand::Set { name, value, mode }) => {
@@ -377,7 +385,7 @@ fn early_pass(
                     message,
                     early: true,
                 }) => {
-                    eprintln!("{message}");
+                    crate::console::error!("{message}");
                 }
                 _ => {}
             }
@@ -432,7 +440,11 @@ pub(crate) fn private_convar(name: &str) -> bool {
         .any(|entry| entry.eq_ignore_ascii_case(name))
 }
 
-fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
+fn load_files(
+    config: &ServerConfig,
+    root: &Path,
+    commands: &[Command],
+) -> Result<(Files, Option<Box<StartupCatalog>>)> {
     fn exec_names(commands: &[Command]) -> impl Iterator<Item = &String> {
         commands.iter().filter_map(|command| match command {
             Command::Exec(name) => Some(name),
@@ -442,6 +454,7 @@ fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
 
     let mut pending: VecDeque<_> = exec_names(commands).cloned().collect();
     let mut files = Files::new();
+    let mut catalog = None;
     let mut bytes_remaining = MAX_TOTAL_BYTES;
     while let Some(name) = pending.pop_front() {
         if files.contains_key(&name) {
@@ -451,25 +464,60 @@ fn load_files(root: &Path, commands: &[Command]) -> Result<Files> {
             files.len() < MAX_FILES,
             "too many startup configuration files"
         );
-        let file = load_file(root, &name, &mut bytes_remaining)?;
+        if name.starts_with('@') && catalog.is_none() {
+            catalog = Some(Box::new(StartupCatalog::discover(config)?));
+        }
+        let file = load_file(
+            root,
+            catalog.as_ref().map(|startup| &startup.catalog),
+            &name,
+            &mut bytes_remaining,
+        )?;
         if let Some(file) = &file {
             pending.extend(exec_names(&file.commands).cloned());
         }
         files.insert(name, file);
     }
-    Ok(files)
+    Ok((files, catalog))
 }
 
-fn load_file(root: &Path, name: &str, bytes_remaining: &mut u64) -> Result<Option<ConfigFile>> {
-    if name.is_empty() || name.starts_with('@') {
+fn load_file(
+    root: &Path,
+    catalog: Option<&ResourceCatalog>,
+    name: &str,
+    bytes_remaining: &mut u64,
+) -> Result<Option<ConfigFile>> {
+    if name.is_empty() {
         return Ok(None);
     }
-    let requested = root.join(name);
+    let (requested, boundary) = if let Some(reference) = name.strip_prefix('@') {
+        let Some((resource, file)) = reference.split_once(['/', '\\']) else {
+            return Ok(None);
+        };
+        let Some(definition) = catalog.and_then(|catalog| catalog.resource(resource)) else {
+            return Ok(None);
+        };
+        let Ok(relative) = crate::scripting::manifest::relative_path(file) else {
+            return Ok(None);
+        };
+        (definition.root.join(relative), Some(&definition.root))
+    } else {
+        (root.join(name), None)
+    };
     let path = match requested.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("cannot resolve config {name}")),
     };
+    if let Some(directory) = boundary
+        && (!path.starts_with(directory)
+            || !path.is_file()
+            || path
+                .file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case(".fxap")))
+    {
+        return Ok(None);
+    }
     ensure!(path.is_file(), "not a regular configuration file: {name}");
     let limit = MAX_FILE_BYTES.min(*bytes_remaining);
     let mut bytes = Vec::new();
@@ -554,18 +602,6 @@ fn expand<'a>(
     Ok(())
 }
 
-fn license_arguments(name: &str, args: &[&str]) -> Option<usize> {
-    let (key, count) = if ["set", "sets", "setr"]
-        .iter()
-        .any(|verb| name.eq_ignore_ascii_case(verb))
-    {
-        (*args.first()?, 2)
-    } else {
-        (name, 1)
-    };
-    (args.len() >= count && key.eq_ignore_ascii_case("sv_licenseKey")).then_some(count)
-}
-
 fn license_notice() -> StartupCommand {
     StartupCommand::Notice {
         message: "sv_licenseKey ignored: svadhesive is not active in Rust. No Cfx server license authentication, Adhesive anti-cheat or Asset Escrow verification.".into(),
@@ -573,451 +609,5 @@ fn license_notice() -> StartupCommand {
     }
 }
 
-fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Option<Command> {
-    if let Some(count) = license_arguments(name, args) {
-        return Some(Command::License(args[count - 1].to_owned().into()));
-    }
-    let lower = name.to_ascii_lowercase();
-    if let ("set", [key, url]) = (lower.as_str(), args)
-        && key.eq_ignore_ascii_case("mysql_connection_string")
-    {
-        return Some(Command::Database((*url).to_owned()));
-    }
-    if let ("set", [name, value]) = (lower.as_str(), args)
-        && name.eq_ignore_ascii_case("rcon_password")
-    {
-        return Some(Command::Action(StartupCommand::RconPassword(
-            PlayersToken::new(value),
-        )));
-    }
-    if let ("set", [name, value]) = (lower.as_str(), args)
-        && name.eq_ignore_ascii_case("sv_playersToken")
-    {
-        return Some(Command::Action(StartupCommand::PlayersToken(
-            PlayersToken::new(value),
-        )));
-    }
-    if let ("set", [name, value]) = (lower.as_str(), args)
-        && let Some(field) = crate::metrics::Credentials::field(name)
-    {
-        return Some(Command::Action(StartupCommand::PerfCredentials(
-            crate::metrics::CredentialUpdate::new(field, value),
-        )));
-    }
-    if let ("set", [name, value]) = (lower.as_str(), args)
-        && name.eq_ignore_ascii_case("sv_profileDataToken")
-    {
-        return Some(Command::Action(StartupCommand::ProfileToken(
-            PlayersToken::new(value),
-        )));
-    }
-    if let [value] = args
-        && ((matches!(lower.as_str(), "sv_master1" | "sv_master2" | "sv_master3")
-            && value.is_empty())
-            || (lower == "sv_registermulticastdns"
-                && matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "off")))
-    {
-        return Some(Command::Action(StartupCommand::Set {
-            name: lower,
-            value: (*value).to_owned(),
-            mode: ConvarMode::Plain,
-        }));
-    }
-    let (wanted, early) = match lower.as_str() {
-        "set" | "setr" | "sets" => (2, true),
-        "exec" => (1, true),
-        "endpoint_add_tcp" | "endpoint_add_udp" => (1, false),
-        command if let Some(count) = ResourceCommand::argument_count(command) => (count, false),
-        _ => {
-            if private_convar(name) {
-                return None;
-            }
-            return Some(Command::Action(match args {
-                [_] => StartupCommand::Assign(ConsoleInput::from_args(name, args, raw)),
-                _ => StartupCommand::Console(ConsoleInput::from_args(name, args, raw)),
-            }));
-        }
-    };
-    if args.len() != wanted {
-        return Some(Command::Action(StartupCommand::Notice {
-            message: format!(
-                "Argument count mismatch (passed {}, wanted {wanted})",
-                args.len()
-            ),
-            early,
-        }));
-    }
-    let action = match lower.as_str() {
-        "exec" => return Some(Command::Exec(args[0].to_owned())),
-        "endpoint_add_tcp" | "endpoint_add_udp" => StartupCommand::Endpoint {
-            tcp: lower == "endpoint_add_tcp",
-            address: args[0].to_owned(),
-        },
-        command if ResourceCommand::argument_count(command).is_some() => {
-            StartupCommand::Console(ConsoleInput::from_args(name, args, raw))
-        }
-        _ if private_convar(args[0]) || args[0].contains('\0') => return None,
-        _ => StartupCommand::Set {
-            name: args[0].to_owned(),
-            value: args[1].to_owned(),
-            mode: match lower.as_str() {
-                "sets" => ConvarMode::ServerInfo,
-                "setr" => ConvarMode::Replicated,
-                _ => ConvarMode::Plain,
-            },
-        },
-    };
-    Some(Command::Action(action))
-}
-
-fn json_prefix(text: &str) -> Option<usize> {
-    if !text.starts_with(['[', '{']) {
-        return None;
-    }
-    let mut values = serde_json::Deserializer::from_str(text).into_iter::<IgnoredAny>();
-    values.next()?.ok()?;
-    Some(values.byte_offset())
-}
-
-fn split_commands(mut line: &str) -> Vec<&str> {
-    let mut commands = Vec::new();
-    while !line.is_empty() {
-        let mut quoted = false;
-        let mut end = 0;
-        while let Some(&next) = line.as_bytes().get(end) {
-            if !quoted
-                && matches!(next, b'[' | b'{')
-                && (end == 0 || line.as_bytes()[end - 1] <= b' ')
-                && let Some(length) = json_prefix(&line[end..])
-            {
-                end += length;
-                continue;
-            }
-            if next == b'"' {
-                quoted = !quoted;
-            } else if next == b';' && !quoted {
-                break;
-            }
-            end += 1;
-        }
-        commands.push(&line[..end]);
-        line = line.get(end + 1..).unwrap_or_default();
-    }
-    commands
-}
-
-fn tokenize(mut command: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    loop {
-        command = command.trim_start_matches(|c| c <= ' ');
-        if command.is_empty() || command.starts_with("//") || command.starts_with('#') {
-            return args;
-        }
-        if let Some(comment) = command.strip_prefix("/*") {
-            let Some((_, rest)) = comment.split_once("*/") else {
-                return args;
-            };
-            command = rest;
-            continue;
-        }
-        if let Some(quoted) = command.strip_prefix('"') {
-            let (argument, rest) = quoted_argument(quoted);
-            args.push(argument);
-            command = rest;
-        } else {
-            let end = json_prefix(command).unwrap_or_else(|| {
-                command
-                    .find(|c| c <= ' ' || c == '"')
-                    .unwrap_or(command.len())
-            });
-            args.push(command[..end].to_owned());
-            command = &command[end..];
-        }
-    }
-}
-
-fn quoted_argument(mut text: &str) -> (String, &str) {
-    let mut value = String::new();
-    while let Some((part, rest)) = text.split_once('"') {
-        if let Some(unescaped) = part.strip_suffix('\\') {
-            value.push_str(unescaped);
-            value.push('"');
-            text = rest;
-        } else {
-            value.push_str(part);
-            return (value, rest);
-        }
-    }
-    value.push_str(text);
-    (value, "")
-}
-
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use super::*;
-
-    #[test]
-    fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let path = root.path();
-        fs::write(path.join("node.exe"), "")?;
-        fs::write(
-            path.join("server.cfg"),
-            "endpoint_add_tcp 0.0.0.0:30120\nendpoint_add_udp 0.0.0.0:30120\nsv_filterRequestControl 2\nexec sql.cfg\n",
-        )?;
-        fs::write(
-            path.join("sql.cfg"),
-            "set mysql_connection_string \"mysql://user:private_test@localhost/schema\"\n",
-        )?;
-        for mode in ["on", "legacy", "off"] {
-            let mut config = ServerConfig::default();
-            config.portable_profile(path, true, true);
-            configure(
-                &mut config,
-                &["+set", "onesync", mode, "+exec", "server.cfg"].map(OsString::from),
-                path,
-            )?;
-            assert_eq!(config.local_onesync, mode != "off");
-            assert_eq!(config.startup_convars()["onesync"], mode);
-            assert!(config.tcp_endpoints[0].ip().is_loopback());
-            assert!(config.udp_endpoints[0].ip().is_loopback());
-            assert!(config.local_oxmysql);
-            assert_eq!(config.json_decode_bytes["es_extended"], 1_300_000);
-            assert_eq!(
-                config.node_module_sha256["oxmysql"],
-                crate::config::OXMYSQL_HASH
-            );
-            assert!(!format!("{config:?}").contains("private_test"));
-            let state = StartupState::new(&config);
-            for command in &config.startup_commands {
-                assert!(command.apply(&state).is_none());
-            }
-            let state = StartupState::read(&state);
-            assert_eq!(state.text_convar("sv_filterRequestControl"), "2");
-            assert!(state.convar(b"mysql_connection_string").is_none());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn portable_toml_keeps_user_defaults_and_honours_explicit_cfg_overrides() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let root = directory.path();
-        let executable = root.join("custom-node.exe");
-        fs::write(&executable, [])?;
-        let mut config = ServerConfig {
-            local_game: true,
-            local_voice: false,
-            local_onesync: true,
-            local_onesync_population: false,
-            onesync_dictionary: Some(root.join("dict.bin")),
-            node_executable: Some(executable.clone()),
-            ..Default::default()
-        };
-        config
-            .json_decode_bytes
-            .insert("es_extended".into(), 1_300_000);
-        config.portable_profile(root, false, false);
-        configure(
-            &mut config,
-            &["+set", "sv_hostname", "Local"].map(OsString::from),
-            root,
-        )?;
-        assert!(!config.local_voice);
-        assert!(config.local_onesync);
-        assert!(!config.local_onesync_population);
-        assert_eq!(config.node_executable, Some(executable));
-        assert_eq!(config.json_decode_bytes["es_extended"], 1_300_000);
-        assert!(config.start_resources.is_empty());
-        fs::write(
-            root.join("server.cfg"),
-            concat!(
-                "sv_master1 \"\"\nsv_registerMulticastDns false\nsv_maxclients 64\n",
-                "onesync on\nset onesync_population true\nset mysql_connection_string \"private-dsn\"\n"
-            ),
-        )?;
-        configure(
-            &mut config,
-            &["+exec", "server.cfg"].map(OsString::from),
-            root,
-        )?;
-        assert_eq!(config.max_clients(), 64);
-        assert!(config.local_onesync_big && config.local_onesync_extended_ids);
-        assert!(config.local_onesync_population && config.local_oxmysql);
-        assert_eq!(
-            config.node_module_sha256["oxmysql"],
-            crate::config::OXMYSQL_HASH
-        );
-        assert_eq!(config.convars["sv_master1"], "");
-        assert_eq!(config.convars["sv_registermulticastdns"], "false");
-        assert!(!format!("{config:?}").contains("private-dsn"));
-        Ok(())
-    }
-
-    #[test]
-    fn escrow_uses_only_the_last_private_cfg_license_without_replay() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        fs::write(
-            root.path().join("server.cfg"),
-            "sets SV_LICENSEKEY ignored_private_fixture\nexec inner.cfg\n",
-        )?;
-        fs::write(
-            root.path().join("inner.cfg"),
-            "sv_licenseKey \"last_private_fixture\"\nset sample ok\n",
-        )?;
-        let mut config = ServerConfig::default();
-        let mut key = zeroize::Zeroizing::new(String::new());
-        configure_with_license(
-            &mut config,
-            &["+exec", "server.cfg"].map(OsString::from),
-            root.path(),
-            Some(&mut key),
-        )?;
-        assert_eq!(key.as_str(), "last_private_fixture");
-        assert!(!format!("{config:?}").contains("private_fixture"));
-        assert!(!config.startup_convars().contains_key("sv_licensekey"));
-        for args in [
-            vec!["+set", "SV_LICENSEKEY", "+private_fixture"],
-            vec!["+sv_licenseKey", "private_fixture"],
-        ] {
-            let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
-            let error = configure_with_license(&mut config, &args, root.path(), Some(&mut key))
-                .expect_err("credentials in process arguments should be rejected");
-            assert!(!format!("{error:#}").contains("private_fixture"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn license_settings_warn_without_replaying_secrets() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        fs::write(
-            root.path().join("server.cfg"),
-            "set sv_licenseKey private_fixture",
-        )?;
-        for args in [
-            vec!["+exec", "server.cfg"],
-            vec!["+set", "SV_LICENSEKEY", "+private_fixture"],
-            vec!["+sv_licenseKey", "private_fixture"],
-        ] {
-            let mut config = ServerConfig::default();
-            let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
-            configure(&mut config, &args, root.path())?;
-            assert!(!format!("{config:?}").contains("private_fixture"));
-            assert!(matches!(
-                config.startup_commands.as_slice(),
-                [StartupCommand::Notice { message, early: false }] if message.contains("svadhesive")
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn resolves_cli_sets_before_cfg_and_ignores_private_convars() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        fs::write(
-            root.path().join("server.cfg"),
-            "set value cfg\nsets rcon_password should_not_be_exposed\nsv_licenseKey should_not_be_exposed\n",
-        )?;
-        let mut config = ServerConfig::default();
-        let arguments = [
-            "+exec",
-            "server.cfg",
-            "+set",
-            "value",
-            "cli",
-            "+set",
-            "Steam_webApiKey",
-            "+should_not_be_exposed",
-        ]
-        .map(OsString::from);
-        configure(&mut config, &arguments, root.path())?;
-        assert!(!format!("{config:?}").contains("should_not_be_exposed"));
-        let state = StartupState::new(&config);
-        assert_eq!(StartupState::read(&state).text_convar("value"), "cfg");
-        for command in &config.startup_commands {
-            assert!(command.apply(&state).is_none());
-        }
-        let state = StartupState::read(&state);
-        for name in ["rcon_password", "sv_licenseKey", "steam_webApiKey"] {
-            assert!(state.convar(name.as_bytes()).is_none());
-            assert!(!state.server_info().contains_key(name));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_cyclic_exec_without_starting_resources() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        fs::write(root.path().join("a.cfg"), "ensure probe\nexec b.cfg")?;
-        fs::write(root.path().join("b.cfg"), "exec ./a.cfg")?;
-        let mut config = ServerConfig::default();
-        let args = ["+exec", "a.cfg"].map(OsString::from);
-        let error = configure(&mut config, &args, root.path()).unwrap_err();
-        assert!(error.to_string().contains("cyclic exec"));
-        assert!(config.startup_commands.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn loads_cli_only_without_requiring_toml() -> Result<()> {
-        let arguments = [
-            "+set",
-            "sv_hostname",
-            "CLI server",
-            "+set",
-            "sv_maxclients",
-            "8",
-            "+set",
-            "resources_useSystemChat",
-            "0",
-        ]
-        .map(OsString::from);
-        let config = ServerConfig::load_args(&arguments, None)?;
-        assert!(config.server_root.is_absolute());
-        assert_eq!(config.resources_dir, config.server_root.join("resources"));
-        assert_eq!(config.max_clients(), 8);
-        assert!(!config.use_system_chat());
-        assert_eq!(config.startup_convars()["sv_hostname"], "CLI server");
-        Ok(())
-    }
-
-    #[test]
-    fn txadmin_child_hides_monitor_credentials() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let mut config = ServerConfig::default();
-        let args = [
-            "+set",
-            "sv_allowlistInstructions",
-            "",
-            "+sets",
-            "txAdmin-version",
-            "8.1.2",
-            "+set",
-            "txAdmin-luaComHost",
-            "127.0.0.1:40120",
-            "+set",
-            "txAdmin-luaComToken",
-            "test-token",
-            "+set",
-            "txAdminServerMode",
-            "true",
-        ]
-        .map(OsString::from);
-        configure(&mut config, &args, root.path())?;
-        let vars = config.startup_convars();
-        assert_eq!(vars["txadminservermode"], "true");
-        assert_eq!(vars["sv_allowlistinstructions"], "");
-        assert!(matches!(
-            config.startup_commands.as_slice(),
-            [StartupCommand::Set { name, value, .. }]
-                if name.eq_ignore_ascii_case("txadmin-version") && value == "8.1.2"
-        ));
-        assert!(!vars.contains_key("txadmin-luacomtoken"));
-        assert!(config.txadmin.is_some());
-        assert!(!format!("{config:?}").contains("test-token"));
-        Ok(())
-    }
-}
+mod tests;

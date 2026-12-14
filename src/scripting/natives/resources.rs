@@ -11,7 +11,7 @@ use crate::{
     scripting::{ResourceState, ScriptResources},
 };
 
-use super::arguments::{c_string, scalar_argument, string_argument};
+use super::arguments::{c_string, required_string, scalar_argument, string_argument};
 
 pub(super) const START_RESOURCE: i64 = 0x29b4_40dc;
 pub(super) const STOP_RESOURCE: i64 = 0x2178_3161;
@@ -27,9 +27,7 @@ pub(super) fn register_lifecycle(
         let owner = resource.to_owned();
         let lifecycle = resources.lifecycle.borrow().clone();
         let raw = lua.create_function(move |_, input: Option<LuaString>| {
-            let input = input.ok_or_else(|| {
-                mlua::Error::runtime(format!("native {hash:016x}: Argument at index 0 was null."))
-            })?;
+            let input = required_string(input, hash, 0)?;
             let bytes = input.as_bytes();
             let success = std::str::from_utf8(c_string(&bytes))
                 .ok()
@@ -147,8 +145,10 @@ pub(super) fn register_schedule_tick(
         if let Ok(name) = std::str::from_utf8(c_string(&name.as_bytes()))
             && let Some((_, resource)) = resources.find(name)
             && resource.status.state.get() != ResourceState::Stopped
+            && !resource.status.tick_requested.replace(true)
+            && let Some(registration) = resource.status.registration.borrow().as_ref()
         {
-            resource.status.tick_requested.set(true);
+            registration.request();
         }
         Ok(())
     })?;

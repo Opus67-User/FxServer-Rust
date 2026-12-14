@@ -1,4 +1,4 @@
-use mlua::{Function, Lua, Table, Value, ffi};
+use mlua::{Error, Function, Lua, LuaString, Table, Value, ffi};
 
 unsafe extern "C-unwind" {
     fn fxserver_new_string_getter(state: *mut ffi::lua_State) -> std::ffi::c_int;
@@ -36,6 +36,27 @@ end
         .set_name(name)
         .call(())
     })
+}
+
+pub(super) fn null_argument_message(hash: i64, index: usize) -> String {
+    format!("native {hash:016x}: Argument at index {index} was null.")
+}
+
+pub(super) fn required_string(
+    value: Option<LuaString>,
+    hash: i64,
+    index: usize,
+) -> mlua::Result<LuaString> {
+    value.ok_or_else(|| Error::runtime(null_argument_message(hash, index)))
+}
+
+pub(super) fn convert_string(
+    convert: &Function,
+    value: Value,
+    hash: u32,
+    index: usize,
+) -> mlua::Result<LuaString> {
+    required_string(convert.call(value)?, i64::from(hash), index)
 }
 
 pub(super) fn c_string(bytes: &[u8]) -> &[u8] {

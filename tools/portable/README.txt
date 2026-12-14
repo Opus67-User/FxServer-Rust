@@ -23,8 +23,8 @@ ESCROW.CMD
   variable. Keep your key private. Double-click escrow.cmd.
   First launch downloads the official 38781 archive, verifies SHA-256 and
   installs the DLLs and data in escrowRuntime. The game and worker run on
-  Rust. Use a signed FiveM client on loopback. Protected server and shared
-  scripts are unsupported. This launcher runs separately from txAdmin.
+  Rust. Use a signed FiveM client on loopback. Trusted Lua resources require
+  escrow_lua_resources in TOML. This launcher runs separately from txAdmin.
   https://github.com/Pandatean/FxServer-Rust/blob/main/docs/asset-escrow.md
 
 TXADMIN.CMD
@@ -57,7 +57,7 @@ EXTERNAL SERVER DATA
   For Ox Core 1.5.14 use MariaDB 11.4+ with the original install.sql,
   OxMySQL 2.14.4 and ox_lib 3.36.4. Use only a disposable local schema.
   Ox Core uses a shared LAN development identity. Use one client at a time.
-  See docs/ox-core.md and docs/txadmin.md on GitHub for setup and limits.
+  See docs/local-mysql.md and docs/txadmin.md on GitHub for setup and limits.
 
 SCOPE
   Local development only. No public listing or remote players. The panel

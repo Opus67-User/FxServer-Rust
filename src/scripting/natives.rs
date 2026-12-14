@@ -15,7 +15,7 @@ pub(super) mod http;
 mod invoke;
 pub(super) mod kvp;
 pub(super) mod outbound_http;
-mod passwords;
+pub(super) mod passwords;
 mod player_rpc;
 pub(super) mod players;
 mod profiler;
@@ -197,7 +197,7 @@ mod tests {
                 let name = fields.next().context("missing native name")?;
                 let hash = fields.next().context("missing native hash")?;
                 if super::supports_hash(u64::from_str_radix(hash.trim_start_matches("0x"), 16)?) {
-                    hash_bindings.insert(name.to_owned());
+                    hash_bindings.insert(name);
                 }
                 let exported_aliases = fields.next().context("missing native alias field")?;
                 aliases.extend(
@@ -209,41 +209,22 @@ mod tests {
                 Ok(name)
             })
             .collect::<Result<BTreeSet<_>>>()?;
-        let bindings = |document: &str, marker: &str| -> Result<BTreeSet<String>> {
-            let mut checklist = document.lines();
-            ensure!(
-                checklist.any(|line| line == "## Native-by-native checklist"),
-                "native checklist section is missing"
-            );
-            let mut names = BTreeSet::new();
-            for name in checklist
-                .take_while(|line| *line != "### Lua aliases")
-                .filter_map(|line| {
-                    line.strip_prefix(marker)?
-                        .strip_prefix('`')?
-                        .strip_suffix('`')
-                })
-            {
-                ensure!(names.insert(name.to_owned()), "duplicate native: {name}");
-            }
-            Ok(names)
-        };
-        let checked = bindings(include_str!("../../DONE.md"), "- [x] ")?;
-        let pending = bindings(include_str!("../../TODO.md"), "- [ ] ")?;
+        let mut pending = BTreeSet::new();
+        let mut roadmap = include_str!("../../TODO.md").lines();
         ensure!(
-            checked.is_disjoint(&pending),
-            "native listed in TODO and DONE"
+            roadmap.any(|line| line == "## Missing Lua natives"),
+            "missing native checklist"
         );
-        let listed = checked
-            .union(&pending)
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>();
-        ensure!(
-            listed == inventory,
-            "missing inventory names: {:?}; unknown names: {:?}",
-            inventory.difference(&listed).collect::<Vec<_>>(),
-            listed.difference(&inventory).collect::<Vec<_>>()
-        );
+        for line in roadmap
+            .take_while(|line| !line.starts_with("## "))
+            .filter(|line| !line.is_empty())
+        {
+            let name = line
+                .strip_prefix("- [ ] `")
+                .and_then(|name| name.strip_suffix('`'))
+                .with_context(|| format!("invalid native checklist entry: {line}"))?;
+            ensure!(pending.insert(name), "duplicate pending native: {name}");
+        }
 
         let directory = tempfile::tempdir()?;
         let resources = directory.path().join("resources");
@@ -268,16 +249,20 @@ mod tests {
             .test_lua()
             .globals();
         let mut registered = BTreeSet::new();
-        for name in inventory {
+        for &name in &inventory {
             if matches!(globals.get::<Value>(name)?, Value::Function(_)) {
-                registered.insert(name.to_owned());
+                registered.insert(name);
             }
         }
+        let missing = inventory
+            .difference(&registered)
+            .copied()
+            .collect::<BTreeSet<_>>();
         ensure!(
-            checked == registered,
-            "checked but missing startup functions: {:?}\nregistered but unchecked startup functions: {:?}",
-            checked.difference(&registered).collect::<Vec<_>>(),
-            registered.difference(&checked).collect::<Vec<_>>()
+            pending == missing,
+            "missing from TODO: {:?}, no longer pending or unknown: {:?}",
+            missing.difference(&pending).collect::<Vec<_>>(),
+            pending.difference(&missing).collect::<Vec<_>>()
         );
         ensure!(
             registered == hash_bindings,

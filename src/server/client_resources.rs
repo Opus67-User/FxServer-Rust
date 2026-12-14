@@ -68,7 +68,15 @@ fn archive<const N: usize>(files: [(&str, &[u8]); N]) -> (Bytes, String) {
 }
 
 fn package<K: AsRef<str>, V: AsRef<[u8]>>(files: BTreeMap<K, V>) -> (Bytes, String) {
-    let archive = rpf2(files);
+    let mut archive = rpf2_header(
+        files
+            .iter()
+            .map(|(name, data)| (name.as_ref(), data.as_ref().len())),
+    );
+    for contents in files.into_values() {
+        archive.extend_from_slice(contents.as_ref());
+        archive.resize(archive.len().next_multiple_of(SECTOR_SIZE), 0);
+    }
     let hash = sha1_hex(&archive);
     (Bytes::from(archive), hash)
 }
@@ -240,13 +248,12 @@ fn lay_out_entries<'a>(entries: &mut Vec<ArchiveEntry<'a>>, names: &mut Vec<u8>,
     }
 }
 
-fn rpf2<K: AsRef<str>, V: AsRef<[u8]>>(files: BTreeMap<K, V>) -> Vec<u8> {
+fn rpf2_header<'a>(files: impl Iterator<Item = (&'a str, usize)>) -> Vec<u8> {
     let mut directory = BTreeMap::new();
     let mut offset = 0;
-    for (name, contents) in &files {
-        let contents = contents.as_ref();
-        insert_file(&mut directory, name.as_ref(), contents.len(), offset);
-        offset += contents.len().next_multiple_of(SECTOR_SIZE);
+    for (name, size) in files {
+        insert_file(&mut directory, name, size, offset);
+        offset += size.next_multiple_of(SECTOR_SIZE);
     }
     let root = ArchiveNode::Directory(directory);
     let mut entries = vec![ArchiveEntry::new("/", &root)];
@@ -281,10 +288,6 @@ fn rpf2<K: AsRef<str>, V: AsRef<[u8]>>(files: BTreeMap<K, V>) -> Vec<u8> {
     }
     archive.extend_from_slice(&names);
     archive.resize(files_offset, 0);
-    for contents in files.into_values() {
-        archive.extend_from_slice(contents.as_ref());
-        archive.resize(archive.len().next_multiple_of(SECTOR_SIZE), 0);
-    }
     archive
 }
 

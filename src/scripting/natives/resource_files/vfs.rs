@@ -12,7 +12,7 @@ use mlua::{
 
 use super::{open_regular_file, writable_file};
 use crate::scripting::{
-    MAX_LUA_MEMORY, MAX_SOURCE_BYTES, ResourceStatus, ScriptResource, ScriptResources,
+    MAX_LUA_MEMORY, MAX_SOURCE_BYTES, ResourceStatus, ScriptResource, ScriptResources, builtin,
 };
 
 struct Handle<const DIRECTORY: bool>;
@@ -70,8 +70,8 @@ impl MountedFile {
     }
 
     fn open_read(&self, resources: &ScriptResources) -> Option<File> {
-        let file = open_regular_file(&self.path(resources)?)?;
-        (file.metadata().ok()?.len() <= MAX_LUA_MEMORY as u64).then_some(file)
+        let (file, _) = open_regular_file(&self.path(resources)?)?;
+        Some(file)
     }
 
     fn write(
@@ -210,10 +210,7 @@ fn open_file(
     if !path.starts_with(root) || path.file_name()?.eq_ignore_ascii_case(".fxap") {
         return None;
     }
-    let file = open_regular_file(&path)?;
-    if file.metadata().ok()?.len() > MAX_LUA_MEMORY as u64 {
-        return None;
-    }
+    let _file = open_regular_file(&path)?;
     if writable && !resources.open_writers.borrow_mut().insert(path.clone()) {
         return None;
     }
@@ -317,7 +314,14 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
         },
     )?;
     let close = lua.create_function(|_, file: AnyUserData| file.destroy())?;
-    lua.load(include_str!("vfs.lua"))
-        .set_name("Resource files")
-        .call::<()>((handle, list, open, size, read, write, MAX_LUA_MEMORY, close))
+    builtin::VFS.load(lua)?.call::<()>((
+        handle,
+        list,
+        open,
+        size,
+        read,
+        write,
+        MAX_LUA_MEMORY,
+        close,
+    ))
 }

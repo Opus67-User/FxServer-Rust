@@ -54,8 +54,13 @@ impl Media {
         self.audio_bytes <= (MAX_BANDWIDTH / 8) as usize
     }
 
-    pub(super) fn use_tunnel(&mut self) {
-        self.route = None;
+    pub(super) fn take_route(&mut self) -> Option<SocketAddr> {
+        self.route.take().map(|route| route.remote)
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire_route(&mut self) {
+        self.route.as_mut().unwrap().last_received -= UDP_TIMEOUT;
     }
 
     fn send(&mut self, payload: &[u8]) -> bool {
@@ -88,27 +93,18 @@ impl Voice {
             return false;
         }
         let mut state = self.state();
-        let bound = state.players.iter().find_map(|(&id, member)| {
-            member
-                .media
-                .route
-                .as_ref()
-                .filter(|route| route.remote == remote)
-                .map(|_| id)
-        });
-        for (&player, member) in &mut state.players {
+        let bound = state.udp_routes.get(&remote).copied();
+        let candidates = bound.map_or(u16::MIN..=u16::MAX, |id| id..=id);
+        for (&player, member) in state.players.range_mut(candidates) {
             let media = &mut member.media;
             if media.ip != ip || member.identity.id().is_none() {
                 continue;
             }
-            if let Some(id) = bound {
-                if player != id {
-                    continue;
-                }
-            } else if media
-                .route
-                .as_ref()
-                .is_some_and(|route| route.last_received.elapsed() <= UDP_TIMEOUT)
+            if bound.is_none()
+                && media
+                    .route
+                    .as_ref()
+                    .is_some_and(|route| route.last_received.elapsed() <= UDP_TIMEOUT)
             {
                 continue;
             }
@@ -132,22 +128,30 @@ impl Voice {
                 }
                 continue;
             };
-            media.route = Some(Route {
+            let previous = media.route.replace(Route {
                 sockets: Arc::downgrade(sockets),
                 endpoint,
                 remote,
                 last_received: Instant::now(),
             });
             media.received = media.received.saturating_add(1);
-            match payload[0] >> 5 {
+            let session = member.session;
+            let audio = match payload[0] >> 5 {
                 1 => {
                     media.send(&payload);
+                    false
                 }
-                4 if media.allow_audio(payload.len()) => {
-                    let session = member.session;
-                    state.audio(player, session, &payload);
+                4 => media.allow_audio(payload.len()),
+                _ => false,
+            };
+            if bound.is_none() {
+                if let Some(previous) = previous {
+                    state.udp_routes.remove(&previous.remote);
                 }
-                _ => {}
+                state.udp_routes.insert(remote, player);
+            }
+            if audio {
+                state.audio(player, session, &payload);
             }
             return true;
         }

@@ -1,0 +1,292 @@
+mod state;
+
+use super::ServerConfig;
+pub(crate) use state::{SharedStartupState, StartupState};
+use std::collections::HashMap;
+
+pub(crate) const POOL_SIZES: &str = "sv_poolSizesIncrease";
+const PROXY_IP_RANGES: &str = "sv_proxyipranges";
+const DEFAULT_PROXY_IP_RANGES: &str = "10.0.0.0/8 127.0.0.0/8 192.168.0.0/16 172.16.0.0/12";
+const ENTITY_LOCKDOWN: &str = "sv_entitylockdown";
+const REQUEST_PARANOIA: &str = "sv_requestparanoia";
+const TCP_CONNECTION_LIMIT: &str = "net_tcpconnlimit";
+const FILE_SERVER_PROXY_ONLY: &str = "sv_httpfileserverproxyonly";
+const CLIENT_ENDPOINTS: &str = "sv_endpoints";
+const MAX_CLIENT_ENDPOINT_REQUEST_SIZE: &str = "sv_maxclientendpointrequestsize";
+pub(crate) const DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE: i32 = 100 * 1024;
+const LATENT_PENDING: &str = "sv_neteventreassemblymaxpendingevents";
+const LATENT_UNLIMITED: &str = "sv_neteventreassemblyunlimitedpendingevents";
+pub(crate) const DEFAULT_LATENT_PENDING: usize = 100;
+const LATENT_EVENTS_ENABLED: &str = "sv_enableneteventreassembly";
+const ONESYNC_REPLICATION_CONVARS: [(&str, bool); 5] = [
+    ("onesync_automaticresend", false),
+    ("onesync_distanceculling", true),
+    ("onesync_distancecullvehicles", false),
+    ("onesync_radiusfrequency", true),
+    ("onesync_forcemigration", true),
+];
+const AUTH_MIN_TRUST: &str = "sv_authmintrust";
+const AUTH_MAX_VARIANCE: &str = "sv_authmaxvariance";
+const AUTH_THRESHOLDS: [(&str, i32); 2] = [(AUTH_MIN_TRUST, 1), (AUTH_MAX_VARIANCE, 5)];
+const GAME_EVENT_CONVARS: [(&str, bool); 3] = [
+    ("sv_enablenetworkedsounds", true),
+    ("sv_enablenetworkedphoneexplosions", false),
+    ("sv_enablenetworkedscriptentitystates", true),
+];
+
+const SERVER_INFO_CONVARS: [(&str, &str); 13] = [
+    ("gamename", "gta5"),
+    ("onesync_enabled", "true"),
+    ("sv_defaultGameBuild", "3889"),
+    ("sv_disableClientReplays", "false"),
+    ("sv_enforceGameBuild", "3889"),
+    ("sv_enforceSteamAuth", "false"),
+    ("sv_enhancedHostSupport", "false"),
+    ("sv_lan", "false"),
+    ("sv_maxClients", "30"),
+    (POOL_SIZES, ""),
+    ("sv_pureLevel", "0"),
+    ("sv_replaceExeToSwitchBuilds", "false"),
+    ("sv_scriptHookAllowed", "false"),
+];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum EntityLockdown {
+    #[default]
+    Inactive,
+    Strict,
+    Relaxed,
+    NoDummy,
+}
+
+impl EntityLockdown {
+    pub(crate) fn from_bucket_mode(value: &[u8]) -> Option<Self> {
+        match value {
+            b"inactive" => Some(Self::Inactive),
+            b"strict" => Some(Self::Strict),
+            b"relaxed" => Some(Self::Relaxed),
+            b"no_dummy" => Some(Self::NoDummy),
+            _ => None,
+        }
+    }
+
+    fn from_convar(value: &[u8]) -> Option<Self> {
+        let value = value.split(|&byte| byte == 0).next()?.to_ascii_lowercase();
+        match value.as_slice() {
+            b"false" | b"off" => Some(Self::Inactive),
+            value => Self::from_bucket_mode(value),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Inactive => "inactive",
+            Self::Strict => "strict",
+            Self::Relaxed => "relaxed",
+            Self::NoDummy => "no_dummy",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ConvarMode {
+    Plain,
+    ServerInfo,
+    Replicated,
+}
+
+impl ServerConfig {
+    pub(crate) fn startup_convars(&self) -> HashMap<String, String> {
+        let mut variables: HashMap<_, _> = SERVER_INFO_CONVARS
+            .into_iter()
+            .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
+            .collect();
+        if self.local_game {
+            variables.insert("sv_lan".into(), "true".into());
+        }
+        variables.extend(
+            self.convars
+                .iter()
+                .map(|(name, value)| (name.to_ascii_lowercase(), value.clone())),
+        );
+        variables.insert(POOL_SIZES.to_ascii_lowercase(), String::new());
+        variables.entry("sv_icon".into()).or_default();
+        variables.entry(CLIENT_ENDPOINTS.into()).or_default();
+        let request_size = variables
+            .entry(MAX_CLIENT_ENDPOINT_REQUEST_SIZE.into())
+            .or_default();
+        *request_size = console_decimal(request_size.as_bytes())
+            .unwrap_or(DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE)
+            .to_string();
+        variables.insert("sv_hostname".into(), self.hostname.clone());
+        if self.escrow.is_some() {
+            variables.insert("sv_lan".into(), "false".into());
+        }
+        variables.insert("sv_maxclients".into(), self.max_clients().to_string());
+        for (name, value) in [("gametype", &self.gametype), ("mapname", &self.mapname)] {
+            if let Some(value) = value {
+                variables.insert(name.into(), value.clone());
+            }
+        }
+        if self.local_game {
+            let mode = if self.local_onesync_big {
+                "on"
+            } else if self.local_onesync {
+                "legacy"
+            } else {
+                "off"
+            };
+            variables.insert("onesync".into(), mode.into());
+            variables.insert("onesync_enabled".into(), self.local_onesync.to_string());
+            variables.insert("onesync_big".into(), self.local_onesync_big.to_string());
+        }
+        if self.local_onesync {
+            variables.insert(
+                "onesync_population".into(),
+                self.local_onesync_population.to_string(),
+            );
+        }
+        for name in [
+            "sv_enhancedhostsupport",
+            "sv_scripthookallowed",
+            "sv_enforcesteamauth",
+            "sv_lan",
+        ] {
+            let value = console_bool(&variables[name]);
+            variables.insert(name.into(), value.to_string());
+        }
+        let pure = console_decimal(variables["sv_purelevel"].as_bytes()).unwrap_or_default();
+        variables.insert("sv_purelevel".into(), pure.to_string());
+        for (name, default) in AUTH_THRESHOLDS {
+            let value = variables
+                .get(name)
+                .and_then(|value| auth_threshold(value.as_bytes()))
+                .unwrap_or(default);
+            variables.insert(name.into(), value.to_string());
+        }
+        variables
+            .entry(PROXY_IP_RANGES.into())
+            .or_insert_with(|| DEFAULT_PROXY_IP_RANGES.into());
+        let proxy_only = variables.entry(FILE_SERVER_PROXY_ONLY.into()).or_default();
+        *proxy_only = console_bool(proxy_only).to_string();
+        let lockdown = variables.entry(ENTITY_LOCKDOWN.into()).or_default();
+        *lockdown = EntityLockdown::from_convar(lockdown.as_bytes())
+            .unwrap_or_default()
+            .as_str()
+            .into();
+        let paranoia = variables.entry(REQUEST_PARANOIA.into()).or_default();
+        *paranoia = request_paranoia_setting(paranoia.as_bytes())
+            .unwrap_or_default()
+            .to_string();
+        let strict = variables
+            .get("sv_statebagstrictmode")
+            .is_some_and(|value| console_bool(value));
+        variables.insert("sv_statebagstrictmode".into(), strict.to_string());
+        let pending = variables.entry(LATENT_PENDING.into()).or_default();
+        *pending = latent_pending_count(pending.as_bytes())
+            .unwrap_or(DEFAULT_LATENT_PENDING)
+            .to_string();
+        let unlimited = variables.entry(LATENT_UNLIMITED.into()).or_default();
+        *unlimited = console_bool(unlimited).to_string();
+        let latent_events = variables
+            .entry(LATENT_EVENTS_ENABLED.into())
+            .or_insert_with(|| "true".into());
+        *latent_events = console_bool(latent_events).to_string();
+        for (name, default) in GAME_EVENT_CONVARS
+            .into_iter()
+            .chain(ONESYNC_REPLICATION_CONVARS)
+        {
+            let value = variables
+                .entry(name.to_owned())
+                .or_insert_with(|| default.to_string());
+            *value = console_bool(value).to_string();
+        }
+        variables.insert(
+            "resources_usesystemchat".into(),
+            self.use_system_chat().to_string(),
+        );
+        variables
+    }
+}
+
+pub(crate) fn console_bool(value: &str) -> bool {
+    let value = value.split('\0').next().unwrap_or_default();
+    if value.eq_ignore_ascii_case("true") {
+        return true;
+    }
+
+    let value = value.trim_start_matches(|ch| matches!(ch, '\x09'..='\x0d' | ' '));
+    let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let digits = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+    unsigned[..digits]
+        .parse::<u64>()
+        .is_ok_and(|value| value != 0)
+}
+
+fn request_paranoia_setting(value: &[u8]) -> Option<i32> {
+    let decimal = console_decimal_prefix(value)?;
+    let value = decimal.parse::<i64>().unwrap_or_default();
+    Some(value as i32)
+}
+
+pub(crate) fn console_decimal(value: &[u8]) -> Option<i32> {
+    console_decimal_prefix(value)?.parse().ok()
+}
+
+fn latent_pending_count(value: &[u8]) -> Option<usize> {
+    let count = console_decimal(value)?;
+    (0..=254).contains(&count).then_some(count as usize)
+}
+
+fn auth_threshold(value: &[u8]) -> Option<i32> {
+    console_decimal(value).filter(|level| (1..=5).contains(level))
+}
+
+pub(crate) fn console_decimal_prefix(value: &[u8]) -> Option<&str> {
+    let start = value
+        .iter()
+        .position(|byte| !matches!(byte, b'\x09'..=b'\x0d' | b' '))?;
+    let value = &value[start..];
+    let sign = usize::from(matches!(value.first(), Some(b'+' | b'-')));
+    let digits = value[sign..]
+        .iter()
+        .take_while(|digit| digit.is_ascii_digit())
+        .count();
+    if digits == 0 {
+        return None;
+    }
+    std::str::from_utf8(&value[..sign + digits]).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+
+    #[test]
+    fn latent_pending_limits_use_the_admission_settings() -> Result<()> {
+        let config: ServerConfig = toml::from_str(
+            "[convars]\nsv_netEventReassemblyMaxPendingEvents = '2'\nsv_netEventReassemblyUnlimitedPendingEvents = 'false'",
+        )?;
+        let state = StartupState::new(&config);
+        let mut settings = StartupState::write(&state);
+        assert_eq!(settings.latent_pending_limit(), 2);
+        for count in [0, 1, 254] {
+            settings.set_convar(LATENT_PENDING.as_bytes(), count.to_string().as_bytes());
+            assert_eq!(settings.latent_pending_limit(), count);
+        }
+        for invalid in [b"255".as_slice(), b"-1", b"bad"] {
+            assert!(
+                settings
+                    .set_convar(LATENT_PENDING.as_bytes(), invalid)
+                    .is_none()
+            );
+            assert_eq!(settings.latent_pending_limit(), 254);
+        }
+        settings.set_convar(LATENT_UNLIMITED.as_bytes(), b"1");
+        assert_eq!(settings.latent_pending_limit(), usize::MAX);
+        settings.set_convar(LATENT_UNLIMITED.as_bytes(), b"false");
+        assert_eq!(settings.latent_pending_limit(), 254);
+        Ok(())
+    }
+}

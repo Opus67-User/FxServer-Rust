@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -168,6 +168,7 @@ impl Requests {
         lua: &Lua,
         owner: &str,
         request: Request,
+        client: Arc<Client>,
         sender: &mpsc::UnboundedSender<Completed>,
     ) -> i32 {
         if self.active.borrow().len() >= MAX_REQUESTS || request.data.len() > BYTE_LIMIT {
@@ -186,7 +187,7 @@ impl Requests {
         let sender = sender.clone();
         let task = runtime
             .spawn_blocking(move || {
-                let response = transfer(request, &flag);
+                let response = client.transfer(request, Arc::clone(&flag));
                 if !flag.load(Ordering::Relaxed) {
                     let _ = sender.send(Completed { token, response });
                 }
@@ -227,14 +228,20 @@ impl Requests {
     }
 }
 
-struct Receiver<'a> {
-    canceled: &'a AtomicBool,
+#[derive(Default)]
+struct Client {
+    idle: Mutex<Option<Easy2<Receiver>>>,
+}
+
+#[derive(Default)]
+struct Receiver {
+    canceled: Arc<AtomicBool>,
     body: Vec<u8>,
     headers: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
     header_bytes: usize,
 }
 
-impl Handler for Receiver<'_> {
+impl Handler for Receiver {
     fn write(&mut self, data: &[u8]) -> Result<usize, WriteError> {
         if data.len() > BYTE_LIMIT - self.body.len() {
             return Ok(0);
@@ -265,37 +272,54 @@ impl Handler for Receiver<'_> {
     }
 }
 
-fn transfer(request: Request, canceled: &AtomicBool) -> Response {
-    let mut easy = Easy2::new(Receiver {
-        canceled,
-        body: Vec::new(),
-        headers: BTreeMap::new(),
-        header_bytes: 0,
-    });
-    let outcome = configure(&mut easy, request).and_then(|()| easy.perform());
-    let status = easy.response_code().unwrap_or_default();
-    let data = easy.get_mut();
-    if let Err(error) = outcome {
-        return Response::error(status, error.to_string());
-    }
-    let body = std::mem::take(&mut data.body);
-    if status >= 400 {
-        let mut message = format!("HTTP {status}").into_bytes();
-        if !body.is_empty() {
-            message.extend_from_slice(b": ");
-            message.extend_from_slice(&body);
+impl Client {
+    fn transfer(&self, request: Request, canceled: Arc<AtomicBool>) -> Response {
+        let reusable = !request.url.contains('@')
+            && !request.headers.keys().any(|name| {
+                ["authorization", "proxy-authorization", "cookie"]
+                    .iter()
+                    .any(|header| name.trim().eq_ignore_ascii_case(header))
+            });
+        let idle = if reusable {
+            self.idle.lock().unwrap().take()
+        } else {
+            None
+        };
+        let mut easy = idle.unwrap_or_else(|| Easy2::new(Receiver::default()));
+        easy.get_mut().canceled = canceled;
+        let outcome = configure(&mut easy, request).and_then(|()| easy.perform());
+        let status = easy.response_code().unwrap_or_default();
+        if let Err(error) = outcome {
+            return Response::error(status, error.to_string());
         }
-        return Response::error(status, message);
-    }
-    Response {
-        status,
-        body: Some(body),
-        headers: std::mem::take(&mut data.headers),
-        error: None,
+        let data = std::mem::take(easy.get_mut());
+        if reusable
+            && !data.canceled.load(Ordering::Relaxed)
+            && matches!(easy.redirect_count(), Ok(0))
+            && easy.http_headers(List::new()).is_ok()
+        {
+            easy.reset();
+            *self.idle.lock().unwrap() = Some(easy);
+        }
+        let body = data.body;
+        if status >= 400 {
+            let mut message = format!("HTTP {status}").into_bytes();
+            if !body.is_empty() {
+                message.extend_from_slice(b": ");
+                message.extend_from_slice(&body);
+            }
+            return Response::error(status, message);
+        }
+        Response {
+            status,
+            body: Some(body),
+            headers: data.headers,
+            error: None,
+        }
     }
 }
 
-fn configure(easy: &mut Easy2<Receiver<'_>>, request: Request) -> Result<(), curl::Error> {
+fn configure(easy: &mut Easy2<Receiver>, request: Request) -> Result<(), curl::Error> {
     let Some((scheme, _)) = request.url.split_once("://") else {
         return Err(curl::Error::new(1));
     };
@@ -314,6 +338,7 @@ fn configure(easy: &mut Easy2<Receiver<'_>>, request: Request) -> Result<(), cur
         }
     }
     easy.proxy("")?;
+    easy.max_connects(1)?;
     easy.progress(true)?;
     easy.connect_timeout(Duration::from_secs(5))?;
     easy.low_speed_limit(1)?;
@@ -348,11 +373,13 @@ pub(super) fn register(
     sender: &mpsc::UnboundedSender<Completed>,
 ) -> mlua::Result<[(i64, Function); 2]> {
     let owner = resource.to_owned();
+    let client = Arc::new(Client::default());
+    let table_client = Arc::clone(&client);
     let queue = requests.clone();
     let replies = sender.clone();
     let submit = lua.create_function(move |lua, table: Table| {
         let request = Request::decode(table)?;
-        Ok(queue.submit(lua, &owner, request, &replies))
+        Ok(queue.submit(lua, &owner, request, Arc::clone(&table_client), &replies))
     })?;
     globals.raw_set("PerformHttpRequestInternalEx", submit.clone())?;
     let owner = resource.to_owned();
@@ -367,7 +394,7 @@ pub(super) fn register(
             return Ok(-1);
         }
         let request = serde_json::from_slice::<JsonRequest>(bytes).map_err(Error::external)?;
-        Ok(queue.submit(lua, &owner, request.into(), &replies))
+        Ok(queue.submit(lua, &owner, request.into(), Arc::clone(&client), &replies))
     })?;
     globals.raw_set("PerformHttpRequestInternal", json.clone())?;
     let object = lua.create_function(move |lua, (data, length): (LuaString, usize)| {
@@ -380,8 +407,85 @@ pub(super) fn register(
         };
         submit.call::<i32>(table)
     })?;
-    lua.load(include_str!("outbound_http.lua"))
-        .set_name("Outbound HTTP")
-        .exec()?;
+    crate::scripting::builtin::REQUEST
+        .load(lua)?
+        .call::<()>(())?;
     Ok([(JSON_HASH, json), (OBJECT_HASH, object)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn reuse_is_per_resource_and_resets_the_request_and_response() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/test", listener.local_addr()?);
+        let server = std::thread::spawn(move || -> std::io::Result<()> {
+            for count in [2, 1, 1] {
+                let (stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut input = BufReader::new(stream);
+                for index in 0..count {
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        assert_ne!(input.read_line(&mut head)?, 0);
+                    }
+                    let extra = if count == 2 && index == 0 {
+                        assert!(head.starts_with("POST ") && head.contains("X-Once: yes"));
+                        let mut body = [0; 4];
+                        input.read_exact(&mut body)?;
+                        assert_eq!(&body, b"data");
+                        "X-Once: yes\r\n"
+                    } else {
+                        assert!(head.starts_with("GET ") && !head.contains("X-Once"));
+                        ""
+                    };
+                    write!(
+                        input.get_mut(),
+                        "HTTP/1.1 200 OK\r\n{extra}Content-Length: 2\r\n\r\nok"
+                    )?;
+                }
+            }
+            Ok(())
+        });
+        let client = Client::default();
+        let other = Client::default();
+        for (index, owner) in [&client, &client, &client, &other].into_iter().enumerate() {
+            let mut request = Request::from(JsonRequest::default());
+            request.url = url.clone();
+            if index == 0 {
+                request.method = "POST".into();
+                request.data = b"data".to_vec();
+                request.headers.insert("X-Once".into(), "yes".into());
+            } else if index == 2 {
+                request
+                    .headers
+                    .insert("Authorization".into(), "test".into());
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            let response = owner.transfer(request, Arc::clone(&flag));
+            flag.store(true, Ordering::Relaxed);
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body.unwrap(), b"ok");
+            assert_eq!(response.headers.contains_key(&b"X-Once"[..]), index == 0);
+        }
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn receiver_enforces_limits_and_cancellation() {
+        let mut receiver = Receiver::default();
+        receiver.canceled.store(true, Ordering::Relaxed);
+        assert!(!receiver.progress(0.0, 0.0, 0.0, 0.0));
+        receiver.header_bytes = 128 * 1024;
+        assert!(!receiver.header(b"x"));
+        receiver.body.resize(BYTE_LIMIT, 0);
+        assert_eq!(receiver.write(b"x").unwrap(), 0);
+    }
 }

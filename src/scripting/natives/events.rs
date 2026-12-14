@@ -17,8 +17,8 @@ use crate::{
     },
 };
 
-use super::arguments::{c_string, scalar_argument, string_argument};
-use crate::scripting::{InstructionBudget, messagepack, scheduler};
+use super::arguments::{c_string, convert_string, scalar_argument, string_argument};
+use crate::scripting::{InstructionBudget, builtin, messagepack, scheduler};
 
 const TRIGGER: u32 = 0x9131_0870;
 const TRIGGER_CLIENT: u32 = 0x2f7a_49e6;
@@ -155,7 +155,7 @@ impl Events {
             return;
         }
         if let Err(error) = self.dispatch(&event.name, &event.payload, Some(event.source), None) {
-            eprintln!("could not dispatch a client resource event: {error:#}");
+            crate::console::error!("could not dispatch a client resource event: {error:#}");
         }
     }
 
@@ -209,7 +209,7 @@ impl Events {
     pub(in crate::scripting) fn trigger_joining(&self, source: u16, previous: u32) {
         match rmp_serde::to_vec(&(previous.to_string(),)) {
             Ok(payload) => self.trigger_player_event(b"playerJoining", &payload, source.into()),
-            Err(error) => eprintln!("could not serialize playerJoining: {error:#}"),
+            Err(error) => crate::console::error!("could not serialize playerJoining: {error:#}"),
         }
     }
 
@@ -251,7 +251,7 @@ impl Events {
         if let Err(error) = self.dispatch_with(event, true, None, |route| {
             route.deliver_internal(event, payload, source)
         }) {
-            eprintln!("could not dispatch a player event: {error:#}");
+            crate::console::error!("could not dispatch a player event: {error:#}");
         }
     }
 
@@ -259,7 +259,7 @@ impl Events {
         match self.trigger(name, arguments) {
             Ok(allowed) => allowed,
             Err(error) => {
-                eprintln!("could not dispatch a game event: {error:#}");
+                crate::console::error!("could not dispatch a game event: {error:#}");
                 false
             }
         }
@@ -324,7 +324,7 @@ impl Events {
                     continue;
                 }
                 if let Err(error) = deliver(entry) {
-                    eprintln!(
+                    crate::console::error!(
                         "resource {:?} could not deliver an event: {error:#}",
                         entry.resource
                     );
@@ -352,6 +352,8 @@ impl Route {
             }
             let (args, count) = messagepack::unpack_network(&lua, payload)?;
             (Value::Table(args), Some(count))
+        } else if matches!(payload, [0x90] | [0xdc, 0, 0] | [0xdd, 0, 0, 0, 0]) {
+            (Value::Table(lua.create_table()?), None)
         } else {
             (messagepack::unpack(&lua, payload)?, None)
         };
@@ -444,14 +446,6 @@ fn trigger_result(allowed: bool) -> Value {
     }
 }
 
-fn text(convert: &Function, value: Value, native: u32, index: usize) -> mlua::Result<LuaString> {
-    convert.call::<Option<LuaString>>(value)?.ok_or_else(|| {
-        Error::runtime(format!(
-            "native {native:016x}: Argument at index {index} was null."
-        ))
-    })
-}
-
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
@@ -486,7 +480,7 @@ pub(super) fn register(
     let stringify = string_argument(lua)?;
     let owner = Rc::clone(&resource);
     let register_event = lua.create_function(move |lua, name: Value| {
-        let name = text(&stringify, name, REGISTER, 0)?;
+        let name = convert_string(&stringify, name, REGISTER, 0)?;
         bus.register(lua, &owner, c_string(&name.as_bytes()))?;
         Ok(false)
     })?;
@@ -498,8 +492,8 @@ pub(super) fn register(
     globals.raw_set(
         "TriggerEventInternal",
         lua.create_function(move |_, (event, payload, length): (Value, Value, Value)| {
-            let event = text(&stringify, event, TRIGGER, 0)?;
-            let payload = text(&stringify, payload, TRIGGER, 1)?;
+            let event = convert_string(&stringify, event, TRIGGER, 0)?;
+            let payload = convert_string(&stringify, payload, TRIGGER, 1)?;
             let length = length_slot.call::<i32>(length)? as u32 as usize;
             let bytes = payload.as_bytes();
             let data = bytes
@@ -518,8 +512,14 @@ pub(super) fn register(
     globals.raw_set(
         "TriggerEvent",
         lua.create_function(move |lua, (event, args): (Value, MultiValue)| {
+            if args.is_empty() {
+                let event = convert_string(&stringify, event, TRIGGER, 0)?;
+                return bus
+                    .trigger_empty(c_string(&event.as_bytes()))
+                    .map(trigger_result);
+            }
             let payload = messagepack::pack_for(lua, args)?;
-            let event = text(&stringify, event, TRIGGER, 0)?;
+            let event = convert_string(&stringify, event, TRIGGER, 0)?;
             bus.trigger(c_string(&event.as_bytes()), &payload)
                 .map(trigger_result)
         })?,
@@ -533,9 +533,9 @@ pub(super) fn register(
         "TriggerClientEventInternal",
         lua.create_function(
             move |_, (event, target, payload, length): (Value, Value, Value, Value)| {
-                let name = text(&stringify, event, TRIGGER_CLIENT, 0)?;
-                let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
-                let payload = text(&stringify, payload, TRIGGER_CLIENT, 2)?;
+                let name = convert_string(&stringify, event, TRIGGER_CLIENT, 0)?;
+                let target = convert_string(&stringify, target, TRIGGER_CLIENT, 1)?;
+                let payload = convert_string(&stringify, payload, TRIGGER_CLIENT, 2)?;
                 let length = length_slot.call::<i32>(length)? as u32 as usize;
                 let name = name.as_bytes();
                 let target = target.as_bytes();
@@ -563,8 +563,8 @@ pub(super) fn register(
         "TriggerClientEvent",
         lua.create_function(
             move |lua, (event, target, args): (Value, Value, MultiValue)| {
-                let name = text(&stringify, event, TRIGGER_CLIENT, 0)?;
-                let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
+                let name = convert_string(&stringify, event, TRIGGER_CLIENT, 0)?;
+                let target = convert_string(&stringify, target, TRIGGER_CLIENT, 1)?;
                 let payload = messagepack::pack_for(lua, args)?;
                 send_client_event(
                     transmit
@@ -586,12 +586,12 @@ pub(super) fn register(
     let latent = lua.create_function(
         move |_, (event, target, payload, length, bps): (Value, Value, Value, Value, Value)| {
             if !StartupState::read(&state).latent_events_enabled() {
-                eprintln!("TRIGGER_LATENT_CLIENT_EVENT_INTERNAL requires setr sv_enableNetEventReassembly true");
+                crate::console::error!("TRIGGER_LATENT_CLIENT_EVENT_INTERNAL requires setr sv_enableNetEventReassembly true");
                 return Ok(Value::Integer(VOID_RESULT_SENTINEL));
             }
-            let name = text(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
-            let target = text(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
-            let payload = text(&stringify, payload, TRIGGER_LATENT_CLIENT, 2)?;
+            let name = convert_string(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
+            let target = convert_string(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
+            let payload = convert_string(&stringify, payload, TRIGGER_LATENT_CLIENT, 2)?;
             let length = scalar.call::<i32>(length)? as u32 as usize;
             let bps = scalar.call::<i32>(bps)?;
             let bytes = payload.as_bytes();
@@ -631,10 +631,14 @@ pub(super) fn register(
     let run_handler = lua.create_function(move |lua, handler: Function| {
         if lua
             .app_data_ref::<InstructionBudget>()
-            .is_some_and(|budget| budget.0.get() != 0)
+            .is_some_and(|budget| budget.get() != 0)
             && let Err(error) = scheduler::run_immediate(lua, handler)
         {
-            eprintln!("resource {resource:?} local event handler failed: {error:#}");
+            crate::console::line(
+                &format!("script:{resource}"),
+                format_args!("resource {resource:?} local event handler failed: {error:#}"),
+                true,
+            );
         }
         Ok(())
     })?;
@@ -645,9 +649,8 @@ pub(super) fn register(
         Function,
         Function,
         Function,
-    ) = lua
-        .load(include_str!("events.lua"))
-        .set_name("Local event handlers")
+    ) = builtin::EVENTS
+        .load(lua)?
         .call((run_handler, register_event, &network_names))?;
     lua.set_named_registry_value("resolve_event_export", resolve_export)?;
     globals.raw_set("AddEventHandler", add)?;
@@ -760,6 +763,32 @@ mod tests {
         events.disconnect_clients();
         lua.load("TriggerClientEvent('close', -1)\nassert(not pcall(TriggerClientEvent, '', -1))")
             .exec()?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_local_events_preserve_nested_cancellation_in_each_vm() -> anyhow::Result<()> {
+        let events = Rc::new(Events::default());
+        let source = r#"
+            calls = 0
+            AddEventHandler('inner', function(...)
+                assert(select('#', ...) == 0)
+                CancelEvent()
+            end)
+            AddEventHandler('outer', function(...)
+                assert(select('#', ...) == 0)
+                assert(TriggerEvent('inner') == false)
+                calls = calls + 1
+            end)
+        "#;
+        let first = event_vm(&events, source)?;
+        let second = event_vm(&events, source)?;
+        for bytes in [&[0x90][..], &[0xdc, 0, 0], &[0xdd, 0, 0, 0, 0]] {
+            assert!(events.trigger(b"outer", bytes)?);
+        }
+        for lua in [first, second] {
+            assert_eq!(lua.globals().get::<u32>("calls")?, 3);
+        }
         Ok(())
     }
 

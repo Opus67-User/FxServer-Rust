@@ -286,7 +286,7 @@ impl References {
     ) -> mlua::Result<Option<mlua::Result<MultiValue>>> {
         if lua
             .app_data_ref::<InstructionBudget>()
-            .is_some_and(|budget| budget.0.get() == 0)
+            .is_some_and(|budget| budget.get() == 0)
         {
             return Err(Error::runtime("Lua instruction budget exceeded"));
         }
@@ -537,10 +537,9 @@ pub(super) fn register(
         next_ref,
         active: Cell::new(true),
     });
-    let wrapper = lua
-        .load(include_str!("reference_wait.lua"))
-        .set_name("Await function reference")
-        .eval::<Function>()?;
+    let wrapper = crate::scripting::builtin::REFERENCE_WAIT
+        .load(lua)?
+        .call::<Function>(())?;
     lua.set_app_data(TransferContext {
         registry: Rc::downgrade(references),
         current: Rc::downgrade(&runtime),
@@ -608,6 +607,23 @@ pub(super) fn register(
 
     let registry = Rc::clone(references);
     let resolve = lua.create_function(move |lua, (resource, name): (LuaString, LuaString)| {
+        let service = lua.app_data_ref::<crate::config::SharedStartupState>()
+            .and_then(|state| crate::config::StartupState::read(&state).escrow.clone());
+        if let Some(service) = service.filter(|s| s.runs_lua(&resource.to_string_lossy()))
+            && registry.lookup_export(&resource.as_bytes()).is_none_or(|target| {
+                !target.runtime_exports.raw_get::<Value>(name.to_string_lossy()).is_ok_and(|value| !value.is_nil())
+            })
+        {
+            let resource = resource.to_str()?.to_owned();
+            let method = name.to_str()?.to_owned();
+            let call = lua.create_function(move |lua, (_, args): (Value, MultiValue)| {
+                let result = service.export(&resource, &method, args.len(), messagepack::pack(args)?)
+                    .map_err(Error::external)?;
+                let (values, count) = messagepack::unpack_network(lua, &result)?;
+                (1..=count).map(|i| values.raw_get::<Value>(i)).collect::<mlua::Result<MultiValue>>()
+            })?;
+            return Ok((Some(call), None));
+        }
         let Some(target) = registry.lookup_export(&resource.as_bytes()) else { return Ok((None, None)) };
         let Some(target_lua) = target.lua.try_upgrade() else { return Ok((None, None)) };
         let Some(callback) = target.export(&target_lua, &name.as_bytes())? else { return Ok((None, None)) };
@@ -636,9 +652,8 @@ pub(super) fn register(
     let add = lua.create_function(move |_, (name, callback): (LuaString, Function)| {
         runtime_exports.raw_set(name, callback)
     })?;
-    let exports: Table = lua
-        .load(include_str!("exports.lua"))
-        .set_name("Resource exports")
+    let exports: Table = crate::scripting::builtin::EXPORTS
+        .load(lua)?
         .call((resolve, add, generation))?;
     globals.raw_set("exports", exports)?;
     references

@@ -301,27 +301,24 @@ fn read_file(root: &Path, requested: &str) -> Option<Vec<u8>> {
     if !path.starts_with(root) {
         return None;
     }
-    let mut bytes = Vec::new();
-    open_regular_file(&path)?
-        .take(MAX_LUA_MEMORY as u64 + 1)
+    let (file, size) = open_regular_file(&path)?;
+    let mut bytes = Vec::with_capacity(size as usize + 1);
+    file.take(MAX_LUA_MEMORY as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() <= MAX_LUA_MEMORY).then_some(bytes)
 }
 
-#[cfg(windows)]
-#[inline(never)]
-fn open_regular_file(path: &Path) -> Option<File> {
-    let file = File::open(path).ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
-}
-
-#[cfg(not(windows))]
-fn open_regular_file(path: &Path) -> Option<File> {
+#[cfg_attr(windows, inline(never))]
+fn open_regular_file(path: &Path) -> Option<(File, u64)> {
+    #[cfg(not(windows))]
     if !path.is_file() {
         return None;
     }
-    File::open(path).ok()
+    let file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    (metadata.is_file() && metadata.len() <= MAX_LUA_MEMORY as u64)
+        .then_some((file, metadata.len()))
 }
 
 fn writable_file(root: &Path, requested: &str) -> Option<(PathBuf, bool)> {
@@ -348,6 +345,18 @@ mod tests {
 
     use super::*;
     use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
+
+    #[test]
+    fn reads_current_binary_contents_after_resize() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = root.join("asset.bin");
+        for bytes in [vec![0xff; 1 << 20], vec![0, 0x80, 0], Vec::new()] {
+            std::fs::write(&path, &bytes)?;
+            assert_eq!(read_file(&root, "asset.bin"), Some(bytes));
+        }
+        Ok(())
+    }
 
     #[test]
     fn reads_manifest_metadata_and_enforces_file_permissions_at_resource_startup() -> Result<()> {

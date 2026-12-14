@@ -1,4 +1,5 @@
 mod registry_order;
+mod startup;
 
 use std::{
     collections::{BTreeMap, VecDeque, btree_map::Entry},
@@ -12,9 +13,12 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     config::ServerConfig,
     scripting::manifest::{self, Manifest},
+    startup_profile::Stage,
 };
 
 pub(crate) use self::registry_order::RegistryOrder;
+use self::startup::Lookup;
+pub(crate) use self::startup::StartupCatalog;
 
 #[derive(Debug)]
 pub(crate) struct ResourceCatalog {
@@ -43,12 +47,13 @@ pub(crate) struct ResourceDefinition {
     pub(crate) display_path: String,
     pub(crate) categories: Vec<String>,
     pub(crate) system: bool,
+    fingerprint: Option<(PathBuf, [u8; 32])>,
 }
 
 impl ResourceCatalog {
     #[cfg(test)]
     pub(crate) fn discover(root: &Path) -> Result<Self> {
-        Self::discover_with_chat(root, None, true)
+        Self::discover_with_chat(root, None, true, None)
     }
 
     pub(crate) fn from_config(config: &ServerConfig) -> Result<Self> {
@@ -56,6 +61,19 @@ impl ResourceCatalog {
             &config.resources_dir,
             config.system_resources_dir.as_deref(),
             config.use_system_chat(),
+            None,
+        )
+    }
+
+    pub(crate) fn refreshed(
+        config: &ServerConfig,
+        lookup: impl Fn(&str) -> Option<Rc<ResourceDefinition>>,
+    ) -> Result<Self> {
+        Self::discover_with_chat(
+            &config.resources_dir,
+            config.system_resources_dir.as_deref(),
+            config.use_system_chat(),
+            Some(&lookup),
         )
     }
 
@@ -63,6 +81,7 @@ impl ResourceCatalog {
         root: &Path,
         system_root: Option<&Path>,
         use_system_chat: bool,
+        discovery: Lookup<'_>,
     ) -> Result<Self> {
         let root = std::path::absolute(root).context("could not resolve resources directory")?;
         let system_root = if let Some(path) = system_root {
@@ -79,17 +98,15 @@ impl ResourceCatalog {
             root.parent()
                 .map(|parent| parent.join("citizen").join("system_resources"))
         };
-        let mut order = RegistryOrder::new();
         let mut catalog = Self {
             resources: BTreeMap::new(),
             registry_order: RegistryOrder::new(),
             discovery_names: Vec::new(),
         };
-        catalog.scan(&root, false, use_system_chat, &mut order, None)?;
+        catalog.scan(&root, false, use_system_chat, discovery, None)?;
         if let Some(system_root) = system_root {
-            catalog.scan(&system_root, true, use_system_chat, &mut order, None)?;
+            catalog.scan(&system_root, true, use_system_chat, discovery, None)?;
         }
-        catalog.registry_order = order;
         Ok(catalog)
     }
 
@@ -100,13 +117,7 @@ impl ResourceCatalog {
             discovery_names: Vec::new(),
         };
         let mut messages = Vec::new();
-        catalog.scan(
-            root,
-            false,
-            false,
-            &mut RegistryOrder::new(),
-            Some(&mut messages),
-        )?;
+        catalog.scan(root, false, false, None, Some(&mut messages))?;
         let resources = catalog
             .resources
             .into_iter()
@@ -145,7 +156,7 @@ impl ResourceCatalog {
         root: &Path,
         system_root: bool,
         use_system_chat: bool,
-        order: &mut RegistryOrder,
+        discovery: Lookup<'_>,
         mut messages: Option<&mut Vec<ScanMessage>>,
     ) -> Result<()> {
         let mut categories = VecDeque::from([root.to_path_buf()]);
@@ -192,7 +203,7 @@ impl ResourceCatalog {
                 }
                 if name.starts_with('[') && name.ends_with(']') {
                     if find_manifest(&path)?.is_some() {
-                        eprintln!("resource category {name:?} contains a manifest");
+                        crate::console::error!("resource category {name:?} contains a manifest");
                         if let Some(messages) = &mut messages {
                             messages.push(ScanMessage {
                                 kind: "warning",
@@ -216,7 +227,7 @@ impl ResourceCatalog {
                         entry.insert(path.clone());
                     }
                     Entry::Occupied(entry) => {
-                        eprintln!(
+                        crate::console::error!(
                             "duplicate resource name {:?}: keeping {}, ignoring {}",
                             name,
                             entry.get().display(),
@@ -238,15 +249,15 @@ impl ResourceCatalog {
                 }
 
                 if self.resources.remove(&name).is_some() {
-                    order.remove(&name);
+                    self.registry_order.remove(&name);
                     self.discovery_names.retain(|entry| entry != &name);
                 }
-                order.insert(name.clone());
+                self.registry_order.insert(name.clone());
                 let Some(manifest) = find_manifest(&path)? else {
-                    order.remove(&name);
+                    self.registry_order.remove(&name);
                     continue;
                 };
-                match Self::load_resource(root, &path, &manifest, system_root) {
+                match Self::load_resource(root, &path, &manifest, system_root, &name, discovery) {
                     Ok(resource) => {
                         if messages.is_some() {
                             metadata_bytes += resource
@@ -275,11 +286,15 @@ impl ResourceCatalog {
                             });
                         }
                         self.discovery_names.push(name.clone());
-                        self.resources.insert(name, Rc::new(resource));
+                        self.resources.insert(name, resource);
                     }
                     Err(error) => {
-                        order.remove(&name);
-                        eprintln!("resource {name:?} failed to load: {error:#}");
+                        self.registry_order.remove(&name);
+                        crate::console::line(
+                            &format!("script:{name}"),
+                            format_args!("resource {name:?} failed to load: {error:#}"),
+                            true,
+                        );
                         if let Some(messages) = &mut messages {
                             let detail = format!("{error:#}");
                             messages.push(ScanMessage {
@@ -302,7 +317,10 @@ impl ResourceCatalog {
         path: &Path,
         manifest: &Path,
         system: bool,
-    ) -> Result<ResourceDefinition> {
+        name: &str,
+        discovery: Lookup<'_>,
+    ) -> Result<Rc<ResourceDefinition>> {
+        let _timer = Stage::Manifest.start(name);
         let root = path
             .canonicalize()
             .with_context(|| format!("could not resolve resource directory {}", path.display()))?;
@@ -326,13 +344,27 @@ impl ResourceCatalog {
             scan_path.trim_end_matches('/'),
             relative.to_string_lossy().replace('\\', "/")
         );
-        Ok(ResourceDefinition {
+        let source = manifest::source(&manifest)?;
+        let fingerprint = startup::fingerprint(&manifest, &source);
+        if fingerprint.is_some()
+            && let Some(resource) = discovery.and_then(|lookup| lookup(name))
+            && resource.fingerprint == fingerprint
+            && resource.root == root
+            && resource.system == system
+            && resource.display_path == display_path
+            && resource.categories == categories
+        {
+            return Ok(resource);
+        }
+        let metadata = manifest::evaluate(&manifest, source)?;
+        Ok(Rc::new(ResourceDefinition {
+            fingerprint,
             root,
-            metadata: manifest::read(&manifest)?,
+            metadata,
             display_path,
             categories,
             system,
-        })
+        }))
     }
 }
 
@@ -436,7 +468,7 @@ mod tests {
                 .starts_with(system.canonicalize().unwrap())
         );
 
-        let catalog = ResourceCatalog::discover_with_chat(&local, None, false).unwrap();
+        let catalog = ResourceCatalog::discover_with_chat(&local, None, false, None).unwrap();
         assert!(
             catalog
                 .resource("chat")

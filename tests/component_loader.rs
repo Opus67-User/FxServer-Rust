@@ -83,7 +83,7 @@ fn escrow_refuses_unsafe_or_incomplete_startup_before_listening() -> Result<()> 
         ("endpoint_add_udp 0.0.0.0:0", "loopback"),
         (
             "sv_licenseKey private_test_value",
-            "Cfx resource bootstrap failed",
+            "Cfx resource host stopped before authentication. No key was sent.",
         ),
     ] {
         fs::write(root.path().join("server.cfg"), cfg)?;
@@ -273,5 +273,60 @@ fn starts_rust_after_constructing_native_components() -> Result<()> {
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("FxServer-Rust HTTP status listening")
     );
+    Ok(())
+}
+
+#[test]
+#[cfg(not(fxserver_bundle))]
+fn dashboard_reads_private_profile_license_before_game_start() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let package = dir.path();
+    let data = package.join("external profile");
+    let runtime = package.join("txRuntime");
+    fs::create_dir_all(data.join("resources"))?;
+    fs::create_dir(&runtime)?;
+    fs::write(package.join("portable-setup.exe"), b"")?;
+    fs::write(package.join("node.exe"), b"")?;
+    fs::write(package.join("server.cfg"), "sv_licenseKey wrong_profile")?;
+    fs::write(data.join("selected.cfg"), "exec private.cfg")?;
+    let executable = runtime.join("FXServer.exe");
+    fs::copy(env!("CARGO_BIN_EXE_fxserver-rust"), &executable)?;
+    for (private, trusted, expected) in [
+        ("", true, "Trusted Escrow Lua requires sv_licenseKey"),
+        (
+            "sv_licenseKey test_value",
+            false,
+            "Cfx resource host stopped before authentication",
+        ),
+        (
+            "set sv_licenseKey \"invalid test_value\"",
+            false,
+            "expected a private sv_licenseKey",
+        ),
+    ] {
+        fs::write(data.join("private.cfg"), private)?;
+        let extra = if trusted {
+            "escrow_lua_resources = ['sample']"
+        } else {
+            ""
+        };
+        fs::write(
+            data.join("server.toml"),
+            format!("bind = '127.0.0.1:0'\nlocal_game = true\n{extra}\n"),
+        )?;
+        let output = Command::new(&executable)
+            .current_dir(&data)
+            .env_remove("CFX_BENCH_LICENSE_KEY")
+            .args(["+set", "txAdminServerMode", "true", "+exec", "selected.cfg"])
+            .output()?;
+        let console = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.status.success());
+        assert!(!console.contains("test_value") && !console.contains("wrong_profile"));
+        assert!(console.contains(expected), "{console}");
+    }
     Ok(())
 }

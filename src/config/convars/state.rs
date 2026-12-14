@@ -1,0 +1,420 @@
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    net::IpAddr,
+    path::PathBuf,
+    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
+};
+
+use super::*;
+use crate::config::{FileServers, MAX_CLIENTS, PlayersToken, private_convar};
+
+pub(crate) type SharedStartupState = Arc<RwLock<StartupState>>;
+
+pub(crate) struct StartupState {
+    pub(crate) escrow: Option<crate::escrow::Service>,
+    convars: HashMap<Vec<u8>, Vec<u8>>,
+    convar_names: HashMap<Vec<u8>, Vec<u8>>,
+    server_info: HashMap<Vec<u8>, Vec<u8>>,
+    status_revision: u64,
+    pub(crate) local_builtin_resources: bool,
+    pub(crate) server_icon: Option<String>,
+    pub(crate) listing_refresh: tokio::sync::watch::Sender<()>,
+    replicated: HashSet<Vec<u8>>,
+    replication_revision: u64,
+    convar_readers: HashMap<Vec<u8>, HashSet<String>>,
+    players_token: PlayersToken,
+    pub(crate) rcon_password: PlayersToken,
+    pub(crate) perf_credentials: crate::metrics::Credentials,
+    pub(crate) metrics: crate::metrics::Metrics,
+    profile_token: PlayersToken,
+    pub(crate) profiler: crate::profiler::Profiler,
+    pub(crate) server_root: PathBuf,
+    pub(crate) file_servers: FileServers,
+    blocked_game_events: HashSet<u32>,
+}
+
+impl StartupState {
+    pub(crate) fn new(config: &ServerConfig) -> SharedStartupState {
+        let convars: HashMap<_, _> = config
+            .startup_convars()
+            .into_iter()
+            .filter(|(name, value)| {
+                !private_convar(name)
+                    || (name == "mysql_connection_string"
+                        && value
+                            .strip_prefix("mysql://127.0.0.1/")
+                            .is_some_and(|schema| {
+                                !schema.is_empty()
+                                    && schema
+                                        .bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            }))
+            })
+            .map(|(name, value)| (name.into_bytes(), value.into_bytes()))
+            .collect();
+        let server_info: HashMap<_, _> = SERVER_INFO_CONVARS
+            .into_iter()
+            .map(|(name, _)| {
+                (
+                    name.as_bytes().to_ascii_lowercase(),
+                    name.as_bytes().to_vec(),
+                )
+            })
+            .collect();
+        let mut convar_names = server_info.clone();
+        for name in config.convars.keys() {
+            convar_names
+                .entry(name.as_bytes().to_ascii_lowercase())
+                .or_insert_with(|| name.as_bytes().to_vec());
+        }
+        Arc::new(RwLock::new(Self {
+            escrow: config.escrow.clone(),
+            convars,
+            convar_names,
+            server_info,
+            status_revision: 0,
+            local_builtin_resources: config.local_builtin_resources,
+            server_icon: None,
+            listing_refresh: tokio::sync::watch::channel(()).0,
+            replicated: HashSet::new(),
+            replication_revision: 0,
+            convar_readers: HashMap::new(),
+            players_token: config.players_token,
+            rcon_password: config.rcon_password,
+            perf_credentials: crate::metrics::Credentials::from_convars(&config.convars),
+            metrics: crate::metrics::Metrics::default(),
+            profile_token: config.profile_token,
+            profiler: crate::profiler::Profiler::default(),
+            server_root: config.server_root.clone(),
+            file_servers: FileServers::default(),
+            blocked_game_events: HashSet::new(),
+        }))
+    }
+
+    pub(crate) fn read(state: &SharedStartupState) -> RwLockReadGuard<'_, Self> {
+        state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn write(state: &SharedStartupState) -> RwLockWriteGuard<'_, Self> {
+        state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn convar(&self, name: &[u8]) -> Option<&[u8]> {
+        let value = if name.iter().any(u8::is_ascii_uppercase) {
+            self.convars.get(&name.to_ascii_lowercase())
+        } else {
+            self.convars.get(name)
+        };
+        value.map(Vec::as_slice)
+    }
+
+    pub(crate) fn set_game_event_blocked(&mut self, name: &str, blocked: bool) {
+        let hash = crate::hash::rage_hash(name.bytes().map(|byte| byte.to_ascii_uppercase()));
+        if blocked {
+            self.blocked_game_events.insert(hash);
+        } else {
+            self.blocked_game_events.remove(&hash);
+        }
+    }
+
+    pub(crate) fn game_event_blocked(&self, name: &str) -> bool {
+        !self.blocked_game_events.is_empty()
+            && self
+                .blocked_game_events
+                .contains(&crate::hash::rage_hash(name.bytes()))
+    }
+
+    pub(crate) fn latent_pending_limit(&self) -> usize {
+        if self.convar(LATENT_UNLIMITED.as_bytes()) == Some(b"true") {
+            return usize::MAX;
+        }
+        self.convar(LATENT_PENDING.as_bytes())
+            .and_then(latent_pending_count)
+            .unwrap_or(DEFAULT_LATENT_PENDING)
+    }
+
+    pub(crate) fn latent_events_enabled(&self) -> bool {
+        self.convar(LATENT_EVENTS_ENABLED.as_bytes()) == Some(b"true")
+    }
+
+    pub(crate) fn entity_lockdown(&self) -> EntityLockdown {
+        self.convar(ENTITY_LOCKDOWN.as_bytes())
+            .and_then(EntityLockdown::from_bucket_mode)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn request_paranoia(&self) -> i32 {
+        self.convar(REQUEST_PARANOIA.as_bytes())
+            .and_then(console_decimal)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn client_endpoints(&self) -> &[u8] {
+        self.convar(CLIENT_ENDPOINTS.as_bytes()).unwrap_or_default()
+    }
+
+    pub(crate) fn max_client_endpoint_request_size(&self) -> usize {
+        self.convar(MAX_CLIENT_ENDPOINT_REQUEST_SIZE.as_bytes())
+            .and_then(console_decimal)
+            .unwrap_or(DEFAULT_MAX_CLIENT_ENDPOINT_REQUEST_SIZE) as usize
+    }
+
+    pub(crate) fn auth_thresholds(&self) -> (i32, i32) {
+        let [min_trust, max_variance] = AUTH_THRESHOLDS.map(|(name, default)| {
+            self.convar(name.as_bytes())
+                .and_then(auth_threshold)
+                .unwrap_or(default)
+        });
+        (min_trust, max_variance)
+    }
+
+    pub(crate) fn is_status_proxy(&self, address: IpAddr) -> bool {
+        let ranges = self.convar(PROXY_IP_RANGES.as_bytes()).unwrap_or_default();
+        String::from_utf8_lossy(ranges)
+            .split_ascii_whitespace()
+            .any(|range| subnet_contains(range, address))
+    }
+
+    pub(crate) fn tcp_connection_limit(&self) -> usize {
+        let value = self
+            .convar(TCP_CONNECTION_LIMIT.as_bytes())
+            .and_then(console_decimal)
+            .unwrap_or(16);
+        usize::try_from(value).unwrap_or_default()
+    }
+
+    pub(crate) fn file_server_proxy_only(&self) -> bool {
+        self.convar(FILE_SERVER_PROXY_ONLY.as_bytes()) == Some(b"true")
+    }
+
+    pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+        let normalized = name.to_ascii_lowercase();
+        let value = match normalized.as_slice() {
+            b"sv_lan" if self.escrow.is_some() => b"false".to_vec(),
+            b"sv_scripthookallowed"
+            | b"sv_enhancedhostsupport"
+            | b"sv_enforcesteamauth"
+            | b"sv_lan"
+            | b"sv_statebagstrictmode"
+            | b"sv_httpfileserverproxyonly"
+            | b"resources_usesystemchat"
+            | b"sv_neteventreassemblyunlimitedpendingevents"
+            | b"sv_enableneteventreassembly"
+            | b"sv_enablenetworkedsounds"
+            | b"sv_enablenetworkedphoneexplosions"
+            | b"sv_enablenetworkedscriptentitystates"
+            | b"onesync_distanceculling"
+            | b"onesync_distancecullvehicles"
+            | b"onesync_radiusfrequency"
+            | b"onesync_automaticresend"
+            | b"onesync_forcemigration" => {
+                let boolean = console_bool(&String::from_utf8_lossy(value));
+                boolean.to_string().into_bytes()
+            }
+            b"sv_purelevel" | b"sv_maxclientendpointrequestsize" => {
+                console_decimal(value)?.to_string().into_bytes()
+            }
+            b"sv_entitylockdown" => EntityLockdown::from_convar(value)?.as_str().into(),
+            name if name == AUTH_MIN_TRUST.as_bytes() || name == AUTH_MAX_VARIANCE.as_bytes() => {
+                auth_threshold(value)?.to_string().into_bytes()
+            }
+            b"sv_requestparanoia" => request_paranoia_setting(value)?.to_string().into_bytes(),
+            name if name == LATENT_PENDING.as_bytes() => {
+                latent_pending_count(value)?.to_string().into_bytes()
+            }
+            b"sv_maxclients" => {
+                let clients = console_decimal(value)?;
+                if !(1..=i32::from(MAX_CLIENTS)).contains(&clients) {
+                    return None;
+                }
+                clients.to_string().into_bytes()
+            }
+            _ => value.to_vec(),
+        };
+        if self.convars.get(&normalized) == Some(&value) {
+            return None;
+        }
+        self.convars.insert(normalized.clone(), value);
+        if self.server_info.contains_key(&normalized)
+            || matches!(
+                normalized.as_slice(),
+                b"sv_hostname"
+                    | b"gametype"
+                    | b"mapname"
+                    | b"sv_enablegetstatus"
+                    | b"sv_returnclientslistingetstatus"
+            )
+        {
+            self.status_revision += 1;
+        }
+        if self.replicated.contains(&normalized) {
+            self.replication_revision += 1;
+        }
+        let name = self
+            .convar_names
+            .entry(normalized)
+            .or_insert_with(|| name.to_vec());
+        Some(name.clone())
+    }
+
+    pub(crate) fn set_server_info(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+        let normalized = name.to_ascii_lowercase();
+        let changed = self.set_convar(name, value);
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.server_info.entry(normalized)
+        {
+            entry.insert(name.to_vec());
+            self.status_revision += 1;
+        }
+        changed
+    }
+
+    pub(crate) fn publish_server_icon(&mut self, encoded: String) {
+        self.set_convar(b"sv_icon", encoded.as_bytes());
+        if self.server_icon.as_ref() != Some(&encoded) {
+            self.server_icon = Some(encoded);
+            self.status_revision += 1;
+        }
+    }
+
+    pub(crate) fn status_revision(&self) -> u64 {
+        self.status_revision
+    }
+
+    pub(crate) fn set_players_token(&mut self, token: PlayersToken) {
+        self.players_token = token;
+    }
+
+    pub(crate) fn authorizes_players_view(&self, token: &str) -> bool {
+        self.players_token.matches(token)
+    }
+
+    pub(crate) fn set_profile_token(&mut self, token: PlayersToken) {
+        self.profile_token = token;
+    }
+
+    pub(crate) fn authorizes_profile_view(&self, token: Option<&str>) -> bool {
+        self.profile_token.0.is_none()
+            || token.is_some_and(|token| self.profile_token.matches(token))
+    }
+
+    pub(crate) fn update_convar(
+        &mut self,
+        name: &[u8],
+        value: &[u8],
+        mode: ConvarMode,
+    ) -> Option<Vec<u8>> {
+        if name.eq_ignore_ascii_case(POOL_SIZES.as_bytes()) {
+            eprintln!("'{POOL_SIZES}' is an internal ConVar and cannot be changed.");
+            return None;
+        }
+        if std::str::from_utf8(name).is_ok_and(private_convar) {
+            return None;
+        }
+        match mode {
+            ConvarMode::Plain => self.set_convar(name, value),
+            ConvarMode::ServerInfo => self.set_server_info(name, value),
+            ConvarMode::Replicated => {
+                let changed = self.set_convar(name, value);
+                let normalized = name.to_ascii_lowercase();
+                if self.convars.contains_key(&normalized) && self.replicated.insert(normalized) {
+                    self.replication_revision += 1;
+                }
+                changed
+            }
+        }
+    }
+
+    pub(crate) fn replication_revision(&self) -> u64 {
+        self.replication_revision
+    }
+
+    pub(crate) fn replicated_convars(&self) -> BTreeMap<String, String> {
+        self.replicated
+            .iter()
+            .filter_map(|key| {
+                let name = std::str::from_utf8(self.convar_names.get(key)?).ok()?;
+                let value = std::str::from_utf8(self.convars.get(key)?).ok()?;
+                Some((name.to_owned(), value.to_owned()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn grant_convar_read(&mut self, resource: &str, name: &[u8]) {
+        self.convar_readers
+            .entry(name.to_ascii_lowercase())
+            .or_default()
+            .insert(resource.to_owned());
+    }
+
+    pub(crate) fn can_read_convar(&self, resource: Option<&str>, name: &[u8]) -> bool {
+        if self.convar_readers.is_empty() {
+            return true;
+        }
+        let readers = if name.iter().any(u8::is_ascii_uppercase) {
+            self.convar_readers.get(&name.to_ascii_lowercase())
+        } else {
+            self.convar_readers.get(name)
+        };
+        readers.is_none_or(|readers| resource.is_some_and(|resource| readers.contains(resource)))
+    }
+
+    pub(crate) fn script_convar(&self, resource: &str, name: &[u8]) -> Option<&[u8]> {
+        self.can_read_convar(Some(resource), name)
+            .then(|| self.convar(name))
+            .flatten()
+    }
+
+    pub(crate) fn server_info(&self) -> BTreeMap<String, String> {
+        let mut info: BTreeMap<_, _> = self
+            .server_info
+            .iter()
+            .filter_map(|(normalized, name)| {
+                self.convars.get(normalized).map(|value| {
+                    (
+                        String::from_utf8_lossy(name).into_owned(),
+                        String::from_utf8_lossy(value).into_owned(),
+                    )
+                })
+            })
+            .collect();
+        if let Some(service) = &self.escrow {
+            info.extend(service.public_info.clone());
+        }
+        info
+    }
+
+    pub(crate) fn text_convar(&self, name: &str) -> String {
+        self.convar(name.as_bytes())
+            .map(String::from_utf8_lossy)
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_default()
+    }
+}
+
+fn subnet_contains(range: &str, address: IpAddr) -> bool {
+    let (network, prefix) = range
+        .split_once('/')
+        .map_or((range, None), |(network, prefix)| (network, Some(prefix)));
+    let Ok(network) = network.parse::<IpAddr>() else {
+        return false;
+    };
+    let (network, address, width) = match (network, address) {
+        (IpAddr::V4(network), IpAddr::V4(address)) => {
+            (u32::from(network) as u128, u32::from(address) as u128, 32)
+        }
+        (IpAddr::V6(network), IpAddr::V6(address)) => {
+            (u128::from(network), u128::from(address), 128)
+        }
+        _ => return false,
+    };
+    let prefix = prefix.map_or(Ok(width), str::parse::<u32>);
+    match prefix {
+        Ok(0) => true,
+        Ok(bits) if bits <= width => (network >> (width - bits)) == (address >> (width - bits)),
+        _ => false,
+    }
+}

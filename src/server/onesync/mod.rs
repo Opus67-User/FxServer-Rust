@@ -9,6 +9,7 @@ pub(super) mod state_bags;
 mod world;
 
 use std::{
+    collections::BTreeSet,
     path::Path,
     sync::{Arc, Mutex},
     time::Instant,
@@ -157,16 +158,18 @@ impl OneSync {
         previous != self.arq()
     }
 
-    pub(super) fn process_world(&mut self, now: u64) {
+    pub(super) fn process_world(&mut self, now: u64) -> BTreeSet<u16> {
+        let mut occupied = BTreeSet::new();
         let transfers = self
             .replication
-            .process_world_with_population(now, self.population.as_ref());
+            .process_tick(now, self.population.as_ref(), &mut occupied);
         if !transfers.is_empty() {
             let mut objects = self.objects.lock().expect("OneSync object ID lock");
             for (object, previous, owner) in transfers {
                 objects.transfer(object, previous, owner);
             }
         }
+        occupied
     }
 
     pub(super) fn player_ped(&self, player: u16) -> Option<i32> {
@@ -403,8 +406,19 @@ impl OneSync {
         self.replication.handle_nak(player, packet);
     }
 
+    #[cfg(test)]
     pub(super) fn frame(&mut self, player: u16, now_millis: u64) -> Option<Vec<Vec<u8>>> {
         self.replication
             .frame_with_population(player, now_millis, self.population.as_ref())
+    }
+
+    pub(super) fn frame_for_tick(
+        &mut self,
+        player: u16,
+        now_millis: u64,
+        occupied: &BTreeSet<u16>,
+    ) -> Option<Vec<Vec<u8>>> {
+        self.replication
+            .frame_for_tick(player, now_millis, self.population.as_ref(), occupied)
     }
 }

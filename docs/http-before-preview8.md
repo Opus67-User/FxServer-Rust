@@ -181,32 +181,32 @@ Build each checkout with `cargo build --release --locked` and save `target/relea
 
 ```powershell
 Copy-Item baseline.exe control.exe
-python -B tools/rust_pair_benchmark.py base-runtime.json baseline.exe control.exe
-python -B tools/resource_performance.py base-downloads.json baseline.exe control.exe --sustained
-python -B tools/startup_stream_benchmark.py baseline.exe base-startup.json
-python -B tools/http_stability.py base-split.json baseline.exe
-python -B tools/http_stability.py shared-lua.json baseline.exe shared.exe --lua-control
+python -B tools/benchmarks/rust_pair_benchmark.py base-runtime.json baseline.exe control.exe
+python -B tools/benchmarks/resource_performance.py base-downloads.json baseline.exe control.exe --sustained
+python -B tools/benchmarks/startup_stream_benchmark.py baseline.exe base-startup.json
+python -B tools/benchmarks/http_stability.py base-split.json baseline.exe
+python -B tools/benchmarks/http_stability.py shared-lua.json baseline.exe shared.exe --lua-control
 foreach ($order in 'forward','reverse') {
     $bins = @('baseline.exe','shared.exe')
     if ($order -eq 'reverse') { $bins = @('shared.exe','baseline.exe') }
-    python -B tools/http_stability.py "shared-$order-split.json" @bins
-    python -B tools/resource_performance.py "shared-$order-downloads.json" @bins --sustained
-    python -B tools/http_stability.py "shared-$order-parallel.json" @bins --downloads
-    python -B tools/rust_pair_benchmark.py "shared-$order-runtime.json" @bins
-    python -B tools/rust_pair_benchmark.py "shared-$order-tcp.json" @bins --tcp-control
+    python -B tools/benchmarks/http_stability.py "shared-$order-split.json" @bins
+    python -B tools/benchmarks/resource_performance.py "shared-$order-downloads.json" @bins --sustained
+    python -B tools/benchmarks/http_stability.py "shared-$order-parallel.json" @bins --downloads
+    python -B tools/benchmarks/rust_pair_benchmark.py "shared-$order-runtime.json" @bins
+    python -B tools/benchmarks/rust_pair_benchmark.py "shared-$order-tcp.json" @bins --tcp-control
 }
-python -B tools/startup_stream_benchmark.py shared.exe shared-after-startup.json
-python -B tools/resource_performance.py shared-warm-downloads.json baseline.exe shared.exe --downloads
+python -B tools/benchmarks/startup_stream_benchmark.py shared.exe shared-after-startup.json
+python -B tools/benchmarks/resource_performance.py shared-warm-downloads.json baseline.exe shared.exe --downloads
 foreach ($order in 'forward','reverse') {
     $bins = @('baseline.exe','shared.exe')
     if ($order -eq 'reverse') { $bins = @('shared.exe','baseline.exe') }
-    python -B tools/http_stability.py "shared-$order-established.json" @bins --established
+    python -B tools/benchmarks/http_stability.py "shared-$order-established.json" @bins --established
 }
 foreach ($i in 1..4) {
     $bins = @('baseline.exe','shared.exe')
     if ($i -in (2,3)) { $bins = @('shared.exe','baseline.exe') }
-    python -B tools/resource_performance.py "recheck-$i-downloads.json" @bins --sustained
-    python -B tools/http_stability.py "recheck-$i-parallel.json" @bins --downloads
+    python -B tools/benchmarks/resource_performance.py "recheck-$i-downloads.json" @bins --sustained
+    python -B tools/benchmarks/http_stability.py "recheck-$i-parallel.json" @bins --downloads
 }
-python -B tools/http_stability.py shared-lua-control.json control.exe shared.exe baseline.exe --lua-control
+python -B tools/benchmarks/http_stability.py shared-lua-control.json control.exe shared.exe baseline.exe --lua-control
 ```

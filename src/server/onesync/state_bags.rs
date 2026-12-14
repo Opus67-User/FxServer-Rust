@@ -1,6 +1,6 @@
 pub(in crate::server) mod ingress;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_KEYS: usize = 4096;
 const MAX_KEY: usize = 1024;
@@ -45,6 +45,7 @@ pub(super) struct Bags {
     keys: usize,
     bytes: usize,
     revision: u64,
+    changes: VecDeque<(BagId, Vec<u8>)>,
     deletions: BTreeSet<(BagId, Vec<u8>)>,
 }
 
@@ -54,7 +55,46 @@ struct Entry {
 }
 
 #[derive(Default)]
-pub(in crate::server) struct SentBags(BTreeMap<BagId, BTreeMap<Vec<u8>, u64>>);
+pub(in crate::server) struct SentBags {
+    known: BTreeMap<BagId, BTreeMap<Vec<u8>, u64>>,
+    visible: Vec<BagId>,
+    revision: Option<u64>,
+    player_revision_limit: u64,
+    outstanding: usize,
+}
+
+impl SentBags {
+    fn update(&mut self, id: BagId, key: &[u8], entry: &Entry) -> Option<BagUpdate> {
+        let (revision, data) = entry.replicated.as_ref()?;
+        if matches!(id, BagId::Player(_)) && *revision > self.player_revision_limit {
+            if let Some(keys) = self.known.get_mut(&id) {
+                keys.remove(key);
+            }
+            return None;
+        }
+        let previous = self.known.get(&id).and_then(|bag| bag.get(key));
+        let deleted = data == &[0xc0];
+        if previous == Some(revision) || (deleted && previous.is_none()) {
+            return None;
+        }
+        let name = id.name();
+        let mut payload = Vec::with_capacity(name.len() + key.len() + data.len() + 6);
+        payload.extend_from_slice(&((name.len() + 1) as u16).to_be_bytes());
+        payload.extend_from_slice(name.as_bytes());
+        payload.push(0);
+        payload.extend_from_slice(&((key.len() + 1) as u16).to_be_bytes());
+        payload.extend_from_slice(key);
+        payload.push(0);
+        payload.extend_from_slice(data);
+        Some(BagUpdate {
+            id,
+            key: key.to_vec(),
+            revision: *revision,
+            deleted,
+            payload,
+        })
+    }
+}
 
 pub(in crate::server) struct BagUpdate {
     id: BagId,
@@ -66,15 +106,16 @@ pub(in crate::server) struct BagUpdate {
 
 impl BagUpdate {
     pub(in crate::server) fn mark_sent(self, sent: &mut SentBags) {
+        sent.outstanding -= 1;
         if self.deleted {
-            if let Some(bag) = sent.0.get_mut(&self.id) {
+            if let Some(bag) = sent.known.get_mut(&self.id) {
                 bag.remove(&self.key);
                 if bag.is_empty() {
-                    sent.0.remove(&self.id);
+                    sent.known.remove(&self.id);
                 }
             }
         } else {
-            sent.0
+            sent.known
                 .entry(self.id)
                 .or_default()
                 .insert(self.key, self.revision);
@@ -161,6 +202,10 @@ impl Bags {
                 .is_none_or(|(_, previous)| previous != data)
         {
             self.revision += 1;
+            if self.changes.len() == MAX_UPDATES {
+                self.changes.pop_front();
+            }
+            self.changes.push_back((id, key.to_vec()));
             entry.replicated = Some((self.revision, data.to_vec()));
             if data == [0xc0] {
                 self.deletions.insert((id, key.to_vec()));
@@ -209,7 +254,7 @@ impl Bags {
         self.deletions.retain(|(id, key)| {
             if recipients
                 .iter()
-                .any(|sent| sent.0.get(id).is_some_and(|bag| bag.contains_key(key)))
+                .any(|sent| sent.known.get(id).is_some_and(|bag| bag.contains_key(key)))
             {
                 return true;
             }
@@ -242,52 +287,86 @@ impl Bags {
         player_revision_limit: u64,
         visible: impl Fn(BagId) -> bool,
     ) -> Vec<BagUpdate> {
-        sent.0
-            .retain(|id, _| visible(*id) && self.entries.contains_key(id));
+        let scope = || self.entries.keys().copied().filter(|id| visible(*id));
+        let same_scope = scope().eq(sent.visible.iter().copied());
+        if !same_scope {
+            sent.visible.clear();
+            sent.visible.extend(scope());
+            sent.known
+                .retain(|id, _| sent.visible.binary_search(id).is_ok());
+        }
+        let delta = sent
+            .revision
+            .and_then(|revision| self.revision.checked_sub(revision))
+            .filter(|&count| {
+                count <= self.changes.len() as u64
+                    && same_scope
+                    && player_revision_limit == sent.player_revision_limit
+                    && sent.outstanding == 0
+            });
+        sent.player_revision_limit = player_revision_limit;
         let mut updates = Vec::new();
-        for (&id, bag) in &self.entries {
-            if !visible(id) {
-                continue;
+        if let Some(count) = delta {
+            let changed: BTreeSet<_> = self.changes.iter().rev().take(count as usize).collect();
+            for (id, key) in changed {
+                if visible(*id)
+                    && let Some(entry) = self.entries.get(id).and_then(|bag| bag.get(key))
+                    && let Some(update) = sent.update(*id, key, entry)
+                {
+                    updates.push(update);
+                }
             }
-            let mut known = sent.0.get_mut(&id);
-            for (key, entry) in bag {
-                let Some((revision, data)) = &entry.replicated else {
+        } else {
+            'bags: for (&id, bag) in &self.entries {
+                if !visible(id) {
                     continue;
-                };
-                if matches!(id, BagId::Player(_)) && *revision > player_revision_limit {
-                    if let Some(keys) = known.as_deref_mut() {
-                        keys.remove(key);
+                }
+                for (key, entry) in bag {
+                    if let Some(update) = sent.update(id, key, entry) {
+                        updates.push(update);
+                        if updates.len() == MAX_UPDATES {
+                            break 'bags;
+                        }
                     }
-                    continue;
-                }
-                let previous = known.as_deref().and_then(|bag| bag.get(key));
-                let deleted = data == &[0xc0];
-                if previous == Some(revision) || (deleted && previous.is_none()) {
-                    continue;
-                }
-                let name = id.name();
-                let mut payload = Vec::with_capacity(name.len() + key.len() + data.len() + 6);
-                payload.extend_from_slice(&((name.len() + 1) as u16).to_be_bytes());
-                payload.extend_from_slice(name.as_bytes());
-                payload.push(0);
-                payload.extend_from_slice(&((key.len() + 1) as u16).to_be_bytes());
-                payload.extend_from_slice(key);
-                payload.push(0);
-                payload.extend_from_slice(data);
-                updates.push(BagUpdate {
-                    id,
-                    key: key.clone(),
-                    revision: *revision,
-                    deleted,
-                    payload,
-                });
-                if updates.len() == MAX_UPDATES {
-                    return updates;
                 }
             }
         }
+        sent.outstanding = updates.len();
+        sent.revision = (updates.len() < MAX_UPDATES).then_some(self.revision);
         updates
     }
+}
+
+#[test]
+#[ignore = "release performance probe"]
+fn p2_profile_state_bags() {
+    let mut bags = Bags::default();
+    let mut sent = SentBags::default();
+    for index in 0..2048 {
+        assert!(bags.set(BagId::Global, &index.to_string().into_bytes(), &[1], true));
+    }
+    loop {
+        let batch = bags.updates(&mut sent, u64::MAX, |_| true);
+        if batch.is_empty() {
+            break;
+        }
+        for update in batch {
+            update.mark_sent(&mut sent);
+        }
+    }
+    crate::performance::measure("bag_delta", 201, |i| {
+        let key = (i % 64).to_string();
+        assert!(bags.set(BagId::Global, key.as_bytes(), &[2 + (i / 64) as u8], true));
+        let mut batch = bags.updates(&mut sent, u64::MAX, |_| true);
+        assert_eq!(batch.len(), 1);
+        let update = batch.pop().unwrap();
+        let checksum = crc32fast::hash(&update.payload);
+        update.mark_sent(&mut sent);
+        checksum.into()
+    });
+    crate::performance::measure("bag_clean", 201, |_| {
+        bags.updates(&mut sent, u64::MAX, |_| true).len() as u64
+    });
 }
 
 #[cfg(test)]
@@ -310,6 +389,50 @@ mod tests {
         bags.reap_deletions([&sent].into_iter());
         assert_eq!(bags.keys, 0);
         assert_eq!(bags.bytes, 0);
+    }
+
+    #[test]
+    fn deltas_retry_unsent_keys_in_order_and_rebuild_after_scope_changes() {
+        let mut bags = Bags::default();
+        let mut sent = SentBags::default();
+        let id = BagId::Entity(12);
+        for key in 1..=70 {
+            assert!(bags.set(id, &[key], &[1], true));
+        }
+        for expected in [32, 32, 6] {
+            let batch = bags.updates(&mut sent, u64::MAX, |_| true);
+            assert_eq!(batch.len(), expected);
+            for update in batch {
+                update.mark_sent(&mut sent);
+            }
+        }
+        for (key, value) in [(7, 2), (3, 2), (7, 3)] {
+            assert!(bags.set(id, &[key], &[value], true));
+        }
+        let mut batch = bags.updates(&mut sent, u64::MAX, |_| true);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].key, [3]);
+        let last = batch.pop().unwrap();
+        assert_eq!(last.key, [7]);
+        assert_eq!(last.payload.last(), Some(&3));
+        last.mark_sent(&mut sent);
+        let mut retry = bags.updates(&mut sent, u64::MAX, |_| true);
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].key, [3]);
+        retry.pop().unwrap().mark_sent(&mut sent);
+        assert!(bags.updates(&mut sent, u64::MAX, |_| true).is_empty());
+        assert!(bags.set(id, &[1], &[0xc0], true));
+        for value in 2..=40 {
+            assert!(bags.set(id, &[4], &[value], true));
+        }
+        let delta = bags.updates(&mut sent, u64::MAX, |_| true);
+        assert_eq!(delta.len(), 2);
+        assert!(delta[0].deleted);
+        assert_eq!(delta[1].key, [4]);
+        assert!(bags.updates(&mut sent, u64::MAX, |_| false).is_empty());
+        let joined = bags.updates(&mut sent, u64::MAX, |_| true);
+        assert_eq!(joined.len(), MAX_UPDATES);
+        assert_eq!(joined[0].key, [2]);
     }
 
     #[test]

@@ -1,9 +1,9 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -18,28 +18,60 @@ use sha1::{Digest, Sha1};
 use super::{MAX_FILE_BYTES, StreamFile, StreamMetadata, checked_open, index};
 
 const PACK_THRESHOLD: u64 = 32 * 1024 * 1024;
+const PACK_FILE_THRESHOLD: usize = 512;
+const PACK_BUFFER_BYTES: usize = 512 * 1024;
 const MAX_PACK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TABLE_BYTES: u64 = 8 * 1024 * 1024;
 const DOWNLOAD_CHUNK_BYTES: usize = 1024 * 1024;
 
-pub(crate) struct PackReader {
+pub(crate) struct PackFile {
     file: File,
-    next: Option<u64>,
+    #[cfg(not(any(windows, unix)))]
+    position: std::sync::Mutex<()>,
 }
 
-impl PackReader {
-    fn shared(file: File) -> Arc<Mutex<Self>> {
-        Arc::new(Mutex::new(Self { file, next: None }))
+impl PackFile {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            #[cfg(not(any(windows, unix)))]
+            position: std::sync::Mutex::new(()),
+        }
     }
 
-    fn read_chunk(&mut self, offset: u64, bytes: &mut [u8]) -> std::io::Result<bool> {
-        let next = self.next.take();
-        if next != Some(offset) {
-            self.file.seek(SeekFrom::Start(offset))?;
+    #[cfg(unix)]
+    fn read(&self, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        self.file.read_exact_at(bytes, offset)
+    }
+
+    #[cfg(windows)]
+    fn read(&self, mut bytes: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+        use std::os::windows::fs::FileExt;
+        while !bytes.is_empty() {
+            match self.file.seek_read(bytes, offset) {
+                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                Ok(n) => {
+                    offset += n as u64;
+                    bytes = &mut bytes[n..];
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
         }
-        self.file.read_exact(bytes)?;
-        self.next = Some(offset + bytes.len() as u64);
-        Ok(next.is_none_or(|position| position == offset))
+        Ok(())
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    fn read(&self, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
+        let _guard = self
+            .position
+            .lock()
+            .map_err(|_| std::io::Error::other("stream pack lock poisoned"))?;
+        let mut reader = &self.file;
+        reader.seek(SeekFrom::Start(offset))?;
+        reader.read_exact(bytes)
     }
 }
 
@@ -47,7 +79,7 @@ impl PackReader {
 pub(crate) enum Content {
     Memory(Bytes),
     Packed {
-        file: Arc<Mutex<PackReader>>,
+        file: Arc<PackFile>,
         offset: u64,
         size: usize,
     },
@@ -83,12 +115,9 @@ impl Content {
                             } else {
                                 vec![0; length]
                             };
-                            let sequential = file
-                                .lock()
-                                .map_err(|_| std::io::Error::other("stream pack lock poisoned"))?
-                                .read_chunk(offset, &mut bytes)?;
+                            file.read(&mut bytes, offset)?;
                             let bytes = Bytes::from(bytes);
-                            let reusable = if sequential && remaining > length {
+                            let reusable = if remaining > length {
                                 bytes.clone()
                             } else {
                                 Bytes::new()
@@ -133,20 +162,21 @@ pub(super) fn prepare(
     remaining: usize,
 ) -> Result<Packed> {
     let size = snapshot.stream_size()?;
-    if size < PACK_THRESHOLD.min(remaining as u64) || candidates.is_empty() {
+    let resident = size < PACK_THRESHOLD.min(remaining as u64);
+    if candidates.is_empty() || (resident && candidates.len() < PACK_FILE_THRESHOLD) {
         return Ok(Packed::new());
     }
     ensure!(size <= MAX_PACK_BYTES, "stream pack exceeds disk budget");
     let path = location.pack_path()?;
     if size < 256 * 1024 * 1024 || candidates.len() < BUCKETS {
-        return prepare_file(root, candidates, snapshot, &path, size);
+        return prepare_file(root, candidates, snapshot, &path, size, resident);
     }
     if path
         .symlink_metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.len() >= size)
     {
         let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
-        if let Ok(legacy) = load(root, candidates, &path, &key, size) {
+        if let Ok(legacy) = load(root, candidates, &path, &key, size, false) {
             return Ok(legacy);
         }
     }
@@ -170,6 +200,7 @@ pub(super) fn prepare(
             &snapshot,
             &file,
             snapshot.stream_size()?,
+            false,
         )?);
     }
     Ok(result)
@@ -213,7 +244,7 @@ fn write_asset(
     path: &Path,
     size: u64,
     buffer: &mut [u8],
-    output: &mut File,
+    output: &mut impl Write,
 ) -> Result<StreamMetadata> {
     let mut input = checked_open(root, path)?;
     let metadata = input.metadata()?;
@@ -252,9 +283,10 @@ fn prepare_file(
     snapshot: &index::Snapshot,
     path: &Path,
     size: u64,
+    resident: bool,
 ) -> Result<Packed> {
     let key = super::sha1_hex(&serde_json::to_vec(snapshot)?);
-    if let Ok(packed) = load(root, candidates, path, &key, size) {
+    if let Ok(packed) = load(root, candidates, path, &key, size, resident) {
         return Ok(packed);
     }
     let mut temporary =
@@ -278,13 +310,15 @@ fn prepare_file(
             jobs.push(scope.spawn(move || -> Result<Vec<StreamMetadata>> {
                 output.seek(SeekFrom::Start(spans[0]))?;
                 let mut table = Vec::with_capacity(paths.len());
-                let mut buffer = vec![0u8; 512 * 1024];
+                let mut output = BufWriter::with_capacity(PACK_BUFFER_BYTES, output);
+                let mut buffer = vec![0u8; PACK_BUFFER_BYTES];
                 for (path, pair) in paths.iter().zip(spans.windows(2)) {
                     table.push(
                         write_asset(root, path, pair[1] - pair[0], &mut buffer, &mut output)
                             .with_context(|| format!("could not pack {}", path.display()))?,
                     );
                 }
+                output.flush()?;
                 Ok(table)
             }));
         }
@@ -307,10 +341,17 @@ fn prepare_file(
     temporary.write_all(&(encoded.len() as u64).to_le_bytes())?;
     temporary.write_all(key.as_bytes())?;
     let file = temporary.persist(path)?;
-    entries(root, candidates, file, table, size)
+    entries(root, candidates, file, table, size, resident)
 }
 
-fn load(root: &Path, candidates: &[PathBuf], path: &Path, key: &str, size: u64) -> Result<Packed> {
+fn load(
+    root: &Path,
+    candidates: &[PathBuf],
+    path: &Path,
+    key: &str,
+    size: u64,
+    resident: bool,
+) -> Result<Packed> {
     ensure!(fs::symlink_metadata(path)?.is_file(), "invalid stream pack");
     ensure!(path.canonicalize()? == path, "redirected stream pack");
     let mut file = File::open(path)?;
@@ -328,32 +369,52 @@ fn load(root: &Path, candidates: &[PathBuf], path: &Path, key: &str, size: u64) 
     let mut encoded = vec![0; table_size as usize];
     file.read_exact(&mut encoded)?;
     let table = serde_json::from_slice(&encoded)?;
-    entries(root, candidates, file, table, size)
+    entries(root, candidates, file, table, size, resident)
 }
 
 fn entries(
     root: &Path,
     paths: &[PathBuf],
-    file: File,
+    mut file: File,
     table: Vec<StreamMetadata>,
     size: u64,
+    resident: bool,
 ) -> Result<Packed> {
     ensure!(
         paths.len() == table.len(),
         "invalid stream pack entry count"
     );
-    let file = PackReader::shared(file);
+    let mut reader = if resident {
+        file.rewind()?;
+        Some(BufReader::with_capacity(
+            PACK_BUFFER_BYTES,
+            file.try_clone()?,
+        ))
+    } else {
+        None
+    };
+    let file = Arc::new(PackFile::new(file));
     let mut offset = 0;
     let mut entries = Packed::new();
     for (path, metadata) in paths.iter().zip(table) {
         ensure!(
-            metadata.size <= MAX_FILE_BYTES,
+            metadata.size <= MAX_FILE_BYTES && offset + metadata.size as u64 <= size,
             "invalid stream pack entry size"
         );
-        let bytes = Content::Packed {
-            file: Arc::clone(&file),
-            offset,
-            size: metadata.size,
+        let bytes = if let Some(reader) = &mut reader {
+            let mut data = vec![0; metadata.size];
+            reader.read_exact(&mut data)?;
+            ensure!(
+                super::sha1_hex(&data) == metadata.hash,
+                "invalid stream pack hash"
+            );
+            Content::Memory(data.into())
+        } else {
+            Content::Packed {
+                file: Arc::clone(&file),
+                offset,
+                size: metadata.size,
+            }
         };
         offset += metadata.size as u64;
         let relative_path = path.strip_prefix(root)?.to_path_buf();
@@ -372,7 +433,126 @@ fn entries(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{CustomResources, build, sha1_hex};
     use super::*;
+    use crate::resources::ResourceCatalog;
+
+    const MANIFEST: &str = "fx_version 'cerulean'\ngame 'gta5'";
+
+    fn stream_fixture(count: usize) -> Result<(tempfile::TempDir, ResourceCatalog)> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("assets");
+        let stream = root.join("stream");
+        fs::create_dir_all(&stream)?;
+        fs::write(root.join("fxmanifest.lua"), MANIFEST)?;
+        for id in 0..count {
+            fs::write(stream.join(format!("{id}.ytd")), b"x")?;
+        }
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        Ok((directory, catalog))
+    }
+
+    async fn download(resources: &CustomResources, name: &str) -> Result<Bytes> {
+        resources.download("assets", name).unwrap().bytes().await
+    }
+
+    #[tokio::test]
+    async fn small_packs_handle_duplicates_corruption_and_same_size_edits() -> Result<()> {
+        let (directory, catalog) = stream_fixture(PACK_FILE_THRESHOLD - 2)?;
+        let definition = catalog.resource("assets").unwrap();
+        let stream = definition.root.join("stream");
+        fs::create_dir(stream.join("a"))?;
+        fs::create_dir(stream.join("b"))?;
+        let selected = stream.join("a/model.ytd");
+        let raw = stream.join("a/model.ytd.stream_raw");
+        fs::write(&selected, b"first")?;
+        fs::write(&raw, b"RSC7\x10\0\0\0\x01\0\0\0\x02\0\0\0")?;
+        let pack = index::Location::new(directory.path(), &definition.root)
+            .unwrap()
+            .pack_path()?;
+        let start = || -> Result<CustomResources> {
+            let mut custom = CustomResources::new(directory.path(), true);
+            custom.start("assets", definition)?;
+            Ok(custom)
+        };
+        let before = start()?;
+        assert!(!pack.exists());
+        fs::write(stream.join("b/model.ytd"), b"ignored")?;
+        let cold = start()?;
+        assert!(pack.is_file());
+        let warm = start()?;
+        for resources in [&before, &cold, &warm] {
+            let streams = &resources.streams["assets"];
+            assert_eq!(streams.file_bytes, PACK_FILE_THRESHOLD - 2 + 5);
+            let model = &streams.entries["model.ytd"];
+            assert_eq!(model.metadata.header.unwrap().version, 16);
+            assert_eq!(model.metadata.hash, sha1_hex(b"first"));
+            assert_eq!(download(resources, "model.ytd").await?.as_ref(), b"first");
+        }
+        let mut damaged = fs::read(&pack)?;
+        damaged[0] ^= 1;
+        fs::write(&pack, damaged)?;
+        let repaired = start()?;
+        assert_eq!(fs::read(&pack)?[0], b'x');
+        assert_eq!(download(&repaired, "0.ytd").await?.as_ref(), b"x");
+        let edit = |path: &Path, data: &[u8]| -> Result<()> {
+            fs::write(path, data)?;
+            File::options()
+                .write(true)
+                .open(path)?
+                .set_modified(std::time::SystemTime::UNIX_EPOCH)?;
+            Ok(())
+        };
+        edit(&selected, b"other")?;
+        let edited = start()?;
+        let model = &edited.streams["assets"].entries["model.ytd"];
+        assert_eq!(model.metadata.hash, sha1_hex(b"other"));
+        assert_eq!(download(&edited, "model.ytd").await?.as_ref(), b"other");
+        edit(&raw, b"RSC7\x12\0\0\0\x01\0\0\0\x02\0\0\0")?;
+        let changed = start()?;
+        let model = &changed.streams["assets"].entries["model.ytd"];
+        assert_eq!(model.metadata.header.unwrap().version, 18);
+        assert_eq!(download(&warm, "model.ytd").await?.as_ref(), b"first");
+        fs::remove_file(&pack)?;
+        fs::create_dir(&pack)?;
+        let fallback = start()?;
+        assert_eq!(download(&fallback, "model.ytd").await?.as_ref(), b"other");
+        Ok(())
+    }
+
+    #[test]
+    fn resident_pack_charges_only_new_streams_before_the_archive() -> Result<()> {
+        let (directory, catalog) = stream_fixture(PACK_FILE_THRESHOLD)?;
+        let definition = catalog.resource("assets").unwrap();
+        let registered = definition.root.join("0.ytd");
+        fs::write(&registered, b"startup")?;
+        let mut custom = CustomResources::new(directory.path(), true);
+        custom.register_asset("assets", &definition.root, &registered)?;
+        let startup = &custom.streams["assets"];
+        let build = |budget| {
+            build(
+                "assets",
+                definition,
+                startup.as_ref().clone(),
+                budget,
+                Some(directory.path()),
+            )
+        };
+        let budget = PACK_FILE_THRESHOLD - 1 + MANIFEST.len();
+        for _ in 0..2 {
+            assert!(build(budget - 1).is_err());
+            let (archive, streams) = build(budget)?;
+            assert_eq!(archive.file_bytes, MANIFEST.len());
+            assert_eq!(
+                streams.file_bytes,
+                PACK_FILE_THRESHOLD - 1 + b"startup".len()
+            );
+            assert_eq!(streams.entries["0.ytd"].metadata.hash, sha1_hex(b"startup"));
+        }
+        let (_, disk) = build(MANIFEST.len())?;
+        assert_eq!(disk.file_bytes, b"startup".len());
+        Ok(())
+    }
 
     #[test]
     fn splits_skewed_packs_by_bytes_and_preserves_every_entry() {
@@ -409,21 +589,19 @@ mod tests {
     }
 
     #[test]
-    fn pack_cursor_tracks_interleaved_reads_and_recovers_after_short_reads() -> Result<()> {
+    fn pack_handles_interleaved_reads_and_recovers_after_short_reads() -> Result<()> {
         let mut file = tempfile::tempfile()?;
         file.write_all(b"abcdefgh")?;
-        let pack = PackReader::shared(file);
-        let mut reader = pack.lock().unwrap();
+        let reader = PackFile::new(file);
         let mut chunk = [0; 2];
-        assert!(reader.read_chunk(2, &mut chunk)?);
+        reader.read(&mut chunk, 2)?;
         assert_eq!(&chunk, b"cd");
-        assert!(reader.read_chunk(4, &mut chunk)?);
+        reader.read(&mut chunk, 4)?;
         assert_eq!(&chunk, b"ef");
-        assert!(!reader.read_chunk(1, &mut chunk)?);
+        reader.read(&mut chunk, 1)?;
         assert_eq!(&chunk, b"bc");
-        assert!(reader.read_chunk(3, &mut [0; 6]).is_err());
-        assert!(reader.next.is_none());
-        assert!(reader.read_chunk(3, &mut chunk)?);
+        assert!(reader.read(&mut [0; 6], 3).is_err());
+        reader.read(&mut chunk, 3)?;
         assert_eq!(&chunk, b"de");
         Ok(())
     }
@@ -437,7 +615,7 @@ mod tests {
             pack.write_all(&vec![value; DOWNLOAD_CHUNK_BYTES])?;
         }
         let response = Content::Packed {
-            file: PackReader::shared(pack),
+            file: Arc::new(PackFile::new(pack)),
             offset: 0,
             size: DOWNLOAD_CHUNK_BYTES * 3,
         }
@@ -462,7 +640,7 @@ mod tests {
         let mut pack = tempfile::tempfile()?;
         pack.write_all(b"prefix")?;
         pack.write_all(&vec![9; DOWNLOAD_CHUNK_BYTES])?;
-        let file = PackReader::shared(pack);
+        let file = Arc::new(PackFile::new(pack));
         let content = |size| Content::Packed {
             file: Arc::clone(&file),
             offset: 6,
@@ -479,7 +657,7 @@ mod tests {
             assert_eq!(bytes, vec![9; size]);
         }
         assert!(content(DOWNLOAD_CHUNK_BYTES + 1).bytes().await.is_err());
-        file.lock().unwrap().file.set_len(6)?;
+        file.file.set_len(6)?;
         assert!(content(1).bytes().await.is_err());
         Ok(())
     }
@@ -498,7 +676,7 @@ mod tests {
         pack.write_all(&expected_first)?;
         pack.write_all(&expected_second)?;
         pack.write_all(b"table")?;
-        let file = PackReader::shared(pack);
+        let file = Arc::new(PackFile::new(pack));
         let download = |offset| Content::Packed {
             file: file.clone(),
             offset,
@@ -507,6 +685,12 @@ mod tests {
         let (first, second) = tokio::try_join!(download(0).bytes(), download(size as u64).bytes())?;
         assert_eq!(first, expected_first);
         assert_eq!(second, expected_second);
+        let mut cancelled = download(0).response().into_body().into_data_stream();
+        use futures_util::StreamExt;
+        assert_eq!(cancelled.next().await.unwrap()?.len(), DOWNLOAD_CHUNK_BYTES);
+        drop(cancelled);
+        assert_eq!(download(size as u64).bytes().await?, expected_second);
+        assert!(download((size * 2) as u64).bytes().await.is_err());
         Ok(())
     }
 }
