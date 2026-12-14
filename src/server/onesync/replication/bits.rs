@@ -72,6 +72,33 @@ pub(super) struct BitOutput {
 }
 
 impl BitOutput {
+    pub(super) fn copy_from(&mut self, reader: &mut Bits<'_>, len: usize) -> Option<()> {
+        if reader.remaining() < len {
+            return None;
+        }
+        let head = (self.offset.next_multiple_of(8) - self.offset).min(len);
+        self.write(head, reader.read(head)?);
+        let count = (len - head) / 8;
+        if count > 0 {
+            let source = &reader.bytes[reader.offset / 8..];
+            let shift = reader.offset % 8;
+            if shift == 0 {
+                self.bytes.extend_from_slice(&source[..count]);
+            } else {
+                self.bytes.extend(
+                    source[..=count]
+                        .windows(2)
+                        .map(|pair| (pair[0] << shift) | (pair[1] >> (8 - shift))),
+                );
+            }
+            reader.offset += count * 8;
+            self.offset += count * 8;
+        }
+        let tail = (len - head) % 8;
+        self.write(tail, reader.read(tail)?);
+        Some(())
+    }
+
     pub(super) fn write(&mut self, len: usize, value: usize) {
         for shift in (0..len).rev() {
             if self.offset.is_multiple_of(8) {
@@ -79,6 +106,40 @@ impl BitOutput {
             }
             self.bytes[self.offset / 8] |= (((value >> shift) & 1) as u8) << (7 - self.offset % 8);
             self.offset += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bulk_copy_matches_individual_bits_at_every_alignment() {
+        let source: Vec<_> = (0..520).map(|n| (n * 71 + 173) as u8).collect();
+        for start in 0..8 {
+            for prefix in 0..8 {
+                for len in [0, 1, 7, 8, 9, 13, 16, 29, 4093] {
+                    let mut reader = Bits::new(&source);
+                    reader.skip(start).unwrap();
+                    let mut actual = BitOutput::default();
+                    actual.write(prefix, 0xab);
+                    actual.copy_from(&mut reader, len).unwrap();
+                    assert_eq!(reader.offset, start + len);
+                    let mut expected = BitOutput::default();
+                    expected.write(prefix, 0xab);
+                    let mut reference = Bits::new(&source);
+                    reference.skip(start).unwrap();
+                    for _ in 0..len {
+                        expected.write(1, reference.read(1).unwrap());
+                    }
+                    let truncated = reader.remaining() + 1;
+                    assert!(actual.copy_from(&mut reader, truncated).is_none());
+                    assert_eq!(reader.offset, start + len);
+                    assert_eq!(actual.offset, expected.offset);
+                    assert_eq!(actual.bytes, expected.bytes);
+                }
+            }
         }
     }
 }

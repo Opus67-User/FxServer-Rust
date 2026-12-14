@@ -24,9 +24,12 @@ fn p2_profile_replication() {
     let mut holds = Vec::new();
     measure("scope_tick", 41, |step| {
         frames::WORLD_HOLD_NS.store(0, Relaxed);
+        let occupied = sync.occupied_vehicles();
         let mut bytes = 0;
         for id in 1..=96 {
-            let frame = sync.frame(id, (step * 250) as u64).unwrap_or_default();
+            let frame = sync
+                .frame_for_tick(id, (step * 250) as u64, None, &occupied)
+                .unwrap_or_default();
             bytes += frame
                 .iter()
                 .map(|fragment| fragment.len() as u64)

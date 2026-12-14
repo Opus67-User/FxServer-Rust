@@ -56,7 +56,9 @@ const INCOMING_EVENT_CAPACITY: usize = 256;
 pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
     let mut onesync = onesync::OneSync::for_test(8);
     let world = onesync.create_script_world();
-    (world, move || onesync.process_world(0))
+    (world, move || {
+        onesync.process_world(0);
+    })
 }
 
 pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>) -> Result<()> {

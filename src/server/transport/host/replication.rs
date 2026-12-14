@@ -196,7 +196,7 @@ impl GameHost {
             let started = Instant::now();
             let now = control::clock_millis();
             onesync.prune_arrays();
-            onesync.process_world(now);
+            let occupied = onesync.process_world(now);
             for (id, grid) in onesync.population_updates(now) {
                 if let Some((&peer, _)) = self
                     .peers
@@ -219,7 +219,7 @@ impl GameHost {
                     continue;
                 };
                 let connection = self.host.peer_mut(peer);
-                let fragments = onesync.frame(player.id, now);
+                let fragments = onesync.frame_for_tick(player.id, now, &occupied);
                 if onesync.big()
                     && onesync
                         .take_slot_events(player.id)

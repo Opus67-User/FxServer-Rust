@@ -15,11 +15,22 @@ impl Replication {
         self.frame_with_population(net_id, now_millis, None)
     }
 
+    #[cfg(test)]
     pub(in crate::server::onesync) fn frame_with_population(
         &mut self,
         net_id: u16,
         now_millis: u64,
         population: Option<&Population>,
+    ) -> Option<Vec<Vec<u8>>> {
+        self.frame_for_tick(net_id, now_millis, population, &self.occupied_vehicles())
+    }
+
+    pub(in crate::server::onesync) fn frame_for_tick(
+        &mut self,
+        net_id: u16,
+        now_millis: u64,
+        population: Option<&Population>,
+        occupied: &super::BTreeSet<u16>,
     ) -> Option<Vec<Vec<u8>>> {
         let world = self.script_world.as_ref().map(ScriptWorld::read);
         #[cfg(test)]
@@ -28,14 +39,13 @@ impl Replication {
             .as_ref()
             .and_then(|world| world.player_bucket(net_id))
             .unwrap_or_default();
-        let occupied = self.occupied_vehicles();
         let recipient = self.recipient(net_id, bucket);
         let scope = StreamScope {
             big: self.big,
             settings: self.settings,
             world: world.as_deref(),
             population,
-            occupied: &occupied,
+            occupied,
         };
         let player = self.players.get_mut(&net_id)?;
         let frame = player.server_frame + 1;
@@ -72,13 +82,25 @@ impl Replication {
             if entity.owner == net_id && !owner_notice && !entity.needs_owner_update() {
                 continue;
             }
-            let position = entity.position_3d();
-            let relevant = scope.relevant(recipient, object_id, entity, position, known.is_some());
+            let in_bucket = scope.bucket_allows(recipient, object_id);
+            if !in_bucket && known.is_none() {
+                continue;
+            }
+            let position = if in_bucket {
+                entity.position_3d()
+            } else {
+                None
+            };
+            let relevant = if in_bucket {
+                scope.relevant_in_bucket(recipient, object_id, entity, position, known.is_some())
+            } else {
+                None
+            };
             let player_or_vehicle = match relevant {
                 Some(player_or_vehicle) if entity.owner != 0 => player_or_vehicle,
                 _ if (owner_notice || entity.needs_owner_update())
                     && entity.owner == net_id
-                    && scope.bucket_allows(recipient, object_id) =>
+                    && in_bucket =>
                 {
                     false
                 }
@@ -152,6 +174,12 @@ impl Replication {
                 creating,
             ));
         }
+        #[cfg(test)]
+        WORLD_HOLD_NS.fetch_add(
+            lock_start.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        drop(world);
         let mut removals: Vec<_> = player
             .pending_removals
             .iter()
@@ -351,12 +379,6 @@ impl Replication {
             known.sent_revision = entity.revision;
             known.last_sync_millis = (self.settings.arq || create.is_none()).then_some(now_millis);
         }
-        #[cfg(test)]
-        WORLD_HOLD_NS.fetch_add(
-            lock_start.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        drop(world);
         if let Some(world) = &self.script_world {
             for (player, entered) in scope_events {
                 world.notify_scope(net_id, player, entered);
