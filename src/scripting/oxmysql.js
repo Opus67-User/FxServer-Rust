@@ -163,7 +163,7 @@ function dispatch(api, input) {
 
 let api;
 function fail() {
-    console.error('OxMySQL host failed. Check the pinned bundle, local database URL and Node version.');
+    console.error('OxMySQL host failed. Check the installed bundle, local database URL and Node version.');
     process.exit(1);
 }
 process.on('uncaughtException', fail);

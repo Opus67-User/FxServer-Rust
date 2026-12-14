@@ -14,23 +14,20 @@ The Windows launcher runs the installed server script. It does not replace the s
 
 To restrict which database host can read the connection setting, put `add_convar_permission oxmysql read mysql_connection_string` before `ensure oxmysql`. This is a [convar permission](https://docs.fivem.net/docs/developers/sandbox/), not a per-query rule. The Rust host keeps credentials out of ordinary script convars. It only supports local database endpoints.
 
-The portable build verifies 2.14.4 and 2.15.0 offline. For another numeric release, it compares the installed script to `oxmysql/dist/build.js` in the matching upstream GitHub archive. Only the digest is cached for the life of the process. This needs internet access on first use in each process. Modified bundles are rejected. Changes to the driver's required APIs may still need compatibility work.
+OxMySQL startup uses the installed JavaScript without checking GitHub, a version list or a mandatory digest. Install only trusted database resources. The host expects a single server bundle from the resource itself, the MySQL pool interface and the supported database exports. New APIs may require runtime changes.
 
 ## Packaged checks
 
-A disposable Windows profile used an isolated MariaDB 13.1 schema and the installed ESX Legacy resources. Start `oxmysql`, a Lua resource importing `@oxmysql/lib/MySQL.lua`, `esx_lib`, `es_extended` and `esx_notify`. In `MySQL.ready`, run `MySQL.scalar.await('SELECT 40 + 2')`. The unmodified 2.15.0 resource returned 42 and ESX Legacy 1.16.3 initialized. Repeating the query with the 2.14.3 release exercised upstream verification and returned 42. A permission limited to a different resource prevented the database host from starting. These checks did not cover all ESX add-ons.
+A disposable Windows profile used an isolated MariaDB 13.1 schema and the installed ESX Legacy resources. Start `oxmysql`, a Lua resource importing `@oxmysql/lib/MySQL.lua`, `esx_lib`, `es_extended` and `esx_notify`. In `MySQL.ready`, run `MySQL.scalar.await('SELECT 40 + 2')`. The unmodified 2.15.0 resource returned 42 and ESX Legacy 1.16.3 initialized. The same query returned 42 after replacing the resource with 2.14.3, changing the manifest version to `offline-local-custom` and appending `void 42;` to the server bundle. Both runs pointed HTTP and HTTPS proxies at an unused loopback port. The test did not disable the system network. A permission limited to a different resource prevented the database host from starting. These checks did not cover all ESX add-ons.
 
 ## Source builds
 
-Add these settings to `server.toml` and supply the connection through `FXSERVER_OXMYSQL_URL`. The example pins 2.14.4. An explicit digest must match the installed release even in portable mode.
+Add these settings to `server.toml` and supply the connection through `FXSERVER_OXMYSQL_URL`. An optional `node_module_sha256.oxmysql` setting restricts the server to a specific local file digest. Omit it to allow upgrades without changing the configuration.
 
 ```toml
 node_executable = 'C:\Program Files\nodejs\node.exe'
 local_oxmysql = true
 start_resources = ['oxmysql']
-
-[node_module_sha256]
-oxmysql = '510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c'
 ```
 
 ## Ox Core

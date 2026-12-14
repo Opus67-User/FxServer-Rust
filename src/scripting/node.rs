@@ -173,8 +173,6 @@ fn ox_lib_modules(root: &Path) -> Result<std::collections::BTreeMap<String, Stri
     Ok(modules)
 }
 
-mod oxmysql;
-
 pub(super) struct Runtime<'a> {
     pub(super) database_url: Option<&'a str>,
     pub(super) default: &'a Path,
@@ -191,6 +189,7 @@ pub(super) fn start(
     resources: &ScriptResources,
 ) -> Result<Option<Host>> {
     let definition = plan.definition;
+    let database = local_oxmysql && name == "oxmysql";
     let mut scripts = Vec::new();
     let mut bytes = 0;
     for declaration in definition.metadata.scripts() {
@@ -213,6 +212,10 @@ pub(super) fn start(
             if !filename.ends_with(".js") {
                 continue;
             }
+            ensure!(
+                !database || root == definition.root,
+                "OxMySQL must load its database script from its own resource"
+            );
             let file = resolve_file(&root, &root.join(relative))?;
             let source = read_source(&file, "JavaScript", SOURCE_FILE_LIMIT)?;
             bytes += source.len();
@@ -226,7 +229,6 @@ pub(super) fn start(
             ));
         }
     }
-    let database = local_oxmysql && name == "oxmysql";
     let core = local_oxmysql && name == "ox_core";
     let digest = if core {
         const CORE_HASH: &str = "8b459e8452aa7f82da9166b01d73ffdca77c90dca226701cff34d68568ddb3d6";
@@ -356,14 +358,7 @@ pub(super) fn start(
             "{name} cannot read mysql_connection_string under the configured convar permissions"
         );
     }
-    if database {
-        let version = definition
-            .metadata
-            .entries(b"version")
-            .first()
-            .and_then(|v| std::str::from_utf8(v).ok());
-        oxmysql::verify(scripts[0].1.as_bytes(), digest, version)?;
-    } else if let Some(expected) = digest {
+    if let Some(expected) = digest {
         ensure!(
             script_digest(scripts[0].1.as_bytes()).eq_ignore_ascii_case(expected),
             "Node script SHA-256 mismatch in {name}"

@@ -57,6 +57,40 @@ fn node_timer_order_refresh_and_sleep() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn local_oxmysql_starts_an_unpinned_custom_version_offline() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resource = root.join("oxmysql");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nversion 'custom-local'\nserver_script 'build.js'",
+    )?;
+    std::fs::write(
+        resource.join("build.js"),
+        r#"
+        function require_promise() { return {}; }
+        for (const name of ['query', 'single', 'scalar', 'insert', 'update', 'prepare',
+                            'rawExecute', 'transaction', 'execute', 'fetch']) {
+            exports(name + '_async', () => 1);
+        }
+        exports('startTransaction', () => {});
+        exports('awaitConnection', () => {});
+        exports('isReady', () => true);
+        "#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.local_oxmysql = true;
+    config.database_url.0 = Some("mysql://fixture@127.0.0.1/fixture".into());
+    config.start_resources = vec!["oxmysql".into()];
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    assert_eq!(runtime.names().collect::<Vec<_>>(), ["oxmysql"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_exports() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
