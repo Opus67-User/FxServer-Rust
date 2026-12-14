@@ -109,6 +109,8 @@ pub(crate) struct ServerConfig {
     pub(crate) onesync_dictionary: Option<PathBuf>,
     pub(crate) resources_dir: PathBuf,
     pub(crate) system_resources_dir: Option<PathBuf>,
+    #[serde(skip)]
+    pub(crate) startup_catalog: Option<Box<crate::resources::StartupCatalog>>,
     pub(crate) managed: Option<ManagedConfig>,
     pub(crate) trusted_builds: BTreeMap<String, TrustedBuild>,
     pub(crate) watchdog: WatchdogSettings,
@@ -186,6 +188,7 @@ impl Default for ServerConfig {
             max_clients: None,
             resources_dir: PathBuf::from("resources"),
             system_resources_dir: None,
+            startup_catalog: None,
             managed: None,
             trusted_builds: BTreeMap::new(),
             watchdog: Default::default(),
