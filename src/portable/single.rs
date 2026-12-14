@@ -15,18 +15,19 @@ const NOTICES: setup::BundledFile = setup::BundledFile {
     sha256: env!("NOTICES_SHA256"),
 };
 
-fn defaults(root: &Path, mode: crate::network::NetworkMode) -> Result<()> {
-    macro_rules! bundled {
-        ($($name:literal),+ $(,)?) => {
-            $( {
-                let path = root.join($name);
-                if !path.try_exists()? {
-                    setup::install(&path, include_bytes!(concat!(env!("FXSERVER_BUNDLE"), "/", $name)))
-                        .with_context(|| format!("Cannot create {}", path.display()))?;
-                }
-            } )+
-        }
+macro_rules! bundled {
+    ($root:expr, $($name:literal),+ $(,)?) => {
+        $( {
+            let path = $root.join($name);
+            if !path.try_exists()? {
+                setup::install(&path, include_bytes!(concat!(env!("FXSERVER_BUNDLE"), "/", $name)))
+                    .with_context(|| format!("Cannot create {}", path.display()))?;
+            }
+        } )+
     }
+}
+
+fn standalone_defaults(root: &Path, mode: crate::network::NetworkMode) -> Result<()> {
     let cfg = root.join("server.cfg");
     if !cfg.try_exists()? {
         let template = include_str!(concat!(env!("FXSERVER_BUNDLE"), "/server.cfg"));
@@ -42,14 +43,22 @@ fn defaults(root: &Path, mode: crate::network::NetworkMode) -> Result<()> {
         }
     }
     bundled!(
+        root,
         "server.toml",
-        "LICENSE",
-        "licenses/cfx-LICENSE",
-        "licenses/cfx-COPYING.LIB",
         "resources/[local]/example/fxmanifest.lua",
         "resources/[local]/example/server.lua",
         "system_resources/monitor/fxmanifest.lua",
         "system_resources/monitor/server.lua",
+    );
+    Ok(())
+}
+
+fn install_notices(root: &Path) -> Result<()> {
+    bundled!(
+        root,
+        "LICENSE",
+        "licenses/cfx-LICENSE",
+        "licenses/cfx-COPYING.LIB"
     );
     let notices = root.join("THIRD-PARTY.txt");
     if !notices.try_exists()? {
@@ -80,16 +89,13 @@ pub(super) fn launch(exe: &Path, args: &[OsString], child: bool) -> Result<Launc
     }
     let dashboard = dashboard_options(args)?;
     crate::console::info!("FxServer-Rust | {}", root.display());
-    let mode = setup::network_setup(
-        root,
-        dashboard.as_ref().map_or(40120, |options| options.port),
-        false,
-    )?;
-    defaults(root, mode)?;
+    install_notices(root)?;
     if let Some(options) = dashboard {
         setup::dashboard(root, &GAME_HOST, options.port, options.use_cfx)?;
         return Ok(Launch::Dashboard);
     }
+    let mode = setup::network_setup(root, 40120, false)?;
+    standalone_defaults(root, mode)?;
     setup::base(root)?;
     if matches!(args, [flag] if flag == "--setup") {
         crate::console::info!(
@@ -135,13 +141,29 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_notices_leave_server_data_to_txadmin() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        install_notices(temp.path())?;
+        for name in [
+            "server.cfg",
+            "server.toml",
+            "resources",
+            "system_resources",
+            "txData",
+        ] {
+            assert!(!temp.path().join(name).exists());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn repeat_setup_keeps_edits_and_replaces_missing_defaults() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
-        defaults(root, crate::network::NetworkMode::Local)?;
+        standalone_defaults(root, crate::network::NetworkMode::Local)?;
         std::fs::write(root.join("server.cfg"), "custom")?;
         std::fs::remove_file(root.join("server.toml"))?;
-        defaults(root, crate::network::NetworkMode::Local)?;
+        standalone_defaults(root, crate::network::NetworkMode::Local)?;
         assert_eq!(std::fs::read(root.join("server.cfg"))?, b"custom");
         assert!(root.join("server.toml").is_file());
         assert!(!root.join("portable-setup.exe").exists());

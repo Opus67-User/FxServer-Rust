@@ -12,7 +12,7 @@ full FXServer compatibility are still in development.
 2. Double-click it and set up [txAdmin](docs/txadmin.md) at http://127.0.0.1:40120. First launch needs internet.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
-The current `dev` Windows build offers [Local or Online setup](docs/txadmin.md#network-setup) on first launch. Online binds the game to `0.0.0.0`. Remote dashboard access and port forwarding require separate choices. The older download above predates this setup.
+The current `dev` Windows build offers [Local or Online setup](docs/txadmin.md#network-setup) in the console on first launch. Enter `y` for Online or `n` for Local. Use the txAdmin wizard to create or select your server data. Online binds the game to `0.0.0.0`. Remote dashboard access and port forwarding require separate choices. The older download above predates this setup.
 
 For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](docs/asset-escrow.md#portable-release), put `sv_licenseKey` in the active private CFG. txAdmin starts the Rust server with Escrow automatically. [Build from source](docs/guide.md)
 

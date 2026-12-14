@@ -7,6 +7,25 @@ function Assert-Equal($Actual, $Expected) {
     if ($Actual -ne $Expected) { throw "Expected $Expected, received $Actual" }
 }
 
+function Test-ConsolePrompt {
+    $reader = [Console]::In
+    $writer = [Console]::Out
+    $output = [System.IO.StringWriter]::new()
+    try {
+        [Console]::SetIn([System.IO.StringReader]::new("bad`n`nY`n n `n"))
+        [Console]::SetOut($output)
+        Assert-Equal (Show-Question 'Online?') 'Yes'
+        Assert-Equal (Show-Question 'Remote?') 'No'
+        Assert-Equal ($output.ToString().Contains('Online? (y/n): ')) $true
+        Assert-Equal ($output.ToString().Contains('Please enter y or n.')) $true
+    } finally {
+        [Console]::SetIn($reader)
+        [Console]::SetOut($writer)
+        $output.Dispose()
+    }
+}
+Test-ConsolePrompt
+
 function New-TestGateway {
     $table = New-Object System.Collections.ArrayList
     [pscustomobject]@{ Address = '192.0.2.5'; Table = $table }
