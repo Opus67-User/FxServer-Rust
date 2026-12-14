@@ -1,5 +1,45 @@
 # Benchmarks
 
+## Runtime and refresh
+
+Windows 11 x64, i7-13700H, release builds [4a3b3d12](https://github.com/Pandatean/FxServer-Rust/commit/4a3b3d12979c0f2807e271025f34c0ac6f979e60) → [89a38883](https://github.com/Pandatean/FxServer-Rust/commit/89a38883c65485c22e212f3e3a461161cd9a1d3c). [Paired samples](observations/2026-12-14/p1.json). Times are medians in ms unless noted. Startup ends at a successful loopback `/info.json`.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Warm startup, 512 manifests and 128 Lua VMs | 398.7 | 386.1 |
+| Refresh, same profile | 92.7 | 53.0 |
+| 128 idle VMs, million CPU cycles/s | 30.55 | 22.71 |
+| Start with 128 files, `tree/**/*` | 67.2 | 59.8 |
+| Start with a 48 MiB RPF input | 86.1 | 72.8 |
+| Download four 16 MiB streams concurrently | 27.6 | 25.6 |
+| 50 extended JSON decodes | 16.52 | 14.29 |
+| 16 binary reads of 1 MiB | 17.79 | 11.89 |
+| 8,192 KVP reads, 1,024 / 2,048 keys | 1.40 / 2.97 | 1.39 / 2.44 |
+| 8,192 reads with a hot set, scan and writes | 2.25 | 1.93 |
+| 32 sequential outbound GETs to a local keep-alive server | 227.7 | 4.1 |
+
+**Runtime.** Two runs of five alternating pairs with opposite first builds. Startup excludes each first pair (939 / 577 and 402 / 828 ms). Refresh rechecks literal manifest bytes and reruns dynamic manifests. For 40 waits of 20 ms, median p95 lateness was 10.5 → 11 ms. Each KVP sum was 8,192. Outbound requests used 32 → 1 TCP connections. Local connection setup varied widely.
+
+**Events.** The first run timed 1,000 empty events at 3.35 → 4.58 ms with one listener. The second checked delivery counts in every VM and measured 2.88 → 2.81 ms (one), 10.59 → 10.24 ms (four) and 45.95 → 46.25 ms (16). A separate single-listener startup probe took 2.91 → 2.83 ms. No consistent single-listener gain.
+
+**Files.** Seven pairs after warm-up for idle, wildcard and archive cases. The Lua-only wildcard stayed near 53 ms. Peak archive working set was 62.77 → 62.85 MiB. All RPF and stream hashes matched. Concurrent downloads improved in five of nine pairs. The optional Node and .NET Framework lifecycle suites passed all seven tests.
+
+**Licensed game child.** Three alternating pairs took 12.392 → 12.196 s (two wins). An earlier first run of the final child took 16.67 s. The dashboard, setup and downloads are excluded. Launch the [bridge-enabled Rust host](svadhesive.md) from an isolated profile with `txRuntime\FXServer.exe +set txAdminServerMode true +exec server.cfg` and `FXSERVER_STARTUP_PROFILE=1`. The Windows 38781 profile discovered 525 resources and reported 141 started. Official authentication and a licensed RoadPhone shared Lua export passed on every paired run. The private fixture is excluded. The account could not start the separate ped.
+
+In three additional serial vs four-worker pairs with the same timing instrumentation, locked SHA-256 verification took 126.2 → 88.5 ms. The authentication round trip took 307.6 → 280.5 ms and varies with the network.
+
+**Controls.** All 13 Lua checksums matched. Across both launch orders, 500 named iterations took 0.593 → 0.613 ms and hashed calls took 0.718 → 0.719 ms. Small file reads took 102.76 → 102.88 ms. Eight keep-alive workers served 18,075 → 18,049 req/s (p95 0.84 → 0.77 ms). Fresh TCP fell from 5,085 to 3,194 req/s (p95 1.66 → 2.02 ms). The direction flipped between launch orders. In 12 extra rounds at 1,600 requests each, eight fresh TCP workers served 6,081 → 6,212 req/s (p95 1.585 → 1.587 ms).
+
+Build each revision with `cargo build --release --locked --bin fxserver-rust`. Save the executables separately. Run from the updated checkout, then repeat the runtime and control commands in reverse order.
+
+```powershell
+python -B tools/benchmarks/runtime_scaling.py runtime.json before.exe after.exe
+python -B tools/benchmarks/resource_performance.py files.json before.exe after.exe --rounds 7 --cases archive shared_glob glob events idle pack cancel
+python -B tools/benchmarks/resource_performance.py packs.json before.exe after.exe --rounds 9 --cases pack
+python -B tools/benchmarks/rust_pair_benchmark.py controls.json before.exe after.exe
+python -B tools/benchmarks/rust_pair_benchmark.py tcp.json before.exe after.exe --tcp-control
+```
+
 ## Startup scaling
 
 Windows 11 x64, i7-13700H, release builds [29a2f015](https://github.com/Pandatean/FxServer-Rust/commit/29a2f0150f7713a2b5f46332e7f91d66bb37f476) → [09b1b63a](https://github.com/Pandatean/FxServer-Rust/commit/09b1b63ac89503b931073044f4975d80344b6e5e). Launch times are medians to the first successful loopback `/info.json` response across nine alternating pairs after one warm-up. Excludes installation, txAdmin, authentication and joins.
