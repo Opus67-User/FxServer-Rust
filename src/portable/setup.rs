@@ -12,6 +12,7 @@ const DICTIONARY: &str = "e3d8f77b3e90bb475910b74feaa6315db4a39b2bb13adfd4585c63
 const REVISION: &str = "bb4991a608977650e59c647961dcf39d7ea98599";
 const BASE_HASH: &str = "5f1b6d1196577e1678255b98eb3701ce17acec6e11fb2730166cefebf7809b33";
 const HOST_HASH: &str = "6fef8c145dfc190dbd5e7ec1d6c87921d45763afec8830276b69f98ea2ab0172";
+const NODE_HASH: &str = "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623";
 const ARCHIVE_URL: &str = "https://runtime.fivem.net/artifacts/fivem/build_server_windows/master/38781-8cbec36a01aedf659430869cddaee6ac1c949d08/server.7z";
 const ARCHIVE_HASH: &str = "f135fd055d1fc1a430a5278378591a0499030c527fdf190beef688da78b94624";
 const WMIC_URL: &str =
@@ -225,16 +226,29 @@ fn resources(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn copy_installed_node(source: &Path, target: &Path) -> bool {
+    source.is_absolute()
+        && source
+            .metadata()
+            .is_ok_and(|info| info.is_file() && info.len() == 99_791_176)
+        && fs::copy(source, target).is_ok()
+        && digest(target).is_ok_and(|hash| hash == NODE_HASH)
+}
+
 fn node_runtime(root: &Path) -> Result<()> {
     let node = root.join("node.exe");
-    const NODE_HASH: &str = "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623";
     if !node.try_exists()? {
         let file = tempfile::NamedTempFile::new_in(root)?.into_temp_path();
-        download("https://nodejs.org/dist/v26.14.0/win-x64/node.exe", &file)?;
-        ensure!(
-            digest(&file)? == NODE_HASH,
-            "Node download SHA-256 mismatch"
-        );
+        let copied = env::var_os("ProgramFiles").is_some_and(|dir| {
+            copy_installed_node(&PathBuf::from(dir).join("nodejs/node.exe"), &file)
+        });
+        if !copied {
+            download("https://nodejs.org/dist/v26.14.0/win-x64/node.exe", &file)?;
+            ensure!(
+                digest(&file)? == NODE_HASH,
+                "Node download SHA-256 mismatch"
+            );
+        }
         file.persist_noclobber(&node)?;
     }
     ensure!(
@@ -481,24 +495,61 @@ pub(crate) fn escrow(root: &Path, binary: &[u8]) -> Result<()> {
     install_host(binary, &runtime, "fxserver-rust.exe")
 }
 
-pub(crate) fn dashboard(root: &Path, binary: &[u8], port: u16, auto_wmic: bool) -> Result<()> {
+fn dashboard_base(root: &Path, runtime: &Path) -> Result<()> {
+    if runtime.try_exists()? {
+        return base(root);
+    }
+    crate::console::info!(
+        "Installing the official FXServer 38781 runtime for the txAdmin dashboard in txRuntime. The game server runs on Rust."
+    );
+    std::thread::scope(|scope| {
+        let archive = scope.spawn(|| -> Result<()> {
+            let stage = tempfile::tempdir_in(root)?;
+            unpack(ARCHIVE_URL, ARCHIVE_HASH, stage.path())?;
+            fs::rename(
+                stage.path().join("FXServer.exe"),
+                stage.path().join("txAdmin.exe"),
+            )?;
+            fs::rename(stage.path(), runtime)?;
+            Ok(())
+        });
+        let installed = base(root);
+        archive
+            .join()
+            .map_err(|_| anyhow::anyhow!("Dashboard installer stopped"))??;
+        installed
+    })
+}
+
+fn dashboard_command(root: &Path, runtime: &Path, port: u16, use_cfx: bool) -> Command {
+    let mut command = if use_cfx {
+        Command::new(runtime.join("txAdmin.exe"))
+    } else {
+        let mut monitor = Command::new(runtime.join("FXServer.exe"));
+        monitor.arg("--txadmin-monitor");
+        monitor
+    };
+    command
+        .current_dir(runtime)
+        .env_remove("NODE_OPTIONS")
+        .env_remove("NODE_PATH")
+        .env_remove("CFX_BENCH_LICENSE_KEY")
+        .env("TXHOST_DATA_PATH", root.join("txData"))
+        .env("TXHOST_INTERFACE", "127.0.0.1")
+        .env("TXHOST_TXA_PORT", port.to_string());
+    command
+}
+
+pub(crate) fn dashboard(root: &Path, binary: &[u8], port: u16, use_cfx: bool) -> Result<()> {
     ensure!(port > 0, "Invalid txAdmin port");
     let runtime = root.join("txRuntime");
-    let host = runtime.join("txAdmin.exe");
-    if !runtime.try_exists()? {
-        crate::console::info!(
-            "Installing the official FXServer 38781 runtime for the txAdmin dashboard in txRuntime. The game server runs on Rust."
-        );
-        let stage = tempfile::tempdir_in(root)?;
-        unpack(ARCHIVE_URL, ARCHIVE_HASH, stage.path())?;
-        fs::rename(
-            stage.path().join("FXServer.exe"),
-            stage.path().join("txAdmin.exe"),
-        )?;
-        fs::rename(stage.path(), &runtime)?;
-    }
+    dashboard_base(root, &runtime)?;
     ensure!(
-        digest(&host)? == HOST_HASH,
+        runtime.canonicalize()? == root.canonicalize()?.join("txRuntime"),
+        "Invalid txRuntime directory"
+    );
+    ensure!(
+        digest(&runtime.join("txAdmin.exe"))? == HOST_HASH,
         "Unexpected txAdmin host executable"
     );
     dashboard_resources(&runtime).context("Failed to prepare dashboard resources")?;
@@ -514,19 +565,16 @@ pub(crate) fn dashboard(root: &Path, binary: &[u8], port: u16, auto_wmic: bool) 
         });
         install(&config, &serde_json::to_vec_pretty(&settings)?)?;
     }
-    if auto_wmic && let Err(error) = prepare_wmic() {
+    #[cfg(not(fxserver_bundle))]
+    if let Err(error) = prepare_wmic() {
         crate::console::info!(
             "WMIC setup did not complete. Starting txAdmin with limited process statistics. {error:#}"
         );
     }
     crate::console::info!("Open http://127.0.0.1:{port} to set up txAdmin.");
-    let status = Command::new(host)
-        .current_dir(runtime)
-        .env_remove("CFX_BENCH_LICENSE_KEY")
-        .env("TXHOST_DATA_PATH", data)
-        .env("TXHOST_INTERFACE", "127.0.0.1")
-        .env("TXHOST_TXA_PORT", port.to_string())
-        .status()?;
+    let status = dashboard_command(root, &runtime, port, use_cfx)
+        .status()
+        .context("Failed to start txAdmin")?;
     ensure!(status.success(), "txAdmin exited with {status}");
     Ok(())
 }
@@ -541,6 +589,47 @@ pub(crate) fn base(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_dashboard_hosts_keep_the_profile_port_and_loopback_binding() {
+        let root = Path::new("Server Folder");
+        let runtime = root.join("txRuntime");
+        for use_cfx in [false, true] {
+            let command = dashboard_command(root, &runtime, 40123, use_cfx);
+            assert_eq!(command.get_current_dir(), Some(runtime.as_path()));
+            let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+            let setting = |name: &str| env[std::ffi::OsStr::new(name)];
+            assert_eq!(setting("TXHOST_INTERFACE"), Some("127.0.0.1".as_ref()));
+            assert_eq!(setting("TXHOST_TXA_PORT"), Some("40123".as_ref()));
+            assert_eq!(
+                setting("TXHOST_DATA_PATH"),
+                Some(root.join("txData").as_os_str())
+            );
+            for name in ["CFX_BENCH_LICENSE_KEY", "NODE_OPTIONS", "NODE_PATH"] {
+                assert!(setting(name).is_none());
+            }
+            if use_cfx {
+                assert_eq!(command.get_program(), runtime.join("txAdmin.exe"));
+                assert_eq!(command.get_args().len(), 0);
+            } else {
+                assert_eq!(command.get_program(), runtime.join("FXServer.exe"));
+                assert!(command.get_args().eq(["--txadmin-monitor"]));
+            }
+        }
+    }
+
+    #[test]
+    fn installed_node_must_match_the_pinned_runtime() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("node.exe");
+        let target = dir.path().join("stage");
+        fs::write(&source, b"other version")?;
+        assert!(!copy_installed_node(&source, &target));
+        assert!(!target.exists());
+        assert!(node_runtime(dir.path()).is_err());
+        assert_eq!(fs::read(source)?, b"other version");
+        Ok(())
+    }
 
     #[test]
     fn escrow_installs_and_refreshes_only_the_rust_host_in_an_existing_runtime() -> Result<()> {
