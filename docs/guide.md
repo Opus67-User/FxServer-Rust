@@ -20,6 +20,9 @@ For a custom profile, TOML paths are relative to the TOML file. Ordinary `exec` 
 
 | Task | Command |
 | --- | --- |
+| Run workspace tests | `cargo xtask test` or `cargo xtask test --release` |
+| Check formatting, Clippy, tests and inventory | `cargo xtask verify` |
+| Build one Windows EXE | [Prepare the bridge](svadhesive.md), then run `cargo xtask package D:\Builds\Preview` |
 | Run the bundled Lua example | `cargo run --locked` |
 | Start a custom profile | `cargo run --release --locked -- server.toml +exec server.cfg` |
 | Verify starter data | `python -B tools/verification/check_server_setup.py server-data` |

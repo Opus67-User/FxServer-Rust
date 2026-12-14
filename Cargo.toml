@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/mumble"]
+members = ["crates/mumble", "xtask"]
 default-members = [".", "crates/mumble"]
 resolver = "3"
 
