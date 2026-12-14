@@ -1,3 +1,4 @@
+use crate::network::NetworkMode;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -655,7 +656,43 @@ fn dashboard_base(root: &Path, runtime: &Path) -> Result<()> {
     })
 }
 
-fn dashboard_command(root: &Path, runtime: &Path, port: u16, use_cfx: bool) -> Command {
+pub(crate) fn network_setup(root: &Path, port: u16, reset: bool) -> Result<NetworkMode> {
+    ensure!(
+        port != 0 && port != 30120,
+        "Choose a separate nonzero txAdmin port"
+    );
+    if !reset && let Some(mode) = NetworkMode::load(root)? {
+        return Ok(mode);
+    }
+    let script = powershell_encoded(&format!(
+        "$DashboardPort = {port}\n{}",
+        include_str!("../../tools/portable/network-setup.ps1")
+    ));
+    let result = system("WindowsPowerShell/v1.0/powershell.exe")?
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
+        .current_dir(root)
+        .status()
+        .context("Cannot start network setup")?;
+    let (mode, text) = match result.code() {
+        Some(10) => (NetworkMode::Local, "local"),
+        Some(11) => (NetworkMode::Online, "online"),
+        Some(12) => (NetworkMode::OnlineWithDashboard, "online-txadmin"),
+        Some(13) => anyhow::bail!("Network setup cancelled"),
+        _ => anyhow::bail!("Network setup failed ({result})"),
+    };
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    writeln!(file, "{text}")?;
+    file.persist(root.join("network-mode.txt"))?;
+    Ok(mode)
+}
+
+fn dashboard_command(
+    root: &Path,
+    runtime: &Path,
+    port: u16,
+    use_cfx: bool,
+    mode: NetworkMode,
+) -> Command {
     let mut command = if use_cfx {
         Command::new(runtime.join("txAdmin.exe"))
     } else {
@@ -669,13 +706,21 @@ fn dashboard_command(root: &Path, runtime: &Path, port: u16, use_cfx: bool) -> C
         .env_remove("NODE_PATH")
         .env_remove("CFX_BENCH_LICENSE_KEY")
         .env("TXHOST_DATA_PATH", root.join("txData"))
-        .env("TXHOST_INTERFACE", "127.0.0.1")
+        .env_remove("TXHOST_INTERFACE")
+        .env_remove("FXSERVER_PRIVATE_PANEL")
         .env("TXHOST_TXA_PORT", port.to_string());
+    if mode != NetworkMode::OnlineWithDashboard {
+        command.env("TXHOST_INTERFACE", "127.0.0.1");
+        if !use_cfx {
+            command.env("FXSERVER_PRIVATE_PANEL", "1");
+        }
+    }
     command
 }
 
 pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool) -> Result<()> {
     ensure!(port > 0, "Invalid txAdmin port");
+    let mode = network_setup(root, port, false)?;
     let runtime = root.join("txRuntime");
     dashboard_base(root, &runtime)?;
     ensure!(
@@ -706,7 +751,7 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
         );
     }
     crate::console::info!("Open http://127.0.0.1:{port} to set up txAdmin.");
-    let status = dashboard_command(root, &runtime, port, use_cfx)
+    let status = dashboard_command(root, &runtime, port, use_cfx, mode)
         .status()
         .context("Failed to start txAdmin")?;
     ensure!(status.success(), "txAdmin exited with {status}");
@@ -729,7 +774,7 @@ mod tests {
         let root = Path::new("Server Folder");
         let runtime = root.join("txRuntime");
         for use_cfx in [false, true] {
-            let command = dashboard_command(root, &runtime, 40123, use_cfx);
+            let command = dashboard_command(root, &runtime, 40123, use_cfx, NetworkMode::Local);
             assert_eq!(command.get_current_dir(), Some(runtime.as_path()));
             let env: std::collections::HashMap<_, _> = command.get_envs().collect();
             let setting = |name: &str| env[std::ffi::OsStr::new(name)];
@@ -750,6 +795,34 @@ mod tests {
                 assert!(command.get_args().eq(["--txadmin-monitor"]));
             }
         }
+    }
+
+    #[test]
+    fn dashboard_exposure_requires_a_separate_choice() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        for (text, mode) in [
+            ("local", NetworkMode::Local),
+            ("online", NetworkMode::Online),
+            ("online-txadmin", NetworkMode::OnlineWithDashboard),
+        ] {
+            fs::write(root.join("network-mode.txt"), text)?;
+            assert_eq!(network_setup(root, 40120, false)?, mode);
+            let command = dashboard_command(root, root, 40120, false, mode);
+            let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+            let open = mode == NetworkMode::OnlineWithDashboard;
+            assert_eq!(
+                env[std::ffi::OsStr::new("TXHOST_INTERFACE")].is_none(),
+                open
+            );
+            assert_eq!(
+                env[std::ffi::OsStr::new("FXSERVER_PRIVATE_PANEL")].is_none(),
+                open
+            );
+        }
+        fs::write(root.join("network-mode.txt"), "invalid")?;
+        assert!(network_setup(root, 40120, false).is_err());
+        Ok(())
     }
 
     #[test]

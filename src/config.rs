@@ -122,6 +122,8 @@ pub(crate) struct ServerConfig {
     #[serde(skip)]
     portable: bool,
     #[serde(skip)]
+    pub(crate) online: bool,
+    #[serde(skip)]
     pub(crate) txadmin: Option<crate::scripting::txadmin::Intercom>,
     pub(crate) local_oxmysql: bool,
     pub(crate) node_executable: Option<PathBuf>,
@@ -196,6 +198,7 @@ impl Default for ServerConfig {
             json_decode_bytes: BTreeMap::new(),
             database_url: DatabaseUrl::default(),
             portable: false,
+            online: false,
             txadmin: None,
             local_oxmysql: false,
             node_executable: None,

@@ -1,20 +1,41 @@
 # txAdmin
 
 1. Put [FXServer.exe](../README.md#set-up-a-local-fivem-server-on-windows) in a private writable folder on Windows 11 x64. Double-click it and open [txAdmin](http://127.0.0.1:40120).
-2. Select your server data folder. Edit that profile's `server.cfg`, then start the game. Keep both game endpoints on `127.0.0.1`.
+2. Select your server data folder. Edit that profile's `server.cfg`, then start the game. Choose the network mode described below when using a current development build.
 3. Connect in FiveM with `connect 127.0.0.1:30120`. The in-game `/tx` menu requires a signed player linked to a txAdmin administrator.
 
 First launch installs the game files and verified Cfx components in parallel. Setup can reuse an exact SHA-256 match for Node 26 from `Program Files\nodejs`. To upgrade, stop the game and dashboard, keep `txRuntime` and `txData`, and replace only the top-level EXE.
 
-The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on the Node 22 runtime from build 38781. The panel stays on loopback. Startup skips the unused public IP checks. Later diagnostics and HTTPS requests use normal routing. The game and [Asset Escrow](asset-escrow.md) still run in a separate Rust process.
+The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on the Node 22 runtime from build 38781. The private panel stays on loopback and skips the startup public IP checks. Later diagnostics and HTTPS requests use normal routing. The game and [Asset Escrow](asset-escrow.md) still run in a separate Rust process.
 
 | Launch | Purpose |
 | --- | --- |
+| `FXServer.exe --network-setup` | Repeat network selection, then exit |
 | `FXServer.exe --setup` | Prepare files without starting the dashboard |
 | `FXServer.exe +set txAdminPort 40121` | Change the dashboard port |
 | `FXServer.exe --txadmin-cfx` | Use the original Cfx dashboard host with the same profile and Rust game server |
 | `FXServer.exe +exec server.cfg` | Run standalone from the current data directory |
 | `FXServer.exe --escrow` | Run standalone with licensed assets |
+
+## Network setup
+
+The single-file Windows build asks on first launch. **Yes** selects Online, **No** selects Local and **Cancel** exits. The launcher saves the choice in `network-mode.txt` beside the executable. Stop the server and dashboard before changing the choice. For unattended setup, pre-create the file with one of these values.
+
+| Value | Game TCP and UDP | txAdmin TCP |
+| --- | --- | --- |
+| `local` | `127.0.0.1:30120` | `127.0.0.1:40120` |
+| `online` | `0.0.0.0:30120` | `127.0.0.1:40120` |
+| `online-txadmin` | `0.0.0.0:30120` | `0.0.0.0:40120` |
+
+Online converts existing IPv4 loopback game endpoints to wildcard listeners at startup. Local converts wildcard endpoints back to loopback. Existing CFG files are preserved. Use the default Node dashboard for independent bindings. The optional original Cfx dashboard host can require matching CFG and dashboard interfaces.
+
+Use a valid `sv_licenseKey` in the active private CFG for signed remote admission through the packaged txAdmin host. Players connect to the server's reachable address. For example, on a LAN use `connect 192.168.1.50:30120` if that is the host address. Never use `0.0.0.0` as a destination. Public directory registration is a separate feature.
+
+Online setup checks the router's [UPnP mappings](https://learn.microsoft.com/en-us/windows/win32/api/natupnp/nf-natupnp-istaticportmappingcollection-add) for game port 30120 and the selected dashboard port. Use `FXServer.exe --network-setup +set txAdminPort 40121` to repeat setup for a custom panel port and pass the same port when launching. Configure nonstandard game ports manually. Remote txAdmin access is optional. Its default HTTP listener is unencrypted. Keep it private or use a secure remote access path such as a VPN.
+
+The launcher asks before adding missing mappings and [Windows Firewall rules](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule). It leaves conflicting mappings alone. If UPnP is unavailable it can only configure the firewall. The checks cannot establish internet reachability through another router, carrier NAT or an upstream firewall. Test from another network. Switching back to Local only changes listeners. Remove unwanted persistent router mappings and firewall rules named `FxServer-Rust-PORT-PROTOCOL` separately.
+
+Run `powershell.exe -NoProfile -NonInteractive -File tests/network-setup.ps1` for simulated decisions. The packaged test used a disposable profile on ports 32178 and 42178. Local bound both to loopback. Online accepted HTTP, TLS and UDP getinfo on the host's non-loopback IPv4 address while the panel stayed private. The audit ticket fixture obtained a session and resource configuration. An unsigned request was rejected. This check did not use an external player or modify a real gateway or firewall.
 
 ## OneSync and the in-game panel
 

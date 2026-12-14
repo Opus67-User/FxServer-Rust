@@ -16,6 +16,14 @@ use zeroize::Zeroizing;
 
 use crate::config::ServerConfig;
 
+fn peer_ipv4(peer: SocketAddr) -> Result<u32> {
+    match peer.ip().to_canonical() {
+        std::net::IpAddr::V4(ip) => Ok(u32::from(ip)),
+        ip if ip.is_loopback() => Ok(u32::from(std::net::Ipv4Addr::LOCALHOST)),
+        _ => bail!("The Cfx bridge requires an IPv4 peer"),
+    }
+}
+
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
@@ -60,20 +68,27 @@ pub(crate) fn configure_game(
             config.escrow_lua_resources.is_empty(),
             "Trusted Escrow Lua requires sv_licenseKey in the active txAdmin profile CFG"
         );
-        crate::console::error!(
-            "txAdmin: no sv_licenseKey in the active CFG. Starting local development mode without Asset Escrow."
-        );
+        if config.online {
+            crate::console::error!(
+                "txAdmin: no sv_licenseKey in the active CFG. Online players need signed admission. Configure a key and restart the game server."
+            );
+        } else {
+            crate::console::error!(
+                "txAdmin: no sv_licenseKey in the active CFG. Starting local development mode without Asset Escrow."
+            );
+        }
         return Ok(config);
     }
     ensure!(
         config.local_game
-            && config.bind.ip().is_loopback()
-            && config
-                .tcp_endpoints
-                .iter()
-                .chain(&config.udp_endpoints)
-                .all(|a| a.ip().is_loopback()),
-        "Asset Escrow requires a loopback-only local_game profile"
+            && (config.online
+                || (config.bind.ip().is_loopback()
+                    && config
+                        .tcp_endpoints
+                        .iter()
+                        .chain(&config.udp_endpoints)
+                        .all(|a| a.ip().is_loopback()))),
+        "Asset Escrow requires a local_game profile with a valid network mode"
     );
     ensure!(
         !key.is_empty() && key.len() <= 256 && key.bytes().all(|c| c.is_ascii_graphic()),
@@ -436,13 +451,9 @@ impl Service {
     }
 
     pub(crate) async fn admit(&self, peer: SocketAddr, fields: Value) -> Result<Client> {
-        ensure!(
-            peer.ip().to_canonical().is_loopback(),
-            "expected local client"
-        );
         let (mut result, _) = self
             .call(json!({
-                "op": "client", "port": peer.port(), "fields": fields
+                "op": "client", "ip": peer_ipv4(peer)?, "port": peer.port(), "fields": fields
             }))
             .await?;
         if let Some(message) = result.get("error").and_then(Value::as_str) {
@@ -513,7 +524,7 @@ impl Service {
         }
         let (mut value, _) = self
             .call(json!({
-                "op": "client", "port": peer.port(), "token": token,
+                "op": "client", "ip": peer_ipv4(peer)?, "port": peer.port(), "token": token,
                 "fields": { "method": "getConfiguration", "resources": names.join(";") }
             }))
             .await?;
@@ -553,7 +564,7 @@ impl Service {
         ensure!(self.contains(name), "resource is not active");
         let (ok, bytes) = self
             .call(json!({
-                "op": "download", "port": peer.port(), "token": token, "name": name, "file": file
+                "op": "download", "ip": peer_ipv4(peer)?, "port": peer.port(), "token": token, "name": name, "file": file
             }))
             .await?;
         ensure!(ok == true, "Cfx refused the file request");

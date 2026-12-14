@@ -206,7 +206,8 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                 listener,
                 sessions.clone().zip(voice.clone()),
                 tls.clone(),
-            );
+            )
+            .with_online(config.online);
             listeners.spawn(async move {
                 let result = mixed.run(app, graceful).await;
                 result.with_context(|| format!("HTTP server failed on {address}"))

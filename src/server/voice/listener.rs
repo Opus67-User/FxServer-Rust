@@ -83,6 +83,7 @@ struct Accepted {
 }
 
 pub(in crate::server) struct MixedListener {
+    online: bool,
     tcp: FilteredTcp,
     voice: Option<(Sessions, Voice)>,
     tls: TlsAcceptor,
@@ -94,7 +95,17 @@ impl MixedListener {
         voice: Option<(Sessions, Voice)>,
         tls: TlsAcceptor,
     ) -> Self {
-        Self { tcp, voice, tls }
+        Self {
+            tcp,
+            voice,
+            tls,
+            online: false,
+        }
+    }
+
+    pub(in crate::server) fn with_online(mut self, online: bool) -> Self {
+        self.online = online;
+        self
     }
 
     pub(in crate::server) async fn run(
@@ -112,6 +123,7 @@ impl MixedListener {
                 app.clone(),
                 self.tls.clone(),
                 self.voice.clone(),
+                self.online,
                 shutdown.clone(),
             ));
         }
@@ -154,6 +166,7 @@ async fn serve_connections(
     app: axum::Router,
     tls: TlsAcceptor,
     voice: Option<(Sessions, Voice)>,
+    online: bool,
     shutdown: watch::Receiver<Option<String>>,
 ) {
     let mut opening = FuturesUnordered::new();
@@ -168,7 +181,7 @@ async fn serve_connections(
                 let Some((client, first)) = result else { continue };
                 let Ok(app) = service.call(client.address).await;
                 if first == 0x16 {
-                    if client.address.ip().to_canonical().is_loopback() {
+                    if client.address.ip().to_canonical().is_loopback() || online {
                         ongoing.spawn(serve_tls(client, app, tls.clone(), voice.clone(), shutdown.clone()));
                     }
                     continue;

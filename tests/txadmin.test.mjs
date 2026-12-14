@@ -34,7 +34,7 @@ test('module selection records requests without loading a module', () => {
     assert.deepEqual(selectModule(source, { mode: 'child' }), ['child']);
 });
 
-async function loadMonitor(spawnSync, execPath = 'C:\\Server Folder\\txRuntime\\FXServer.exe') {
+async function loadMonitor(spawnSync, execPath = 'C:\\Server Folder\\txRuntime\\FXServer.exe', env = {}) {
     const source = await readFile(new URL('../src/portable/monitor.cjs', import.meta.url), 'utf8');
     const cwd = 'C:\\Server Folder\\txRuntime';
     const modules = [];
@@ -43,11 +43,15 @@ async function loadMonitor(spawnSync, execPath = 'C:\\Server Folder\\txRuntime\\
         createConnection(options) { return options; }
     }
     const https = { Agent, globalAgent: new Agent({ keepAlive: true }) };
+    class Server {
+        listen(...args) { return args; }
+    }
     const children = { spawn, spawnSync };
     const host = {
-        process: { cwd: () => cwd, execPath, platform: process.platform, env: process.env },
+        process: { cwd: () => cwd, execPath, platform: process.platform, env: { SystemRoot: process.env.SystemRoot, ...env } },
         queueMicrotask,
         require(name) {
+            if (name === 'node:http') return { Server };
             if (name === 'node:path') return win32;
             if (name === 'node:https') return https;
             if (name === 'node:child_process') return children;
@@ -55,7 +59,7 @@ async function loadMonitor(spawnSync, execPath = 'C:\\Server Folder\\txRuntime\\
         },
     };
     runInNewContext(source, host);
-    return { host, modules, cwd, children, agent: https.globalAgent };
+    return { host, modules, cwd, children, Server, agent: https.globalAgent };
 }
 
 test('master creation and login send password data only over stdin and fail closed', async () => {
@@ -153,4 +157,16 @@ test('the Windows monitor supplies pidtree and pidusage data without WMIC', {
     assert.match(row[0], /^\d{14}\.\d{6}\+000$/);
     assert.equal(Number(row[2]), process.ppid);
     assert.ok(Number(row[5]) > 0);
+});
+
+test('the private panel listens on loopback independently of game endpoints', async () => {
+    const { Server, host } = await loadMonitor(undefined, undefined, {
+        FXSERVER_PRIVATE_PANEL: '1', TXHOST_TXA_PORT: '40121', TXHOST_INTERFACE: '127.0.0.1',
+    });
+    const callback = () => {};
+    assert.equal(host.process.env.TXHOST_INTERFACE, undefined);
+    assert.deepEqual(new Server().listen(40121, '0.0.0.0', callback), [40121, '127.0.0.1', callback]);
+    assert.deepEqual(new Server().listen(30120, '0.0.0.0', callback), [30120, '0.0.0.0', callback]);
+    const exposed = await loadMonitor();
+    assert.deepEqual(new exposed.Server().listen(40120, '0.0.0.0', callback), [40120, '0.0.0.0', callback]);
 });

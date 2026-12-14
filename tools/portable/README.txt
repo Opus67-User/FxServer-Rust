@@ -33,10 +33,10 @@ TXADMIN.CMD
   downloads the official Windows artifact 38781 from Cfx.re and verifies it.
   The dashboard host runs in txRuntime and starts the Rust server as its
   FXServer.exe child. No existing FXServer installation is modified.
-  If WMIC is missing, setup downloads and verifies Microsoft's WMIC package.
-  Windows may ask for administrator approval to install the executable and
-  register the WMI aliases used by txAdmin process statistics. If setup is
-  interrupted, txAdmin still starts. Use portable-setup.exe wmic to retry.
+  On first launch choose Local or Online. In Online mode the setup checks
+  game port 30120 (TCP/UDP) and asks separately about remote txAdmin (TCP).
+  Use portable-setup.exe network-setup to change the saved network mode.
+  The Node dashboard uses Windows PowerShell CIM for process statistics.
   Open http://127.0.0.1:40120 on this PC. Use the private PIN in your console
   to create your own admin. Start the server from the panel after registration.
   Keep txData private. If you move the folder, update the server data path
@@ -60,7 +60,7 @@ EXTERNAL SERVER DATA
   See docs/local-mysql.md and docs/txadmin.md on GitHub for setup and limits.
 
 SCOPE
-  Local development only. No public listing or remote players. The panel
+  Online connections require signed admission. Public listing is unverified. The panel
   supports child controls, resource reports and controls, HTTP and trace
   heartbeats, roster updates, announcement events and kicking players.
   The authenticated in-game menu, persistent bans and
@@ -69,7 +69,7 @@ SCOPE
 
 SETTINGS
   Edit server.cfg and server.toml together when changing port 30120.
-  Use resources\[local] for trusted scripts. Never expose the local listeners.
+  Use resources\[local] for trusted scripts. Keep txAdmin private unless needed.
   If port 40120 or 30120 is busy, stop the other server before starting.
   If upgrading, extract this version into a new folder. Keep your
   old server data and back up your settings before migrating changes.

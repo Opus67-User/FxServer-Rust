@@ -210,11 +210,19 @@ impl Discovery {
 
     pub(super) fn response(&self, packet: &[u8], peer: IpAddr) -> Option<Vec<u8>> {
         let peer = peer.to_canonical();
-        if !peer.is_loopback() {
+        if !peer.is_loopback()
+            && !self
+                .sessions
+                .as_ref()
+                .is_some_and(|sessions| sessions.allows_peer(peer))
+        {
             return None;
         }
         let packet = packet.strip_prefix(OOB_PREFIX)?;
         let body = if let Some(suffix) = packet.strip_prefix(b"getinfo") {
+            if !peer.is_loopback() && !self.take_status_token(peer, Instant::now()) {
+                return None;
+            }
             self.info_response(suffix)?
         } else if packet
             .get(..GET_STATUS.len())
@@ -344,6 +352,19 @@ fn info_field(value: &str) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn online_discovery_limits_remote_info_requests() {
+        let discovery = Discovery::new("Server", "", "", "2".into(), 1);
+        let peer = "192.0.2.1".parse().unwrap();
+        let packet = b"\xff\xff\xff\xffgetinfo probe";
+        assert!(discovery.response(packet, peer).is_none());
+        let online = discovery.with_sessions(Some(Sessions::default().with_online(true)));
+        for _ in 0..5 {
+            assert!(online.response(packet, peer).is_some());
+        }
+        assert!(online.response(packet, peer).is_none());
+    }
 
     #[test]
     fn limits_udp_status_burst_by_peer_and_refills() {

@@ -1,3 +1,6 @@
+#[path = "../network.rs"]
+mod network;
+
 mod console {
     pub(crate) use std::println as info;
 }
@@ -19,6 +22,10 @@ fn main() -> Result<()> {
         root.join("fxserver-rust.exe").is_file(),
         "Run from the extracted release directory"
     );
+    if mode.as_deref() == Some("network-setup".as_ref()) {
+        setup::network_setup(&root, 40120, true)?;
+        return Ok(());
+    }
     if mode.as_deref() == Some("dashboard-resources".as_ref()) {
         return dashboard_resources(&root.join("txRuntime"));
     }

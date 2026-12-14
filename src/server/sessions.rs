@@ -14,6 +14,7 @@ const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Clone)]
 pub(crate) struct Sessions {
+    online: bool,
     capacity: u16,
     entries: Arc<Mutex<Registry>>,
     voice: Option<Voice>,
@@ -183,6 +184,7 @@ impl Sessions {
     pub(super) fn new(capacity: u16) -> Self {
         Self {
             capacity,
+            online: false,
             entries: Arc::new(Mutex::new(Registry {
                 next_expiry: None,
                 slots: std::iter::repeat_with(|| None)
@@ -199,6 +201,16 @@ impl Sessions {
             })),
             voice: None,
         }
+    }
+
+    pub(super) fn with_online(mut self, online: bool) -> Self {
+        self.online = online;
+        self
+    }
+
+    pub(super) fn allows_peer(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        ip.is_loopback() || (self.online && ip.is_ipv4())
     }
 
     pub(super) fn with_voice(mut self, voice: Option<Voice>) -> Self {
@@ -311,7 +323,7 @@ impl Sessions {
         cfx: Option<crate::escrow::Client>,
     ) -> Result<String, &'static str> {
         let ip = ip.to_canonical();
-        if !ip.is_loopback() {
+        if !self.allows_peer(ip) {
             return Err("Local game sessions are restricted to loopback.");
         }
 

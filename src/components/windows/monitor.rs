@@ -37,10 +37,18 @@ fn verify_monitor(artifact: &mut Artifact) -> Result<()> {
 pub(crate) fn monitor() -> Result<()> {
     let exe = env::current_exe()?;
     let runtime = env::current_dir()?.canonicalize()?;
+    let public =
+        crate::network::NetworkMode::load(runtime.parent().context("Missing server root")?)?
+            == Some(crate::network::NetworkMode::OnlineWithDashboard);
+    let valid_interface = if public {
+        env::var_os("TXHOST_INTERFACE").is_none()
+    } else {
+        env::var("TXHOST_INTERFACE").as_deref() == Ok("127.0.0.1")
+    };
     ensure!(
         runtime.ends_with("txRuntime")
             && exe.canonicalize()? == runtime.join("FXServer.exe")
-            && env::var("TXHOST_INTERFACE").as_deref() == Ok("127.0.0.1"),
+            && valid_interface,
         "Start txAdmin from the top-level FXServer.exe"
     );
     let mut artifact = Artifact::verify(&runtime)?;

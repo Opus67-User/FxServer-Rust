@@ -26,6 +26,21 @@ if (process.platform === 'win32') {
     };
 }
 
+const privatePanel = process.env.FXSERVER_PRIVATE_PANEL === '1';
+if (privatePanel) {
+    const { Server } = require('node:http');
+    const listen = Server.prototype.listen;
+    const port = Number(process.env.TXHOST_TXA_PORT);
+    delete process.env.TXHOST_INTERFACE;
+    Server.prototype.listen = function (number, ...args) {
+        if (Number(number) === port) {
+            if (typeof args[0] === 'string') args.shift();
+            args.unshift('127.0.0.1');
+        }
+        return listen.call(this, number, ...args);
+    };
+}
+
 const runtime = process.cwd();
 const monitor = path.join(runtime, 'citizen', 'system_resources', 'monitor');
 const convars = new Map([
@@ -61,12 +76,13 @@ const startupIpChecks = new Set([
 
 class LoopbackDashboardAgent extends https.Agent {
     createConnection(options, callback) {
-        if (options.localAddress !== '127.0.0.1') return super.createConnection(options, callback);
+        if (!privatePanel && options.localAddress !== '127.0.0.1') return super.createConnection(options, callback);
         if (startupIpChecks.delete(options.host)) {
             queueMicrotask(() => callback(new Error('Loopback dashboard does not need a public IP')));
             return;
         }
-        return super.createConnection({ ...options, localAddress: undefined }, callback);
+        return super.createConnection(options.localAddress === '127.0.0.1'
+            ? { ...options, localAddress: undefined } : options, callback);
     }
 }
 

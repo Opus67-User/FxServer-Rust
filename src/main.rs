@@ -8,6 +8,7 @@ mod console;
 mod escrow;
 mod hash;
 mod metrics;
+mod network;
 #[cfg(test)]
 mod performance;
 #[cfg(all(
@@ -54,7 +55,7 @@ fn main() -> Result<()> {
     if matches!(args.as_slice(), [arg] if arg == "-h" || arg == "--help") {
         #[cfg(fxserver_bundle)]
         println!(
-            "FXServer.exe starts txAdmin on loopback with the bundled Node 22 runtime. Use --txadmin-cfx for the original dashboard host, --setup to prepare the folder, +exec server.cfg for standalone, --escrow for licensed local resources, or --install-wmic for optional process statistics."
+            "FXServer.exe asks for Local or Online on first launch. Use --network-setup to change the selection. It starts txAdmin with the bundled Node 22 runtime. Use --txadmin-cfx for the original dashboard host, --setup to prepare the folder, +exec server.cfg for standalone, --escrow for licensed local resources, or --install-wmic for optional process statistics."
         );
         println!("{USAGE}");
         #[cfg(windows)]
