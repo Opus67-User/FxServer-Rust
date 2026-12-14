@@ -3,8 +3,8 @@
 ## Before every request
 
 Run `git status` and fetch `origin` before planning, editing, or delegating.
-Check this file for local changes and changes on `origin/main`. Preserve local
-edits while reconciling differences.
+Always work on `dev`. Check this file for local changes and changes on
+`origin/dev` and `origin/main`. Preserve local edits while reconciling differences.
 
 ## Priorities
 
@@ -20,7 +20,7 @@ heads, claims, and test evidence before relying on a previous summary. Use
 `docs/native-compatibility.md` for the pinned reference and known differences.
 Work on the requested behavior and keep unrelated changes out of the patch.
 When asked to continue the port without a specific target, choose an open
-TODO item whose prerequisites are available. Check reviewed branches for
+TODO item whose prerequisites are available. Check the history of `dev` for
 existing work on that item before starting a new implementation.
 
 ## Communication and handoff
@@ -30,8 +30,8 @@ messages in English. Keep the README focused on setup, current capabilities,
 and verified benchmark results. Keep detailed evidence in `docs/` so later
 agents can reproduce it.
 
-Take requested changes through verification, commit, and push on the working
-branch. Resolve routine test failures and Git conflicts within scope.
+Take requested changes through verification, commit, and push on `dev`.
+Resolve routine test failures and Git conflicts within scope.
 For a handoff, record the branch and commit, the checks that actually passed,
 and any known differences or work still open.
 
@@ -132,29 +132,22 @@ steps in the English README.
 
 ## Git and collaboration
 
-Never push to `main` without the user's explicit permission for that push.
-This applies to direct pushes and any operation that updates the remote
-`main` ref. General permission to commit and push applies to the working
-branch. Recheck the scope of the approval before merging stacked branches.
+Keep only `dev` and `main`. Always develop, test, commit and push on `dev`,
+including fixes, documentation and release preparation. Do not create task
+branches. After fetching, switch to `dev` before editing. If it is missing
+locally, run `git switch --track origin/dev`. Preserve any existing work.
 
-Work on a separate branch. Fetch `origin` and branch from the current
-`origin/main`, or reuse an existing branch for the task. Before reusing a
-branch, check the working tree and compare it with the fetched `origin/main`.
-Bring a stale branch up to date before continuing. Fast-forward when possible,
-merge `origin/main` into a published working branch when histories diverge,
-and rebase only unpublished work. Preserve user changes and obtain explicit
-approval before rewriting published history.
+Compare `dev` with `origin/dev` and `origin/main`. Fast-forward where possible.
+Merge divergent published history into `dev` and verify the combined result.
+Never rewrite published history without explicit approval.
 
-When work is delegated, give each agent a separate branch and worktree.
-Choose lightweight models for focused tasks when they have the needed tools.
-Define ownership, review each commit, and verify the combined result. Check
-that the worktree still exists before reusing it. Recover a missing worktree
-from its saved branch and rerun checks on the recovered checkout.
+When work is delegated, coordinate file ownership on `dev` and have one
+integrator review, verify, commit and push the combined changes. Use the
+configured Git identity and keep commits scoped to verified changes.
 
-Keep commits scoped to verified changes and use the configured Git identity.
-Push completed commits to the working branch as each milestone passes. For an
-authorized merge, check that the intended work is in the merge and verify the
-remote branch after pushing.
+Never update remote `main` without the user's explicit permission for that
+specific push or merge. Check the approved scope before publishing, verify
+the remote commit afterwards and leave the working tree on `dev`.
 
 Keep FXServer registration keys out of source, commits, logs, and reports.
 Use the benchmark's `CFX_BENCH_LICENSE_KEY` environment variable and
