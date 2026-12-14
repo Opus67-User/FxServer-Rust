@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
 use super::{
-    arguments::{c_string, scalar_argument, string_argument},
+    arguments::{c_string, null_argument_message, scalar_argument, string_argument},
     vectors::Vector,
 };
 use crate::{
@@ -710,7 +710,7 @@ end
     .call::<Function>((
         lookup,
         string_argument(lua)?,
-        format!("native {hash:016x}: Argument at index 0 was null."),
+        null_argument_message(hash, 0),
     ))
 }
 
@@ -772,8 +772,8 @@ end
         .call::<Function>((
             by_type,
             string_argument(lua)?,
-            format!("native {IDENTIFIER_BY_TYPE_HASH:016x}: Argument at index 0 was null."),
-            format!("native {IDENTIFIER_BY_TYPE_HASH:016x}: Argument at index 1 was null."),
+            null_argument_message(IDENTIFIER_BY_TYPE_HASH, 0),
+            null_argument_message(IDENTIFIER_BY_TYPE_HASH, 1),
         ))?;
     globals.raw_set("GetPlayerIdentifierByType", by_type)
 }
