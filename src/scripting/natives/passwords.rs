@@ -33,22 +33,20 @@ end
 "#;
 
 pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
-    let hash_bytes = lua.create_function(|lua, password: LuaString| {
-        let bytes = password.as_bytes();
-        let password = bcrypt_password(&bytes);
-        let result = hash_with_result(password, BCRYPT_COST).map_err(mlua::Error::external)?;
-        lua.create_string(result.format_for_version(Version::TwoA))
+    let hash_bytes = lua.create_function(|_, password: LuaString| {
+        hash_password(&password.as_bytes()).map_err(mlua::Error::external)
     })?;
-    let verify_bytes = lua.create_function(|lua, (password, hash): (LuaString, LuaString)| {
-        let password_bytes = password.as_bytes();
-        let password = bcrypt_password(&password_bytes);
-        let hash_bytes = hash.as_bytes();
-        match verify_password(password, c_string(&hash_bytes)) {
-            Ok(true) => Ok((Value::Integer(1), None)),
-            Ok(false) => Ok((Value::Boolean(false), None)),
-            Err(message) => Ok((Value::Boolean(false), Some(lua.create_string(message)?))),
-        }
-    })?;
+    let verify_bytes =
+        lua.create_function(
+            |lua, (password, hash): (LuaString, LuaString)| match verify_password(
+                &password.as_bytes(),
+                &hash.as_bytes(),
+            ) {
+                Ok(true) => Ok((Value::Integer(1), None)),
+                Ok(false) => Ok((Value::Boolean(false), None)),
+                Err(message) => Ok((Value::Boolean(false), Some(lua.create_string(message)?))),
+            },
+        )?;
     let (get_hash, verify_hash) = lua
         .load(PASSWORD_WRAPPERS)
         .set_name("Password natives")
@@ -63,7 +61,13 @@ fn bcrypt_password(value: &[u8]) -> &[u8] {
     &value[..value.len().min(BCRYPT_PASSWORD_BYTES)]
 }
 
-fn verify_password(password: &[u8], hash: &[u8]) -> Result<bool, Vec<u8>> {
+pub(in crate::scripting) fn hash_password(password: &[u8]) -> bcrypt::BcryptResult<String> {
+    Ok(hash_with_result(bcrypt_password(password), BCRYPT_COST)?.format_for_version(Version::TwoA))
+}
+
+pub(in crate::scripting) fn verify_password(password: &[u8], hash: &[u8]) -> Result<bool, Vec<u8>> {
+    let password = bcrypt_password(password);
+    let hash = c_string(hash);
     if hash.len() != 60
         || !matches!(
             &hash[..7],

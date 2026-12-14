@@ -16,6 +16,14 @@ The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on th
 | `FXServer.exe +exec server.cfg` | Run standalone from the current data directory |
 | `FXServer.exe --escrow` | Run standalone with licensed assets |
 
+## Master account passwords
+
+The Node dashboard provides synchronous `GetPasswordHash` and `VerifyPasswordHash` calls through the Rust game host. Each call uses a short-lived process with a private stdin pipe. Passwords stay out of command arguments and logs. The host shares the Lua natives' bcrypt implementation and writes `$2a$` hashes at cost 11.
+
+To check the bindings on Windows, set `TXADMIN_TEST_BINARY` to the absolute path of the new package's `package/escrow-host.exe` and run `node --test tests/txadmin.test.mjs`. Without that variable the real binary test is skipped.
+
+For the packaged check, use a fresh, disposable local profile. Launch with `TXHOST_DEFAULT_ACCOUNT=LocalTest:1234567` to exercise txAdmin 8.1.2 master creation with a generated temporary password. Stop the dashboard and unset that variable. In the disposable fixture, set a known test password hash and remove the temporary flag before restarting. The local dashboard accepted the master login and password change, accepted the new password in a fresh session and rejected the old one. This check covers the account store and password routes. It excludes the external Cfx.re OAuth flow.
+
 ## Resource configuration
 
 Use the resource name without category folders. Review permission grants before loading a CFG. The resource needs a manifest but can be stopped.
