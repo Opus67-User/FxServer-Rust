@@ -477,7 +477,7 @@ pub(crate) fn escrow(root: &Path, binary: &[u8]) -> Result<()> {
     install_host(binary, &runtime, "fxserver-rust.exe")
 }
 
-pub(crate) fn dashboard(root: &Path, binary: &Path, port: u16, auto_wmic: bool) -> Result<()> {
+pub(crate) fn dashboard(root: &Path, binary: &[u8], port: u16, auto_wmic: bool) -> Result<()> {
     ensure!(port > 0, "Invalid txAdmin port");
     let runtime = root.join("txRuntime");
     let host = runtime.join("txAdmin.exe");
@@ -498,7 +498,7 @@ pub(crate) fn dashboard(root: &Path, binary: &Path, port: u16, auto_wmic: bool) 
         "Unexpected txAdmin host executable"
     );
     dashboard_resources(&runtime).context("Failed to prepare dashboard resources")?;
-    install_host(&fs::read(binary)?, &runtime, "FXServer.exe")?;
+    install_host(binary, &runtime, "FXServer.exe")?;
     let data = root.join("txData");
     let config = data.join("default/config.json");
     if !config.try_exists()? {

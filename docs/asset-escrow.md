@@ -15,20 +15,54 @@ for encrypted server scripts or production readiness.
 
 ## Portable release
 
-Place the Preview 10 executable in a fresh private writable directory on
-Windows 11 x64. Run `.\FXServer.exe --setup` there to create the defaults.
-Put your entire licensed resource under `resources\[local]`, including
-the hidden `.fxap`. Add its `ensure` line to `server.cfg` and supply your
-registration key via a private `sv_licenseKey` entry or the process variable
-`CFX_BENCH_LICENSE_KEY`. For server or shared scripts, configure
-[trusted Lua resources](#trusted-lua-resources) first. Run
-`.\FXServer.exe --escrow` and connect a signed FiveM client
-to `127.0.0.1:30120`. Keep your key and licensed assets private.
+### txAdmin on Preview 11
 
-The first Escrow launch downloads the pinned 38781 Windows
-archive, verifies SHA-256 and installs the component set in `escrowRuntime`.
-The original executable is discarded. Later starts reuse the components.
-The Escrow launcher runs separately from txAdmin.
+1. Stop the dashboard and game. Replace the top-level `FXServer.exe`
+   or put it in a fresh writable folder on Windows 11 x64. Double-click
+   it and complete txAdmin setup.
+2. Install the entire licensed resource in the active profile's
+   `resources\[local]`, including its hidden `.fxap`. Put `sv_licenseKey`
+   in the private server CFG or a private CFG included with `exec`.
+   Add the resource's `ensure` command. For server or shared scripts,
+   configure [trusted Lua resources](#trusted-lua-resources) in that
+   profile's `server.toml`.
+3. Start or restart the game from txAdmin. Check for
+   `Cfx license authentication succeeded` and the resource startup
+   result. Connect with a signed FiveM client on loopback.
+
+The launcher installs the shared-CRT Rust child in `txRuntime`.
+The child reads the selected profile on every start. The worker
+verifies the existing Cfx components before receiving a key.
+Authentication failure stops startup. A missing key leaves ordinary
+local development available. Protected assets remain unavailable
+and a nonempty trusted Lua list requires a key. The launcher removes
+`CFX_BENCH_LICENSE_KEY` from the dashboard environment. Do not put
+registration keys on the command line.
+
+### Standalone
+
+`FXServer.exe --setup` creates the base files. Use `FXServer.exe --escrow`
+for a separate licensed launch without txAdmin. This mode also accepts
+`CFX_BENCH_LICENSE_KEY` and installs components in `escrowRuntime`.
+
+### Managed startup checks
+
+Preview 11 served the txAdmin setup page on 40120. The installed
+child was exercised directly with `+set txAdminServerMode true +exec
+server.cfg` and an in-memory test key, without an Escrow argument.
+The local profile ran eight resources including monitor. The nested
+profile CFG test used synthetic values and checked failure before
+listening. A no-key development start succeeded. Dashboard enrollment,
+authenticated panel controls and live clients were outside this test.
+
+The isolated [RoadPhone shared check](#encrypted-shared-lua) passed
+with the monitor active before and after the resource restart. Cfx rejected
+tuff-hud with the current key in both managed and standalone runs without giving a specific
+reason. Prior successful HUD checks used a different registration key.
+
+To test a licensed resource on the installed child in a temporary
+profile, pass `--txadmin-child` to the verifier, use `txRuntime` as
+the artifact directory and `txRuntime\FXServer.exe` as the binary.
 
 ### Upgrading Preview 9
 

@@ -48,13 +48,20 @@ def prepare_hud(args, resources):
 
 
 def prepare(args, root, port):
-    binary = root / "bin" / "fxserver-rust.exe"
-    binary.parent.mkdir()
-    for path in [*args.artifact.glob("*.dll"), args.artifact / "components.json"]:
-        shutil.copyfile(path, binary.parent / path.name)
-    copy_checked(args.artifact / "citizen", binary.parent / "citizen")
-    require(not any(binary.parent.rglob("*.exe")), "Unexpected executable in Cfx data")
-    shutil.copyfile(args.binary, binary)
+    if args.txadmin_child:
+        binary = args.binary.resolve(strict=True)
+        require(binary == args.artifact / "FXServer.exe" and binary.parent.name == "txRuntime",
+                "Use the installed txRuntime/FXServer.exe child")
+        require((args.artifact / "rust-resources/monitor/fxmanifest.lua").is_file(),
+                "Start the dashboard once to install its monitor")
+    else:
+        binary = root / "bin" / "fxserver-rust.exe"
+        binary.parent.mkdir()
+        for path in [*args.artifact.glob("*.dll"), args.artifact / "components.json"]:
+            shutil.copyfile(path, binary.parent / path.name)
+        copy_checked(args.artifact / "citizen", binary.parent / "citizen")
+        require(not any(binary.parent.rglob("*.exe")), "Unexpected executable in Cfx data")
+        shutil.copyfile(args.binary, binary)
     resources = root / "resources"
     resources.mkdir()
     copy_checked(args.resource, resources / args.resource.name)
@@ -150,8 +157,9 @@ def run(args, root, secret):
         "LOCALAPPDATA", "PROGRAMFILES", "PROGRAMDATA",
     }}
     env.update(TEMP=str(root), TMP=str(root), CFX_BENCH_LICENSE_KEY=secret)
+    startup = ["+set", "txAdminServerMode", "true"] if args.txadmin_child else ["--cfx-escrow", "server.toml"]
     process = subprocess.Popen(
-        [binary, "--cfx-escrow", "server.toml", "+exec", "server.cfg"],
+        [binary, *startup, "+exec", "server.cfg"],
         cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -208,6 +216,9 @@ def run(args, root, secret):
     try:
         info = wait_resources(process, base, name, True, 90)
         require(secret.encode() not in info and observed.wait(3), "License privacy check failed")
+        if args.txadmin_child:
+            require("monitor" in json.loads(info)["resources"], "Dashboard monitor did not start")
+            print("PASS automatic Escrow and dashboard monitor without an Escrow argument")
         require(rejected == 2, "Both invalid packages must be refused")
         if args.hud_dependencies:
             require(lua_failure.wait(2) and "lua_negative" not in json.loads(info)["resources"],
@@ -259,6 +270,8 @@ def main():
     parser.add_argument("resource", type=Path, help="Local entitled ped or tuff-hud directory")
     parser.add_argument("--hud-dependencies", type=Path, nargs=2, metavar=("RESOURCES", "NODE"),
                         help="Test tuff-hud with cfxlua-require, ox_lib and a trusted node.exe")
+    parser.add_argument("--txadmin-child", action="store_true",
+                        help="Exercise the installed Rust game child with txAdmin arguments in a temporary profile")
     parser.add_argument("--client", action="store_true", help="Wait for a live walter model check")
     parser.add_argument("--reconnect", action="store_true", help="Check two live sessions across a resource restart")
     parser.add_argument("--dictionary", type=Path, help="Enable OneSync using this dictionary")

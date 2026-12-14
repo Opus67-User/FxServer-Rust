@@ -4,7 +4,7 @@
 
 ## Portable Windows preview
 
-Place Preview 10's single `FXServer.exe` in a new private writable folder
+Place Preview 11's single `FXServer.exe` in a new private writable folder
 on Windows 11 x64. Double-click it for txAdmin. Setup creates editable
 files alongside it and downloads verified dependencies on first use.
 Keep the generated folders for future launches. Run one mode at a time.
@@ -17,6 +17,13 @@ and any database configuration private. Only run trusted resources.
 | `FXServer.exe +exec server.cfg` | Uses server.cfg and resources in the current directory. |
 | `FXServer.exe` | Opens dashboard setup on http://127.0.0.1:40120. |
 | `FXServer.exe +set txAdminPort 40121` | Uses a different loopback dashboard port. |
+
+### Automatic Asset Escrow
+
+Put `sv_licenseKey` in the private CFG executed by the active txAdmin
+profile. Start or restart the game in the dashboard. The managed Rust
+child authenticates with Cfx before loading resources. No Escrow flag
+or second launcher is needed. See [trusted Lua and key handling](asset-escrow.md#portable-release).
 
 For a separate data folder, open a terminal there and supply the full
 executable path. In PowerShell use `& "C:\FX Server\FXServer.exe" +exec server.cfg`.
@@ -45,7 +52,7 @@ setup program or Rust toolchain is required on the target machine. WMIC
 installation is optional via `FXServer.exe --install-wmic` for process
 statistics and can require administrator approval.
 
-In a fresh folder with only the executable, the default launch served
+In Preview 9, the default launch in a fresh folder served
 txAdmin on 40120 and installed a byte-identical Rust game child. The
 test stopped at the dashboard setup page. In a separate fresh folder,
 two standalone launches served eight resources on 30120. The second
@@ -57,7 +64,9 @@ needed no downloads.
 The dashboard uses the official Windows build 38781 to host txAdmin 8.1.2.
 On first use in a fresh installation the launcher verifies the archive,
 installs it in txRuntime and renames the original executable to txAdmin.exe.
-The dashboard launches an identical copy of the Rust executable from txRuntime.
+Since Preview 11, txAdmin launches the embedded shared-CRT Rust game
+host as `txRuntime/FXServer.exe`. Its worker reuses the verified Cfx
+components there. The dashboard and worker have separate roles.
 Keep txRuntime in place to reuse the installation. A fresh installation in
 another folder downloads it again. Choose `FXServer.exe +exec server.cfg` to skip the dashboard and
 its Windows server archive. Both paths use the pinned base resources,
