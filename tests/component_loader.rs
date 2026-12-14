@@ -83,7 +83,7 @@ fn escrow_refuses_unsafe_or_incomplete_startup_before_listening() -> Result<()> 
         ("endpoint_add_udp 0.0.0.0:0", "loopback"),
         (
             "sv_licenseKey private_test_value",
-            "Cfx resource bootstrap failed",
+            "Cfx resource host stopped before authentication. No key was sent.",
         ),
     ] {
         fs::write(root.path().join("server.cfg"), cfg)?;

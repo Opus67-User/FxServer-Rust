@@ -26,13 +26,17 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
         cfg!(cfx_escrow_bridge),
         "--cfx-escrow requires a Windows x64 build with the optional Cfx bridge. See docs/svadhesive.md"
     );
+    ensure!(
+        !cfg!(target_feature = "crt-static"),
+        "CoreRT requires the shared MSVC runtime. Start the Windows package with FXServer.exe --escrow"
+    );
     let mut key = Zeroizing::new(String::new());
     let exe = std::env::current_exe()?;
     let package = exe
         .parent()
         .filter(|dir| dir.ends_with("escrowRuntime"))
         .and_then(Path::parent)
-        .filter(|root| cfg!(fxserver_bundle) || root.join("portable-setup.exe").is_file());
+        .filter(|root| cfg!(fxserver_escrow_host) || root.join("portable-setup.exe").is_file());
     let mut config = ServerConfig::load_startup(args, package, Some(&mut key))?;
     ensure!(
         config.local_game
@@ -108,7 +112,9 @@ fn authenticate(
     key: Zeroizing<String>,
     settings: Value,
 ) -> Result<BTreeMap<String, String>> {
-    let ready = read_packet(output, 64).context("Cfx resource bootstrap failed")?;
+    let ready = read_packet(output, 64).context(
+        "Cfx resource host stopped before authentication. No key was sent. Check the Escrow host and component installation"
+    )?;
     ensure!(
         matches!(ready.as_slice(), b"38781" | b"38790"),
         "Cfx artifact or bridge rejected"

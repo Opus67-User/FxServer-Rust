@@ -3,7 +3,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::{self, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -438,17 +438,17 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
     Ok(())
 }
 
-fn install_host(binary: &Path, runtime: &Path, name: &str) -> Result<()> {
+fn install_host(binary: &[u8], runtime: &Path, name: &str) -> Result<()> {
     let child = runtime.join(name);
-    if !child.try_exists()? || digest(&child)? != digest(binary)? {
+    if !child.try_exists()? || digest(&child)? != hex(&Sha256::digest(binary)) {
         let mut staged = tempfile::NamedTempFile::new_in(runtime)?;
-        io::copy(&mut fs::File::open(binary)?, &mut staged)?;
+        staged.write_all(binary)?;
         staged.persist(child)?;
     }
     Ok(())
 }
 
-pub(crate) fn escrow(root: &Path, binary: &Path) -> Result<()> {
+pub(crate) fn escrow(root: &Path, binary: &[u8]) -> Result<()> {
     let runtime = root.join("escrowRuntime");
     if !runtime.try_exists()? {
         println!("Preparing verified Cfx 38781 components for the Rust Asset Escrow host.");
@@ -498,7 +498,7 @@ pub(crate) fn dashboard(root: &Path, binary: &Path, port: u16, auto_wmic: bool) 
         "Unexpected txAdmin host executable"
     );
     dashboard_resources(&runtime).context("Failed to prepare dashboard resources")?;
-    install_host(binary, &runtime, "FXServer.exe")?;
+    install_host(&fs::read(binary)?, &runtime, "FXServer.exe")?;
     let data = root.join("txData");
     let config = data.join("default/config.json");
     if !config.try_exists()? {
@@ -546,8 +546,7 @@ mod tests {
         fs::create_dir(&runtime)?;
         fs::write(runtime.join("components.json"), b"keep")?;
         for bytes in [b"one", b"two", b"two"] {
-            fs::write(root.join("fxserver-rust.exe"), bytes)?;
-            escrow(root, &root.join("fxserver-rust.exe"))?;
+            escrow(root, bytes)?;
             assert_eq!(fs::read(runtime.join("fxserver-rust.exe"))?, bytes);
             assert_eq!(fs::read(runtime.join("components.json"))?, b"keep");
             assert!(!runtime.join("FXServer.exe").exists());

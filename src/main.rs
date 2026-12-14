@@ -7,6 +7,14 @@ mod config;
 mod escrow;
 mod hash;
 mod metrics;
+#[cfg(all(
+    fxserver_escrow_host,
+    any(target_feature = "crt-static", fxserver_bundle, not(cfx_escrow_bridge))
+))]
+compile_error!(
+    "The embedded Escrow host requires the shared MSVC runtime and the Cfx bridge without the launcher bundle"
+);
+
 mod portable;
 mod profiler;
 mod resources;

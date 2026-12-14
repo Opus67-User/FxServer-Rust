@@ -3,6 +3,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(cfx_escrow_bridge)");
     println!("cargo:rerun-if-env-changed=FXSERVER_BUNDLE");
     println!("cargo:rustc-check-cfg=cfg(fxserver_bundle)");
+    println!("cargo:rustc-check-cfg=cfg(fxserver_escrow_host)");
     if let Some(dir) = std::env::var_os("FXSERVER_BUNDLE") {
         assert_eq!(std::env::var("TARGET").unwrap(), "x86_64-pc-windows-msvc");
         let dir = std::path::Path::new(&dir)
