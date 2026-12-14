@@ -1,9 +1,8 @@
 use mlua::{Lua, LuaString, Table, Value};
 
-use super::super::arguments::{c_string, scalar_argument, string_argument};
+use super::super::arguments::{c_string, convert_string, scalar_argument, string_argument};
 use super::super::players::player_id;
 use super::entity;
-use crate::scripting::administration::invalid_argument;
 use crate::server::ScriptWorld;
 
 pub(super) fn register(
@@ -34,9 +33,7 @@ pub(super) fn register(
     globals.raw_set(
         "GetGamePool",
         lua.create_function(move |lua, name: Value| {
-            let name = string
-                .call::<Option<LuaString>>(name)?
-                .ok_or_else(|| invalid_argument(0x2b9d_4f50, 0))?;
+            let name = convert_string(&string, name, 0x2b9d_4f50, 0)?;
             let kind = match c_string(&name.as_bytes()) {
                 b"CPed" => 1,
                 b"CVehicle" => 2,

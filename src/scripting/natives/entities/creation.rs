@@ -1,6 +1,6 @@
-use mlua::{Error, Function, Lua, LuaString, Table, Value};
+use mlua::{Error, Function, Lua, Table, Value};
 
-use super::super::arguments::{c_string, scalar_argument, string_argument};
+use super::super::arguments::{c_string, convert_string, scalar_argument, string_argument};
 use crate::hash::rage_hash;
 use crate::scripting::ScriptResources;
 use crate::server::{ServerEvent, SpawnKind};
@@ -31,9 +31,7 @@ pub(super) fn register(
                 Option<f32>,
             )| {
                 let model = model_hash(&model_slot, model)?;
-                let kind = stringify.call::<Option<LuaString>>(kind)?.ok_or_else(|| {
-                    Error::runtime("native 000000006ae51d4b: Argument at index 1 was null.")
-                })?;
+                let kind = convert_string(&stringify, kind, 0x6ae5_1d4b, 1)?;
                 let kind_bytes = kind.as_bytes();
                 let kind = c_string(&kind_bytes);
                 let kind = match kind {

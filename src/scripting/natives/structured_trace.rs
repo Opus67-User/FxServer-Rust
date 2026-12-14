@@ -1,16 +1,14 @@
-use mlua::{Error, Function, Lua, LuaString, Table};
+use mlua::{Function, Lua, LuaString, Table};
 use serde_json::Value;
 
-use super::arguments::{c_string, string_argument};
+use super::arguments::{c_string, required_string, string_argument};
 
 pub(super) const HASH: i64 = 0x9089_2ded;
 
 pub(super) fn register(lua: &Lua, globals: &Table, resource: &str) -> mlua::Result<Function> {
     let resource = resource.to_owned();
     let raw = lua.create_function(move |_, input: Option<LuaString>| {
-        let input = input.ok_or_else(|| {
-            Error::RuntimeError(format!("native {HASH:016x}: Argument at index 0 was null."))
-        })?;
+        let input = required_string(input, HASH, 0)?;
         let bytes = input.as_bytes();
         let data = String::from_utf8_lossy(c_string(&bytes));
         match serde_json::from_str::<Value>(data.strip_prefix('\u{feff}').unwrap_or(&data)) {

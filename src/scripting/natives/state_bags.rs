@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use mlua::{Error, Function, Lua, LuaString, Table, Value};
 
-use super::arguments::{c_string, scalar_argument, string_argument};
-use crate::scripting::{administration::invalid_argument, messagepack};
+use super::arguments::{c_string, convert_string, scalar_argument, string_argument};
+use crate::scripting::messagepack;
 
 pub(in crate::scripting) use changes::StateBags;
 
@@ -116,9 +116,7 @@ pub(super) fn register(
     globals.raw_set(
         "GetEntityFromStateBagName",
         lua.create_function(move |_, name: Value| {
-            let name = string
-                .call::<Option<LuaString>>(name)?
-                .ok_or_else(|| invalid_argument(ENTITY_FROM_BAG, 0))?;
+            let name = convert_string(&string, name, ENTITY_FROM_BAG, 0)?;
             Ok(read
                 .entity_from_state_bag_name(c_string(&name.as_bytes()))
                 .map_or(0, |entity| entity.handle))
@@ -146,9 +144,7 @@ pub(super) fn register(
         };
         let key = filter(key)?;
         let bag = filter(bag)?;
-        let reference = string
-            .call::<Option<LuaString>>(reference)?
-            .ok_or_else(|| invalid_argument(ADD_HANDLER as u32, 2))?;
+        let reference = convert_string(&string, reference, ADD_HANDLER as u32, 2)?;
         write.add(Rc::clone(&owner), bag, key, c_string(&reference.as_bytes()))
     })?;
     let named = lua
