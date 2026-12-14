@@ -28,6 +28,10 @@ At eight HTTP workers with keep-alive, Rust served **11,963 vs 6,483 requests/s*
 
 [All results and reproduction steps](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust) · [Raw data](docs/observations/2026-12-12/stock-vs-rust.json)
 
-## Resource startup on dev
+## Resource startup on main
 
-Starting 128 resources without scripts took **245 ms instead of 821 ms** on a Ryzen 5 5500. Peak memory at readiness fell from 84.1 to 11.9 MiB. Fresh TCP throughput dropped in one control. [Results and controls](docs/benchmarks.md#resource-startup)
+With `exec @`, median startup time fell **38.8%** for 512 manifests (279 → 171 ms) and **19.2%** for 128 Lua VMs (439 → 355 ms). The six-resource Freeroam profile stayed near 46 ms. Stream caches use more disk.
+
+For 500 Lua iterations, named calls took 0.558 → 0.598 ms and hashed calls took 0.709 → 0.676 ms. Eight keep-alive workers served 18,839 → 19,699 req/s (p95 0.74 → 0.72 ms). Fresh TCP throughput fell in the longer test.
+
+Run [startup_scaling.py](tools/benchmarks/startup_scaling.py) with two release builds. [Workloads, commands and raw results](docs/benchmarks.md#startup-scaling)
