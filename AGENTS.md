@@ -2,12 +2,8 @@
 
 ## Before every request
 
-At the start of every repository request, including follow-ups and resumed
-work, run `git status` and fetch `origin` before planning, editing, or
-delegating. Check `AGENTS.md` and `WORKING.md` for local changes and changes
-on `origin/main`. If you read either file earlier in the conversation,
-check for changes since that reading. Read the current instructions and
-the latest `origin/main:WORKING.md` before proceeding. Preserve any local
+Run `git status` and fetch `origin` before planning, editing, or delegating.
+Check this file for local changes and changes on `origin/main`. Preserve local
 edits while reconciling differences.
 
 ## Priorities
@@ -23,7 +19,7 @@ heads, claims, and test evidence before relying on a previous summary. Use
 `docs/benchmarks.md` for historical measurements, and
 `docs/native-compatibility.md` for the pinned reference and known differences.
 Work on the requested behavior and keep unrelated changes out of the patch.
-When asked to continue the port without a specific target, choose an unclaimed
+When asked to continue the port without a specific target, choose an open
 TODO item whose prerequisites are available. Check reviewed branches for
 existing work on that item before starting a new implementation.
 
@@ -37,13 +33,12 @@ agents can reproduce it.
 Take requested changes through verification, commit, and push on the working
 branch. Resolve routine test failures and Git conflicts within scope.
 For a handoff, record the branch and commit, the checks that actually passed,
-and any known differences or work still open. Keep the ledger entry current
-so another chat can pick up the same branch and evidence.
+and any known differences or work still open.
 
 ## Roadmap
 
-Keep pending items in `TODO.md` and completed items in `DONE.md`. Preserve the
-item and its verification links when moving it to `DONE.md`.
+Keep only unfinished work in `TODO.md`. Remove verified items and keep
+reproducible evidence in the relevant documentation.
 
 ## Code style
 
@@ -92,7 +87,7 @@ reference system resources and reproduce the same discovery order for
 Windows registry comparisons. Keep any measured differences visible.
 Use real client and entity contexts for any claim about networking or OneSync.
 
-Move a binding from `TODO.md` to `DONE.md` when the named Lua entry point
+Remove a native from the missing list when its named Lua entry point
 is available. Record which actual stock scenarios matched in the compatibility
 notes. A source review, a passing unit test, or a registered name alone is
 insufficient evidence for a 1:1 claim.
@@ -134,39 +129,12 @@ when reporting performance. Check the workload checksums and disclose
 regressions and measurement limits. Keep measured results and reproduction
 steps in the English README.
 
-## Working ledger
-
-Read the latest `origin/main:WORKING.md` before claiming work. An active
-entry covers its task and listed files or subsystem. Coordinate with the
-listed owner before overlapping an active scope.
-
-Before editing task files or delegating work, add an entry to `WORKING.md`
-on `main` with the task, requester, agent or owner, working branch, status,
-date, and scope. Leave the feature work on its own branch. Update the entry
-on `main` when scope changes or work becomes blocked or ready for review.
-Link the branch, commit, or review and summarize what was verified.
-Mark abandoned work as released so another agent can pick it up.
-
-After verifying that a task's merge has landed on `origin/main`, immediately
-remove its row from `WORKING.md` and publish the ledger update. Include the
-landing commit in the handoff. For legacy rows with `Merged` in the `Status`
-column, verify their landing commits and remove those rows too. Preserve the
-file and all other rows.
-
-Ledger-only updates are authorized for `WORKING.md` on `main`. The explicit
-permission rule below still applies to every push that includes any other
-changes. Fetch before editing the ledger, preserve other entries, and push
-without force. If another change wins the race, fetch again, check for a new
-overlapping claim, then reapply your ledger update on the latest `main`.
-
-
 ## Git and collaboration
 
 Never push to `main` without the user's explicit permission for that push.
 This applies to direct pushes and any operation that updates the remote
 `main` ref. General permission to commit and push applies to the working
 branch. Recheck the scope of the approval before merging stacked branches.
-The ledger-only exception above applies to `WORKING.md` updates.
 
 Work on a separate branch. Fetch `origin` and branch from the current
 `origin/main`, or reuse an existing branch for the task. Before reusing a
@@ -185,8 +153,7 @@ from its saved branch and rerun checks on the recovered checkout.
 Keep commits scoped to verified changes and use the configured Git identity.
 Push completed commits to the working branch as each milestone passes. For an
 authorized merge, check that the intended work is in the merge and verify the
-remote branch after pushing. Then remove the completed task's ledger row as
-described in the working ledger rules.
+remote branch after pushing.
 
 Keep FXServer registration keys out of source, commits, logs, and reports.
 Use the benchmark's `CFX_BENCH_LICENSE_KEY` environment variable and

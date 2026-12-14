@@ -29,7 +29,7 @@ Rust finished **16 of 18 Lua workloads faster in both launch orders**. All check
 
 At eight HTTP workers with keep-alive, Rust served **11,963 vs 6,483 requests/s** with **1.37 vs 2.02 ms p95**. Stock closed some connections. With 32 workers and fresh TCP, stock led.
 
-[All results and reproduction steps](docs/stock-vs-rust.md) · [Raw data](docs/observations/2026-12-12/stock-vs-rust.json) · [Earlier benchmarks](docs/guide.md#performance-benchmark)
+[All results and reproduction steps](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust) · [Raw data](docs/observations/2026-12-12/stock-vs-rust.json) · [Earlier benchmarks](docs/benchmarks.md#earlier-measurements)
 
 ## Resource startup and runtime on dev
 
@@ -39,22 +39,4 @@ Starting **128 resources without scripts took 245 ms, down from 821 ms**. Peak w
 
 The mixed Lua registry probe fell from 42.68 to 23.18 ms. All 13 Lua checksums matched. With eight keep-alive workers, throughput rose from 6,432 to 6,454 requests/s and p95 fell from 2.355 to 2.317 ms. **Some controls were slower.** Eight workers opening fresh TCP connections lost 8.3% throughput in the standard suite. Follow-ups ranged from +4.1% to −1.5%. Single-file download time varied from −13.2% on shared packs to +12.9% on repeated live requests. These measurements do not establish that every workload is regression-free.
 
-To reproduce, build both revisions on the same host with `cargo build --release --locked`. Save each `target/release/fxserver-rust.exe` under the corresponding name below. Run the scripts from the optimized checkout, with other load kept as stable as possible.
-
-```powershell
-python -B tools/resource_performance.py paired.json baseline.exe candidate.exe --rounds 7
-python -B tools/startup_stream_benchmark.py baseline.exe base-startup.json
-python -B tools/startup_stream_benchmark.py candidate.exe after-startup.json
-python -B tools/timer_benchmark.py baseline.exe candidate.exe timer.json
-python -B tools/resource_performance.py controls baseline.exe candidate.exe --controls
-python -B tools/resource_performance.py warm-downloads.json baseline.exe candidate.exe --downloads
-python -B tools/resource_performance.py sustained.json baseline.exe candidate.exe --sustained
-python -B tools/rust_pair_benchmark.py tcp-forward.json baseline.exe candidate.exe --tcp-control
-python -B tools/rust_pair_benchmark.py tcp-reverse.json candidate.exe baseline.exe --tcp-control
-1..3 | ForEach-Object {
-    python -B tools/rust_pair_benchmark.py "forward-$_.json" baseline.exe candidate.exe
-    python -B tools/rust_pair_benchmark.py "reverse-$_.json" candidate.exe baseline.exe
-}
-```
-
-[All ten workloads, controls and limitations](docs/resource-performance.md) · [Raw samples](docs/observations/2026-12-13/resources/)
+[All ten workloads, controls and limitations](docs/benchmarks.md#resource-performance-on-windows-13-december-2026) · [Raw samples](docs/observations/2026-12-13/resources/)
