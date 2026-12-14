@@ -40,6 +40,10 @@ fn main() -> Result<()> {
     LazyLock::force(&SERVER_START);
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if matches!(args.as_slice(), [flag] if flag == "--txadmin-password") {
+        return scripting::txadmin::password_request();
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if matches!(args.as_slice(), [flag] if flag == "--txadmin-monitor") {
         return components::windows::monitor();
     }

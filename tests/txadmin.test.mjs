@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { win32 } from 'node:path';
@@ -33,7 +34,7 @@ test('module selection records requests without loading a module', () => {
     assert.deepEqual(selectModule(source, { mode: 'child' }), ['child']);
 });
 
-async function loadMonitor() {
+async function loadMonitor(spawnSync, execPath = 'C:\\Server Folder\\txRuntime\\FXServer.exe') {
     const source = await readFile(new URL('../src/portable/monitor.cjs', import.meta.url), 'utf8');
     const cwd = 'C:\\Server Folder\\txRuntime';
     const modules = [];
@@ -43,17 +44,55 @@ async function loadMonitor() {
     }
     const https = { Agent, globalAgent: new Agent({ keepAlive: true }) };
     const host = {
-        process: { cwd: () => cwd },
+        process: { cwd: () => cwd, execPath },
         queueMicrotask,
         require(name) {
             if (name === 'node:path') return win32;
             if (name === 'node:https') return https;
+            if (name === 'node:child_process') return { spawnSync };
             modules.push(name);
         },
     };
     runInNewContext(source, host);
     return { host, modules, cwd, agent: https.globalAgent };
 }
+
+test('master creation and login send password data only over stdin and fail closed', async () => {
+    const calls = [];
+    const { host } = await loadMonitor((exe, args, options) => {
+        assert.equal(exe, host.process.execPath);
+        assert.deepEqual([...args], ['--txadmin-password']);
+        assert.equal(options.windowsHide, true);
+        calls.push(JSON.parse(options.input));
+        return { status: 0, stdout: JSON.stringify(['digest', true, false][calls.length - 1]) };
+    });
+    const password = 'synthetic-árvíz';
+    const hash = host.GetPasswordHash(password);
+    assert.equal(hash, 'digest');
+    assert.equal(host.VerifyPasswordHash(password, hash), true);
+    assert.equal(host.VerifyPasswordHash('incorrect', hash), false);
+    assert.deepEqual(calls, [
+        { Hash: password },
+        { Verify: [password, hash] },
+        { Verify: ['incorrect', hash] },
+    ]);
+    const failed = await loadMonitor(() => ({ status: 1, stdout: 'true' }));
+    assert.throws(() => failed.host.VerifyPasswordHash(password, hash), /password operation failed/);
+});
+
+test('the installed monitor hashes and verifies with the Rust game host', {
+    skip: !process.env.TXADMIN_TEST_BINARY,
+}, async () => {
+    const { host } = await loadMonitor(spawnSync, process.env.TXADMIN_TEST_BINARY);
+    const password = 'synthetic-árvíz';
+    const hash = host.GetPasswordHash(password);
+    assert.match(hash, /^\$2a\$11\$[./A-Za-z0-9]{53}$/);
+    assert.equal(host.VerifyPasswordHash(password, hash), true);
+    assert.equal(host.VerifyPasswordHash('incorrect', hash), false);
+    assert.equal(host.VerifyPasswordHash(password, 'malformed'), false);
+    assert.equal(host.VerifyPasswordHash('synthetic-password',
+        '$2a$11$......................Pv9IKrBd2dA7nt87xgafYHXlrDYFD9C'), true);
+});
 
 test('the portable host loads the installed monitor with only its server metadata', async () => {
     const { host, modules, cwd } = await loadMonitor();

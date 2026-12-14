@@ -1,5 +1,6 @@
 const path = require('node:path');
 const https = require('node:https');
+const { spawnSync } = require('node:child_process');
 
 const runtime = process.cwd();
 const monitor = path.join(runtime, 'citizen', 'system_resources', 'monitor');
@@ -15,6 +16,20 @@ globalThis.GetCurrentResourceName = () => 'monitor';
 globalThis.GetResourceMetadata = (name, key, index) =>
     name === 'monitor' && key === 'version' && index === 0 ? '8.1.2' : null;
 globalThis.GetResourcePath = name => name === 'monitor' ? monitor : null;
+
+function passwordRequest(request) {
+    const result = spawnSync(process.execPath, ['--txadmin-password'], {
+        input: JSON.stringify(request),
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15000,
+    });
+    if (result.status !== 0 || result.error) throw new Error('txAdmin password operation failed');
+    return JSON.parse(result.stdout);
+}
+
+globalThis.GetPasswordHash = password => passwordRequest({ Hash: password });
+globalThis.VerifyPasswordHash = (password, hash) => passwordRequest({ Verify: [password, hash] }) === true;
 
 const startupIpChecks = new Set([
     'api.ipify.org', 'api.myip.com', 'ipv4.jsonip.com', 'api.my-ip.io', 'www.l2.io',
