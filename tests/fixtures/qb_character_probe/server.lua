@@ -1,4 +1,4 @@
-if GetConvarInt('sv_fxdkMode', 0) ~= 1 then return end
+if GetConvarInt('fxserver_character_probe', 0) ~= 1 then return end
 local started = false
 local function run(src)
     local core = exports['qb-core']:GetCoreObject()

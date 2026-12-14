@@ -3,8 +3,6 @@ mod client_resources;
 mod discovery;
 mod endpoints;
 mod event_limits;
-#[cfg(windows)]
-pub(crate) mod fxdk;
 mod instance;
 mod latent_events;
 mod listing;
@@ -79,8 +77,6 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         catalog,
     ) = instance::on_server_create(config, citizen)?;
     let config = &config;
-    #[cfg(windows)]
-    let sdk = fxdk::connect(config).await?;
     let monitor_mode = !config.local_game
         && config.bind.ip().is_loopback()
         && config
@@ -235,10 +231,6 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     }
 
     let (command_tx, commands) = read_resource_console()?;
-    #[cfg(windows)]
-    if let Some(sdk) = sdk {
-        fxdk::launch(sdk, command_tx.clone()).await?;
-    }
     let discovery = discovery.with_console(command_tx.clone(), state.clone());
     let (output_tx, output_rx) = mpsc::channel(32);
     let game_shutdown = shutdown.subscribe();

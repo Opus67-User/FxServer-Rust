@@ -26,6 +26,7 @@ For a custom profile, TOML paths are relative to the TOML file. Ordinary `exec` 
 | Run the bundled Lua example | `cargo run --locked` |
 | Start a custom profile | `cargo run --release --locked -- server.toml +exec server.cfg` |
 | Verify starter data | `python -B tools/verification/check_server_setup.py server-data` |
-| Connect a trusted local FxDK pipe owner | `fxserver-rust.exe -fxdk SUFFIX` |
 
-The [FxDK pipe](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/fxdk.md) grants console access. Restrict it to the operator. See [compatibility checks](native-compatibility.md) and [benchmarks](benchmarks.md).
+The ESX and QBCore character probes only run with `set fxserver_character_probe 1`. Use a disposable test database for those fixtures.
+
+See [compatibility checks](native-compatibility.md) and [benchmarks](benchmarks.md).

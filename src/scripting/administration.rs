@@ -59,8 +59,6 @@ const BUILTINS: &[(&str, i32)] = &[
 ];
 
 pub(crate) enum CommandRequest {
-    #[cfg(windows)]
-    Fxdk(crate::server::fxdk::Control),
     Terminal(String),
     Rcon(String, Box<dyn FnOnce(String) + Send + Sync>),
     Player(PlayerSnapshot, String),

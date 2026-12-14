@@ -58,8 +58,6 @@ fn main() -> Result<()> {
             "FXServer.exe asks for Local or Online on first launch. Use --network-setup to change the selection. It starts txAdmin with the bundled Node 22 runtime. Use --txadmin-cfx for the original dashboard host, --setup to prepare the folder, +exec server.cfg for standalone, --escrow for licensed local resources, or --install-wmic for optional process statistics."
         );
         println!("{USAGE}");
-        #[cfg(windows)]
-        println!("-fxdk PIPE_SUFFIX starts the loopback FxDK resource controller.");
         return Ok(());
     }
 
@@ -70,13 +68,6 @@ fn main() -> Result<()> {
         console::init(false);
         let config = escrow::configure(tail)?;
         return run(config, None);
-    }
-
-    #[cfg(windows)]
-    if let [flag, suffix] = args.as_slice()
-        && flag == "-fxdk"
-    {
-        return run(server::fxdk::configuration(suffix)?, None);
     }
 
     let (directory, initialize, args) = match args.as_slice() {
