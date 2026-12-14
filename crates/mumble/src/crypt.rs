@@ -4,7 +4,7 @@ use aes::{
 };
 use subtle::ConstantTimeEq;
 
-pub(super) struct Crypt {
+pub struct Crypt {
     cipher: Aes128,
     send: u128,
     receive: u128,
@@ -12,7 +12,7 @@ pub(super) struct Crypt {
 }
 
 impl Crypt {
-    pub(super) fn new(key: [u8; 16], send_nonce: [u8; 16], receive_nonce: [u8; 16]) -> Self {
+    pub fn new(key: [u8; 16], send_nonce: [u8; 16], receive_nonce: [u8; 16]) -> Self {
         Self {
             cipher: Aes128::new(&key.into()),
             send: u128::from_le_bytes(send_nonce),
@@ -21,16 +21,16 @@ impl Crypt {
         }
     }
 
-    pub(super) fn send_nonce(&self) -> [u8; 16] {
+    pub fn send_nonce(&self) -> [u8; 16] {
         self.send.to_le_bytes()
     }
 
-    pub(super) fn set_receive_nonce(&mut self, nonce: [u8; 16]) {
+    pub fn set_receive_nonce(&mut self, nonce: [u8; 16]) {
         self.receive = u128::from_le_bytes(nonce);
         self.received = u32::MAX;
     }
 
-    pub(super) fn seal(&mut self, data: &[u8]) -> Vec<u8> {
+    pub fn seal(&mut self, data: &[u8]) -> Vec<u8> {
         self.send = self.send.wrapping_add(1);
         let mut packet = Vec::with_capacity(data.len() + 4);
         packet.extend_from_slice(&[self.send as u8, 0, 0, 0]);
@@ -40,7 +40,7 @@ impl Crypt {
         packet
     }
 
-    pub(super) fn open(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+    pub fn open(&mut self, data: &[u8]) -> Option<Vec<u8>> {
         let (header, encrypted) = data.split_at_checked(4)?;
         let mut distance = i16::from(header[0]) - i16::from(self.receive as u8);
         if distance > 128 {
