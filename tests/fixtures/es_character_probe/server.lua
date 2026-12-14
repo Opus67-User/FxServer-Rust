@@ -1,4 +1,4 @@
-if GetConvarInt('sv_fxdkMode', 0) ~= 1 then return end
+if GetConvarInt('fxserver_character_probe', 0) ~= 1 then return end
 local stage = 0
 
 AddEventHandler('esx:playerLoaded', function(src, player)

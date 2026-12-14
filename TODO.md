@@ -22,7 +22,6 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 ## Tools and services
 
-- [ ] Complete FxDK mounts, reload, console streams and shutdown. Compare the stock player list and network object viewer.
 - [ ] Preserve HTTP/1.1 header case and compare Cfx relay URLs. Test metrics through a remote proxy, cooldown and recovery.
 - [ ] Compare watchdog termination, profiler frame timings and allocation counters on Windows.
 - [ ] Add RedM manifest and session support, RDR3 replication and mount state.
