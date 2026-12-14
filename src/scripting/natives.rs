@@ -165,6 +165,9 @@ pub(super) fn register(
         (state_bags::ADD_HANDLER, add_bag_handler_raw),
     ]);
     invoke::register(lua, &globals, &direct, float_word, &raw_bindings)?;
+    super::builtin::COORDINATES
+        .load(lua)?
+        .call::<()>(arguments::string_argument(lua)?)?;
     let citizen: Table = globals.raw_get("Citizen")?;
     deprecated_commerce::register_wrappers(lua, &globals, &citizen)?;
     entity_rpc::register_plate_wrapper(lua, &globals, &citizen)?;

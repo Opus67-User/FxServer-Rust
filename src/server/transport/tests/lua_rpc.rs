@@ -123,7 +123,7 @@ run_ped_cases("live", NetworkGetEntityFromNetworkId(1))
 run_ped_inventory("live", NetworkGetEntityFromNetworkId(1))
 run_ped_task_resets("live", NetworkGetEntityFromNetworkId(1))
 run_ped_protection("live", NetworkGetEntityFromNetworkId(1))
-local pending = CreateVehicle('blista', 0.0, 0.0, 0.0, 0.0, true, true)
+local pending = CreateVehicle('blista', vector3(1.25, -2.5, 3.75), 45.0, true, false)
 assert(pending ~= 0)
 assert(SetEntityHeading(pending, 125.5) == false)
 "#,
@@ -205,6 +205,13 @@ assert(SetEntityHeading(pending, 125.5) == false)
     let (_, body) = read_message(create.data()).unwrap();
     assert_eq!(&body[..8], &0xaf35_d0d2_5830_51b0_u64.to_le_bytes());
     let token = u32::from_le_bytes(body[12..16].try_into().unwrap());
+    assert_eq!(
+        &body[16..20],
+        &rage_hash(b"blista".iter().copied()).to_le_bytes()
+    );
+    let transform = [1.25_f32, -2.5, 3.75, 45.0].map(f32::to_le_bytes);
+    assert_eq!(&body[20..36], transform.as_flattened());
+    assert_eq!(&body[36..], &[1, 0]);
     expect_rpc(
         &mut owner,
         0x8e25_30aa_8ada_980e,

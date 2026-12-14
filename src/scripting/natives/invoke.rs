@@ -374,11 +374,11 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     binding!(SetBlipSprite, "nn", "void"),
     binding!(RemoveBlip, "P", "void"),
     binding!(CreateObject, "nnnnnnn", "int32"),
-    binding!(CreateObjectNoOffset, "ifffnnn", "int32"),
+    binding!(CreateObjectNoOffset, "ifffiii", "int32"),
     binding!(CreateVehicleServerSetter, "isffff", "int32"),
     binding!(CreatePed, "nnnnnnnn", "int32"),
     binding!(CreatePedInsideVehicle, "nnnnnn", "int32"),
-    binding!(CreateVehicle, "iffffnn", "int32"),
+    binding!(CreateVehicle, "iffffii", "int32"),
     binding!(
         AddStateBagChangeHandler,
         "sss",
@@ -957,6 +957,34 @@ assert(not pcall(Citizen.PointerValueIntInitialized, 1.25))
                 .expect_err("invalid native call succeeded");
             ensure!(actual.to_string().contains(error), "{actual}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn matches_stock_coordinate_arguments_and_outputs() -> Result<()> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native_invoke");
+        let mut config = ServerConfig::default();
+        config.start_resources.push("coordinate_probe".into());
+        let (world, _process_world) = crate::server::test_onesync_world();
+        let (send, _events) = tokio::sync::mpsc::channel(16);
+        let runtime = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&fixtures)?,
+            &config,
+            crate::config::StartupState::new(&config),
+            None,
+            Some(send),
+            Some(world),
+        )?;
+        let resources = runtime.lifecycle.resources.borrow();
+        let probe = resources
+            .first()
+            .context("coordinate probe did not start")?;
+        let records = probe
+            .test_lua()
+            .globals()
+            .get::<Vec<String>>("coordinate_records")?;
+        let stock = include_str!("../../../tests/native_invoke/coordinate_probe/stock-38781.txt");
+        assert_eq!(records, stock.lines().collect::<Vec<_>>());
         Ok(())
     }
 

@@ -12,6 +12,10 @@ pub(super) static VFS: Builtin = Builtin::new(
 );
 pub(super) static INVOKER: Builtin =
     Builtin::new("Startup native invoker", include_str!("natives/invoke.lua"));
+pub(super) static COORDINATES: Builtin = Builtin::new(
+    "Coordinate natives",
+    include_str!("natives/coordinates.lua"),
+);
 pub(super) static MANIFEST: Builtin = Builtin::new(
     "resource manifest metadata",
     include_str!("manifest/metadata.lua"),

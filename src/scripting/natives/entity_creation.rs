@@ -1,4 +1,4 @@
-use mlua::{Function, Lua, MultiValue, Table};
+use mlua::{Function, Lua, MultiValue};
 use tokio::sync::mpsc;
 
 use super::{
@@ -9,7 +9,6 @@ use crate::server::{EntityCreation, EntityCreationRpc, ScriptWorld, ServerEvent,
 
 pub(super) fn register(
     lua: &Lua,
-    globals: &Table,
     world: &Option<ScriptWorld>,
     resource: u32,
     send: Option<&mpsc::Sender<ServerEvent>>,
@@ -42,7 +41,6 @@ pub(super) fn register(
         }));
         Ok(handle)
     })?;
-    global_with_model(lua, globals, "CreateObject", object.clone(), 1)?;
     raw.push((0x2f7a_a05c, object));
 
     let peds = world.clone();
@@ -55,7 +53,6 @@ pub(super) fn register(
             .and_then(|world| world.spawn(model as u32, SpawnKind::Ped, transform, resource))
             .unwrap_or(0))
     })?;
-    global_with_model(lua, globals, "CreatePed", ped.clone(), 2)?;
     raw.push((0x0389_ef71, ped));
 
     let vehicles = world.clone();
@@ -91,41 +88,6 @@ pub(super) fn register(
         }));
         Ok(handle)
     })?;
-    global_with_model(lua, globals, "CreatePedInsideVehicle", inside.clone(), 3)?;
     raw.push((0x3000_f092, inside));
     Ok(())
-}
-
-fn global_with_model(
-    lua: &Lua,
-    globals: &Table,
-    name: &str,
-    handler: Function,
-    model_index: usize,
-) -> mlua::Result<()> {
-    let wrapper = lua
-        .load(
-            r#"
-local call, position, hash = ...
-local kind = type
-local function model(value)
-    if kind(value) == 'string' then return hash(value) end
-    return value
-end
-if position == 1 then
-    return function(name, ...) return call(model(name), ...) end
-elseif position == 2 then
-    return function(pedType, name, ...) return call(pedType, model(name), ...) end
-else
-    return function(vehicle, pedType, name, ...) return call(vehicle, pedType, model(name), ...) end
-end
-"#,
-        )
-        .set_name(name)
-        .call::<Function>((
-            handler,
-            model_index,
-            globals.raw_get::<Function>("GetHashKey")?,
-        ))?;
-    globals.raw_set(name, wrapper)
 }
