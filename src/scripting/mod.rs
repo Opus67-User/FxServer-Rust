@@ -10,6 +10,7 @@ mod natives;
 mod node;
 mod runtime_helpers;
 mod scheduler;
+mod tick_queue;
 mod traceback;
 mod trusted_builds;
 pub(crate) mod txadmin;
@@ -47,7 +48,36 @@ const MAX_INSTRUCTIONS: u32 = 1_000_000;
 const HOOK_INTERVAL: u32 = 1_000;
 const SOURCE_BYTES_PER_INSTRUCTION: u32 = 16;
 
-struct InstructionBudget(Cell<u32>);
+struct InstructionBudget {
+    remaining: Cell<u32>,
+    epoch: std::cell::OnceCell<Rc<Cell<u64>>>,
+    last_reset: Cell<u64>,
+}
+
+impl InstructionBudget {
+    fn new(amount: u32) -> Self {
+        Self {
+            remaining: Cell::new(amount),
+            epoch: Default::default(),
+            last_reset: Cell::new(0),
+        }
+    }
+
+    fn attach(&self, epoch: &Rc<Cell<u64>>) {
+        self.last_reset.set(epoch.get());
+        self.epoch.set(Rc::clone(epoch)).expect("new resource VM");
+    }
+
+    fn get(&self) -> u32 {
+        if let Some(epoch) = self.epoch.get()
+            && self.last_reset.get() != epoch.get()
+        {
+            self.last_reset.set(epoch.get());
+            self.remaining.set(MAX_INSTRUCTIONS);
+        }
+        self.remaining.get()
+    }
+}
 
 pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
@@ -110,6 +140,7 @@ struct ScriptResource {
 struct ResourceStatus {
     state: Cell<ResourceState>,
     tick_requested: Cell<bool>,
+    registration: RefCell<Option<Rc<tick_queue::Registration>>>,
     own_lua_state: RefCell<Option<OwnLuaState>>,
 }
 
@@ -123,6 +154,7 @@ impl ResourceStatus {
         Self {
             state: Cell::new(ResourceState::Stopped),
             tick_requested: Cell::new(false),
+            registration: RefCell::default(),
             own_lua_state: RefCell::new(None),
         }
     }
@@ -403,13 +435,14 @@ impl ResourceState {
 
 fn start_resource(
     name: &str,
-    definition: &ResourceDefinition,
+    scripts: &mut StartupScripts<'_>,
     resources: Rc<ScriptResources>,
     state: SharedStartupState,
     kvp_store: Rc<KvpStore>,
     node: Option<&mut node::Host>,
     native_lua: bool,
 ) -> Result<Lua> {
+    let definition = scripts.definition;
     let vm = Stage::Vm.start(name);
     let lua = new_vm()?;
     lua.set_app_data(state.clone());
@@ -444,7 +477,7 @@ fn start_resource(
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
-            .is_some_and(|budget| budget.0.get() == 0)
+            .is_some_and(|budget| budget.get() == 0)
         {
             break;
         }
@@ -454,7 +487,7 @@ fn start_resource(
         if !script.contains(".lua") && !script.contains(['*', '?']) {
             continue;
         }
-        let (root, paths) = match startup_script_paths(&resources, &definition.root, script) {
+        let (root, paths) = match scripts.paths(&resources, script) {
             Ok(source) => source,
             Err(error) => {
                 crate::console::line(
@@ -475,13 +508,13 @@ fn start_resource(
             );
             continue;
         }
-        for relative in paths {
+        for relative in paths.iter() {
             if !relative.to_string_lossy().contains(".lua") {
                 continue;
             }
             if lua
                 .app_data_ref::<InstructionBudget>()
-                .is_some_and(|budget| budget.0.get() == 0)
+                .is_some_and(|budget| budget.get() == 0)
             {
                 break;
             }
@@ -490,6 +523,7 @@ fn start_resource(
             } else {
                 format!("@{name}/{}", relative.to_string_lossy().replace('\\', "/"))
             };
+            scripts.invalidate();
             let result = resolve_file(&root, &root.join(relative))
                 .and_then(|file| exec_file(&lua, &file, Some(&reference)));
             if let Err(error) = result {
@@ -509,6 +543,46 @@ fn protected_resource(resource: &ResourceDefinition) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error).context("could not check Asset Escrow metadata"),
         Ok(_) => Ok(true),
+    }
+}
+
+struct StartupScripts<'a> {
+    definition: &'a ResourceDefinition,
+    patterns: HashMap<String, Rc<[PathBuf]>>,
+    cached: usize,
+}
+
+impl<'a> StartupScripts<'a> {
+    fn new(definition: &'a ResourceDefinition) -> Self {
+        Self {
+            definition,
+            patterns: HashMap::new(),
+            cached: 0,
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.patterns.clear();
+        self.cached = 0;
+    }
+
+    fn paths(
+        &mut self,
+        resources: &ScriptResources,
+        script: &str,
+    ) -> Result<(PathBuf, Rc<[PathBuf]>)> {
+        let root = &self.definition.root;
+        if let Some(paths) = self.patterns.get(script) {
+            return Ok((root.clone(), paths.clone()));
+        }
+        let (base, paths) = startup_script_paths(resources, root, script)?;
+        let paths: Rc<[PathBuf]> = paths.into();
+        let cost = paths.len().max(1);
+        if !script.starts_with('@') && script.contains(['*', '?']) && self.cached + cost <= 4096 {
+            self.cached += cost;
+            self.patterns.insert(script.to_owned(), paths.clone());
+        }
+        Ok((base, paths))
     }
 }
 
@@ -604,7 +678,7 @@ fn new_vm() -> Result<Lua> {
         })?,
     )?;
 
-    lua.set_app_data(InstructionBudget(Cell::new(MAX_INSTRUCTIONS)));
+    lua.set_app_data(InstructionBudget::new(MAX_INSTRUCTIONS));
     lua.set_hook(instruction_triggers(), instruction_hook)?;
     Ok(lua)
 }
@@ -622,8 +696,8 @@ fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
     let remaining = lua
         .app_data_ref::<InstructionBudget>()
         .expect("VM instruction budget");
-    let budget = remaining.0.get().saturating_sub(instructions);
-    remaining.0.set(budget);
+    let budget = remaining.get().saturating_sub(instructions);
+    remaining.remaining.set(budget);
     if budget == 0 {
         return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
     }

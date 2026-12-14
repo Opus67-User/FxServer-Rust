@@ -115,6 +115,8 @@ fn managed_resource_lifecycle() -> Result<()> {
     }
     assert_eq!(output, "MANAGED|first\nMANAGED|removed\n");
     assert!(probe.tick()?.is_none());
+    assert!(probe.enqueue(&"x".repeat(65536)));
+    assert!(!probe.enqueue("overflow"));
     drop(probe);
     let dependency = resource.join("ProbeLibrary.dll");
     compile(
@@ -177,6 +179,38 @@ fn managed_resource_lifecycle() -> Result<()> {
         active.apply_commands(&trusted);
         assert!(current.managed.borrow().is_none());
     }
+    assert_eq!(active.lifecycle.ticks.borrow().managed().count(), 0);
+    let peer = directory.path().join("peer");
+    fs::create_dir(&peer)?;
+    fs::copy(&manifest, peer.join("fxmanifest.lua"))?;
+    fs::copy(&dependency, peer.join("ProbeLibrary.dll"))?;
+    fs::copy(&events, peer.join("Events.net.dll"))?;
+    fs::write(
+        &config_path,
+        format!(
+            "{}\n[managed.dependencies.peer]\n'ProbeLibrary.dll' = '{library_hash}'",
+            settings.replace(
+                "assemblies = {demo",
+                &format!("assemblies = {{peer = '{hash}', demo")
+            )
+        ),
+    )?;
+    let pair_config = ServerConfig::load(&config_path)?;
+    let pair = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &pair_config)?;
+    pair.lifecycle.start_one("peer", 0)?;
+    let recipients = || {
+        pair.lifecycle
+            .ticks
+            .borrow()
+            .managed()
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(recipients(), ["demo", "peer"]);
+    pair.lifecycle.stop_one("demo")?;
+    pair.lifecycle.start_one("demo", 0)?;
+    assert_eq!(recipients(), ["peer", "demo"]);
+    drop(pair);
     fs::write(&dependency, "replaced")?;
     let error = active
         .lifecycle

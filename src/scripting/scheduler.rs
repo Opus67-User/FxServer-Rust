@@ -14,6 +14,7 @@ use super::{InstructionBudget, MAX_INSTRUCTIONS, instruction_hook, instruction_t
 
 #[derive(Default)]
 struct Pending {
+    registration: std::rc::Weak<super::tick_queue::Registration>,
     last_sequence: i64,
     entries: HashMap<i64, Scheduled>,
     deadlines: BTreeSet<(Instant, i64, i64)>,
@@ -64,6 +65,21 @@ impl Awaited {
 }
 
 impl Pending {
+    fn deadline(&self) -> Option<Instant> {
+        self.deadlines
+            .first()
+            .into_iter()
+            .chain(self.next_tick.front())
+            .min()
+            .map(|&(time, ..)| time)
+    }
+
+    fn publish(&self) {
+        if let Some(registration) = self.registration.upgrade() {
+            registration.schedule(self.deadline());
+        }
+    }
+
     fn enqueue(&mut self, mut entry: Scheduled, immediate: bool) -> mlua::Result<i64> {
         let sequence = self
             .last_sequence
@@ -84,6 +100,7 @@ impl Pending {
         }
         let id = entry.id;
         self.entries.insert(id, entry);
+        self.publish();
         Ok(id)
     }
 
@@ -107,6 +124,7 @@ impl Pending {
                 self.canceled -= 1;
             }
         }
+        self.publish();
         Some(entry)
     }
 
@@ -322,16 +340,16 @@ end
     Ok(())
 }
 
+pub(super) fn attach(lua: &Lua, registration: Rc<super::tick_queue::Registration>) {
+    if let Some(pending) = lua.app_data_ref::<RefCell<Pending>>() {
+        let mut pending = pending.borrow_mut();
+        pending.registration = Rc::downgrade(&registration);
+        pending.publish();
+    }
+}
+
 pub(super) fn next_deadline(lua: &Lua) -> Option<Instant> {
-    let pending = lua.app_data_ref::<RefCell<Pending>>()?;
-    let pending = pending.borrow();
-    pending
-        .deadlines
-        .first()
-        .into_iter()
-        .chain(pending.next_tick.front())
-        .min()
-        .map(|&(time, ..)| time)
+    lua.app_data_ref::<RefCell<Pending>>()?.borrow().deadline()
 }
 
 pub(super) fn cancel_all(lua: &Lua) {
@@ -341,6 +359,7 @@ pub(super) fn cancel_all(lua: &Lua) {
             pending.deadlines.clear();
             pending.next_tick.clear();
             pending.canceled = 0;
+            pending.publish();
             std::mem::take(&mut pending.entries).into_values().collect()
         };
         entries.sort_unstable_by_key(|entry| entry.sequence);
@@ -352,7 +371,7 @@ pub(super) fn cancel_all(lua: &Lua) {
 
 pub(super) fn reset_budget(lua: &Lua) {
     if let Some(budget) = lua.app_data_ref::<InstructionBudget>() {
-        budget.0.set(MAX_INSTRUCTIONS);
+        budget.remaining.set(MAX_INSTRUCTIONS);
     }
 }
 
@@ -363,13 +382,13 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
     let Some(budget) = lua.app_data_ref::<InstructionBudget>() else {
         return false;
     };
-    if budget.0.get() == 0 {
+    if budget.get() == 0 {
         return false;
     }
     let due = pending.borrow().due(now);
     let resumed = !due.is_empty();
     for (_, id) in due {
-        if budget.0.get() == 0 {
+        if budget.get() == 0 {
             break;
         }
         let entry = pending.borrow_mut().remove(id);
@@ -389,7 +408,7 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
 fn resume(lua: &Lua, mut entry: Scheduled, now: Instant) -> mlua::Result<()> {
     if lua
         .app_data_ref::<InstructionBudget>()
-        .is_some_and(|budget| budget.0.get() == 0)
+        .is_some_and(|budget| budget.get() == 0)
     {
         entry.deadline = Some(now);
         enqueue(lua, entry, true)?;

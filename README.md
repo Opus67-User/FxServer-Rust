@@ -28,10 +28,10 @@ At eight HTTP workers with keep-alive, Rust served **11,963 vs 6,483 requests/s*
 
 [All results and reproduction steps](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust) · [Raw data](docs/observations/2026-12-12/stock-vs-rust.json)
 
-## Resource startup on main
+## Performance on main
 
-With `exec @`, median startup time fell **38.8%** for 512 manifests (279 → 171 ms) and **19.2%** for 128 Lua VMs (439 → 355 ms). The six-resource Freeroam profile stayed near 46 ms. Stream caches use more disk.
+With 512 manifests and 128 Lua VMs, warm startup took **399 → 386 ms** and `refresh` took **93 → 53 ms**. The licensed txAdmin game process took 12.39 → 12.20 s across three pairs. Idle CPU cycles fell 26% with 128 VMs.
 
-For 500 Lua iterations, named calls took 0.558 → 0.598 ms and hashed calls took 0.709 → 0.676 ms. Eight keep-alive workers served 18,839 → 19,699 req/s (p95 0.74 → 0.72 ms). Fresh TCP throughput fell in the longer test.
+For 500 Lua iterations, named calls took 0.593 → 0.613 ms and hashed calls took 0.718 → 0.719 ms. Eight keep-alive workers served 18,075 → 18,049 req/s (p95 0.84 → 0.77 ms). Fresh TCP throughput varied by run.
 
-Run [startup_scaling.py](tools/benchmarks/startup_scaling.py) with two release builds. [Workloads, commands and raw results](docs/benchmarks.md#startup-scaling)
+Build both revisions with `cargo build --release --locked --bin fxserver-rust` and run `python -B tools/benchmarks/runtime_scaling.py runtime.json before.exe after.exe`. [Revisions, controls and raw results](docs/benchmarks.md#runtime-and-refresh)

@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     fmt,
     path::{Path, PathBuf},
     rc::Rc,
@@ -10,14 +9,13 @@ use sha2::{Digest, Sha256};
 
 use super::{ResourceCatalog, ResourceDefinition, ServerConfig};
 
-type Fingerprints = HashMap<String, (PathBuf, [u8; 32])>;
+pub(super) type Lookup<'a> = Option<&'a dyn Fn(&str) -> Option<Rc<ResourceDefinition>>>;
 
 pub(crate) struct StartupCatalog {
     pub(crate) catalog: ResourceCatalog,
     resources: PathBuf,
     system: Option<PathBuf>,
     system_chat: bool,
-    fingerprints: Fingerprints,
 }
 
 impl fmt::Debug for StartupCatalog {
@@ -31,19 +29,12 @@ impl StartupCatalog {
         let resources = config.resources_dir.clone();
         let system = config.system_resources_dir.clone();
         let system_chat = config.use_system_chat();
-        let mut fingerprints = Fingerprints::new();
-        let catalog = ResourceCatalog::discover_with_chat(
-            &resources,
-            system.as_deref(),
-            system_chat,
-            Discovery::Capture(&mut fingerprints),
-        )?;
+        let catalog = ResourceCatalog::from_config(config)?;
         Ok(Self {
             catalog,
             resources,
             system,
             system_chat,
-            fingerprints,
         })
     }
 }
@@ -59,48 +50,15 @@ impl ResourceCatalog {
                 &startup.resources,
                 startup.system.as_deref(),
                 startup.system_chat,
-                Discovery::Reuse(&startup),
+                Some(&|name| startup.catalog.resource(name).cloned()),
             );
         }
         Self::from_config(config)
     }
 }
 
-pub(super) enum Discovery<'a> {
-    Fresh,
-    Capture(&'a mut Fingerprints),
-    Reuse(&'a StartupCatalog),
-}
-
-impl Discovery<'_> {
-    pub(super) fn cached(
-        &mut self,
-        name: &str,
-        manifest: &Path,
-        source: &[u8],
-    ) -> Option<Rc<ResourceDefinition>> {
-        match self {
-            Self::Fresh => None,
-            Self::Capture(fingerprints) => {
-                if literal_manifest(source) {
-                    fingerprints.insert(
-                        name.to_owned(),
-                        (manifest.to_owned(), Sha256::digest(source).into()),
-                    );
-                } else {
-                    fingerprints.remove(name);
-                }
-                None
-            }
-            Self::Reuse(startup) => {
-                let (path, digest) = startup.fingerprints.get(name)?;
-                if path != manifest || Sha256::digest(source).as_slice() != digest {
-                    return None;
-                }
-                startup.catalog.resource(name).cloned()
-            }
-        }
-    }
+pub(super) fn fingerprint(path: &Path, source: &[u8]) -> Option<(PathBuf, [u8; 32])> {
+    literal_manifest(source).then(|| (path.to_owned(), Sha256::digest(source).into()))
 }
 
 fn literal_manifest(source: &[u8]) -> bool {

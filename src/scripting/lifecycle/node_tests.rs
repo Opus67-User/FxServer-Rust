@@ -2,6 +2,61 @@ use super::*;
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_timer_order_refresh_and_sleep() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let dir = directory.path().join("timers");
+    std::fs::create_dir(&dir)?;
+    std::fs::write(
+        dir.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.js'",
+    )?;
+    std::fs::write(
+        dir.join("test.js"),
+        r#"
+        let result = '';
+        const sleeper = setTimeout(() => { throw Error('early wake'); }, 60000);
+        const repeat = setInterval(() => {
+            result += 'a';
+            clearInterval(repeat);
+            clearTimeout(canceled);
+            setTimeout(() => {
+                if (result !== 'ab') throw Error('timer order ' + result);
+                sleeper.refresh();
+            }, 0);
+        }, 0);
+        const canceled = setTimeout(() => { throw Error('canceled'); }, 0);
+        setTimeout(() => { result += 'b'; }, 0).refresh();
+    "#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["timers".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    let metrics = crate::metrics::Metrics::default();
+    let ticks = Rc::clone(&runtime.lifecycle.ticks);
+    for _ in 0..2 {
+        assert!(
+            ticks
+                .borrow()
+                .deadline()
+                .is_some_and(|t| t <= Instant::now())
+        );
+        runtime.tick(&metrics);
+    }
+    assert!(
+        ticks
+            .borrow()
+            .deadline()
+            .is_some_and(|t| t > Instant::now() + Duration::from_secs(30))
+    );
+    let node = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+    assert!(node.node.borrow().as_ref().unwrap().tick().is_none());
+    assert_eq!(runtime.names().collect::<Vec<_>>(), ["timers"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_resource_exports() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

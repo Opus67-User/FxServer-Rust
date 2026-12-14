@@ -145,8 +145,10 @@ pub(super) fn register_schedule_tick(
         if let Ok(name) = std::str::from_utf8(c_string(&name.as_bytes()))
             && let Some((_, resource)) = resources.find(name)
             && resource.status.state.get() != ResourceState::Stopped
+            && !resource.status.tick_requested.replace(true)
+            && let Some(registration) = resource.status.registration.borrow().as_ref()
         {
-            resource.status.tick_requested.set(true);
+            registration.request();
         }
         Ok(())
     })?;

@@ -70,8 +70,8 @@ impl MountedFile {
     }
 
     fn open_read(&self, resources: &ScriptResources) -> Option<File> {
-        let file = open_regular_file(&self.path(resources)?)?;
-        (file.metadata().ok()?.len() <= MAX_LUA_MEMORY as u64).then_some(file)
+        let (file, _) = open_regular_file(&self.path(resources)?)?;
+        Some(file)
     }
 
     fn write(
@@ -210,10 +210,7 @@ fn open_file(
     if !path.starts_with(root) || path.file_name()?.eq_ignore_ascii_case(".fxap") {
         return None;
     }
-    let file = open_regular_file(&path)?;
-    if file.metadata().ok()?.len() > MAX_LUA_MEMORY as u64 {
-        return None;
-    }
+    let _file = open_regular_file(&path)?;
     if writable && !resources.open_writers.borrow_mut().insert(path.clone()) {
         return None;
     }
