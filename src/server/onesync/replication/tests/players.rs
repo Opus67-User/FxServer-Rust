@@ -239,7 +239,7 @@ fn bucket_exit_culls_the_owners_copy_and_recreates_it_on_return() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(world.set_player_bucket(1, 9), Some(0));
-        assert!(records(&mut sync, 100).contains(&WireRecord::Remove(2, 14)));
+        assert!(records(&mut sync, 100).contains(&WireRecord::Cull(2, 14)));
         sync.handle(
             1,
             ClientPacket::Clones(vec![

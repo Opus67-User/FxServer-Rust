@@ -373,9 +373,9 @@ mod tests {
             handlers, calls, ticks = {}, {}, {}
             function RegisterNetEvent(name, fn) handlers[name] = fn end
             AddEventHandler = RegisterNetEvent
-            function DoesPlayerExist(id) return id == 7 end
+            function DoesPlayerExist(id) return id == 7 or id == 8 end
             function GetGameTimer() return 100 end
-            function GetPlayers() return {'7'} end
+            function GetPlayers() return {'7', '8'} end
             function GetPlayerName() return 'tester' end
             function SetTimeout(_, fn) table.insert(ticks, fn) end
             replies = {}
@@ -385,7 +385,7 @@ mod tests {
             end
             function TriggerEvent() end
             function __txAdminMenuRequest(id, method, path)
-                assert(id == 7 and method == 'GET')
+                assert(DoesPlayerExist(id) and method == 'GET')
                 if path == '/player?mutex=current&netid=7' then
                     return function() return 200, 'player' end
                 end
@@ -463,6 +463,25 @@ mod tests {
                 assert(replies[n][2] == n and replies[n][3] == 403 and replies[n][4] == '{}')
             end
             assert(#replies == 8 and #ticks == 0)
+            drop()
+            authStatus, replies = nil, {}
+            check()
+            source = 8
+            check()
+            step()
+            step()
+            assert(TX_ADMINS['7'] and TX_ADMINS['8'])
+            lookup(1)
+            source = 7
+            lookup(1)
+            drop()
+            check()
+            step(3)
+            step()
+            step()
+            assert(TX_ADMINS['7'] and TX_ADMINS['8'])
+            assert(#replies == 1 and replies[1][1] == 8 and replies[1][2] == 1)
+            assert(replies[1][3] == 200 and #ticks == 0)
         "#,
         )
         .exec()

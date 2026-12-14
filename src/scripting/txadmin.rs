@@ -290,7 +290,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn monitor_restores_pending_warnings_and_selects_banned_players() -> mlua::Result<()> {
+    fn monitor_handles_moderation_and_scheduled_shutdown() -> mlua::Result<()> {
         let lua = Lua::new();
         super::super::json::register(&lua)?;
         lua.load(include_str!("../../tests/fixtures/monitor_actions.lua"))

@@ -29,17 +29,15 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 ## Deferred comparisons
 
 - [ ] Check signed character admission with two players across ESX, QBCore, Qbox and ox. Verify pma-voice with its client scripts.
-- [ ] Compare sustained script event load and large populations. Late joins with multiple eligible owners need more than two clients.
+- [ ] Extend the [16-peer event comparison](docs/native-compatibility.md#network-event-delivery) to sustained load and larger populations. Check late joins with multiple eligible owners.
 - [ ] Complete the stock comparison suite using equivalent settings, resources and client scenarios.
 
 ## Missing Lua natives
 
 - [ ] `DoesPlayerOwnSkuExt`
 - [ ] `FlagServerAsPrivate`
-- [ ] `GetMount`
 - [ ] `GetNumPlayerTokens`
 - [ ] `GetPlayerToken`
-- [ ] `IsPedOnMount`
 - [ ] `IsPlayerCommerceInfoLoadedExt`
 - [ ] `LoadPlayerCommerceDataExt`
 - [ ] `TempBanPlayer`
@@ -48,4 +46,4 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 - [ ] Verify signed admission with linked and unlinked accounts, key rotation and provider-issued server identity.
 - [ ] Verify [Windows mDNS discovery](docs/txadmin.md#lan-discovery), UDP responses, downloads, join and reconnect from a second LAN computer before testing internet play.
-- [ ] Complete Cfx registration, verify the callback and confirm public directory visibility.
+- [ ] Verify [licensed registration](docs/txadmin.md#optional-licensed-directory-registration) with provider-issued credentials, a live callback and public directory visibility.

@@ -101,11 +101,11 @@ server_script 'server/**/*.lua'
 
 @unittest.skipUnless(SERVER, "Set FXSERVER_RUST_BIN to a built server executable")
 class FrameworkStartup(unittest.TestCase):
-    def check_stack(self, resources, markers):
+    def check_stack(self, resources, markers, definitions=RESOURCES):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in resources:
-                for path, body in RESOURCES[name].items():
+                for path, body in definitions[name].items():
                     target = root / "resources" / name / path
                     target.parent.mkdir(parents=True, exist_ok=True)
                     if path == "fxmanifest.lua":
@@ -142,6 +142,68 @@ class FrameworkStartup(unittest.TestCase):
 
     def test_esx(self):
         self.check_stack(["oxmysql", "esx_lib", "es_extended"], ["es_extended"])
+
+    def test_two_character_owners(self):
+        fixture = Path(__file__).parent / "fixtures" / "framework_characters"
+        mock = """
+local function license(id) return ('license:%040x'):format(id) end
+local function citizen(id) return 'citizen' .. id end
+local function qb(id)
+    return {PlayerData = {source = id, license = license(id), citizenid = citizen(id)}}
+end
+"""
+        setup = """
+local command, result, duplicate
+function RegisterCommand(name, handler, restricted)
+    assert(name == 'audit_characters' and restricted)
+    command = handler
+end
+function DoesPlayerExist(id) return id == 12 or id == 34 end
+function GetPlayerIdentifiers(id) return {license(duplicate and 12 or id)} end
+local emit = print
+local function print(line) result = line end
+"""
+        checks = """
+for _, framework in ipairs({'es_extended', 'qb-core', 'qbx_core'}) do
+    local args = {framework, '12', '34'}
+    result = nil
+    command(12, args)
+    assert(not result)
+    command(0, args)
+    assert(result == 'CHARACTERS|' .. framework .. '|core|pass', result)
+    duplicate = true
+    command(0, args)
+    assert(result == 'CHARACTERS|' .. framework .. '|core|fail', result)
+    duplicate = false
+    args[4] = 'ox_inventory'
+    command(0, args)
+    local expected = framework == 'es_extended' and 'fail' or 'pass'
+    assert(result == 'CHARACTERS|' .. framework .. '|ox_inventory|' .. expected, result)
+    emit('framework-ok ' .. framework)
+end
+"""
+        scripts = {
+            "es_extended": """
+exports('getSharedObject', function()
+    return {GetPlayerFromId = function(id)
+        return {source = id, spawned = true, getIdentifier = function()
+            return 'char1:' .. license(id):sub(9)
+        end}
+    end}
+end)
+""",
+            "qb-core": "exports('GetCoreObject', function() return {Functions={GetPlayer=qb}} end)",
+            "qbx_core": "exports('GetPlayer', qb)",
+            "ox_inventory": """
+exports('GetInventory', function(id) return {id=id, owner=citizen(id), type='player'} end)
+""",
+            "framework_characters": setup + (fixture / "server.lua").read_text() + checks,
+        }
+        definitions = {
+            name: {"fxmanifest.lua": "server_script 'server.lua'", "server.lua": mock + body}
+            for name, body in scripts.items()
+        }
+        self.check_stack(list(scripts), ["es_extended", "qb-core", "qbx_core"], definitions)
 
     def test_qbcore(self):
         self.check_stack(["oxmysql", "qb-core", "consumer"], ["qb-core"])

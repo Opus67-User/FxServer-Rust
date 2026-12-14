@@ -137,6 +137,7 @@ pub(super) fn register_integers(
                 1000
             }
         }),
+        ("GetMount", 0xdd31_ec4e, |_| 0),
         ("GetVehicleTotalRepairs", 0x9963_d5f9, |entity| {
             i32::from(entity.health.repairs)
         }),
@@ -186,6 +187,7 @@ pub(super) fn register_flags(
         ("HasVehicleBeenOwnedByPlayer", 0xe4e8_3a5b, |entity| {
             entity.flags.owned_by_player
         }),
+        ("IsPedOnMount", 0x4310_3006, |_| false),
         ("IsPedAPlayer", 0x4047_94ca, |entity| entity.player),
         ("GetPedStealthMovement", 0x4032_1b83, |entity| {
             entity.flags.stealth_movement

@@ -9,7 +9,8 @@ function AddEventHandler(name, fn) events[name] = fn end
 function SetTimeout(ms, fn) timers[ms] = fn end
 function SetHttpHandler() end
 function CreateThread() end
-function CancelEvent() end
+local cancelled = false
+function CancelEvent() cancelled = true end
 function TriggerEvent() end
 function DoesPlayerExist(id) return id == 12 or id == 34 end
 function GetPlayers() return {'12','34'} end
@@ -55,4 +56,31 @@ function checkActions()
     assert(#dropped==0)
     timers[0]()
     assert(#dropped==1 and dropped[1][1]=='34' and dropped[1][2]=='[txAdmin] blocked')
+    local kick = {'playerKicked',json.encode({target=12,reason='test',dropMessage='removed'})}
+    commands.txaevent(0,kick)
+    events.playerDropped('left','monitor',0)
+    timers[0]()
+    assert(#dropped==1)
+    commands.txaevent(0,kick)
+    timers[0]()
+    assert(#dropped==2 and dropped[2][1]==12 and dropped[2][2]=='[txAdmin] removed')
+    local restart = {'scheduledRestart',json.encode({translatedMessage='Restart in 1 minute'})}
+    local shutdown = {'serverShuttingDown',json.encode({message='Restarting'})}
+    commands.txaevent(12,shutdown)
+    invoking = 'resource'
+    commands.txaevent(0,shutdown)
+    invoking = nil
+    commands.txaevent(0,restart)
+    assert(#shown==3 and shown[3][1]=='txcl:showAnnouncement' and shown[3][2]==-1)
+    assert(shown[3][3]=='Restart in 1 minute' and shown[3][4]=='txAdmin')
+    cancelled = false
+    local refusal
+    local function reason(message) refusal = message end
+    events.playerConnecting('test',reason)
+    assert(not cancelled and not refusal and #dropped==2)
+    commands.txaevent(0,shutdown)
+    assert(#dropped==4 and dropped[3][1]=='12' and dropped[4][1]=='34')
+    assert(dropped[3][2]=='[txAdmin] Restarting' and dropped[4][2]==dropped[3][2])
+    events.playerConnecting('test',reason)
+    assert(cancelled and refusal=='[txAdmin] Server is shutting down, try again in a few seconds.')
 end

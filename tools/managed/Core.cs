@@ -4,9 +4,21 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Diagnostics;
 using System.IO;
+using System.Linq.Expressions;
+using System.Reflection;
 
 namespace CitizenFX.Core
 {
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class EventHandlerAttribute : Attribute
+    {
+        public readonly string Name;
+        public EventHandlerAttribute(string name) { Name = name; }
+    }
+
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class TickAttribute : Attribute {}
+
     public sealed class EventHandlerEntry
     {
         private readonly List<Delegate> handlers = new List<Delegate>();
@@ -26,7 +38,11 @@ namespace CitizenFX.Core
 
         internal void Invoke(object[] args)
         {
-            foreach (var handler in handlers.ToArray()) handler.DynamicInvoke(args);
+            foreach (var handler in handlers.ToArray())
+            {
+                var task = handler.DynamicInvoke(args) as Task;
+                if (task != null) BaseScript.TrackEvent(task);
+            }
         }
     }
 
@@ -60,6 +76,36 @@ namespace CitizenFX.Core
         protected internal EventHandlerDictionary EventHandlers { get; private set; }
 
         protected BaseScript() { EventHandlers = new EventHandlerDictionary(); }
+
+        public void RegisterHandlers()
+        {
+            foreach (var method in GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public))
+            {
+                if (method.IsDefined(typeof(TickAttribute), true))
+                    Tick += (Func<Task>)Delegate.CreateDelegate(typeof(Func<Task>), this, method);
+                foreach (EventHandlerAttribute attribute in method.GetCustomAttributes(typeof(EventHandlerAttribute), true))
+                {
+                    var signature = new List<Type>();
+                    foreach (var parameter in method.GetParameters()) signature.Add(parameter.ParameterType);
+                    signature.Add(method.ReturnType);
+                    var type = Expression.GetDelegateType(signature.ToArray());
+                    EventHandlers.Add(attribute.Name, Delegate.CreateDelegate(type, this, method));
+                }
+            }
+        }
+
+        private static readonly List<Task> pendingEvents = new List<Task>();
+
+        internal static void TrackEvent(Task task)
+        {
+            if (task.IsCompleted)
+            {
+                if (task.IsFaulted) throw task.Exception;
+                return;
+            }
+            if (pendingEvents.Count >= 256) throw new InvalidOperationException("Too many pending managed events");
+            pendingEvents.Add(task);
+        }
 
         public static void TriggerEvent(string name, params object[] args)
         {
@@ -165,11 +211,19 @@ namespace CitizenFX.Core
 
         public static bool NeedsTick(List<BaseScript> scripts)
         {
-            return events.Count > 0 || timers.Count > 0 || scripts.Exists(script => script.handlers.Count > 0);
+            return events.Count > 0 || timers.Count > 0 || pendingEvents.Count > 0
+                || scripts.Exists(script => script.handlers.Count > 0);
         }
 
         public static void RunTick(List<BaseScript> scripts)
         {
+            for (int i = pendingEvents.Count - 1; i >= 0; i--)
+            {
+                var task = pendingEvents[i];
+                if (!task.IsCompleted) continue;
+                pendingEvents.RemoveAt(i);
+                if (task.IsFaulted) throw task.Exception;
+            }
             for (int n = events.Count; n > 0; n--)
             {
                 var item = events.Dequeue();

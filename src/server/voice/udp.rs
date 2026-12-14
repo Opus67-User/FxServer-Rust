@@ -58,6 +58,12 @@ impl Media {
         self.route.take().map(|route| route.remote)
     }
 
+    fn active_route(&self) -> bool {
+        self.route
+            .as_ref()
+            .is_some_and(|route| route.last_received.elapsed() <= UDP_TIMEOUT)
+    }
+
     #[cfg(test)]
     pub(super) fn expire_route(&mut self) {
         self.route.as_mut().unwrap().last_received -= UDP_TIMEOUT;
@@ -94,38 +100,17 @@ impl Voice {
         }
         let mut state = self.state();
         let bound = state.udp_routes.get(&remote).copied();
-        let candidates = bound.map_or(u16::MIN..=u16::MAX, |id| id..=id);
+        let active = bound.filter(|id| state.players[id].media.active_route());
+        let candidates = active.map_or(u16::MIN..=u16::MAX, |id| id..=id);
         for (&player, member) in state.players.range_mut(candidates) {
             let media = &mut member.media;
             if media.ip != ip || member.identity.id().is_none() {
                 continue;
             }
-            if bound.is_none()
-                && media
-                    .route
-                    .as_ref()
-                    .is_some_and(|route| route.last_received.elapsed() <= UDP_TIMEOUT)
-            {
+            if active.is_none() && media.active_route() {
                 continue;
             }
             let Some(payload) = media.crypt.open(packet) else {
-                if bound.is_some() {
-                    let idle = media
-                        .route
-                        .as_ref()
-                        .is_some_and(|route| route.last_received.elapsed() > UDP_TIMEOUT);
-                    if idle
-                        && media
-                            .last_resync
-                            .is_none_or(|last| last.elapsed() > UDP_TIMEOUT)
-                    {
-                        media.last_resync = Some(Instant::now());
-                        let _ = member
-                            .outgoing
-                            .try_send(encode(CRYPT_SETUP, CryptSetup::default()));
-                    }
-                    return true;
-                }
                 continue;
             };
             let previous = media.route.replace(Route {
@@ -144,7 +129,10 @@ impl Voice {
                 4 => media.allow_audio(payload.len()),
                 _ => false,
             };
-            if bound.is_none() {
+            if bound != Some(player) {
+                if let Some(old) = bound {
+                    state.players.get_mut(&old).unwrap().media.take_route();
+                }
                 if let Some(previous) = previous {
                     state.udp_routes.remove(&previous.remote);
                 }
@@ -155,7 +143,20 @@ impl Voice {
             }
             return true;
         }
-        false
+        if active.is_none()
+            && let Some(member) = bound.and_then(|id| state.players.get_mut(&id))
+            && member.identity.id().is_some()
+            && member
+                .media
+                .last_resync
+                .is_none_or(|last| last.elapsed() > UDP_TIMEOUT)
+        {
+            member.media.last_resync = Some(Instant::now());
+            let _ = member
+                .outgoing
+                .try_send(encode(CRYPT_SETUP, CryptSetup::default()));
+        }
+        bound.is_some()
     }
 }
 

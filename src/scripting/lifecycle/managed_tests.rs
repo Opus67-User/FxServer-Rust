@@ -118,6 +118,24 @@ fn managed_resource_lifecycle() -> Result<()> {
     assert!(probe.enqueue(&"x".repeat(65536)));
     assert!(!probe.enqueue("overflow"));
     drop(probe);
+    let attributes = resource.join("Attributes.net.dll");
+    compile(
+        r"tests\fixtures\mono_events\Attributes.cs",
+        &attributes,
+        Some(&reference),
+    )?;
+    let (mut probe, mut output) =
+        crate::scripting::managed::Host::launch(&host, fs::read(&attributes)?, "demo", None)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && probe.deadline().is_some() {
+        if let Some(log) = probe.tick()? {
+            output.push_str(&log);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(output, "demo|1\ndemo|2\n");
+    assert!(probe.deadline().is_none());
+    drop(probe);
     let dependency = resource.join("ProbeLibrary.dll");
     compile(
         r"tests\fixtures\mono_events\ProbeLibrary.cs",

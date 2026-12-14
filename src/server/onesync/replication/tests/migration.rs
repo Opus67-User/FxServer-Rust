@@ -181,7 +181,7 @@ fn parked_vehicle_follows_the_new_owners_first_transform_after_scope_exit() {
             removal
                 .iter()
                 .flat_map(|packet| outbound_records(packet))
-                .any(|record| record == WireRecord::Remove(2, 14))
+                .any(|record| record == WireRecord::Cull(2, 14))
         );
         let handoff = WireRecord::Update(2, 14, 0, Vec::new());
         assert!(received(&mut sync, 3).contains(&handoff));

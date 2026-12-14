@@ -4,7 +4,7 @@
 
 | Area | Verified scope and limits |
 | --- | --- |
-| [Lua](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#port-status) | 376 of 385 names, 376 hashes and 4 aliases registered. [Nine names are missing](../TODO.md#missing-lua-natives). |
+| [Lua](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#port-status) | 378 of 385 names, 378 hashes and 4 aliases registered. [Seven names are missing](../TODO.md#missing-lua-natives). |
 | [OneSync](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/onesync-control.md) | Two GTA V Legacy 3889 clients on loopback. Ownership and [state bags](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/onesync-lua-gameplay.md) have live tests. Timing can differ. |
 | [RPCs](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/onesync-transform-rpc.md) | 154 of 156 calls matched per ID width. Rust intentionally removes blips in both `RemoveBlip` cases. |
 | [Game events](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/onesync-game-events.md) | V2 checks cover build 3889. Legacy packets and [latent event limits](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/latent-resource-events.md) need further comparisons. |
@@ -12,6 +12,10 @@
 | [Server access](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/server-audit-comparisons.md) | Local gameplay only. Public listing and internet play are pending. |
 
 ## Network event delivery
+
+The 16-peer loopback comparison used 32 rounds of four reliable events per connection, spaced 125 ms apart with default limits. Each final event requests its own sequence report inside the Lua handler. A separate command could report before the last event was handled on either host. All 48 per-peer sequences matched across three runs per host, with 6,144 of 6,144 inputs in order on each host. These ENet sessions exercise the event path without rendering or signed players.
+
+Run `cargo test --locked --test server_administration simultaneous_population_load_preserves_all_sequences`. For stock use the loopback configuration below with 16 slots and only `ensure refill` in place of the fixture CFG. Leave the event limits at defaults and run `cargo test --locked --test server_administration drives_population_load -- --ignored` with `FX_REFILL_ADDRESS` set to the stock endpoint.
 
 On Windows, two loopback ENet peers sent six reliable events each at 0, 200, 750, 1250, 3500 and 3750 ms. The [fixture](../tests/fixtures/event-refill) sets a burst of four and a refill rate of two events per second. Lua recorded the following accepted events for each peer.
 
@@ -60,3 +64,18 @@ cargo test --locked --bin fxserver-rust server::voice
 For a stock comparison, follow the [fixture setup](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#reproduce-the-native-parity-probe), capture separate logs and run `python -B tools/native_parity.py stock.log rust.log`. [OneSync replay](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/onesync-wire.md#local-replay-without-a-game-client) uses simulated peers.
 
 [Loopback RCON](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#loopback-udp-status) · [Local HTTP/2](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#per-address-tcp-connection-limit)
+
+## GTA V entity queries
+
+On Windows 38781 with OneSync on, create a ped with `CreatePed` and an automobile with `CreateVehicleServerSetter`. Call `GetMount` and `IsPedOnMount` on each handle, zero and 999999 in a fresh session. The first three return integer zero and boolean false respectively. The invalid handle raises an invalid-entity error for each call. The GTA V replication model has no horse relationship. The Rust queries use the normal entity argument and handle validation before returning the GTA V unmounted values. RedM still needs actual horse state and object resolution.
+
+Run `cargo test --locked exposes_replicated_peds_and_vehicles_through_lua_entity_pools` for named calls, integer hash results and invalid handles. The Rust fixture uses a replicated player in a vehicle. Stock used a server-created pedestrian. These checks cover eight named outcomes across equivalent entity categories. The hash assertions are Rust-only.
+
+## Local integration checks
+
+- `deletion_supersedes_an_unacknowledged_vehicle_cull` checks that deletion replaces an outstanding out-of-scope removal in both acknowledgement modes and survives retransmission.
+- `mumble_udp_shares_the_game_port_and_routes_in_both_directions` tests encrypted loopback audio after two expired UDP routes swap endpoints. It does not measure in-game playback.
+- `cargo test --locked txadmin::` covers deferred kicks after player ID reuse, warning broadcasts, admission during shutdown and separate menu sessions. Persistent moderation and a full restart with signed players still need a live run.
+- Rebuild both classic host assemblies. Set `FX_CLASSIC_REFERENCE` to the 38781 classic server reference DLL and run `cargo test --locked managed_resource_lifecycle -- --ignored`. The [attribute fixture](../tests/fixtures/mono_events/Attributes.cs) covers public instance ticks, two event names on one asynchronous handler, delayed native calls and shutdown. Up to 256 incomplete event tasks are tracked. vMenu.Enhanced remains unverified.
+- Run `cargo test --locked escrow::assets` for staged Lua imports. Exact active names take priority over a single matching provider. Multiple providers without an exact name fail. Imported sources must fit the Lua source limit. This test does not exercise license entitlement.
+- Copy [framework_characters](../tests/fixtures/framework_characters) into the test profile and start it after the framework. After two distinct accounts have loaded their characters, run `audit_characters es_extended 12 34 ox_inventory` in the server console with the actual player IDs. Substitute `qb-core` or `qbx_core` as appropriate. Omit the final argument to skip checking inventory ownership. The command reads the framework state and prints a pass or fail without logging identifiers. `tests/test_framework_startup.py` tests the command with simulated players and exports. Ox Core and signed admission remain open.

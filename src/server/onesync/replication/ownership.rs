@@ -221,11 +221,19 @@ impl Replication {
             && entity.entity_type == PLAYER_TYPE
             && self.players.contains_key(&entity.owner);
         for (&observer, player) in &mut self.players {
-            if player.leave_scope(object_id, entity.owner, &self.names) {
+            let visible = player.leave_scope(object_id, entity.owner, &self.names);
+            let pending_cull = player
+                .pending_removals
+                .get(&(object_id, entity.uniqifier))
+                .is_some_and(|pending| pending.culled_type.is_some());
+            if visible || pending_cull {
                 player.queue_removal(object_id, entity.uniqifier, None);
-                if notify_exit && let Some(world) = &self.script_world {
-                    world.notify_scope(observer, entity.owner, false);
-                }
+            }
+            if visible
+                && notify_exit
+                && let Some(world) = &self.script_world
+            {
+                world.notify_scope(observer, entity.owner, false);
             }
         }
     }
