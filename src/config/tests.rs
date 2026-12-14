@@ -121,7 +121,7 @@ fn rejects_invalid_settings() -> Result<()> {
         ),
         (
             "local_oxmysql = true",
-            "local_oxmysql requires a pinned oxmysql Node module",
+            "local_oxmysql requires node_executable",
         ),
         (
             "local_game = true\nbind = '0.0.0.0:30120'",

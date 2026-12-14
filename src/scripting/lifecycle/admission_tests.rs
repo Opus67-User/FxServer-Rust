@@ -56,33 +56,38 @@ fn plain_assetpacks_start_but_protected_files_require_entitlement() -> Result<()
 }
 
 #[test]
-fn local_oxmysql_rejects_an_unreviewed_pin_and_modified_source() -> Result<()> {
+fn local_oxmysql_honors_an_explicit_pin_and_rejects_external_scripts() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
     let resource = root.join("oxmysql");
     std::fs::create_dir(&resource)?;
-    std::fs::write(
-        resource.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'build.js'",
-    )?;
     let source = b"throw Error('must never execute')";
     std::fs::write(resource.join("build.js"), source)?;
-    let catalog = ResourceCatalog::discover(root)?;
-    for (hash, reason) in [
+    let other = root.join("other");
+    std::fs::create_dir(&other)?;
+    std::fs::write(
+        other.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'",
+    )?;
+    std::fs::write(other.join("build.js"), source)?;
+    for (script, pin, reason) in [
         (
-            crate::scripting::node::script_digest(source),
-            "reviewed OxMySQL",
-        ),
-        (
-            "510f566ed3145d46a9c437daa0c52410f1995da44edb077d2c67637d3fbbfa0c".to_owned(),
+            "build.js",
+            "[node_module_sha256]\noxmysql = '0000000000000000000000000000000000000000000000000000000000000000'",
             "SHA-256 mismatch",
         ),
+        ("@other/build.js", "", "its own resource"),
     ] {
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\nserver_script '{script}'"),
+        )?;
+        let catalog = ResourceCatalog::discover(root)?;
         let path = root.join("server.toml");
         std::fs::write(
             &path,
             format!(
-                "node_executable = '{}'\nlocal_oxmysql = true\n[node_module_sha256]\noxmysql = '{hash}'",
+                "node_executable = '{}'\nlocal_oxmysql = true\n{pin}",
                 resource.join("build.js").display()
             ),
         )?;
