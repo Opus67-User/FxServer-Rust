@@ -8,17 +8,17 @@ full FXServer compatibility are still in development.
 
 ## Set up a local FiveM server on Windows
 
-1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-beta.1.1/FXServer.exe) ([Beta 1 Patch 1](https://github.com/Pandatean/FxServer-Rust/releases/tag/v0.1.0-beta.1.1)) into a new writable folder on Windows 11 x64.
-2. Double-click it and set up [txAdmin](docs/txadmin.md) at http://127.0.0.1:40120. First launch needs internet.
+1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-beta.2/FXServer.exe) ([Beta 2](https://github.com/Pandatean/FxServer-Rust/releases/tag/v0.1.0-beta.2)) into a new writable folder on Windows 10 or 11 x64.
+2. Double-click it, enter `n` for Local and set up [txAdmin](docs/txadmin.md) at http://127.0.0.1:40120. First launch needs internet.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
-The [current `dev` launcher](docs/guide.md#developer-commands) targets Windows 10 and 11 x64. It downloads and unpacks the txAdmin runtime without external `curl.exe`, `tar.exe` or 7-Zip. The older download above predates this setup.
+The launcher downloads and unpacks the txAdmin runtime without external `curl.exe`, `tar.exe` or 7-Zip.
 
 On first launch, choose [Local or Online](docs/txadmin.md#network-setup) in the console. Enter `y` for Online or `n` for Local. Use the txAdmin wizard to create or select your server data. Online binds the game to `0.0.0.0`. Remote dashboard access and port forwarding require separate choices.
 
 For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](docs/asset-escrow.md#portable-release), put `sv_licenseKey` in the active private CFG. txAdmin starts the Rust server with Escrow automatically. [Build from source](docs/guide.md)
 
-## Large streaming resources on dev
+## Large streaming resources
 
 The server now prepares [large packs](docs/guide.md#large-streaming-resources) with up to 16 workers. For a 26,296-file clothing pack, median startup fell from 5.85 to 4.22 s with a new cache and from 0.39 to 0.28 s with a reused cache. The control needed higher limits to load the pack. All 26,296 downloads matched their source files. One of three new-cache runs took 13.09 s.
 
