@@ -52,8 +52,9 @@ reproducible evidence in the relevant documentation.
 
 | Area | Files and responsibilities |
 | --- | --- |
-| CLI and configuration | `src/main.rs` handles arguments. `src/config.rs` owns TOML defaults, validation, relative paths, and startup convars. |
-| Discovery and lifecycle | `src/resources.rs` discovers manifests. `src/scripting/mod.rs` owns resource startup, VM lifetime, and shared resource state. |
+| CLI and configuration | `src/main.rs` handles arguments. `src/config.rs` defines settings. See `src/config/` for loading, validation, startup commands and convars. |
+| Discovery and lifecycle | `src/resources.rs` discovers manifests. `src/scripting/lifecycle.rs` manages resources and `lifecycle/event_loop.rs` runs the script loop. |
+| Networking | `src/server/transport/` handles connections and packets. Under `src/server/onesync/`, `world/` exposes script operations and `replication/` synchronizes clients. |
 | Manifests and native calls | `src/scripting/manifest.rs` reads script declarations. `src/scripting/natives.rs` registers native families, and the modules in `src/scripting/natives/` implement their behavior. |
 | HTTP | `src/server/mod.rs` binds and shuts down the listener. `src/server/status.rs` owns routes and serialized startup status. |
 | Evidence | `tests/fixtures/native_parity/` runs on both servers. `tools/native_parity.py` compares logs, `tools/native_inventory.py` verifies the inventory, and `tools/server_benchmark.py` measures HTTP and Lua workloads. |

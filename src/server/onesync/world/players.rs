@@ -1,0 +1,85 @@
+use super::{
+    BagId, CameraFocus, Player, PlayerModifiers, PlayerProtection, PlayerWanted, ScriptWorld,
+};
+
+impl ScriptWorld {
+    pub(in crate::server::onesync) fn add_player(&self, id: u16) {
+        let mut world = self.read();
+        let generation = world.next_player_generation;
+        let initial_bag_revision = world.bags.revision();
+        if let std::collections::btree_map::Entry::Vacant(entry) = world.players.entry(id) {
+            entry.insert(Player {
+                generation,
+                initial_bag_revision,
+                ..Player::default()
+            });
+            world.next_player_generation += 1;
+        }
+    }
+
+    pub(in crate::server::onesync) fn remove_player(&self, id: u16) {
+        let mut world = self.read();
+        world.players.remove(&id);
+        for entity in world.entities.values_mut() {
+            if entity.first_owner == Some(id) {
+                entity.first_owner = None;
+            }
+        }
+        world.bags.remove(BagId::Player(id));
+        world
+            .pending_creations
+            .retain(|_, pending| pending.owner != Some(id));
+    }
+
+    pub(crate) fn player_ped(&self, player: u16) -> Option<i32> {
+        let world = self.read();
+        Some(world.entity(world.players.get(&player)?.ped?)?.handle)
+    }
+
+    pub(crate) fn player_protection(&self, player: u16) -> Option<PlayerProtection> {
+        let world = self.read();
+        let entity = world.entity(world.players.get(&player)?.ped?)?;
+        Some(entity.player_sync.protection)
+    }
+
+    pub(crate) fn player_modifiers(&self, player: u16) -> Option<PlayerModifiers> {
+        let world = self.read();
+        let entity = world.entity(world.players.get(&player)?.ped?)?;
+        Some(entity.player_sync.modifiers)
+    }
+
+    pub(crate) fn player_uses_free_camera(&self, player: u16) -> bool {
+        let world = self.read();
+        world
+            .players
+            .get(&player)
+            .and_then(|player| world.entity(player.ped?))
+            .is_some_and(|entity| !matches!(entity.player_sync.camera.focus, CameraFocus::Player))
+    }
+
+    pub(crate) fn player_camera_rotation(&self, player: u16) -> Option<[f32; 3]> {
+        let world = self.read();
+        let entity = world.entity(world.players.get(&player)?.ped?)?;
+        Some(entity.player_sync.camera.rotation)
+    }
+
+    pub(crate) fn player_voice_proximity_override(&self, player: u16) -> Option<[f32; 3]> {
+        let world = self.read();
+        let entity = world.entity(world.players.get(&player)?.ped?)?;
+        Some(entity.player_sync.voice)
+    }
+
+    pub(crate) fn player_focus_position(&self, player: u16) -> Option<[f32; 3]> {
+        self.read().player_focus_position(player)
+    }
+
+    pub(crate) fn player_bucket(&self, player: u16) -> Option<i32> {
+        self.read().player_bucket(player)
+    }
+
+    pub(crate) fn player_wanted(&self, player: u16) -> Option<PlayerWanted> {
+        let world = self.read();
+        let ped = world.players.get(&player)?.ped?;
+        Some(world.entity(ped)?.flags.wanted)
+    }
+}
