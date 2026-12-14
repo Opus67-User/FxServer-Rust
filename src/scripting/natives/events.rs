@@ -44,6 +44,7 @@ struct Receiver {
 
 #[derive(Default)]
 pub(in crate::scripting) struct Events {
+    sessions: Option<crate::server::Sessions>,
     clients_disconnected: Cell<bool>,
     routes: RefCell<HashMap<Vec<u8>, Rc<Vec<Route>>>>,
     frames: RefCell<Vec<bool>>,
@@ -53,6 +54,21 @@ pub(in crate::scripting) struct Events {
 }
 
 impl Events {
+    pub(in crate::scripting) fn new(sessions: Option<crate::server::Sessions>) -> Self {
+        Self {
+            sessions,
+            ..Self::default()
+        }
+    }
+
+    fn has_clients(&self) -> bool {
+        !self.clients_disconnected.get()
+            && self
+                .sessions
+                .as_ref()
+                .is_none_or(|sessions| sessions.connected_count() > 0)
+    }
+
     pub(in crate::scripting) fn disconnect_clients(&self) {
         self.clients_disconnected.set(true);
     }
@@ -544,9 +560,7 @@ pub(super) fn register(
                     Error::runtime("client event payload length exceeds its input")
                 })?;
                 send_client_event(
-                    transmit
-                        .as_ref()
-                        .filter(|_| !bus.clients_disconnected.get()),
+                    transmit.as_ref().filter(|_| bus.has_clients()),
                     c_string(&name),
                     c_string(&target),
                     payload,
@@ -567,9 +581,7 @@ pub(super) fn register(
                 let target = convert_string(&stringify, target, TRIGGER_CLIENT, 1)?;
                 let payload = messagepack::pack_for(lua, args)?;
                 send_client_event(
-                    transmit
-                        .as_ref()
-                        .filter(|_| !bus.clients_disconnected.get()),
+                    transmit.as_ref().filter(|_| bus.has_clients()),
                     c_string(&name.as_bytes()),
                     c_string(&target.as_bytes()),
                     &payload,
@@ -599,7 +611,7 @@ pub(super) fn register(
                 Error::runtime("latent client event payload length exceeds its input")
             })?;
             send_client_event(
-                server_events.as_ref().filter(|_| !bus.clients_disconnected.get()),
+                server_events.as_ref().filter(|_| bus.has_clients()),
                 c_string(&name.as_bytes()),
                 c_string(&target.as_bytes()),
                 data,
@@ -739,6 +751,27 @@ mod tests {
         )?;
         lua.load(source).exec()?;
         Ok(lua)
+    }
+
+    #[test]
+    fn startup_broadcasts_do_not_fill_the_queue_without_players() -> anyhow::Result<()> {
+        let lua = crate::scripting::new_vm()?;
+        let globals = lua.globals();
+        globals.raw_set("Citizen", lua.create_table()?)?;
+        scheduler::register(&lua)?;
+        let events = Rc::new(Events::new(Some(crate::server::Sessions::default())));
+        let (sender, mut receiver) = mpsc::channel(1);
+        register(
+            &lua,
+            &globals,
+            "probe",
+            &events,
+            Some(sender),
+            StartupState::new(&crate::config::ServerConfig::default()),
+        )?;
+        lua.load("for i=1,512 do TriggerClientEvent('chat:addSuggestion', -1, i) end; assert(not pcall(TriggerClientEvent, '', -1))").exec()?;
+        assert!(receiver.try_recv().is_err());
+        Ok(())
     }
 
     #[test]

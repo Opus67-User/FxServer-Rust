@@ -23,6 +23,7 @@ struct Writer<'a> {
     bytes: Vec<u8>,
     lua: Option<&'a Lua>,
     resource: Option<Options>,
+    state: bool,
 }
 
 impl Write for Writer<'_> {
@@ -82,6 +83,9 @@ impl Writer<'_> {
             return self.extension(FUNCTION_REF, reference.as_bytes());
         }
         match value {
+            Value::Function(_) if self.state && depth > 0 => {
+                encode::write_nil(self).map_err(|_| invalid_payload())
+            }
             Value::Nil => encode::write_nil(self).map_err(|_| invalid_payload()),
             Value::Boolean(value) => encode::write_bool(self, value).map_err(|_| invalid_payload()),
             Value::Integer(value) => {
@@ -531,7 +535,10 @@ pub(super) fn unpack(lua: &Lua, bytes: &[u8]) -> mlua::Result<Value> {
 }
 
 pub(super) fn pack_state(value: Value) -> mlua::Result<Vec<u8>> {
-    let mut writer = Writer::default();
+    let mut writer = Writer {
+        state: true,
+        ..Writer::default()
+    };
     writer.value(value, 0)?;
     Ok(writer.bytes)
 }

@@ -14,11 +14,21 @@ The Windows launcher runs the installed server script. It does not replace the s
 
 To restrict which database host can read the connection setting, put `add_convar_permission oxmysql read mysql_connection_string` before `ensure oxmysql`. This is a [convar permission](https://docs.fivem.net/docs/developers/sandbox/), not a per-query rule. The Rust host keeps credentials out of ordinary script convars. It only supports local database endpoints.
 
+ESX Multicharacter reads the database name through `GetConvar`. With a connection set in the CFG, permitted scripts receive a schema-only URL such as `mysql://127.0.0.1/esx_test`. The user, password, port and query parameters are omitted. Use a schema name of up to 64 ASCII letters, digits, underscores or hyphens. When restricting reads, also grant `add_convar_permission esx_multicharacter read mysql_connection_string` before starting Multicharacter.
+
 OxMySQL startup uses the installed JavaScript without checking GitHub, a version list or a mandatory digest. Install only trusted database resources. The host expects a single server bundle from the resource itself, the MySQL pool interface and the supported database exports. New APIs may require runtime changes.
 
 ## Packaged checks
 
 A disposable Windows profile used an isolated MariaDB 13.1 schema and the installed ESX Legacy resources. Start `oxmysql`, a Lua resource importing `@oxmysql/lib/MySQL.lua`, `esx_lib`, `es_extended` and `esx_notify`. In `MySQL.ready`, run `MySQL.scalar.await('SELECT 40 + 2')`. The unmodified 2.15.0 resource returned 42 and ESX Legacy 1.16.3 initialized. The same query returned 42 after replacing the resource with 2.14.3, changing the manifest version to `offline-local-custom` and appending `void 42;` to the server bundle. Both runs pointed HTTP and HTTPS proxies at an unused loopback port. The test did not disable the system network. A permission limited to a different resource prevented the database host from starting. These checks did not cover all ESX add-ons.
+
+## ESX startup regression check
+
+Use a disposable ESX Legacy 1.16.3 profile and a separate MariaDB schema. Load the ESX core and add-on tables and insert a shared inventory named `fixture`. Start `oxmysql`, `esx_lib`, `es_extended`, `[core]`, `[standalone]` and `[esx_addons]` in order. With no players present, broadcast 512 chat suggestions from a probe, wait five seconds and check the resource states and `GlobalState.SharedInventories.fixture.name`.
+
+The Windows package returned `started` for `esx_multicharacter`, `esx_property`, `esx_shops`, `esx_weather` and `esx_addoninventory` and returned `fixture` for the inventory. The replicated snapshot contains data only. Nested Lua functions become nil and the source table retains its methods. The check did not exercise a live client's UI or inventory actions.
+
+The ESX admin menu overrides the core `goto` and `bring` commands. In this profile the operator granted `add_ace resource.es_extended command.remove_ace allow` before starting ESX so it could remove previous grants. This permission allows other ACE removals too. The runtime does not grant it by default.
 
 ## Source builds
 

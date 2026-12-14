@@ -123,6 +123,7 @@ fn append(lua: &Lua, data: &AnyUserData, name: &str, args: MultiValue) -> Result
     let mut writer = Writer {
         bytes: data.user_value::<mlua::LuaString>()?.as_bytes().to_vec(),
         resource: Some(options),
+        state: false,
         lua: Some(lua),
     };
     match name {

@@ -564,7 +564,7 @@ impl Sessions {
         }
     }
 
-    pub(super) fn connected_count(&self) -> usize {
+    pub(crate) fn connected_count(&self) -> usize {
         self.live_entries()
             .slots
             .iter()
