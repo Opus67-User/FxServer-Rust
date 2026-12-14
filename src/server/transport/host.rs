@@ -59,6 +59,7 @@ impl Transport {
         sockets: Vec<UdpSocket>,
         discovery: Discovery,
         mut shutdown: watch::Receiver<Option<String>>,
+        ready: impl FnOnce(),
     ) -> Result<()> {
         let sockets: Arc<[UdpSocket]> = sockets.into();
         let metrics = self
@@ -74,6 +75,7 @@ impl Transport {
             self.commands,
             self.convars,
         )?;
+        ready();
         let mut tick = interval(SERVICE_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
