@@ -13,6 +13,8 @@ mod single;
 pub(crate) enum Launch {
     Dashboard,
     Game(Option<PathBuf>),
+    #[cfg(not(fxserver_bundle))]
+    Managed(PathBuf),
 }
 
 fn dashboard_port(args: &[OsString]) -> Result<Option<u16>> {
@@ -41,9 +43,9 @@ fn dashboard_port(args: &[OsString]) -> Result<Option<u16>> {
 fn package_root(exe: &Path, child: bool) -> Option<&Path> {
     let dir = exe.parent()?;
     if child && dir.ends_with("txRuntime") {
-        return dir
-            .parent()
-            .filter(|root| root.join("portable-setup.exe").is_file());
+        return dir.parent().filter(|root| {
+            cfg!(fxserver_escrow_host) || root.join("portable-setup.exe").is_file()
+        });
     }
     if exe.file_name()?.eq_ignore_ascii_case("FXServer.exe")
         && dir.join("portable-setup.exe").is_file()
@@ -74,9 +76,9 @@ fn legacy(exe: &Path, args: &[OsString], child: bool) -> Result<Launch> {
     let Some(package) = package_root(exe, child) else {
         return Ok(Launch::Game(None));
     };
-    if !exe
-        .parent()
-        .is_some_and(|path| path.ends_with("txRuntime") && child)
+    if child && exe.parent().is_some_and(|path| path.ends_with("txRuntime")) {
+        return Ok(Launch::Managed(package.to_owned()));
+    }
     {
         let mut setup = std::process::Command::new(package.join("portable-setup.exe"));
         setup.current_dir(package);

@@ -30,24 +30,22 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
         !cfg!(target_feature = "crt-static"),
         "CoreRT requires the shared MSVC runtime. Start the Windows package with FXServer.exe --escrow"
     );
-    let mut key = Zeroizing::new(String::new());
     let exe = std::env::current_exe()?;
     let package = exe
         .parent()
         .filter(|dir| dir.ends_with("escrowRuntime"))
         .and_then(Path::parent)
         .filter(|root| cfg!(fxserver_escrow_host) || root.join("portable-setup.exe").is_file());
+    configure_game(args, package, false)
+}
+
+pub(crate) fn configure_game(
+    args: &[OsString],
+    package: Option<&Path>,
+    managed: bool,
+) -> Result<ServerConfig> {
+    let mut key = Zeroizing::new(String::new());
     let mut config = ServerConfig::load_startup(args, package, Some(&mut key))?;
-    ensure!(
-        config.local_game
-            && config.bind.ip().is_loopback()
-            && config
-                .tcp_endpoints
-                .iter()
-                .chain(&config.udp_endpoints)
-                .all(|a| a.ip().is_loopback()),
-        "--cfx-escrow requires a loopback-only local_game profile"
-    );
     if key.is_empty() {
         key = std::env::var("CFX_BENCH_LICENSE_KEY")
             .unwrap_or_default()
@@ -57,6 +55,26 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
     unsafe {
         std::env::remove_var("CFX_BENCH_LICENSE_KEY");
     }
+    if managed && key.is_empty() {
+        ensure!(
+            config.escrow_lua_resources.is_empty(),
+            "Trusted Escrow Lua requires sv_licenseKey in the active txAdmin profile CFG"
+        );
+        eprintln!(
+            "txAdmin: no sv_licenseKey in the active CFG. Starting local development mode without Asset Escrow."
+        );
+        return Ok(config);
+    }
+    ensure!(
+        config.local_game
+            && config.bind.ip().is_loopback()
+            && config
+                .tcp_endpoints
+                .iter()
+                .chain(&config.udp_endpoints)
+                .all(|a| a.ip().is_loopback()),
+        "Asset Escrow requires a loopback-only local_game profile"
+    );
     ensure!(
         !key.is_empty() && key.len() <= 256 && key.bytes().all(|c| c.is_ascii_graphic()),
         "expected a private sv_licenseKey in an executed CFG or CFX_BENCH_LICENSE_KEY"
