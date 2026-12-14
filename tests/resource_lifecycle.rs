@@ -79,6 +79,7 @@ fn launch_with_args(root: &Path, args: &[&str]) -> Result<(Server, ChildStdin)> 
         Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
             .arg(root.join("server.toml"))
             .args(args)
+            .env_remove("NO_COLOR")
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(log.try_clone()?)
@@ -254,7 +255,10 @@ fn startup_state_bags_match_stock() -> Result<()> {
 fn listener(log: &str) -> Result<SocketAddr> {
     Ok(log
         .lines()
-        .find_map(|line| line.strip_prefix("FxServer-Rust HTTP status listening on http://"))
+        .find_map(|line| {
+            line.split_once("HTTP status listening on http://")
+                .map(|(_, address)| address)
+        })
         .and_then(|line| line.split_whitespace().next())
         .context("missing listener address")?
         .parse()?)
@@ -363,6 +367,9 @@ fn monitor_reports_lifecycle_and_receives_console_events_without_sharing_credent
     let log = wait_for_log(&mut server, &log_file, |log| {
         log.contains("PANEL|buffer|raw") && log.contains("HTTP status listening")
     })?;
+    assert!(log.contains("[        script:probe] \x1b[0mPANEL|probe"));
+    assert!(log.contains("[       fxserver-rust] \x1b[0mHTTP"));
+    assert!(log.contains("[           resources] \x1b[0mStarted resource probe"));
     assert!(log.contains("\x1b[32mPANEL|color\tacross arguments\x1b[0m\n"));
     let server_address = listener(&log)?;
     intercom_request(

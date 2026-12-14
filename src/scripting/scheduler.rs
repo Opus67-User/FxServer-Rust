@@ -56,7 +56,9 @@ impl Awaited {
         if let Some(entry) = entry
             && let Err(error) = resume(&lua, entry, Instant::now())
         {
-            eprintln!("Lua thread failed after a function reference completed: {error:#}");
+            crate::console::error!(
+                "Lua thread failed after a function reference completed: {error:#}"
+            );
         }
     }
 }
@@ -302,7 +304,7 @@ end
                 Ok(yielded) => Ok(yielded),
                 Err(error) => {
                     super::charge_instruction_budget(lua, 0)?;
-                    eprintln!("Lua thread failed during startup: {error:#}");
+                    crate::console::error!("Lua thread failed during startup: {error:#}");
                     Ok(false)
                 }
             },
@@ -374,7 +376,11 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
         if let Some(entry) = entry
             && let Err(error) = resume(lua, entry, now)
         {
-            eprintln!("resource {resource:?} Lua thread failed: {error:#}");
+            crate::console::line(
+                &format!("script:{resource}"),
+                format_args!("resource {resource:?} Lua thread failed: {error:#}"),
+                true,
+            );
         }
     }
     resumed

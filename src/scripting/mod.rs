@@ -275,7 +275,6 @@ impl ScriptResources {
             world.clone(),
             Rc::clone(&references),
             Rc::clone(&convar_listeners),
-            config.txadmin.is_some(),
         ));
         Self {
             open_writers: RefCell::default(),
@@ -451,12 +450,22 @@ fn start_resource(
         let (root, paths) = match startup_script_paths(&resources, &definition.root, script) {
             Ok(source) => source,
             Err(error) => {
-                eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
+                crate::console::line(
+                    &format!("script:{name}"),
+                    format_args!("resource {name:?} could not load script {script:?}: {error:#}"),
+                    true,
+                );
                 continue;
             }
         };
         if paths.is_empty() {
-            eprintln!("resource {name:?} could not load script {script:?}: no files matched");
+            crate::console::line(
+                &format!("script:{name}"),
+                format_args!(
+                    "resource {name:?} could not load script {script:?}: no files matched"
+                ),
+                true,
+            );
             continue;
         }
         for relative in paths {
@@ -477,7 +486,11 @@ fn start_resource(
             let result = resolve_file(&root, &root.join(relative))
                 .and_then(|file| exec_file(&lua, &file, Some(&reference)));
             if let Err(error) = result {
-                eprintln!("resource {name:?} could not load script {script:?}: {error:#}");
+                crate::console::line(
+                    &format!("script:{name}"),
+                    format_args!("resource {name:?} could not load script {script:?}: {error:#}"),
+                    true,
+                );
             }
         }
     }
