@@ -5,7 +5,6 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 ## Server and scripting
 
 - [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Run vMenu.Enhanced and verify events, native calls and asynchronous tasks.
-- [ ] Verify [Node.js](docs/guide.md#nodejs-verification) exports and network events with signed FiveM clients. Check in-game chat input and rendering after refresh.
 - [ ] Verify persistent moderation, authenticated menus and scheduled shutdown in [txAdmin](docs/txadmin.md) with two signed players.
 - [ ] Test [Escrow](docs/asset-escrow.md) entitlement denial with a valid unentitled account and live player events in protected Lua. Verify Adhesive gameplay enforcement separately.
 - [ ] Extend the [native call comparisons](docs/native-compatibility.md#lua-coordinates-and-output-pointers) to other signatures, missing arguments, coercion and errors. Check exact spawn rotations, nondefault vehicle outputs and live effects with connected players.

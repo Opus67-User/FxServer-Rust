@@ -295,9 +295,24 @@ struct PlayerPeer {
 
 impl PlayerPeer {
     fn connect(tcp: SocketAddr, udp: SocketAddr, guid: u64) -> Result<Self> {
+        Self::connect_with_ticket(tcp, udp, guid, None)
+    }
+
+    fn connect_with_ticket(
+        tcp: SocketAddr,
+        udp: SocketAddr,
+        guid: u64,
+        ticket: Option<&str>,
+    ) -> Result<Self> {
         let content = format!(
             "method=initConnect&name=Administration+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
         );
+        let content = match ticket {
+            Some(ticket) => form_urlencoded::Serializer::new(content)
+                .append_pair("cfxTicket2", ticket)
+                .finish(),
+            None => content,
+        };
         let deadline = Instant::now() + TIMEOUT;
         let session = loop {
             let session = info(tcp, "/client", &content)?;
@@ -345,6 +360,19 @@ impl PlayerPeer {
             ensure!(Instant::now() < deadline, "player did not connect");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn send_event(&mut self, name: &str, args: impl serde::Serialize) -> Result<()> {
+        let mut packet = rage_hash("msgServerEvent").to_le_bytes().to_vec();
+        packet.extend_from_slice(&u16::try_from(name.len() + 1)?.to_le_bytes());
+        packet.extend_from_slice(name.as_bytes());
+        packet.push(0);
+        packet.extend(rmp_serde::to_vec(&args)?);
+        self.host
+            .peer_mut(self.peer)
+            .send(0, &Packet::reliable(packet))?;
+        self.host.flush();
+        Ok(())
     }
 
     fn send(&mut self, command: &str) -> Result<()> {
@@ -1368,18 +1396,65 @@ fn node_database_exports_and_network_events_survive_resource_restart() -> Result
             server.send("restart framework")?;
             server.wait_for_count(root, "FRAMEWORK_READY", 2)?;
         }
-        let name = b"database:request\0";
-        let mut packet = rage_hash("msgServerEvent").to_le_bytes().to_vec();
-        packet.extend_from_slice(&u16::try_from(name.len())?.to_le_bytes());
-        packet.extend_from_slice(name);
-        packet.extend(rmp_serde::to_vec(&(value, "c3a172"))?);
-        peer.host
-            .peer_mut(peer.peer)
-            .send(0, &Packet::reliable(packet))?;
-        peer.host.flush();
+        peer.send_event("database:request", (value, "c3a172"))?;
         let result: (i32, String) = peer.wait_player_event(b"database:reply\0", |_| true)?;
         assert_eq!(result, (value + 1, "ár".into()));
     }
+    server.send("quit verification")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_exports_route_replies_to_two_ticketed_peers_after_refresh() -> Result<()> {
+    let vectors: Value = serde_json::from_str(include_str!("fixtures/audit-ticket.json"))?;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
+    let resources = toml::Value::String(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node_network").into(),
+    );
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nnode_executable = {node}\nresources_dir = {resources}\nstart_resources = ['js_provider', 'js_probe']\n[convars]\nsv_lan = 'false'\n"
+        ),
+    )?;
+    let mut server = Server::launch_with_env(
+        root,
+        &["server.toml"],
+        &[
+            ("CFX_SERVER_ID", "fixture"),
+            ("CFX_TICKET_PUBLIC_KEY", vectors["key"].as_str().unwrap()),
+        ],
+    )?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut first = PlayerPeer::connect_with_ticket(tcp, udp, 42, vectors["linked"].as_str())?;
+    first.claim_legacy_host()?;
+    let mut second = PlayerPeer::connect_with_ticket(tcp, udp, 43, vectors["unlinked"].as_str())?;
+    assert_ne!(first.id, second.id);
+    let mut verify_replies = |sequence: i32| -> Result<()> {
+        first.send_event("jsprobe:request", (sequence, "ár"))?;
+        second.send_event("jsprobe:request", (sequence + 1, "víz"))?;
+        for (peer, next, text) in [
+            (&mut first, sequence + 1, "ár"),
+            (&mut second, sequence + 2, "víz"),
+        ] {
+            let reply: (u16, i32, String, bool) =
+                peer.wait_player_event(b"jsprobe:reply\0", |_| true)?;
+            assert_eq!(reply, (peer.id, next, text.into(), true));
+        }
+        Ok(())
+    };
+    verify_replies(10)?;
+    server.send("refresh")?;
+    server.wait_for(root, "Refreshed resources.")?;
+    server.send("restart js_provider")?;
+    server.wait_for_count(root, "JSNET|provider-ready", 2)?;
+    verify_replies(20)?;
     server.send("quit verification")?;
     assert!(server.exit()?.success());
     Ok(())
