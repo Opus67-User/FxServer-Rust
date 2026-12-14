@@ -10,6 +10,12 @@ For the Windows download, follow [txAdmin](txadmin.md). For a source build, inst
 
 For a custom profile, TOML paths are relative to the TOML file. Ordinary `exec` paths use the working directory. See [resource CFGs](txadmin.md#resource-configuration).
 
+### Large streaming resources
+
+Ordinary resources can include up to 65,536 recognized stream files and 32 GiB of packed stream data per resource. Each file must fit within 64 MiB. Asset Escrow staging has separate limits. The client archive still has its own 4,096-file limit.
+
+Leave space under the server root for `.fxserver-stream-index-v1`. Its disk use is roughly the size of the packed assets plus metadata. A rebuild also needs temporary space for the groups being replaced. The server automatically selects up to 16 workers for large packs. Subsequent launches reuse unchanged groups. No configuration change is needed.
+
 ## Script runtimes
 
 - **Lua** runs shared scripts before server scripts. See [CfxLua syntax and types](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/cfxlua.md).

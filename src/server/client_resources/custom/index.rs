@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{MAX_STREAM_FILES, StreamMetadata, sha1_hex};
 
-const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const MAX_SNAPSHOT_FILES: usize = 2 * MAX_STREAM_FILES;
 
 pub(super) struct Location {
@@ -62,6 +62,10 @@ impl Location {
     pub(super) fn pack_path(&self) -> Result<PathBuf> {
         self.ensure_directory()?;
         Ok(self.file.with_extension("pack"))
+    }
+
+    pub(super) fn exists(&self) -> bool {
+        self.file.is_file()
     }
 
     pub(super) fn load(&self, snapshot: &Snapshot) -> Result<Vec<CachedAsset>> {

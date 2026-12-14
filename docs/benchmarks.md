@@ -1,5 +1,36 @@
 # Benchmarks
 
+## Large streaming resources
+
+Windows 11 x64, i7-13700H, 20 logical processors, 32 GiB RAM. Release builds used the same local resource trees. Each trial started a separate process, checked `/info.json`, checked the advertised stream names and sizes, shut down and repeated against the same directory. Cold means a new server cache. The OS file cache was left alone. Times include process startup through the first active resource list. They exclude player connection, download and game rendering.
+
+| Stream files | Cache | Control seconds, in trial order | Updated seconds, in trial order | Median change |
+| ---: | --- | --- | --- | ---: |
+| 1,453 | New | 0.362, 0.329, 0.331 | 1.085, 0.143, 0.139 | −57% |
+| 1,453 | Reused | 0.060, 0.061, 0.060 | 0.059, 0.046, 0.044 | −24% |
+| 26,296 | New | 5.848, 5.864, 5.227 | 4.219, 13.089, 3.845 | −28% |
+| 26,296 | Reused | 0.610, 0.387, 0.361 | 0.360, 0.264, 0.278 | −28% |
+
+The small control was `9ff262f41`. It rejected the 8,835,112,554-byte resource at 16,384 files. The large control used the same code with only four limits raised to match the updated build. Set `MAX_STREAM_FILES` to 65,536, `MAX_PACK_BYTES` to 32 GiB, `MAX_INDEX_BYTES` to 32 MiB and `MAX_TABLE_BYTES` to 16 MiB. Keep the four-worker scheduling unchanged for that control.
+
+The updated build prepares independent packs concurrently at 256 MiB or more with at least 16 files. It uses up to 16 workers, one per nonempty group at most, bounded by available parallelism. Each uses 512 KiB read and write buffers. New packs without script-registered assets can use the embedded file table alone. Existing indexes and registered assets retain the separate metadata path.
+
+The updated build won two of three cold trials for each size. Its worst cold result was slower for both sizes. All 1,453 downloads (566,743,013 bytes) matched the source and advertised SHA-1 in both builds. Cumulative request time rose from 0.571 to 0.707 s in that single verification pass. A separate updated-build run verified all 26,296 downloads in 8.297 s of cumulative request time. These transfer times exclude hashing and source reads.
+
+The final Python control launched the updated build first. All 13 Lua checksums matched. Median times for 500 iterations over nine samples were 0.602 → 0.556 ms for named calls and 0.689 → 0.665 ms for hashed calls. Over seven trials at eight workers, keep-alive throughput was 18,069 → 18,120 requests/s with p95 0.771 → 0.793 ms. Fresh TCP fell from 5,946 to 4,164 requests/s with p95 1.274 → 1.395 ms. Individual fresh TCP trials ranged from 2,050 to 9,071 requests/s for the control and 2,572 to 8,794 for the updated build.
+
+The native fresh TCP driver timed out on connect at its default workload. A smaller run with eight workers and 32 requests each completed six rounds per build. All response digests matched. Throughput was 35,499 → 36,099 requests/s with p95 277 → 278 µs. The two clients show no consistent HTTP speedup. Separately, a disposable txAdmin profile running the packaged Windows EXE started the large resource alongside the monitor, listed it in `/info.json` and answered a UDP discovery request. No in-game clothing rendering was tested.
+
+Build each revision with `cargo build --release --locked --bin fxserver-rust` and save separate executables. Use a resource root containing the two clothing packs or equivalent local assets. The packs are not redistributed. The two timed stream comparisons alternate launch order and use three trials per build.
+
+```powershell
+python -B tools/benchmarks/stream_pack_benchmark.py $root small.json before.exe after.exe --resources $small --trials 3 --verify
+python -B tools/benchmarks/stream_pack_benchmark.py $root large.json limits.exe after.exe --resources $large --trials 3
+python -B tools/benchmarks/stream_pack_benchmark.py $root verified.json after.exe --resources $large --trials 1 --verify
+python -B tools/benchmarks/rust_pair_benchmark.py controls.json after.exe before.exe
+python -B tools/benchmarks/tcp_phases.py tcp.json before.exe after.exe --rounds 6 --count 32
+```
+
 ## Windows single-file size
 
 On Windows x64 with Rust 1.100.1 MSVC and the same 38781 bridge, the top-level `FXServer.exe` shrank from 34,325,504 bytes at `b5242120c` to 23,107,072 bytes (−32.7%). The shared-CRT game host still occupies 16,317,952 bytes on disk once installed. The launcher embeds it as a 6,437,178-byte zlib stream. The third-party notices take 41,947 bytes compressed.
