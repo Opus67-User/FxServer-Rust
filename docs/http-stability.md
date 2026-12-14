@@ -1,6 +1,6 @@
 # HTTP and pack transfer measurements
 
-The comparison uses Windows on an AMD Ryzen 5 5500. The original comparison was already running when Windows Asset Escrow and Preview 8 packaging landed on main. We updated the separate clone to `3a35ea7` and merged that revision into dev as `d1da1a3`. Its diff against the updated main contains only the HTTP changes, pack reader, metrics and measurement tool. The [earlier comparison and discarded experiments](http-before-preview8.md) cover the original baseline. The two comparisons use different binaries and their samples are kept separate. Both releases used `cargo build --release --locked` on this machine. See the [reproduction commands](../README.md#http-and-download-stability) and [raw trials](observations/2026-12-13/http/preview8/).
+The comparison uses Windows on an AMD Ryzen 5 5500. The original comparison was already running when Windows Asset Escrow and Preview 8 packaging landed on main. We updated the separate clone to `3a35ea7` and merged that revision into dev as `d1da1a3`. Its diff against the updated main contains only the HTTP changes, pack reader, metrics and measurement tool. The [earlier comparison and discarded experiments](http-before-preview8.md) cover the original baseline. The two comparisons use different binaries and their samples are kept separate. Both releases used `cargo build --release --locked` on this machine. See the [reproduction commands](#reproduction) and [raw trials](observations/2026-12-13/http/preview8/).
 
 ## What changed
 
@@ -190,7 +190,7 @@ To reproduce the separate 24-pair startup control from the repository root, save
 ```python
 from pathlib import Path
 import json, tempfile, sys
-sys.path.insert(0, "tools")
+sys.path.insert(0, "tools/benchmarks")
 from startup_stream_benchmark import fixture, measure
 
 root = Path(sys.argv[1]).resolve()
@@ -213,3 +213,41 @@ Formatting, Clippy with warnings denied, and the complete debug and release test
 Before the Preview 8 integration, an earlier debug run of the socket experiment timed out in the admitted state bag UDP replication test. It passed three isolated reruns, the complete rerun and both final suites with unchanged timeouts. The original metrics startup test also passed five consecutive reruns after the fix.
 
 A shared Cargo output directory initially returned the same main binary for both revisions. The SHA-256 comparison caught this while collecting status data. We excluded that attempt, rebuilt dev from the merged checkout, verified that the two hashes now differed and reran the release suite. The hash of the rebuilt dev executable matched the one used for the repeated measurements. The reproduction instructions use separate target directories.
+
+## Reproduction
+
+Use a separate target directory for each checkout. Build each checkout with `cargo build --release --locked` and save `target/release/fxserver-rust.exe` as `baseline.exe` and `shared.exe` respectively. Run the following PowerShell commands from the repository root with the updated tools from this report. Use separate ports on loopback and let the scripts run sequentially after compilation finishes.
+
+```powershell
+if ((Get-FileHash baseline.exe).Hash -eq (Get-FileHash shared.exe).Hash) { throw 'Identical builds' }
+python -B tools/benchmarks/http_stability.py shared-lua.json baseline.exe shared.exe --lua-control
+python -B tools/benchmarks/startup_stream_benchmark.py baseline.exe base-startup.json
+foreach ($order in 'forward','reverse') {
+    $bins = @('baseline.exe','shared.exe')
+    if ($order -eq 'reverse') { $bins = @('shared.exe','baseline.exe') }
+    python -B tools/benchmarks/http_stability.py "shared-$order-split.json" @bins
+    python -B tools/benchmarks/resource_performance.py "shared-$order-downloads.json" @bins --sustained
+    python -B tools/benchmarks/http_stability.py "shared-$order-parallel.json" @bins --downloads
+    python -B tools/benchmarks/rust_pair_benchmark.py "shared-$order-runtime.json" @bins
+    python -B tools/benchmarks/rust_pair_benchmark.py "shared-$order-tcp.json" @bins --tcp-control
+}
+python -B tools/benchmarks/startup_stream_benchmark.py shared.exe shared-after-startup.json
+python -B tools/benchmarks/resource_performance.py shared-warm-downloads.json baseline.exe shared.exe --downloads
+foreach ($order in 'forward','reverse') {
+    $bins = @('baseline.exe','shared.exe')
+    if ($order -eq 'reverse') { $bins = @('shared.exe','baseline.exe') }
+    python -B tools/benchmarks/http_stability.py "shared-$order-established.json" @bins --established
+}
+foreach ($i in 1..4) {
+    $bins = @('baseline.exe','shared.exe')
+    if ($i -in (2,3)) { $bins = @('shared.exe','baseline.exe') }
+    python -B tools/benchmarks/resource_performance.py "recheck-$i-downloads.json" @bins --sustained
+    python -B tools/benchmarks/http_stability.py "recheck-$i-parallel.json" @bins --downloads
+}
+foreach ($i in 1..12) {
+    $bins = @('baseline.exe','shared.exe')
+    if ($i % 2 -eq 0) { $bins = @('shared.exe','baseline.exe') }
+    python -B tools/benchmarks/http_stability.py "shared-tail-$i.json" @bins --downloads
+}
+python -B tools/benchmarks/http_stability.py shared-startup-split.json baseline.exe shared.exe --startup
+```

@@ -11,10 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{
-    ResourceDefinition, ScriptResources, natives::console_output::terminal_text, read_source,
-    resolve_file, startup_script_paths,
-};
+use super::{ScriptResources, StartupScripts, read_source, resolve_file};
 
 use crate::{
     config::{SharedStartupState, StartupState},
@@ -34,14 +31,15 @@ pub(super) struct Host {
 struct Pipe {
     input: mpsc::SyncSender<Vec<u8>>,
     output: mpsc::Receiver<Vec<u8>>,
-    timers: Cell<bool>,
+    poll: Cell<bool>,
+    next_timer: Cell<Option<Instant>>,
     failed: Cell<bool>,
     started: Cell<bool>,
     depth: Cell<usize>,
     deadline: Cell<Instant>,
     requests: Cell<usize>,
     modules: Option<ModuleTree>,
-    color_console: bool,
+    resource: String,
 }
 
 const SOURCE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -187,9 +185,10 @@ pub(super) fn start(
     local_oxmysql: bool,
     state: &SharedStartupState,
     name: &str,
-    definition: &ResourceDefinition,
+    plan: &mut StartupScripts<'_>,
     resources: &ScriptResources,
 ) -> Result<Option<Host>> {
+    let definition = plan.definition;
     let mut scripts = Vec::new();
     let mut bytes = 0;
     for declaration in definition.metadata.scripts() {
@@ -199,12 +198,12 @@ pub(super) fn start(
         if script.ends_with(".lua") || (!javascript(script) && !script.contains(['*', '?'])) {
             continue;
         }
-        let (root, paths) = startup_script_paths(resources, &definition.root, script)?;
+        let (root, paths) = plan.paths(resources, script)?;
         ensure!(
             !script.ends_with(".js") || !paths.is_empty(),
             "no scripts matched {script}"
         );
-        for relative in paths {
+        for relative in paths.iter() {
             let filename = relative.to_string_lossy();
             if script.contains(['*', '?']) {
                 check_runtime(runtime.is_some(), name, definition.system, &filename)?;
@@ -212,7 +211,7 @@ pub(super) fn start(
             if !filename.ends_with(".js") {
                 continue;
             }
-            let file = resolve_file(&root, &root.join(&relative))?;
+            let file = resolve_file(&root, &root.join(relative))?;
             let source = read_source(&file, "JavaScript", SOURCE_FILE_LIMIT)?;
             bytes += source.len();
             ensure!(
@@ -454,14 +453,15 @@ pub(super) fn start(
         pipe: Rc::new(Pipe {
             input: input_tx,
             output: output_rx,
-            timers: Cell::new(false),
+            poll: Cell::new(false),
+            next_timer: Cell::new(None),
             failed: Cell::new(false),
             started: Cell::new(false),
             depth: Cell::new(0),
             deadline: Cell::new(Instant::now()),
             requests: Cell::new(0),
             modules: module_tree,
-            color_console: resources.txadmin.is_some(),
+            resource: name.to_owned(),
         }),
         after_lua: core || library,
         initial: Some(input),
@@ -637,14 +637,26 @@ impl Pipe {
 
     fn print_messages(&self, entries: &serde_json::Value) {
         if let Some(messages) = entries.as_array() {
+            let channel = format!("script:{}", self.resource);
             for entry in messages {
                 if let Some(message) = entry[1].as_str() {
-                    let text = terminal_text(message.as_bytes(), self.color_console);
-                    let message = String::from_utf8_lossy(&text);
+                    let message = if crate::console::styled() {
+                        message
+                            .strip_prefix(&format!("[{}] ", self.resource))
+                            .unwrap_or(message)
+                    } else {
+                        message
+                    };
                     match entry[0].as_str() {
-                        Some("info") => println!("{message}"),
-                        Some("warn") => eprintln!("[WARN] {message}"),
-                        Some("error") => eprintln!("[ERROR] {message}"),
+                        Some("info") => {
+                            crate::console::line(&channel, format_args!("{message}"), false)
+                        }
+                        Some("warn") => {
+                            crate::console::line(&channel, format_args!("[WARN] {message}"), true)
+                        }
+                        Some("error") => {
+                            crate::console::line(&channel, format_args!("[ERROR] {message}"), true)
+                        }
                         _ => {}
                     }
                 }
@@ -676,8 +688,18 @@ impl Pipe {
             self.requests.set(self.requests.get() + 1);
             if json[0] == "ready" {
                 self.started.set(true);
-                self.timers
-                    .set(json[2].as_bool().context("invalid Node timer state")?);
+                let delay = &json[2];
+                self.poll.set(delay.as_bool().unwrap_or(false));
+                self.next_timer.set(if delay.is_boolean() {
+                    None
+                } else {
+                    let ms = delay.as_u64().context("invalid Node timer state")?;
+                    Some(
+                        Instant::now()
+                            .checked_add(Duration::from_millis(ms))
+                            .context("invalid Node timer deadline")?,
+                    )
+                });
                 self.print_messages(&json[3]);
                 return Ok(json[1].to_string());
             }
@@ -737,8 +759,12 @@ impl Host {
         Ok(())
     }
 
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.pipe.next_timer.get()
+    }
+
     pub(super) fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
-        if !self.pipe.timers.get() {
+        if !self.pipe.poll.get() && self.deadline().is_none_or(|due| due > Instant::now()) {
             return None;
         }
         let pipe = Rc::clone(&self.pipe);
@@ -767,7 +793,7 @@ impl Drop for Host {
             && let Some(_owner) = settle.weak_lua().try_upgrade()
             && let Err(error) = settle.call::<()>(())
         {
-            eprintln!("Could not cancel pending Node exports: {error:#}");
+            crate::console::error!("Could not cancel pending Node exports: {error:#}");
         }
         if self.pipe.input.try_send(Vec::new()).is_ok() {
             let deadline = Instant::now() + Duration::from_millis(250);

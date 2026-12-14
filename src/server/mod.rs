@@ -62,7 +62,9 @@ struct HttpEndpoint {
 pub(crate) fn test_onesync_world() -> (ScriptWorld, impl FnMut()) {
     let mut onesync = onesync::OneSync::for_test(8);
     let world = onesync.create_script_world();
-    (world, move || onesync.process_world(0))
+    (world, move || {
+        onesync.process_world(0);
+    })
 }
 
 pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>) -> Result<()> {
@@ -112,6 +114,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             world,
         )
     })?;
+    crate::startup_profile::finish();
     let started_resources: Vec<_> = scripts.names().collect();
     let (package_sender, packages) = watch::channel(scripts.client_packages());
     let peer_blocks = endpoints::PeerBlocks::default();
@@ -182,8 +185,13 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         };
         for listener in endpoints.tcp {
             let address = listener.local_addr()?;
-            println!(
-                "FxServer-Rust HTTP status listening on http://{address} ({} resources discovered)",
+            crate::console::info!(
+                "{}HTTP status listening on http://{address} ({} resources discovered)",
+                if crate::console::styled() {
+                    ""
+                } else {
+                    "FxServer-Rust "
+                },
                 catalog.names().count()
             );
             let listener = peer_blocks.listener(listener, state.clone());
@@ -206,8 +214,13 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         }
     }
     for socket in &endpoints.udp {
-        println!(
-            "FxServer-Rust UDP discovery listening on {}",
+        crate::console::info!(
+            "{}UDP discovery listening on {}",
+            if crate::console::styled() {
+                ""
+            } else {
+                "FxServer-Rust "
+            },
             socket.local_addr()?
         );
     }
@@ -269,7 +282,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         }
     };
     if let Some(reason) = reason {
-        println!("-> Quitting: {reason}");
+        crate::console::info!("-> Quitting: {reason}");
         shutdown.send_replace(Some(reason));
         let transport_result = loop {
             tokio::select! {

@@ -12,7 +12,7 @@ use anyhow::Result;
 use mlua::{Error, LuaString, Table, Value};
 use serde_json::Value as JsonValue;
 
-use super::{exec_file, new_vm};
+use super::{MAX_SOURCE_BYTES, exec_source, new_vm, read_source};
 
 const MAX_SCRIPTS: usize = 128;
 const MAX_METADATA_ENTRIES: usize = 4096;
@@ -51,6 +51,14 @@ impl Manifest {
 }
 
 pub(crate) fn read(path: &Path) -> Result<Manifest> {
+    evaluate(path, source(path)?)
+}
+
+pub(crate) fn source(path: &Path) -> Result<Vec<u8>> {
+    read_source(path, "Lua", MAX_SOURCE_BYTES)
+}
+
+pub(crate) fn evaluate(path: &Path, source: Vec<u8>) -> Result<Manifest> {
     let lua = new_vm()?;
     lua.globals().raw_set("load", Value::Nil)?;
     let metadata = Rc::new(RefCell::new(Manifest::default()));
@@ -99,33 +107,9 @@ pub(crate) fn read(path: &Path) -> Result<Manifest> {
     lua.globals().raw_set("json", json)?;
     lua.globals().raw_set("AddMetaData", record)?;
 
-    lua.load(
-        r#"
-local record, globals = AddMetaData, _G
-local type, ipairs, setmetatable = type, ipairs, setmetatable
+    super::builtin::MANIFEST.load(&lua)?.call::<()>(())?;
 
-setmetatable(globals, {
-    __index = function(_, key)
-        return function(value)
-            local entry = key
-            if type(value) == "table" then
-                if key:sub(-1) == "s" then entry = key:sub(1, -2) end
-                for _, item in ipairs(value) do record(entry, item) end
-            else
-                record(entry, value)
-            end
-            return function(extra)
-                record(entry .. "_extra", globals.json.encode(extra))
-            end
-        end
-    end
-})
-"#,
-    )
-    .set_name("resource manifest metadata")
-    .exec()?;
-
-    exec_file(&lua, path, None)?;
+    exec_source(&lua, path, None, source)?;
     let mut manifest = std::mem::take(&mut *metadata.borrow_mut());
     if path
         .file_name()
@@ -236,7 +220,7 @@ pub(crate) fn file_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
     }
 }
 
-fn relative_path(name: &str) -> mlua::Result<PathBuf> {
+pub(crate) fn relative_path(name: &str) -> mlua::Result<PathBuf> {
     let mut path = PathBuf::new();
     for segment in name.split(['/', '\\']) {
         if segment.is_empty() || segment == ".." || segment.contains([':', '\0']) {

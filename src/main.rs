@@ -4,14 +4,26 @@
 ))]
 mod components;
 mod config;
+mod console;
 mod escrow;
 mod hash;
 mod metrics;
+#[cfg(test)]
+mod performance;
+#[cfg(all(
+    fxserver_escrow_host,
+    any(target_feature = "crt-static", fxserver_bundle, not(cfx_escrow_bridge))
+))]
+compile_error!(
+    "The embedded Escrow host requires the shared MSVC runtime and the Cfx bridge without the launcher bundle"
+);
+
 mod portable;
 mod profiler;
 mod resources;
 mod scripting;
 mod server;
+mod startup_profile;
 mod structured_trace;
 mod watchdog;
 
@@ -28,19 +40,33 @@ fn main() -> Result<()> {
     LazyLock::force(&SERVER_START);
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if matches!(args.as_slice(), [flag] if flag == "--txadmin-password") {
+        return scripting::txadmin::password_request();
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    if matches!(args.as_slice(), [flag] if flag == "--txadmin-monitor") {
+        return components::windows::monitor();
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     if matches!(args.as_slice(), [flag] if flag == "--cfx-escrow-worker") {
         return components::windows::worker();
     }
     if matches!(args.as_slice(), [arg] if arg == "-h" || arg == "--help") {
+        #[cfg(fxserver_bundle)]
+        println!(
+            "FXServer.exe starts txAdmin on loopback with the bundled Node 22 runtime. Use --txadmin-cfx for the original dashboard host, --setup to prepare the folder, +exec server.cfg for standalone, --escrow for licensed local resources, or --install-wmic for optional process statistics."
+        );
         println!("{USAGE}");
         #[cfg(windows)]
         println!("-fxdk PIPE_SUFFIX starts the loopback FxDK resource controller.");
         return Ok(());
     }
 
+    startup_profile::init();
     if let [flag, tail @ ..] = args.as_slice()
         && flag == "--cfx-escrow"
     {
+        console::init(false);
         let config = escrow::configure(tail)?;
         return run(config, None);
     }
@@ -76,11 +102,15 @@ fn main() -> Result<()> {
         match portable::launch(args)? {
             portable::Launch::Dashboard => return Ok(()),
             portable::Launch::Game(package) => package,
+            #[cfg(not(fxserver_bundle))]
+            portable::Launch::Managed(root) => {
+                let config = escrow::configure_game(args, Some(&root), true)?;
+                start_trace();
+                return run(config, None);
+            }
         }
     };
-    if let Err(error) = structured_trace::init() {
-        eprintln!("Could not start structured trace output: {error}");
-    }
+    start_trace();
     let config = ServerConfig::load_args(args, package.as_deref())?;
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let _components = directory
@@ -91,6 +121,12 @@ fn main() -> Result<()> {
         .filter(|_| initialize)
         .map(|path| path.join("citizen"));
     run(config, citizen)
+}
+
+fn start_trace() {
+    if let Err(error) = structured_trace::init() {
+        eprintln!("Could not start structured trace output: {error}");
+    }
 }
 
 #[tokio::main]

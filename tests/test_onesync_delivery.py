@@ -1,6 +1,6 @@
 import unittest
 
-from tools.onesync_delivery import FIXTURES, verify
+from tools.onesync.onesync_delivery import FIXTURES, verify
 
 
 def baseline(fixture):

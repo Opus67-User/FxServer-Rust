@@ -1,15 +1,18 @@
-use std::{
-    env,
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{env, ffi::OsString, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
+#[cfg(not(fxserver_bundle))]
+use std::path::Path;
+#[cfg(fxserver_bundle)]
+mod setup;
+#[cfg(fxserver_bundle)]
+mod single;
 
 pub(crate) enum Launch {
     Dashboard,
     Game(Option<PathBuf>),
+    #[cfg(not(fxserver_bundle))]
+    Managed(PathBuf),
 }
 
 fn dashboard_port(args: &[OsString]) -> Result<Option<u16>> {
@@ -34,12 +37,29 @@ fn dashboard_port(args: &[OsString]) -> Result<Option<u16>> {
     Ok(port)
 }
 
+#[derive(Debug, PartialEq)]
+struct Dashboard {
+    port: u16,
+    use_cfx: bool,
+}
+
+fn dashboard_options(args: &[OsString]) -> Result<Option<Dashboard>> {
+    let use_cfx = args.first().is_some_and(|flag| flag == "--txadmin-cfx");
+    let port = dashboard_port(if use_cfx { &args[1..] } else { args })?;
+    ensure!(
+        !use_cfx || port.is_some(),
+        "--txadmin-cfx only accepts +set txAdminPort PORT"
+    );
+    Ok(port.map(|port| Dashboard { port, use_cfx }))
+}
+
+#[cfg(not(fxserver_bundle))]
 fn package_root(exe: &Path, child: bool) -> Option<&Path> {
     let dir = exe.parent()?;
     if child && dir.ends_with("txRuntime") {
-        return dir
-            .parent()
-            .filter(|root| root.join("portable-setup.exe").is_file());
+        return dir.parent().filter(|root| {
+            cfg!(fxserver_escrow_host) || root.join("portable-setup.exe").is_file()
+        });
     }
     if exe.file_name()?.eq_ignore_ascii_case("FXServer.exe")
         && dir.join("portable-setup.exe").is_file()
@@ -56,22 +76,37 @@ pub(crate) fn launch(args: &[OsString]) -> Result<Launch> {
             && setting[1].eq_ignore_ascii_case("txAdminServerMode")
             && setting[2].eq_ignore_ascii_case("true")
     });
-    let Some(package) = package_root(&exe, child) else {
+    crate::console::init(child);
+    #[cfg(fxserver_bundle)]
+    {
+        single::launch(&exe, args, child)
+    }
+
+    #[cfg(not(fxserver_bundle))]
+    legacy(&exe, args, child)
+}
+
+#[cfg(not(fxserver_bundle))]
+fn legacy(exe: &Path, args: &[OsString], child: bool) -> Result<Launch> {
+    let Some(package) = package_root(exe, child) else {
         return Ok(Launch::Game(None));
     };
-    if !exe
-        .parent()
-        .is_some_and(|path| path.ends_with("txRuntime") && child)
+    if child && exe.parent().is_some_and(|path| path.ends_with("txRuntime")) {
+        return Ok(Launch::Managed(package.to_owned()));
+    }
     {
-        let mut setup = Command::new(package.join("portable-setup.exe"));
+        let mut setup = std::process::Command::new(package.join("portable-setup.exe"));
         setup.current_dir(package);
-        let port = dashboard_port(args)?;
-        if let Some(port) = port {
-            setup.arg("txadmin").arg(port.to_string());
+        let dashboard = dashboard_options(args)?;
+        if let Some(options) = &dashboard {
+            setup.arg("txadmin").arg(options.port.to_string());
+            if options.use_cfx {
+                setup.arg("--txadmin-cfx");
+            }
         }
         let result = setup.status().context("Failed to launch portable setup")?;
         ensure!(result.success(), "Portable setup exited with {result}");
-        if port.is_some() {
+        if dashboard.is_some() {
             return Ok(Launch::Dashboard);
         }
     }
@@ -81,6 +116,35 @@ pub(crate) fn launch(args: &[OsString]) -> Result<Launch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_dashboard_defaults_to_node_and_accepts_explicit_cfx_host() -> Result<()> {
+        assert_eq!(
+            dashboard_options(&[])?,
+            Some(Dashboard {
+                port: 40120,
+                use_cfx: false
+            })
+        );
+        assert_eq!(
+            dashboard_options(
+                &["--txadmin-cfx", "+set", "txAdminPort", "40200"].map(OsString::from)
+            )?,
+            Some(Dashboard {
+                port: 40200,
+                use_cfx: true
+            })
+        );
+        assert!(
+            dashboard_options(&["--txadmin-cfx", "+exec", "server.cfg"].map(OsString::from))
+                .is_err()
+        );
+        assert_eq!(
+            dashboard_options(&["+exec", "server.cfg"].map(OsString::from))?,
+            None
+        );
+        Ok(())
+    }
 
     #[test]
     fn only_a_dashboard_launch_consumes_the_panel_port() -> Result<()> {
@@ -99,6 +163,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(not(fxserver_bundle))]
     #[test]
     fn package_is_resolved_relative_to_the_binary() -> Result<()> {
         let folder = tempfile::tempdir()?;

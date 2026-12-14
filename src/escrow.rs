@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsString,
     fmt, io,
     io::{Read, Write},
@@ -26,24 +26,26 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
         cfg!(cfx_escrow_bridge),
         "--cfx-escrow requires a Windows x64 build with the optional Cfx bridge. See docs/svadhesive.md"
     );
-    let mut key = Zeroizing::new(String::new());
+    ensure!(
+        !cfg!(target_feature = "crt-static"),
+        "CoreRT requires the shared MSVC runtime. Start the Windows package with FXServer.exe --escrow"
+    );
     let exe = std::env::current_exe()?;
     let package = exe
         .parent()
         .filter(|dir| dir.ends_with("escrowRuntime"))
         .and_then(Path::parent)
-        .filter(|root| root.join("portable-setup.exe").is_file());
+        .filter(|root| cfg!(fxserver_escrow_host) || root.join("portable-setup.exe").is_file());
+    configure_game(args, package, false)
+}
+
+pub(crate) fn configure_game(
+    args: &[OsString],
+    package: Option<&Path>,
+    managed: bool,
+) -> Result<ServerConfig> {
+    let mut key = Zeroizing::new(String::new());
     let mut config = ServerConfig::load_startup(args, package, Some(&mut key))?;
-    ensure!(
-        config.local_game
-            && config.bind.ip().is_loopback()
-            && config
-                .tcp_endpoints
-                .iter()
-                .chain(&config.udp_endpoints)
-                .all(|a| a.ip().is_loopback()),
-        "--cfx-escrow requires a loopback-only local_game profile"
-    );
     if key.is_empty() {
         key = std::env::var("CFX_BENCH_LICENSE_KEY")
             .unwrap_or_default()
@@ -53,6 +55,26 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
     unsafe {
         std::env::remove_var("CFX_BENCH_LICENSE_KEY");
     }
+    if managed && key.is_empty() {
+        ensure!(
+            config.escrow_lua_resources.is_empty(),
+            "Trusted Escrow Lua requires sv_licenseKey in the active txAdmin profile CFG"
+        );
+        crate::console::error!(
+            "txAdmin: no sv_licenseKey in the active CFG. Starting local development mode without Asset Escrow."
+        );
+        return Ok(config);
+    }
+    ensure!(
+        config.local_game
+            && config.bind.ip().is_loopback()
+            && config
+                .tcp_endpoints
+                .iter()
+                .chain(&config.udp_endpoints)
+                .all(|a| a.ip().is_loopback()),
+        "Asset Escrow requires a loopback-only local_game profile"
+    );
     ensure!(
         !key.is_empty() && key.len() <= 256 && key.bytes().all(|c| c.is_ascii_graphic()),
         "expected a private sv_licenseKey in an executed CFG or CFX_BENCH_LICENSE_KEY"
@@ -74,7 +96,11 @@ pub(crate) fn configure(args: &[OsString]) -> Result<ServerConfig> {
             Some(_) => "legacy",
         },
     });
-    let service = Service::launch(key, settings)?;
+    let service = Service::launch(
+        key,
+        settings,
+        std::mem::take(&mut config.escrow_lua_resources),
+    )?;
     config.escrow = Some(service);
     Ok(config)
 }
@@ -103,15 +129,36 @@ fn authenticate(
     output: &mut impl Read,
     key: Zeroizing<String>,
     settings: Value,
+    profile: bool,
 ) -> Result<BTreeMap<String, String>> {
-    let ready = read_packet(output, 64).context("Cfx resource bootstrap failed")?;
+    let ready = read_packet(output, 64).context(
+        "Cfx resource host stopped before authentication. No key was sent. Check the Escrow host and component installation"
+    )?;
     ensure!(
         matches!(ready.as_slice(), b"38781" | b"38790"),
         "Cfx artifact or bridge rejected"
     );
+    let timing = if profile {
+        let bytes = read_packet(output, 8)?;
+        let micros = u64::from_le_bytes(
+            bytes
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("invalid Cfx timing"))?,
+        );
+        Some((micros, std::time::Instant::now()))
+    } else {
+        None
+    };
     write_packet(input, key.as_bytes())?;
     write_packet(input, &serde_json::to_vec(&settings)?)?;
     let data = read_packet(output, 8192).context("Cfx license authentication failed")?;
+    if let Some((hash_us, started)) = timing {
+        crate::console::info!(
+            "Cfx startup hash_ms={:.3} auth_ms={:.3}",
+            hash_us as f64 / 1000.0,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     let vars: BTreeMap<String, String> = serde_json::from_slice(&data)?;
     ensure!(
         vars.get("sv_licenseKeyToken")
@@ -122,9 +169,13 @@ fn authenticate(
             }),
         "unexpected Cfx server metadata"
     );
-    eprintln!(
-        "Windows {} Cfx license authentication succeeded. Rust owns the game transport.",
-        String::from_utf8_lossy(&ready)
+    crate::console::line(
+        crate::console::SERVER,
+        format_args!(
+            "Windows {} Cfx license authentication succeeded. Rust owns the game transport.",
+            String::from_utf8_lossy(&ready)
+        ),
+        !crate::console::styled(),
     );
     Ok(vars)
 }
@@ -185,6 +236,7 @@ impl Drop for Process {
 
 #[derive(Clone)]
 pub(crate) struct Service {
+    trusted: Arc<HashSet<String>>,
     process: Arc<Process>,
     active: Arc<Mutex<BTreeMap<String, String>>>,
     pub(crate) public_info: BTreeMap<String, String>,
@@ -207,11 +259,47 @@ impl Service {
             if !running {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            if self.trusted.is_empty() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            } else {
+                if !matches!(
+                    self.call(json!({"op":"tick"})).await,
+                    Ok((Value::Bool(true), _))
+                ) {
+                    self.process.terminate();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     }
 
-    fn launch(key: Zeroizing<String>, settings: Value) -> Result<Self> {
+    pub(crate) fn runs_lua(&self, name: &str) -> bool {
+        self.trusted.contains(name)
+    }
+
+    pub(crate) fn export(
+        &self,
+        name: &str,
+        method: &str,
+        count: usize,
+        args: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        ensure!(
+            self.runs_lua(name) && !method.is_empty() && method.len() <= 256,
+            "invalid Cfx export"
+        );
+        let (reply, _) = self.process.request(json!({
+            "op":"export","name":name.replace(' ', "_"),"method":method,"count":count,"args":args
+        }))?;
+        ensure!(
+            reply.is_array(),
+            "Cfx export {name}.{method} did not return synchronously"
+        );
+        Ok(serde_json::from_value(reply)?)
+    }
+
+    fn launch(key: Zeroizing<String>, settings: Value, trusted: HashSet<String>) -> Result<Self> {
         let root = tempfile::Builder::new().prefix("fx-resource-").tempdir()?;
         let mut command = Command::new(std::env::current_exe()?);
         #[cfg(windows)]
@@ -220,6 +308,10 @@ impl Service {
             command.creation_flags(0x08000000);
         }
         command.env_clear();
+        let profile = crate::startup_profile::enabled();
+        if profile {
+            command.env("FXSERVER_STARTUP_PROFILE", "1");
+        }
         for name in [
             "SYSTEMROOT",
             "WINDIR",
@@ -256,7 +348,7 @@ impl Service {
         std::thread::Builder::new()
             .name("cfx-resources".into())
             .spawn(move || {
-                let init = authenticate(&mut input, &mut output, key, settings);
+                let init = authenticate(&mut input, &mut output, key, settings, profile);
                 let failed = init.is_err();
                 if ready.send(init).is_err() || failed {
                     return;
@@ -272,27 +364,45 @@ impl Service {
             })?;
         let info = process.receive(result)?;
         Ok(Self {
+            trusted: Arc::new(trusted),
             process,
             active: Arc::default(),
             public_info: info,
         })
     }
 
-    pub(crate) fn start(&self, source: &str, name: &str, path: &Path) -> Result<Asset> {
+    pub(crate) fn start(
+        &self,
+        source: &str,
+        name: &str,
+        path: &Path,
+        protected: bool,
+        publish: bool,
+    ) -> Result<Asset> {
         ensure!(
             !self.contains(name),
             "duplicate protected client resource name"
         );
         let (result, _) = self.process.request(json!({
             "op": "start",
+            "protected": protected,
+            "lua": self.runs_lua(source),
             "name": name,
             "source": path.to_str().context("invalid resource path")?,
         }))?;
         if result["error"] == "staging" {
             bail!(
-                "cannot safely stage the protected resource. Check its local files, manifest and supported client-only format"
+                "cannot safely stage the Cfx resource. Check local files, dependencies and allowed Lua scripts"
             );
         }
+        ensure!(
+            result["error"] != "script",
+            "Cfx reported a Lua script loading error"
+        );
+        ensure!(
+            result["error"] != "runtime",
+            "Cfx did not confirm a Lua runtime"
+        );
         ensure!(
             result.is_boolean(),
             "Cfx failed to process the protected resource"
@@ -301,12 +411,14 @@ impl Service {
             result == true,
             "Cfx rejected the protected package or its manifest"
         );
-        self.active
-            .lock()
-            .unwrap()
-            .insert(name.into(), source.into());
+        if publish {
+            self.active
+                .lock()
+                .unwrap()
+                .insert(name.into(), source.into());
+        }
         if source != name {
-            eprintln!("Cfx maps resource {source:?} to client mount {name:?}");
+            crate::console::error!("Cfx maps resource {source:?} to client mount {name:?}");
         }
         Ok(Asset {
             name: name.to_owned(),
@@ -479,7 +591,7 @@ impl Drop for Asset {
             .process
             .request(json!({"op":"stop","name":self.name}));
         if !matches!(result, Ok((Value::Bool(true), _))) {
-            eprintln!("Cfx could not stop protected resource {:?}", self.name);
+            crate::console::error!("Cfx could not stop protected resource {:?}", self.name);
         }
     }
 }
@@ -487,6 +599,18 @@ impl Drop for Asset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_timing_frame_fails_before_sending_a_key() -> Result<()> {
+        let mut challenge = Vec::new();
+        write_packet(&mut challenge, b"38781")?;
+        write_packet(&mut challenge, b"bad")?;
+        let mut sent = Vec::new();
+        let key = Zeroizing::new("not-a-real-key".to_owned());
+        assert!(authenticate(&mut sent, &mut &challenge[..], key, json!({}), true).is_err());
+        assert!(sent.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn framing_rejects_truncation_and_oversized_messages() -> Result<()> {
@@ -508,7 +632,7 @@ mod tests {
         write_packet(&mut challenge, b"wrong artifact")?;
         let mut sent = Vec::new();
         let key = Zeroizing::new("not-a-real-key".to_owned());
-        let result = authenticate(&mut sent, &mut &challenge[..], key, json!({}));
+        let result = authenticate(&mut sent, &mut &challenge[..], key, json!({}), false);
         assert!(result.is_err());
         assert!(sent.is_empty());
         Ok(())
@@ -526,7 +650,7 @@ mod tests {
             write_packet(&mut challenge, b"38781")?;
             write_packet(&mut challenge, &serde_json::to_vec(&response)?)?;
             let key = Zeroizing::new("not-a-real-key".to_owned());
-            let error = authenticate(&mut io::sink(), &mut &challenge[..], key, json!({}))
+            let error = authenticate(&mut io::sink(), &mut &challenge[..], key, json!({}), false)
                 .expect_err("unsafe public metadata");
             assert!(!error.to_string().contains("not-a-real-key"));
         }

@@ -126,6 +126,8 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
         .await?;
     first.tcp.audio(8).await?;
     assert_eq!(second.receive().await?[2], 8);
+    let first_route = first.udp.local_addr()?;
+    assert!(!voice.state().udp_routes.contains_key(&first_route));
     second.udp.send(&second.crypt.seal(&opus)).await?;
     assert_eq!(
         first.tcp.next(AUDIO).await?,
@@ -133,6 +135,37 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
     );
     first.udp.send(&first.crypt.seal(&[0x20, 9])).await?;
     assert_eq!(first.receive().await?, [0x20, 9]);
+    assert_eq!(voice.state().udp_routes.get(&first_route), Some(&1));
+    voice
+        .state()
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .media
+        .expire_route();
+    let replacement = UdpSocket::bind((local, 0)).await?;
+    replacement.connect(address).await?;
+    let old_socket = std::mem::replace(&mut first.udp, replacement);
+    let new_route = first.udp.local_addr()?;
+    first.udp.send(&first.crypt.seal(&[0x20, 10])).await?;
+    assert_eq!(first.receive().await?, [0x20, 10]);
+    assert!(!voice.state().udp_routes.contains_key(&first_route));
+    assert_eq!(voice.state().udp_routes.get(&new_route), Some(&1));
+    first
+        .tcp
+        .target(vec![Target {
+            session: vec![2],
+            ..Default::default()
+        }])
+        .await?;
+    first.tcp.write(CRYPT_SETUP, CryptSetup::default()).await?;
+    first.tcp.next(CRYPT_SETUP).await?;
+    first
+        .udp
+        .send(&first.crypt.seal(&[0x80 | 30, 11, 3, 0xf8, 0xff, 0xfe]))
+        .await?;
+    assert_eq!(second.receive().await?, [0x83, 1, 11, 3, 0xf8, 0xff, 0xfe]);
+    drop(old_socket);
     sessions.disconnect(first_game, 1);
     first.udp.send(&first.crypt.seal(&opus)).await?;
     assert!(
@@ -140,6 +173,13 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
             .await
             .is_err()
     );
+    drop(first);
+    timeout(Duration::from_secs(2), async {
+        while voice.state().udp_routes.contains_key(&new_route) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
     game.abort();
     server.abort();
     Ok(())

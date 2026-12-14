@@ -19,6 +19,32 @@ use super::ScriptResources;
 
 mod menu;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn password_request() -> Result<()> {
+    use super::natives::passwords::{hash_password, verify_password};
+    use std::io::{self, Read};
+
+    #[derive(serde::Deserialize)]
+    enum Request {
+        Hash(String),
+        Verify(String, String),
+    }
+
+    let mut input = zeroize::Zeroizing::new(Vec::new());
+    io::stdin().take(16385).read_to_end(&mut input)?;
+    ensure!(input.len() <= 16384, "Oversized txAdmin password request");
+    let request = serde_json::from_slice(&input)
+        .map_err(|_| anyhow::anyhow!("Invalid txAdmin password request"))?;
+    let response = match request {
+        Request::Hash(password) => json!(hash_password(password.as_bytes())?),
+        Request::Verify(password, hash) => {
+            json!(verify_password(password.as_bytes(), hash.as_bytes()).unwrap_or(false))
+        }
+    };
+    serde_json::to_writer(io::stdout(), &response)?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(crate) struct Intercom(Arc<Settings>);
 
@@ -113,7 +139,7 @@ impl Intercom {
         let request = self.clone();
         runtime.spawn_blocking(move || {
             if let Err(error) = request.post(path, data) {
-                eprintln!("txAdmin {path} request failed: {error}");
+                crate::console::error!("txAdmin {path} request failed: {error}");
             }
             request.pending(report).store(false, Ordering::Release);
         });

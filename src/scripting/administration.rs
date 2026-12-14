@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
 };
 
-use mlua::{Error, Function, Lua, MultiValue, Table, Value};
+use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use crate::{
     config::{
@@ -19,9 +19,7 @@ use crate::{
 };
 
 use self::acl::{Access, Acl, CONSOLE, EVERYONE};
-use super::natives::{
-    console_output::terminal_text, convar_listeners::Listeners, references::References,
-};
+use super::natives::{convar_listeners::Listeners, references::References};
 
 const MAX_NESTING: usize = 32;
 const MAX_PENDING: usize = 1024;
@@ -92,7 +90,6 @@ pub(super) struct Administration {
     contexts: RefCell<Vec<Vec<String>>>,
     effects: RefCell<VecDeque<Effect>>,
     player_output: RefCell<Option<String>>,
-    color_console: bool,
     pub(super) console: super::natives::console_output::ConsoleOutput,
 }
 
@@ -103,7 +100,6 @@ impl Administration {
         world: Option<ScriptWorld>,
         references: Rc<References>,
         listeners: Rc<Listeners>,
-        color_console: bool,
     ) -> Self {
         let mut acl = Acl::default();
         acl.entry(CONSOLE, "command", Access::Allow, true);
@@ -119,7 +115,6 @@ impl Administration {
             contexts: RefCell::default(),
             effects: RefCell::default(),
             player_output: RefCell::default(),
-            color_console,
             console: super::natives::console_output::ConsoleOutput::default(),
         }
     }
@@ -288,23 +283,20 @@ impl Administration {
     }
 
     pub(super) fn server_notice(&self, text: &str) {
-        let terminal = terminal_text(text.as_bytes(), self.color_console);
-        let terminal = String::from_utf8_lossy(&terminal);
-        print!("{terminal}");
+        let _ = crate::console::write(crate::console::SERVER, text.as_bytes(), false);
         self.console
             .record(&self.references, "trace", text.as_bytes());
     }
 
     fn console_output(&self, text: &str) {
         if !self.capture_print(text) {
-            print!("{text}");
+            let _ = crate::console::write("cmd", text.as_bytes(), false);
         }
     }
 
     fn diagnostic(&self, text: &str) {
         if !self.capture_print(text) {
-            let terminal = terminal_text(text.as_bytes(), self.color_console);
-            eprint!("{}", String::from_utf8_lossy(&terminal));
+            let _ = crate::console::write("cmd", text.as_bytes(), true);
             self.console
                 .record(&self.references, "cmd", text.as_bytes());
         }
@@ -329,8 +321,7 @@ impl Administration {
         lines.push("---------------- END OBJECT ID DUMP ----------------\n".to_owned());
         for line in lines {
             if !self.capture_print(&line) {
-                let terminal = terminal_text(line.as_bytes(), self.color_console);
-                print!("{}", String::from_utf8_lossy(&terminal));
+                let _ = crate::console::write("net", line.as_bytes(), false);
                 self.console
                     .record(&self.references, "net", line.as_bytes());
             }
@@ -375,7 +366,7 @@ impl Administration {
         caller: Option<&str>,
     ) {
         if self.contexts.borrow().len() >= MAX_NESTING {
-            eprintln!("Console command nesting limit exceeded.");
+            crate::console::error!("Console command nesting limit exceeded.");
             return;
         }
         if matches!(
@@ -466,7 +457,7 @@ impl Administration {
                     state.profiler.command(arguments, &root)
                 };
                 if !self.capture_print(&report) {
-                    print!("{report}");
+                    let _ = crate::console::write("cmd", report.as_bytes(), false);
                 }
             }
             ("fileserver_add", [pattern, url]) => {
@@ -496,7 +487,7 @@ impl Administration {
                 for (pattern, url) in state.file_servers.entries() {
                     let line = format!("{pattern} -> {url}\n");
                     if !self.capture_print(&line) {
-                        print!("{line}");
+                        let _ = crate::console::write("cmd", line.as_bytes(), false);
                     }
                 }
             }
@@ -510,14 +501,14 @@ impl Administration {
             ("quit", [reason]) => self.queue(Effect::Quit((*reason).to_owned())),
             ("add_ace" | "remove_ace", [principal, object, access]) => {
                 let Some(access) = Access::parse(access) else {
-                    eprintln!("Access type needs to be 'allow' or 'deny'.");
+                    crate::console::error!("Access type needs to be 'allow' or 'deny'.");
                     return;
                 };
                 if principals
                     .iter()
                     .any(|value| value.eq_ignore_ascii_case(principal))
                 {
-                    eprintln!("Changing ones own access is not permitted.");
+                    crate::console::error!("Changing ones own access is not permitted.");
                     return;
                 }
                 self.acl
@@ -605,7 +596,7 @@ impl Administration {
     fn queue(&self, effect: Effect) {
         let mut effects = self.effects.borrow_mut();
         if effects.len() == MAX_PENDING {
-            eprintln!("Pending console command limit exceeded.");
+            crate::console::error!("Pending console command limit exceeded.");
         } else {
             effects.push_back(effect);
         }
@@ -617,7 +608,7 @@ impl Administration {
         };
         let report = |result: mlua::Result<MultiValue>| {
             if let Err(error) = result {
-                eprintln!("Console command callback failed: {error:#}");
+                crate::console::error!("Console command callback failed: {error:#}");
             }
         };
         let result = (|| {
@@ -633,7 +624,7 @@ impl Administration {
         match result {
             Ok(Some(result)) => report(result),
             Ok(None) => {}
-            Err(error) => eprintln!("Could not execute command {name:?}: {error:#}"),
+            Err(error) => crate::console::error!("Could not execute command {name:?}: {error:#}"),
         }
     }
 }
@@ -654,12 +645,6 @@ fn object_id_summary(counts: &ObjectIdCounts) -> String {
         format!("{:.2}", (used as f32 / sent as f32) * 100.0)
     };
     format!("{used}/{sent} object IDs used/sent ({percent} percent)")
-}
-
-pub(super) fn invalid_argument(hash: u32, position: usize) -> Error {
-    Error::runtime(format!(
-        "native {hash:016x}: Argument at index {position} was null."
-    ))
 }
 
 #[cfg(test)]
@@ -684,7 +669,6 @@ mod tests {
             Some(world),
             Rc::default(),
             Rc::default(),
-            false,
         );
         let run = |command| {
             admin.player_output.replace(Some(String::new()));
