@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 UPSTREAM = "https://github.com/citizenfx/fivem.git"
 PIN = "8cbec36a01aedf659430869cddaee6ac1c949d08"
 ARTIFACTS = {

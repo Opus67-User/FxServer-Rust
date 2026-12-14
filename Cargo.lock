@@ -448,10 +448,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "fxserver-rust"
+name = "fxserver-mumble"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "prost",
+ "subtle",
+ "tokio",
+]
+
+[[package]]
+name = "fxserver-rust"
+version = "0.1.0"
+dependencies = [
  "anyhow",
  "axum",
  "base64",
@@ -462,12 +471,12 @@ dependencies = [
  "curl-sys",
  "form_urlencoded",
  "futures-util",
+ "fxserver-mumble",
  "getrandom 0.4.3",
  "hyper-util",
  "lz4_flex",
  "mlua",
  "mlua-sys",
- "prost",
  "rcgen",
  "regress",
  "ring",
@@ -1750,6 +1759,10 @@ dependencies = [
  "thiserror",
  "time",
 ]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
 
 [[package]]
 name = "yasna"

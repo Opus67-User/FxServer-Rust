@@ -9,7 +9,7 @@ import tempfile
 import time
 from itertools import zip_longest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "fixtures"
 CASES = (
     ("rpc_inventory", "rpc_inventory", "RPC_INVENTORY", "drives_rpc_inventory_comparison"),

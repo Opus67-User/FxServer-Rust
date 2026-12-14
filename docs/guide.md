@@ -20,9 +20,12 @@ For a custom profile, TOML paths are relative to the TOML file. Ordinary `exec` 
 
 | Task | Command |
 | --- | --- |
+| Run workspace tests | `cargo xtask test` or `cargo xtask test --release` |
+| Check formatting, Clippy, tests and inventory | `cargo xtask verify` |
+| Build one Windows EXE | [Prepare the bridge](svadhesive.md), then run `cargo xtask package D:\Builds\Preview` |
 | Run the bundled Lua example | `cargo run --locked` |
 | Start a custom profile | `cargo run --release --locked -- server.toml +exec server.cfg` |
-| Verify starter data | `python -B tools/check_server_setup.py server-data` |
+| Verify starter data | `python -B tools/verification/check_server_setup.py server-data` |
 | Connect a trusted local FxDK pipe owner | `fxserver-rust.exe -fxdk SUFFIX` |
 
 The [FxDK pipe](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/fxdk.md) grants console access. Restrict it to the operator. See [compatibility checks](native-compatibility.md) and [benchmarks](benchmarks.md).

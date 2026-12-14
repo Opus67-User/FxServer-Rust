@@ -1,4 +1,43 @@
+use std::collections::HashSet;
+use std::fmt::Write;
+
+fn generate_server_hashes() {
+    println!("cargo:rerun-if-changed=docs/server-native-inventory.csv");
+    let mut rows = include_str!("docs/server-native-inventory.csv").lines();
+    assert_eq!(
+        rows.next(),
+        Some("name,server_hash,aliases,rpc_kind,rpc_client_hash")
+    );
+    let mut names = HashSet::new();
+    let mut hashes = HashSet::new();
+    let mut source = String::from("macro_rules! server_hash {\n");
+    for row in rows {
+        let mut fields = row.split(',');
+        let name = fields.next().unwrap();
+        assert!(
+            name.starts_with(|c: char| c.is_ascii_alphabetic())
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            "invalid server native name in {row}"
+        );
+        let hash = fields
+            .next()
+            .and_then(|field| field.strip_prefix("0x"))
+            .and_then(|value| u32::from_str_radix(value, 16).ok())
+            .unwrap_or_else(|| panic!("invalid server hash for {name}"));
+        assert!(names.insert(name), "duplicate server native {name}");
+        assert!(
+            hashes.insert(hash),
+            "duplicate server hash {hash:#010x} for {name}"
+        );
+        writeln!(source, "    ({name}) => {{ {hash} }};").unwrap();
+    }
+    source.push_str("}\n");
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(output.join("server_hashes.rs"), source).expect("write native server hashes");
+}
+
 fn main() {
+    generate_server_hashes();
     println!("cargo:rerun-if-env-changed=CFX_ESCROW_BRIDGE");
     println!("cargo:rustc-check-cfg=cfg(cfx_escrow_bridge)");
     println!("cargo:rerun-if-env-changed=FXSERVER_BUNDLE");

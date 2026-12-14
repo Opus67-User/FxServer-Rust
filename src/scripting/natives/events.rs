@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-use super::arguments::{c_string, scalar_argument, string_argument};
+use super::arguments::{c_string, convert_string, scalar_argument, string_argument};
 use crate::scripting::{InstructionBudget, messagepack, scheduler};
 
 const TRIGGER: u32 = 0x9131_0870;
@@ -444,14 +444,6 @@ fn trigger_result(allowed: bool) -> Value {
     }
 }
 
-fn text(convert: &Function, value: Value, native: u32, index: usize) -> mlua::Result<LuaString> {
-    convert.call::<Option<LuaString>>(value)?.ok_or_else(|| {
-        Error::runtime(format!(
-            "native {native:016x}: Argument at index {index} was null."
-        ))
-    })
-}
-
 pub(super) fn register(
     lua: &Lua,
     globals: &Table,
@@ -486,7 +478,7 @@ pub(super) fn register(
     let stringify = string_argument(lua)?;
     let owner = Rc::clone(&resource);
     let register_event = lua.create_function(move |lua, name: Value| {
-        let name = text(&stringify, name, REGISTER, 0)?;
+        let name = convert_string(&stringify, name, REGISTER, 0)?;
         bus.register(lua, &owner, c_string(&name.as_bytes()))?;
         Ok(false)
     })?;
@@ -498,8 +490,8 @@ pub(super) fn register(
     globals.raw_set(
         "TriggerEventInternal",
         lua.create_function(move |_, (event, payload, length): (Value, Value, Value)| {
-            let event = text(&stringify, event, TRIGGER, 0)?;
-            let payload = text(&stringify, payload, TRIGGER, 1)?;
+            let event = convert_string(&stringify, event, TRIGGER, 0)?;
+            let payload = convert_string(&stringify, payload, TRIGGER, 1)?;
             let length = length_slot.call::<i32>(length)? as u32 as usize;
             let bytes = payload.as_bytes();
             let data = bytes
@@ -519,7 +511,7 @@ pub(super) fn register(
         "TriggerEvent",
         lua.create_function(move |lua, (event, args): (Value, MultiValue)| {
             let payload = messagepack::pack_for(lua, args)?;
-            let event = text(&stringify, event, TRIGGER, 0)?;
+            let event = convert_string(&stringify, event, TRIGGER, 0)?;
             bus.trigger(c_string(&event.as_bytes()), &payload)
                 .map(trigger_result)
         })?,
@@ -533,9 +525,9 @@ pub(super) fn register(
         "TriggerClientEventInternal",
         lua.create_function(
             move |_, (event, target, payload, length): (Value, Value, Value, Value)| {
-                let name = text(&stringify, event, TRIGGER_CLIENT, 0)?;
-                let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
-                let payload = text(&stringify, payload, TRIGGER_CLIENT, 2)?;
+                let name = convert_string(&stringify, event, TRIGGER_CLIENT, 0)?;
+                let target = convert_string(&stringify, target, TRIGGER_CLIENT, 1)?;
+                let payload = convert_string(&stringify, payload, TRIGGER_CLIENT, 2)?;
                 let length = length_slot.call::<i32>(length)? as u32 as usize;
                 let name = name.as_bytes();
                 let target = target.as_bytes();
@@ -563,8 +555,8 @@ pub(super) fn register(
         "TriggerClientEvent",
         lua.create_function(
             move |lua, (event, target, args): (Value, Value, MultiValue)| {
-                let name = text(&stringify, event, TRIGGER_CLIENT, 0)?;
-                let target = text(&stringify, target, TRIGGER_CLIENT, 1)?;
+                let name = convert_string(&stringify, event, TRIGGER_CLIENT, 0)?;
+                let target = convert_string(&stringify, target, TRIGGER_CLIENT, 1)?;
                 let payload = messagepack::pack_for(lua, args)?;
                 send_client_event(
                     transmit
@@ -589,9 +581,9 @@ pub(super) fn register(
                 crate::console::error!("TRIGGER_LATENT_CLIENT_EVENT_INTERNAL requires setr sv_enableNetEventReassembly true");
                 return Ok(Value::Integer(VOID_RESULT_SENTINEL));
             }
-            let name = text(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
-            let target = text(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
-            let payload = text(&stringify, payload, TRIGGER_LATENT_CLIENT, 2)?;
+            let name = convert_string(&stringify, event, TRIGGER_LATENT_CLIENT, 0)?;
+            let target = convert_string(&stringify, target, TRIGGER_LATENT_CLIENT, 1)?;
+            let payload = convert_string(&stringify, payload, TRIGGER_LATENT_CLIENT, 2)?;
             let length = scalar.call::<i32>(length)? as u32 as usize;
             let bps = scalar.call::<i32>(bps)?;
             let bytes = payload.as_bytes();

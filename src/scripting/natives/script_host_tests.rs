@@ -37,6 +37,32 @@ fn tick(lua: &Lua, name: &str) {
 }
 
 #[test]
+fn build_factory_reports_the_first_missing_string_after_conversion() -> Result<()> {
+    let references = Rc::new(References::default());
+    let lua = resource(&references, "provider", 1)?;
+    lua.load(
+        r#"
+local function missing(id, index)
+    local ok, err = pcall(RegisterResourceBuildTaskFactory, id, nil)
+    local expected = "native 00000000285b43ca: Argument at index " .. index .. " was null."
+    assert(not ok and tostring(err):find(expected, 1, true))
+end
+missing(false, 0)
+missing(0, 0)
+missing("", 1)
+local calls = 0
+missing(setmetatable({}, { __tostring = function()
+    calls = calls + 1
+    return "factory"
+end }), 1)
+assert(calls == 1)
+"#,
+    )
+    .exec()?;
+    Ok(())
+}
+
+#[test]
 fn resumes_exports_across_vms_and_transfers_vectors_and_callbacks() -> Result<()> {
     let references = Rc::new(References::default());
     let provider = resource(&references, "provider", 1)?;

@@ -17,7 +17,7 @@ import threading
 import time
 
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 PATH = "/dynamic.json"
 HTTP_ROUNDS = 7
 LUA_ROUNDS = 9

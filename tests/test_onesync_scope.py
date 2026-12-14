@@ -1,6 +1,6 @@
 import unittest
 
-from tools.onesync_scope import parse_trace, summarize
+from tools.onesync.onesync_scope import parse_trace, summarize
 
 
 def trace():
