@@ -1,6 +1,92 @@
 use super::*;
 
 #[test]
+fn reused_vehicle_id_does_not_restore_a_deleted_seat_on_partial_player_sync() {
+    let world = ScriptWorld::default();
+    let mut sync = Replication::default();
+    sync.set_script_world(world.clone());
+    near_player(&mut sync, &world, 20, 2);
+    set_position(
+        &mut sync.entities.get_mut(&2).unwrap().tree,
+        28,
+        29,
+        513,
+        true,
+    );
+    sync.add_peer(10);
+    let spawn = |sync: &mut Replication, uniqifier| {
+        let mut car = automobile(11, 0x1234, 5, 0);
+        if let ClientClone::Create { uniqifier: id, .. } = &mut car {
+            *id = uniqifier;
+        }
+        sync.handle(10, ClientPacket::Clones(vec![car]), |_| true)
+            .unwrap();
+        let vehicle = world.entity_for_object(11).unwrap();
+        assert!(world.resolve_creation(vehicle.handle, true));
+    };
+    spawn(&mut sync, 14);
+    let mut seat = BitOutput::default();
+    seat.write(30, 1);
+    seat.write(13, 11);
+    seat.write(1, 1);
+    seat.write(5, 1);
+    seat.write(12, 0xabc);
+    let mut tree = SyncTree::empty(&PLAYER_TREE);
+    tree.nodes[4] = Some(NodeData {
+        bits: seat.bytes,
+        len: seat.offset,
+    });
+    let mut payload = BitOutput::default();
+    payload.write(1, 0);
+    emit_client_update(tree.schema, &mut payload, &tree.nodes, false);
+    let update = |sync: &mut Replication, payload| {
+        sync.handle(
+            20,
+            ClientPacket::Clones(vec![ClientClone::Sync {
+                object_id: 2,
+                uniqifier: 14,
+                payload,
+            }]),
+            |_| true,
+        )
+        .unwrap();
+    };
+    update(&mut sync, payload.bytes.clone());
+    assert_eq!(sync.player_vehicle(20), Some(11));
+    let old = world.entity_for_object(11).unwrap();
+    assert_eq!(world.seat_ped(old, 1, false), world.player_ped(20));
+    sync.handle(
+        10,
+        ClientPacket::Clones(vec![ClientClone::Remove {
+            object_id: 11,
+            uniqifier: 14,
+        }]),
+        |_| true,
+    )
+    .unwrap();
+    let focus = world.player_focus_position(20).unwrap();
+    assert_eq!(focus[0], 54.0);
+    spawn(&mut sync, 15);
+    assert_eq!(world.player_focus_position(20), Some(focus));
+    assert_eq!(sync.player_vehicle(20), None);
+    let ped = &sync.entities[&2];
+    assert_eq!(ped.node_revisions.as_ref().unwrap()[4], ped.revision);
+    let mut state = ped.tree.nodes[4].as_ref().unwrap().reader();
+    assert_eq!(state.read(30), Some(0));
+    assert_eq!(state.read(12), Some(0xabc));
+    update(&mut sync, client_update(3));
+    let replacement = world.entity_for_object(11).unwrap();
+    assert_eq!(world.seat_ped(replacement, 1, false), None);
+    assert_eq!(
+        world.ped_vehicle(world.entity_for_object(2).unwrap(), false),
+        None
+    );
+    update(&mut sync, payload.bytes);
+    assert_eq!(sync.player_vehicle(20), Some(11));
+    assert_eq!(world.seat_ped(replacement, 1, false), world.player_ped(20));
+}
+
+#[test]
 fn only_the_owner_can_create_update_and_remove_a_player() {
     let mut sync = Replication::default();
     sync.add_peer(10);

@@ -991,6 +991,33 @@ assert(not pcall(Citizen.PointerValueIntInitialized, 1.25))
     }
 
     #[test]
+    fn matches_stock_alias_pointer_arguments_and_errors() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let name = "native_bridge_aliases";
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        let fixture = directory.path().join(name);
+        fs::create_dir(&fixture)?;
+        for file in ["fxmanifest.lua", "probe.lua"] {
+            fs::copy(source.join(file), fixture.join(file))?;
+        }
+        let mut config = ServerConfig::default();
+        config.start_resources.push(name.into());
+        let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+        let resources = runtime.lifecycle.resources.borrow();
+        let probe = resources.first().context("alias probe did not start")?;
+        let lua = probe.test_lua();
+        if let Some(deadline) = crate::scripting::scheduler::next_deadline(lua) {
+            crate::scripting::scheduler::tick(lua, name, deadline);
+        }
+        let records = lua.globals().get::<Vec<String>>("alias_records")?;
+        let stock = include_str!("../../../tests/fixtures/native_bridge_aliases/stock-38781.txt");
+        assert_eq!(records, stock.lines().collect::<Vec<_>>());
+        Ok(())
+    }
+
+    #[test]
     fn invokes_entity_hashes_in_a_resource_with_native_dependencies() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
@@ -1023,6 +1050,9 @@ assert(not pcall(Citizen.PointerValueIntInitialized, 1.25))
             .cloned()
             .context("entity hash probe did not start")?;
         let lua = resource.test_lua();
+        let records = lua.globals().get::<Vec<String>>("entity_records")?;
+        let stock = include_str!("../../../tests/fixtures/native_bridge_entities/stock-38781.txt");
+        assert_eq!(records, stock.lines().collect::<Vec<_>>());
         lua.load(
             r#"
 local car, object = verify_hash_entities()

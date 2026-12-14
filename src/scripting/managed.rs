@@ -12,8 +12,9 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
+use super::natives::convars::{parse_float, parse_integer};
 use super::{MAX_SOURCE_BYTES, ScriptResources, StartupScripts, resolve_file};
-use crate::config::ManagedConfig;
+use crate::config::{ManagedConfig, SharedStartupState, StartupState, private_convar};
 
 pub(super) fn digest(image: &[u8]) -> String {
     use std::fmt::Write;
@@ -81,6 +82,7 @@ pub(super) fn start(
     name: &str,
     scripts: &mut StartupScripts<'_>,
     resources: &ScriptResources,
+    state: &SharedStartupState,
 ) -> Result<Option<Host>> {
     let definition = scripts.definition;
     let mut selected = None;
@@ -131,7 +133,7 @@ pub(super) fn start(
         return Ok(None);
     };
     let dependencies = dependency_directory(config, name, &definition.root)?;
-    let (host, log) = Host::launch(&config.host, image, name, dependencies)?;
+    let (host, log) = Host::launch(&config.host, image, name, dependencies, state)?;
     for line in log.lines() {
         crate::console::managed(name, line);
     }
@@ -156,12 +158,38 @@ struct Reply {
     events: String,
 }
 
+fn convar(state: &SharedStartupState, owner: &str, query: &str) -> Result<Option<Vec<u8>>> {
+    let (kind, encoded) = query
+        .split_once(' ')
+        .context("invalid managed convar request")?;
+    let name = STANDARD.decode(encoded)?;
+    let name = std::str::from_utf8(&name)?
+        .split('\0')
+        .next()
+        .unwrap_or_default();
+    if private_convar(name) {
+        return Ok(None);
+    }
+    let state = StartupState::read(state);
+    let Some(value) = state.script_convar(owner, name.as_bytes()) else {
+        return Ok(None);
+    };
+    let value = value.split(|&byte| byte == 0).next().unwrap_or_default();
+    Ok(match kind {
+        "s" => Some(value.to_vec()),
+        "i" => parse_integer(value).map(|v| v.to_le_bytes().to_vec()),
+        "f" => parse_float(value).map(|v| v.to_le_bytes().to_vec()),
+        _ => anyhow::bail!("invalid managed convar type"),
+    })
+}
+
 impl Host {
     pub(super) fn launch(
         executable: &Path,
         image: Vec<u8>,
         name: &str,
         dependencies: Option<tempfile::TempDir>,
+        state: &SharedStartupState,
     ) -> Result<(Self, String)> {
         ensure!(executable.is_absolute(), "managed host must be absolute");
         let mut command = Command::new(executable);
@@ -201,6 +229,8 @@ impl Host {
         let mut input = host.child.stdin.take().context("missing managed input")?;
         let mut output =
             BufReader::new(host.child.stdout.take().context("missing managed output")?);
+        let state = state.clone();
+        let owner = name.to_owned();
         thread::Builder::new().spawn(move || {
             let mut exchange = || -> Result<()> {
                 input.write_all(&(image.len() as u32).to_le_bytes())?;
@@ -210,6 +240,15 @@ impl Host {
                     output.by_ref().take(98304).read_line(&mut reply)?;
                     ensure!(reply.ends_with('\n'), "missing or oversized managed reply");
                     let reply = reply.trim_end_matches(['\r', '\n']);
+                    if let Some(query) = reply.strip_prefix("CONVAR ") {
+                        if let Some(bytes) = convar(&state, &owner, query)? {
+                            input.write_all(&i32::try_from(bytes.len())?.to_le_bytes())?;
+                            input.write_all(&bytes)?;
+                        } else {
+                            input.write_all(&(-1i32).to_le_bytes())?;
+                        }
+                        continue;
+                    }
                     let (status, encoded) =
                         reply.split_once(' ').context("invalid managed reply")?;
                     ensure!(
@@ -341,4 +380,23 @@ impl Drop for Host {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn managed_convar_reads_apply_owner_permissions_and_private_names() -> Result<()> {
+    use crate::config::ServerConfig;
+
+    let state = StartupState::new(&ServerConfig::default());
+    {
+        let mut settings = StartupState::write(&state);
+        settings.set_convar(b"vmenu_label", b"allowed\0ignored");
+        settings.grant_convar_read("demo", b"vmenu_label");
+        settings.set_convar(b"rcon_password", b"fixture");
+        assert!(settings.convar(b"rcon_password").is_some());
+    }
+    let read = |owner, key| convar(&state, owner, &format!("s {}", STANDARD.encode(key)));
+    assert_eq!(read("demo", "VMENU_label")?, Some(b"allowed".to_vec()));
+    assert_eq!(read("peer", "VMENU_label")?, None);
+    assert_eq!(read("demo", "RCON_PASSWORD\0suffix")?, None);
+    Ok(())
 }

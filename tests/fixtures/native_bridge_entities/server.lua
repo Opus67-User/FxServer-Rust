@@ -1,4 +1,5 @@
 local invoke = Citizen.InvokeNative
+entity_records = {}
 local integer = Citizen.ResultAsInteger()
 local function record(name, ...)
     local result = table.pack(...)
@@ -7,6 +8,7 @@ local function record(name, ...)
         local value = result[i]
         text = text .. '|' .. (math.type(value) or type(value)) .. '=' .. tostring(value)
     end
+    entity_records[#entity_records + 1] = text
     print(text)
 end
 

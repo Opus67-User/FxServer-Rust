@@ -1,7 +1,7 @@
 use super::{
     BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, PLAYER_TYPE, Population, PreviousOwner,
     Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS, ScriptWorld, StreamScope,
-    SyncTree, TRAIN_TYPE, Visibility, control,
+    SyncTree, TRAIN_TYPE, Visibility, codec, control, is_vehicle, ped_state,
 };
 
 impl Replication {
@@ -206,6 +206,28 @@ impl Replication {
         };
         if entity.server_slot {
             self.retired_server_ids.insert(object_id);
+        }
+        if is_vehicle(entity.entity_type) {
+            for ped in self.entities.values_mut() {
+                let index = match ped.entity_type {
+                    PLAYER_TYPE => 4,
+                    6 => 5,
+                    _ => continue,
+                };
+                let node = &mut ped.tree.nodes[index];
+                let width = codec::id_width(ped.tree.extended_ids);
+                if let Some(detached) = node
+                    .as_ref()
+                    .and_then(|state| ped_state::detach_vehicle(state, width, object_id))
+                {
+                    *node = Some(detached);
+                    ped.tree.player_sync.vehicle = None;
+                    ped.revision += 1;
+                    if let Some(nodes) = &mut ped.node_revisions {
+                        nodes[index] = ped.revision;
+                    }
+                }
+            }
         }
         if let Some(owner) = self.players.get_mut(&entity.owner) {
             owner.owned.remove(&object_id);

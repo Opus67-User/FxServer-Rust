@@ -29,7 +29,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 ## Deferred comparisons
 
 - [ ] Check signed character admission with two players across ESX, QBCore, Qbox and ox. Verify pma-voice with its client scripts.
-- [ ] Extend the [16-peer event comparison](docs/native-compatibility.md#network-event-delivery) to sustained load and larger populations. Check late joins with multiple eligible owners.
+- [ ] Check late joins with multiple eligible owners in a populated OneSync world. Extend the [128-peer event comparison](docs/native-compatibility.md#network-event-delivery) to mixed replication and script traffic during disconnects.
 - [ ] Complete the stock comparison suite using equivalent settings, resources and client scenarios.
 
 ## Missing Lua natives

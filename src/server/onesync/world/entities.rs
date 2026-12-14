@@ -262,6 +262,9 @@ impl ScriptWorld {
                     if ped.last_vehicle == Some(object_id) {
                         ped.last_vehicle = None;
                     }
+                    if ped.player_sync.vehicle == Some(object_id) {
+                        ped.player_sync.vehicle = None;
+                    }
                 }
             }
             world.handles.remove(&entity.handle);

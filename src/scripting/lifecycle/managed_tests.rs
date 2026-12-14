@@ -92,8 +92,9 @@ fn managed_resource_lifecycle() -> Result<()> {
         )?;
         ServerConfig::load(&config_path)
     };
+    let state = crate::config::StartupState::new(&ServerConfig::default());
     let (probe, log) =
-        crate::scripting::managed::Host::launch(&host, fs::read(&dll)?, "demo", None)?;
+        crate::scripting::managed::Host::launch(&host, fs::read(&dll)?, "demo", None, &state)?;
     assert_eq!(log, "managed-start\n");
     drop(probe);
     let tick = resource.join("TickProbe.net.dll");
@@ -103,7 +104,7 @@ fn managed_resource_lifecycle() -> Result<()> {
         Some(&reference),
     )?;
     let (mut probe, log) =
-        crate::scripting::managed::Host::launch(&host, fs::read(&tick)?, "demo", None)?;
+        crate::scripting::managed::Host::launch(&host, fs::read(&tick)?, "demo", None, &state)?;
     assert_eq!(log, "MANAGED|start\n");
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut output = String::new();
@@ -124,8 +125,24 @@ fn managed_resource_lifecycle() -> Result<()> {
         &attributes,
         Some(&reference),
     )?;
-    let (mut probe, mut output) =
-        crate::scripting::managed::Host::launch(&host, fs::read(&attributes)?, "demo", None)?;
+    {
+        let mut settings = crate::config::StartupState::write(&state);
+        settings.set_convar(b"vmenu_label", b"alpha\0tail");
+        settings.set_convar(b"vmenu_enabled", b"True");
+        settings.set_convar(b"vmenu_count", b"42 items");
+        settings.set_convar(b"vmenu_scale", b"2.5");
+        settings.set_convar(b"vmenu_hidden", b"unavailable");
+        settings.grant_convar_read("peer", b"vmenu_hidden");
+        settings.set_convar(b"vmenu_binary", b"\xff");
+    }
+    let (mut probe, mut output) = crate::scripting::managed::Host::launch(
+        &host,
+        fs::read(&attributes)?,
+        "demo",
+        None,
+        &state,
+    )?;
+    crate::config::StartupState::write(&state).set_convar(b"vmenu_label", b"beta");
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline && probe.deadline().is_some() {
         if let Some(log) = probe.tick()? {
