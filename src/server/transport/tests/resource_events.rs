@@ -1,6 +1,65 @@
 use super::*;
 
 #[tokio::test]
+async fn player_rpc_does_not_follow_a_reused_legacy_id() -> Result<()> {
+    use crate::server::script_events::{IncomingEvent, PlayerRpcOperation, ServerEvent};
+
+    let local = Ipv4Addr::LOCALHOST;
+    let socket = UdpSocket::bind((local, 0)).await?;
+    let address = socket.local_addr()?;
+    let sessions = Sessions::new(1);
+    let (incoming, mut events) = mpsc::channel(8);
+    let (send, outgoing) = mpsc::channel(8);
+    let task = tokio::spawn(
+        Transport::new(sessions.clone())
+            .with_script_events(Some(GameEvents {
+                incoming,
+                outgoing,
+                state: StartupState::new(&crate::config::ServerConfig::default()),
+            }))
+            .run(socket, Discovery::new("RPC", "", "", "1".into(), 0)),
+    );
+    let sessions = &sessions;
+    let join = |guid| async move {
+        let token = sessions
+            .admit(local.into(), guid, format!("Guest {guid}"))
+            .unwrap();
+        let (mut client, peer) = connect_client(address, &token, guid).await;
+        next_kind(&mut client, HANDSHAKE).await;
+        (client, peer, sessions.connected_snapshot(1).unwrap())
+    };
+    let (mut first, peer, retired) = join(42).await;
+    first
+        .peer_mut(peer)
+        .send(GAME_CHANNEL, &message("msgIQuit", &[]))?;
+    first.flush();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, IncomingEvent::PlayerDropped(_)) {
+                return;
+            }
+        }
+    })
+    .await?;
+    assert_eq!(retired.id(), None);
+    let (mut replacement, _, current) = join(43).await;
+    for (target, resource) in [(retired, 11), (current, 22)] {
+        send.send(ServerEvent::PlayerRpc {
+            target,
+            resource,
+            operation: PlayerRpcOperation::Invincible(1),
+        })
+        .await
+        .expect("running transport");
+    }
+    let (_, packet) = next_kind(&mut replacement, packet_type("msgRpcNative")).await;
+    let (_, payload) = read_message(packet.data()).unwrap();
+    assert_eq!(payload, PlayerRpcOperation::Invincible(1).encode(22, 1));
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn disconnects_only_the_peer_exceeding_the_resource_event_byte_burst() {
     let local = Ipv4Addr::LOCALHOST;
     let server = UdpSocket::bind((local, 0)).await.unwrap();

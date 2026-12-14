@@ -1,7 +1,7 @@
 use super::{
     BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, PLAYER_TYPE, Population, PreviousOwner,
-    Recipient, Replication, Reverse, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS, ScriptWorld,
-    StreamScope, SyncTree, TRAIN_TYPE, Visibility, control,
+    Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS, ScriptWorld, StreamScope,
+    SyncTree, TRAIN_TYPE, Visibility, control,
 };
 
 impl Replication {
@@ -65,8 +65,17 @@ impl Replication {
         position: Option<[f32; 3]>,
         candidates: impl Iterator<Item = Recipient>,
     ) -> Option<u16> {
-        let mut candidates: Vec<_> = candidates.collect();
-        candidates.sort_unstable_by_key(|peer| Reverse(self.players[&peer.id].slot));
+        let mut highest: [Option<(u16, Recipient)>; 5] = [None; 5];
+        for peer in candidates {
+            let slot = self.players[&peer.id].slot;
+            if let Some(index) = highest
+                .iter()
+                .position(|entry| entry.is_none_or(|(current, _)| current < slot))
+            {
+                highest[index..].rotate_right(1);
+                highest[index] = Some((slot, peer));
+            }
+        }
         let distance = |recipient: &Recipient| {
             position
                 .filter(|point| point[0] != 0.0)
@@ -79,9 +88,10 @@ impl Replication {
                         .sum()
                 })
         };
-        candidates
+        highest
             .into_iter()
-            .take(5)
+            .flatten()
+            .map(|(_, peer)| peer)
             .min_by(|left, right| distance(left).total_cmp(&distance(right)))
             .map(|peer| peer.id)
     }
@@ -225,13 +235,23 @@ impl Replication {
         self.process_world_with_population(now, None);
     }
 
-    pub(in crate::server::onesync) fn process_world_with_population(
+    #[cfg(test)]
+    pub(super) fn process_world_with_population(
         &mut self,
         now: u64,
         population: Option<&Population>,
     ) -> Vec<(u16, u16, u16)> {
+        self.process_tick(now, population, &mut BTreeSet::new())
+    }
+
+    pub(in crate::server::onesync) fn process_tick(
+        &mut self,
+        now: u64,
+        population: Option<&Population>,
+        occupied: &mut BTreeSet<u16>,
+    ) -> Vec<(u16, u16, u16)> {
         let Some(world) = self.script_world.clone() else {
-            return self.update_ownership(now, population);
+            return self.update_ownership(now, population, occupied);
         };
         for spawn in world.take_server_spawns() {
             let id = spawn.object_id;
@@ -273,7 +293,7 @@ impl Replication {
             world.release_server_slot(id);
         }
         let mut transfers = self.reassign_trains_outside_owner_bucket();
-        transfers.extend(self.update_ownership(now, population));
+        transfers.extend(self.update_ownership(now, population, occupied));
         transfers
     }
 
@@ -372,15 +392,16 @@ impl Replication {
         &mut self,
         now: u64,
         population: Option<&Population>,
+        occupied: &mut BTreeSet<u16>,
     ) -> Vec<(u16, u16, u16)> {
+        *occupied = self.occupied_vehicles();
         let world = self.script_world.as_ref().map(ScriptWorld::read);
-        let occupied = self.occupied_vehicles();
         let scope = StreamScope {
             big: self.big,
             settings: self.settings,
             world: world.as_deref(),
             population,
-            occupied: &occupied,
+            occupied,
         };
         let peers: BTreeMap<_, _> = self
             .players

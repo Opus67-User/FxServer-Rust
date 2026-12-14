@@ -129,12 +129,17 @@ pub(crate) struct Metrics(Arc<Mutex<Samples>>);
 
 #[derive(Default)]
 struct Samples {
-    ticks: [Histogram; LOOPS.len()],
-    resources: BTreeMap<String, Histogram>,
+    counters: Counters,
     peers: HashMap<IpAddr, Rate>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
+struct Counters {
+    ticks: [Histogram; LOOPS.len()],
+    resources: BTreeMap<String, Histogram>,
+}
+
+#[derive(Clone, Default)]
 struct Histogram {
     bins: [u64; BUCKETS.len()],
     count: u64,
@@ -208,7 +213,9 @@ impl Samples {
             false
         }
     }
+}
 
+impl Counters {
     fn format(&self) -> String {
         let mut text =
             String::from("# HELP tickTime Time spent on server ticks\n# TYPE tickTime histogram\n");
@@ -235,22 +242,25 @@ impl Metrics {
     }
 
     pub(crate) fn observe_loop(&self, loop_name: Loop, duration: Duration) {
-        self.lock().ticks[loop_name as usize].observe(duration);
+        self.lock().counters.ticks[loop_name as usize].observe(duration);
     }
 
     pub(crate) fn observe_resource(&self, resource: &str, duration: Duration) {
         let mut samples = self.lock();
-        if let Some(histogram) = samples.resources.get_mut(resource) {
+        if let Some(histogram) = samples.counters.resources.get_mut(resource) {
             histogram.observe(duration);
         } else {
             let mut histogram = Histogram::default();
             histogram.observe(duration);
-            samples.resources.insert(resource.to_owned(), histogram);
+            samples
+                .counters
+                .resources
+                .insert(resource.to_owned(), histogram);
         }
     }
 
     pub(crate) fn remove_resource(&self, name: &str) {
-        self.lock().resources.remove(name);
+        self.lock().counters.resources.remove(name);
     }
 }
 
@@ -276,12 +286,49 @@ pub(crate) fn serve(
     {
         return (StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded.").into_response();
     }
-    ([(header::CONTENT_TYPE, "text/plain")], samples.format()).into_response()
+    let snapshot = samples.counters.clone();
+    drop(samples);
+    ([(header::CONTENT_TYPE, "text/plain")], snapshot.format()).into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "release performance probe"]
+    fn p2_profile_metrics() {
+        let state = StartupState::new(&crate::config::ServerConfig::default());
+        let metrics = StartupState::read(&state).metrics.clone();
+        for i in 0..384 {
+            metrics.observe_resource(&format!("resource_{i}"), Duration::from_micros(450));
+        }
+        let addr = IpAddr::from([127, 0, 0, 1]);
+        let mut waits = Vec::new();
+        std::thread::scope(|scope| {
+            let (request, work) = std::sync::mpsc::sync_channel(0);
+            let (ack, started) = std::sync::mpsc::sync_channel(0);
+            scope.spawn(move || {
+                for () in work {
+                    ack.send(()).unwrap();
+                    let response = serve(&state, addr, addr, &HeaderMap::new());
+                    assert_eq!(response.status(), StatusCode::OK);
+                }
+            });
+            for _ in 0..65 {
+                request.send(()).unwrap();
+                started.recv().unwrap();
+                let ready = Instant::now() + Duration::from_micros(100);
+                while Instant::now() < ready {
+                    std::hint::spin_loop();
+                }
+                let start = Instant::now();
+                metrics.observe_loop(Loop::Sync, Duration::from_millis(1));
+                waits.push(start.elapsed().as_nanos() as u64);
+            }
+        });
+        crate::performance::report("scrape_tick", waits, 65);
+    }
 
     #[test]
     fn public_rate_is_per_peer_and_refills() {

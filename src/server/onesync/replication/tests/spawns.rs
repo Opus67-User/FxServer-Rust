@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn deletion_during_frame_delivery_is_applied_before_the_next_tick() {
+    let world = ScriptWorld::default();
+    let mut sync = Replication::default();
+    sync.set_script_world(world.clone());
+    near_player(&mut sync, &world, 10, 1);
+    let handle = world
+        .spawn(
+            0xeb70965f,
+            SpawnKind::Automobile,
+            [0., -3.25, 30., 60.],
+            0x1234,
+        )
+        .unwrap();
+    let id = world.entity_for_handle(handle).unwrap().object_id;
+    sync.process_world(50);
+    let serial = sync.entities[&id].uniqifier;
+    sync.frame(10, 50).unwrap();
+    assert!(sync.players[&10].visible.contains_key(&id));
+    let ready = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            ready.wait();
+            world.request_entity_deletion(handle);
+        });
+        ready.wait();
+        sync.frame(10, 100);
+    });
+    sync.process_world(150);
+    assert!(!sync.entities.contains_key(&id));
+    assert!(world.entity_for_handle(handle).is_none());
+    assert!(
+        sync.players[&10]
+            .pending_removals
+            .contains_key(&(id, serial))
+    );
+    sync.frame(10, 150).unwrap();
+    assert!(!sync.players[&10].visible.contains_key(&id));
+}
+
+#[test]
 fn server_owned_clone_joins_a_bucket_migrates_and_retires_its_id() {
     let world = ScriptWorld::default();
     let mut sync = Replication::default();

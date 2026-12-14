@@ -326,6 +326,7 @@ fn rotates_pending_tokens_and_expires_unused_capacity() {
     {
         let mut entries = sessions.live_entries();
         entries.slots[1].as_mut().unwrap().expires = Instant::now();
+        entries.track_expiry(Instant::now());
     }
 
     assert!(!sessions.authorizes_http(ip, &expired));
@@ -337,7 +338,31 @@ fn rotates_pending_tokens_and_expires_unused_capacity() {
     {
         let mut entries = sessions.live_entries();
         entries.slots[0].as_mut().unwrap().expires = Instant::now();
+        entries.track_expiry(Instant::now());
     }
     assert!(!sessions.touch(peer, 1));
     assert!(sessions.connected_players().is_empty());
+}
+
+#[test]
+fn earlier_connected_expiry_is_recomputed_after_extension_and_slot_reuse() {
+    let sessions = Sessions::new(2);
+    let peer = SocketAddr::from(([127, 0, 0, 1], 30121));
+    let first = sessions.admit(peer.ip(), 1, "first".into()).unwrap();
+    let second = sessions.admit(peer.ip(), 2, "other".into()).unwrap();
+    let (id, _) = sessions.connect(peer, "1", &first).unwrap();
+    let mut registry = sessions.live_entries();
+    let first_expiry = registry.slots[0].as_ref().unwrap().expires;
+    assert_eq!(registry.next_expiry, Some(first_expiry));
+    let later = first_expiry + Duration::from_secs(2);
+    registry.slots[0].as_mut().unwrap().expires = later;
+    registry.expire(first_expiry);
+    assert_eq!(registry.next_expiry, Some(later));
+    registry.expire(later);
+    assert!(!registry.by_id.contains_key(&id));
+    drop(registry);
+    assert!(sessions.authorizes_http(peer.ip(), &second));
+    let third = sessions.admit(peer.ip(), 3, "new".into()).unwrap();
+    assert!(sessions.connect(peer, "3", &third).is_some());
+    assert!(!sessions.authorizes_http(peer.ip(), &first));
 }

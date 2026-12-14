@@ -3,8 +3,8 @@ mod routing;
 mod udp;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::IpAddr,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -27,6 +27,7 @@ pub(crate) struct Voice(Arc<Mutex<State>>);
 struct State {
     channels: BTreeMap<u32, Channel>,
     players: BTreeMap<u16, Member>,
+    udp_routes: HashMap<SocketAddr, u16>,
     next_channel: u32,
     next_session: u32,
 }
@@ -341,7 +342,9 @@ impl Lease {
             return;
         };
         if sender.session == self.session && sender.media.allow_audio(data.len()) {
-            sender.media.use_tunnel();
+            if let Some(remote) = sender.media.take_route() {
+                state.udp_routes.remove(&remote);
+            }
             state.audio(self.player, self.session, data);
         }
     }
@@ -378,7 +381,10 @@ impl State {
     }
 
     fn remove(&mut self, player: u16) {
-        if let Some(member) = self.players.remove(&player) {
+        if let Some(mut member) = self.players.remove(&player) {
+            if let Some(remote) = member.media.take_route() {
+                self.udp_routes.remove(&remote);
+            }
             member.closing.send_replace(true);
             for other in self.players.values_mut() {
                 for target in other.targets.values_mut() {
@@ -449,5 +455,44 @@ fn invalid_player() -> Reject {
     Reject {
         kind: 2,
         reason: "Voice requires a matching admitted game player".into(),
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "release performance probe"]
+async fn p2_profile_bound_udp() {
+    use super::sessions::Sessions;
+    use tokio::net::UdpSocket;
+
+    let voice = Voice::default();
+    let sessions = Sessions::new(64);
+    let sockets: Arc<[UdpSocket]> = Arc::new([UdpSocket::bind("127.0.0.1:0").await.unwrap()]);
+    let mut connections = Vec::new();
+    for n in 1..=64 {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 40000 + n));
+        let name = format!("Player {n}");
+        let token = sessions.admit(addr.ip(), n.into(), name.clone()).unwrap();
+        let (id, _) = sessions.connect(addr, &n.to_string(), &token).unwrap();
+        let member = voice
+            .connect(sessions.connected_snapshot(id).unwrap(), name, addr.ip())
+            .unwrap();
+        let setup = CryptSetup::decode(&member.welcome[0][6..]).unwrap();
+        let mut client = crypt::Crypt::new(
+            setup.key.try_into().unwrap(),
+            setup.client_nonce.try_into().unwrap(),
+            setup.server_nonce.try_into().unwrap(),
+        );
+        assert!(voice.datagram(&sockets, 0, addr, &client.seal(&[0; 16])));
+        connections.push((addr, member, client));
+    }
+    crate::performance::measure("udp_routes", 101, |_| {
+        for (addr, _, client) in &mut connections {
+            assert!(voice.datagram(&sockets, 0, *addr, &client.seal(&[0; 16])));
+        }
+        connections.last().unwrap().1.lease.received_udp().into()
+    });
+    for (_, member, _) in connections {
+        assert_eq!(member.lease.received_udp(), 105);
     }
 }
