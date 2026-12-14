@@ -18,7 +18,8 @@ from startup_stream_benchmark import listening, request
 from timer_benchmark import process_cycles
 
 
-CASES = ("empty", "idle", "registry", "events", "cancel", "glob", "source", "config", "archive", "pack")
+CASES = ("empty", "idle", "registry", "events", "cancel", "glob", "shared_glob", "source", "config", "archive", "pack")
+PATTERNS = {"glob": "tree/**/*.lua", "shared_glob": "tree/**/*", "source": "tree/*.lua"}
 MANIFEST = "fx_version 'cerulean'\ngame 'gta5'\n"
 SCRIPTS = {
     "registry": """
@@ -72,11 +73,11 @@ def fixture(root, case):
         extra = "server_script 'run.lua'\n"
         (probe / "run.lua").write_text("CreateThread(function() Wait(100)\nfor batch=1,8 do\n"
                                       + SCRIPTS[case] + "\nWait(0) end print('AUDIT_OK') end)")
-    if case in ("glob", "source"):
-        pattern = "tree/**/*.lua" if case == "glob" else "tree/*.lua"
+    if case in PATTERNS:
+        pattern = PATTERNS[case]
         extra = f"server_only 'yes'\nserver_script '{pattern}'\nserver_script 'verify.lua'\n"
         for i in range(128):
-            name = f"g{i//8}/d{i}/a.lua" if case == "glob" else f"{i:03}.lua"
+            name = f"g{i//8}/d{i}/a.lua" if case != "source" else f"{i:03}.lua"
             path = probe / "tree" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("total=(total or 0)+1\n" + (" " * 65536 if case == "source" else ""))
@@ -124,7 +125,7 @@ def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovere
                                 stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
         connection = None
         try:
-            port, count = pool.submit(listening, proc, case in ("source", "glob")).result(timeout=60)
+            port, count = pool.submit(listening, proc, case in PATTERNS).result(timeout=60)
             if discovered is None:
                 discovered = 512 if case == "registry" else len(names)
             assert count == discovered, (count, discovered)
@@ -168,6 +169,25 @@ def samples(proc):
     raise RuntimeError("Incomplete samples")
 
 
+def parallel_download(port, headers, hashes):
+    names = sorted(hashes)[:4]
+
+    def fetch(name):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        try:
+            return request(conn, "GET", "/files/probe000/" + name, headers=headers)
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(4) as pool:
+        start = time.perf_counter()
+        bodies = list(pool.map(fetch, names))
+        elapsed = (time.perf_counter() - start) * 1000
+    for name, body in zip(names, bodies):
+        assert len(body) == 16 * 1024 * 1024 and hashlib.sha1(body).hexdigest() == hashes[name]
+    return elapsed
+
+
 def measure(binary, root, names, hashes, case):
     with running(binary, root, names, case) as (proc, conn, pool, row):
         if case in SCRIPTS:
@@ -201,6 +221,8 @@ def measure(binary, root, names, hashes, case):
                     assert hashlib.sha1(body).hexdigest() == digest
                 if case == "archive":
                     row["sha1"] = files["resource.rpf"]
+                if case == "pack":
+                    row["parallel_ms"] = parallel_download(conn.port, headers, hashes)
         return row
 
 
