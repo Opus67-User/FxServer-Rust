@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use parser::{license_arguments, parse_command, split_commands, tokenize};
 
-use crate::resources::ResourceCatalog;
+use crate::resources::{ResourceCatalog, StartupCatalog};
 
 use super::{
     ConvarMode, MAX_CLIENTS, PlayersToken, ServerConfig, SharedStartupState, StartupState,
@@ -273,7 +273,7 @@ pub(super) fn configure_with_license(
         }
     }
 
-    let files = load_files(config, root, &commands)?;
+    let (files, catalog) = load_files(config, root, &commands)?;
     let mut replay = Vec::new();
     let mut remaining = MAX_COMMANDS;
     expand(
@@ -341,7 +341,9 @@ pub(super) fn configure_with_license(
             .or_insert_with(|| super::OXMYSQL_HASH.into());
     }
     config.startup_commands = replay;
-    config.validate().context("invalid startup configuration")
+    config.validate().context("invalid startup configuration")?;
+    config.startup_catalog = catalog;
+    Ok(())
 }
 
 fn early_pass(
@@ -438,7 +440,11 @@ pub(crate) fn private_convar(name: &str) -> bool {
         .any(|entry| entry.eq_ignore_ascii_case(name))
 }
 
-fn load_files(config: &ServerConfig, root: &Path, commands: &[Command]) -> Result<Files> {
+fn load_files(
+    config: &ServerConfig,
+    root: &Path,
+    commands: &[Command],
+) -> Result<(Files, Option<Box<StartupCatalog>>)> {
     fn exec_names(commands: &[Command]) -> impl Iterator<Item = &String> {
         commands.iter().filter_map(|command| match command {
             Command::Exec(name) => Some(name),
@@ -459,15 +465,20 @@ fn load_files(config: &ServerConfig, root: &Path, commands: &[Command]) -> Resul
             "too many startup configuration files"
         );
         if name.starts_with('@') && catalog.is_none() {
-            catalog = Some(ResourceCatalog::from_config(config)?);
+            catalog = Some(Box::new(StartupCatalog::discover(config)?));
         }
-        let file = load_file(root, catalog.as_ref(), &name, &mut bytes_remaining)?;
+        let file = load_file(
+            root,
+            catalog.as_ref().map(|startup| &startup.catalog),
+            &name,
+            &mut bytes_remaining,
+        )?;
         if let Some(file) = &file {
             pending.extend(exec_names(&file.commands).cloned());
         }
         files.insert(name, file);
     }
-    Ok(files)
+    Ok((files, catalog))
 }
 
 fn load_file(

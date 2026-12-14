@@ -627,7 +627,10 @@ fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
 
 fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
     let source = read_source(path, "Lua", MAX_SOURCE_BYTES)?;
+    exec_source(lua, path, reference, source)
+}
 
+fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>) -> Result<()> {
     let chunk_name = match reference {
         Some(reference) => format!("@{reference}"),
         None => format!("@{}", path.display()),
