@@ -1,5 +1,47 @@
 # Benchmarks
 
+## Fresh TCP connections
+
+Windows 11 x64, i7-13700H, release builds [b534de9a](https://github.com/Pandatean/FxServer-Rust/commit/b534de9a377cf1371e751422864c24bb2c00baae) → [564cc29d](https://github.com/Pandatean/FxServer-Rust/commit/564cc29df9b69594d010103a1a9928a1cc0781fb). [Raw samples](observations/2026-12-14/tcp.json).
+
+Three tasks per listener take turns handling new sockets. Each peeks at the first byte and can complete a ready HTTP response in place. Pending requests, TLS and Mumble keep independent tasks. The listener still limits admission to 96 pending handshakes or voice sessions.
+
+| Native HTTP client | Requests/s | Median / p95 before (µs) | Median / p95 after (µs) | Throughput wins |
+| --- | ---: | ---: | ---: | ---: |
+| 1 worker | 11,563 → 11,729 | 65.2 / 90.9 | 64.9 / 95.0 | 12/24 |
+| 8 workers | 36,736 → 39,635 | 179.5 / 280.3 | 162.5 / 258.6 | 21/24 |
+| 32 workers | 37,833 → 44,539 | 756.3 / 1,005.1 | 622.3 / 999.8 | 23/24 |
+
+At eight workers, median TCP connect time fell from 64.7 to 60.1 µs. The next interval, including socket options, writing the request and receiving the first byte, fell from 93.2 to 87.8 µs. Server cycles per request fell 13.7%. One worker had a 4.1 µs higher total p95. At 32 workers, connect p95 rose from 149.6 to 159.3 µs.
+
+The original Python control gave a 5.46% gap even between byte-identical EXEs (4,842 vs 5,106 requests/s, 12 pairs). With the native client, identical EXEs differed by 0.19% (36,378 vs 36,308). The earlier P2 result alone cannot establish a server regression.
+
+The Python TCP control ran 72 pairs per size with eight workers. At 320 requests the median rose 6,422 → 6,962 requests/s (p95 1.447 → 1.432 ms). At 1,600 it fell 8,278 → 8,010 (−3.2%, p95 1.341 → 1.339 ms). Each build won 36 long rounds. The median of the 72 paired changes was −0.11%. This control shows no consistent speedup.
+
+An additional 24 alternating pairs timed the processes around `server_benchmark.http_trial(port, 8, 200, True)` using `timer_benchmark.process_cycles` after the same Lua warm-up. Divide each cycle delta by 1,600. The client consumed 867,604 → 874,790 cycles per request and the server 274,458 → 268,292 (−2.2%). These instrumented rounds ran at 5,651 → 5,992 requests/s, separate from the 72 pairs.
+
+The standard controls used 14 round pairs across both launch orders. All 13 Lua checksums matched. For 500 calls, named and hashed timings were 0.556 → 0.555 ms and 0.660 → 0.665 ms.
+
+| Python client | Keep-alive requests/s | p95 (ms) | Fresh TCP requests/s | p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 worker | 11,736 → 10,898 | 0.055 → 0.050 | 86 → 84 | 21.13 → 19.56 |
+| 8 workers | 17,669 → 17,542 | 0.84 → 0.87 | 6,084 → 6,397 | 1.64 → 1.86 |
+| 32 workers | 16,253 → 16,089 | 4.20 → 3.98 | 7,606 → 7,943 | 6.41 → 6.40 |
+
+### Reproduce the TCP comparison
+
+Build each revision with `cargo build --release --locked --bin fxserver-rust` and copy the binaries to `before.exe` and `after.exe`. Run from the newer checkout. Repeat each command with the EXEs reversed and distinct output names. Run the Python TCP control three times per launch order. For an identical-build control, pass a copy of `before.exe` as the second build.
+
+```powershell
+python -B tools/benchmarks/tcp_phases.py eight.json before.exe after.exe
+python -B tools/benchmarks/tcp_phases.py one.json before.exe after.exe --workers 1
+python -B tools/benchmarks/tcp_phases.py many.json before.exe after.exe --workers 32 --count 50
+python -B tools/benchmarks/rust_pair_benchmark.py tcp.json before.exe after.exe --tcp-control
+python -B tools/benchmarks/rust_pair_benchmark.py controls.json before.exe after.exe
+```
+
+All HTTP trials use loopback `/dynamic.json`. The native client opens a fresh socket per request, checks each response against the reference body and waits for EOF. Latency ends at the final chunk. Throughput includes close and validation. Cycle counts cover the full client invocation, including one reference request. The harness verifies the same JSON digest across both builds. Each native run discards a warm-up pair and alternates 12 measured pairs, with 1,600 requests per round at eight workers. Values are medians of round statistics. The Python controls also load the Lua fixtures and use Python’s HTTP parser. Neither setup measures game latency.
+
 ## Network and game ticks
 
 Windows 11 x64, i7-13700H, release builds [b1c9d90f](https://github.com/Pandatean/FxServer-Rust/commit/b1c9d90f99e6a1b57f760bd806a18bbbd8a4908a) → [28d43178](https://github.com/Pandatean/FxServer-Rust/commit/28d431785cfb2f4adf0ebf7e987d3b791580e552). [Raw samples](observations/2026-12-14/p2.json). Each cell shows median / p95 in µs, aggregated by taking the median across 11 alternating pairs after one warm-up pair.
