@@ -1,0 +1,366 @@
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use rusty_enet::PeerID;
+
+use crate::{
+    config::StartupState,
+    server::{
+        latent_events::{Receive as LatentReceive, Version as LatentVersion, outgoing_payload},
+        onesync::{GAME_EVENT_MESSAGE, RpcTarget, pistol},
+        script_events::{
+            ClientEvent, EntityRpc, EventLimits, GameEventRelay, IncomingEvent,
+            ResourceEventDecision, ServerEvent, split_client_event,
+        },
+    },
+};
+
+use super::GameHost;
+use crate::server::transport::packets::{DATA_CHANNEL, GAME_CHANNEL, client_event, message};
+
+const MAX_DEFERRED_ENTITY_RPCS: usize = 256;
+
+impl GameHost {
+    pub(super) async fn next_server_event(&mut self) -> Option<ServerEvent> {
+        match &mut self.script_events {
+            Some(events) => events.outgoing.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    pub(super) fn send_server_event(&mut self, event: ServerEvent) {
+        let (target, packet) = match event {
+            ServerEvent::RelayGame(event) => {
+                self.relay_game_event(event);
+                return;
+            }
+            ServerEvent::EntityRpc(rpc) => {
+                self.send_entity_rpc(rpc);
+                return;
+            }
+
+            ServerEvent::PlayerRpc {
+                target,
+                resource,
+                operation,
+            } => {
+                let Some(target) = target.id() else {
+                    return;
+                };
+                let body = operation.encode(resource, target);
+                (Some(target), message("msgRpcNative", &[&body]))
+            }
+            ServerEvent::Resource {
+                target,
+                mut name,
+                payload,
+            } => {
+                name.push(0);
+                (target, client_event(&name, &payload))
+            }
+            ServerEvent::Latent {
+                target,
+                name,
+                payload,
+                bps,
+            } => {
+                self.queue_latent_event(target, &name, &payload, bps);
+                return;
+            }
+            ServerEvent::Blip(rpc) => {
+                self.send_blip(rpc);
+                return;
+            }
+            ServerEvent::CreateEntity(rpc) => {
+                (rpc.target, message("msgRpcNative", &[&rpc.encode()]))
+            }
+        };
+        for (&peer, state) in &self.peers {
+            if state
+                .player
+                .as_ref()
+                .is_some_and(|player| target.is_none_or(|target| target == player.id))
+            {
+                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+            }
+        }
+        self.host.flush();
+    }
+
+    pub(super) fn send_entity_rpc(&mut self, rpc: EntityRpc) {
+        let Some(target) = self
+            .onesync
+            .as_ref()
+            .and_then(|sync| sync.rpc_target(rpc.handle))
+        else {
+            return;
+        };
+        let RpcTarget::Peer { owner, context } = target else {
+            if self.deferred_entity_rpcs.len() < MAX_DEFERRED_ENTITY_RPCS {
+                self.deferred_entity_rpcs.push_back(rpc);
+            }
+            return;
+        };
+        for (&peer, state) in &self.peers {
+            if state
+                .player
+                .as_ref()
+                .is_some_and(|player| player.id == owner)
+            {
+                let body = rpc.operation.encode(rpc.resource, context);
+                let packet = message("msgRpcNative", &[&body]);
+                let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
+                self.host.flush();
+                return;
+            }
+        }
+    }
+
+    pub(super) fn receive_server_event(&mut self, peer: PeerID, source: u16, body: &[u8]) {
+        let Some((name, payload)) = split_client_event(body) else {
+            return;
+        };
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        let limits = self.reliable_limits.get_or_insert_with(|| {
+            EventLimits::read(
+                self.script_events
+                    .as_ref()
+                    .map(|events| StartupState::read(&events.state))
+                    .as_deref(),
+            )
+        });
+        let decision =
+            state
+                .script_budget
+                .consume(Instant::now(), Some(name.len() + payload.len()), *limits);
+        match decision {
+            ResourceEventDecision::Accept => {}
+            ResourceEventDecision::Throttle => return,
+            ResourceEventDecision::Flood => {
+                self.reject(peer, "Reliable network event overflow.");
+                return;
+            }
+            ResourceEventDecision::ByteLimit => {
+                let name = String::from_utf8_lossy(name);
+                self.reject(
+                    peer,
+                    &format!("Reliable network event size overflow: {name}"),
+                );
+                return;
+            }
+        }
+        if name == b"rust_blips:ready" {
+            if !state.managed_blips && self.onesync.is_some() {
+                state.managed_blips = true;
+                self.replay_blips(peer);
+            }
+            return;
+        }
+        if name == b"rustPistol:impact" {
+            self.route_pistol_impact(peer, source, body);
+        }
+        if let Some(events) = &self.script_events {
+            let _ = events
+                .incoming
+                .try_send(IncomingEvent::Resource(ClientEvent {
+                    source,
+                    name: name.to_vec(),
+                    payload: payload.to_vec(),
+                }));
+        }
+    }
+
+    pub(super) fn latent_events_enabled(&self) -> bool {
+        self.script_events
+            .as_ref()
+            .is_some_and(|events| StartupState::read(&events.state).latent_events_enabled())
+    }
+
+    fn queue_latent_event(&mut self, target: Option<u16>, name: &[u8], payload: &[u8], bps: i32) {
+        if !self.latent_events_enabled() {
+            return;
+        }
+        let id = self.next_latent_event;
+        self.next_latent_event = id.wrapping_add(1);
+        let bytes = outgoing_payload(name, payload);
+        let now = Instant::now();
+        for state in self.peers.values_mut() {
+            if state
+                .player
+                .as_ref()
+                .is_some_and(|player| target.is_none_or(|target| target == player.id))
+            {
+                state.latent.enqueue(id, Arc::clone(&bytes), bps, now);
+            }
+        }
+    }
+
+    pub(super) fn receive_latent_event(
+        &mut self,
+        peer: PeerID,
+        source: u16,
+        version: LatentVersion,
+        body: &[u8],
+    ) {
+        let (Some(events), Some(state)) = (&self.script_events, self.peers.get_mut(&peer)) else {
+            return;
+        };
+        let settings = StartupState::read(&events.state);
+        if !settings.latent_events_enabled() {
+            return;
+        }
+        let now = Instant::now();
+        match state.latent.receive(&settings, version, body, now) {
+            LatentReceive::Ignored => {}
+            LatentReceive::Overflow(reason) => {
+                drop(settings);
+                self.reject(peer, reason);
+            }
+            LatentReceive::Data { ack, complete } => {
+                let _ = self.host.peer_mut(peer).send(DATA_CHANNEL, &ack);
+                let Some((name, payload)) = complete else {
+                    return;
+                };
+                let decision = state.latent_script_budget.consume(
+                    now,
+                    None,
+                    EventLimits::read(Some(&settings)),
+                );
+                drop(settings);
+                match decision {
+                    ResourceEventDecision::Accept => {
+                        let _ = events
+                            .incoming
+                            .try_send(IncomingEvent::Resource(ClientEvent {
+                                source,
+                                name,
+                                payload,
+                            }));
+                    }
+                    ResourceEventDecision::Flood => {
+                        self.reject(peer, "Unreliable network event overflow.");
+                    }
+                    ResourceEventDecision::Throttle | ResourceEventDecision::ByteLimit => {}
+                }
+            }
+        }
+    }
+
+    fn route_pistol_impact(&mut self, peer: PeerID, source: u16, body: &[u8]) {
+        let Some([x, y, z]) = self
+            .onesync
+            .as_ref()
+            .and_then(|sync| sync.pistol_impact(source, body))
+        else {
+            return;
+        };
+        let Some(sender) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        if sender
+            .last_pistol_impact
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(60))
+        {
+            return;
+        }
+        sender.last_pistol_impact = Some(Instant::now());
+        let args =
+            rmp_serde::to_vec(&(source, x, y, z)).expect("pistol impact serializes to MessagePack");
+        let packet = client_event(pistol::RENDER_EVENT, &args);
+        for (&target, state) in &self.peers {
+            if target != peer
+                && state.player.as_ref().is_some_and(|player| {
+                    self.onesync
+                        .as_ref()
+                        .is_some_and(|sync| sync.peers_share_bucket(source, player.id))
+                })
+            {
+                let _ = self.host.peer_mut(target).send(GAME_CHANNEL, &packet);
+            }
+        }
+        if self.trace_enabled {
+            eprintln!("OneSync pistol impact: shooter={source} point={x:.4},{y:.4},{z:.4}");
+        }
+    }
+
+    pub(super) fn route_game_event(&mut self, source: u16, body: &[u8]) {
+        let Some(onesync) = &mut self.onesync else {
+            return;
+        };
+        let Some(event) = onesync.read_game_event(source, body) else {
+            return;
+        };
+        let config = self
+            .script_events
+            .as_ref()
+            .map(|events| StartupState::read(&events.state));
+        if !event.enabled(config.as_deref()) || !onesync.allows_scene_event(source, &event) {
+            return;
+        }
+        let Some(sender) = self.sessions.connected_snapshot(source) else {
+            return;
+        };
+        let targets = self
+            .peers
+            .values()
+            .filter_map(|state| {
+                let recipient = state.player.as_ref()?.id;
+                if !onesync.can_route_game_event(source, recipient, &event, config.as_deref()) {
+                    return None;
+                }
+                self.sessions.connected_snapshot(recipient)
+            })
+            .collect();
+        drop(config);
+        let relay = GameEventRelay {
+            source: sender,
+            targets,
+            name: event.name,
+            event: event.event().to_vec(),
+        };
+        if let Some(events) = &self.script_events
+            && let Some((name, arguments)) = event.lua_callback(source)
+        {
+            let _ = events.incoming.try_send(IncomingEvent::Game {
+                name,
+                arguments,
+                relay,
+            });
+        } else {
+            self.relay_game_event(relay);
+        }
+    }
+
+    fn relay_game_event(&mut self, event: GameEventRelay) {
+        let Some(onesync) = &self.onesync else { return };
+        let Some(source) = event.source.id() else {
+            return;
+        };
+        if event.targets.is_empty() {
+            return;
+        }
+        let packet = message(GAME_EVENT_MESSAGE, &[&source.to_le_bytes(), &event.event]);
+        for (&peer, state) in &self.peers {
+            let Some(target) = state.player.as_ref().map(|player| player.id) else {
+                continue;
+            };
+            if event
+                .targets
+                .iter()
+                .any(|snapshot| snapshot.id() == Some(target))
+                && onesync.game_event_in_scope(source, target)
+                && self.host.peer_mut(peer).send(DATA_CHANNEL, &packet).is_ok()
+                && self.trace_enabled
+            {
+                eprintln!(
+                    "OneSync game event: {} sender={source} target={target}",
+                    event.name
+                );
+            }
+        }
+    }
+}
