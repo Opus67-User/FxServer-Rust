@@ -11,6 +11,21 @@
 | [Mumble](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/local-mumble-voice.md) | Both clients negotiated UDP. Synthetic audio decoded over UDP and TLS. Live spatial playback remains unverified. |
 | [Server access](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/server-audit-comparisons.md) | Local gameplay only. Public listing and internet play are pending. |
 
+## Lua coordinates and output pointers
+
+The [coordinate probe](../tests/native_invoke/coordinate_probe/probe.lua) matched all 53 [Windows FXServer 38781 records](../tests/native_invoke/coordinate_probe/stock-38781.txt) at resource startup with OneSync on and no players connected. The probe checks the following cases.
+
+| Records | What the scripts observed |
+| --- | --- |
+| 22 | Colshape geometry and containment with vectors, quaternions, omitted coordinates, raw `__data` fields, metatable calls, extra arguments and three errors |
+| 6 | Float, signed integer and vector outputs for sphere data, including repeated markers, initialized pointers, a spare output and a missing shape |
+| 13 | Named and hash-based entity creation, model hashes, coordinate reads, default arguments, zero results without a player, a pending ped and a position passed from `GetEntityCoords` to `IsPointInsideColshape` |
+| 12 | Typed outputs for vehicle lights and colours, including unchanged initial values when no vehicle exists |
+
+Install `tests/native_invoke/coordinate_probe` as a server resource on both servers. Start it with an empty world and compare the ordered `COORD|` lines. Run `cargo test --locked --bin fxserver-rust matches_stock_coordinate_arguments_and_outputs` to replay the comparison in Rust. The ENet test `routes_lua_transform_alias_and_vehicle_rpcs_over_enet` checks the outgoing model hash, four transform values and both flags with simulated peers.
+
+The fixture checks the type and validity of handles, rounds headings to whole degrees modulo 360 and tests NaN values by comparison. For a requested 60° heading the stock vehicle reported about 59.9795° and Rust reported 60°. The test covers server state before replication. It does not measure client rendering, ownership changes or synchronized custom colours.
+
 ## Lua HTTP request headers
 
 The Windows [38781 HTTP/1.1 capture](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#resource-scoped-http-handlers) recorded four spellings of a request header. The Rust [Lua handler](../tests/fixtures/resource-http/probe.lua) matched all four recorded cases on a single pipelined connection. Each reply kept `Content-Type` and the supplied spelling of `X-MixTest`, `X-MIXTEST`, `x-mixtest` or `x-MixTEST`. Run `cargo test --locked --test native_startup serves_resource_http_through_the_script_vm` to repeat the Rust check.

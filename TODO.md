@@ -8,7 +8,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 - [ ] Check [Node.js](docs/guide.md#script-runtimes) exports and events with live clients, then verify chat input and rendering after refresh.
 - [ ] Verify persistent moderation, authenticated menus and scheduled shutdown in [txAdmin](docs/txadmin.md) with two signed players.
 - [ ] Test [Escrow](docs/asset-escrow.md) entitlement denial with a valid unentitled account and live player events in protected Lua. Verify Adhesive gameplay enforcement separately.
-- [ ] Compare [native calls](docs/native-compatibility.md) with stock for missing arguments, coercion, pointer and vector results, errors and live effects.
+- [ ] Extend the [native call comparisons](docs/native-compatibility.md#lua-coordinates-and-output-pointers) to other signatures, missing arguments, coercion and errors. Check exact spawn rotations, nondefault vehicle outputs and live effects with connected players.
 
 ## Two-client checks
 

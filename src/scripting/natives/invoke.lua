@@ -10,7 +10,8 @@ local zero_int_pointer = make_pointer()
 pointers[zero_float_pointer] = 0.0
 pointers[zero_int_pointer] = 0
 local zero_vector_pointer = make_pointer()
-local zero_vector = vector3(0, 0, 0)
+local make_vector = vector3
+local zero_vector = make_vector(0, 0, 0)
 pointers[zero_vector_pointer] = zero_vector
 local to_number, iterate, select_args = tonumber, ipairs, select
 
@@ -18,27 +19,41 @@ local function native_error(hash, message)
     fail(format("native %016x: %s", hash, message), 0)
 end
 
-local function scalar(value)
-    local value_type = kind(value)
-    return value_type == "string" or value_type == "number" or value_type == "boolean"
+local function vector_type(value_type)
+    return value_type == "vector2" or value_type == "vector3" or value_type == "vector4" or value_type == "quat"
 end
 
-local function argument(value, value_type, hash)
-    if value_type ~= "table" then
-        native_error(hash, "invalid lua type: " .. value_type)
-    end
+local function data_value(value)
+    local value_type = kind(value)
+    return value_type == "string" or value_type == "number" or value_type == "boolean" or vector_type(value_type)
+end
 
+local function table_argument(value, hash)
     local data = raw_field(value, "__data")
-    if scalar(data) then return data end
+    if data_value(data) then return data end
     data = data_metafield(value)
     if data == nil then native_error(hash, "invalid table argument") end
     if kind(data) == "function" then data = data(value) end
-    if not scalar(data) then native_error(hash, "invalid lua type in __data") end
+    if not data_value(data) then native_error(hash, "invalid lua type in __data") end
     return data
 end
 
 local function float_bits(value)
     return (unpack_bytes("<I4", pack_bytes("<f", value)))
+end
+
+local function pointer_output(initial, value)
+    if value == nil then return initial end
+    local requested = number_kind(initial)
+    if requested == number_kind(value) then return value end
+    if requested == "integer" then
+        return (unpack_bytes("<i4", pack_bytes("<f", value)))
+    end
+    if number_kind(value) == "integer" then
+        value = unpack_bytes("<f", pack_bytes("<i4", value))
+    end
+    if requested == nil then return make_vector(value, 0, 0) end
+    return value
 end
 
 local function scalar_word(value)
@@ -149,12 +164,13 @@ local function invoke_general(hash, ...)
                 outputs = outputs or {}
                 outputs[#outputs + 1] = {count, pointer}
             else
-                local components
                 local value_type = kind(value)
-                if value_type == "vector2" or value_type == "vector3" or value_type == "vector4" or value_type == "quat" then
-                    components = pack_args(vector_components(value))
+                if value_type == "table" then
+                    value = table_argument(value, hash)
+                    value_type = kind(value)
                 end
-                if components and components.n > 0 then
+                if vector_type(value_type) then
+                    local components = pack_args(vector_components(value))
                     if count + components.n - 1 > 32 then
                         native_error(hash, "too many arguments")
                     end
@@ -165,7 +181,7 @@ local function invoke_general(hash, ...)
                 elseif value == nil or value_type == "number" or value_type == "string" or value_type == "boolean" then
                     args[count] = value
                 else
-                    args[count] = argument(value, value_type, hash)
+                    native_error(hash, "invalid lua type: " .. value_type)
                 end
             end
         end
@@ -219,9 +235,7 @@ local function invoke_general(hash, ...)
         result = values[1]
         if pointer_count == #argument_types - 1 then
             for index = 2, #argument_types do
-                if values[index] ~= nil or sub(argument_types, index, index) == "p" then
-                    args[index][2] = values[index]
-                end
+                args[index][2] = pointer_output(args[index][2], values[index])
             end
         end
     end

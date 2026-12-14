@@ -1,0 +1,53 @@
+COORD|sphere|5|integer=1|float=-1.5|float=2.0|float=-3.0|float=5.0
+COORD|sphere-xy|5|integer=1|float=-1.5|float=2.0|float=-3.0|float=5.0
+COORD|sphere-xyzw|5|integer=1|float=-1.5|float=2.0|float=-3.0|float=5.0
+COORD|sphere-quat|5|integer=1|float=-1.5|float=2.0|float=-3.0|float=5.0
+COORD|sphere-no-radius|5|integer=1|float=-1.5|float=2.0|float=-3.0|float=0.0
+COORD|circle|4|integer=1|float=-1.5|float=2.0|float=5.0
+COORD|cuboid|7|integer=1|float=-1.5|float=2.0|float=-3.0|float=4.0|float=6.0|float=8.0
+COORD|cylinder|6|integer=1|float=-1.5|float=2.0|float=-3.0|float=4.0|float=6.0
+COORD|rectangle|7|integer=1|float=-1.5|float=2.0|float=-3.0|float=4.0|float=6.0|float=0.25
+COORD|inside|1|integer=1
+COORD|edge|1|integer=1
+COORD|outside|1|boolean=false
+COORD|inside-xyzw|1|integer=1
+COORD|polygon|1|integer=1
+COORD|field|5|integer=1|float=-1.5|float=2.0|float=-3.0|float=5.0
+COORD|method|2|integer=1|integer=1
+COORD|hash-field|1|integer=1
+COORD|hash-method|5|integer=1|float=-1.5|float=2.0|float=-3.0|float=5.0
+COORD|extra-slots|2|integer=1|integer=4
+COORD|bad-field|2|boolean=false|string=native 00000000324dcfa6: invalid table argument
+COORD|bad-method|2|boolean=false|string=native 00000000324dcfa6: invalid lua type in __data
+COORD|bad-extra|2|boolean=false|string=native 00000000b6710acb: invalid table argument
+COORD|floats|4|float=-1.5|float=2.0|float=-3.0|float=5.0
+COORD|ints|5|integer=1|integer=-1077936128|integer=1073741824|integer=-1069547520|integer=1084227584
+COORD|mixed|5|integer=1|vector3=vec3(-1.500000, 0.000000, 0.000000)|integer=1073741824|float=-3.0|vector3=vec3(5.000000, 0.000000, 0.000000)
+COORD|initialized|5|integer=1|integer=-1077936128|vector3=vec3(2.000000, 0.000000, 0.000000)|float=-3.0|integer=1084227584
+COORD|unused|6|integer=1|float=-1.5|float=2.0|float=-3.0|float=5.0|integer=27
+COORD|missing-shape|5|boolean=false|integer=0|integer=0|vector3=vec3(0.000000, 0.000000, 0.000000)|float=0.0
+COORD|vehicle|6|string=integer|boolean=true|integer=2|integer=-344943009|vector3=vec3(25.250000, -50.500000, 64.000000)|integer=60
+COORD|vehicle-xyzw|6|string=integer|boolean=true|integer=2|integer=-344943009|vector3=vec3(25.250000, -50.500000, 64.000000)|integer=60
+COORD|vehicle-field|6|string=integer|boolean=true|integer=2|integer=-344943009|vector3=vec3(25.250000, -50.500000, 64.000000)|integer=60
+COORD|vehicle-hash|6|string=integer|boolean=true|integer=2|integer=-344943009|vector3=vec3(25.250000, -50.500000, 64.000000)|integer=60
+COORD|vehicle-words|6|string=integer|boolean=true|integer=2|integer=-344943009|vector3=vec3(25.250000, 50.500000, 64.000000)|integer=60
+COORD|vehicle-defaults|6|string=integer|boolean=true|integer=2|integer=-344943009|vector3=vec3(0.000000, 0.000000, 0.000000)|integer=0
+COORD|object|6|string=integer|boolean=true|integer=3|integer=-1036807324|vector3=vec3(25.250000, -50.500000, 64.000000)|integer=0
+COORD|object-hash|6|string=integer|boolean=true|integer=3|integer=-1036807324|vector3=vec3(25.250000, -50.500000, 64.000000)|integer=0
+COORD|ped-field|6|string=integer|boolean=true|integer=1|integer=-1044093321|vector3=vec3(25.250000, -50.500000, 64.000000)|integer=60
+COORD|vehicle-no-player|1|integer=0
+COORD|object-no-player|1|integer=0
+COORD|entity-zone|1|integer=1
+COORD|ped-pending|3|string=integer|boolean=true|boolean=false
+COORD|lights|3|integer=1|float=0.0|vector3=vec3(0.000000, 0.000000, 0.000000)
+COORD|lights-initialized|3|integer=1|integer=0|vector3=vec3(0.000000, 0.000000, 0.000000)
+COORD|lights-missing|3|boolean=false|integer=11|vector3=vec3(0.000000, 0.000000, 0.000000)
+COORD|paint|3|integer=2146290430|vector3=vec3(0.000000, 0.000000, 0.000000)|float=0.0
+COORD|paint-missing|2|float=0.0|integer=11
+COORD|extra-paint|2|integer=0|vector3=vec3(0.000000, 0.000000, 0.000000)
+COORD|primary|3|float=0.0|integer=0|vector3=vec3(0.000000, 0.000000, 0.000000)
+COORD|secondary|3|vector3=vec3(0.000000, 0.000000, 0.000000)|float=0.0|integer=0
+COORD|interior|1|vector3=vec3(0.000000, 0.000000, 0.000000)
+COORD|dashboard|1|float=0.0
+COORD|smoke|3|vector3=vec3(0.000000, 0.000000, 0.000000)|float=0.0|integer=0
+COORD|neon|7|string=float|boolean=true|integer=-1|string=vector3|boolean=true|float=0.0|float=0.0
