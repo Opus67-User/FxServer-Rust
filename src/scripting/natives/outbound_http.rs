@@ -380,8 +380,8 @@ pub(super) fn register(
         };
         submit.call::<i32>(table)
     })?;
-    lua.load(include_str!("outbound_http.lua"))
-        .set_name("Outbound HTTP")
-        .exec()?;
+    crate::scripting::builtin::REQUEST
+        .load(lua)?
+        .call::<()>(())?;
     Ok([(JSON_HASH, json), (OBJECT_HASH, object)])
 }

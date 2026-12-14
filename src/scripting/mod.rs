@@ -1,4 +1,5 @@
 mod administration;
+mod builtin;
 mod json;
 mod lifecycle;
 mod managed;
@@ -32,6 +33,7 @@ use crate::{
     config::SharedStartupState,
     resources::{RegistryOrder, ResourceCatalog, ResourceDefinition},
     server::{CustomResources, Sessions},
+    startup_profile::Stage,
 };
 
 use self::natives::{
@@ -408,10 +410,13 @@ fn start_resource(
     node: Option<&mut node::Host>,
     native_lua: bool,
 ) -> Result<Lua> {
+    let vm = Stage::Vm.start(name);
     let lua = new_vm()?;
     lua.set_app_data(state.clone());
+    drop(vm);
     let _watch = crate::watchdog::resource(name, || "start".into());
     let _span = crate::profiler::resource(&state, name, "start");
+    let registration = Stage::Natives.start(name);
     natives::register(&lua, name, Rc::clone(&resources), state.clone(), kvp_store)?;
     scheduler::register(&lua)?;
     runtime_helpers::register(&lua)?;
@@ -420,6 +425,7 @@ fn start_resource(
     }
     json::register(&lua)?;
     msgpack::register(&lua)?;
+    drop(registration);
     if name == "monitor"
         && let Some(connection) = &resources.txadmin
     {
@@ -434,6 +440,7 @@ fn start_resource(
     if native_lua {
         return Ok(lua);
     }
+    let _scripts = Stage::Scripts.start(name);
     for script in definition.metadata.scripts() {
         if lua
             .app_data_ref::<InstructionBudget>()
@@ -574,16 +581,14 @@ fn new_vm() -> Result<Lua> {
     let wrappers = lua.create_table()?;
     lua.set_named_registry_value("resource.traceback.wrappers", &wrappers)?;
     lua.set_named_registry_value("resource.traceback.main", lua.current_thread())?;
-    lua.load(include_str!("resource_base.lua"))
-        .set_name("Resource base library")
-        .call::<()>((
-            charge_source,
-            check_budget,
-            MAX_SOURCE_BYTES,
-            lua.create_function(traceback::format)?,
-            error_value,
-            wrappers,
-        ))?;
+    builtin::RESOURCE_BASE.load(&lua)?.call::<()>((
+        charge_source,
+        check_budget,
+        MAX_SOURCE_BYTES,
+        lua.create_function(traceback::format)?,
+        error_value,
+        wrappers,
+    ))?;
 
     // Lua pauses instruction hooks when running garbage-collection finalizers.
     let set_metatable: Function = globals.raw_get("setmetatable")?;
@@ -627,7 +632,10 @@ fn charge_instruction_budget(lua: &Lua, instructions: u32) -> mlua::Result<()> {
 
 fn exec_file(lua: &Lua, path: &Path, reference: Option<&str>) -> Result<()> {
     let source = read_source(path, "Lua", MAX_SOURCE_BYTES)?;
+    exec_source(lua, path, reference, source)
+}
 
+fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>) -> Result<()> {
     let chunk_name = match reference {
         Some(reference) => format!("@{reference}"),
         None => format!("@{}", path.display()),

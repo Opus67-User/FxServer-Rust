@@ -155,10 +155,8 @@ pub(super) fn register(
         .call::<Function>((&add, get_reference))?;
     globals.raw_set("AddStateBagChangeHandler", named)?;
 
-    let (entity, player, global): (Function, Function, Table) = lua
-        .load(include_str!("state_bags.lua"))
-        .set_name("State bag helpers")
-        .call((
+    let (entity, player, global): (Function, Function, Table) =
+        crate::scripting::builtin::STATE_BAGS.load(lua)?.call((
             ensure,
             globals.raw_get::<Function>("NetworkGetNetworkIdFromEntity")?,
             get_value,

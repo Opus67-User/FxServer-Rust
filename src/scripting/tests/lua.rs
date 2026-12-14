@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn builtin_helpers_keep_debug_info_and_resource_local_state() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let names = ["first", "second"];
+    for name in names {
+        let resource = root.path().join(name);
+        fs::create_dir(&resource)?;
+        write_manifest(resource.join("fxmanifest.lua"), "server_script 'test.lua'")?;
+        fs::write(resource.join("owner.txt"), name)?;
+        fs::write(
+            resource.join("test.lua"),
+            r#"
+owner = GetCurrentResourceName()
+read_owner = assert(load("return owner"))
+event_key = AddEventHandler("probe", function() end).key
+file = assert(io.open("@" .. owner .. "/owner.txt"))
+"#,
+        )?;
+    }
+    let catalog = ResourceCatalog::discover(root.path())?;
+    let runtime = start_scripts(&catalog, &names)?;
+    let resources = runtime.lifecycle.resources.borrow();
+    assert_eq!(resources.len(), names.len());
+    let mut keys = Vec::new();
+    for resource in resources.iter() {
+        let lua = resource.test_lua();
+        for (expression, source) in [
+            ("load", "Resource base library"),
+            ("AddEventHandler", "Local event handlers"),
+            ("io.open", "Resource files"),
+        ] {
+            let info = lua.load(expression).eval::<Function>()?.info();
+            assert_eq!(info.source.as_deref(), Some(source));
+            assert!(info.line_defined.is_some_and(|line| line > 0));
+        }
+        let (owner, content, key): (String, String, i64) = lua
+            .load("return read_owner(), file:read('*a'), event_key")
+            .eval()?;
+        assert_eq!(owner, resource.name);
+        assert_eq!(content, owner);
+        keys.push(key);
+    }
+    assert_eq!(keys[0], keys[1]);
+    Ok(())
+}
+
+#[test]
 fn runtime_helpers_support_framework_startup_and_promise_waiters() -> Result<()> {
     let root = tempfile::tempdir()?;
     let resource = root.path().join("helper");

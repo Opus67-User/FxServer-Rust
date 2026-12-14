@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from math import ceil
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -90,14 +91,14 @@ def download(connection, hashes):
     advertised = config["resources"][0]["streamFiles"]
     if {key: value["hash"] for key, value in advertised.items()} != hashes:
         raise RuntimeError("Unexpected stream configuration")
-    elapsed = 0.0
+    timings = []
     for name, digest in hashes.items():
         start = perf_counter()
         data = request(connection, "GET", "/files/probe000/" + name, headers=headers)
-        elapsed += perf_counter() - start
+        timings.append((perf_counter() - start) * 1000)
         if hashlib.sha1(data).hexdigest() != digest:
             raise RuntimeError("Downloaded bytes differ from the fixture")
-    return elapsed * 1000
+    return {"download_ms": sum(timings), "file_p95_ms": sorted(timings)[ceil(.95 * len(timings)) - 1]}
 
 
 def measure(binary, case, prepared):
@@ -121,7 +122,7 @@ def measure(binary, case, prepared):
                     raise RuntimeError(f"Unexpected started resources {actual}")
                 result = {"ready_ms": ready}
                 if hashes:
-                    result["download_ms"] = download(connection, hashes)
+                    result.update(download(connection, hashes))
                 return result
             finally:
                 connection.close()

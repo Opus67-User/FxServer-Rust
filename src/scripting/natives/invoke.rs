@@ -1,4 +1,4 @@
-use std::collections::{HashMap, hash_map::Entry};
+use std::{collections::HashMap, sync::LazyLock};
 
 use mlua::{Function, Lua, Table, UserData, ffi};
 
@@ -7,6 +7,7 @@ unsafe extern "C-unwind" {
 }
 
 use super::{arguments::data_metafield, convars::FloatWordBindings};
+use crate::scripting::builtin;
 
 include!(concat!(env!("OUT_DIR"), "/server_hashes.rs"));
 
@@ -621,33 +622,147 @@ pub(in crate::scripting) fn node_bindings()
 }
 
 pub(in crate::scripting) fn supports_hash(hash: u64) -> bool {
-    i64::try_from(hash).is_ok_and(|hash| bindings().any(|binding| binding.0 == hash))
+    i64::try_from(hash).is_ok_and(|hash| LAYOUT.indices.contains_key(&hash))
+}
+
+struct FastLayout {
+    key: i64,
+    result: i64,
+    needs_direct: bool,
+}
+
+impl FastLayout {
+    fn new(hash: i64, arguments: &str, result: &str) -> Option<Self> {
+        let shape = match arguments {
+            "" => 0,
+            "s" => 1,
+            "ss" => 2,
+            "sn" => 2 | 4,
+            _ => return None,
+        };
+        let result = match result {
+            "int32" => 0,
+            "float" | "float_bits" => 8,
+            "string" => 16,
+            _ => return None,
+        };
+        Some(Self {
+            key: hash * 32 + shape,
+            result,
+            needs_direct: arguments == "sn",
+        })
+    }
+}
+
+struct NativeLayout {
+    hash: i64,
+    name: &'static str,
+    signature: usize,
+    float_bits: bool,
+    fast: Option<FastLayout>,
+}
+
+struct DispatchLayout {
+    natives: Vec<NativeLayout>,
+    indices: HashMap<i64, usize>,
+    signatures: Vec<(&'static str, &'static str)>,
+    fast_capacity: usize,
+}
+
+static LAYOUT: LazyLock<DispatchLayout> = LazyLock::new(|| {
+    let mut natives = Vec::new();
+    let mut indices = HashMap::new();
+    let mut signatures = Vec::new();
+    let mut ids = HashMap::new();
+    let mut fast_capacity = 0;
+    for (hash, name, arguments, result) in bindings() {
+        let signature = *ids.entry((arguments, result)).or_insert_with(|| {
+            signatures.push((arguments, result));
+            signatures.len() - 1
+        });
+        let float_bits = result == "float_bits";
+        let fast = FastLayout::new(hash, arguments, result);
+        if fast.is_some() {
+            fast_capacity += if float_bits { 3 } else { 2 };
+        }
+        indices.insert(hash, natives.len());
+        natives.push(NativeLayout {
+            hash,
+            name,
+            signature,
+            float_bits,
+            fast,
+        });
+    }
+    DispatchLayout {
+        natives,
+        indices,
+        signatures,
+        fast_capacity,
+    }
+});
+
+impl DispatchLayout {
+    fn handlers<'a>(&self, bindings: &'a [(i64, Function)]) -> Vec<Option<&'a Function>> {
+        let mut handlers = vec![None; self.natives.len()];
+        for (hash, handler) in bindings {
+            if let Some(&index) = self.indices.get(hash) {
+                handlers[index].get_or_insert(handler);
+            }
+        }
+        handlers
+    }
 }
 
 struct ResultMarker;
 
 impl UserData for ResultMarker {}
 
-fn invoker_chunk(lua: &Lua) -> mlua::Result<Function> {
-    static BYTECODE: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
-    const NAME: &str = "Startup native invoker";
-    let bytes = if let Some(bytes) = BYTECODE.get() {
-        bytes
-    } else {
-        let compiler = Lua::new_with(mlua::StdLib::STRING, mlua::LuaOptions::default())?;
-        let chunk = compiler
-            .load(include_str!("invoke.lua"))
-            .set_name(NAME)
-            .into_function()?;
-        let strings: Table = compiler.globals().raw_get("string")?;
-        let dump: Function = strings.raw_get("dump")?;
-        let bytes: mlua::LuaString = dump.call(chunk)?;
-        BYTECODE.get_or_init(|| bytes.as_bytes().to_vec().into_boxed_slice())
-    };
-    lua.load(bytes.as_ref())
-        .set_mode(mlua::chunk::ChunkMode::Binary)
-        .set_name(NAME)
-        .into_function()
+fn dispatch_tables(
+    lua: &Lua,
+    globals: &Table,
+    direct_bindings: &[(i64, Function)],
+    float_word: FloatWordBindings,
+    raw_bindings: &[(i64, Function)],
+) -> mlua::Result<(Table, Table, Table)> {
+    let layout = &*LAYOUT;
+    let count = layout.natives.len();
+    let natives = lua.create_table_with_capacity(0, count)?;
+    let signatures = lua.create_table_with_capacity(0, count)?;
+    let fast = lua.create_table_with_capacity(0, layout.fast_capacity)?;
+    let signature_tables = layout
+        .signatures
+        .iter()
+        .map(|&(args, result)| lua.create_sequence_from([args, result]))
+        .collect::<mlua::Result<Vec<_>>>()?;
+    let raw = layout.handlers(raw_bindings);
+    let direct = layout.handlers(direct_bindings);
+    for (index, native) in layout.natives.iter().enumerate() {
+        let named;
+        let binding = if native.float_bits {
+            &float_word.wrapped
+        } else if let Some(handler) = raw[index] {
+            handler
+        } else {
+            named = globals.raw_get::<Function>(native.name)?;
+            &named
+        };
+        if let Some(slot) = &native.fast
+            && (!slot.needs_direct || direct[index].is_some())
+        {
+            let handler = direct[index].unwrap_or(binding);
+            fast.raw_set(slot.key + slot.result, handler)?;
+            if native.float_bits {
+                fast.raw_set(slot.key, &float_word.direct)?;
+                fast.raw_set(slot.key + 24, &float_word.direct)?;
+            } else {
+                fast.raw_set(slot.key + 24, handler)?;
+            }
+        }
+        signatures.raw_set(native.hash, &signature_tables[native.signature])?;
+        natives.raw_set(native.hash, binding)?;
+    }
+    Ok((natives, signatures, fast))
 }
 
 pub(super) fn register(
@@ -657,60 +772,13 @@ pub(super) fn register(
     float_word: FloatWordBindings,
     raw_bindings: &[(i64, Function)],
 ) -> mlua::Result<()> {
-    let count = BINDINGS.len()
-        + super::entities::VEHICLE_COLOURS.len()
-        + super::deprecated_commerce::BINDINGS.len();
-    let natives = lua.create_table_with_capacity(0, count)?;
-    let signatures = lua.create_table_with_capacity(0, count)?;
-    let mut layouts = HashMap::new();
-    let fast = lua.create_table_with_capacity(0, count)?;
+    let (natives, signatures, fast) =
+        dispatch_tables(lua, globals, direct_bindings, float_word, raw_bindings)?;
     let markers = lua.create_sequence_from(
         (0..7)
             .map(|_| lua.create_userdata(ResultMarker))
             .collect::<mlua::Result<Vec<_>>>()?,
     )?;
-    for (hash, name, argument_types, result_type) in bindings() {
-        let binding = if result_type == "float_bits" {
-            float_word.wrapped.clone()
-        } else if let Some((_, handler)) = raw_bindings.iter().find(|(key, _)| *key == hash) {
-            handler.clone()
-        } else {
-            globals.raw_get::<Function>(name)?
-        };
-        let direct = direct_bindings.iter().find(|(key, _)| *key == hash);
-        let shape = match argument_types {
-            "" => Some(0),
-            "s" => Some(1),
-            "ss" => Some(2),
-            "sn" if direct.is_some() => Some(2 | 4),
-            _ => None,
-        };
-        let result = match result_type {
-            "int32" => Some(0),
-            "float" | "float_bits" => Some(8),
-            "string" => Some(16),
-            _ => None,
-        };
-        if let (Some(shape), Some(result)) = (shape, result) {
-            let handler = direct.map_or(&binding, |(_, function)| function);
-            let key = hash * 32 + shape;
-            fast.raw_set(key + result, handler)?;
-            if result_type == "float_bits" {
-                fast.raw_set(key, &float_word.direct)?;
-                fast.raw_set(key + 24, &float_word.direct)?;
-            } else {
-                fast.raw_set(key + 24, handler)?;
-            }
-        }
-        let layout: &Table = match layouts.entry((argument_types, result_type)) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                entry.insert(lua.create_sequence_from([argument_types, result_type])?)
-            }
-        };
-        signatures.raw_set(hash, layout)?;
-        natives.raw_set(hash, binding)?;
-    }
     let make_dispatch = unsafe { lua.create_c_function(fxserver_new_native_dispatch)? };
     let make_pointer = lua.create_function(|lua, ()| lua.create_userdata(ResultMarker))?;
     let vector_components = lua.create_function(|_, data: mlua::AnyUserData| {
@@ -722,7 +790,7 @@ pub(super) fn register(
             .map(|value| mlua::Value::Number(f64::from(value)))
             .collect())
     })?;
-    let citizen: Table = invoker_chunk(lua)?.call((
+    let citizen: Table = builtin::INVOKER.load(lua)?.call((
         natives,
         markers,
         data_metafield(lua)?,
@@ -744,7 +812,61 @@ mod tests {
 
     use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
-    use super::bindings;
+    use super::{FloatWordBindings, bindings, dispatch_tables};
+
+    #[test]
+    fn dispatch_tables_preserve_all_signatures_and_vm_local_handlers() -> Result<()> {
+        use mlua::{Function, Lua, Table};
+
+        let lua = Lua::new();
+        let globals = lua.create_table()?;
+        let function = |result: i64| lua.create_function(move |_, ()| Ok(result));
+        for (hash, name, _, _) in bindings() {
+            globals.raw_set(name, function(hash)?)?;
+        }
+        let raw = [
+            (server_hash!(GetHashKey), function(-1)?),
+            (server_hash!(GetGameBuildNumber), function(-2)?),
+        ];
+        let direct = [
+            (server_hash!(GetHashKey), function(-3)?),
+            (server_hash!(GetConvarFloat), function(-4)?),
+        ];
+        let float_word = FloatWordBindings {
+            wrapped: function(-5)?,
+            direct: function(-6)?,
+        };
+        let (natives, signatures, fast) =
+            dispatch_tables(&lua, &globals, &direct, float_word, &raw)?;
+        let call = |table: &Table, key: i64| table.raw_get::<Function>(key)?.call::<i64>(());
+        let mut layouts = std::collections::HashMap::new();
+        for (hash, name, args, result) in bindings() {
+            let signature = signatures.raw_get::<Table>(hash)?;
+            assert_eq!(signature.raw_get::<String>(1)?, args, "{name}");
+            assert_eq!(signature.raw_get::<String>(2)?, result, "{name}");
+            let pointer = signature.to_pointer();
+            assert_eq!(*layouts.entry((args, result)).or_insert(pointer), pointer);
+            let expected = match name {
+                "GetHashKey" => -1,
+                "GetGameBuildNumber" => -2,
+                "GetConvarFloat" => -5,
+                _ => hash,
+            };
+            assert_eq!(call(&natives, hash)?, expected, "{name}");
+        }
+        assert_eq!(bindings().count(), 376);
+        assert_eq!(layouts.len(), super::LAYOUT.signatures.len());
+        let hash_key = server_hash!(GetHashKey) * 32 + 1;
+        assert_eq!(call(&fast, hash_key)?, -3);
+        assert_eq!(call(&fast, hash_key + 24)?, -3);
+        assert_eq!(call(&fast, server_hash!(GetGameBuildNumber) * 32)?, -2);
+        let float = server_hash!(GetConvarFloat) * 32 + 6;
+        assert_eq!(call(&fast, float + 8)?, -4);
+        assert_eq!(call(&fast, float)?, -6);
+        assert_eq!(call(&fast, float + 24)?, -6);
+        assert!(!fast.contains_key(server_hash!(GetConvarInt) * 32_i64 + 6)?);
+        Ok(())
+    }
 
     #[test]
     fn invokes_startup_natives_by_hash_with_stock_lua_results() -> Result<()> {

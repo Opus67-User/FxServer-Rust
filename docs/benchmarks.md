@@ -1,5 +1,49 @@
 # Benchmarks
 
+## Startup scaling
+
+Windows 11 x64, i7-13700H, release builds [29a2f015](https://github.com/Pandatean/FxServer-Rust/commit/29a2f0150f7713a2b5f46332e7f91d66bb37f476) → [09b1b63a](https://github.com/Pandatean/FxServer-Rust/commit/09b1b63ac89503b931073044f4975d80344b6e5e). Launch times are medians to the first successful loopback `/info.json` response across nine alternating pairs after one warm-up. Excludes installation, txAdmin, authentication and joins.
+
+| Workload | Before | After | Time saved |
+| --- | ---: | ---: | ---: |
+| `exec @`, 128 manifests, one started | 105.1 ms | 75.3 ms | 28.3% |
+| `exec @`, 512 manifests, one started | 279.1 ms | 170.9 ms | 38.8% |
+| Same, 25% dynamic manifests | 276.3 ms | 187.9 ms | 32.0% |
+| Direct CFG, 512 manifests | 166.1 ms | 130.5 ms | 21.4% |
+| 128 scripts across 128 VMs, direct CFG | 454.3 ms | 392.4 ms | 13.6% |
+| Same via `exec @` | 438.8 ms | 354.7 ms | 19.2% |
+
+Freeroam with OneSync and Mumble took 41.9 → 56.9 ms in the short run. In 50 more pairs the median was 45.7 → 46.3 ms, with 23 wins for the new build. There was no consistent gain on this small profile. Starting 128 resources without scripts also changed little (74.6 → 75.5 ms, then 61.3 → 61.7 ms in 21 more pairs).
+
+`exec @` reuses unchanged literal declarations after checking paths and file contents. Dynamic manifests run again. Direct CFG with 128 VMs used 87.3 → 83.2 MiB peak working set.
+
+Set `FXSERVER_STARTUP_PROFILE=1` for the ten slowest resources by measured time. The four stages cover manifest loading, VM creation, native and helper registration, and initial Lua execution. Nested starts count once. The 128-VM `exec @` profile spent 210 ms in registration out of 275 ms measured across those stages.
+
+| Stream files | First build, ms | Warm start, ms | Warm download p95 per file, ms | Cache, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| 256 × 16 KiB | 74.9 → 75.2 | 60.2 → 61.1 | 0.152 → 0.130 | 0.05 → 0.05 |
+| 512 × 8 KiB | 91.7 → 74.8 | 74.6 → 50.2 | 0.138 → 0.121 | 0.09 → 4.13 |
+| 1,024 × 4 KiB | 135.5 → 79.0 | 103.0 → 60.2 | 0.191 → 0.158 | 0.18 → 4.26 |
+| 1,024 × 31 KiB | 149.0 → 121.4 | 123.5 → 80.5 | 0.173 → 0.160 | 0.19 → 31.26 |
+| 1,024 × 32 KiB | 74.8 → 72.6 | 45.1 → 54.6 | 0.163 → 0.152 | 32.26 → 32.26 |
+
+The 512-file trigger supplements the 32 MiB threshold. First builds used three empty caches per build with a warm OS file cache. Parallel packing used 36–48% more CPU cycles on newly eligible cases. The full 4 MiB download over 1,024 requests took 66.1 → 72.9 ms. The 32 MiB warm result varied (46.3 → 46.1 ms in 21 extra pairs). All advertised and downloaded hashes matched, including after a same-size edit with a changed timestamp. A change that preserves path, length and timestamp can leave the stream cache stale.
+
+**Controls.** All 13 Lua checksums matched. Pooling both launch orders, 500 named iterations took 0.558 → 0.598 ms and hashed iterations took 0.709 → 0.676 ms. Eight keep-alive workers delivered 18,839 → 19,699 req/s (p95 0.74 → 0.72 ms). Fresh TCP varied with workload. Throughput fell from 6,949 to 6,909 req/s (p95 1.32 → 1.41 ms) and from 8,693 to 7,868 with 1,600 requests per round (p95 1.24 ms on both). The 1,024-file configuration response took 0.136 → 0.209 ms.
+
+[Startup samples](observations/2026-12-14/startup.json) · [Control samples](observations/2026-12-14/controls.json). The separate `stages` series compares `058b882`, `0cc27b3`, `13cb5b7` and `09b1b63` in that order. The `repeat` series reruns the no-script and 32 MiB cases with reversed launch order.
+
+Build each revision with `cargo build --release --locked --bin fxserver-rust` and save separate EXEs. Use a clean [server-data setup](../tools/setup-server.ps1) for Freeroam. Run from the updated checkout.
+
+```powershell
+python -B tools/benchmarks/startup_scaling.py paired.json before.exe after.exe --server-data server-data
+python -B tools/benchmarks/startup_scaling.py freeroam.json after.exe before.exe --server-data server-data --suite freeroam --rounds 50
+python -B tools/benchmarks/rust_pair_benchmark.py controls.json before.exe after.exe
+python -B tools/benchmarks/rust_pair_benchmark.py reversed.json after.exe before.exe
+python -B tools/benchmarks/rust_pair_benchmark.py tcp.json before.exe after.exe --tcp-control
+python -B tools/benchmarks/resource_performance.py resources.json before.exe after.exe --cases idle config pack
+```
+
 ## txAdmin startup
 
 Windows 11 x64, i7-13700H, [3194ccad1](https://github.com/Pandatean/FxServer-Rust/commit/3194ccad13689800646a0946c63430aed9c6a1c1). Medians from five warm launches per mode.

@@ -1,26 +1,5 @@
 # Performance TODO
 
-Start with **duplicate resource scans**, **Lua VM setup** and **small stream files**. The timings below describe the current build. Measure each change against it before merging.
-
-## P0 · Faster startup
-
-Windows x64 · i7-13700H · [1158e5860](https://github.com/Pandatean/FxServer-Rust/commit/1158e5860e6b9c5979613666fc857054f7958a47) · release build · loopback. Median time from launch to the first successful `/info.json` response after one warm-up. Excludes installation, txAdmin, authentication and joins.
-
-| Controlled workload | Median ready time | What to investigate |
-| --- | ---: | --- |
-| 128 manifests, one resource started, same CFG via path / `@` | 71 / 90 ms | `@` builds the resource catalog twice |
-| 512 manifests, same test | 160 / 291 ms | `@` was slower in all nine pairs at both sizes |
-| 128 server-only resources, no scripts | 76 ms | Discovery and lifecycle cost |
-| Same 128 resources, 128 tiny Lua files split across 1 / 16 / 128 VMs | 83 / 111 / 380 ms | Median peak working set rose from 16.9 to 87.4 MiB |
-| 4 MiB of streams, 1 / 1,024 files | 19 / 103 ms | Many small reads even with a warm index |
-| 1,024 streams, 31 / 32 MiB total | 99 / 41 ms | Pack threshold. Sequential downloads took 78 / 81 ms |
-
-- [ ] **Reuse discovery for `exec @resource/...`.** Pass the [CFG catalog](src/config/startup.rs) to [server creation](src/server/instance.rs) when roots, system chat settings and inputs still match. Test nested CFGs, duplicate names and path containment.
-- [ ] **Measure VM setup by stage.** Separate [manifests](src/scripting/manifest.rs), [VM creation](src/scripting/mod.rs), native registration and script execution. Report the slowest resources on demand.
-- [ ] **Compile built-in Lua helpers once.** Follow the [invoker pattern](src/scripting/natives/invoke.rs) for `resource_base.lua`, `events.lua` and `vfs.lua`. Keep closures, hooks and budgets VM-local. Resource input stays text-only.
-- [ ] **Precompute [native layouts](src/scripting/natives/invoke.rs).** Share immutable signature IDs and give each VM a direct handler lookup. Verify all 376 bindings and result types.
-- [ ] **Tune [stream packing](src/server/client_resources/custom/packed.rs).** Test a file-count threshold alongside 32 MiB. Check first-build time, warm starts, disk usage, download p95 and hashes after edits.
-
 ## P1 · Launch, refresh and downloads
 
 - [ ] [Portable EXE](src/portable/setup.rs) — Measure child restart time separately from [dashboard startup](docs/txadmin.md) on large profiles with licensed assets.
@@ -61,7 +40,6 @@ Profile recorded workloads first. Measure CPU, lock time and p95 tick duration. 
 
 Build with `cargo build --release --locked --bin fxserver-rust`. Alternate builds on the same host. Separate first run from warm medians and compare peak memory, tail latency and checksums.
 
-- **CFG and VM** — Nine runs each, `local_game=true`, port 0. Start one resource via `+exec resources/probe000/test.cfg` or `+exec @probe000/test.cfg` containing `ensure probe000`. For VMs, ensure all 128 and distribute identical `assert(GetCurrentResourceName())` scripts evenly using `unit*.lua`.
-- **Custom probes** — Use [startup_stream_benchmark.measure](tools/benchmarks/startup_stream_benchmark.py) for seven warm runs per equal-sized `.ytd` layout with verified downloads. Vary listeners in [resource_performance](tools/benchmarks/resource_performance.py) across 16 active VMs for five runs. For KVP, set each integer value to 1, flush, prime each key and time nine batches of 8,192 cyclic reads. Check that each sum is 8,192.
-- **[Rust controls](tools/benchmarks/server_benchmark.py)** — Eight workers on `/dynamic.json`, seven rounds. Keep-alive reached 16,599 req/s at 0.99 ms p95, fresh TCP 5,106 req/s at 1.56 ms p95. Named / hashed Lua mixes took 0.63 / 0.69 ms per 500 iterations.
+- **Custom probes** — Vary listeners in [resource_performance](tools/benchmarks/resource_performance.py) across 16 active VMs for five runs. For KVP, set each integer value to 1, flush, prime each key and time nine batches of 8,192 cyclic reads. Check that each sum is 8,192.
+- **Controls** — Run the [paired Lua and HTTP suite](tools/benchmarks/rust_pair_benchmark.py) in both launch orders. Compare with the [startup measurements](docs/benchmarks.md#startup-scaling).
 - **Registry benchmark** — Time `GetResourcePath` separately. In nine batches, 5,000 reads took a median 1.70 ms alone and 10.43 ms with the registry probe’s Lua filename pattern.
