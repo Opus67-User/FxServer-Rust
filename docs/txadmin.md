@@ -1,10 +1,12 @@
 # txAdmin
 
-1. Put [FXServer.exe](../README.md#set-up-a-local-fivem-server-on-windows) in a private writable folder on Windows 11 x64. Double-click it and open [txAdmin](http://127.0.0.1:40120).
+1. Put [FXServer.exe](../README.md#set-up-a-local-fivem-server-on-windows) in a private writable folder. The dev launcher targets Windows 10 and 11 x64. Double-click it and open [txAdmin](http://127.0.0.1:40120).
 2. Use the txAdmin setup wizard to deploy a recipe or select an existing server data folder. Start the server from txAdmin.
 3. Connect in FiveM with `connect 127.0.0.1:30120`. The in-game `/tx` menu requires a signed player linked to a txAdmin administrator.
 
 The default launcher installs runtime dependencies and license notices. txAdmin manages the profile, `server.cfg` and resources. The launcher leaves existing server files alone. Standalone commands and `--setup` still install the starter files. Setup can reuse an exact SHA-256 match for Node 26 from `Program Files\nodejs`. To upgrade, stop the game and dashboard, keep `txRuntime` and `txData`, and replace only the top-level EXE.
+
+If an older launcher reports `tar.exe: LZMA codec is unsupported`, replace the top-level EXE with a [current dev build](guide.md#developer-commands) and run it again. The launcher downloads files over HTTPS using its built-in libcurl, verifies the SHA-256 of the official build 38781 `server.7z` and extracts it in Rust for both txAdmin and Escrow. It installs the runtime only after extraction succeeds. The console setup uses Windows PowerShell. The standalone base resources and optional WMIC installer use .NET for ZIP extraction.
 
 The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on the Node 22 runtime from build 38781. The private panel stays on loopback and skips the startup public IP checks. Later diagnostics and HTTPS requests use normal routing. The game and [Asset Escrow](asset-escrow.md) still run in a separate Rust process.
 
@@ -77,3 +79,11 @@ A missing file usually means the resource name, path or selected profile is wron
 ## Console
 
 `[fxserver-rust]` identifies the server, `[resources]` marks starts and stops, and `[script:NAME]` identifies script output. Use `^7` to reset script colors. Set `NO_COLOR` before launch to disable ANSI styling.
+
+## Windows setup checks
+
+Run `cargo test --locked --bin portable-setup` to check a solid LZMA2/BCJ archive, a mismatched digest and a ZIP with square brackets in its paths. To check the packaged EXE, start it in a fresh directory, select Local and request the dashboard twice, restarting between requests. Test `--setup` in a separate directory.
+
+On Windows 11 x64 with Windows PowerShell 5.1, the packaged launcher installed the dashboard with an empty tool search path. All 513 files matched the sizes and available CRCs from build 38781, including the renamed `txAdmin.exe`. Both launches returned HTTP 200. The second launch kept the installed runtime and a test file in `txData`. Neither created a root `server.cfg` or `resources` directory. Standalone setup installed the starter files.
+
+The launcher and game host imports were checked against the [Windows 10 SDK 19041 import libraries](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP.x64/10.0.19041.5), the VC runtimes in the artifact and the [ProcessPrng requirements](https://learn.microsoft.com/en-us/windows/win32/seccng/processprng). A launch on Windows 10 itself remains unverified.

@@ -18,10 +18,8 @@ try {
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expectedHash) {
         throw 'WMIC archive SHA-256 mismatch'
     }
-    & (Join-Path $system 'tar.exe') -xf $archive -C $stage
-    if ($LASTEXITCODE -ne 0) {
-        throw 'WMIC archive extraction failed'
-    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive, $stage)
 
     $source = Join-Path $stage 'wmic_dlc\src'
     Get-ChildItem -LiteralPath $source | Where-Object Name -ne 'WMIC.exe' | ForEach-Object {

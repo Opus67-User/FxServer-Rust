@@ -2,7 +2,7 @@ FxServer-Rust • Windows x64 • 0.1.0 preview 8
 
 Extract the entire ZIP into a new writable directory. Use one launcher at a time.
 No Rust, Cargo, Visual Studio or separate Node installation is needed for this preset.
-Use Windows 11 x64 with the built-in curl.exe and tar.exe.
+The launcher targets Windows 10 and 11 x64 and includes the 7z decoder.
 The launchers use portable-setup.exe. The optional WMIC installer uses the
 built-in Windows PowerShell.
 

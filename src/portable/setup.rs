@@ -1,12 +1,14 @@
 use crate::network::NetworkMode;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use curl::easy::Easy;
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 const DICTIONARY: &str = "e3d8f77b3e90bb475910b74feaa6315db4a39b2bb13adfd4585c632d4c0dfdd6";
@@ -25,8 +27,11 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn digest(path: &Path) -> Result<String> {
+    file_digest(&mut fs::File::open(path)?)
+}
+
+fn file_digest(file: &mut fs::File) -> Result<String> {
     let mut sha = Sha256::new();
-    let mut file = fs::File::open(path)?;
     let mut buffer = [0; 65536];
     loop {
         let size = file.read(&mut buffer)?;
@@ -46,44 +51,102 @@ fn system(name: &str) -> Result<Command> {
 }
 
 fn download(url: &str, path: &Path) -> Result<()> {
-    let status = system("curl.exe")?
-        .args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--retry",
-            "2",
-            "--max-time",
-            "300",
-            "--output",
-        ])
-        .arg(path)
-        .arg(url)
-        .status()
-        .context("Cannot start Windows curl.exe")?;
-    ensure!(status.success(), "Download failed for {url}");
-    Ok(())
+    ensure!(url.starts_with("https://"), "Setup downloads require HTTPS");
+    let mut request = Easy::new();
+    request.url(url)?;
+    request.timeout(Duration::from_secs(300))?;
+    request.follow_location(true)?;
+    request.max_redirections(10)?;
+    request.fail_on_error(true)?;
+    let result = unsafe {
+        curl_sys::curl_easy_setopt(
+            request.raw(),
+            curl_sys::CURLOPT_REDIR_PROTOCOLS,
+            std::ffi::c_long::from(curl_sys::CURLPROTO_HTTPS),
+        )
+    };
+    if result != curl_sys::CURLE_OK {
+        return Err(curl::Error::new(result).into());
+    }
+
+    let mut retries = 0;
+    loop {
+        let mut file = fs::File::create(path)?;
+        let mut write_error = None;
+        let result = {
+            let mut transfer = request.transfer();
+            transfer.write_function(|bytes| match file.write_all(bytes) {
+                Ok(()) => Ok(bytes.len()),
+                Err(error) => {
+                    write_error = Some(error);
+                    Ok(0)
+                }
+            })?;
+            transfer.perform()
+        };
+        if let Some(error) = write_error {
+            return Err(error).with_context(|| format!("Cannot write {}", path.display()));
+        }
+        let status = request.response_code()?;
+        let transient = matches!(status, 408 | 429 | 500 | 502..=504)
+            || result.as_ref().is_err_and(|e| {
+                e.is_operation_timedout()
+                    || e.is_couldnt_connect()
+                    || e.is_couldnt_resolve_host()
+                    || e.is_partial_file()
+                    || e.is_recv_error()
+            });
+        if retries == 2 || !transient {
+            result.with_context(|| format!("Download failed for {url}"))?;
+            ensure!(status == 200, "Download failed for {url} (HTTP {status})");
+            return Ok(());
+        }
+        retries += 1;
+        std::thread::sleep(Duration::from_secs(retries));
+    }
 }
 
-fn unpack(url: &str, hash: &str, target: &Path) -> Result<()> {
+fn unpack_runtime(target: &Path) -> Result<()> {
+    let archive = tempfile::NamedTempFile::new()?.into_temp_path();
+    download(ARCHIVE_URL, &archive)?;
+    extract_runtime(&archive, ARCHIVE_HASH, target)
+}
+
+fn extract_runtime(archive: &Path, hash: &str, target: &Path) -> Result<()> {
+    let mut file = fs::File::open(archive)?;
+    ensure!(
+        file_digest(&mut file)? == hash,
+        "server.7z SHA-256 mismatch"
+    );
+    file.rewind()?;
+    sevenz_rust2::decompress(file, target)
+        .with_context(|| format!("Cannot extract server.7z into {}", target.display()))
+}
+
+fn unpack_zip(url: &str, hash: &str, target: &Path) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let file = temp.path().join("download");
     download(url, &file)?;
     ensure!(digest(&file)? == hash, "Archive SHA-256 mismatch for {url}");
-    let status = system("tar.exe")?
-        .arg("-xf")
-        .arg(&file)
-        .arg("-C")
-        .arg(target)
+    extract_zip(&file, target)
+}
+
+fn extract_zip(file: &Path, target: &Path) -> Result<()> {
+    let script = powershell_encoded(
+        "$ErrorActionPreference = 'Stop'\n\
+         Add-Type -AssemblyName System.IO.Compression.FileSystem\n\
+         [IO.Compression.ZipFile]::ExtractToDirectory($env:FXSERVER_ZIP, $env:FXSERVER_STAGE)",
+    );
+    let status = system("WindowsPowerShell/v1.0/powershell.exe")?
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
+        .env_remove("PSModulePath")
+        .env("FXSERVER_ZIP", file)
+        .env("FXSERVER_STAGE", target)
         .status()
-        .context("Cannot start Windows tar.exe")?;
+        .context("Cannot start Windows PowerShell to extract the base resources ZIP")?;
     ensure!(
         status.success(),
-        "Extraction failed. Use Windows 11 with ZIP and 7z support."
+        "Cannot extract the base resources ZIP: {status}"
     );
     Ok(())
 }
@@ -214,7 +277,7 @@ fn resources(root: &Path) -> Result<()> {
         return Ok(());
     }
     let temp = tempfile::tempdir()?;
-    unpack(
+    unpack_zip(
         &format!("https://codeload.github.com/citizenfx/cfx-server-data/zip/{REVISION}"),
         BASE_HASH,
         temp.path(),
@@ -605,7 +668,7 @@ pub(crate) fn escrow(root: &Path, binary: impl Host) -> Result<()> {
             "Preparing verified Cfx 38781 components for the Rust Asset Escrow host."
         );
         let archive = tempfile::tempdir_in(root)?;
-        unpack(ARCHIVE_URL, ARCHIVE_HASH, archive.path())?;
+        unpack_runtime(archive.path())?;
         let stage = tempfile::tempdir_in(root)?;
         for item in fs::read_dir(archive.path())? {
             let item = item?;
@@ -646,7 +709,7 @@ fn dashboard_base(root: &Path, runtime: &Path) -> Result<()> {
     std::thread::scope(|scope| {
         let archive = scope.spawn(|| -> Result<()> {
             let stage = tempfile::tempdir_in(root)?;
-            unpack(ARCHIVE_URL, ARCHIVE_HASH, stage.path())?;
+            unpack_runtime(stage.path())?;
             fs::rename(
                 stage.path().join("FXServer.exe"),
                 stage.path().join("txAdmin.exe"),
@@ -766,6 +829,64 @@ pub(crate) fn base(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_rejects_non_https_downloads_before_writing() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("download");
+        for url in ["http://localhost", "file:///test"] {
+            assert!(download(url, &path).is_err());
+            assert!(!path.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn extracts_zip_with_windows_powershell_and_literal_paths() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let archive = temp.path().join("base [data].zip");
+        let stage = temp.path().join("server's [files]");
+        fs::create_dir(&stage)?;
+        fs::write(
+            &archive,
+            STANDARD.decode(concat!(
+                "UEsDBBQAAAAIAAAAIQB6i4jnDQAAAAsAAAAaAAAAcmVzb3VyY2VzL1tzeXN0ZW1dL21hcC5sdWErSi0p",
+                "LcpTKCkqTQUAUEsBAhQAFAAAAAgAAAAhAHqLiOcNAAAACwAAABoAAAAAAAAAAAAAAIABAAAAAHJlc291",
+                "cmNlcy9bc3lzdGVtXS9tYXAubHVhUEsFBgAAAAABAAEASAAAAEUAAAAAAA=="
+            ))?,
+        )?;
+        extract_zip(&archive, &stage)?;
+        assert_eq!(
+            fs::read(stage.join("resources/[system]/map.lua"))?,
+            b"return true"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extracts_verified_solid_lzma2_bcj_runtime_without_windows_tar() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let archive = temp.path().join("download");
+        let stage = temp.path().join("server files");
+        let bytes = STANDARD.decode(concat!(
+            "N3q8ryccAARESVETsAAAAAAAAAAhAAAAAAAAALlom/TgIAYAN10AORlKzbZp7lJAwvfOXZ517bcobCBV",
+            "Zgsq4v/BziCQccZfj5ImD2dC5ZBJfid8ntfiUvl1kN5TAAAAAIEzB64P0ePZhKCKabC54T1dE4nG+Low",
+            "C1NdBHE9eUnVKLV8foNt7e9vGHkwpyezBSFUEh4tNlo2p0locnyLu292OPHH/V3F/g9KSKqX25XjA0WI",
+            "1kESS4gJmleYIZljwzx5JUMTZf6yqWF7qvYHABcGPwEJcQAHCwEAASMDAQEFXQAQAAAMgJIKAWler1wAAA=="
+        ))?;
+        fs::write(&archive, &bytes)?;
+        let error = extract_runtime(&archive, ARCHIVE_HASH, &stage).unwrap_err();
+        assert!(error.to_string().contains("SHA-256 mismatch"));
+        assert!(!stage.exists());
+        extract_runtime(&archive, &hex(&Sha256::digest(&bytes)), &stage)?;
+        assert_eq!(fs::read(stage.join("monitor.txt"))?, b"monitor");
+        assert_eq!(
+            fs::read(stage.join("citizen/resource.txt"))?,
+            b"resource".repeat(1024)
+        );
+        Ok(())
+    }
 
     #[test]
     fn both_dashboard_hosts_keep_the_profile_port_and_loopback_binding() {
