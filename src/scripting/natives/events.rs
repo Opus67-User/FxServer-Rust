@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::arguments::{c_string, convert_string, scalar_argument, string_argument};
-use crate::scripting::{InstructionBudget, messagepack, scheduler};
+use crate::scripting::{InstructionBudget, builtin, messagepack, scheduler};
 
 const TRIGGER: u32 = 0x9131_0870;
 const TRIGGER_CLIENT: u32 = 0x2f7a_49e6;
@@ -641,9 +641,8 @@ pub(super) fn register(
         Function,
         Function,
         Function,
-    ) = lua
-        .load(include_str!("events.lua"))
-        .set_name("Local event handlers")
+    ) = builtin::EVENTS
+        .load(lua)?
         .call((run_handler, register_event, &network_names))?;
     lua.set_named_registry_value("resolve_event_export", resolve_export)?;
     globals.raw_set("AddEventHandler", add)?;

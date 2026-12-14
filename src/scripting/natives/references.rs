@@ -537,10 +537,9 @@ pub(super) fn register(
         next_ref,
         active: Cell::new(true),
     });
-    let wrapper = lua
-        .load(include_str!("reference_wait.lua"))
-        .set_name("Await function reference")
-        .eval::<Function>()?;
+    let wrapper = crate::scripting::builtin::REFERENCE_WAIT
+        .load(lua)?
+        .call::<Function>(())?;
     lua.set_app_data(TransferContext {
         registry: Rc::downgrade(references),
         current: Rc::downgrade(&runtime),
@@ -653,9 +652,8 @@ pub(super) fn register(
     let add = lua.create_function(move |_, (name, callback): (LuaString, Function)| {
         runtime_exports.raw_set(name, callback)
     })?;
-    let exports: Table = lua
-        .load(include_str!("exports.lua"))
-        .set_name("Resource exports")
+    let exports: Table = crate::scripting::builtin::EXPORTS
+        .load(lua)?
         .call((resolve, add, generation))?;
     globals.raw_set("exports", exports)?;
     references

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 import startup_stream_benchmark
@@ -108,22 +108,33 @@ def peak_mib(process):
 
 
 @contextmanager
-def running(binary, root, names, case):
-    with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(1) as pool:
+def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovered=None, toml=None):
+    directory = tempfile.TemporaryDirectory() if workdir is None else nullcontext(workdir)
+    with directory as work, ThreadPoolExecutor(1) as pool:
         config = Path(work) / "server.toml"
-        config.write_text('bind="127.0.0.1:0"\nlocal_game=true\nresources_dir='
-                          + json.dumps(str(root / "resources")) + '\nstart_resources=' + json.dumps(names))
+        args = [binary, config]
+        if exec_cfg:
+            args.extend(["+exec", exec_cfg])
+        if toml is None:
+            toml = ('bind="127.0.0.1:0"\nlocal_game=true\nresources_dir='
+                    + json.dumps(str(root / "resources")) + '\nstart_resources=' + json.dumps([] if exec_cfg else names))
+        config.write_text(toml)
         start = time.perf_counter()
-        proc = subprocess.Popen([binary, config], cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(args, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
         connection = None
         try:
             port, count = pool.submit(listening, proc, case in ("source", "glob")).result(timeout=60)
-            assert count == (512 if case == "registry" else len(names))
+            if discovered is None:
+                discovered = 512 if case == "registry" else len(names)
+            assert count == discovered, (count, discovered)
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
             info = json.loads(request(connection, "GET", "/info.json"))
             ready = (time.perf_counter() - start) * 1000
-            assert set(names) == {n for n in info["resources"] if n.startswith("probe")}
+            if case == "freeroam":
+                assert set(info["resources"]) == set(names) | {"hardcap"}
+            else:
+                assert set(names) == {n for n in info["resources"] if n.startswith("probe")}
             yield proc, connection, pool, {
                 "ready_ms": ready,
                 "ready_mcycles": process_cycles(proc.pid) / 1e6,
