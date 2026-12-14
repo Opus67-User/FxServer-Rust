@@ -4,7 +4,7 @@
 
 ## Portable Windows preview
 
-Place Preview 11's single `FXServer.exe` in a new private writable folder
+Place Preview 12's single `FXServer.exe` in a new private writable folder
 on Windows 11 x64. Double-click it for txAdmin. Setup creates editable
 files alongside it and downloads verified dependencies on first use.
 Keep the generated folders for future launches. Run one mode at a time.
@@ -17,6 +17,28 @@ and any database configuration private. Only run trusted resources.
 | `FXServer.exe +exec server.cfg` | Uses server.cfg and resources in the current directory. |
 | `FXServer.exe` | Opens dashboard setup on http://127.0.0.1:40120. |
 | `FXServer.exe +set txAdminPort 40121` | Uses a different loopback dashboard port. |
+
+### Load configuration from a resource
+
+In the active profile's `server.cfg`, use the resource name without its
+category folders. Review the files first. These commands run with server
+permissions, including any grants to `builtin.everyone`.
+
+```cfg
+exec @vMenu.Enhanced/config/permissions.cfg
+exec @vMenu.Enhanced/config/configuration.cfg
+```
+
+The resource must have a discoverable manifest. Its scripts do not need
+to be running. Quote the whole path if it contains spaces. Nested
+`exec @resource/path` commands run in order with the usual CFG limits.
+The file must stay inside the named resource. This applies to startup
+CFGs and command-line `+exec`.
+
+An isolated Windows profile with the original vMenu.Enhanced manifest
+and both CFGs under `resources/[scripts]` passed 83 Lua `GetConvar` checks
+and 10 `IsPrincipalAceAllowed` checks before starting the menu. Running
+the menu itself still requires its managed server runtime.
 
 ### Automatic Asset Escrow
 
