@@ -22,6 +22,14 @@ Leave space under the server root for `.fxserver-stream-index-v1`. Its disk use 
 - **Node.js** is included in the portable setup. For source builds set `node_executable` to an absolute path in `server.toml`. Optional `[node_versions]` entries map a manifest major version to an executable. Use only trusted scripts. [Modules](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/node-runtime.md) · [Yarn and webpack](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/resource-host-comparison.md#builders-and-chat) · [MySQL](local-mysql.md)
 - **C#** supports a limited classic host on Windows. Set `[managed].host` and pin one reviewed assembly per resource by SHA-256. Full vMenu.Enhanced support is pending. [Host build and configuration](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/mono-runtime.md#run-the-trusted-starter-on-windows)
 
+### Node.js verification
+
+Ordinary server scripts and nested CommonJS modules can use the global `Buffer`, `require('buffer').Buffer` and `require('node:buffer').Buffer`. The implementation covers byte arrays, allocation, shared slices, concatenation, equality, string encodings and byte length. It implements a subset of the Node Buffer API. Synchronous resource exports return directly. A call that suspends while waiting for a result returns a promise to JavaScript. See [embedded OxMySQL](local-mysql.md#choosing-the-resource-name) for a database example.
+
+Set `NODE_EXECUTABLE` to an absolute Node executable path and run `cargo test --locked node_ -- --ignored --test-threads=2`. On Windows with Node 26.14.0, all 19 tests passed. Concurrent exports preserved `false`, `0` and `null` and handled a rejected promise without losing later results. The network test admits an ENet peer, sends a server event, calls Lua and JavaScript exports and exercises a test database driver using both a promise and a callback. The peer received `42` and `ár`, then `43` and `ár` after restarting the provider on the same connection.
+
+For the chat check, copy the two resources and CFG from `tests/fixtures/chat_refresh` to a disposable profile with the 38781 system chat resource available. Run the CFG, then `refresh` and `restart chat`. All five server log markers matched `expected.txt`. A signed FiveM client is still needed to verify input and rendering in the game.
+
 ## Developer commands
 
 | Task | Command |

@@ -21,10 +21,14 @@ use mlua::{Function, Lua};
 use sha2::{Digest, Sha256};
 
 pub(super) struct Host {
+    workers: Vec<Worker>,
+    pub(super) after_lua: bool,
+}
+
+struct Worker {
     child: Child,
     pipe: Rc<Pipe>,
     initial: Option<Vec<u8>>,
-    pub(super) after_lua: bool,
     callbacks: Option<(Function, Function)>,
 }
 
@@ -179,6 +183,19 @@ pub(super) struct Runtime<'a> {
     pub(super) versions: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
 }
 
+fn oxmysql_bundle(source: &str) -> bool {
+    [
+        "mysql_connection_string",
+        "require_promise",
+        "createPool",
+        "awaitConnection",
+        "startTransaction",
+        "isReady",
+    ]
+    .iter()
+    .all(|symbol| source.contains(symbol))
+}
+
 pub(super) fn start(
     runtime: Option<Runtime<'_>>,
     digest: Option<&str>,
@@ -189,7 +206,9 @@ pub(super) fn start(
     resources: &ScriptResources,
 ) -> Result<Option<Host>> {
     let definition = plan.definition;
-    let database = local_oxmysql && name == "oxmysql";
+    let standalone = local_oxmysql && name == "oxmysql";
+    let core = local_oxmysql && name == "ox_core";
+    let mut driver = None;
     let mut scripts = Vec::new();
     let mut bytes = 0;
     for declaration in definition.metadata.scripts() {
@@ -212,10 +231,6 @@ pub(super) fn start(
             if !filename.ends_with(".js") {
                 continue;
             }
-            ensure!(
-                !database || root == definition.root,
-                "OxMySQL must load its database script from its own resource"
-            );
             let file = resolve_file(&root, &root.join(relative))?;
             let source = read_source(&file, "JavaScript", SOURCE_FILE_LIMIT)?;
             bytes += source.len();
@@ -223,13 +238,19 @@ pub(super) fn start(
                 bytes <= SOURCE_TOTAL_LIMIT && scripts.len() < SOURCE_COUNT_LIMIT,
                 "JavaScript resource source limit exceeded"
             );
-            scripts.push((
-                filename.into_owned(),
-                String::from_utf8(source).context("JavaScript must be UTF-8")?,
-            ));
+            let source = String::from_utf8(source).context("JavaScript must be UTF-8")?;
+            let database = local_oxmysql && !core && oxmysql_bundle(&source);
+            ensure!(
+                !(standalone || database) || root == definition.root,
+                "OxMySQL must load its database script from its own resource"
+            );
+            if database {
+                ensure!(driver.is_none(), "multiple OxMySQL bundles in {name}");
+                driver = Some(scripts.len());
+            }
+            scripts.push((filename.into_owned(), source));
         }
     }
-    let core = local_oxmysql && name == "ox_core";
     let digest = if core {
         const CORE_HASH: &str = "8b459e8452aa7f82da9166b01d73ffdca77c90dca226701cff34d68568ddb3d6";
         ensure!(
@@ -240,6 +261,22 @@ pub(super) fn start(
     } else {
         digest
     };
+    if let Some(expected) = digest {
+        ensure!(
+            scripts.len() == 1,
+            "Node module profile requires one script in {name}"
+        );
+        ensure!(
+            script_digest(scripts[0].1.as_bytes()).eq_ignore_ascii_case(expected),
+            "Node script SHA-256 mismatch in {name}"
+        );
+    }
+    if standalone && driver.is_none() {
+        ensure!(scripts.len() == 1, "Expected one OxMySQL bundle in {name}");
+        driver = Some(0);
+    }
+    let database = driver.map(|index| scripts.remove(index));
+    let script_count = scripts.len() + usize::from(database.is_some());
     let library = name == "ox_lib"
         && scripts.len() == 1
         && scripts[0].0.replace('\\', "/") == "dist/dummy.js"
@@ -300,22 +337,18 @@ pub(super) fn start(
         !phone || declarations.is_empty(),
         "sd-phone cannot load extra modules in the cryptography profile"
     );
-    let discover = !database
-        && !library
-        && !phone
-        && declarations.is_empty()
-        && !scripts.is_empty()
-        && digest.is_none();
+    let discover =
+        !library && !phone && declarations.is_empty() && !scripts.is_empty() && digest.is_none();
     let module_tree = discover.then(|| ModuleTree {
         root: definition.root.clone(),
         lookups: Cell::new(0),
-        files: Cell::new(scripts.len()),
+        files: Cell::new(script_count),
         bytes: Cell::new(bytes),
     });
     for declaration in declarations {
         let pattern = std::str::from_utf8(declaration).context("invalid Node module path")?;
         ensure!(
-            !database && digest.is_none(),
+            (database.is_none() || !scripts.is_empty()) && digest.is_none(),
             "pinned Node resources cannot load additional modules"
         );
         let root = &definition.root;
@@ -334,7 +367,7 @@ pub(super) fn start(
             let source = read_source(&file, "Node module", SOURCE_FILE_LIMIT)?;
             bytes += source.len();
             ensure!(
-                bytes <= SOURCE_TOTAL_LIMIT && scripts.len() + modules.len() < SOURCE_COUNT_LIMIT,
+                bytes <= SOURCE_TOTAL_LIMIT && script_count + modules.len() < SOURCE_COUNT_LIMIT,
                 "JavaScript resource source limit exceeded"
             );
             modules.insert(
@@ -343,62 +376,67 @@ pub(super) fn start(
             );
         }
     }
-    if scripts.is_empty() && !database && !core {
+    if script_count == 0 {
         return Ok(None);
     }
-    if database || digest.is_some() {
-        ensure!(
-            scripts.len() == 1,
-            "Node module profile requires one script in {name}"
-        );
-    }
-    if database || core {
+    let connection = if database.is_some() || core {
         ensure!(
             StartupState::read(state).can_read_convar(Some(name), b"mysql_connection_string"),
             "{name} cannot read mysql_connection_string under the configured convar permissions"
         );
-    }
-    if let Some(expected) = digest {
-        ensure!(
-            script_digest(scripts[0].1.as_bytes()).eq_ignore_ascii_case(expected),
-            "Node script SHA-256 mismatch in {name}"
-        );
-    }
+        Some(
+            std::env::var("FXSERVER_OXMYSQL_URL")
+                .ok()
+                .or_else(|| runtime.as_ref()?.database_url.map(str::to_owned))
+                .context(
+                    "local_oxmysql requires FXSERVER_OXMYSQL_URL or mysql_connection_string",
+                )?,
+        )
+    } else {
+        None
+    };
     ensure!(
         !core || StartupState::read(state).text_convar("sv_lan") == "true",
         "Ox Core requires local LAN mode"
     );
-    let input = if database || core {
-        let url = std::env::var("FXSERVER_OXMYSQL_URL")
-            .ok()
-            .or_else(|| runtime.as_ref()?.database_url.map(str::to_owned))
-            .context("local_oxmysql requires FXSERVER_OXMYSQL_URL or mysql_connection_string")?;
-        if core {
-            serde_json::to_vec(&(name, scripts, false, modules, url))?
-        } else {
-            serde_json::to_vec(&(&scripts[0].1, url))?
+    let runtime = runtime.context("missing node_executable")?;
+    let mut host = Host {
+        workers: Vec::new(),
+        after_lua: core || library,
+    };
+    if let Some((filename, source)) = database {
+        let mut command = node_command(runtime.default)?;
+        command.args(["--allow-net", "--disable-warning=ExperimentalWarning"]);
+        let input = serde_json::to_vec(&(source, &connection, name, filename))?;
+        host.workers.push(launch(
+            command,
+            name,
+            input,
+            None,
+            None,
+            concat!(
+                include_str!("local_database.js"),
+                include_str!("oxmysql.js")
+            ),
+        )?);
+        if scripts.is_empty() {
+            return Ok(Some(host));
         }
+    }
+    let input = if core {
+        serde_json::to_vec(&(name, scripts, false, modules, connection))?
     } else {
         serde_json::to_vec(&(name, scripts, digest.is_some(), modules, (), discover))?
     };
-    let runtime = runtime.context("missing node_executable")?;
     let selected = definition
         .metadata
         .entries(b"node_version")
         .first()
-        .filter(|_| !database && !core)
+        .filter(|_| !core)
         .and_then(|value| std::str::from_utf8(value).ok())
         .and_then(|version| runtime.versions.get_key_value(version));
     let executable = selected.map_or(runtime.default, |(_, path)| path.as_path());
-    ensure!(executable.is_absolute(), "node_executable must be absolute");
-    let mut command = Command::new(executable);
-    command.env_clear();
-    #[cfg(windows)]
-    command.env(
-        "SystemRoot",
-        std::env::var_os("SystemRoot").context("missing Windows system root")?,
-    );
-    command.args(["--permission", "--max-old-space-size=64", "--no-addons"]);
+    let mut command = node_command(executable)?;
     let runner = if library {
         let root = &definition.root;
         for suffix in ["", "-journal", "-wal", "-shm"] {
@@ -419,12 +457,6 @@ pub(super) fn start(
             "--allow-fs-write=ox.db",
         ]);
         concat!(include_str!("oxlib.js"), include_str!("node.js"))
-    } else if database {
-        command.args(["--allow-net", "--disable-warning=ExperimentalWarning"]);
-        concat!(
-            include_str!("local_database.js"),
-            include_str!("oxmysql.js")
-        )
     } else if core {
         command.arg("--allow-net");
         concat!(
@@ -445,9 +477,41 @@ pub(super) fn start(
         ]);
         concat!(include_str!("node_commonjs.js"), include_str!("node.js"))
     };
+    host.workers.push(launch(
+        command,
+        name,
+        input,
+        module_tree,
+        selected.map(|(version, _)| version.as_str()),
+        runner,
+    )?);
+    Ok(Some(host))
+}
+
+fn node_command(executable: &Path) -> Result<Command> {
+    ensure!(executable.is_absolute(), "node_executable must be absolute");
+    let mut command = Command::new(executable);
+    command.env_clear();
+    #[cfg(windows)]
+    command.env(
+        "SystemRoot",
+        std::env::var_os("SystemRoot").context("missing Windows system root")?,
+    );
+    command.args(["--permission", "--max-old-space-size=64", "--no-addons"]);
+    Ok(command)
+}
+
+fn launch(
+    mut command: Command,
+    name: &str,
+    input: Vec<u8>,
+    module_tree: Option<ModuleTree>,
+    version: Option<&str>,
+    runner: &'static str,
+) -> Result<Worker> {
     command.args(["-e", include_str!("node_bootstrap.js")]);
     command.arg(runner.len().to_string());
-    if let Some((version, _)) = selected {
+    if let Some(version) = version {
         command.arg(version);
     }
     let child = command
@@ -457,7 +521,7 @@ pub(super) fn start(
         .context("could not launch Node")?;
     let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(1);
     let (output_tx, output_rx) = mpsc::sync_channel(1);
-    let mut host = Host {
+    let mut host = Worker {
         child,
         pipe: Rc::new(Pipe {
             input: input_tx,
@@ -472,7 +536,6 @@ pub(super) fn start(
             modules: module_tree,
             resource: name.to_owned(),
         }),
-        after_lua: core || library,
         initial: Some(input),
         callbacks: None,
     };
@@ -504,7 +567,7 @@ pub(super) fn start(
             }
         }
     })?;
-    Ok(Some(host))
+    Ok(host)
 }
 
 fn packed_value(bytes: &[u8]) -> Option<String> {
@@ -680,8 +743,20 @@ impl Pipe {
             let response = self
                 .output
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .context("waiting for Node response")?;
+                .map_err(|error| match error {
+                    mpsc::RecvTimeoutError::Disconnected => {
+                        anyhow::anyhow!("Node host exited before responding")
+                    }
+                    mpsc::RecvTimeoutError::Timeout => {
+                        anyhow::anyhow!("Node host response timed out")
+                    }
+                })?;
             let json: serde_json::Value = serde_json::from_slice(&response)?;
+            if json[0] == "failed" {
+                let file = json[1].as_str().unwrap_or("JavaScript");
+                let reason = json[2].as_str().unwrap_or("Node script failed");
+                anyhow::bail!("@{}/{file}: {reason}", self.resource);
+            }
             if json[0] == "module" {
                 let tree = self
                     .modules
@@ -735,6 +810,31 @@ impl Pipe {
 
 impl Host {
     pub(super) fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
+        for worker in &mut self.workers {
+            worker.bind(lua, world)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.workers
+            .iter()
+            .filter_map(|worker| worker.pipe.next_timer.get())
+            .min()
+    }
+
+    pub(super) fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
+        let ticks: Vec<_> = self.workers.iter().filter_map(Worker::tick).collect();
+        (!ticks.is_empty()).then_some(move || ticks.into_iter().try_for_each(|tick| tick()))
+    }
+
+    pub(super) fn exited(&mut self) -> bool {
+        self.workers.iter_mut().any(Worker::exited)
+    }
+}
+
+impl Worker {
+    fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
         let pipe = Rc::downgrade(&self.pipe);
         let initial = Cell::new(self.initial.take());
         let dispatch = lua.create_function(move |_, (message, request): (String, Function)| {
@@ -768,12 +868,14 @@ impl Host {
         Ok(())
     }
 
-    pub(super) fn deadline(&self) -> Option<Instant> {
-        self.pipe.next_timer.get()
-    }
-
-    pub(super) fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
-        if !self.pipe.poll.get() && self.deadline().is_none_or(|due| due > Instant::now()) {
+    fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {
+        if !self.pipe.poll.get()
+            && self
+                .pipe
+                .next_timer
+                .get()
+                .is_none_or(|due| due > Instant::now())
+        {
             return None;
         }
         let pipe = Rc::clone(&self.pipe);
@@ -790,12 +892,12 @@ impl Host {
         })
     }
 
-    pub(super) fn exited(&mut self) -> bool {
+    fn exited(&mut self) -> bool {
         self.pipe.failed.get() || !matches!(self.child.try_wait(), Ok(None))
     }
 }
 
-impl Drop for Host {
+impl Drop for Worker {
     fn drop(&mut self) {
         self.pipe.failed.set(true);
         if let Some((_, settle)) = self.callbacks.take()

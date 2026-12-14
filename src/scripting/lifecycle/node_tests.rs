@@ -57,6 +57,44 @@ fn node_timer_order_refresh_and_sleep() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_buffer_is_shared_with_nested_commonjs_without_host_access() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("buffers");
+    std::fs::create_dir_all(resource.join("node_modules/codec"))?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.js'",
+    )?;
+    std::fs::write(
+        resource.join("node_modules/codec/index.js"),
+        "module.exports = require('node:buffer')",
+    )?;
+    std::fs::write(
+        resource.join("test.js"),
+        r#"
+        const codec = require('codec');
+        if (codec !== require('buffer') || codec.Buffer !== Buffer || require.resolve('buffer') !== 'buffer') throw Error('alias');
+        const bytes = Buffer.from('00c3a1ff', 'hex');
+        const view = bytes.slice(1, 3);
+        if (view.toString() !== 'á' || Buffer.byteLength('á') !== 2) throw Error('utf8');
+        if (!Buffer.isBuffer(view) || !Buffer.from('AMOh/w==', 'base64').equals(bytes)) throw Error('binary');
+        view[0] = 65;
+        if (bytes[1] !== 65 || Buffer.concat([Buffer.alloc(1, 255), view]).toString('hex') !== 'ff41a1') throw Error('view');
+        if (typeof process !== 'undefined') throw Error('process access');
+        try { require('node:fs'); throw Error('fs access'); } catch (e) {
+            if (!e.message.startsWith('Unsupported Node module')) throw e;
+        }
+        "#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
+    runtime.lifecycle.start_one("buffers", 0)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn local_oxmysql_starts_an_unpinned_custom_version_offline() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

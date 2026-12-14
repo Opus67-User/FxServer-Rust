@@ -1,6 +1,6 @@
 # Local MySQL
 
-Install the [official OxMySQL release](https://github.com/overextended/oxmysql/releases) as a resource named `oxmysql`. Back up existing data and use a local account restricted to the target schema. Trusted resources using OxMySQL can run queries with that account.
+Install a trusted [OxMySQL release](https://github.com/overextended/oxmysql/releases) as a standalone resource or include its server bundle in an existing resource. Back up existing data and use a local account restricted to the target schema. Every resource that can call the database exports can run queries with that account.
 
 In the active profile, create a private `db.cfg` outside resources and version control. Replace the placeholders and percent-encode credentials.
 
@@ -8,17 +8,42 @@ In the active profile, create a private `db.cfg` outside resources and version c
 set mysql_connection_string "mysql://USER:PASSWORD@127.0.0.1:3306/SCHEMA?charset=utf8mb4"
 ```
 
-Put `exec db.cfg` before `ensure oxmysql` in `server.cfg`. Start dependent resources afterwards. If set, `FXSERVER_OXMYSQL_URL` takes precedence.
+Put `exec db.cfg` before starting the resource that owns the bundle in `server.cfg`. Start dependent resources afterwards. The Windows package enables database support when it reads the connection setting. If set, `FXSERVER_OXMYSQL_URL` takes precedence.
 
-The Windows launcher runs the installed server script. It does not replace the script or ask players to authorize resources. Standard resources use `@oxmysql/lib/MySQL.lua` or the database exports. MySQL grants apply to the shared account. A resource with access to the exports can submit SQL with those grants.
+## Choosing the resource name
 
-To restrict which database host can read the connection setting, put `add_convar_permission oxmysql read mysql_connection_string` before `ensure oxmysql`. This is a [convar permission](https://docs.fivem.net/docs/developers/sandbox/), not a per-query rule. The Rust host keeps credentials out of ordinary script convars. It only supports local database endpoints.
+Keep the standalone name `oxmysql` and use `ensure oxmysql` for unmodified consumers that import `@oxmysql/lib/MySQL.lua` or call `exports.oxmysql`. For an embedded installation, declare one bundle in the owning resource's `fxmanifest.lua`. For example, a resource named `framework` can load both the driver and its own scripts.
+
+```lua
+server_scripts {
+    'lib/oxmysql/build.js',
+    'server.js'
+}
+```
+
+Use `ensure framework` for this layout. Server scripts in the same resource or another resource can call the exports using the owner's name. In an asynchronous JavaScript handler, use `await exports.framework.scalar_async('SELECT ? + 2', [40])`. In a Lua thread, use `exports.framework:scalar_async('SELECT ? + 2', {40})`. An embedded driver does not create an alias named `oxmysql`.
+
+The bundle can have any filename ending in `.js` inside the owning resource. Declare it directly as a server script. The loader looks for the pool and export identifiers `mysql_connection_string`, `require_promise`, `createPool`, `awaitConnection`, `startTransaction` and `isReady`. It runs the driver in a separate Node process from ordinary scripts. Startup uses the installed JavaScript without checking GitHub, a version list or a mandatory digest. Bundles that rename these identifiers or change the pool interface may need runtime changes.
+
+## Database permissions
+
+To restrict which resource can host the driver, put `add_convar_permission framework read mysql_connection_string` before `ensure framework`. Substitute the actual owner name in both commands. This [convar permission](https://docs.fivem.net/docs/developers/sandbox/) controls access to the setting. MySQL grants govern queries. The Rust host keeps credentials out of ordinary script convars and supports local database endpoints only.
 
 ESX Multicharacter reads the database name through `GetConvar`. With a connection set in the CFG, permitted scripts receive a schema-only URL such as `mysql://127.0.0.1/esx_test`. The user, password, port and query parameters are omitted. Use a schema name of up to 64 ASCII letters, digits, underscores or hyphens. When restricting reads, also grant `add_convar_permission esx_multicharacter read mysql_connection_string` before starting Multicharacter.
 
-OxMySQL startup uses the installed JavaScript without checking GitHub, a version list or a mandatory digest. Install only trusted database resources. The host expects a single server bundle from the resource itself, the MySQL pool interface and the supported database exports. New APIs may require runtime changes.
-
 ## Packaged checks
+
+The packaged game host ran three unmodified server bundles with Node 26.14.0 and a disposable MariaDB 13.1 schema on loopback.
+
+| OxMySQL | Resource | Manifest server script |
+| --- | --- | --- |
+| 2.14.3 | `oxmysql` | `dist/build.js` |
+| 2.14.4 | `framework` | `lib/oxmysql/build.js` |
+| 2.15.0 | `customdb` | `server/packages/adapter.js` |
+
+To reproduce, grant a test account `SELECT` on an empty schema, set the connection in the CFG, restrict the convar to the owner, then start the owner and a second resource. From the second resource, check that `GetConvar` returns the fallback and run parameterized scalar queries through Lua, a JavaScript callback and JavaScript `await`. In the two embedded layouts also declare a separate JS helper and a Lua script in the owner. Call the database from the helper and call a helper export from the consumer. Restart the owner and the consumer, then repeat. All 22 queries returned 42 across the two rounds. The helper also converted `'42'` to `'3432'` in hex using `node:buffer`. These profiles used test manifests and exercised the game host without a live dashboard or signed client.
+
+For a separate write check, create a disposable table with an auto-increment primary key and a unique UTF-8 title. Grant the test account insert, update and delete on the test schema. From the consumer, insert and read back `árvíz`, update the title, then commit a transaction that updates it again and inserts a second row. Try another transaction that changes the first title and inserts a duplicate of the second. All three layouts preserved the two committed titles after the duplicate failed, then deleted both test rows. The JavaScript calls used `insert_async`, `single_async`, `update_async`, `transaction_async` and `query_async`.
 
 A disposable Windows profile used an isolated MariaDB 13.1 schema and the installed ESX Legacy resources. Start `oxmysql`, a Lua resource importing `@oxmysql/lib/MySQL.lua`, `esx_lib`, `es_extended` and `esx_notify`. In `MySQL.ready`, run `MySQL.scalar.await('SELECT 40 + 2')`. The unmodified 2.15.0 resource returned 42 and ESX Legacy 1.16.3 initialized. The same query returned 42 after replacing the resource with 2.14.3, changing the manifest version to `offline-local-custom` and appending `void 42;` to the server bundle. Both runs pointed HTTP and HTTPS proxies at an unused loopback port. The test did not disable the system network. A permission limited to a different resource prevented the database host from starting. These checks did not cover all ESX add-ons.
 

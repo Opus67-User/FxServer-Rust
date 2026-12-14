@@ -105,6 +105,49 @@ fn local_oxmysql_honors_an_explicit_pin_and_rejects_external_scripts() -> Result
 }
 
 #[test]
+fn embedded_database_uses_owner_permissions_and_rejects_duplicate_drivers() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resource = root.join("customdb");
+    std::fs::create_dir_all(resource.join("packages"))?;
+    let source = r#"
+        function require_promise() { return {createPool() {}}; }
+        GetConvar('mysql_connection_string', '');
+        for (const name of ['isReady', 'startTransaction', 'awaitConnection']) exports(name, () => true);
+    "#;
+    std::fs::write(resource.join("packages/adapter.js"), source)?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(resource.join("packages/adapter.js"));
+    config.local_oxmysql = true;
+    for (scripts, expected) in [
+        (
+            "'packages/adapter.js'",
+            "customdb cannot read mysql_connection_string",
+        ),
+        (
+            "'packages/adapter.js','packages/adapter.js'",
+            "multiple OxMySQL bundles",
+        ),
+    ] {
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {{{scripts}}}"),
+        )?;
+        let runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+        crate::config::StartupState::write(&runtime.state)
+            .grant_convar_read("another", b"mysql_connection_string");
+        let error = runtime
+            .lifecycle
+            .start_one("customdb", 0)
+            .err()
+            .context("unexpected driver start")?;
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        assert!(runtime.names().next().is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn ox_core_refuses_unreviewed_server_code_before_starting_node() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

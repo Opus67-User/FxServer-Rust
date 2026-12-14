@@ -168,9 +168,69 @@ fn node_resource_logs_before_startup_failure() -> Result<()> {
     let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
         log.contains("Error: probe aborted")
     })?;
+    assert!(
+        log.contains("@probe/probe.js: Error: probe aborted"),
+        "{log}"
+    );
+    assert!(!log.contains("waiting for Node response"), "{log}");
     for line in ["[WARN] [probe] before-42", "[ERROR] [probe] failure-43"] {
         assert_eq!(log.matches(line).count(), 1, "{log}");
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_awaits_concurrent_exports_and_recovers_from_rejection() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
+    fs::write(
+        root.join("server.toml"),
+        format!("bind = '127.0.0.1:0'\nnode_executable = {node}\n"),
+    )?;
+    for (name, script) in [
+        (
+            "provider",
+            r#"
+            exports('work', (value, delay) => new Promise((resolve, reject) => {
+                setTimeout(() => value === -1 ? reject(Error('rejected')) : resolve(value), delay);
+            }));
+            exports('simple', value => value);
+            "#,
+        ),
+        (
+            "consumer",
+            r#"
+            setTimeout(async () => {
+                const db = exports.provider;
+                if (db.simple(false) !== false || db.simple(0) !== 0 || db.simple(null) !== null) throw Error('sync');
+                const results = await Promise.allSettled([
+                    db.work(42, 18), db.work(-1, 1), db.work(false, 12), db.work(0, 0), db.work(null, 5)
+                ]);
+                const values = results.map(({value, status}) => status === 'rejected' ? 'ERR' : value);
+                console.log('RESULTS|' + JSON.stringify(values) + '|' + await db.work(77, 0));
+            }, 0);
+            "#,
+        ),
+    ] {
+        let resource = root.join("resources").join(name);
+        fs::create_dir_all(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.js'",
+        )?;
+        fs::write(resource.join("test.js"), script)?;
+    }
+    let (mut server, _input) =
+        launch_with_args(root, &["+ensure", "provider", "+ensure", "consumer"])?;
+    let log = wait_for_log(&mut server, &root.join("server.log"), |log| {
+        log.contains("RESULTS|")
+    })?;
+    assert!(
+        log.contains(r#"RESULTS|[42,"ERR",false,0,null]|77"#),
+        "{log}"
+    );
     Ok(())
 }
 
