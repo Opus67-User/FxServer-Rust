@@ -21,6 +21,7 @@ mod profiler;
 mod resources;
 mod scripting;
 mod server;
+mod startup_profile;
 mod structured_trace;
 mod watchdog;
 
@@ -55,6 +56,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    startup_profile::init();
     if let [flag, tail @ ..] = args.as_slice()
         && flag == "--cfx-escrow"
     {

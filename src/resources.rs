@@ -13,6 +13,7 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     config::ServerConfig,
     scripting::manifest::{self, Manifest},
+    startup_profile::Stage,
 };
 
 pub(crate) use self::registry_order::RegistryOrder;
@@ -312,6 +313,7 @@ impl ResourceCatalog {
         name: &str,
         discovery: &mut Discovery<'_>,
     ) -> Result<Rc<ResourceDefinition>> {
+        let _timer = Stage::Manifest.start(name);
         let root = path
             .canonicalize()
             .with_context(|| format!("could not resolve resource directory {}", path.display()))?;
