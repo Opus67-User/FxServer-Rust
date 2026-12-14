@@ -164,6 +164,28 @@ fn buffers_chained_and_explicit_packers_with_snapshot_options() -> Result<()> {
 }
 
 #[test]
+fn state_tables_transfer_inventory_data_without_exporting_methods() -> Result<()> {
+    let lua = Lua::new();
+    let value = lua
+        .load("return { shop = { count = 4, add = function() end } }")
+        .eval::<mlua::Value>()?;
+    let bytes = messagepack::pack_state(value.clone())?;
+    let copy = messagepack::unpack_state(&lua, &bytes)?;
+    let shop: mlua::Table = copy.as_table().unwrap().get("shop")?;
+    assert_eq!(shop.get::<i32>("count")?, 4);
+    assert!(shop.get::<mlua::Value>("add")?.is_nil());
+    assert!(
+        value
+            .as_table()
+            .unwrap()
+            .get::<mlua::Table>("shop")?
+            .get::<mlua::Value>("add")?
+            .is_function()
+    );
+    Ok(())
+}
+
+#[test]
 fn options_stay_inside_the_resource_codec_and_vm() -> Result<()> {
     let lua = Lua::new();
     register(&lua)?;

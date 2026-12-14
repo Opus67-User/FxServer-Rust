@@ -192,13 +192,25 @@ fn consume_json_budget(budget: &mut usize, bytes: usize) -> mlua::Result<()> {
     Ok(())
 }
 
+fn manifest_pattern(name: &str) -> &str {
+    if !name.contains(['*', '?']) {
+        return name;
+    }
+    let name = name.strip_prefix('/').unwrap_or(name);
+    if name.ends_with("**/") {
+        &name[..name.len() - 1]
+    } else {
+        name
+    }
+}
+
 pub(super) fn script_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
     script_path(name)?;
     file_paths(root, name)
 }
 
 pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
-    let path = relative_path(name)?;
+    let path = relative_path(manifest_pattern(name))?;
     if !name.contains(['*', '?'])
         && !name.contains(".lua")
         && !super::managed::assembly(name)
@@ -212,6 +224,7 @@ pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
 }
 
 pub(crate) fn file_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    let name = manifest_pattern(name);
     let path = relative_path(name)?;
     if name.contains(['*', '?']) {
         globs::expand(root, name)
@@ -393,6 +406,34 @@ is_cfxv2('forged')
                 PathBuf::from("top/é.lua"),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_globs_stay_relative_to_the_resource() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for name in ["shared/weather.lua", "web/images/items/bread.png"] {
+            let path = root.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, "")?;
+        }
+        assert_eq!(
+            script_paths(root.path(), "/shared/**")?,
+            [PathBuf::from("shared/weather.lua")]
+        );
+        assert_eq!(
+            file_paths(root.path(), "web/images/**/")?,
+            [PathBuf::from("web/images/items/bread.png")]
+        );
+        for name in [
+            "/../**",
+            "//server/**",
+            "/C:/dir/**",
+            "web/images/**//",
+            "/etc/passwd",
+        ] {
+            assert!(file_paths(root.path(), name).is_err(), "{name}");
+        }
         Ok(())
     }
 

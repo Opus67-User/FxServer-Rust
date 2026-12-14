@@ -153,8 +153,35 @@ fn external_profile_applies_cfg_without_leaking_sql() -> Result<()> {
         let state = StartupState::read(&state);
         assert_eq!(state.text_convar("sv_filterRequestControl"), "2");
         assert!(state.convar(b"mysql_connection_string").is_none());
+        assert_eq!(
+            state.script_convar("esx_multicharacter", b"mysql_connection_string"),
+            Some(b"mysql://127.0.0.1/schema".as_slice())
+        );
     }
     Ok(())
+}
+
+#[test]
+fn scripts_only_see_the_database_schema_when_permitted() {
+    for connection in [
+        "mysql://user:private@localhost:3306/esx_test?charset=utf8mb4",
+        "Server=localhost;User ID=user;Password=private;Initial Catalog=esx_test",
+    ] {
+        let mut config = ServerConfig::default();
+        config.database_url.0 = Some(connection.into());
+        let state = StartupState::new(&config);
+        let mut state = StartupState::write(&state);
+        state.grant_convar_read("allowed", b"mysql_connection_string");
+        assert_eq!(
+            state.script_convar("allowed", b"MYSQL_CONNECTION_STRING"),
+            Some(b"mysql://127.0.0.1/esx_test".as_slice())
+        );
+        assert!(
+            state
+                .script_convar("other", b"mysql_connection_string")
+                .is_none()
+        );
+    }
 }
 
 #[test]
