@@ -4,11 +4,16 @@ on:
   push:
     branches:
       - dev
-      - codex/non-native-roadmap
+      - main
   pull_request:
     branches:
       - dev
       - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -16,6 +21,9 @@ permissions:
 jobs:
   rust:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      PYTHON: ${{ matrix.os == 'windows-2022' && 'python' || 'python3' }}
     strategy:
       fail-fast: false
       matrix:
@@ -25,14 +33,33 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-      - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo +stable test --workspace --locked
-      - run: cargo +stable test --workspace --release --locked
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Check formatting
+        run: cargo +stable fmt --all -- --check
+      - name: Check native inventory and Python tools
+        shell: bash
+        run: |
+          "$PYTHON" -B tools/native_inventory.py
+          "$PYTHON" -B -m unittest discover -s tests
+      - name: Run Clippy
+        run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - name: Run debug tests
+        run: cargo +stable test --workspace --locked
       - name: Smoke test Lua resource startup
         shell: bash
         run: |
           set -o pipefail
           printf 'quit verification\n' | cargo +stable run --locked -- tests/native-parity.toml | tee startup.log
-          grep -F '[native-parity] passed ' startup.log
+          "$PYTHON" -B - <<'PY'
+          from pathlib import Path
+          from tools.native_parity import CASE_IDS, PASS_GROUPS, parse_trace
+
+          results, groups = parse_trace(Path("startup.log").read_text(encoding="utf-8"), "startup")
+          missing = sorted(CASE_IDS - results.keys()) + sorted(PASS_GROUPS - groups)
+          if missing:
+              raise SystemExit("Missing Lua startup checks: " + ", ".join(missing))
+          print(f"Completed {len(results)} scenarios in {len(groups)} groups.")
+          PY
+      - name: Run release tests
+        run: cargo +stable test --workspace --release --locked
