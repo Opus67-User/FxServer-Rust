@@ -25,9 +25,12 @@ pub(super) struct Listing {
 }
 
 impl Listing {
-    pub(super) fn configured(state: &SharedStartupState) -> Option<Self> {
+    pub(super) fn configured(state: &SharedStartupState, licensed: bool) -> Option<Self> {
         let token = std::env::var("CFX_LISTING_TOKEN").unwrap_or_default();
-        let state = StartupState::read(state);
+        Self::for_masters(&StartupState::read(state), token, licensed)
+    }
+
+    fn for_masters(state: &StartupState, token: String, licensed: bool) -> Option<Self> {
         let mut private = true;
         let mut destinations = Vec::new();
         let mut udp_destinations = Vec::new();
@@ -35,6 +38,8 @@ impl Listing {
             let master = state.text_convar(name);
             if master == DEFAULT_MASTER {
                 private = false;
+            } else if licensed {
+                continue;
             } else if master.starts_with("https://") || master.starts_with("http://") {
                 if !token.is_empty() {
                     destinations.push((master, private));
@@ -157,4 +162,24 @@ fn post(endpoint: &str, payload: &Value) -> Result<(), curl::Error> {
     })?;
     transfer.write_function(|body| Ok(body.len()))?;
     transfer.perform()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ServerConfig;
+
+    #[test]
+    fn licensed_listing_requires_explicit_cfx_master_and_never_relays_to_custom_masters() {
+        let state = StartupState::new(&ServerConfig::default());
+        let mut state = StartupState::write(&state);
+        state.set_convar(b"sv_master1", b"https://example.invalid/");
+        state.set_convar(b"sv_master3", b"127.0.0.1:30110");
+        assert!(Listing::for_masters(&state, "fixture".into(), true).is_none());
+        state.set_convar(b"sv_master2", DEFAULT_MASTER.as_bytes());
+        assert!(Listing::for_masters(&state, String::new(), true).is_none());
+        let listing = Listing::for_masters(&state, "fixture".into(), true).unwrap();
+        assert_eq!(listing.destinations, [(DEFAULT_MASTER.to_owned(), false)]);
+        assert!(!listing.has_udp());
+    }
 }

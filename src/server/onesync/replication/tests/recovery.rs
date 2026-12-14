@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn deletion_supersedes_an_unacknowledged_vehicle_cull() {
+    for arq in [false, true] {
+        let mut sync = parked_vehicle();
+        sync.replication.update_settings(ReplicationSettings {
+            arq,
+            ..Default::default()
+        });
+        sync.route(1, &clone_wire(&[vehicle_position_update(Some(522))]))
+            .unwrap();
+        assert!(received(&mut sync, 2).contains(&WireRecord::Cull(2, 14)));
+        sync.route(
+            1,
+            &clone_wire(&[ClientClone::Remove {
+                object_id: 2,
+                uniqifier: 14,
+            }]),
+        )
+        .unwrap();
+        assert!(received(&mut sync, 3).contains(&WireRecord::Remove(2, 14)));
+        if !arq {
+            sync.nack(2, &missing_frames(3, 3, 3));
+        }
+        assert!(received(&mut sync, 4).contains(&WireRecord::Remove(2, 14)));
+    }
+}
+
+#[test]
 fn distant_vehicle_reenters_scope_after_removal_ack() {
     let mut sync = Replication::default();
     sync.add_peer(10);

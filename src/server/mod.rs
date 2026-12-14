@@ -88,7 +88,6 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         && StartupState::read(&state)
             .convar(b"monitorMode")
             .is_some_and(|mode| mode != b"0");
-    let listing = listing::Listing::configured(&state).filter(|_| config.escrow.is_none());
     let onesync_settings = config.onesync_settings();
     let world = onesync
         .as_mut()
@@ -99,6 +98,14 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         .first()
         .map(TcpListener::local_addr)
         .transpose()?;
+    let licensed = config.escrow.is_some();
+    let listing = if !licensed
+        || (config.online && primary_tcp.is_some_and(|address| !address.ip().is_loopback()))
+    {
+        listing::Listing::configured(&state, licensed)
+    } else {
+        None
+    };
     #[cfg(windows)]
     let mdns_port = mdns::game_port(config, &StartupState::read(&state), primary_tcp);
     let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
@@ -139,7 +146,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         && crate::console::styled()
         && endpoints.tcp.len() == 1
         && matches!(endpoints.udp.as_slice(), [udp] if Some(udp.local_addr()?) == primary_tcp);
-    if config.escrow.is_none()
+    if (!licensed || listing.is_some())
         && let Some((registration, address)) =
             registration::Registration::configured().zip(primary_tcp)
     {

@@ -4,6 +4,7 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
     local shuttingDown = false
     local pendingWarnings = {}
     local initialWarnings = {}
+    local pendingKicks = {}
     local function context()
         local mode = GetConvar('onesync', 'off')
         local enabled = mode == 'on' or mode == 'legacy'
@@ -137,7 +138,19 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
             shuttingDown = true
             drop(-1, data.message)
         elseif event == 'playerKicked' and type(data.reason) == 'string' then
-            SetTimeout(0, function() drop(data.target, data.dropMessage) end)
+            if type(data.target) ~= 'number' or type(data.dropMessage) ~= 'string' then return end
+            local targets = data.target == -1 and GetPlayers() or {data.target}
+            for _, target in ipairs(targets) do
+                local id = tonumber(target)
+                if id and DoesPlayerExist(id) and not pendingKicks[id] then
+                    pendingKicks[id] = data
+                    SetTimeout(0, function()
+                        if pendingKicks[id] ~= data then return end
+                        pendingKicks[id] = nil
+                        drop(id, data.dropMessage)
+                    end)
+                end
+            end
         elseif event == 'scheduledRestart' and not GetConvarBool('txAdmin-hideDefaultScheduledRestartWarning', false) then
             TriggerClientEvent('txcl:showAnnouncement', -1, data.translatedMessage, 'txAdmin')
         elseif event == 'announcement' and not GetConvarBool('txAdmin-hideDefaultAnnouncement', false) then
@@ -187,6 +200,7 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
     AddEventHandler('playerJoining', function()
         local id = tonumber(source)
         if not id or id <= 0 then return end
+        pendingKicks[id] = nil
         local name = GetPlayerName(id)
         if not name then return end
         local ids = GetPlayerIdentifiers(id)
@@ -199,6 +213,7 @@ if GetConvar('txAdminServerMode', 'false') == 'true' then
         local id = tonumber(source)
         if not id or id <= 0 then return end
         initialWarnings[id] = nil
+        pendingKicks[id] = nil
         PrintStructuredTrace(json.encode({
             type = 'txAdminPlayerlistEvent',
             event = 'playerDropped',

@@ -111,6 +111,18 @@ impl Package {
     }
 }
 
+fn provider<'a>(active: &'a BTreeMap<String, Package>, name: &str) -> Result<Option<&'a str>> {
+    if let Some((exact, _)) = active.get_key_value(name) {
+        return Ok(Some(exact));
+    }
+    let mut providers = active
+        .iter()
+        .filter(|(_, package)| package.provides.iter().any(|alias| alias == name));
+    let resolved = providers.next().map(|(name, _)| name.as_str());
+    ensure!(providers.next().is_none(), "ambiguous Cfx dependency");
+    Ok(resolved)
+}
+
 pub(super) fn stage(
     source: &Path,
     name: &str,
@@ -166,24 +178,20 @@ pub(super) fn stage(
         );
         let mut strings = values
             .iter()
-            .map(|v| std::str::from_utf8(v))
+            .map(|v| std::str::from_utf8(v).map(str::to_owned))
             .collect::<Result<Vec<_>, _>>()?;
         if key == "server_script" && !marked {
             strings.retain(|entry| !entry.ends_with(".js"));
         }
         if key == "provide" {
-            package.provides = strings.iter().map(|s| s.to_string()).collect();
+            package.provides.clone_from(&strings);
         }
         if matches!(key, "dependency" | "dependencie") {
             for entry in &mut strings {
-                if !entry.starts_with('/') && !active.contains_key(*entry) {
-                    let mut providers = active
-                        .iter()
-                        .filter(|(_, p)| p.provides.iter().any(|v| v == entry));
-                    if let Some((name, _)) = providers.next() {
-                        ensure!(providers.next().is_none(), "ambiguous Cfx dependency");
-                        *entry = name.as_str();
-                    }
+                if !entry.starts_with('/')
+                    && let Some(name) = provider(active, entry)?
+                {
+                    *entry = name.to_owned();
                 }
             }
         }
@@ -196,21 +204,27 @@ pub(super) fn stage(
     let mut public_files = BTreeSet::new();
     for key in ["file", "client_script", "shared_script", "server_script"] {
         let server = matches!(key, "shared_script" | "server_script");
-        for &glob in serialized.get(key).into_iter().flatten() {
+        for glob in serialized.get_mut(key).into_iter().flatten() {
             if let Some(import) = glob.strip_prefix('@') {
                 ensure!(
                     server && lua && import.ends_with(".lua") && !import.contains(['*', '?', '\\']),
                     "unsupported import"
                 );
                 let (dependency, path) = import.split_once('/').context("missing import path")?;
-                let dep = active.get(dependency).context("inactive dependency")?;
+                let resolved = provider(active, dependency)?.context("inactive dependency")?;
+                let dep = &active[resolved];
                 let file = manifest::file_paths(dep.root.path(), path)?
                     .pop()
                     .context("missing file")?;
+                let source = regular(&dep.root.path().join(file))?;
+                ensure!(source.is_file(), "missing import");
                 ensure!(
-                    regular(&dep.root.path().join(file))?.is_file(),
-                    "missing import"
+                    source.len() <= crate::scripting::MAX_SOURCE_BYTES,
+                    "oversized Lua import"
                 );
+                if dependency != resolved {
+                    *glob = format!("@{resolved}/{path}");
+                }
                 scripts += 1;
                 continue;
             }
@@ -321,6 +335,49 @@ mod tests {
             fs::read(package.root.path().join("server/main.lua"))?,
             b"\xffbinary fixture"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn licensed_import_resolves_a_unique_staged_provider_and_limits_source_size() -> Result<()> {
+        let library = tempfile::tempdir()?;
+        let source = tempfile::tempdir()?;
+        let scratch = tempfile::tempdir()?;
+        fs::write(
+            library.path().join("fxmanifest.lua"),
+            "provide 'common'\nfile 'init.lua'",
+        )?;
+        fs::write(library.path().join("init.lua"), "return true")?;
+        fixture(
+            source.path(),
+            "dependency 'common'\nshared_script '@common/init.lua'",
+        )?;
+        let mut active = BTreeMap::new();
+        let stage_library = |name| {
+            super::stage(
+                library.path(),
+                name,
+                scratch.path(),
+                false,
+                true,
+                &BTreeMap::new(),
+            )
+        };
+        let consumer = |packages: &BTreeMap<String, Package>| {
+            super::stage(source.path(), "unit", scratch.path(), true, true, packages)
+        };
+        active.insert("library".into(), stage_library("library")?.0);
+        let (package, metadata) = consumer(&active)?;
+        assert_eq!(metadata["dependency"][1], "library");
+        assert_eq!(metadata["shared_script"][0], "@library/init.lua");
+        assert!(!package.root.path().join("init.lua").exists());
+        active.insert("second".into(), stage_library("second")?.0);
+        assert!(consumer(&active).is_err());
+        active.insert("common".into(), stage_library("common")?.0);
+        assert_eq!(consumer(&active)?.1["shared_script"][0], "@common/init.lua");
+        File::create(active["common"].root.path().join("init.lua"))?
+            .set_len(crate::scripting::MAX_SOURCE_BYTES + 1)?;
+        assert!(consumer(&active).is_err());
         Ok(())
     }
 

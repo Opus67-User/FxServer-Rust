@@ -166,6 +166,21 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
         .await?;
     assert_eq!(second.receive().await?, [0x83, 1, 11, 3, 0xf8, 0xff, 0xfe]);
     drop(old_socket);
+    for member in voice.state().players.values_mut() {
+        member.media.expire_route();
+    }
+    let second_route = second.udp.local_addr()?;
+    std::mem::swap(&mut first.udp, &mut second.udp);
+    second.udp.send(&second.crypt.seal(&[0x20, 12])).await?;
+    assert_eq!(second.receive().await?, [0x20, 12]);
+    assert_eq!(voice.state().udp_routes.get(&new_route), Some(&2));
+    assert!(!voice.state().udp_routes.contains_key(&second_route));
+    first.udp.send(&first.crypt.seal(&[0x20, 13])).await?;
+    assert_eq!(first.receive().await?, [0x20, 13]);
+    assert_eq!(voice.state().udp_routes.get(&new_route), Some(&2));
+    assert_eq!(voice.state().udp_routes.get(&second_route), Some(&1));
+    first.udp.send(&first.crypt.seal(&opus)).await?;
+    assert_eq!(second.receive().await?, [0x83, 1, 5, 3, 0xf8, 0xff, 0xfe]);
     sessions.disconnect(first_game, 1);
     first.udp.send(&first.crypt.seal(&opus)).await?;
     assert!(
@@ -175,7 +190,7 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
     );
     drop(first);
     timeout(Duration::from_secs(2), async {
-        while voice.state().udp_routes.contains_key(&new_route) {
+        while voice.state().udp_routes.contains_key(&second_route) {
             tokio::task::yield_now().await;
         }
     })

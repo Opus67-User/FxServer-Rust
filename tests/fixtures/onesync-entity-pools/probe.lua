@@ -92,6 +92,14 @@ if #peds > 0 then
     assert(GetVehicleRadioStationIndex(car) == 26 and raw(0x57037960, car, integer) == 26)
     assert(GetEntityScript(peds[2]) == nil)
     assert(GetEntityScript(car) == 'entity_pools' and raw(0xB7F70784, car, Citizen.ResultAsString()) == 'entity_pools')
+    for _, entity in ipairs({0, peds[2], car}) do
+        assert(GetMount(entity) == 0 and raw(0xDD31EC4E, entity, integer) == 0)
+        assert(IsPedOnMount(entity) == false and raw(0x43103006, entity, integer) == 0)
+    end
+    for _, query in ipairs({GetMount, IsPedOnMount}) do
+        local ok, message = pcall(query, 999999)
+        assert(not ok and message:find('Tried to access invalid entity: 999999', 1, true))
+    end
     assert(IsPedAPlayer(peds[2]) == 1 and raw(0x404794CA, peds[2], integer) == 1)
     assert(IsPedAPlayer(car) == false)
     assert(GetVehiclePedIsIn(peds[2], false) == car and raw(0xAFE92319, peds[2], false, integer) == car)

@@ -28,7 +28,11 @@ public sealed class Runner : MarshalByRefObject
         foreach (var type in assembly.GetExportedTypes())
         {
             if (type.IsSubclassOf(typeof(BaseScript)) && !type.IsAbstract && !type.ContainsGenericParameters)
-                scripts.Add((BaseScript)Activator.CreateInstance(type));
+            {
+                var script = (BaseScript)Activator.CreateInstance(type);
+                script.RegisterHandlers();
+                scripts.Add(script);
+            }
         }
         if (scripts.Count == 0)
             throw new InvalidDataException("No public classic BaseScript found");

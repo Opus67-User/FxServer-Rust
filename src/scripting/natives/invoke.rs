@@ -68,6 +68,8 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
     binding!(HasEntityBeenMarkedAsNoLongerNeeded, "n", "int32"),
     binding!(IsVehicleEngineStarting, "n", "int32"),
     binding!(GetVehicleHandbrake, "n", "int32"),
+    binding!(GetMount, "n", "int32"),
+    binding!(IsPedOnMount, "n", "int32"),
     binding!(IsPedAPlayer, "n", "int32"),
     binding!(GetPedStealthMovement, "n", "int32"),
     binding!(IsPedStrafing, "n", "int32"),
@@ -854,7 +856,7 @@ mod tests {
             };
             assert_eq!(call(&natives, hash)?, expected, "{name}");
         }
-        assert_eq!(bindings().count(), 376);
+        assert_eq!(bindings().count(), 378);
         assert_eq!(layouts.len(), super::LAYOUT.signatures.len());
         let hash_key = server_hash!(GetHashKey) * 32 + 1;
         assert_eq!(call(&fast, hash_key)?, -3);

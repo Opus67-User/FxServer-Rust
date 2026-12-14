@@ -345,6 +345,7 @@ enum WireRecord {
     Create(u16, u16),
     Update(u16, u16, u64, Vec<u8>),
     Remove(u16, u16),
+    Cull(u16, u16),
 }
 
 fn outbound_records(packet: &[u8]) -> Vec<WireRecord> {
@@ -372,10 +373,14 @@ fn outbound_records(packet: &[u8]) -> Vec<WireRecord> {
                 });
             }
             3 => {
-                reader.read(1).unwrap();
+                let still_alive = reader.read(1).unwrap() != 0;
                 let object = reader.read(13).unwrap() as u16;
                 let uniqifier = reader.read(16).unwrap() as u16;
-                records.push(WireRecord::Remove(object, uniqifier));
+                records.push(if still_alive {
+                    WireRecord::Cull(object, uniqifier)
+                } else {
+                    WireRecord::Remove(object, uniqifier)
+                });
             }
             5 => {
                 reader.read(64).unwrap();

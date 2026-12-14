@@ -111,3 +111,9 @@ Run `cargo test --locked --bin portable-setup` to check a solid LZMA2/BCJ archiv
 On Windows 11 x64 with Windows PowerShell 5.1, the packaged launcher installed the dashboard with an empty tool search path. All 513 files matched the sizes and available CRCs from build 38781, including the renamed `txAdmin.exe`. Both launches returned HTTP 200. The second launch kept the installed runtime and a test file in `txData`. Neither created a root `server.cfg` or `resources` directory. Standalone setup installed the starter files.
 
 The launcher and game host imports were checked against the [Windows 10 SDK 19041 import libraries](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP.x64/10.0.19041.5), the VC runtimes in the artifact and the [ProcessPrng requirements](https://learn.microsoft.com/en-us/windows/win32/seccng/processprng). A launch on Windows 10 itself remains unverified.
+
+## Optional licensed directory registration
+
+In online mode with a non-loopback primary TCP listener, the licensed host accepts an explicit startup master such as `set sv_master1 "https://servers-frontend.fivem.net/api/serverlist/ingress"`. Listing requires a provider-issued `CFX_LISTING_TOKEN` in the host environment. Registration also requires `CFX_LICENSE_KEY_TOKEN` and `CFX_NUCLEUS_TOKEN`. These values are separate from the server registration key. Keep them out of CFG files and scripts. The licensed host ignores custom HTTP and UDP masters and reads the destination before starting scripts. Local mode keeps this path disabled.
+
+The destination test uses synthetic credentials and the callback test uses a loopback provider. External registration, relay access and directory visibility remain unverified.
