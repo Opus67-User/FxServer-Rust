@@ -32,6 +32,7 @@ getrandom = "0.4"
 hashlink = "0.10"
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 lz4_flex = { version = "0.14", default-features = false, features = ["alloc", "safe-decode", "safe-encode"] }
+miniz_oxide = "0.9"
 mlua = { version = "0.12", features = ["lua54", "vendored", "error-send"] }
 mlua-sys = { version = "0.14", features = ["lua54", "vendored"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
@@ -59,6 +60,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Sys
 
 [build-dependencies]
 cc = "1"
+miniz_oxide = "0.9"
+sha2 = "0.11"
 
 [patch.crates-io]
 lua-src = { path = "vendor/lua-src" }

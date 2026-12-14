@@ -36,6 +36,24 @@ fn generate_server_hashes() {
     std::fs::write(output.join("server_hashes.rs"), source).expect("write native server hashes");
 }
 
+fn compress_bundle_file(dir: &std::path::Path, name: &str, key: &str) {
+    use sha2::{Digest, Sha256};
+
+    let path = dir.join(name);
+    println!("cargo:rerun-if-changed={}", path.display());
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 9);
+    std::fs::write(output.join(format!("{name}.zlib")), compressed)
+        .expect("write compressed bundle");
+    println!("cargo:rustc-env={key}_SIZE={}", bytes.len());
+    let hash: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    println!("cargo:rustc-env={key}_SHA256={hash}");
+}
+
 fn main() {
     generate_server_hashes();
     println!("cargo:rerun-if-env-changed=CFX_ESCROW_BRIDGE");
@@ -48,6 +66,8 @@ fn main() {
         let dir = std::path::Path::new(&dir)
             .canonicalize()
             .expect("Windows package inputs");
+        compress_bundle_file(&dir, "escrow-host.exe", "GAME_HOST");
+        compress_bundle_file(&dir, "THIRD-PARTY.txt", "NOTICES");
         println!("cargo:rustc-env=FXSERVER_BUNDLE={}", dir.display());
         println!("cargo:rustc-cfg=fxserver_bundle");
     }

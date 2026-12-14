@@ -31,7 +31,7 @@ fn main() -> Result<()> {
             .unwrap_or(40120);
         return dashboard(
             &root,
-            &std::fs::read(root.join("fxserver-rust.exe"))?,
+            std::fs::read(root.join("fxserver-rust.exe"))?,
             port,
             env::args_os()
                 .nth(3)
@@ -41,7 +41,7 @@ fn main() -> Result<()> {
     }
     base(&root)?;
     if mode.as_deref() == Some("escrow".as_ref()) {
-        return escrow(&root, &std::fs::read(root.join("fxserver-rust.exe"))?)
+        return escrow(&root, std::fs::read(root.join("fxserver-rust.exe"))?)
             .context("Failed to prepare Asset Escrow");
     }
     Ok(())

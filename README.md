@@ -32,6 +32,10 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 ## Earlier Rust builds compared
 
+The [Windows packaging change](docs/benchmarks.md#windows-single-file-size) reduced the single EXE from **34.33 MB to 23.11 MB** (−32.7%) against `b5242120c`. Build both with `cargo xtask package` using the same bridge. Copy each package's `package/escrow-host.exe` to `before.exe` and `after.exe` respectively, then run `python -B tools/benchmarks/rust_pair_benchmark.py pair.json before.exe after.exe`.
+
+In one launch order, eight-worker keep-alive throughput rose from 17,140 to 18,393 requests/s (p95 0.837 → 0.794 ms). Fresh TCP rose from 8,390 to 8,739 requests/s with worse p95 (1.235 → 1.300 ms). Named Lua batches took 0.569 → 0.558 ms and hashed batches 0.680 → 0.711 ms. All 13 checksums matched. These medians cover seven HTTP trials and nine Lua samples per workload. They exclude installation and do not establish a speedup.
+
 In a synthetic 96-player test across eight routing buckets, OneSync frame time fell **67%** (1.014 → 0.333 ms). Both builds matched all 20 live State Bags checks with two FiveM clients. Warm startup with 512 manifests and 128 Lua VMs was nearly unchanged at 404 → 406 ms.
 
 With eight native HTTP workers opening fresh TCP connections on Windows loopback, the server handled **36,736 → 39,635 requests/s (+7.9%)**. Response p95 fell from 280 to 259 µs. The original Python test measured 8,278 → 8,010 requests/s (−3.2%), with 36 wins per build. For 500 Lua iterations, named calls took 0.556 → 0.555 ms and hashed calls took 0.660 → 0.665 ms.
