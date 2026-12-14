@@ -57,7 +57,7 @@ EXTERNAL SERVER DATA
   For Ox Core 1.5.14 use MariaDB 11.4+ with the original install.sql,
   OxMySQL 2.14.4 and ox_lib 3.36.4. Use only a disposable local schema.
   Ox Core uses a shared LAN development identity. Use one client at a time.
-  See docs/ox-core.md and docs/txadmin.md on GitHub for setup and limits.
+  See docs/local-mysql.md and docs/txadmin.md on GitHub for setup and limits.
 
 SCOPE
   Local development only. No public listing or remote players. The panel
