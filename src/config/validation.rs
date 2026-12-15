@@ -20,18 +20,23 @@ impl ManagedConfig {
         }
         for (resource, dependencies) in &self.dependencies {
             ensure!(
-                self.assemblies.contains_key(resource) && dependencies.len() <= 16,
+                self.assemblies.contains_key(resource) && dependencies.len() <= 32,
                 "invalid managed dependency set for {resource}"
             );
+            let mut names = HashSet::new();
             for (file, hash) in dependencies {
-                let stem = file.strip_suffix(".dll").unwrap_or_default();
+                let filename = file.rsplit('/').next().unwrap_or_default();
+                let stem = filename.strip_suffix(".dll").unwrap_or_default();
                 ensure!(
                     !stem.is_empty()
-                        && !stem.starts_with('.')
                         && !stem.ends_with('.')
-                        && stem
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                        && file.split('/').all(|segment| !segment.is_empty()
+                            && !segment.starts_with('.')
+                            && !segment.ends_with('.')
+                            && segment
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
+                        && names.insert(filename.to_ascii_lowercase())
                         && !stem.eq_ignore_ascii_case("CitizenFX.Core.Server")
                         && !stem.eq_ignore_ascii_case("Host")
                         && hash.len() == 64

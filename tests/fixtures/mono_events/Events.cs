@@ -14,7 +14,14 @@ public sealed class Events : BaseScript
         Debug.WriteLine("CHECK|resource|" + API.GetCurrentResourceName());
         Debug.WriteLine("CHECK|game|" + API.GetGameName());
         Debug.WriteLine("CHECK|library|" + ProbeLibrary.Twice(21));
+        if (API.LoadResourceFile(API.GetCurrentResourceName(), "/config/sample.txt") != "sample"
+            || API.LoadResourceFile("other", "config/sample.txt") != null
+            || API.LoadResourceFile(API.GetCurrentResourceName(), "../server.toml") != null
+            || API.LoadResourceFile(API.GetCurrentResourceName(), "absent.txt") != null)
+            throw new InvalidOperationException("Unexpected resource file access");
         EventHandlers["managed:args"] += new Action<string, int, bool>(Receive);
+        API.RegisterCommand("managed_sample", new Action<int, System.Collections.Generic.List<object>, string>((source, args, raw) =>
+            Debug.WriteLine("CHECK|cmd|" + source + "|" + args[0] + "|" + raw)), true);
         Tick += Run;
     }
 

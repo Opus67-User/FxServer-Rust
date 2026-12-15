@@ -484,6 +484,8 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         super::players::COMMERCE_LOADED
     ),
     binding!(DoesPlayerOwnSkuExt, "sn", "int32", super::players::OWNS_SKU),
+    binding!(FlagServerAsPrivate, "i", "void"),
+    binding!(TempBanPlayer, "ss", "void"),
     binding!(GetNumPlayerIndices, "", "int32"),
     binding!(GetNumResourceMetadata, "ss", "int32"),
     binding!(GetNumResources, "", "int32"),
@@ -876,7 +878,7 @@ mod tests {
             };
             assert_eq!(call(&natives, hash)?, expected, "{name}");
         }
-        assert_eq!(bindings().count(), 383);
+        assert_eq!(bindings().count(), 385);
         assert_eq!(layouts.len(), super::LAYOUT.signatures.len());
         let hash_key = server_hash!(GetHashKey) * 32 + 1;
         assert_eq!(call(&fast, hash_key)?, -3);

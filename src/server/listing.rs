@@ -91,12 +91,13 @@ impl Listing {
                 continue;
             };
             let fallback = status.borrow().fallback_data();
-            let (ip, host, indirect) = {
+            let (ip, host, indirect, forced_private) = {
                 let state = StartupState::read(&state);
                 (
                     state.text_convar("sv_listingIpOverride"),
                     state.text_convar("sv_listingHostOverride"),
                     state.text_convar("sv_forceIndirectListing"),
+                    state.listing_private,
                 )
             };
             for (endpoint, private) in &self.destinations {
@@ -104,7 +105,7 @@ impl Listing {
                     "port": port,
                     "listingToken": &self.token,
                     "ipOverride": ip,
-                    "private": private,
+                    "private": forced_private || *private,
                     "fallbackData": fallback,
                 });
                 if !host.is_empty() {
