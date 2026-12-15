@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::config::{SharedStartupState, StartupState};
+use crate::server::event_limits::{Bucket, Limit};
 
 const BUCKETS: [(f64, &str); 14] = [
     (0.001, "0.001"),
@@ -182,11 +183,48 @@ impl Histogram {
 
 struct Rate {
     updated: Instant,
-    available: f64,
+    requests: Bucket,
+    excess: Bucket,
+    cooldown: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Decision {
+    Allow,
+    Reject,
+    Close,
+}
+
+#[derive(Clone)]
+pub(crate) struct CloseConnection;
+
+const PUBLIC: Limit = Limit {
+    rate: 2.0,
+    burst: 5.0,
+};
+
+impl Rate {
+    fn check(&mut self, now: Instant, limit: Limit) -> Decision {
+        if self.cooldown.is_some_and(|until| now <= until) {
+            return Decision::Close;
+        }
+        self.updated = now;
+        if self.requests.consume(limit, 1.0, now) {
+            return Decision::Allow;
+        }
+        let excess = Limit {
+            rate: limit.rate * 1.5,
+            burst: limit.burst * 1.5,
+        };
+        if !self.excess.consume(excess, 1.0, now) {
+            self.cooldown = Some(now + Duration::from_secs(15));
+        }
+        Decision::Reject
+    }
 }
 
 impl Samples {
-    fn allows_peer(&mut self, peer: IpAddr, now: Instant) -> bool {
+    fn check_peer(&mut self, peer: IpAddr, now: Instant, limit: Limit) -> Decision {
         const MAX_PEERS: usize = 4000;
         let peer = peer.to_canonical();
         if self.peers.len() == MAX_PEERS
@@ -201,17 +239,11 @@ impl Samples {
         }
         let entry = self.peers.entry(peer).or_insert(Rate {
             updated: now,
-            available: 5.0,
+            requests: Bucket::default(),
+            excess: Bucket::default(),
+            cooldown: None,
         });
-        entry.available =
-            (entry.available + now.duration_since(entry.updated).as_secs_f64() * 2.0).min(5.0);
-        entry.updated = now;
-        if entry.available >= 1.0 {
-            entry.available -= 1.0;
-            true
-        } else {
-            false
-        }
+        entry.check(now, limit)
     }
 }
 
@@ -264,27 +296,43 @@ impl Metrics {
     }
 }
 
-pub(crate) fn serve(
-    state: &SharedStartupState,
-    peer: IpAddr,
-    local: IpAddr,
-    headers: &HeaderMap,
-) -> Response {
-    let (authenticated, metrics) = {
+pub(crate) fn serve(state: &SharedStartupState, peer: IpAddr, headers: &HeaderMap) -> Response {
+    let (exempt, metrics, limit) = {
         let state = StartupState::read(state);
         let Ok(authenticated) = state.perf_credentials.authenticate(headers) else {
             return (StatusCode::UNAUTHORIZED, "Unauthorized.").into_response();
         };
-        (authenticated, state.metrics.clone())
+        let limit = PUBLIC.with_convars(
+            &state,
+            b"rateLimiter_http_perf_rate",
+            b"rateLimiter_http_perf_burst",
+        );
+        let limit = if limit.rate > 0.01 && limit.burst > 0.01 {
+            limit
+        } else {
+            PUBLIC
+        };
+        (
+            authenticated || state.is_status_proxy(peer.to_canonical()),
+            state.metrics.clone(),
+            limit,
+        )
     };
-    let peer = peer.to_canonical();
     let mut samples = metrics.lock();
-    if !authenticated
-        && !peer.is_loopback()
-        && peer != local.to_canonical()
-        && !samples.allows_peer(peer, Instant::now())
-    {
-        return (StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded.").into_response();
+    if !exempt {
+        match samples.check_peer(peer, Instant::now(), limit) {
+            Decision::Allow => {}
+            Decision::Reject => {
+                return (StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded.").into_response();
+            }
+            Decision::Close => {
+                return (
+                    axum::Extension(CloseConnection),
+                    StatusCode::TOO_MANY_REQUESTS,
+                )
+                    .into_response();
+            }
+        }
     }
     let snapshot = samples.counters.clone();
     drop(samples);
@@ -333,7 +381,7 @@ mod tests {
             scope.spawn(move || {
                 for () in work {
                     ack.send(()).unwrap();
-                    let response = serve(&state, addr, addr, &HeaderMap::new());
+                    let response = serve(&state, addr, &HeaderMap::new());
                     assert_eq!(response.status(), StatusCode::OK);
                 }
             });
@@ -359,11 +407,40 @@ mod tests {
         let first = IpAddr::from([192, 0, 2, 1]);
         let second = IpAddr::from([192, 0, 2, 2]);
         for _ in 0..5 {
-            assert!(samples.allows_peer(first, now));
+            assert_eq!(samples.check_peer(first, now, PUBLIC), Decision::Allow);
         }
-        assert!(!samples.allows_peer(first, now));
-        assert!(samples.allows_peer(second, now));
-        assert!(!samples.allows_peer(first, now + Duration::from_millis(499)));
-        assert!(samples.allows_peer(first, now + Duration::from_millis(501)));
+        assert_eq!(samples.check_peer(first, now, PUBLIC), Decision::Reject);
+        assert_eq!(samples.check_peer(second, now, PUBLIC), Decision::Allow);
+        assert_eq!(
+            samples.check_peer(first, now + Duration::from_millis(499), PUBLIC),
+            Decision::Reject
+        );
+        assert_eq!(
+            samples.check_peer(first, now + Duration::from_millis(501), PUBLIC),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn metrics_cooldown_does_not_extend_on_retry() {
+        let mut samples = Samples::default();
+        let now = Instant::now();
+        let peer = IpAddr::from([203, 0, 113, 1]);
+        for _ in 0..5 {
+            assert_eq!(samples.check_peer(peer, now, PUBLIC), Decision::Allow);
+        }
+        for _ in 0..8 {
+            assert_eq!(samples.check_peer(peer, now, PUBLIC), Decision::Reject);
+        }
+        for seconds in [0, 10, 15] {
+            assert_eq!(
+                samples.check_peer(peer, now + Duration::from_secs(seconds), PUBLIC),
+                Decision::Close
+            );
+        }
+        assert_eq!(
+            samples.check_peer(peer, now + Duration::from_secs(16), PUBLIC),
+            Decision::Allow
+        );
     }
 }

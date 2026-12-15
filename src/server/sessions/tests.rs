@@ -116,6 +116,7 @@ fn binds_token_to_guid_and_peer_until_disconnect() {
     assert_eq!(sessions.connected_count(), 0);
     assert_eq!(sessions.player_guid(1), None);
     assert_eq!(sessions.player_endpoint(1), None);
+    assert_eq!(sessions.player_tokens(1), None);
     assert_eq!(sessions.player_identifiers(1), None);
     assert_eq!(sessions.connect(peer, "41", &token), None);
     assert_eq!(
@@ -300,28 +301,31 @@ fn signed_identifiers_follow_the_reservation_and_expire_with_the_peer() {
         "steam:1234".into(),
         "ip:127.0.0.1".into(),
     ]);
+    let tokens: Arc<[String]> = Arc::from(["first".into(), "second".into()]);
+    let identity = PlayerIdentity {
+        commerce: Default::default(),
+        identifiers: ids.clone(),
+        tokens: tokens.clone(),
+    };
     let pending = sessions
-        .reserve_connecting(peer.ip(), 42, "Test".into(), ids.clone())
+        .reserve_connecting(peer.ip(), 42, "Test".into(), identity.clone())
         .unwrap();
     let temporary = pending.id;
+    assert_eq!(sessions.player_tokens(temporary), Some(tokens.clone()));
     assert_eq!(sessions.player_identifiers(temporary).as_ref(), Some(&ids));
     let token = sessions
-        .admit_with_source(
-            peer.ip(),
-            42,
-            "Test".into(),
-            ids.clone(),
-            Some(&pending),
-            None,
-        )
+        .admit_with_source(peer.ip(), 42, "Test".into(), identity, Some(&pending), None)
         .unwrap();
     drop(pending);
+    assert!(sessions.player_tokens(temporary).is_none());
     assert!(sessions.player_identifiers(temporary).is_none());
     sessions.connect(peer, "42", &token).unwrap();
     let snapshot = sessions.connected_snapshot(1).unwrap();
+    assert_eq!(sessions.player_tokens(1), Some(tokens));
     assert_eq!(sessions.player_identifiers(1), Some(ids.clone()));
     assert_eq!(sessions.command_principals(&snapshot), Some((1, ids)));
     sessions.disconnect(peer, 1);
+    assert!(sessions.player_tokens(1).is_none());
     assert!(sessions.player_identifiers(1).is_none());
     assert!(sessions.command_principals(&snapshot).is_none());
 }

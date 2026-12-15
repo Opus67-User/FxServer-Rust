@@ -970,24 +970,127 @@ fn streams_connection_deferrals_and_releases_abandoned_requests() -> Result<()> 
     Ok(())
 }
 
-#[test]
-fn client_endpoint_uses_live_endpoint_list_and_request_size_limit() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    fs::create_dir(directory.path().join("resources"))?;
-    let config = directory.path().join("server.toml");
-    fs::write(&config, "bind = '127.0.0.1:0'\nlocal_game = true\n")?;
-    let log_path = directory.path().join("stdout.log");
+fn start_http_fixture(root: &Path, settings: &str) -> Result<(ServerProcess, SocketAddr)> {
+    fs::create_dir_all(root.join("resources"))?;
+    let config = root.join("server.toml");
+    fs::write(&config, format!("bind = '127.0.0.1:0'\n{settings}"))?;
+    let log_path = root.join("stdout.log");
     let log = File::create(&log_path)?;
     let mut server = ServerProcess(
         Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
             .arg(config)
-            .current_dir(directory.path())
+            .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(log.try_clone()?)
             .stderr(log)
             .spawn()?,
     );
     let (address, _) = wait_for_startup_listener(&mut server.0, &log_path, &[])?;
+    Ok((server, address))
+}
+
+#[test]
+fn redm_session_requires_explicit_title_and_serves_only_custom_resources() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/ranch");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'rdr3'\nrdr3_warning 'I acknowledge that this is a prerelease build of RedM, and I am aware my resources *will* become incompatible once RedM ships.'\nclient_script 'main.lua'",
+    )?;
+    fs::write(resource.join("main.lua"), "print('ranch')")?;
+    let (_server, address) = start_http_fixture(
+        directory.path(),
+        "local_game = true\nstart_resources = ['ranch']\n[convars]\ngamename = 'rdr3'",
+    )?;
+    let info = read_status_json(address, "/info.json")?;
+    assert_eq!(info["vars"]["gamename"], "rdr3");
+    assert_eq!(info["vars"]["sv_defaultGameBuild"], "1491");
+    assert_eq!(info["vars"]["sv_enforceGameBuild"], "1491");
+    let connect = |suffix: &str| -> Result<Value> {
+        let (_, data) = request_http(
+            address,
+            "POST",
+            "/client",
+            "",
+            &format!("method=initConnect&name=Probe&guid=42&protocol=12{suffix}"),
+        )?;
+        Ok(serde_json::from_slice(&data)?)
+    };
+    assert_eq!(connect("")?["error"], "Client/Server game mismatch: /rdr3");
+    assert_eq!(
+        connect("&gameName=gta5")?["error"],
+        "Client/Server game mismatch: gta5/rdr3"
+    );
+    let admitted = connect("&gameName=rdr3")?;
+    let token = admitted["token"]
+        .as_str()
+        .context("missing RedM session token")?;
+    let headers = format!("X-CitizenFX-Token: {token}\r\n");
+    let (_, body) = request_http(
+        address,
+        "POST",
+        "/client",
+        &headers,
+        "method=getConfiguration",
+    )?;
+    let config: Value = serde_json::from_slice(&body)?;
+    let resources = config["resources"]
+        .as_array()
+        .context("missing resources")?;
+    assert_eq!(resources.len(), 1);
+    assert_eq!(resources[0]["name"], "ranch");
+    assert_eq!(
+        request_http(
+            address,
+            "GET",
+            "/files/rust_spawn/resource.rpf",
+            &headers,
+            ""
+        )?
+        .0,
+        404
+    );
+    Ok(())
+}
+
+#[test]
+fn perf_closes_cooling_peers_and_honors_live_proxy_ranges() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let (mut server, address) = start_http_fixture(
+        directory.path(),
+        "[convars]\nsv_proxyIPRanges = '192.0.2.0/24'\nrateLimiter_http_perf_rate = '0.1'\nrateLimiter_http_perf_burst = '1'",
+    )?;
+    let scrape = || -> Result<String> {
+        let mut stream = TcpStream::connect(address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        stream.write_all(b"GET /perf HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 192.0.2.5\r\nConnection: close\r\n\r\n")?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        Ok(response)
+    };
+    assert!(scrape()?.starts_with("HTTP/1.1 200"));
+    for _ in 0..2 {
+        assert!(scrape()?.starts_with("HTTP/1.1 429"));
+    }
+    assert!(scrape()?.is_empty());
+    writeln!(
+        server.0.stdin.as_mut().context("missing console")?,
+        "set sv_proxyIPRanges 127.0.0.0/8"
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !scrape()?.starts_with("HTTP/1.1 200") {
+        ensure!(Instant::now() < deadline, "proxy range update not applied");
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
+fn client_endpoint_uses_live_endpoint_list_and_request_size_limit() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let log_path = directory.path().join("stdout.log");
+    let (mut server, address) = start_http_fixture(directory.path(), "local_game = true\n")?;
     let post = |body: &str| request_http(address, "POST", "/client", "", body);
     let (_, admitted) = post("method=initConnect&name=Endpoint+Probe&guid=42&protocol=12")?;
     let admitted: Value = serde_json::from_slice(&admitted)?;
@@ -2399,4 +2502,32 @@ fn verify_startup(server: &mut Child, stdout_path: &Path) -> Result<()> {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn lua_relay_requests_reach_the_ephemeral_primary_listener() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let resource = directory.path().join("resources/relay");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'main.lua'",
+    )?;
+    fs::write(
+        resource.join("main.lua"),
+        r#"
+CreateThread(function()
+    local code, body = PerformHttpRequestAwait("https://fixture.users.cfx.re:443/healthz?probe=1")
+    assert(code == 200 and json.decode(body).status == 'ok')
+    print('relay-check-complete')
+end)
+"#,
+    )?;
+    let (mut server, _) = start_http_fixture(directory.path(), "start_resources = ['relay']")?;
+    wait_for_startup_listener(
+        &mut server.0,
+        &directory.path().join("stdout.log"),
+        &["relay-check-complete"],
+    )?;
+    Ok(())
 }

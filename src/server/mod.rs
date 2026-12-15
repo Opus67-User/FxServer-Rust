@@ -1,8 +1,9 @@
 mod client;
 mod client_resources;
+pub(crate) mod commerce;
 mod discovery;
 mod endpoints;
-mod event_limits;
+pub(crate) mod event_limits;
 mod instance;
 mod latent_events;
 mod listing;
@@ -53,7 +54,6 @@ use crate::{
 const INCOMING_EVENT_CAPACITY: usize = 256;
 
 struct HttpEndpoint {
-    local: std::net::SocketAddr,
     incoming: mpsc::Sender<IncomingEvent>,
     resources: mpsc::Sender<resource_http::Request>,
 }
@@ -98,6 +98,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         .first()
         .map(TcpListener::local_addr)
         .transpose()?;
+    StartupState::write(&state).primary_tcp_port = primary_tcp.map(|address| address.port());
     let licensed = config.escrow.is_some();
     let listing = if !licensed
         || (config.online && primary_tcp.is_some_and(|address| !address.ip().is_loopback()))
@@ -210,7 +211,6 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             }
             let listener = peer_blocks.listener(listener, state.clone());
             let endpoint = HttpEndpoint {
-                local: address,
                 incoming: incoming.clone(),
                 resources: resource_http_tx.clone(),
             };

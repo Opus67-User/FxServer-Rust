@@ -306,6 +306,7 @@ impl ScriptResources {
             world.clone().unwrap_or_default(),
             Rc::clone(&references),
         ));
+        let primary_port = crate::config::StartupState::read(&state).primary_tcp_port;
         let admin = Rc::new(administration::Administration::new(
             state,
             sessions.clone(),
@@ -321,7 +322,7 @@ impl ScriptResources {
             registry: RefCell::new(ResourceRegistry::new(catalog)),
             client_packages: RefCell::new(CustomResources::new(
                 &config.server_root,
-                config.local_builtin_resources,
+                config.builtin_resources(),
             )),
             snapshot: RefCell::default(),
             snapshot_current: Cell::new(false),
@@ -334,7 +335,7 @@ impl ScriptResources {
             references,
             convar_listeners,
             http: Rc::new(natives::http::Handlers::default()),
-            outbound_http: Rc::default(),
+            outbound_http: Rc::new(natives::outbound_http::Requests::new(primary_port)),
             resource_scans: Rc::new(natives::resource_scan::ResourceScans::new(
                 config.server_root.clone(),
                 config.resources_dir.clone(),

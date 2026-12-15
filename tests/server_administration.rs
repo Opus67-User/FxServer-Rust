@@ -817,6 +817,10 @@ fn drives_stock_lan_temporary_ban() -> Result<()> {
 fn drives_stock_lan_extended_commerce() -> Result<()> {
     let endpoint: SocketAddr = std::env::var("FX_EXT_COMMERCE_ADDRESS")?.parse()?;
     ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
+    drive_extended_commerce(endpoint)
+}
+
+fn drive_extended_commerce(endpoint: SocketAddr) -> Result<()> {
     let guid = 650_000 + u64::from(std::process::id()) * 2;
     let mut player = PlayerPeer::connect(endpoint, endpoint, guid)?;
     player.claim_legacy_host()?;
@@ -832,6 +836,10 @@ fn drives_stock_lan_extended_commerce() -> Result<()> {
 fn drives_stock_lan_player_token_queries() -> Result<()> {
     let endpoint: SocketAddr = std::env::var("FX_PLAYER_TOKEN_ADDRESS")?.parse()?;
     ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
+    drive_player_tokens(endpoint)
+}
+
+fn drive_player_tokens(endpoint: SocketAddr) -> Result<()> {
     let guid = 650_000 + u64::from(std::process::id()) * 2;
     let mut host = PlayerPeer::connect(endpoint, endpoint, guid)?;
     host.claim_legacy_host()?;
@@ -849,6 +857,53 @@ fn drives_stock_player_administration() -> Result<()> {
         std::env::var("FX_ADMIN_TCP")?.parse()?,
         std::env::var("FX_ADMIN_UDP")?.parse()?,
     )
+}
+
+#[test]
+fn compares_lan_tokens_and_commerce_with_stock() -> Result<()> {
+    for (fixture, resource, prefix, drive) in [
+        (
+            "extended-commerce",
+            "extended_commerce_probe",
+            "EXT-COMMERCE|",
+            drive_extended_commerce as fn(SocketAddr) -> Result<()>,
+        ),
+        (
+            "player-token-availability",
+            "player_token_probe",
+            "PLAYER-TOKEN|",
+            drive_player_tokens,
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(fixture);
+        fs::write(
+            root.join("server.toml"),
+            format!(
+                "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nresources_dir = '{}'\nstart_resources = ['{resource}']\n",
+                fixtures.display()
+            ),
+        )?;
+        let mut server = Server::launch(root, &["server.toml"])?;
+        let log = server.wait_for(root, "UDP discovery listening on ")?;
+        let endpoint = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+        if fixture == "extended-commerce" {
+            server.wait_for(root, "EXT-COMMERCE|missing|done")?;
+        }
+        drive(endpoint)
+            .with_context(|| fs::read_to_string(root.join("server.log")).unwrap_or_default())?;
+        let stock = fs::read_to_string(fixtures.join("stock.log"))?;
+        let log = server.wait_for(root, stock.lines().last().unwrap())?;
+        let actual: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.find(prefix).map(|start| &line[start..]))
+            .collect();
+        assert_eq!(actual, stock.lines().collect::<Vec<_>>());
+    }
+    Ok(())
 }
 
 #[test]

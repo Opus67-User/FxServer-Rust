@@ -22,6 +22,11 @@ pub(super) fn parse_command(name: &str, args: &[&str], raw: Option<&str>) -> Opt
         return Some(Command::License(args[count - 1].to_owned().into()));
     }
     let lower = name.to_ascii_lowercase();
+    if let ("set", [key, secret]) = (lower.as_str(), args)
+        && key.eq_ignore_ascii_case("sv_tebexSecret")
+    {
+        return Some(Command::Tebex((*secret).to_owned().into()));
+    }
     if let ("set", [key, url]) = (lower.as_str(), args)
         && key.eq_ignore_ascii_case("mysql_connection_string")
     {

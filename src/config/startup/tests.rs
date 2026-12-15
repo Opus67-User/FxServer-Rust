@@ -463,3 +463,26 @@ fn txadmin_child_hides_monitor_credentials() -> Result<()> {
     assert!(!format!("{config:?}").contains("test-token"));
     Ok(())
 }
+
+#[test]
+fn tebex_secret_stays_out_of_convars_and_replay() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("server.toml");
+    fs::create_dir(root.path().join("resources"))?;
+    fs::write(&path, "[convars]\nsv_tebexSecret = 'toml-fixture'")?;
+    let mut config = ServerConfig::load(&path)?;
+    assert_eq!(config.tebex.0.as_str(), "toml-fixture");
+    fs::write(
+        root.path().join("server.cfg"),
+        "set sv_tebexSecret cfg-fixture",
+    )?;
+    configure(
+        &mut config,
+        &["+exec".into(), "server.cfg".into()],
+        root.path(),
+    )?;
+    assert_eq!(config.tebex.0.as_str(), "cfg-fixture");
+    assert!(!config.startup_convars().contains_key("sv_tebexsecret"));
+    assert!(!format!("{config:?}").contains("-fixture"));
+    Ok(())
+}

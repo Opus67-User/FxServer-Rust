@@ -26,6 +26,8 @@ struct Claims {
     si: Option<String>,
     #[serde(default)]
     tk: Vec<String>,
+    #[serde(default)]
+    hw: Vec<String>,
 }
 
 impl Verifier {
@@ -50,7 +52,12 @@ impl Verifier {
         self.key.verify(&message, signature).is_ok()
     }
 
-    pub(super) fn verify(&self, encoded: &str, guid: u64) -> Result<Vec<String>, &'static str> {
+    pub(super) fn verify(
+        &self,
+        encoded: &str,
+        guid: u64,
+        intended: &str,
+    ) -> Result<(Vec<String>, Vec<String>), &'static str> {
         let invalid = "Ticket authorization failed. Invalid ticket length.";
         let data = STANDARD.decode(encoded).map_err(|_| invalid)?;
         let header = data.get(..152).ok_or(invalid)?;
@@ -89,7 +96,7 @@ impl Verifier {
         let length = u32::from_le_bytes(extra[20..24].try_into().unwrap()) as usize;
         let claims: Claims = serde_json::from_slice(json.get(..length).ok_or(WRONG_GAME)?)
             .map_err(|_| WRONG_GAME)?;
-        if claims.gn != "gta5" {
+        if claims.gn != intended {
             return Err(WRONG_GAME);
         }
         if claims.si.as_deref() != Some(&self.server) {
@@ -121,6 +128,6 @@ impl Verifier {
         if !used.insert((expiry, guid)) {
             return Err("Ticket authorization failed. Reused ticket.");
         }
-        Ok(identifiers)
+        Ok((identifiers, claims.hw))
     }
 }

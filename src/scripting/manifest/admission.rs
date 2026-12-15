@@ -5,6 +5,7 @@ use crate::config::{SharedStartupState, StartupState, console_decimal};
 use super::Manifest;
 
 const REFERENCE_SERVER_BUILD: i32 = 38781;
+const REDM_WARNING: &str = "I acknowledge that this is a prerelease build of RedM, and I am aware my resources *will* become incompatible once RedM ships.";
 const NO_DETAILS: &str = "no details specified";
 
 pub(in crate::scripting) struct Admission {
@@ -31,21 +32,27 @@ impl Admission {
         name: &str,
         metadata: &Manifest,
     ) -> Vec<String> {
+        let current = StartupState::read(&self.state).game_name();
         if metadata.entries(b"is_cfxv2").is_empty() {
+            if current == "rdr3" {
+                return vec![format!(
+                    "Resource {name} is not using CitizenFXv2 manifest. This is not allowed for the current game ({current})."
+                )];
+            }
             return Vec::new();
         }
 
         let games = metadata.entries(b"game");
         let common = games.iter().any(|game| game == b"common");
-        let gta5 = games.iter().any(|game| game == b"gta5");
+        let supported = games.iter().any(|game| game == current.as_bytes());
         let mut errors = Vec::new();
-        if common && gta5 {
+        if common && supported {
             errors.push(format!(
                 "Resource {name} specifies both `common` and a specific game. This is considered ill-formed."
             ));
-        } else if !common && !gta5 {
+        } else if !common && !supported {
             errors.push(format!(
-                "Resource {name} does not support the current game (gta5)."
+                "Resource {name} does not support the current game ({current})."
             ));
         }
         let version = metadata.entries(b"fx_version").first().map(Vec::as_slice);
@@ -53,6 +60,13 @@ impl Admission {
             errors.push(format!(
                 "Resource {name} does not specify an `fx_version` in fxmanifest.lua."
             ));
+        }
+        if current == "rdr3"
+            && supported
+            && metadata.entries(b"rdr3_warning").first().map(Vec::as_slice)
+                != Some(REDM_WARNING.as_bytes())
+        {
+            errors.push(format!("Resource {name} does not contain the RedM pre-release warning in fxmanifest.lua.\nPlease add ^2rdr3_warning '{REDM_WARNING}'^3 to fxmanifest.lua in this resource."));
         }
         errors
     }
@@ -270,6 +284,40 @@ mod tests {
 
     use super::*;
     use crate::scripting::{manifest, natives::supports_hash};
+    #[test]
+    fn redm_requires_v2_and_the_first_warning_for_explicit_support() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config: ServerConfig = toml::from_str("[convars]\ngamename = 'rdr3'")?;
+        let admission = Admission::new(false, &StartupState::new(&config), supports_hash);
+        let path = directory.path().join("fxmanifest.lua");
+        let check = |body: &str| -> Result<Vec<String>> {
+            fs::write(&path, format!("fx_version 'cerulean'\n{body}"))?;
+            Ok(admission.manifest_errors("probe", &manifest::read(&path)?))
+        };
+        assert!(check("game 'common'")?.is_empty());
+        assert!(check("game 'gta5'")?[0].contains("current game (rdr3)"));
+        assert!(check("game 'rdr3'")?[0].contains(REDM_WARNING));
+        assert!(
+            check(&format!(
+                "games {{'gta5', 'rdr3'}}\nrdr3_warning '{REDM_WARNING}'"
+            ))?
+            .is_empty()
+        );
+        assert_eq!(
+            check(&format!(
+                "games {{'common', 'rdr3'}}\nrdr3_warning 'bad'\nrdr3_warning '{REDM_WARNING}'"
+            ))?
+            .len(),
+            2
+        );
+        let legacy = directory.path().join("__resource.lua");
+        fs::write(&legacy, "game 'rdr3'")?;
+        assert!(
+            admission.manifest_errors("probe", &manifest::read(&legacy)?)[0]
+                .contains("CitizenFXv2")
+        );
+        Ok(())
+    }
 
     #[test]
     fn validates_current_game_and_fxv2_version_without_filtering_discovery() -> Result<()> {

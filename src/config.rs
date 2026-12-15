@@ -87,6 +87,8 @@ pub(crate) struct ServerConfig {
     pub(crate) tcp_endpoints: Vec<SocketAddr>,
     pub(crate) udp_endpoints: Vec<SocketAddr>,
     #[serde(skip)]
+    pub(crate) tebex: crate::server::commerce::Secret,
+    #[serde(skip)]
     players_token: PlayersToken,
     #[serde(skip)]
     rcon_password: PlayersToken,
@@ -164,6 +166,7 @@ impl Default for ServerConfig {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 30120)),
             tcp_endpoints: Vec::new(),
             udp_endpoints: Vec::new(),
+            tebex: Default::default(),
             players_token: PlayersToken(None),
             rcon_password: PlayersToken::default(),
             profile_token: PlayersToken::default(),
