@@ -2,6 +2,23 @@
 
 Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · [Native inventory](docs/server-native-inventory.csv)
 
+## Windows startup and performance
+
+### First priority — portable setup
+
+- [ ] Measure [portable setup](src/portable/setup.rs) from launch to the first successful txAdmin HTTP response, then separately to game readiness. Exclude time waiting for user choices. Record per-download bytes, retries, verification, extraction, dashboard preparation and host installation. Compare fresh installs, restarts and upgrades on the same Windows machine. Use `FXSERVER_STARTUP_PROFILE=1` for the game process.
+- [ ] Replace the generic installation message with per-component progress, transfer rate, elapsed time and retry status. Show extraction and verification progress even when download size is unknown. Keep credentials and signed URLs out of logs.
+- [ ] Resume interrupted downloads when the server supports ranges and a stable validator. Restart safely on changed content or ignored ranges. Test disconnects halfway through, corrupt partial files and offline restarts. Verify the complete SHA-256 before use.
+- [ ] Benchmark fetching the OneSync dictionary and Node independently alongside the existing runtime installer. Compare total time and peak CPU, disk and network use on slow and fast connections. Keep concurrency bounded.
+- [ ] Avoid reading the same newly verified Node executable twice during installation. Test both local copy and download paths. Retain integrity checks for existing installations and reject tampered binaries.
+- [ ] Evaluate a size-limited cache of verified runtime archives shared by txAdmin and standalone Escrow setup. Test reuse after failed extraction, stale versions, low disk space and repair without overwriting user configuration.
+
+### Next — restarts and sustained load
+
+- [ ] Rank the slowest resources by discovery, manifest loading, script initialization and stream preparation. Compare clean and reused caches with the [large clothing pack](docs/benchmarks.md#large-streaming-resources). Verify changed and deleted assets are reflected after restart.
+- [ ] Investigate the [resource registry slowdown](docs/benchmarks.md#udp-isolation-during-download-bursts) and lower shared-CPU download throughput. Repeat both launch orders and preserve the movement ACK, ordered event and file integrity checks.
+- [ ] Run a one-hour mixed OneSync test with staggered joins, reconnects, crowded areas and repeated asset downloads. Track memory growth, open handles, tick times, UDP drops and p95/p99 event latency in five-minute windows. Compare with the [simulated network baseline](docs/benchmarks.md#simulated-network-conditions).
+
 ## Server and scripting
 
 - [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Run vMenu.Enhanced and verify events, native calls and asynchronous tasks.
