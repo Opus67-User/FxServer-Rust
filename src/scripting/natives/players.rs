@@ -49,6 +49,10 @@ pub(in crate::scripting) struct Players {
 }
 
 impl Players {
+    pub(in crate::scripting) fn sessions(&self) -> Option<Sessions> {
+        self.sessions.clone()
+    }
+
     pub(in crate::scripting) fn new(sessions: Option<Sessions>) -> Self {
         Self {
             sessions,
@@ -67,7 +71,7 @@ impl Players {
         self.sessions.as_ref()?.player_identifiers(id.into())
     }
 
-    fn identifiers(&self, id: &LuaString) -> Option<std::sync::Arc<[String]>> {
+    pub(super) fn identifiers(&self, id: &LuaString) -> Option<std::sync::Arc<[String]>> {
         self.sessions
             .as_ref()?
             .player_identifiers(script_player_id(&id.as_bytes())?)

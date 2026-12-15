@@ -814,6 +814,10 @@ fn with_event_server(
 fn drives_stock_lan_temporary_ban() -> Result<()> {
     let endpoint: SocketAddr = std::env::var("FX_TEMP_BAN_ADDRESS")?.parse()?;
     ensure!(endpoint.ip().is_loopback(), "fixture is loopback-only");
+    drive_temporary_ban(endpoint)
+}
+
+fn drive_temporary_ban(endpoint: SocketAddr) -> Result<()> {
     let guid = 600_000 + u64::from(std::process::id()) * 2;
     let mut observer = PlayerPeer::connect(endpoint, endpoint, guid)?;
     observer.claim_legacy_host()?;
@@ -873,6 +877,80 @@ fn drives_stock_player_administration() -> Result<()> {
         std::env::var("FX_ADMIN_TCP")?.parse()?,
         std::env::var("FX_ADMIN_UDP")?.parse()?,
     )
+}
+
+#[test]
+fn signed_temporary_ban_stops_deferred_admission() -> Result<()> {
+    let vectors: Value = serde_json::from_str(include_str!("fixtures/audit-ticket.json"))?;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let resource = root.join("resources/admission");
+    fs::create_dir_all(&resource)?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'",
+    )?;
+    fs::write(
+        resource.join("probe.lua"),
+        r#"
+        AddEventHandler('playerConnecting', function(name)
+            if name == 'Blocked' then
+                assert(TempBanPlayer(source, 'fixture reason') == false)
+            end
+        end)
+    "#,
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nstart_resources = ['admission']\n[convars]\nsv_lan = 'false'\n",
+    )?;
+    let mut server = Server::launch_with_env(
+        root,
+        &["server.toml"],
+        &[
+            ("CFX_SERVER_ID", "fixture"),
+            ("CFX_TICKET_PUBLIC_KEY", vectors["key"].as_str().unwrap()),
+        ],
+    )?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let address = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let request = form_urlencoded::Serializer::new(
+        "method=initConnect&name=Blocked&guid=42&protocol=12&gameName=gta5&gameBuild=3889"
+            .to_string(),
+    )
+    .append_pair("cfxTicket2", vectors["linked"].as_str().unwrap())
+    .finish();
+    let reply = info(address, "/client", &request)?;
+    assert_eq!(
+        reply["error"],
+        "You are temporarily banned from this server. fixture reason"
+    );
+    assert!(reply.get("token").is_none());
+    server.send("quit verification")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
+fn compares_lan_temporary_ban_with_stock() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/temporary-player-ban");
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind = '127.0.0.1:0'\nlocal_game = true\nmax_clients = 2\nresources_dir = '{}'\nstart_resources = ['temp_ban_probe']\n[convars]\nsv_playersToken = 'player-admin-fixture'\n",
+            fixture.display()
+        ),
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let endpoint = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    drive_temporary_ban(endpoint)?;
+    server.wait_for(root, "TEMP-BAN|false|false|1|1|1")?;
+    server.send("quit verification")?;
+    assert!(server.exit()?.success());
+    Ok(())
 }
 
 #[test]
@@ -2071,6 +2149,82 @@ async fn posts_private_listing_heartbeat_with_the_public_status_snapshot() -> Re
 #[cfg(target_os = "linux")]
 #[path = "server_administration/active_load.rs"]
 mod active_load;
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires VMENU_SERVER, NODE_EXECUTABLE, FX_CLASSIC_REFERENCE and .NET Framework 4 csc"]
+fn managed_vmenu_bridge_handshake() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let base = root.path();
+    let resource = base.join("resources/vMenu.Enhanced");
+    let server = resource.join("server");
+    fs::create_dir_all(&server)?;
+    let source = std::path::PathBuf::from(std::env::var("VMENU_SERVER")?).join("net_bridge.js");
+    fs::copy(source, server.join("net_bridge.js"))?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nnode_version '22'\nserver_scripts {'server/net_bridge.js', 'server/vMenu.Legacy.Core.Server.net.dll'}",
+    )?;
+    let compiler = std::path::PathBuf::from(std::env::var("SystemRoot")?)
+        .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    let core = base.join("CitizenFX.Core.Server.dll");
+    let host = base.join("Host.exe");
+    let dll = server.join("vMenu.Legacy.Core.Server.net.dll");
+    let reference = std::path::PathBuf::from(std::env::var("FX_CLASSIC_REFERENCE")?);
+    for (source, output, dependency) in [
+        (r"tools\managed\Core.cs", &core, None),
+        (r"tools\managed\Host.cs", &host, Some(&core)),
+        (
+            r"tests\fixtures\mono_events\MenuBridge.cs",
+            &dll,
+            Some(&reference),
+        ),
+    ] {
+        let mut command = Command::new(&compiler);
+        command
+            .arg("/nologo")
+            .arg(format!("/out:{}", output.display()));
+        if output != &host {
+            command.arg("/target:library");
+        }
+        if let Some(path) = dependency {
+            command.arg(format!("/r:{}", path.display()));
+        }
+        ensure!(
+            command.arg(source).status()?.success(),
+            "compiling {source}"
+        );
+    }
+    use std::fmt::Write as _;
+    let mut hash = String::new();
+    for byte in Sha256::digest(fs::read(dll)?) {
+        write!(hash, "{byte:02x}")?;
+    }
+    let node = std::env::var("NODE_EXECUTABLE")?;
+    fs::write(
+        base.join("server.toml"),
+        format!(
+            r#"
+bind = '127.0.0.1:0'
+start_resources = ['vMenu.Enhanced']
+node_executable = '{node}'
+[node_module_sha256]
+'vMenu.Enhanced' = '6887daeaaf269603e8dc9ee6989458f3642d75bd9f6f49476807d60eaed81840'
+[managed]
+host = '{}'
+[managed.assemblies]
+'vMenu.Enhanced' = '{hash}'
+"#,
+            host.display()
+        ),
+    )?;
+    let mut child = Server::launch(base, &["server.toml"])?;
+    child.wait_for(base, "MENU-HANDSHAKE-OK")?;
+    child.send("quit")?;
+    assert!(child.exit()?.success());
+    Ok(())
+}
 
 #[test]
 #[cfg(windows)]

@@ -20,7 +20,8 @@ public sealed class Convars : MarshalByRefObject, IConvars
         if (Environment.CurrentManagedThreadId != thread)
             throw new InvalidOperationException("Convar lookup outside managed script tick");
         if (name == null || name.Length > 16384) return null;
-        Console.WriteLine("CONVAR " + kind + " " + Convert.ToBase64String(Encoding.UTF8.GetBytes(name)));
+        string prefix = kind == "s" || kind == "i" || kind == "f" ? "CONVAR " : "QUERY ";
+        Console.WriteLine(prefix + kind + " " + Convert.ToBase64String(Encoding.UTF8.GetBytes(name)));
         int size = input.ReadInt32();
         if (size == -1) return null;
         if (size < 0 || size > 1024 * 1024) throw new InvalidDataException("Invalid convar length");
@@ -68,6 +69,11 @@ public sealed class Runner : MarshalByRefObject
         {
             foreach (string frame in frames.Split(','))
             {
+                if (frame.StartsWith(":", StringComparison.Ordinal))
+                {
+                    API.DeliverCommand(frame);
+                    continue;
+                }
                 int split = frame.IndexOf(':');
                 string sender = Encoding.UTF8.GetString(Convert.FromBase64String(frame.Substring(0, split)));
                 BaseScript.DeliverEvent(scripts, sender, frame.Substring(split + 1));
@@ -107,6 +113,17 @@ internal static class Host
             }
             var grants = new PermissionSet(PermissionState.None);
             grants.AddPermission(new SecurityPermission(SecurityPermissionFlag.Execution));
+            if (args.Length == 2)
+            {
+                var discovery = new FileIOPermission(PermissionState.None);
+                discovery.AddPathList(FileIOPermissionAccess.PathDiscovery,
+                    Path.Combine(setup.ApplicationBase, Path.GetFileName(typeof(Host).Assembly.Location)));
+                discovery.AddPathList(FileIOPermissionAccess.PathDiscovery,
+                    Path.Combine(setup.ApplicationBase, "CitizenFX.Core.Server.dll"));
+                foreach (string file in Directory.GetFiles(Path.Combine(setup.ApplicationBase, "lib"), "*.dll"))
+                    discovery.AddPathList(FileIOPermissionAccess.PathDiscovery, file);
+                grants.AddPermission(discovery);
+            }
             var domain = AppDomain.CreateDomain("Resource", null, setup, grants);
             var runner = (Runner)domain.CreateInstanceAndUnwrap(typeof(Runner).Assembly.FullName, typeof(Runner).FullName);
             var convars = new Convars(input);

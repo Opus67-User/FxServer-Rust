@@ -19,6 +19,7 @@ pub(crate) struct StartupState {
     pub(crate) primary_tcp_port: Option<u16>,
     pub(crate) local_builtin_resources: bool,
     pub(crate) server_icon: Option<String>,
+    pub(crate) convar_changes: tokio::sync::broadcast::Sender<Vec<u8>>,
     pub(crate) listing_refresh: tokio::sync::watch::Sender<()>,
     replicated: HashSet<Vec<u8>>,
     replication_revision: u64,
@@ -29,6 +30,8 @@ pub(crate) struct StartupState {
     pub(crate) perf_credentials: crate::metrics::Credentials,
     pub(crate) metrics: crate::metrics::Metrics,
     profile_token: PlayersToken,
+    pub(crate) listing_private: bool,
+    temporary_bans: HashMap<String, (std::time::Instant, String)>,
     pub(crate) profiler: crate::profiler::Profiler,
     pub(crate) server_root: PathBuf,
     pub(crate) file_servers: FileServers,
@@ -109,6 +112,7 @@ impl StartupState {
             primary_tcp_port: None,
             local_builtin_resources: config.builtin_resources(),
             server_icon: None,
+            convar_changes: tokio::sync::broadcast::channel(1024).0,
             listing_refresh: tokio::sync::watch::channel(()).0,
             replicated: HashSet::new(),
             replication_revision: 0,
@@ -123,6 +127,8 @@ impl StartupState {
             perf_credentials: crate::metrics::Credentials::from_convars(&config.convars),
             metrics: crate::metrics::Metrics::default(),
             profile_token: config.profile_token,
+            listing_private: false,
+            temporary_bans: HashMap::new(),
             profiler: crate::profiler::Profiler::default(),
             server_root: config.server_root.clone(),
             file_servers: FileServers::default(),
@@ -307,6 +313,9 @@ impl StartupState {
             .convar_names
             .entry(normalized)
             .or_insert_with(|| name.to_vec());
+        if self.convar_changes.receiver_count() > 0 {
+            let _ = self.convar_changes.send(name.clone());
+        }
         Some(name.clone())
     }
 
@@ -331,6 +340,36 @@ impl StartupState {
 
     pub(crate) fn status_revision(&self) -> u64 {
         self.status_revision
+    }
+
+    pub(crate) fn temporary_ban(
+        &mut self,
+        identifiers: &[String],
+        reason: String,
+        now: std::time::Instant,
+    ) {
+        let Some(license) = identifiers
+            .iter()
+            .find(|id| id.starts_with("license:") && id.len() > 8)
+        else {
+            return;
+        };
+        self.temporary_bans.retain(|_, (until, _)| *until > now);
+        self.temporary_bans.insert(
+            license.clone(),
+            (now + std::time::Duration::from_secs(3600), reason),
+        );
+    }
+
+    pub(crate) fn temporary_ban_reason(
+        &self,
+        identifiers: &[String],
+        now: std::time::Instant,
+    ) -> Option<&str> {
+        identifiers.iter().find_map(|identifier| {
+            let (until, reason) = self.temporary_bans.get(identifier)?;
+            (*until > now).then_some(reason.as_str())
+        })
     }
 
     pub(crate) fn set_players_token(&mut self, token: PlayersToken) {

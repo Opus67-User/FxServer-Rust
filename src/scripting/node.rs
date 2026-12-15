@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 
 pub(super) struct Host {
     workers: Vec<Worker>,
+    menu: Option<Worker>,
     pub(super) after_lua: bool,
 }
 
@@ -276,6 +277,47 @@ pub(super) fn start(
         driver = Some(0);
     }
     let database = driver.map(|index| scripts.remove(index));
+    if database.is_none()
+        && name == "vMenu.Enhanced"
+        && let [(path, source)] = scripts.as_slice()
+        && path.replace('\\', "/") == "server/net_bridge.js"
+        && script_digest(source.as_bytes())
+            == "6887daeaaf269603e8dc9ee6989458f3642d75bd9f6f49476807d60eaed81840"
+        && definition
+            .metadata
+            .scripts()
+            .any(|entry| entry == b"server/vMenu.Legacy.Core.Server.net.dll")
+    {
+        let runtime = runtime.context("missing node_executable")?;
+        ensure!(
+            definition.metadata.entries(b"mono_rt2").is_empty(),
+            "vMenu requires a classic managed host"
+        );
+        ensure!(
+            digest.is_some(),
+            "pin vMenu.Enhanced server/net_bridge.js in node_module_sha256 before enabling network access"
+        );
+        let mut command = node_command(runtime.default)?;
+        command.args(["--allow-net", "--disable-warning=ExperimentalWarning"]);
+        let mut worker = launch(
+            command,
+            name,
+            serde_json::to_vec(source)?,
+            None,
+            None,
+            include_str!("vmenu_bridge.js"),
+        )?;
+        let initial = worker.initial.take().context("missing vMenu bridge")?;
+        worker.pipe.input.send(initial)?;
+        let ready = worker.pipe.output.recv_timeout(Duration::from_secs(5))?;
+        ensure!(ready == b"ready\n", "vMenu bridge did not initialize");
+        worker.pipe.next_timer.set(Some(Instant::now()));
+        return Ok(Some(Host {
+            workers: Vec::new(),
+            menu: Some(worker),
+            after_lua: false,
+        }));
+    }
     let script_count = scripts.len() + usize::from(database.is_some());
     let library = name == "ox_lib"
         && scripts.len() == 1
@@ -402,6 +444,7 @@ pub(super) fn start(
     let runtime = runtime.context("missing node_executable")?;
     let mut host = Host {
         workers: Vec::new(),
+        menu: None,
         after_lua: core || library,
     };
     if let Some((filename, source)) = database {
@@ -808,6 +851,20 @@ impl Pipe {
     }
 }
 
+fn is_menu_request(frame: &str) -> bool {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let Some((_, data)) = frame.split_once(':') else {
+        return false;
+    };
+    let Ok(bytes) = STANDARD.decode(data) else {
+        return false;
+    };
+    let Some(end) = bytes.iter().take(5).position(|byte| byte & 128 == 0) else {
+        return false;
+    };
+    bytes[end + 1..].starts_with(b"vMenu.Enhanced:NetBridge:")
+}
+
 impl Host {
     pub(super) fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
         for worker in &mut self.workers {
@@ -819,6 +876,7 @@ impl Host {
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.workers
             .iter()
+            .chain(self.menu.iter())
             .filter_map(|worker| worker.pipe.next_timer.get())
             .min()
     }
@@ -829,7 +887,41 @@ impl Host {
     }
 
     pub(super) fn exited(&mut self) -> bool {
-        self.workers.iter_mut().any(Worker::exited)
+        self.workers
+            .iter_mut()
+            .chain(self.menu.iter_mut())
+            .any(Worker::exited)
+    }
+
+    pub(super) fn menu_events(&self, events: &mut Option<String>) -> Result<Option<String>> {
+        let Some(worker) = &self.menu else {
+            return Ok(None);
+        };
+        let pipe = &worker.pipe;
+        let batch = events.take();
+        if let Some(batch) = batch.as_deref() {
+            let public = batch
+                .split(',')
+                .filter(|frame| !is_menu_request(frame))
+                .collect::<Vec<_>>()
+                .join(",");
+            *events = (!public.is_empty()).then_some(public);
+        }
+        if batch.is_none()
+            && pipe
+                .next_timer
+                .get()
+                .is_some_and(|due| due > Instant::now())
+        {
+            return Ok(None);
+        }
+        pipe.input
+            .try_send(batch.map_or_else(|| vec![b'-'], String::into_bytes))?;
+        let reply = pipe.output.recv_timeout(Duration::from_secs(1))?;
+        let frames = std::str::from_utf8(&reply)?.trim_end();
+        pipe.next_timer
+            .set(Some(Instant::now() + Duration::from_millis(50)));
+        Ok((!frames.is_empty()).then(|| frames.to_owned()))
     }
 }
 

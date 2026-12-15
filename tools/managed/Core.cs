@@ -9,6 +9,85 @@ using System.Reflection;
 
 namespace CitizenFX.Core
 {
+    public sealed class StateBag
+    {
+        private readonly string name;
+        internal StateBag(string name) { this.name = name; }
+        public object Get(string key) { return Native.API.GetStateBagValue(name, key); }
+        public object this[string key] { get { return Get(key); } set { Set(key, value, true); } }
+        public void Set(string key, object value, bool replicated)
+        {
+            Native.API.WriteState(name, key, value, replicated);
+        }
+    }
+
+    public sealed class Player
+    {
+        internal Player(string handle) { Handle = handle; }
+        public static bool operator ==(Player left, Player right) { return Object.Equals(left, right); }
+        public static bool operator !=(Player left, Player right) { return !Object.Equals(left, right); }
+        public override bool Equals(object other)
+        {
+            var player = other as Player;
+            return !Object.ReferenceEquals(player, null) && Handle == player.Handle;
+        }
+        public override int GetHashCode() { return Handle.GetHashCode(); }
+        public string Handle { get; private set; }
+        public string Name { get { return Native.API.GetPlayerName(Handle); } }
+        public StateBag State { get { return new StateBag("player:" + Handle); } }
+    }
+
+    public sealed class PlayerList : IEnumerable<Player>
+    {
+        public Player this[string id] { get { return Native.API.DoesPlayerExist(id) ? new Player(id) : null; } }
+        public Player this[int id] { get { return this[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]; } }
+        public IEnumerator<Player> GetEnumerator()
+        {
+            var players = new List<Player>();
+            int count = Native.API.GetNumPlayerIndices();
+            for (int i = 0; i < count; i++)
+            {
+                string id = Native.API.GetPlayerFromIndex(i);
+                if (id != null) players.Add(new Player(id));
+            }
+            return players.GetEnumerator();
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() { return GetEnumerator(); }
+    }
+
+    public sealed class ExportDictionary
+    {
+        private static readonly Dictionary<string, Delegate> functions = new Dictionary<string, Delegate>();
+
+        public void Add(string name, Delegate callback)
+        {
+            if (callback == null) throw new ArgumentNullException("callback");
+            functions[name] = callback;
+        }
+
+        public dynamic this[string resource]
+        {
+            get
+            {
+                if (resource != Native.API.GetCurrentResourceName())
+                    throw new NotSupportedException("Cross-resource managed exports are unavailable");
+                return new LocalExports();
+            }
+        }
+
+        private sealed class LocalExports : System.Dynamic.DynamicObject
+        {
+            public override bool TryInvokeMember(System.Dynamic.InvokeMemberBinder binder, object[] args, out object result)
+            {
+                Delegate function;
+                if (!functions.TryGetValue(binder.Name, out function))
+                    throw new MissingMethodException(binder.Name);
+                result = function.DynamicInvoke(args);
+                return true;
+            }
+        }
+    }
+
     [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
     public sealed class EventHandlerAttribute : Attribute
     {
@@ -74,8 +153,17 @@ namespace CitizenFX.Core
         private static readonly List<string> outbound = new List<string>();
         private static int outboundLength;
         protected internal EventHandlerDictionary EventHandlers { get; private set; }
+        protected ExportDictionary Exports { get; private set; }
+        protected StateBag GlobalState { get; private set; }
+        protected PlayerList Players { get; private set; }
 
-        protected BaseScript() { EventHandlers = new EventHandlerDictionary(); }
+        protected BaseScript()
+        {
+            EventHandlers = new EventHandlerDictionary();
+            Exports = new ExportDictionary();
+            GlobalState = new StateBag("global");
+            Players = new PlayerList();
+        }
 
         public void RegisterHandlers()
         {
@@ -211,12 +299,13 @@ namespace CitizenFX.Core
 
         public static bool NeedsTick(List<BaseScript> scripts)
         {
-            return events.Count > 0 || timers.Count > 0 || pendingEvents.Count > 0
+            return Native.API.HasListeners || events.Count > 0 || timers.Count > 0 || pendingEvents.Count > 0
                 || scripts.Exists(script => script.handlers.Count > 0);
         }
 
         public static void RunTick(List<BaseScript> scripts)
         {
+            Native.API.NotifyChanges();
             for (int i = pendingEvents.Count - 1; i >= 0; i--)
             {
                 var task = pendingEvents[i];
@@ -279,8 +368,65 @@ namespace CitizenFX.Core.Native
         byte[] Read(string kind, string name);
     }
 
+    public sealed class InputArgument
+    {
+        internal readonly Delegate Handler;
+        private InputArgument(Delegate handler) { Handler = handler; }
+        public static implicit operator InputArgument(Delegate handler) { return new InputArgument(handler); }
+    }
+
     public static class API
     {
+        private static readonly Dictionary<string, Delegate> commands = new Dictionary<string, Delegate>(StringComparer.OrdinalIgnoreCase);
+        public static void RegisterCommand(string name, InputArgument handler, bool restricted)
+        {
+            if (handler == null || handler.Handler == null) throw new ArgumentNullException("handler");
+            if (String.IsNullOrEmpty(name) || name.IndexOf('\0') >= 0 || Encoding.UTF8.GetByteCount(name) > 256)
+                throw new ArgumentException("Invalid command name");
+            convars.Read("command", (restricted ? "1" : "0") + name);
+            commands[name] = handler.Handler;
+        }
+        private static string Decode(string encoded) { return Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
+        public static void DeliverCommand(string frame)
+        {
+            var fields = frame.Split(':');
+            var args = new List<object>();
+            for (int i = 4; i < fields.Length; i++) args.Add(Decode(fields[i]));
+            commands[Decode(fields[1])].DynamicInvoke(Int32.Parse(fields[2], System.Globalization.CultureInfo.InvariantCulture), args, Decode(fields[3]));
+        }
+
+        private static readonly Dictionary<int, Delegate> listeners = new Dictionary<int, Delegate>();
+        internal static bool HasListeners { get { return listeners.Count != 0; } }
+        public static int AddConvarChangeListener(string pattern, InputArgument handler)
+        {
+            if (handler == null || handler.Handler == null) throw new ArgumentNullException("handler");
+            byte[] data = convars.Read("watch", (pattern ?? "*").Split('\0')[0]);
+            if (data == null) throw new ArgumentException("Invalid convar pattern");
+            int cookie = BitConverter.ToInt32(data, 0);
+            listeners.Add(cookie, handler.Handler);
+            return cookie;
+        }
+        public static void RemoveConvarChangeListener(int cookie)
+        {
+            if (listeners.Remove(cookie))
+                convars.Read("unwatch", cookie.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        internal static void NotifyChanges()
+        {
+            if (!HasListeners) return;
+            using (var buffer = new MemoryStream(convars.Read("changes", "")))
+            using (var reader = new BinaryReader(buffer))
+            {
+                while (buffer.Position < buffer.Length)
+                {
+                    int cookie = reader.ReadInt32();
+                    string name = Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadInt32()));
+                    Delegate callback;
+                    if (listeners.TryGetValue(cookie, out callback))
+                        callback.DynamicInvoke(name, "");
+                }
+            }
+        }
         private static string resource;
         [ThreadStatic] internal static string Invoking;
         public static string GetInvokingResource() { return Invoking; }
@@ -327,9 +473,74 @@ namespace CitizenFX.Core.Native
             byte[] data = convars.Read("f", name);
             return data == null ? fallback : BitConverter.ToSingle(data, 0);
         }
+        public static void SetConvarReplicated(string name, string value)
+        {
+            if (name == null || value == null) throw new ArgumentNullException();
+            var data = name.Split('\0')[0] + "\0" + value.Split('\0')[0];
+            if (data.Length > 16384) throw new ArgumentException("Managed convar too large");
+            convars.Read("replicate", data);
+        }
+        public static long GetGameTimer() { return BitConverter.ToInt64(convars.Read("timer", ""), 0); }
+        public static void ProfilerEnterScope(string name)
+        {
+            if (name != null) convars.Read("enter", name.Split('\0')[0]);
+        }
+        public static void ProfilerExitScope() { convars.Read("exit", ""); }
+        public static bool ProfilerIsRecording() { return convars.Read("recording", "") != null; }
         public static string GetCurrentResourceName() { return resource; }
+        public static string LoadResourceFile(string owner, string path)
+        {
+            if (owner != resource || path == null) return null;
+            byte[] data = convars.Read("file", path);
+            return data == null ? null : Encoding.UTF8.GetString(data);
+        }
         public static bool IsDuplicityVersion() { return true; }
         public static int GetGameBuildNumber() { return 0; }
+        public static string GetPlayerName(string handle)
+        {
+            byte[] data = convars.Read("player", handle);
+            return data == null ? null : Encoding.UTF8.GetString(data);
+        }
+        public static bool DoesPlayerExist(string handle) { return GetPlayerName(handle) != null; }
+        public static int GetNumPlayerIndices() { return BitConverter.ToInt32(convars.Read("count", ""), 0); }
+        public static string GetPlayerFromIndex(int index)
+        {
+            byte[] data = convars.Read("index", index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return data == null ? null : Encoding.UTF8.GetString(data);
+        }
+        internal static void WriteState(string bag, string key, object value, bool replicated)
+        {
+            if (String.IsNullOrEmpty(key) || key.IndexOf('\0') >= 0) throw new ArgumentException("Invalid state key");
+            string payload;
+            if (value == null) payload = "n";
+            else if (value is string) payload = "s" + (string)value;
+            else if (value is bool) payload = (bool)value ? "t" : "f";
+            else if (value is int || value is long) payload = "i" + Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture);
+            else if (value is double) payload = "d" + ((double)value).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            else if (value is float) payload = "r" + ((float)value).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            else throw new NotSupportedException("Unsupported managed state value");
+            if (convars.Read(replicated ? "publish" : "store", bag + "\0" + key + "\0" + payload) == null)
+                throw new InvalidOperationException("State bag write rejected");
+        }
+        public static dynamic GetStateBagValue(string bag, string key)
+        {
+            byte[] data = convars.Read("bag", bag + "\0" + key);
+            if (data == null) return null;
+            switch (data[0])
+            {
+                case 1: return Encoding.UTF8.GetString(data, 1, data.Length - 1);
+                case 2: return BitConverter.ToInt32(data, 1);
+                case 3: return BitConverter.ToBoolean(data, 1);
+                case 4: return BitConverter.ToDouble(data, 1);
+                case 5: return BitConverter.ToSingle(data, 1);
+                case 6: return BitConverter.ToInt64(data, 1);
+                default: throw new NotSupportedException("Unsupported managed state value");
+            }
+        }
+        public static bool StateBagHasKey(string bag, string key)
+        {
+            return convars.Read("has", bag + "\0" + key) != null;
+        }
         public static string GetGameName() { return "fxserver"; }
     }
 }
