@@ -1,5 +1,7 @@
 # Local MySQL
 
+An oxmysql manifest can import ordinary JavaScript helpers from another resource alongside its own database bundle. Imported helpers run in the ordinary isolated worker. The database worker only accepts a driver from its own resource. When the bundle signature is unknown, the standalone resource must contain exactly one local JavaScript entry. Explicit SHA-256 pins still apply.
+
 Install a trusted [OxMySQL release](https://github.com/overextended/oxmysql/releases) as a standalone resource or include its server bundle in an existing resource. Back up existing data and use a local account restricted to the target schema. Every resource that can call the database exports can run queries with that account.
 
 In the active profile, create a private `db.cfg` outside resources and version control. Replace the placeholders and percent-encode credentials.

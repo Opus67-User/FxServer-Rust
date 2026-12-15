@@ -159,6 +159,10 @@ impl ServerConfig {
             variables.insert("onesync".into(), mode.into());
             variables.insert("onesync_enabled".into(), self.local_onesync.to_string());
             variables.insert("onesync_big".into(), self.local_onesync_big.to_string());
+            variables.insert(
+                "onesync_enableinfinity".into(),
+                self.local_onesync_big.to_string(),
+            );
         }
         if self.local_onesync {
             variables.insert(

@@ -110,6 +110,15 @@ local rejected = promise.new():reject('failure')
 assert(rejected.state == 4 and not pcall(Citizen.Await, rejected))
 assert(rejected:next(nil, function(e) return e end).value == 'failure')
 assert(not Citizen.CreateThreadNow(function() first = 0 end) and first == 0)
+local intervals, ref = {}
+assert(Citizen.CreateThreadNow(function(id)
+    ref = id
+    intervals[id] = 0
+    Wait(0)
+    error('cancelled interval ran')
+end))
+assert(intervals[ref] == 0)
+ClearTimeout(ref)
 fixture_verified = true
 "#,
     )?;
