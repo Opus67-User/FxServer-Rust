@@ -81,9 +81,7 @@ def assets(binary, root, names, hashes, case, batches):
                     start = time.perf_counter()
                     bodies = list(pool.map(fetch, files))
                     samples.setdefault("ms_" + label, []).append((time.perf_counter() - start) * 1000)
-                    samples.setdefault("mcycles_" + label, []).append(
-                        (process_cycles(proc.pid) - cpu) / 1e6
-                    )
+                    samples.setdefault("mcycles_" + label, []).append((process_cycles(proc.pid) - cpu) / 1e6)
                     samples.setdefault("read_mib_" + label, []).append((reads(proc) - r) / 1048576)
                     for body, name in zip(bodies, files):
                         assert hashlib.sha1(body).hexdigest() == hashes[name]
@@ -219,10 +217,81 @@ def profile(binary, root, names, case):
     return timings
 
 
+def lifecycle_fixture(root, case):
+    count = 2 if case == "restart" else 128
+    names = [f"probe{i:03}" for i in range(count)]
+    for i, name in enumerate(names):
+        folder = root / "resources" / name
+        folder.mkdir(parents=True)
+        (folder / "fxmanifest.lua").write_text(MANIFEST + "server_only 'yes'\nserver_script 'test.lua'\n")
+        if case == "restart":
+            script = (
+                "print('CHILD_LOADED')"
+                if i == 0
+                else """
+CreateThread(function()
+    Wait(300)
+    print('BATCH_BEGIN')
+    for i = 1, 100 do
+        assert(StopResource('probe000'))
+        assert(StartResource('probe000'))
+    end
+    print('BATCH_DONE')
+end)
+"""
+            )
+        else:
+            script = f"""
+local workers = {8 if i < 104 else 7}
+local resumes = 0
+for i = 1, workers do
+    CreateThread(function()
+        while true do
+            resumes = resumes + 1
+            Wait(0)
+        end
+    end)
+end
+CreateThread(function()
+    Wait(300)
+    print('BATCH_BEGIN')
+    local initial = resumes
+    for i = 1, 200 do Wait(0) end
+    assert(resumes - initial == workers * 200)
+    print('BATCH_DONE')
+end)
+"""
+        (folder / "test.lua").write_text(script)
+    return names
+
+
+def collect_lifecycle(proc, case):
+    starts = loads = completed = 0
+    required = 1 if case == "restart" else 128
+    for line in proc.stdout:
+        if b"BATCH_BEGIN" in line:
+            if not starts:
+                cpu = process_cycles(proc.pid)
+                start = time.perf_counter()
+            starts += 1
+        elif starts and b"CHILD_LOADED" in line:
+            loads += 1
+        elif b"BATCH_DONE" in line:
+            completed += 1
+            if completed == required:
+                assert starts == required and (case != "restart" or loads == 100)
+                return {
+                    "ms": (time.perf_counter() - start) * 1000,
+                    "mcycles": (process_cycles(proc.pid) - cpu) / 1e6,
+                    "peak_mib": peak_mib(proc),
+                }
+        elif b"Lua thread failed" in line or b"assertion failed" in line:
+            raise RuntimeError(line)
+    raise RuntimeError("Incomplete lifecycle workload")
+
+
 def main():
-    parser = argparse.ArgumentParser(
-        description="Alternate Windows builds and check resource runtime paths"
-    )
+    parser = argparse.ArgumentParser(description="Alternate Windows builds and check resource runtime paths")
     parser.add_argument("output", type=Path)
     parser.add_argument("binaries", type=Path, nargs=2)
     parser.add_argument("--batches", type=int, default=1, help="Transfer groups per packed server instance")
@@ -253,6 +322,9 @@ def main():
         "node1000",
         "node10000",
         "largeconfig",
+        "restart",
+        "distributed",
+        "dynamic512",
     ]
     parser.add_argument("--cases", nargs="+", choices=cases, default=cases[:4] + cases[7:9])
     args = parser.parse_args()
@@ -278,6 +350,13 @@ def main():
                 hashes = streams(root, 4096, 4)
             elif case == "profile128":
                 names, _ = startup(root, 128, 128)
+            elif case in ("restart", "distributed"):
+                names = lifecycle_fixture(root, case)
+            elif case == "dynamic512":
+                names, options = startup(root, 512)
+                for path in (root / "resources").glob("*/fxmanifest.lua"):
+                    with path.open("a") as manifest:
+                        manifest.write("local label = 'dynamic'\ndescription(label)\n")
             elif case == "catalog":
                 names = ["probe000"]
                 streams(root, 4096, 4)
@@ -300,6 +379,12 @@ def main():
                 for binary in bins if i % 2 == 0 else bins[::-1]:
                     if case in ("config", "pack", "largeconfig"):
                         row = assets(binary, root, names, hashes, case, args.batches)
+                    elif case == "dynamic512":
+                        with running(binary, root, names, case, workdir=root, **options) as (_, _, _, row):
+                            pass
+                    elif case in ("restart", "distributed"):
+                        with running(binary, root, names, case) as (proc, _, pool, _):
+                            row = pool.submit(collect_lifecycle, proc, case).result(timeout=30)
                     elif case.startswith("node"):
                         if not args.node_sources:
                             parser.error("Pass --node-sources for the Node timer trials")

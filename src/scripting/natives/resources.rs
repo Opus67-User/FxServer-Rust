@@ -90,7 +90,7 @@ pub(super) fn register(
         .load(
             r#"
 local own_name, own_state, get_state, by_index, index_argument = ...
-local as_string, fail = tostring, error
+local as_string, fail, number_kind = tostring, error, math.type
 
 local function get_state_by_text(name)
     if name == own_name then
@@ -106,7 +106,11 @@ return function(name)
 
     return get_state_by_text(as_string(name))
 end, function(index)
-    return by_index(index_argument(index))
+    if number_kind(index) ~= "integer" or index < -2147483648 or index > 2147483647 then
+        index = index_argument(index)
+    end
+    if index < 0 then return nil end
+    return by_index(index)
 end, function()
     return own_name
 end, get_state_by_text
