@@ -1,5 +1,6 @@
 function installBuiltins(context) {
     const native = new Set([
+        'timers/promises', 'diagnostics_channel', 'constants', 'punycode', 'dgram', 'dns', 'dns/promises', 'http', 'http2', 'https', 'net', 'tls',
         'assert', 'assert/strict', 'async_hooks', 'buffer', 'crypto', 'events',
         'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/consumers',
         'stream/promises', 'stream/web', 'string_decoder', 'url', 'util', 'util/types', 'zlib'
@@ -9,64 +10,19 @@ function installBuiltins(context) {
         stderr: { fd: 2, isTTY: false, write: message => context.console.error(message) },
         nextTick: process.nextTick, cwd: () => '.', pid: 0 });
     const builtin = context.require;
-    const denied = () => { throw Object.assign(Error('Operation denied by isolated Node host'), {code: 'ERR_ACCESS_DENIED'}); };
-    const temporary = new Map();
-    const root = path.join(context.GetResourcePath(context.GetCurrentResourceName()), 'tmp');
-    const filename = file => {
-        if (typeof file !== 'string' || path.dirname(file) !== root || !/^[a-zA-Z0-9_-]+(?:[.][a-zA-Z0-9_-]+)*$/.test(path.basename(file)))
-            throw Error('Unsupported temporary file');
-        return path.basename(file);
-    };
-    let used = 0;
-    const files = { ...builtin('fs'), readFileSync: denied, readFile: denied, createReadStream: denied, promises: {
-        async mkdir(dir) {
-            if (dir !== root) throw Error('Unsupported temporary directory');
-        },
-        async appendFile(file, data) {
-            const key = filename(file);
-            const bytes = Buffer.from(data);
-            if (used + bytes.length > 32 * 1024 * 1024 || (!temporary.has(key) && temporary.size >= 32))
-                throw Error('Temporary storage limit exceeded');
-            const chunks = temporary.get(key) || [];
-            if (chunks.length >= 4096) throw Error('Temporary chunk limit exceeded');
-            chunks.push(bytes);
-            temporary.set(key, chunks);
-            used += bytes.length;
-        },
-        async readFile(file) {
-            const chunks = temporary.get(filename(file));
-            if (!chunks) throw Error('Temporary file not found');
-            return Buffer.concat(chunks);
-        },
-        async unlink(file) {
-            const key = filename(file);
-            for (const chunk of temporary.get(key) || []) used -= chunk.length;
-            temporary.delete(key);
-        }
-    }};
-    const { isIP, isIPv4, isIPv6 } = require('node:net');
-    const { METHODS, STATUS_CODES, OutgoingMessage, IncomingMessage, ServerResponse } = require('node:http');
+    const files = resourceFilesystem(context.GetResourcePath(context.GetCurrentResourceName()));
     const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = context;
-    function transport(protocol) {
-        class Agent extends require(protocol).Agent {
-            createConnection() { return denied(); }
-        }
-        return { Agent, request: denied, get: denied, createServer: denied };
-    }
     const local = new Map(Object.entries({
         process: system,
         os: {platform: () => system.platform, EOL: require('node:os').EOL},
         tty: {isatty: () => false},
         fs: files, 'fs/promises': files.promises,
-        tls: {connect: denied, createSecureContext: denied},
-        net: {isIP, isIPv4, isIPv6, connect: denied, createConnection: denied},
-        http: {...transport('node:http'), METHODS, STATUS_CODES, OutgoingMessage, IncomingMessage, ServerResponse},
-        https: transport('node:https'),
-        timers: {setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate},
+        timers: {promises: require('node:timers/promises'), setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate},
         perf_hooks: {performance: {now: () => performance.now()}}
     }));
     Object.assign(context, {
-        process: system, Buffer, URL, URLSearchParams, AbortController, TextEncoder, TextDecoder,
+        process: system, Buffer, URL, URLSearchParams, AbortController, AbortSignal, TextEncoder, TextDecoder,
+        fetch, Headers, Request, Response, FormData, Blob, WebSocket, ReadableStream, WritableStream, TransformStream,
         require(id) {
             const key = id.replace(/^node:/, '');
             if (native.has(key)) return require('node:' + key);
@@ -75,4 +31,116 @@ function installBuiltins(context) {
         }
     });
     return [...native, ...local.keys()];
+}
+
+function resourceFilesystem(resourceRoot) {
+    const { fileURLToPath } = require('node:url');
+    const stripPrefix = value => value.replace(/^\\\\\?\\(?=[a-z]:\\)/i, '');
+    const root = path.resolve(stripPrefix(resourceRoot));
+    function denied() {
+        throw Object.assign(Error('Access outside resource permissions'), { code: 'ERR_ACCESS_DENIED' });
+    }
+    function checked(file, allowRoot) {
+        if (file instanceof URL) file = fileURLToPath(file);
+        if (Buffer.isBuffer(file)) file = file.toString();
+        if (typeof file !== 'string') denied();
+        file = stripPrefix(file);
+        if (!path.isAbsolute(file) || file.includes('\0')) denied();
+        const target = path.resolve(file);
+        const relative = path.relative(root, target);
+        if (!relative) return allowRoot ? root : denied();
+        if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) || relative.includes(':')) denied();
+        let current = root;
+        for (const part of relative.split(path.sep)) {
+            if (/[. ]$/.test(part)) denied();
+            current = path.join(current, part);
+            try {
+                const stat = fs.lstatSync(current);
+                if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1)) denied();
+                if (path.relative(current, stripPrefix(fs.realpathSync.native(current)))) denied();
+            } catch (error) {
+                if (error.code !== 'ENOENT') throw error;
+            }
+        }
+        return target;
+    }
+    const files = { constants: fs.constants, Dirent: fs.Dirent, Stats: fs.Stats, promises: {} };
+    const descriptors = new Set();
+    function owned(fd) {
+        if (!descriptors.has(fd)) denied();
+        return fd;
+    }
+    function remember(fd) {
+        descriptors.add(fd);
+        return fd;
+    }
+    function callbackOperation(fn) {
+        return (...args) => {
+            const callback = args[args.length - 1];
+            try {
+                return fn(...args);
+            } catch (error) {
+                if (typeof callback !== 'function' || !error.code) throw error;
+                callback(error);
+            }
+        };
+    }
+    files.openSync = (file, ...args) => remember(fs.openSync(checked(file, false), ...args));
+    files.open = callbackOperation((file, ...args) => {
+        const callback = args.pop();
+        if (typeof callback !== 'function') throw TypeError('Expected open callback');
+        fs.open(checked(file, false), ...args, (error, fd) => {
+            if (!error) remember(fd);
+            callback(error, fd);
+        });
+    });
+    files.closeSync = fd => {
+        fs.closeSync(owned(fd));
+        descriptors.delete(fd);
+    };
+    files.close = callbackOperation((fd, callback) => {
+        fs.close(owned(fd), callback);
+        descriptors.delete(fd);
+    });
+    for (const operation of ['read', 'readv', 'write', 'writev', 'fstat', 'ftruncate', 'fsync', 'fdatasync', 'futimes']) {
+        const sync = operation + 'Sync';
+        files[operation] = callbackOperation((fd, ...args) => fs[operation](owned(fd), ...args));
+        files[sync] = (fd, ...args) => fs[sync](owned(fd), ...args);
+    }
+    const queries = new Set(['access', 'exists', 'lstat', 'stat', 'statfs', 'realpath', 'readdir', 'opendir', 'watch']);
+    const operations = [...queries, 'mkdir', 'rmdir', 'rm', 'unlink', 'readFile', 'writeFile',
+        'appendFile', 'truncate', 'utimes', 'rename', 'copyFile', 'createReadStream', 'createWriteStream'];
+    function invoke(method, operation, args) {
+        if (typeof args[0] === 'number' && ['readFile', 'writeFile', 'appendFile'].includes(operation)) {
+            owned(args[0]);
+        } else {
+            args[0] = checked(args[0], queries.has(operation));
+        }
+        if (operation === 'rename' || operation === 'copyFile') args[1] = checked(args[1], false);
+        if (['readdir', 'opendir', 'watch'].includes(operation) && args[1]?.recursive) denied();
+        if (operation === 'createReadStream' || operation === 'createWriteStream') {
+            if (args[1] && typeof args[1] === 'object') {
+                args[1] = {...args[1]};
+                if (args[1].fd != null || args[1].fs != null) denied();
+            }
+        }
+        return method(...args);
+    }
+    for (const operation of operations) {
+        for (const key of [operation, operation + 'Sync']) {
+            if (typeof fs[key] !== 'function') continue;
+            const run = (...args) => invoke(fs[key], operation, args);
+            files[key] = key.endsWith('Sync') || ['watch', 'exists', 'createReadStream', 'createWriteStream'].includes(key)
+                ? run : callbackOperation(run);
+        }
+        if (typeof fs.promises[operation] === 'function') {
+            files.promises[operation] = async (...args) => invoke(fs.promises[operation], operation, args);
+        }
+    }
+    files.promises.watch = (...args) => invoke(fs.promises.watch, 'watch', args);
+    files.realpathSync.native = file => fs.realpathSync.native(checked(file, true));
+    files.realpath.native = callbackOperation((file, ...args) => fs.realpath.native(checked(file, true), ...args));
+    files.promises.constants = fs.constants;
+    files.promises.open = async (file, ...args) => fs.promises.open(checked(file, false), ...args);
+    return files;
 }

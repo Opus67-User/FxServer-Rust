@@ -340,7 +340,8 @@ pub(super) fn start(
             "pin vMenu.Enhanced server/net_bridge.js in node_module_sha256 before enabling network access"
         );
         let mut command = node_command(runtime.default)?;
-        command.args(["--allow-net", "--disable-warning=ExperimentalWarning"]);
+        allow_network(&mut command)?;
+        command.arg("--disable-warning=ExperimentalWarning");
         let mut worker = launch(
             command,
             name,
@@ -491,7 +492,8 @@ pub(super) fn start(
     };
     if let Some((filename, source)) = database {
         let mut command = node_command(runtime.default)?;
-        command.args(["--allow-net", "--disable-warning=ExperimentalWarning"]);
+        allow_network(&mut command)?;
+        command.arg("--disable-warning=ExperimentalWarning");
         let input = serde_json::to_vec(&(&connection, name, filename))?;
         host.workers.push(launch(
             command,
@@ -547,7 +549,7 @@ pub(super) fn start(
             include_str!("node.js")
         )
     } else if core {
-        command.arg("--allow-net");
+        allow_network(&mut command)?;
         concat!(
             include_str!("local_database.js"),
             include_str!("oxcore.js"),
@@ -562,6 +564,14 @@ pub(super) fn start(
             include_str!("node.js")
         )
     } else {
+        let root = definition.root.canonicalize()?;
+        ensure!(root == definition.root, "Node resource root changed");
+        let path = root.to_str().context("non-UTF-8 Node resource path")?;
+        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        ensure!(!path.contains('*'), "invalid Node permission path");
+        command.arg(format!("--allow-fs-read={path}"));
+        command.arg(format!("--allow-fs-write={path}"));
+        allow_network(&mut command)?;
         command.args([
             "--zero-fill-buffers",
             "--disallow-code-generation-from-strings",
@@ -597,6 +607,38 @@ fn node_command(executable: &Path) -> Result<Command> {
     );
     command.args(["--permission", "--max-old-space-size=64", "--no-addons"]);
     Ok(command)
+}
+
+fn allow_network(command: &mut Command) -> Result<()> {
+    thread_local! {
+        static NETWORK_FLAG: std::cell::RefCell<std::collections::HashMap<PathBuf, bool>> = Default::default();
+    }
+    let executable = Path::new(command.get_program());
+    let supported = NETWORK_FLAG.with_borrow_mut(|cache| -> Result<bool> {
+        if let Some(value) = cache.get(executable) {
+            return Ok(*value);
+        }
+        let output = node_command(executable)?
+            .args([
+                "-p",
+                "process.allowedNodeEnvironmentFlags.has('--allow-net')",
+            ])
+            .output()
+            .context("checking Node network permission support")?;
+        let flag = String::from_utf8(output.stdout)?;
+        ensure!(
+            output.status.success() && matches!(flag.trim(), "true" | "false"),
+            "cannot determine network flags for {}",
+            executable.display()
+        );
+        let value = flag.trim() == "true";
+        cache.insert(executable.to_owned(), value);
+        Ok(value)
+    })?;
+    if supported {
+        command.arg("--allow-net");
+    }
+    Ok(())
 }
 
 enum StartupArgument<'a> {

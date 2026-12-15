@@ -60,7 +60,7 @@ async function main() {
     }
     run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
     context.bridge = standard ? (input, logs) => bridge(input, logs, true) : bridge;
-    context.pump = core || phone;
+    context.pump = () => core || phone || (standard && process.getActiveResourcesInfo().length > 0);
     context.managed = core;
     run(`
         const host = ((invoke) => {
@@ -139,7 +139,7 @@ async function main() {
                 if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
             }
             function timerDelay() {
-                if (keepAlive || httpHandler) return true;
+                if (keepAlive() || httpHandler) return true;
                 if (completed.length) return 0;
                 if (nextTimer === undefined) {
                     nextSleeping = nextTimer = Infinity;
