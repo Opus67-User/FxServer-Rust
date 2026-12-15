@@ -107,16 +107,23 @@ impl SyncTree {
     }
 }
 
+pub(in crate::server::onesync) fn spawn_rotation(heading: f32) -> [f32; 3] {
+    let orientation = node(&heading_components(heading));
+    super::entity_data::decode_rotation(orientation.reader()).expect("complete spawn orientation")
+}
+
 fn heading_components(heading: f32) -> [(usize, usize); 4] {
-    let (sine, cosine) = (heading.to_radians() * 0.5).sin_cos();
+    let (sine, cosine) = f64::from(heading.to_radians() * 0.5).sin_cos();
     let (largest, remaining) = if cosine.abs() > sine.abs() {
         (3, sine.copysign(sine * cosine))
     } else {
         (2, cosine.copysign(sine * cosine))
     };
-    let half_range = std::f32::consts::FRAC_1_SQRT_2;
+    let remaining = remaining as f32;
+    let half_range = 1.0 / f32::from_bits(0x3fb5_04f7);
     let component = ((remaining + half_range) / (2.0 * half_range) * 2047.0).round() as usize;
-    [(2, largest), (11, 1024), (11, 1024), (11, component)]
+    let component = if remaining == 0.0 { 1023 } else { component };
+    [(2, largest), (11, 1023), (11, 1023), (11, component)]
 }
 
 fn sector_axis(value: f32, origin: f32, width: f32) -> (usize, f32) {

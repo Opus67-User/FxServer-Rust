@@ -1,0 +1,204 @@
+SERVERTEST|private-named-1|1|true|boolean=false
+SERVERTEST|private-hash-1|1|true|boolean=false
+SERVERTEST|private-named-2|1|true|boolean=false
+SERVERTEST|private-hash-2|1|true|boolean=false
+SERVERTEST|private-named-3|1|true|boolean=false
+SERVERTEST|private-hash-3|1|true|boolean=false
+SERVERTEST|private-named-4|1|true|boolean=false
+SERVERTEST|private-hash-4|1|true|boolean=false
+SERVERTEST|private-named-5|1|true|boolean=false
+SERVERTEST|private-hash-5|1|true|boolean=false
+SERVERTEST|private-named-6|1|true|boolean=false
+SERVERTEST|private-hash-6|1|true|boolean=false
+SERVERTEST|private-named-7|1|true|boolean=false
+SERVERTEST|private-hash-7|1|true|boolean=false
+SERVERTEST|private-named-8|1|true|boolean=false
+SERVERTEST|private-hash-8|1|true|boolean=false
+SERVERTEST|private-named-9|1|false|string=native 0000000013b6855d: invalid table argument
+SERVERTEST|private-hash-9|1|false|string=native 0000000013b6855d: invalid table argument
+SERVERTEST|ban-named-1|1|true|boolean=false
+SERVERTEST|ban-hash-1|1|true|boolean=false
+SERVERTEST|ban-named-2|1|true|boolean=false
+SERVERTEST|ban-hash-2|1|true|boolean=false
+SERVERTEST|ban-named-3|1|true|boolean=false
+SERVERTEST|ban-hash-3|1|false|string=native 000000001e35dbba: arg[0]: expected pointer, got non-zero integer
+SERVERTEST|ban-named-4|1|true|boolean=false
+SERVERTEST|ban-hash-4|1|true|boolean=false
+SERVERTEST|ban-named-5|1|true|boolean=false
+SERVERTEST|ban-hash-5|1|true|boolean=false
+SERVERTEST|ban-named-6|1|true|boolean=false
+SERVERTEST|ban-hash-6|1|true|boolean=false
+SERVERTEST|ban-named-7|1|true|boolean=false
+SERVERTEST|ban-hash-7|1|false|string=native 000000001e35dbba: arg[1]: expected pointer, got non-zero integer
+SERVERTEST|ban-named-8|1|true|boolean=false
+SERVERTEST|ban-hash-8|1|true|boolean=false
+SERVERTEST|ban-named-9|1|true|boolean=false
+SERVERTEST|ban-hash-9|1|false|string=native 000000001e35dbba: invalid table argument
+SERVERTEST|tokens-named-1|1|false|string=native 00000000619e4a3d: Argument at index 0 was null.
+SERVERTEST|tokens-hash-1|1|false|string=native 00000000619e4a3d: Argument at index 0 was null.
+SERVERTEST|tokens-named-2|1|false|string=native 00000000619e4a3d: Argument at index 0 was null.
+SERVERTEST|tokens-hash-2|1|false|string=native 00000000619e4a3d: Argument at index 0 was null.
+SERVERTEST|tokens-named-3|1|true|integer=0
+SERVERTEST|tokens-hash-3|1|false|string=native 00000000619e4a3d: arg[0]: expected pointer, got non-zero integer
+SERVERTEST|tokens-named-4|1|false|string=native 00000000619e4a3d: Argument at index 0 was null.
+SERVERTEST|tokens-hash-4|1|false|string=native 00000000619e4a3d: Argument at index 0 was null.
+SERVERTEST|tokens-named-5|1|true|integer=0
+SERVERTEST|tokens-hash-5|1|true|boolean=false
+SERVERTEST|tokens-named-6|1|true|integer=0
+SERVERTEST|tokens-hash-6|1|true|boolean=false
+SERVERTEST|tokens-named-7|1|true|integer=0
+SERVERTEST|tokens-hash-7|1|true|boolean=false
+SERVERTEST|tokens-named-8|1|true|integer=0
+SERVERTEST|tokens-hash-8|1|true|boolean=false
+SERVERTEST|tokens-named-9|1|true|integer=0
+SERVERTEST|tokens-hash-9|1|false|string=native 00000000619e4a3d: invalid table argument
+SERVERTEST|token-named-1|1|false|string=native 0000000054c06897: Argument at index 0 was null.
+SERVERTEST|token-hash-1|1|false|string=native 0000000054c06897: Argument at index 0 was null.
+SERVERTEST|token-named-2|1|false|string=native 0000000054c06897: Argument at index 0 was null.
+SERVERTEST|token-hash-2|1|false|string=native 0000000054c06897: Argument at index 0 was null.
+SERVERTEST|token-named-3|1|true|nil=nil
+SERVERTEST|token-hash-3|1|false|string=native 0000000054c06897: arg[0]: expected pointer, got non-zero integer
+SERVERTEST|token-named-4|1|false|string=native 0000000054c06897: Argument at index 0 was null.
+SERVERTEST|token-hash-4|1|false|string=native 0000000054c06897: Argument at index 0 was null.
+SERVERTEST|token-named-5|1|true|nil=nil
+SERVERTEST|token-hash-5|1|true|boolean=false
+SERVERTEST|token-named-6|1|true|nil=nil
+SERVERTEST|token-hash-6|1|true|boolean=false
+SERVERTEST|token-named-7|1|true|nil=nil
+SERVERTEST|token-hash-7|1|true|boolean=false
+SERVERTEST|token-named-8|1|true|nil=nil
+SERVERTEST|token-hash-8|1|true|boolean=false
+SERVERTEST|token-named-9|1|true|nil=nil
+SERVERTEST|token-hash-9|1|false|string=native 0000000054c06897: invalid table argument
+SERVERTEST|owns-named-1|1|false|string=native 00000000def0480b: Argument at index 0 was null.
+SERVERTEST|owns-hash-1|1|false|string=native 00000000def0480b: Argument at index 0 was null.
+SERVERTEST|owns-named-2|1|false|string=native 00000000def0480b: Argument at index 0 was null.
+SERVERTEST|owns-hash-2|1|false|string=native 00000000def0480b: Argument at index 0 was null.
+SERVERTEST|owns-named-3|1|true|boolean=false
+SERVERTEST|owns-hash-3|1|false|string=native 00000000def0480b: arg[0]: expected pointer, got non-zero integer
+SERVERTEST|owns-named-4|1|false|string=native 00000000def0480b: Argument at index 0 was null.
+SERVERTEST|owns-hash-4|1|false|string=native 00000000def0480b: Argument at index 0 was null.
+SERVERTEST|owns-named-5|1|true|boolean=false
+SERVERTEST|owns-hash-5|1|true|boolean=false
+SERVERTEST|owns-named-6|1|true|boolean=false
+SERVERTEST|owns-hash-6|1|true|boolean=false
+SERVERTEST|owns-named-7|1|true|boolean=false
+SERVERTEST|owns-hash-7|1|true|boolean=false
+SERVERTEST|owns-named-8|1|true|boolean=false
+SERVERTEST|owns-hash-8|1|true|boolean=false
+SERVERTEST|owns-named-9|1|true|boolean=false
+SERVERTEST|owns-hash-9|1|false|string=native 00000000def0480b: invalid table argument
+SERVERTEST|loaded-named-1|1|false|string=native 000000001d14f4fe: Argument at index 0 was null.
+SERVERTEST|loaded-hash-1|1|false|string=native 000000001d14f4fe: Argument at index 0 was null.
+SERVERTEST|loaded-named-2|1|false|string=native 000000001d14f4fe: Argument at index 0 was null.
+SERVERTEST|loaded-hash-2|1|false|string=native 000000001d14f4fe: Argument at index 0 was null.
+SERVERTEST|loaded-named-3|1|true|boolean=false
+SERVERTEST|loaded-hash-3|1|false|string=native 000000001d14f4fe: arg[0]: expected pointer, got non-zero integer
+SERVERTEST|loaded-named-4|1|false|string=native 000000001d14f4fe: Argument at index 0 was null.
+SERVERTEST|loaded-hash-4|1|false|string=native 000000001d14f4fe: Argument at index 0 was null.
+SERVERTEST|loaded-named-5|1|true|boolean=false
+SERVERTEST|loaded-hash-5|1|true|boolean=false
+SERVERTEST|loaded-named-6|1|true|boolean=false
+SERVERTEST|loaded-hash-6|1|true|boolean=false
+SERVERTEST|loaded-named-7|1|true|boolean=false
+SERVERTEST|loaded-hash-7|1|true|boolean=false
+SERVERTEST|loaded-named-8|1|true|boolean=false
+SERVERTEST|loaded-hash-8|1|true|boolean=false
+SERVERTEST|loaded-named-9|1|true|boolean=false
+SERVERTEST|loaded-hash-9|1|false|string=native 000000001d14f4fe: invalid table argument
+SERVERTEST|load-named-1|1|false|string=native 000000007995539e: Argument at index 0 was null.
+SERVERTEST|load-hash-1|1|false|string=native 000000007995539e: Argument at index 0 was null.
+SERVERTEST|load-named-2|1|false|string=native 000000007995539e: Argument at index 0 was null.
+SERVERTEST|load-hash-2|1|false|string=native 000000007995539e: Argument at index 0 was null.
+SERVERTEST|load-named-3|1|true|boolean=false
+SERVERTEST|load-hash-3|1|false|string=native 000000007995539e: arg[0]: expected pointer, got non-zero integer
+SERVERTEST|load-named-4|1|false|string=native 000000007995539e: Argument at index 0 was null.
+SERVERTEST|load-hash-4|1|false|string=native 000000007995539e: Argument at index 0 was null.
+SERVERTEST|load-named-5|1|true|boolean=false
+SERVERTEST|load-hash-5|1|true|boolean=false
+SERVERTEST|load-named-6|1|true|boolean=false
+SERVERTEST|load-hash-6|1|true|boolean=false
+SERVERTEST|load-named-7|1|true|boolean=false
+SERVERTEST|load-hash-7|1|true|boolean=false
+SERVERTEST|load-named-8|1|true|boolean=false
+SERVERTEST|load-hash-8|1|true|boolean=false
+SERVERTEST|load-named-9|1|true|boolean=false
+SERVERTEST|load-hash-9|1|false|string=native 000000007995539e: invalid table argument
+SERVERTEST|rotation-1|1|true|vector3=vec3(-0.039574, -0.039601, -0.039601)
+SERVERTEST|heading-1|1|true|float=359.96038818359
+SERVERTEST|lights-1|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-1|2|true|integer=0|integer=0
+SERVERTEST|plate-1|1|true|string=
+SERVERTEST|lock-1|1|true|integer=0
+SERVERTEST|rotation-2|1|true|vector3=vec3(-0.054075, -0.014500, 59.979519)
+SERVERTEST|heading-2|1|true|float=59.979518890381
+SERVERTEST|lights-2|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-2|2|true|integer=0|integer=0
+SERVERTEST|plate-2|1|true|string=
+SERVERTEST|lock-2|1|true|integer=0
+SERVERTEST|rotation-3|1|true|vector3=vec3(-0.021441, -0.051717, -44.964512)
+SERVERTEST|heading-3|1|true|float=315.03549194336
+SERVERTEST|lights-3|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-3|2|true|integer=0|integer=0
+SERVERTEST|plate-3|1|true|string=
+SERVERTEST|lock-3|1|true|integer=0
+SERVERTEST|rotation-4|1|true|vector3=vec3(-0.039574, 0.039601, -179.960403)
+SERVERTEST|heading-4|1|true|float=180.03959655762
+SERVERTEST|lights-4|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-4|2|true|integer=0|integer=0
+SERVERTEST|plate-4|1|true|string=
+SERVERTEST|lock-4|1|true|integer=0
+SERVERTEST|rotation-5|1|true|vector3=vec3(-0.000000, -0.055986, -89.999977)
+SERVERTEST|heading-5|1|true|float=270.00003051758
+SERVERTEST|lights-5|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-5|2|true|integer=0|integer=0
+SERVERTEST|plate-5|1|true|string=
+SERVERTEST|lock-5|1|true|integer=0
+SERVERTEST|rotation-6|1|true|vector3=vec3(-0.039492, -0.039683, -0.277108)
+SERVERTEST|heading-6|1|true|float=359.72290039062
+SERVERTEST|lights-6|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-6|2|true|integer=0|integer=0
+SERVERTEST|plate-6|1|true|string=
+SERVERTEST|lock-6|1|true|integer=0
+SERVERTEST|rotation-7|1|true|vector3=vec3(-0.039683, -0.039492, 0.277074)
+SERVERTEST|heading-7|1|true|float=0.27707371115685
+SERVERTEST|lights-7|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-7|2|true|integer=0|integer=0
+SERVERTEST|plate-7|1|true|string=
+SERVERTEST|lock-7|1|true|integer=0
+SERVERTEST|rotation-8|1|true|vector3=vec3(-0.055986, 0.000000, 90.000038)
+SERVERTEST|heading-8|1|true|float=90.000038146973
+SERVERTEST|lights-8|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-8|2|true|integer=0|integer=0
+SERVERTEST|plate-8|1|true|string=
+SERVERTEST|lock-8|1|true|integer=0
+SERVERTEST|rotation-9|1|true|vector3=vec3(-0.000000, 0.055986, -90.000038)
+SERVERTEST|heading-9|1|true|float=269.99996948242
+SERVERTEST|lights-9|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-9|2|true|integer=0|integer=0
+SERVERTEST|plate-9|1|true|string=
+SERVERTEST|lock-9|1|true|integer=0
+SERVERTEST|rotation-10|1|true|vector3=vec3(-0.051717, 0.021441, 135.035507)
+SERVERTEST|heading-10|1|true|float=135.03550720215
+SERVERTEST|lights-10|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-10|2|true|integer=0|integer=0
+SERVERTEST|plate-10|1|true|string=
+SERVERTEST|lock-10|1|true|integer=0
+SERVERTEST|rotation-11|1|true|vector3=vec3(-0.021441, 0.051717, -135.035492)
+SERVERTEST|heading-11|1|true|float=224.96450805664
+SERVERTEST|lights-11|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-11|2|true|integer=0|integer=0
+SERVERTEST|plate-11|1|true|string=
+SERVERTEST|lock-11|1|true|integer=0
+SERVERTEST|rotation-12|1|true|vector3=vec3(-0.039601, -0.039574, 0.039567)
+SERVERTEST|heading-12|1|true|float=0.039567276835442
+SERVERTEST|lights-12|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-12|2|true|integer=0|integer=0
+SERVERTEST|plate-12|1|true|string=
+SERVERTEST|lock-12|1|true|integer=0
+SERVERTEST|rotation-13|1|true|vector3=vec3(-0.039574, -0.039601, -0.039601)
+SERVERTEST|heading-13|1|true|float=359.96038818359
+SERVERTEST|lights-13|3|true|integer=1|integer=0|integer=0
+SERVERTEST|colours-13|2|true|integer=0|integer=0
+SERVERTEST|plate-13|1|true|string=
+SERVERTEST|lock-13|1|true|integer=0

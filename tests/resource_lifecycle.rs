@@ -455,7 +455,7 @@ fn txadmin_and_framework_must_both_allow_a_signed_join() -> Result<()> {
             log.contains("READY TO JOIN")
         })?;
         let form = form_urlencoded::Serializer::new(format!(
-            "method=initConnect&protocol=12&name={name}&guid=42&identifiers=steam%3Aforged"
+            "method=initConnect&protocol=12&name={name}&guid=42&identifiers=steam%3Aforged&playerHwids=forged&tokens=forged"
         ))
         .append_pair("cfxTicket2", fixture["linked"].as_str().unwrap())
         .finish();

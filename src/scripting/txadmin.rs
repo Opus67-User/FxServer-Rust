@@ -153,20 +153,25 @@ impl Intercom {
         }
     }
 
+    fn join_payload(&self, name: &str, identifiers: &[String], tokens: &[String]) -> Value {
+        json!({
+            "txAdminToken": self.0.token,
+            "playerName": name,
+            "playerIds": identifiers,
+            "playerHwids": tokens,
+        })
+    }
+
     pub(crate) async fn check_join(
         &self,
         name: &str,
         identifiers: &[String],
+        tokens: &[String],
     ) -> Result<(), String> {
         if !identifiers.iter().any(|id| !id.starts_with("ip:")) {
             return Err("\n[txAdmin] Bans or whitelisting require a player identifier. Check sv_lan and signed admission.".into());
         }
-        let payload = json!({
-            "txAdminToken": self.0.token,
-            "playerName": name,
-            "playerIds": identifiers,
-            "playerHwids": [],
-        });
+        let payload = self.join_payload(name, identifiers, tokens);
         let panel = self.clone();
         let response = tokio::task::spawn_blocking(move || {
             panel.request(
@@ -329,6 +334,10 @@ mod tests {
         }
         assert!(settings("127.0.0.1:40120", "false").is_none());
         let client = settings("127.0.0.1:40120", "true").unwrap();
+        let payload =
+            client.join_payload("test", &["test:id".into()], &["one".into(), "two".into()]);
+        assert_eq!(payload["playerHwids"], json!(["one", "two"]));
+        assert_eq!(payload["playerIds"], json!(["test:id"]));
         assert!(!format!("{client:?}").contains("test-only-private"));
     }
 }

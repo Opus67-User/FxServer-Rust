@@ -11,9 +11,30 @@
 | [Mumble](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/local-mumble-voice.md) | Both clients negotiated UDP. Synthetic audio decoded over UDP and TLS. Live spatial playback remains unverified. |
 | [Server access](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/server-audit-comparisons.md) | Local gameplay only. Public listing and internet play are pending. |
 
+## Server signatures and spawn rotations
+
+On a disposable loopback Windows 38781 instance with OneSync on, LAN admission and an empty master, start [server_probe](../tests/native_invoke/server_probe) alone. Capture the SERVERTEST records through SERVERTEST-END. Run `cargo test --locked matches_stock_server_signature_and_spawn_outputs` to replay the same Lua against Rust and compare each line with the saved stock output.
+
+All 204 records matched. Seven server calls by name and hash with nine input lists produced 126 records covering omitted arguments, booleans, numbers, strings, embedded NUL, extra arguments, __data and invalid tables. These are calls without a connected player or store. The other 78 records cover six observations at each of 13 headings for a server-created Blista. They compare rotation, heading, lights, colours, plate and door lock. The initial script rotation now uses the same compressed quaternion as the network tree. A 60 degree heading produces `vec3(-0.054075, -0.014500, 59.979519)` before an owner updates the entity.
+
+### Signed vehicle and token comparison
+
+Use a disposable Windows profile with OneSync on, game build 3889, signed admission and spawnmanager followed by [signed_vehicle](../tests/fixtures/signed_vehicle). Connect one FiveM client to the game port, then repeat against the other host using the same profile resources, registration and account. The test spawns one Blista, waits for client control, changes the vehicle on the owning client and reads the replicated state 2.5 seconds after its report.
+
+All six records matched byte for byte between Windows 38781 and Rust with the Cfx bridge. The ready record checks slot, token count, availability at index zero and absence at the first out-of-range index. It does not record token values. The outputs record contains owner, primary and secondary paint, padded plate text, lock status and three light results. The final false means the entity still existed immediately after DeleteEntity on both hosts. This does not measure final deletion latency.
+
+```text
+LIVE|connecting|6
+LIVE|ready|1|6|true|true
+LIVE|vehicle|vec3(-0.054075, -0.014500, 59.979519)
+LIVE|changed|true
+LIVE|outputs|1|27|42| FXTEST |2|1|1|1
+LIVE|deleted|false
+```
+
 ## Listing privacy and temporary bans
 
-On Windows 38781 with LAN mode enabled, `FlagServerAsPrivate` and `TempBanPlayer` each returned one boolean false for six calls with no arguments, false, true, zero, a missing player string and the same string with a reason. Run `cargo test --locked listing_and_ban_calls_match_stock_result_counts` for the 12 matching results and the Rust privacy toggle by name and hash. A change requests a new HTTP heartbeat. Removing the flag preserves any privacy required by the configured listing destination. Directory visibility and legacy UDP behavior have no live comparison.
+On Windows 38781 with LAN mode enabled, `FlagServerAsPrivate` and `TempBanPlayer` each returned one boolean false for six calls with no arguments, false, true, zero, a missing player string and the same string with a reason. Run `cargo test --locked listing_and_ban_calls_match_stock_result_counts` for the 12 matching results and the Rust privacy toggle by name and hash. A change requests a new HTTP heartbeat. Removing the flag preserves any privacy required by the configured listing destination. A signed Windows 38781 run on a non-loopback listener toggled the flag on and off and requested heartbeats. The server reported heartbeat errors, so directory visibility remains unverified. The Rust directory path requires separate provider registration credentials. Legacy UDP behavior also needs comparison.
 
 Run `cargo test --locked --test server_administration temporary_ban`. The two-peer [LAN probe](../tests/fixtures/temporary-player-ban/temp_ban_probe/probe.lua) matched all five stock fields in order (`false|false|1|1|1`). The named and hash calls left the player connected over the 2.7 second observation. The synthetic signed ticket test verifies denial during playerConnecting and the absence of an admission token.
 
@@ -26,7 +47,7 @@ Run `cargo test --locked --test server_administration compares_lan_tokens_and_co
 - The token probe checks named and hash calls for missing and connected players, numeric and null sources, omitted and nil indices, and negative and out-of-range indices. LAN sessions have no hardware tokens. Signed admission reads the verified ticket's `hw` array separately from `tk` identifiers. The Windows bridge passes the approved client's token list separately from the connection reply. Rebuild the bridge and host together. [Identity provider](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/LicenseIdentityProvider.cpp)
 - All three commerce natives returned one boolean false for missing and LAN players without a linked identity. Set `sv_tebexSecret` in a private startup CFG using `set`, or under `[convars]` in a private TOML file. The server removes the value from public and script convars. With a configured store and a verified `fivem:` identifier, the loader queues a package lookup. The server coalesces pending requests per session and reuses a successful result for ten seconds. A failed refresh leaves the previous SKU set available while the loaded flag stays false. [Package handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerExtCommerce.cpp#L482-L530)
 
-Run `cargo test --locked reads_synthetic_tokens_and_packages` for positive named and hash results, token order, bounds, missing SKU and table coercion. Run `cargo test --locked commerce_fetches_packages` for the HTTP path, synthetic secret header and cache replacement on a local fixture. No player tokens or real store credentials are needed. Signed Windows admission and live Tebex results still require verification.
+Run `cargo test --locked reads_synthetic_tokens_and_packages` for positive named and hash results, token order, bounds, missing SKU and table coercion. Run `cargo test --locked commerce_fetches_packages` for the HTTP path, synthetic secret header and cache replacement on a local fixture. No player tokens or real store credentials are needed. The signed Windows checks below cover hardware token availability. No live Tebex store was used.
 
 ## RedM admission
 
