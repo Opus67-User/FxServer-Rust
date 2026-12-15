@@ -612,8 +612,9 @@ pub(super) fn register(
     resource: &str,
     store: Rc<KvpStore>,
 ) -> mlua::Result<()> {
+    let resource: Rc<str> = Rc::from(resource);
     let set_string_store = Rc::clone(&store);
-    let set_string_resource = resource.to_owned();
+    let set_string_resource = Rc::clone(&resource);
     let set_string = lua.create_function(move |_, (key, value): (LuaString, LuaString)| {
         set_string_store
             .put(
@@ -626,7 +627,7 @@ pub(super) fn register(
         Ok(Value::Boolean(false))
     })?;
     let set_string_no_store = Rc::clone(&store);
-    let set_string_no_resource = resource.to_owned();
+    let set_string_no_resource = Rc::clone(&resource);
     let set_string_no_sync =
         lua.create_function(move |_, (key, value): (LuaString, LuaString)| {
             set_string_no_store
@@ -640,7 +641,7 @@ pub(super) fn register(
             Ok(Value::Boolean(false))
         })?;
     let set_int_store = Rc::clone(&store);
-    let set_int_resource = resource.to_owned();
+    let set_int_resource = Rc::clone(&resource);
     let set_int = lua.create_function(move |_, (key, value): (LuaString, i32)| {
         set_int_store
             .put_int(&set_int_resource, &key.as_bytes(), value, true)
@@ -648,7 +649,7 @@ pub(super) fn register(
         Ok(Value::Boolean(false))
     })?;
     let set_int_no_store = Rc::clone(&store);
-    let set_int_no_resource = resource.to_owned();
+    let set_int_no_resource = Rc::clone(&resource);
     let set_int_no_sync = lua.create_function(move |_, (key, value): (LuaString, i32)| {
         set_int_no_store
             .put_int(&set_int_no_resource, &key.as_bytes(), value, false)
@@ -656,7 +657,7 @@ pub(super) fn register(
         Ok(Value::Boolean(false))
     })?;
     let set_float_store = Rc::clone(&store);
-    let set_float_resource = resource.to_owned();
+    let set_float_resource = Rc::clone(&resource);
     let set_float = lua.create_function(move |_, (key, value): (LuaString, i32)| {
         let value = normalize_float(f32::from_bits(value as u32));
         set_float_store
@@ -670,7 +671,7 @@ pub(super) fn register(
         Ok(Value::Boolean(false))
     })?;
     let set_float_no_store = Rc::clone(&store);
-    let set_float_no_resource = resource.to_owned();
+    let set_float_no_resource = Rc::clone(&resource);
     let set_float_no_sync = lua.create_function(move |_, (key, value): (LuaString, i32)| {
         let value = normalize_float(f32::from_bits(value as u32));
         set_float_no_store
@@ -685,7 +686,7 @@ pub(super) fn register(
     })?;
 
     let get_string_store = Rc::clone(&store);
-    let get_string_resource = resource.to_owned();
+    let get_string_resource = Rc::clone(&resource);
     let get_string = lua.create_function(move |lua, key: LuaString| {
         get_string_store.get(&get_string_resource, &key.as_bytes(), |value| {
             unpack_string(value)
@@ -694,21 +695,21 @@ pub(super) fn register(
         })
     })?;
     let get_int_store = Rc::clone(&store);
-    let get_int_resource = resource.to_owned();
+    let get_int_resource = Rc::clone(&resource);
     let get_int = lua.create_function(move |_, key: LuaString| {
         Ok(get_int_store
             .get(&get_int_resource, &key.as_bytes(), decode_native_int)?
             .unwrap_or_default())
     })?;
     let get_float_store = Rc::clone(&store);
-    let get_float_resource = resource.to_owned();
+    let get_float_resource = Rc::clone(&resource);
     let get_float = lua.create_function(move |_, key: LuaString| {
         Ok(get_float_store
             .get(&get_float_resource, &key.as_bytes(), decode_native_float)?
             .unwrap_or_default())
     })?;
     let delete_store = Rc::clone(&store);
-    let delete_resource = resource.to_owned();
+    let delete_resource = Rc::clone(&resource);
     let delete = lua.create_function(move |_, key: LuaString| {
         delete_store
             .delete(&delete_resource, &key.as_bytes(), true)
@@ -716,7 +717,7 @@ pub(super) fn register(
         Ok(Value::Boolean(false))
     })?;
     let delete_no_store = Rc::clone(&store);
-    let delete_no_resource = resource.to_owned();
+    let delete_no_resource = Rc::clone(&resource);
     let delete_no_sync = lua.create_function(move |_, key: LuaString| {
         delete_no_store
             .delete(&delete_no_resource, &key.as_bytes(), false)
@@ -724,14 +725,14 @@ pub(super) fn register(
         Ok(Value::Boolean(false))
     })?;
     let start_find_store = Rc::clone(&store);
-    let start_find_resource = resource.to_owned();
+    let start_find_resource = Rc::clone(&resource);
     let start_find = lua.create_function(move |_, prefix: LuaString| {
         start_find_store
             .start_find(&start_find_resource, &prefix.as_bytes())
             .map_err(mlua::Error::external)
     })?;
     let find_store = Rc::clone(&store);
-    let find_resource = resource.to_owned();
+    let find_resource = resource;
     let find =
         lua.create_function(move |lua, index: i32| find_store.find(lua, index, &find_resource))?;
     let end_find_store = Rc::clone(&store);

@@ -30,6 +30,9 @@ file = assert(io.open("@" .. owner .. "/owner.txt"))
             ("load", "Resource base library"),
             ("AddEventHandler", "Local event handlers"),
             ("io.open", "Resource files"),
+            ("GetCurrentResourceName", "Resource natives"),
+            ("StartResource", "Resource lifecycle native"),
+            ("Citizen.Wait", "Citizen.Wait"),
         ] {
             let info = lua.load(expression).eval::<Function>()?.info();
             assert_eq!(info.source.as_deref(), Some(source));

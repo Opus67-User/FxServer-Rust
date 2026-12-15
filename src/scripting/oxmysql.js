@@ -2,6 +2,7 @@
 
 const vm = require('node:vm');
 const net = require('node:net');
+let bundle = readText(Number(process.argv.splice(1, 1)[0]));
 const lines = require('node:readline').createInterface({ input: process.stdin, crlfDelay: Infinity });
 const operations = ['query', 'single', 'scalar', 'insert', 'update', 'prepare', 'rawExecute', 'transaction', 'execute', 'fetch'];
 const methods = new Map(operations.flatMap(name => [
@@ -172,7 +173,8 @@ lines.on('line', line => {
     const input = JSON.parse(line);
     let response;
     if (!api) {
-        api = start(...input);
+        api = start(bundle, ...input);
+        bundle = null;
         response = { database: true, commands: [], events: [], exports: ['isReady', 'awaitConnection', 'startTransaction', ...methods.keys()] };
     } else response = dispatch(api, input);
     const messages = connected ? [['info', 'OxMySQL connected']] : [];

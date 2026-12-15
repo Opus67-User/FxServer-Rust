@@ -4,6 +4,8 @@ use mlua::{Error, Lua, Result, Table, Value, Variadic};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value as Json, value::RawValue};
 
+mod compact;
+
 use super::{DecodeLimit, MAX_BYTES, MAX_DEPTH, set_metatable};
 
 pub(super) fn decode(
@@ -57,6 +59,12 @@ pub(super) fn decode(
         b"NaN" => Value::Number(f64::NAN),
         b"Infinity" | b"Inf" => Value::Number(f64::INFINITY),
         b"-Infinity" | b"-Inf" => Value::Number(f64::NEG_INFINITY),
+        _ if !extended
+            && input.len() >= 64 * 1024
+            && let Ok(document) = serde_json::from_slice::<compact::Document>(&input) =>
+        {
+            document.into_lua(lua, &null, metas, 0)?
+        }
         _ => {
             let parsed = (!extended).then(|| parse_json(&input));
             let extensions = if parsed.as_ref().is_none_or(|value| value.is_err()) {
@@ -281,7 +289,7 @@ impl DecodeExtensions {
                         if std::str::from_utf8(&bytes).is_err() {
                             let extensions = result.get_or_insert_with(&init);
                             extensions.normalized[offset + 1..offset + length - 1].fill(b' ');
-                            extensions.strings.insert(offset, bytes);
+                            extensions.strings.insert(offset, bytes.into_owned());
                         }
                         previous = Some(byte);
                         offset += length;
@@ -434,14 +442,21 @@ fn read_raw_value(input: &str) -> Result<(&RawValue, &str)> {
     Ok((value, &input[values.byte_offset()..]))
 }
 
-fn decode_quoted_bytes(
-    input: &[u8],
-) -> std::result::Result<(usize, Vec<u8>), (usize, &'static str)> {
-    let mut bytes = Vec::new();
+type StringError = (usize, &'static str);
+
+fn decode_quoted_bytes(input: &[u8]) -> std::result::Result<(usize, Cow<'_, [u8]>), StringError> {
     let mut index = 1;
     while let Some(&byte) = input.get(index) {
         match byte {
-            b'"' => return Ok((index + 1, bytes)),
+            b'"' => return Ok((index + 1, Cow::Borrowed(&input[1..index]))),
+            0..=31 | b'\\' => break,
+            _ => index += 1,
+        }
+    }
+    let mut bytes = input[1..index].to_vec();
+    while let Some(&byte) = input.get(index) {
+        match byte {
+            b'"' => return Ok((index + 1, Cow::Owned(bytes))),
             0..=31 => return Err((index, "Invalid encoding in string.")),
             b'\\' => {
                 let at = index;
@@ -489,7 +504,21 @@ fn decode_quoted_bytes(
     Err((index, "Missing a closing quotation mark in string."))
 }
 
-fn parse_hex_escape(input: &[u8], at: usize) -> std::result::Result<u32, (usize, &'static str)> {
+#[test]
+fn quoted_bytes_borrow_plain_strings_and_decode_escapes() {
+    let (end, plain) = decode_quoted_bytes(br#""catalog",1"#).unwrap();
+    assert_eq!(end, 9);
+    assert!(matches!(plain, Cow::Borrowed(b"catalog")));
+    let (end, escaped) = decode_quoted_bytes(br#""cat\u0061log",1"#).unwrap();
+    assert_eq!(end, 14);
+    assert_eq!(escaped.as_ref(), b"catalog");
+    assert_eq!(
+        decode_quoted_bytes(b"\"a\n"),
+        Err((2, "Invalid encoding in string."))
+    );
+}
+
+fn parse_hex_escape(input: &[u8], at: usize) -> std::result::Result<u32, StringError> {
     input
         .get(at + 2..at + 6)
         .and_then(|digits| {

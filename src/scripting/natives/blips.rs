@@ -134,9 +134,7 @@ pub(super) fn register(
         }
         Ok(handle as i32)
     })?;
-    let named = lua
-        .load("local remove = ...; local integer = math.tointeger; return function(blip) return remove(integer(blip) or 0) end")
-        .set_name("RemoveBlip")
+    let named = crate::scripting::builtin::load!(lua, "RemoveBlip", "local remove = ...; local integer = math.tointeger; return function(blip) return remove(integer(blip) or 0) end")?
         .call::<Function>(remove.clone())?;
     globals.raw_set("RemoveBlip", named)?;
     let raw_remove = lua.create_function(move |_, pointer: Option<Table>| {

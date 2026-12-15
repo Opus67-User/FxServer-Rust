@@ -752,7 +752,6 @@ fn dispatch_tables(
     let layout = &*LAYOUT;
     let count = layout.natives.len();
     let natives = lua.create_table_with_capacity(0, count)?;
-    let signatures = lua.create_table_with_capacity(0, count)?;
     let fast = lua.create_table_with_capacity(0, layout.fast_capacity)?;
     let signature_tables = layout
         .signatures
@@ -783,9 +782,14 @@ fn dispatch_tables(
                 fast.raw_set(slot.key + 24, handler)?;
             }
         }
-        signatures.raw_set(native.hash, &signature_tables[native.signature])?;
         natives.raw_set(native.hash, binding)?;
     }
+    let signatures = lua.create_table_from(
+        layout
+            .natives
+            .iter()
+            .map(|native| (native.hash, &signature_tables[native.signature])),
+    )?;
     Ok((natives, signatures, fast))
 }
 

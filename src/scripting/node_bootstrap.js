@@ -1,9 +1,13 @@
 'use strict';
 const readHost = require('node:fs').readSync;
-const program = Buffer.alloc(Number(process.argv.splice(1, 1)[0]));
-for (let offset = 0; offset < program.length;) {
-    const n = readHost(0, program, offset, program.length - offset);
-    if (!n) throw Error('Incomplete Node resource host');
-    offset += n;
+function readText(length) {
+    const bytes = Buffer.alloc(length);
+    for (let offset = 0; offset < length;) {
+        const n = readHost(0, bytes, offset, length - offset);
+        if (!n) throw Error('Incomplete Node resource host');
+        offset += n;
+    }
+    return bytes.toString('utf8');
 }
-new Function('require', program.toString('utf8'))(require);
+const program = readText(Number(process.argv.splice(1, 1)[0]));
+new Function('require', 'readText', program)(require, readText);

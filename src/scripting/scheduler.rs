@@ -292,17 +292,17 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
     let coroutine: Table = globals.raw_get("coroutine")?;
     globals.raw_set("coroutine", Value::Nil)?;
     let yield_fn: Function = coroutine.raw_get("yield")?;
-    let wait: Function = lua
-        .load(
-            r#"
+    let wait: Function = crate::scripting::builtin::load!(
+        lua,
+        "Citizen.Wait",
+        r#"
 local yield = ...
 return function(milliseconds)
     yield(milliseconds)
 end
-"#,
-        )
-        .set_name("Citizen.Wait")
-        .call(yield_fn)?;
+"#
+    )?
+    .call(yield_fn)?;
     let create_thread =
         lua.create_function(|lua, function: Function| schedule(lua, function, 0))?;
     let set_timeout = lua.create_function(|lua, (delay, function): (f64, Function)| {

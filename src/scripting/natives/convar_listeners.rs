@@ -163,9 +163,10 @@ pub(super) fn register(
         drop(listener);
         Ok(false)
     })?;
-    let (add_named, add_raw, remove) = lua
-        .load(
-            r#"
+    let (add_named, add_raw, remove) = crate::scripting::builtin::load!(
+        lua,
+        "Convar listener natives",
+        r#"
 local add, remove, get_reference, native_string, native_int = ...
 local fail = error
 
@@ -181,16 +182,15 @@ return function(pattern, callback)
 end, add_raw, function(cookie)
     return remove(native_int(cookie))
 end
-"#,
-        )
-        .set_name("Convar listener natives")
-        .call::<(Function, Function, Function)>((
-            add,
-            remove,
-            get_reference,
-            string_argument(lua)?,
-            scalar_argument(lua, 0xeac4_9841)?,
-        ))?;
+"#
+    )?
+    .call::<(Function, Function, Function)>((
+        add,
+        remove,
+        get_reference,
+        string_argument(lua)?,
+        scalar_argument(lua, 0xeac4_9841)?,
+    ))?;
 
     globals.raw_set("AddConvarChangeListener", add_named)?;
     globals.raw_set("RemoveConvarChangeListener", remove)?;

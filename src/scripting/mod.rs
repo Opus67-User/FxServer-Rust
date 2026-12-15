@@ -18,7 +18,7 @@ pub(crate) mod txadmin;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, File},
+    fs::File,
     io::Read,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -742,16 +742,23 @@ fn exec_source(lua: &Lua, path: &Path, reference: Option<&str>, source: Vec<u8>)
 }
 
 fn read_source(path: &Path, language: &str, limit: u64) -> Result<Vec<u8>> {
-    let metadata = fs::metadata(path)
+    #[cfg(not(windows))]
+    ensure!(
+        path.is_file(),
+        "{language} source {} is not a regular file",
+        path.display()
+    );
+    let file = File::open(path)
+        .with_context(|| format!("could not open {language} file {}", path.display()))?;
+    let metadata = file
+        .metadata()
         .with_context(|| format!("could not inspect {language} file {}", path.display()))?;
     ensure!(
         metadata.is_file(),
         "{language} source {} is not a regular file",
         path.display()
     );
-    let file = File::open(path)
-        .with_context(|| format!("could not open {language} file {}", path.display()))?;
-    let mut source = Vec::with_capacity(metadata.len().min(limit) as usize);
+    let mut source = Vec::with_capacity(metadata.len().min(limit) as usize + 1);
     file.take(limit + 1)
         .read_to_end(&mut source)
         .with_context(|| format!("could not read {language} file {}", path.display()))?;
