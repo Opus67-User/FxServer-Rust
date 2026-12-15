@@ -1,8 +1,8 @@
 local scalar_slot, get_metafield = ...
 local format = string.format
+local kind, raw_field, fail = type, rawget, error
 
 return function(hash)
-    local kind, raw_field, fail = type, rawget, error
     return function(value)
         if value == nil then return 0 end
         local slot = scalar_slot(value)

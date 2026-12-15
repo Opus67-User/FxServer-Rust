@@ -1,4 +1,5 @@
 /target/
 /onesync-dictionary.bin
 /.fxserver-stream-index-v1/
+/.fxserver-node-flag-v1-*
 /server-data/

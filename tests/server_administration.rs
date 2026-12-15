@@ -1711,7 +1711,6 @@ fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
         root.join("server.toml"),
         format!("bind = '127.0.0.1:0'\nnode_executable = {node}\nstart_resources = ['probe']\n"),
     )?;
-    let mut server = Server::launch(root, &["server.toml"])?;
     let expected = [
         "cwd|false",
         "abs|resource",
@@ -1740,20 +1739,25 @@ fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
         "tcp|ping",
         "fetch-result|ok",
     ];
-    let log = server.wait_for_count(root, "PROBE|", expected.len() + 1)?;
-    for item in expected {
-        ensure!(
-            log.lines()
-                .any(|line| line.ends_with(&format!("PROBE|{item}"))),
-            "{item} missing in {log}"
-        );
+    for _ in 0..2 {
+        let mut server = Server::launch(root, &["server.toml"])?;
+        let log = server.wait_for_count(root, "PROBE|", expected.len() + 1)?;
+        for item in expected {
+            ensure!(
+                log.lines()
+                    .any(|line| line.ends_with(&format!("PROBE|{item}"))),
+                "{item} missing in {log}"
+            );
+        }
+        ensure!(log.find("PROBE|denied-result") < log.find("PROBE|denied-cb"));
+        server.send("quit")?;
+        ensure!(server.exit()?.success());
+        assert_eq!(fs::read(probe.join("renamed.bin"))?, b"A\0BC");
+        assert!(!root.join("relative.txt").exists());
+        assert!(!probe.join("relative.txt").exists());
+        fs::remove_dir(probe.join("nested"))?;
+        fs::remove_file(probe.join("renamed.bin"))?;
     }
-    ensure!(log.find("PROBE|denied-result") < log.find("PROBE|denied-cb"));
-    server.send("quit")?;
-    ensure!(server.exit()?.success());
-    assert_eq!(fs::read(probe.join("renamed.bin"))?, b"A\0BC");
-    assert!(!root.join("relative.txt").exists());
-    assert!(!probe.join("relative.txt").exists());
     Ok(())
 }
 

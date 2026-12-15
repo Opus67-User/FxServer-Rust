@@ -66,16 +66,21 @@ impl Builtin {
     }
 
     fn compile(&self) -> Result<Box<[u8]>> {
-        let compiler = Lua::new_with(StdLib::STRING, LuaOptions::default())?;
-        let chunk = compiler
-            .load(self.source)
-            .set_mode(ChunkMode::Text)
-            .set_name(self.name)
-            .into_function()?;
-        let strings: Table = compiler.globals().raw_get("string")?;
-        let dump: Function = strings.raw_get("dump")?;
-        let bytes: LuaString = dump.call(chunk)?;
-        Ok(bytes.as_bytes().to_vec().into_boxed_slice())
+        thread_local! {
+            static COMPILER: Result<Lua> = Lua::new_with(StdLib::STRING, LuaOptions::default());
+        }
+        COMPILER.with(|compiler| {
+            let compiler = compiler.as_ref().map_err(Clone::clone)?;
+            let chunk = compiler
+                .load(self.source)
+                .set_mode(ChunkMode::Text)
+                .set_name(self.name)
+                .into_function()?;
+            let strings: Table = compiler.globals().raw_get("string")?;
+            let dump: Function = strings.raw_get("dump")?;
+            let bytes: LuaString = dump.call(chunk)?;
+            Ok(bytes.as_bytes().to_vec().into_boxed_slice())
+        })
     }
 
     pub(super) fn load(&self, lua: &Lua) -> Result<Function> {

@@ -192,6 +192,51 @@ mod tests {
     use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
 
     #[test]
+    fn player_query_bytecode_keeps_native_names_and_separate_resource_vms() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut config = ServerConfig::default();
+        for name in ["first", "second"] {
+            let root = directory.path().join(name);
+            fs::create_dir(&root)?;
+            fs::write(
+                root.join("fxmanifest.lua"),
+                "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\nserver_only 'yes'",
+            )?;
+            fs::write(
+                root.join("probe.lua"),
+                r#"
+assert(collectgarbage("isrunning"))
+local calls = 0
+local id = setmetatable({}, {__tostring = function()
+    calls = calls + 1
+    return "17"
+end})
+assert(GetPlayerPing(id) == 0 and calls == 1)
+assert(Citizen.InvokeNative(0xff1290d4, "17", Citizen.ResultAsInteger()) == 0)
+local ok, message = pcall(GetPlayerPing, 0)
+assert(not ok and message == "native 00000000ff1290d4: Argument at index 0 was null.")
+owner = GetCurrentResourceName()
+"#,
+            )?;
+            config.start_resources.push(name.into());
+        }
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let runtime = ScriptRuntime::start(&catalog, &config)?;
+        let resources = runtime.lifecycle.resources.borrow();
+        assert_eq!(resources.len(), 2);
+        for resource in resources.iter() {
+            let globals = resource.test_lua().globals();
+            assert_eq!(globals.raw_get::<String>("owner")?, resource.name);
+            for name in ["GetPlayerPing", "GetPlayerGuid", "GetPlayerEndpoint"] {
+                let info = globals.raw_get::<Function>(name)?.info();
+                assert_eq!(info.source.as_deref(), Some(name));
+                assert_eq!(info.line_defined, Some(4));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn startup_native_bindings_match_the_canonical_checklist() -> Result<()> {
         let mut aliases = Vec::new();
         let mut hash_bindings = BTreeSet::new();

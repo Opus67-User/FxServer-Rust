@@ -27,6 +27,8 @@ const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_ARCHIVE_FILES: usize = 4096;
 const MAX_OPEN_ARCHIVE_FILES: usize = 64;
+const MAX_BUFFERED_ARCHIVE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BUFFERED_FILE_BYTES: usize = 64 * 1024;
 const MAX_STREAM_FILES: usize = 65_536;
 const MAX_DEPTH: usize = 32;
 
@@ -318,6 +320,7 @@ fn build(
         }
     }
     let mut files = BTreeMap::new();
+    let mut buffer_budget = MAX_BUFFERED_ARCHIVE_BYTES;
     for path in paths {
         if path.starts_with("stream") && stream_extension(&path) {
             continue;
@@ -341,6 +344,11 @@ fn build(
         remaining -= size;
         let source = if files.len() < MAX_OPEN_ARCHIVE_FILES {
             ArchiveSource::Open(file)
+        } else if size <= buffer_budget.min(MAX_BUFFERED_FILE_BYTES) {
+            let mut bytes = vec![0; size].into_boxed_slice();
+            read_archive_file(file, &filename, &mut bytes)?;
+            buffer_budget -= size;
+            ArchiveSource::Buffered(bytes)
         } else {
             ArchiveSource::Reopen(path)
         };
@@ -371,25 +379,34 @@ fn build(
 
 enum ArchiveSource {
     Open(fs::File),
+    Buffered(Box<[u8]>),
     Reopen(PathBuf),
+}
+
+fn read_archive_file(mut file: fs::File, name: &str, bytes: &mut [u8]) -> Result<()> {
+    file.read_exact(bytes)
+        .with_context(|| format!("reading archive file {name}"))?;
+    ensure!(
+        file.read(&mut [0])? == 0,
+        "archive file changed size: {name}"
+    );
+    Ok(())
 }
 
 fn read_archive(root: &Path, files: BTreeMap<String, (ArchiveSource, usize)>) -> Result<Bytes> {
     let mut archive = rpf2_header(files.iter().map(|(name, (_, size))| (name.as_str(), *size)));
     for (name, (source, size)) in files {
-        let mut file = match source {
-            ArchiveSource::Open(file) => file,
-            ArchiveSource::Reopen(path) => checked_open(root, &path)?,
-        };
         let offset = archive.len();
         let end = offset + size;
         archive.resize(end.next_multiple_of(SECTOR_SIZE), 0);
-        file.read_exact(&mut archive[offset..end])
-            .with_context(|| format!("reading archive file {name}"))?;
-        ensure!(
-            file.read(&mut [0])? == 0,
-            "archive file changed size: {name}"
-        );
+        let destination = &mut archive[offset..end];
+        match source {
+            ArchiveSource::Buffered(bytes) => destination.copy_from_slice(&bytes),
+            ArchiveSource::Open(file) => read_archive_file(file, &name, destination)?,
+            ArchiveSource::Reopen(path) => {
+                read_archive_file(checked_open(root, &path)?, &name, destination)?;
+            }
+        }
     }
     Ok(archive.into())
 }
@@ -978,6 +995,40 @@ mod tests {
             Some(hash.as_str())
         );
         assert_eq!(sha1_hex(&original.bytes().await?), hash);
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_archive_sources_respect_both_budgets_and_match_rpf_bytes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("assets");
+        fs::create_dir_all(root.join("ui"))?;
+        let manifest = b"fx_version 'cerulean'\ngame 'gta5'\nfiles { 'ui/*.bin' }";
+        fs::write(root.join("fxmanifest.lua"), manifest)?;
+        let mut expected = BTreeMap::from([(String::from("fxmanifest.lua"), manifest.to_vec())]);
+        let sizes = std::iter::repeat_n(3, MAX_OPEN_ARCHIVE_FILES - 1)
+            .chain([0, MAX_BUFFERED_FILE_BYTES + 1])
+            .chain(std::iter::repeat_n(
+                MAX_BUFFERED_FILE_BYTES,
+                MAX_BUFFERED_ARCHIVE_BYTES / MAX_BUFFERED_FILE_BYTES,
+            ))
+            .chain([1, SECTOR_SIZE + 1]);
+        for (index, size) in sizes.enumerate() {
+            let name = format!("ui/{index:04}.bin");
+            let bytes = vec![index as u8; size];
+            fs::write(root.join(&name), &bytes)?;
+            expected.insert(name, bytes);
+        }
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let definition = catalog.resource("assets").unwrap();
+        let budget = expected.values().map(Vec::len).sum();
+        let (archive, hash) = super::super::package(expected);
+        let package = |limit| build("assets", definition, Streams::default(), limit, None);
+        assert!(package(budget - 1).is_err());
+        let (resource, _) = package(budget)?;
+        assert_eq!(resource.file_bytes, budget);
+        assert_eq!(resource.archive, archive);
+        assert_eq!(resource.configuration.files[ARCHIVE_NAME], hash);
         Ok(())
     }
 

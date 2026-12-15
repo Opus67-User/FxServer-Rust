@@ -104,9 +104,10 @@ pub(super) fn register(
             })
         },
     )?;
-    let asset_bindings = lua
-        .load(
-            r#"
+    let asset_bindings = crate::scripting::builtin::load!(
+        lua,
+        "Resource asset registration",
+        r#"
 local register_asset, str = ...
 local fail = error
 
@@ -121,10 +122,9 @@ local function named(name, path)
 end
 
 return named, raw
-"#,
-        )
-        .set_name("Resource asset registration")
-        .call::<(Function, Function)>((register_asset, string_argument(lua)?))?;
+"#
+    )?
+    .call::<(Function, Function)>((register_asset, string_argument(lua)?))?;
     globals.raw_set("RegisterResourceAsset", asset_bindings.0)?;
     vfs::register(lua, resource, Rc::clone(&resources))?;
     let caller = resource.to_owned();
@@ -177,9 +177,7 @@ return named, raw
         },
     )?;
 
-    let bindings = lua
-        .load(
-            r#"
+    let bindings = crate::scripting::builtin::load!(lua, "Resource metadata and file natives", r#"
 local exists, count, metadata, get_path, load_file, save_file, str, metadata_index, data_length, strings = ...
 local fail = error
 
@@ -225,9 +223,7 @@ return {
         return result
     end
 }
-"#,
-        )
-        .set_name("Resource metadata and file natives")
+"#)?
         .call::<Table>((
             exists,
             metadata_count,
