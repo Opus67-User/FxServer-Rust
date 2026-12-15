@@ -20,12 +20,13 @@ mod player_rpc;
 pub(super) mod players;
 mod profiler;
 pub(super) mod references;
-mod resource_files;
+pub(super) mod resource_files;
 pub(super) mod resource_scan;
 mod resources;
 mod runtime;
 #[cfg(test)]
 mod script_host_tests;
+mod server_access;
 pub(super) mod stack_trace;
 pub(super) mod state_bags;
 mod structured_trace;
@@ -58,6 +59,7 @@ pub(super) fn register(
     );
     let (mut direct, float_word) = convars::register(lua, &globals, writes)?;
     passwords::register(lua, &globals)?;
+    server_access::register(lua, &globals, &resources.players, &state)?;
     deprecated_commerce::register(lua, &globals)?;
     events::register(
         lua,
@@ -212,23 +214,6 @@ mod tests {
                 Ok(name)
             })
             .collect::<Result<BTreeSet<_>>>()?;
-        let mut pending = BTreeSet::new();
-        let mut roadmap = include_str!("../../TODO.md").lines();
-        ensure!(
-            roadmap.any(|line| line == "## Missing Lua natives"),
-            "missing native checklist"
-        );
-        for line in roadmap
-            .take_while(|line| !line.starts_with("## "))
-            .filter(|line| !line.is_empty())
-        {
-            let name = line
-                .strip_prefix("- [ ] `")
-                .and_then(|name| name.strip_suffix('`'))
-                .with_context(|| format!("invalid native checklist entry: {line}"))?;
-            ensure!(pending.insert(name), "duplicate pending native: {name}");
-        }
-
         let directory = tempfile::tempdir()?;
         let resources = directory.path().join("resources");
         let probe = resources.join("native_checklist_probe");
@@ -257,15 +242,10 @@ mod tests {
                 registered.insert(name);
             }
         }
-        let missing = inventory
-            .difference(&registered)
-            .copied()
-            .collect::<BTreeSet<_>>();
         ensure!(
-            pending == missing,
-            "missing from TODO: {:?}, no longer pending or unknown: {:?}",
-            missing.difference(&pending).collect::<Vec<_>>(),
-            pending.difference(&missing).collect::<Vec<_>>()
+            registered == inventory,
+            "missing names: {:?}",
+            inventory.difference(&registered).collect::<Vec<_>>()
         );
         ensure!(
             registered == hash_bindings,

@@ -22,6 +22,17 @@ pub(super) struct TickQueue {
 pub(super) struct HostDeadline(Cell<Option<Option<Instant>>>);
 
 impl HostDeadline {
+    pub(super) fn get_or_compute(
+        &self,
+        compute: impl FnOnce() -> Option<Instant>,
+    ) -> Option<Instant> {
+        self.0.get().unwrap_or_else(|| {
+            let deadline = compute();
+            self.0.set(Some(deadline));
+            deadline
+        })
+    }
+
     pub(super) fn invalidate(&self) {
         self.0.set(None);
     }
@@ -128,9 +139,8 @@ impl TickQueue {
         if self.hosts.is_empty() {
             return lua;
         }
-        let host = self.host_deadline.0.get().unwrap_or_else(|| {
-            let earliest = self
-                .hosts
+        let host = self.host_deadline.get_or_compute(|| {
+            self.hosts
                 .iter()
                 .filter_map(|&id| self.get(id))
                 .flat_map(|resource| {
@@ -146,9 +156,7 @@ impl TickQueue {
                         .and_then(super::node::Host::deadline);
                     managed.into_iter().chain(node)
                 })
-                .min();
-            self.host_deadline.0.set(Some(earliest));
-            earliest
+                .min()
         });
         lua.into_iter().chain(host).min()
     }

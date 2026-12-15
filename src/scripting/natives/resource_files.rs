@@ -296,7 +296,7 @@ fn resource_path(root: &Path, requested: &str) -> Option<PathBuf> {
     relative.is_relative().then(|| root.join(relative))
 }
 
-fn read_file(root: &Path, requested: &str) -> Option<Vec<u8>> {
+pub(in crate::scripting) fn read_file(root: &Path, requested: &str) -> Option<Vec<u8>> {
     let path = resource_path(root, requested)?.canonicalize().ok()?;
     if !path.starts_with(root) {
         return None;

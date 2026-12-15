@@ -18,9 +18,10 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 ## Server and scripting
 
-- [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Run vMenu.Enhanced and verify events, native calls and asynchronous tasks.
+- [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Resolve [vMenu.Enhanced 1.0.22 CLR verification and scheduling](docs/managed-vmenu.md), bridge the managed HTTP handler and client events, then verify the original package with a connected FiveM client, permissions, menu actions, state updates and restart.
 - [ ] Verify persistent moderation, authenticated menus and scheduled shutdown in [txAdmin](docs/txadmin.md) with two signed players.
 - [ ] Test [Escrow](docs/asset-escrow.md) entitlement denial with a valid unentitled account and live player events in protected Lua. Verify Adhesive gameplay enforcement separately.
+- [ ] Verify public listing changes and the duration and reconnect effects of temporary bans against stock with signed sessions. Compare live hardware tokens and Tebex package changes.
 - [ ] Extend the [native call comparisons](docs/native-compatibility.md#lua-coordinates-and-output-pointers) to other signatures, missing arguments, coercion and errors. Check exact spawn rotations, nondefault vehicle outputs and live effects with connected players.
 
 ## Two-client checks
@@ -45,11 +46,6 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 - [ ] Check signed character admission with two players across ESX, QBCore, Qbox and ox. Verify pma-voice with its client scripts.
 - [ ] Check late joins with multiple eligible owners in a populated OneSync world. Extend the [128-peer event comparison](docs/native-compatibility.md#network-event-delivery) to mixed replication and script traffic during disconnects.
 - [ ] Complete the stock comparison suite using equivalent settings, resources and client scenarios.
-
-## Missing Lua natives
-
-- [ ] `FlagServerAsPrivate`
-- [ ] `TempBanPlayer`
 
 ## LAN and public hosting
 
