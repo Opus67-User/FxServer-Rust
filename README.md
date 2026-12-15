@@ -24,6 +24,8 @@ A Linux loopback test kept **1,000 simulated players** connected and moving for 
 
 Run `FX_ONESYNC_DICTIONARY="$PWD/server-data/onesync-dictionary.bin" cargo test --release --locked --test server_administration active_onesync_load -- --ignored --nocapture` on Linux. [Workload and controls](docs/benchmarks.md#active-onesync-players)
 
+[Mixed gameplay and download tests](docs/benchmarks.md#stream-downloads-during-gameplay) add authenticated clothing, vehicle and map file transfers. For simulated player links, run the command above with `active_onesync_streaming` as the test filter and set `LOAD_WAN=1 LOAD_BURST=1 LOAD_WORKERS=32`. The 1,000-player trial verified 9,000 synthetic file downloads and 99.90% movement ACKs. A separate unlimited loopback burst fell to 93.36% and failed the 99% threshold.
+
 ## Large streaming resources
 
 The server now prepares [large packs](docs/guide.md#large-streaming-resources) with up to 16 workers. For a 26,296-file clothing pack, median startup fell from 5.85 to 4.22 s with a new cache and from 0.39 to 0.28 s with a reused cache. The control needed higher limits to load the pack. All 26,296 downloads matched their source files. One of three new-cache runs took 13.09 s.

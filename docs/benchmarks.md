@@ -31,6 +31,61 @@ The separate Lua and HTTP control used `tools/benchmarks/rust_pair_benchmark.py`
 
 In two isolated runs per version, all 12 checksums from the release `p2_profile` probes matched. The 96-player scope tick medians were 242 and 253 µs before, 256 and 280 µs after. This smaller case uses a full scan on both versions.
 
+## Stream downloads during gameplay
+
+The Linux `active_onesync_streaming` test adds authenticated HTTP downloads to the [active OneSync workload](#active-onesync-players). Each connected player uses its own session token for `getConfiguration`, the generated `resource.rpf` and eight stream files. The driver checks HTTP status and hashes each response as it arrives. Archive SHA-1 must match the configuration. The stream names, sizes and SHA-1 values must agree with the source files and configuration. Every download must finish during the active traffic window.
+
+The default fixture contains 8 MiB of deterministic synthetic data per player. Four files use clothing drawable and texture names, two represent a vehicle model and texture, and two represent a prop and a map. The RSC7 headers exercise metadata handling. These bytes test file delivery only. A FiveM client is still needed to check mounting, texture loading and rendering.
+
+```sh
+export FX_ONESYNC_DICTIONARY="$PWD/server-data/onesync-dictionary.bin"
+LOAD_PLAYERS=1000 LOAD_GROUP=16 LOAD_SECONDS=60 LOAD_WORKERS=16 cargo test --release --locked --test server_administration active_onesync_streaming -- --ignored --nocapture
+LOAD_PLAYERS=1000 LOAD_GROUP=16 LOAD_SECONDS=30 LOAD_WORKERS=32 LOAD_BURST=1 cargo test --release --locked --test server_administration active_onesync_streaming -- --ignored --nocapture
+```
+
+By default, the driver schedules one pack per player across the first 90% of the run. Setting `LOAD_BURST=1` starts the workers together and removes the delay between packs. Each worker handles one player at a time and downloads files sequentially. `LOAD_WORKERS` accepts 1–64. To replace the generated files, set `FX_LOAD_STREAM_DIR` to a flat directory of your own assets with lowercase extensions `.ydd`, `.ytd`, `.yft`, `.ydr`, `.ymap`, `.ytyp`, `.ybn` or `.ycd`. The driver copies regular files into a temporary resource. Start small since every peer downloads the entire directory.
+
+The following trials used 1,000 active peers in groups of 16 on the same four-CPU Linux environment. Each download trial verified 9,000 files totaling 8,396,800,000 bytes. Configuration requests are excluded from that count. Throughput divides file bytes by time from gameplay start to the last completed pack, including scheduled pauses. Pack latency includes configuration, downloads and SHA-1 checks. Lua percentiles cover the whole gameplay window.
+
+| Trial | Last pack (s) | MB/s | Pack p95 (ms) | Lua p95 / p99 (ms) | Movement ACKs | UDP drops | Server CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gameplay only, 60 s | — | — | — | 16.4 / 56.5 | 99.99% | 742 | 72.4% |
+| Paced, 60 s | 53.952 | 155.63 | 18.69 | 16.9 / 125.3 | 99.56% | 23,565 | 75.8% |
+| 32 workers, 30 s | 2.036 | 4124.34 | 86.34 | 1037.7 / 2141.7 | 93.36% | 77,760 | 76.4% |
+| 32 rate-limited workers, 60 s | 31.759 | 264.39 | 1025.37 | 71.5 / 161.1 | 99.64% | 23,633 | 83.5% |
+
+Every player stayed connected and received all expected Lua replies and damage events in these four trials. The unlimited burst **failed** the 99% movement ACK threshold. During its first second, the download and gameplay driver used about 3.09 CPU cores while the server used 1.01. The shared CPU quota and local file hashing limit what this test can establish about server capacity. These are individual runs. The no-download control also recorded drops.
+
+For the rate-limited trial, add `LOAD_BYTES_PER_SEC=8388608` and set `LOAD_SECONDS=60` in the burst command. The speed cap is per download worker. It applies only to the client test driver and leaves server settings unchanged.
+
+### Simulated network conditions
+
+Set `LOAD_WAN=1` for a reproducible mix of network conditions. The profile is an assumption for testing, independent of any actual player telemetry.
+
+| Share | Base RTT | Jitter per direction | HTTP cap per worker |
+| ---: | ---: | ---: | ---: |
+| 20% | 24 ms | ±2 ms | 32 MiB/s |
+| 40% | 46 ms | ±4 ms | 16 MiB/s |
+| 30% | 76 ms | ±6 ms | 8 MiB/s |
+| 10% | 124 ms | ±10 ms | 4 MiB/s |
+
+After all peers connect, the driver delays UDP datagrams in both directions below ENet, including acknowledgements. Each direction has its own queue and deterministic pseudo-random jitter. The queues preserve order. During active traffic and reply collection the driver also discards approximately 0.05% of datagrams per direction before delivery. This count is separate from server socket drops. The driver samples each client's smoothed ENet RTT once per second. Lua timings include application processing and reliable retransmissions.
+
+HTTP uses a timing model. The driver adds one base RTT for connection setup and one per configuration or file request, then applies the profile's receive limit with libcurl. Set `LOAD_BYTES_PER_SEC` to override the rate per worker. The model omits TCP packet loss, congestion between users, and WAN delay during initial login. The driver and server still share one host.
+
+```sh
+LOAD_WAN=1 LOAD_BURST=1 LOAD_WORKERS=32 LOAD_PLAYERS=1000 LOAD_SECONDS=60 cargo test --release --locked --test server_administration active_onesync_streaming -- --ignored --nocapture
+```
+
+One 60-second run with 32 workers completed 9,000 verified downloads (8,396,800,000 bytes) in 45.981 s. The pack p95 was 3.347 s. All 1,000 players moved and stayed connected. After the two-second drain the driver counted 1,198,828 movement ACKs for 1,200,000 sends (99.90%), 120,000 ordered Lua replies and 60,000 ordered damage forwards. Lua p50/p95/p99 was 57.3/136.8/149.7 ms. The driver deliberately discarded 4,530 UDP datagrams. The server socket recorded zero drops. Server CPU averaged 90% of one logical CPU. The largest send scheduling delay was 59 ms.
+
+| Base RTT | ENet samples | Measured p50 | p95 | p99 |
+| ---: | ---: | ---: | ---: | ---: |
+| 24 ms | 12,000 | 32 ms | 39 ms | 45 ms |
+| 46 ms | 24,000 | 54 ms | 60 ms | 66 ms |
+| 76 ms | 18,000 | 84 ms | 90 ms | 95 ms |
+| 124 ms | 6,000 | 132 ms | 139 ms | 143 ms |
+
 ## Large streaming resources
 
 Windows 11 x64, i7-13700H, 20 logical processors, 32 GiB RAM. Release builds used the same local resource trees. Each trial started a separate process, checked `/info.json`, checked the advertised stream names and sizes, shut down and repeated against the same directory. Cold means a new server cache. The OS file cache was left alone. Times include process startup through the first active resource list. They exclude player connection, download and game rendering.
