@@ -54,7 +54,7 @@ struct Streams {
 
 #[derive(Clone)]
 struct StreamFile {
-    relative_path: PathBuf,
+    relative_path: Arc<Path>,
     bytes: Content,
     metadata: StreamMetadata,
 }
@@ -252,7 +252,28 @@ fn build(
     {
         streams = restored;
         remaining = budget;
-        (configuration, migration)
+        (Some(configuration), migration)
+    } else if !packed.is_empty()
+        && streams.entries.is_empty()
+        && !index.as_ref().is_some_and(index::Location::exists)
+    {
+        drop(candidates);
+        for (path, file) in packed {
+            let name = stream_name(&path)?;
+            let count = streams.entries.len();
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                streams.entries.entry(name.to_owned())
+            {
+                check_stream_capacity(count)?;
+                let size = file.bytes.resident_bytes();
+                remaining = remaining
+                    .checked_sub(size)
+                    .context("resource file exceeds the download budget")?;
+                streams.file_bytes += size;
+                slot.insert(file);
+            }
+        }
+        (None, None)
     } else {
         let save_index = packed.is_empty()
             || !streams.entries.is_empty()
@@ -270,10 +291,10 @@ fn build(
             streams
                 .entries
                 .values()
-                .map(|file| (file.relative_path.clone(), file.metadata.clone()))
+                .map(|file| (file.relative_path.to_path_buf(), file.metadata.clone()))
                 .collect()
         });
-        (configuration, assets)
+        (Some(configuration), assets)
     };
     let archive_budget = remaining;
 
@@ -329,13 +350,13 @@ fn build(
 
     Ok((
         Resource {
-            archive,
+            archive: packed::archive_bytes(archive),
             configuration: super::Package::new(
                 name,
                 archive_hash,
                 serde_json::value::to_raw_value(&StreamConfiguration(
                     &streams,
-                    &stream_configuration,
+                    stream_configuration.as_ref(),
                 ))?,
             ),
             file_bytes: archive_budget - remaining,
@@ -404,7 +425,7 @@ fn restore_streams(
             checked_open(root, &path)?;
             match saved_metadata {
                 Some(metadata) => metadata,
-                None if file.relative_path == relative_path => file.metadata.clone(),
+                None if file.relative_path.as_ref() == relative_path => file.metadata.clone(),
                 None => {
                     let mut budget = MAX_FILE_BYTES;
                     StreamFile::read(root, &path, &mut budget)?.metadata
@@ -412,10 +433,10 @@ fn restore_streams(
             }
         } else {
             check_stream_capacity(streams.entries.len())?;
-            let file = match (packed.get(&relative_path), saved_metadata) {
+            let file = match (packed.get(relative_path.as_path()), saved_metadata) {
                 (Some(file), _) => file.claim(&mut remaining)?,
                 (_, Some(metadata)) => StreamFile {
-                    relative_path: relative_path.clone(),
+                    relative_path: relative_path.as_path().into(),
                     bytes: Content::Memory(Bytes::from(checked_read(root, &path, &mut remaining)?)),
                     metadata,
                 },
@@ -575,7 +596,7 @@ impl StreamFile {
     fn read(root: &Path, path: &Path, budget: &mut usize) -> Result<Self> {
         let bytes = checked_read(root, path, budget)?;
         Ok(Self {
-            relative_path: path.strip_prefix(root)?.to_path_buf(),
+            relative_path: path.strip_prefix(root)?.into(),
             metadata: StreamMetadata::read(root, path, &bytes)?,
             bytes: Content::Memory(bytes.into()),
         })
@@ -621,13 +642,21 @@ impl StreamMetadata {
     }
 }
 
-struct StreamConfiguration<'a>(&'a Streams, &'a BTreeSet<String>);
+struct StreamConfiguration<'a>(&'a Streams, Option<&'a BTreeSet<String>>);
 
 impl Serialize for StreamConfiguration<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.1.len()))?;
-        for name in self.1 {
-            map.serialize_entry(name, &StreamDescription(&self.0.entries[name].metadata))?;
+        let entries = &self.0.entries;
+        let mut map =
+            serializer.serialize_map(Some(self.1.map_or(entries.len(), BTreeSet::len)))?;
+        if let Some(names) = self.1 {
+            for name in names {
+                map.serialize_entry(name, &StreamDescription(&entries[name].metadata))?;
+            }
+        } else {
+            for (name, file) in entries {
+                map.serialize_entry(name, &StreamDescription(&file.metadata))?;
+            }
         }
         map.end()
     }
@@ -800,6 +829,13 @@ mod tests {
         assert_eq!(first.streams["clothes"].file_bytes, 0);
         let warm = start()?;
         assert_eq!(warm.streams["clothes"].entries.len(), 2);
+        let cold_config = serde_json::to_value(first.configuration(&[]).next().unwrap())?;
+        let warm_config = serde_json::to_value(warm.configuration(&[]).next().unwrap())?;
+        assert_eq!(cold_config, warm_config);
+        let files = cold_config["streamFiles"].as_object().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files["duplicate.ytd"]["hash"], sha1_hex(b"first"));
+        assert_eq!(files["bulk.ytd"]["size"], 32 * 1024 * 1024);
         let original = warm.download("clothes", "duplicate.ytd").unwrap();
         fs::write(selected, b"new contents")?;
         let rebuilt = start()?;
@@ -818,6 +854,36 @@ mod tests {
             bulk.headers()[axum::http::header::CONTENT_LENGTH],
             "33554432"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn archive_download_keeps_the_started_snapshot_after_restart() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("assets");
+        fs::create_dir(&root)?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nfile 'data.bin'",
+        )?;
+        let path = root.join("data.bin");
+        fs::write(&path, vec![7; 2 * 1024 * 1024])?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let definition = catalog.resource("assets").unwrap();
+        let mut custom = CustomResources::new(directory.path(), true);
+        custom.start("assets", definition)?;
+        let hash = custom.file_hash("assets", ARCHIVE_NAME).unwrap().to_owned();
+        let original = custom.download("assets", ARCHIVE_NAME).unwrap();
+        custom.stop("assets");
+        fs::write(&path, b"changed")?;
+        custom.start("assets", definition)?;
+        let current = custom.download("assets", ARCHIVE_NAME).unwrap();
+        assert!(current.resident_bytes() < 1024 * 1024);
+        assert_ne!(
+            custom.file_hash("assets", ARCHIVE_NAME),
+            Some(hash.as_str())
+        );
+        assert_eq!(sha1_hex(&original.bytes().await?), hash);
         Ok(())
     }
 

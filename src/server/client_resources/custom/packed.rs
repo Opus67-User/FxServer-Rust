@@ -247,6 +247,17 @@ fn byte_range(left: &str, right: &str, total: usize) -> Option<std::ops::Range<u
     Some(start..end)
 }
 
+pub(super) fn archive_bytes(bytes: Bytes) -> Bytes {
+    if bytes.len() >= DOWNLOAD_CHUNK_BYTES
+        && let Ok(mut file) = tempfile::tempfile()
+        && file.write_all(&bytes).is_ok()
+        && let Ok(view) = unsafe { memmap2::Mmap::map(&file) }
+    {
+        return Bytes::from_owner(view);
+    }
+    bytes
+}
+
 impl Content {
     pub(crate) fn serve(self, headers: &axum::http::HeaderMap, hash: Option<&str>) -> Response {
         use axum::http::StatusCode;
@@ -364,7 +375,7 @@ impl Content {
     }
 }
 
-pub(super) type Packed = BTreeMap<PathBuf, StreamFile>;
+pub(super) type Packed = BTreeMap<Arc<Path>, StreamFile>;
 
 pub(super) fn prepare(
     root: &Path,
@@ -667,9 +678,9 @@ fn entries(
             }
         };
         offset += metadata.size as u64;
-        let relative_path = path.strip_prefix(root)?.to_path_buf();
+        let relative_path: Arc<Path> = path.strip_prefix(root)?.into();
         entries.insert(
-            relative_path.clone(),
+            Arc::clone(&relative_path),
             StreamFile {
                 relative_path,
                 metadata,
@@ -755,6 +766,22 @@ mod tests {
             assert!(file.pending.lock().unwrap().is_empty());
             Ok(())
         })
+    }
+
+    #[tokio::test]
+    async fn large_archive_is_file_backed_and_range_outlives_owner() -> Result<()> {
+        let mut bytes = vec![0; DOWNLOAD_CHUNK_BYTES + 3];
+        bytes[DOWNLOAD_CHUNK_BYTES..].copy_from_slice(b"end");
+        let input = Bytes::from(bytes);
+        let archive = archive_bytes(input.clone());
+        assert_ne!(input.as_ptr(), archive.as_ptr());
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=-3"));
+        let response = Content::Memory(archive.clone()).serve(&headers, None);
+        drop(archive);
+        assert_eq!(response.status(), 206);
+        assert_eq!(axum::body::to_bytes(response.into_body(), 3).await?, "end");
+        Ok(())
     }
 
     #[tokio::test]
