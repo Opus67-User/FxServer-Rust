@@ -3,7 +3,10 @@ use std::{
     fs::{self, File},
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, ensure};
@@ -28,15 +31,32 @@ type ReadWaiter = tokio::sync::oneshot::Sender<std::io::Result<Bytes>>;
 type PendingReads = BTreeMap<(u64, usize), Vec<ReadWaiter>>;
 
 pub(crate) struct PackFile {
+    readers: AtomicUsize,
     pending: Mutex<PendingReads>,
     file: File,
     #[cfg(not(any(windows, unix)))]
     position: std::sync::Mutex<()>,
 }
 
+struct PackReader(Arc<PackFile>);
+
+impl PackReader {
+    fn new(file: Arc<PackFile>) -> Self {
+        file.readers.fetch_add(1, Ordering::Relaxed);
+        Self(file)
+    }
+}
+
+impl Drop for PackReader {
+    fn drop(&mut self) {
+        self.0.readers.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl PackFile {
     fn new(file: File) -> Self {
         Self {
+            readers: AtomicUsize::new(0),
             pending: Mutex::default(),
             file,
             #[cfg(not(any(windows, unix)))]
@@ -52,7 +72,7 @@ impl PackFile {
     ) -> std::io::Result<Bytes> {
         let key = (offset, length);
         let mut leader = false;
-        let receiver = if length >= 64 * 1024 {
+        let receiver = if length >= 64 * 1024 && self.readers.load(Ordering::Relaxed) > 1 {
             let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(waiters) = pending.get_mut(&key) {
                 if waiters.len() < 64 {
@@ -250,13 +270,13 @@ impl Content {
             }
             Self::Packed { file, offset, size } => {
                 let chunks = futures_util::stream::try_unfold(
-                    (file, offset, size, Bytes::new()),
-                    |(file, offset, remaining, previous)| async move {
+                    (PackReader::new(file), offset, size, Bytes::new()),
+                    |(reader, offset, remaining, previous)| async move {
                         if remaining == 0 {
                             return Ok::<_, std::io::Error>(None);
                         }
                         let length = remaining.min(DOWNLOAD_CHUNK_BYTES);
-                        let bytes = file.chunk(offset, length, previous).await?;
+                        let bytes = reader.0.chunk(offset, length, previous).await?;
                         let reusable = if remaining > length {
                             bytes.clone()
                         } else {
@@ -264,7 +284,7 @@ impl Content {
                         };
                         Ok(Some((
                             bytes,
-                            (file, offset + length as u64, remaining - length, reusable),
+                            (reader, offset + length as u64, remaining - length, reusable),
                         )))
                     },
                 );
@@ -627,6 +647,19 @@ mod tests {
             let (release, wait) = std::sync::mpsc::channel();
             let blocker = tokio::task::spawn_blocking(move || wait.recv());
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let response = || {
+                Content::Packed {
+                    file: file.clone(),
+                    offset: 0,
+                    size: length,
+                }
+                .response()
+            };
+            let one = response();
+            let mut single = Box::pin(file.chunk(0, length, Bytes::new()));
+            assert!(single.as_mut().poll(&mut cx).is_pending());
+            assert!(file.pending.lock().unwrap().is_empty());
+            let two = response();
             let mut leader = Box::pin(file.chunk(0, length, Bytes::new()));
             assert!(leader.as_mut().poll(&mut cx).is_pending());
             let mut first = Box::pin(file.chunk(0, length, Bytes::new()));
@@ -647,9 +680,12 @@ mod tests {
             }
             assert_eq!(file.pending.lock().unwrap().len(), 4);
             drop(leader);
+            drop((one, two));
+            assert_eq!(file.readers.load(Ordering::Relaxed), 0);
             release.send(())?;
             blocker.await??;
             let (a, b) = (first.await?, second.await?);
+            assert_eq!(single.await?, a);
             assert_eq!(a.as_ptr(), b.as_ptr());
             assert!(a.iter().all(|&b| b == 4));
             assert_eq!(shifted.await?[length - 1], 5);
