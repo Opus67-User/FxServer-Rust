@@ -1,6 +1,6 @@
 'use strict';
 
-function commonJS(readFile, compile, evaluate) {
+function commonJS(readFile, compile, evaluate, names) {
     const cache = Object.create(null);
     const files = new Map();
     function failure(code, message) {
@@ -158,7 +158,7 @@ function commonJS(readFile, compile, evaluate) {
             dir = directory(dir.slice(0, -1));
         }
     }
-    const builtins = new Set(['path', 'buffer', 'events', 'stream', 'stream/promises', 'dns', 'dns/promises', 'fs', 'assert', 'assert/strict']);
+    const builtins = new Set([...names, 'path', 'buffer', 'events', 'stream', 'stream/promises', 'dns', 'dns/promises', 'fs', 'assert', 'assert/strict']);
     function loader(parent) {
         function lookup(id) {
             if (typeof id !== 'string') throw TypeError('Expected a module name');
@@ -177,6 +177,8 @@ function commonJS(readFile, compile, evaluate) {
             try {
                 if (key.endsWith('.mjs')) {
                     const value = evaluate(key, (id, from) => {
+                        if (builtins.has(id)) return 'node:' + id;
+                        if (id.startsWith('node:')) return id;
                         const path = resolve(id, from, 'import');
                         if (!path || !path.endsWith('.mjs')) throw failure('MODULE_NOT_FOUND', 'Unsupported ES module');
                         return path;

@@ -1690,8 +1690,13 @@ fn drives_replicated_convar_comparison_peer() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires NODE_EXECUTABLE and SCREENCAPTURE_RESOURCE pointing to release 0.18.1"]
+#[ignore = "requires NODE_EXECUTABLE and SCREENCAPTURE_RESOURCE pointing to the extracted server bundle"]
 fn screencapture_upload_reaches_lua_through_the_server_bundle() -> Result<()> {
+    check_capture_upload("screencapture", "game/dist/server.js", false)?;
+    check_capture_upload("custom_capture", "src/main.js", true)
+}
+
+fn check_capture_upload(name: &str, entry: &str, modified: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
@@ -1699,20 +1704,26 @@ fn screencapture_upload_reaches_lua_through_the_server_bundle() -> Result<()> {
         root.join("server.toml"),
         format!("bind = '127.0.0.1:0'\nlocal_game = true\nnode_executable = {node}\n"),
     )?;
-    let capture = root.join("resources/screencapture");
+    let capture = root.join("resources").join(name);
     let probe = root.join("resources/probe");
-    fs::create_dir_all(capture.join("game/dist"))?;
+    fs::create_dir_all(capture.join(entry).parent().unwrap())?;
     fs::create_dir_all(&probe)?;
     let source = std::path::PathBuf::from(std::env::var("SCREENCAPTURE_RESOURCE")?);
-    fs::copy(
-        source.join("game/dist/server.js"),
-        capture.join("game/dist/server.js"),
-    )?;
+    let mut bundle = fs::read(source.join("game/dist/server.js"))?;
+    let extra = if modified {
+        bundle.extend_from_slice(b"\nvoid require('node:crypto').randomBytes(8);\n");
+        fs::write(capture.join("init.js"), "require('./helper.js')")?;
+        fs::write(capture.join("helper.js"), "require('crypto').randomUUID()")?;
+        "version 'custom-local'\nserver_script 'init.js'\n"
+    } else {
+        ""
+    };
+    fs::write(capture.join(entry), bundle)?;
     let manifest = "fx_version 'cerulean'\ngame 'gta5'\n";
     fs::write(
         capture.join("fxmanifest.lua"),
         format!(
-            "{manifest}provide 'screenshot-basic'\nnode_version '22'\nserver_script 'game/dist/server.js'"
+            "{manifest}provide 'screenshot-basic'\nnode_version '22'\n{extra}server_script '{entry}'"
         ),
     )?;
     fs::write(
@@ -1748,7 +1759,7 @@ fn screencapture_upload_reaches_lua_through_the_server_bundle() -> Result<()> {
         socket.set_read_timeout(Some(Duration::from_secs(5)))?;
         write!(
             socket,
-            "POST /screencapture/upload/{token} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=probe\r\nContent-Length: {}\r\n\r\n",
+            "POST /{name}/upload/{token} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=probe\r\nContent-Length: {}\r\n\r\n",
             body.len()
         )?;
         socket.write_all(&body)?;
@@ -1817,7 +1828,7 @@ fn node_database_exports_and_network_events_survive_resource_restart() -> Result
     fs::write(
         owner.join("helper.js"),
         r#"
-        if (typeof process !== 'undefined') throw Error('unexpected driver access');
+        if (Object.keys(process.env).length || process.binding || process.getBuiltinModule) throw Error('unexpected driver access');
         const {Buffer} = require('node:buffer');
         if (Buffer !== global.Buffer || require('buffer').Buffer !== Buffer) throw Error('buffer aliases');
         exports('label', value => Buffer.from(value, 'hex').toString('utf8'));

@@ -10,4 +10,4 @@ function readText(length) {
     return bytes.toString('utf8');
 }
 const program = readText(Number(process.argv.splice(1, 1)[0]));
-new Function('require', 'readText', program)(require, readText);
+require('node:vm').compileFunction(program, ['require', 'readText'])(require, readText);

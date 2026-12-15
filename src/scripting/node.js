@@ -19,10 +19,10 @@ function write(line) {
     for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
 }
 let nested;
-function bridge(input, logs, capture = false) {
+function bridge(input, logs, largeCallbacks = false) {
     if (typeof input !== 'string') return null;
     if (input.length > 65536 &&
-        (!capture || !input.startsWith('["callback",') || Buffer.byteLength(input) >= 1024 * 1024)) return null;
+        (!largeCallbacks || !input.startsWith('["callback",') || Buffer.byteLength(input) >= 1024 * 1024)) return null;
     try {
         const [operation, method, ...args] = JSON.parse(input);
         if (operation === 'ip') return JSON.stringify(require('node:net').isIP(method));
@@ -46,20 +46,21 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, modules, sources, connection, discover, capture] = JSON.parse(read());
+    const [name, scripts, sources, connection, discover] = JSON.parse(read());
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
     const phone = typeof initPhone === "function";
+    const standard = typeof installBuiltins === "function";
     const context = vm.createContext({ resourceName: name }, {
-        codeGeneration: { strings: capture === true, wasm: false },
-        microtaskMode: core || library || capture ? undefined : 'afterEvaluate'
+        codeGeneration: { strings: standard, wasm: false },
+        microtaskMode: core || library || standard ? undefined : 'afterEvaluate'
     });
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename, timeout: 500 });
     }
     run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
-    context.bridge = capture ? (input, logs) => bridge(input, logs, true) : bridge;
-    context.pump = core || phone || capture;
+    context.bridge = standard ? (input, logs) => bridge(input, logs, true) : bridge;
+    context.pump = core || phone;
     context.managed = core;
     run(`
         const host = ((invoke) => {
@@ -138,7 +139,7 @@ async function main() {
                 if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
             }
             function timerDelay() {
-                if (keepAlive) return true;
+                if (keepAlive || httpHandler) return true;
                 if (completed.length) return 0;
                 if (nextTimer === undefined) {
                     nextSleeping = nextTimer = Infinity;
@@ -620,13 +621,20 @@ async function main() {
         context.input = input;
         return run('host.nested(input)');
     };
-    if (!library && !core && !phone) run('(' + installBuffer.toString() + ')')(bufferCodec);
-    if (modules) run('(' + isolatedModules.toString() + ')()');
-    if (capture) installCaptureModules(context);
+    const names = standard ? installBuiltins(context) : [];
     if (phone) initPhone(context);
     if (!library && (discover || Object.keys(sources).length)) {
         const loader = run('(' + commonJS.toString() + ')');
         const modulesByPath = new Map();
+        const builtin = context.require;
+        function builtinModule(identifier) {
+            const value = builtin(identifier);
+            const names = Object.keys(value).filter(name => name !== 'default');
+            return new vm.SyntheticModule(['default', ...names], function () {
+                this.setExport('default', value);
+                for (const name of names) this.setExport(name, value[name]);
+            }, { context, identifier });
+        }
         function hasAsyncGraph(module) {
             if (typeof module.hasAsyncGraph === 'function') return module.hasAsyncGraph();
             const wrap = Object.getOwnPropertySymbols(module).find(key => key.description === 'kWrap');
@@ -639,6 +647,12 @@ async function main() {
             const added = [];
             function load(path) {
                 if (modulesByPath.has(path)) return modulesByPath.get(path);
+                if (path.startsWith('node:')) {
+                    const mod = builtinModule(path);
+                    modulesByPath.set(path, mod);
+                    added.push(path);
+                    return mod;
+                }
                 if (!Object.hasOwn(sources, path)) throw Error('Missing ES module');
                 const mod = new vm.SourceTextModule(sources[path], { context, identifier: path });
                 modulesByPath.set(path, mod);
@@ -678,7 +692,7 @@ async function main() {
             } catch {
                 return null;
             }
-        }, evaluate);
+        }, evaluate, names);
     }
     let failure;
     try {
@@ -687,6 +701,7 @@ async function main() {
         else for (const [filename, source] of scripts) {
             try {
                 run(source, filename);
+                if (standard) await new Promise(resolve => setImmediate(resolve));
             } catch (error) {
                 if (core) throw error;
                 failure = ['failed', filename, String(error).split(/[\r\n]/, 1)[0].slice(0, 1024)];
@@ -697,7 +712,7 @@ async function main() {
         await new Promise(resolve => setImmediate(resolve));
         run('host.start()');
         for (;;) {
-            if (core || library || phone || capture) await new Promise(resolve => setImmediate(resolve));
+            await new Promise(resolve => setImmediate(resolve));
             const ready = run('host.ready()');
             if (typeof ready !== 'string') throw Error('Invalid response');
             write(ready);
@@ -717,80 +732,7 @@ async function main() {
     }
 }
 main();
-function bufferCodec(operation, value, encoding) {
-    if (typeof value !== 'string' || typeof encoding !== 'string') return;
-    try {
-        if (operation === 'encoding') return Buffer.isEncoding(encoding);
-        if (operation === 'length') return Buffer.byteLength(value, encoding);
-        if (operation === 'encode') return Buffer.from(value, encoding).toString('latin1');
-        if (operation === 'decode') return Buffer.from(value, 'latin1').toString(encoding);
-    } catch {}
-}
-function installBuffer(codec) {
-    function convert(operation, value, encoding) {
-        const result = codec(operation, value, encoding || 'utf8');
-        if (result === undefined) throw TypeError('Unknown buffer encoding');
-        return result;
-    }
-    class Buffer extends Uint8Array {
-        static from(data, encoding, length) {
-            if (typeof data === 'string') {
-                const raw = convert('encode', data, typeof encoding === 'string' ? encoding : 'utf8');
-                const result = new Buffer(raw.length);
-                for (let i = 0; i < raw.length; i++) result[i] = raw.charCodeAt(i);
-                return result;
-            }
-            if (data instanceof ArrayBuffer) return new Buffer(data, encoding, length);
-            if (data?.type === 'Buffer' && Array.isArray(data.data)) data = data.data;
-            if (data == null || typeof data !== 'object') throw TypeError('Expected buffer data');
-            return new Buffer(data);
-        }
-        static alloc(size, fill = 0, encoding) {
-            const result = Buffer.allocUnsafe(size);
-            if (typeof fill === 'number') return result.fill(fill);
-            const bytes = Buffer.from(fill, encoding);
-            if (!bytes.length) return result;
-            for (let i = 0; i < result.length; i++) result[i] = bytes[i % bytes.length];
-            return result;
-        }
-        static allocUnsafe(size) {
-            if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) throw RangeError('Invalid buffer size');
-            return new Buffer(size);
-        }
-        static isBuffer(value) { return value instanceof Buffer; }
-        static isEncoding(encoding) { return codec('encoding', '', encoding) === true; }
-        static byteLength(value, encoding) {
-            if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value.byteLength;
-            return convert('length', value, encoding);
-        }
-        static concat(list, length = list.reduce((size, item) => size + item.length, 0)) {
-            const result = Buffer.allocUnsafe(length);
-            let offset = 0;
-            for (const item of list) {
-                if (!(item instanceof Uint8Array)) throw TypeError('Expected a byte array');
-                if (offset >= length) break;
-                result.set(item.subarray(0, length - offset), offset);
-                offset += item.length;
-            }
-            return result;
-        }
-        slice(start, end) { return this.subarray(start, end); }
-        equals(other) { return this.length === other.length && this.every((v, i) => v === other[i]); }
-        toJSON() { return {type: 'Buffer', data: Array.from(this)}; }
-        toString(encoding = 'utf8', start = 0, end = this.length) {
-            let raw = '';
-            const stop = Math.min(this.length, Math.max(0, end));
-            for (let i = Math.max(0, start); i < stop; i += 8192) {
-                raw += String.fromCharCode(...this.subarray(i, Math.min(i + 8192, stop)));
-            }
-            return convert('decode', raw, encoding);
-        }
-    }
-    const builtin = globalThis.require;
-    const buffer = { Buffer };
-    globalThis.Buffer = Buffer;
-    globalThis.require = id => id === 'buffer' || id === 'node:buffer' ? buffer : builtin(id);
-}
+
 function createDns(ipVersion) {
     let order = 'verbatim';
     function setDefaultResultOrder(value) {
@@ -915,41 +857,4 @@ function createEvents() {
         }
     }
     return Object.assign(EventEmitter, { EventEmitter });
-}
-function isolatedModules() {
-    const original = require;
-    function denied() {
-        const error = Error('Operation denied by isolated Node host');
-        error.code = 'ERR_ACCESS_DENIED';
-        throw error;
-    }
-    const process = Object.freeze({
-        env: Object.freeze(Object.create(null)),
-        nextTick: (fn, ...args) => Promise.resolve().then(() => fn(...args))
-    });
-    const modules = new Map(Object.entries({
-        perf_hooks: { performance: { now: host.now } },
-        process,
-        timers: { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate },
-        net: { connect: denied, createConnection: denied },
-        tls: { connect: denied, createSecureContext: denied },
-        fs: { promises: { stat: denied }, createReadStream: denied, readFile: denied, readFileSync: denied, stat: denied },
-        http: { request: denied }, https: { request: denied },
-        url: { URL: denied }, crypto: { randomBytes: denied, createHash: denied },
-        zlib: { deflate: denied, inflate: denied },
-        string_decoder: { StringDecoder: denied },
-        util: {
-            deprecate: (fn, text) => function (...args) { console.warn(text); return fn.apply(this, args); },
-            promisify: fn => (...args) => new Promise((resolve, reject) => {
-                fn(...args, (error, value) => error ? reject(error) : resolve(value));
-            })
-        }
-    }));
-    Object.assign(globalThis, {
-        process, URLSearchParams: denied,
-        require(id) {
-            const module = modules.get(id.replace(/^node:/, ''));
-            return module || original(id);
-        }
-    });
 }
