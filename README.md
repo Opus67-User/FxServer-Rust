@@ -56,6 +56,30 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 ## Resource startup and runtime performance
 
+### Lua, Node and RPF startup
+
+On Windows 11, registering Lua natives and helpers in 128 resource VMs took **392.9 → 340.7 ms** (13.3% less). Time to the first local `/info.json` response fell from 749.1 to 694.5 ms, including a slower script phase (141.8 → 150.9 ms). A batch of 100 Lua resource restarts took 380.9 → 333.6 ms. Packing 4 MiB across 1,024 small client files took **315.1 → 186.5 ms** (40.8% less), with a 0.85 MiB increase in peak working set. All archive checksums matched. The 32-file layout changed little.
+
+With one JavaScript resource and the Windows Node capability cache populated, readiness improved from **627.4 to 436.6 ms on Node 22** and **637.3 to 455.9 ms on Node 26**. First starts still ran the probe and showed no consistent gain (649.6 → 641.5 ms and 658.1 → 675.7 ms respectively). These alternating release trials used generated resources on loopback without players, txAdmin or a database.
+
+The named and hashed Lua batches took 0.858 → 0.788 ms and 0.960 → 0.930 ms. All 13 checksums matched. At eight keep-alive workers, HTTP throughput changed from 6,035 to 6,137 requests/s and p95 from 2.412 to 2.496 ms. Single-worker keep-alive throughput fell 10.0% in the main control and 1.1% on an empty server with an established connection.
+
+[Full results and limits](docs/benchmarks.md#lua-registration-node-startup-and-rpf-packaging) · [Raw samples](docs/observations/2026-12-15/resource-startup-dee379d.json)
+
+Build `e21005a` and `dee379d` with `cargo build --release --locked --bin fxserver-rust`. Save the executables in `$out` as `before.exe` and `after.exe`. Run the following in PowerShell from the updated checkout with Python assertions enabled. Set `$node22` and `$node26` to absolute Node 22.23.3 and 26.15.0 executable paths.
+
+```powershell
+$before = "$out/before.exe"
+$after = "$out/after.exe"
+python -B tools/benchmarks/resource_startup.py "$out/startup.json" $before $after --node $node22 --rounds 9
+python -B tools/benchmarks/resource_startup.py "$out/node26.json" $after $before --node $node26 --rounds 7 --cases node1_first node1 node8
+python -B tools/benchmarks/runtime_paths.py "$out/runtime.json" $before $after --cases profile128 restart --rounds 7
+python -B tools/benchmarks/rust_pair_benchmark.py "$out/controls.json" $before $after
+python -B tools/benchmarks/rust_pair_benchmark.py "$out/reversed.json" $after $before
+python -B tools/benchmarks/http_stability.py "$out/established.json" $before $after --established
+python -B tools/benchmarks/http_stability.py "$out/established-reverse.json" $after $before --established
+```
+
 ### ESX with a large clothing pack
 
 With the same Windows ESX profile and three Node workers, releasing the startup paths and mapping large standalone streams reduced **283.75 → 267.79 MiB** of summed working sets. Unique resident memory fell from 176.66 to 160.72 MiB. The ten clothing packs alone used 103.18 → 91.87 MiB after six download passes. An empty OneSync server stayed near 14.5 MiB. These loopback tests exclude players, txAdmin and MariaDB.

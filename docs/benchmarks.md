@@ -2,6 +2,121 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Lua registration, Node startup and RPF packaging
+
+[Raw release measurements](observations/2026-12-15/resource-startup-dee379d.json) compare `e21005a` and `dee379d`. Times are medians in milliseconds. Change compares the two medians. The last column counts pairs in which the updated build took less time.
+
+| Workload | Before | After | Change | Faster pairs |
+|---|---:|---:|---:|---:|
+| 128 Lua VMs, registration | 392.9 | 340.7 | -13.3% | 7/9 |
+| 128 Lua VMs, script phase | 141.8 | 150.9 | +6.5% | 2/9 |
+| 128 Lua VMs, ready | 749.1 | 694.5 | -7.3% | 7/9 |
+| 100 Lua stop/start cycles | 380.9 | 333.6 | -12.4% | 7/7 |
+| 128 VMs in runtime_paths, registration | 363.1 | 305.7 | -15.8% | 6/7 |
+| 128 VMs in runtime_paths, profile total | 593.8 | 544.9 | -8.2% | 5/7 |
+| Node 22, one script, first start to ready | 649.6 | 641.5 | -1.3% | 4/9 |
+| Node 22, one script, repeat to ready | 627.4 | 436.6 | -30.4% | 9/9 |
+| Node 22, eight scripts, repeat to ready | 1081.3 | 905.1 | -16.3% | 9/9 |
+| Node 26, one script, first start to ready | 658.1 | 675.7 | +2.7% | 2/7 |
+| Node 26, one script, repeat to ready | 637.3 | 455.9 | -28.5% | 7/7 |
+| Node 26, eight scripts, repeat to ready | 1197.0 | 881.1 | -26.4% | 6/7 |
+| 32 files, packaging | 12.7 | 12.9 | +1.2% | 3/9 |
+| 32 files, ready | 124.2 | 125.8 | +1.3% | 5/9 |
+| 256 files, packaging | 76.1 | 52.5 | -31.0% | 9/9 |
+| 256 files, ready | 194.6 | 165.1 | -15.2% | 8/9 |
+| 1024 files, packaging | 315.1 | 186.5 | -40.8% | 9/9 |
+| 1024 files, ready | 434.8 | 308.4 | -29.1% | 9/9 |
+
+Registration improved in both Lua fixtures. The script phase rose by 9.2 ms in the literal fixture and 8.7 ms in the separate runtime profile. The end-of-startup collection runs in that phase. The end-to-end gain in the literal fixture was 54.5 ms. All seven batches of 100 successful stop/start cycles finished sooner.
+
+With an existing capability record, one JavaScript resource started 30.4% sooner on Node 22 and 28.5% sooner on Node 26. The first launch had no consistent benefit. The Node 26 first-start median increased by 17.6 ms. These cases measure the whole server including Lua registration. The results cannot isolate the time saved by skipping the probe alone.
+
+All 256-file and 1,024-file pairs spent less time packaging. With the manifest counted as one more entry, the staging budget covered all 193 and 961 files beyond the open-file limit respectively. The 32-file layout fits entirely under the open-file limit and its packaging median rose by 0.15 ms.
+
+### Startup memory and CPU
+
+The table uses MiB for peak working set and millions of parent process cycles through readiness. The `_26` rows use Node 26. The other JavaScript rows use Node 22.
+
+| Case | MiB before | MiB after | Million cycles before | Million cycles after |
+|---|---:|---:|---:|---:|
+| `lua128` | 81.73 | 77.22 | 2225.2 | 2032.7 |
+| `node1_first` | 14.58 | 14.58 | 1425.0 | 1675.4 |
+| `node1` | 14.53 | 14.55 | 1438.4 | 1001.5 |
+| `node8` | 19.12 | 18.91 | 1658.2 | 1211.8 |
+| `node1_first_26` | 14.54 | 14.59 | 1638.2 | 1944.6 |
+| `node1_26` | 14.59 | 14.57 | 1590.6 | 1111.5 |
+| `node8_26` | 19.16 | 18.87 | 1894.7 | 1314.5 |
+| `rpf32` | 14.12 | 14.21 | 131.6 | 135.7 |
+| `rpf256` | 14.21 | 14.79 | 356.9 | 275.7 |
+| `rpf1024` | 14.31 | 15.16 | 1213.8 | 753.7 |
+
+Peak working set fell by 4.52 MiB for the 128-VM Lua fixture and grew by 0.85 MiB for the 1,024-file archive. The first Node start now hashes the executable as well as running a probe. Parent cycles rose 17.6% on Node 22 and 18.7% on Node 26 for that case. Repeat starts used fewer parent cycles. Worker CPU time is excluded.
+
+### Lua and HTTP controls
+
+Each build ran first once and second once in `rust_pair_benchmark.py`. The table pools 18 observations per Lua workload and build. Times are milliseconds per batch. The named and hashed batches each use 500 iterations. All 13 workload checksums matched across both launch orders.
+
+| Lua workload | Before | After | Change |
+|---|---:|---:|---:|
+| `arithmetic` | 0.162 | 0.159 | -1.6% |
+| `hash` | 2.416 | 2.254 | -6.7% |
+| `convar` | 6.855 | 6.715 | -2.0% |
+| `state` | 2.177 | 2.128 | -2.3% |
+| `simulation` | 1.323 | 1.208 | -8.7% |
+| `named` | 0.858 | 0.788 | -8.2% |
+| `hashed` | 0.960 | 0.930 | -3.2% |
+| `registry` | 22.384 | 21.690 | -3.1% |
+| `kvp` | 4.173 | 3.984 | -4.5% |
+| `kvpmutation` | 13.870 | 13.437 | -3.1% |
+| `kvpscan` | 3.335 | 3.458 | +3.7% |
+| `files` | 330.777 | 337.758 | +2.1% |
+| `password` | 307.106 | 307.557 | +0.1% |
+
+The HTTP results pool 14 trials per layout and build. Throughput and the per-trial p95 latencies are summarized separately by their medians. The number after the slash gives the number of concurrent workers.
+
+| HTTP layout | Requests/s before | Requests/s after | p95 ms before | p95 ms after |
+|---|---:|---:|---:|---:|
+| `keep_alive/1` | 4725 | 4252 | 0.232 | 0.234 |
+| `keep_alive/8` | 6035 | 6137 | 2.412 | 2.496 |
+| `keep_alive/32` | 5771 | 5774 | 11.082 | 11.221 |
+| `new_tcp/1` | 163 | 175 | 15.911 | 15.950 |
+| `new_tcp/8` | 3052 | 2968 | 3.270 | 3.244 |
+| `new_tcp/32` | 3394 | 3455 | 14.333 | 14.349 |
+
+The single-client keep-alive result varied with launch order. Launching the baseline first gave 4,677 → 4,712 requests/s. Reversing the order gave 5,204 → 3,185. Pooling both orders yielded a 10.0% decline. With eight new TCP connections in parallel throughput fell 2.7%. KVP enumeration and the file workload took 3.7% and 2.1% longer respectively.
+
+A follow-up with `http_stability.py --established` measured the same `/dynamic.json` route on empty servers. It kept the connections open across trials. Each trial sent 1,024 requests at one, eight or 32 concurrent connections. Each build had 32 trials per layout across both launch orders. The large single-connection drop did not repeat under these conditions. These workloads differ in resource mix and connection setup. Neither comparison establishes a general HTTP speedup.
+
+| Established connections | Requests/s before | Requests/s after | p95 ms before | p95 ms after |
+|---:|---:|---:|---:|---:|
+| 1 | 4942.5 | 4890.5 | 0.225 | 0.224 |
+| 8 | 5965.5 | 5996.5 | 2.585 | 2.554 |
+| 32 | 5533.0 | 5514.0 | 11.171 | 11.177 |
+
+### Startup fixtures and verification
+
+Both x64 Windows release builds came from the same dev history. The baseline was `e21005a`, including the Qbox fixes published during the investigation. The host ran Windows 11 Pro on a Ryzen 5 5500 with 12 logical processors and 16 GiB RAM, Rust 1.100.1 and Python 3.12.14. The tests used loopback, generated resources and no txAdmin, database or game clients. Other desktop processes shared the machine. The OS file cache was left enabled.
+
+[resource_startup.py](../tools/benchmarks/resource_startup.py) measures process creation through the first parsed `/info.json` response. Each pair uses the same resource files, alternates executable order and starts fresh server processes. Each layout discards one initial pair. The driver checks discovery and active names, exact script marker counts and the startup profile. The stage totals omit work such as launching Node and waiting for the bridge. Stage and readiness medians are independent. Peak working set and CPU cycles cover the parent process only.
+
+- The Lua fixture runs one literal script in each of 128 server-only resources. A compiler local to the script thread prepares fixed built-in chunks. The player query cache uses static native names to retain source names and line numbers. Each VM loads fresh closures with local callbacks. Scalar helpers capture their common globals once per factory. Automatic GC pauses during built-in registration and resumes before any resource code. The regular end-of-startup collection and resource memory and instruction limits stay in place.
+- The JavaScript cases keep eight manifests and run one or eight scripts. The first-start case uses an empty server directory each time. The repeat cases retain each executable's server directory across launches. For Windows Node executables, a record stores SHA-256 over the executable bytes and a byte for the capability result. An empty cache overlaps hashing with the local Node probe. Subsequent processes check both possible digests. A mismatch triggers a new probe. Within a running process the script thread reuses the result while the file size and modification time match. No worker, script environment or permission grant is shared across resources. No other platforms were timed.
+- Each RPF case serves the same 4 MiB payload in one resource. The manifest occupies another archive entry. The first 64 open files follow the previous path. Subsequent files of at most 64 KiB can be read on first open within a 4 MiB staging budget per archive. Further files fall back to a checked reopen. File and total byte limits still apply. The test authenticates a synthetic client and checks the advertised SHA-1 against the download, RPF2 layout, ordered filenames, offsets, sizes, manifest padding and exact payload. These checks run after readiness. Both builds must produce the same archive digest for each layout.
+
+The existing `runtime_paths.py` driver uses seven alternating pairs. Its `profile128` case uses a separate script layout and records startup stages. Its restart case verifies 100 complete stop/start cycles of a child resource per trial. The native registration time includes the scheduler, runtime helpers, JSON and MessagePack.
+
+The debug and release suites each passed 558 tests with 92 ignored by default. Formatting and Clippy passed. The Python suite passed 28 tests with eight skipped. The inventory verified 385 native hashes, four aliases and 78 RPC entries. Both local Rust builds returned the same 63 native fixture results across six completion groups. This comparison uses the pre-change Rust server as the baseline.
+
+The additional debug run passed 23 tests each with Node 22.23.3 and 26.15.0. The file and network fixture checked all 26 expected observations twice on each runtime, including resource boundaries, binary I/O, DNS and loopback TCP, UDP, HTTP and fetch. A separate Windows check replaced the executable at one absolute path with Node 22.23.3, 26.15.0 and 24.22.1 in turn. Each version produced the expected flag digest, reused it without rewriting it and recovered from a truncated record. The unit test also covers a changed executable with identical size and modification time between cache reads. These checks cover local test fixtures. No new stock server or live multiplayer comparison was run.
+
+To rerun the extra Node tests, set `NODE_EXECUTABLE` to each absolute executable path in turn.
+
+```powershell
+cargo test --locked --bin fxserver-rust --test server_administration --test resource_lifecycle -- --ignored --test-threads=1 node_tests:: menu_worker_refreshes_the_shared_deadline_after_polling node_resource_files_and_loopback_network_match_stock node_resource_stock_ node_resource_logs_before_startup_failure node_awaits_concurrent_exports_and_recovers_from_rejection
+```
+
+See the [README instructions](../README.md#lua-node-and-rpf-startup) for the release measurement commands.
+
 ## Large clothing resources on Windows
 
 ### Stream paths and standalone files
