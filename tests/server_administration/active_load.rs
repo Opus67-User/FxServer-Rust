@@ -225,6 +225,21 @@ fn active_onesync_streaming() -> Result<()> {
     drive(true)
 }
 
+fn pin_current_thread(variable: &str) -> Result<()> {
+    let Some(cpus) = std::env::var_os(variable) else {
+        return Ok(());
+    };
+    let task = fs::read_link("/proc/thread-self")?;
+    let tid = task.file_name().context("missing thread ID")?;
+    let status = Command::new("taskset")
+        .args(["--pid", "--cpu-list"])
+        .arg(&cpus)
+        .arg(tid)
+        .status()?;
+    ensure!(status.success(), "cannot apply {variable}");
+    Ok(())
+}
+
 fn drive(stream_assets: bool) -> Result<()> {
     let setting = |name, default| -> Result<usize> {
         match std::env::var(name) {
@@ -275,6 +290,7 @@ fn drive(stream_assets: bool) -> Result<()> {
     let addr = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
     ensure!(addr.ip().is_loopback());
     let pid = server.child.id();
+    pin_current_thread("LOAD_GAME_CPUS")?;
     println!("START {n} group={g} seconds={secs} pid={pid}");
     let endpoint = format!("0100007F:{:04X}", addr.port());
     let drops = || {
@@ -391,7 +407,23 @@ fn drive(stream_assets: bool) -> Result<()> {
     let cpu = usage(pid).0;
     let driver_start = usage(std::process::id()).0;
     let start = Instant::now();
-    let downloads = pack.map(|pack| pack.start(addr, tokens, start, secs, wan));
+    let downloads = if let Some(pack) = pack {
+        let launch = move || pack.start(addr, tokens, start, secs, wan);
+        if std::env::var_os("LOAD_HTTP_CPUS").is_some() {
+            Some(
+                thread::spawn(move || {
+                    pin_current_thread("LOAD_HTTP_CPUS")?;
+                    Ok::<_, anyhow::Error>(launch())
+                })
+                .join()
+                .map_err(|_| anyhow::anyhow!("download launcher failed"))??,
+            )
+        } else {
+            Some(launch())
+        }
+    } else {
+        None
+    };
     let mut sample = 0;
     while sent < n as u64 * secs * 20 {
         ensure!(

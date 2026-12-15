@@ -24,7 +24,9 @@ A Linux loopback test kept **1,000 simulated players** connected and moving for 
 
 Run `FX_ONESYNC_DICTIONARY="$PWD/server-data/onesync-dictionary.bin" cargo test --release --locked --test server_administration active_onesync_load -- --ignored --nocapture` on Linux. [Workload and controls](docs/benchmarks.md#active-onesync-players)
 
-[Mixed gameplay and download tests](docs/benchmarks.md#stream-downloads-during-gameplay) add authenticated clothing, vehicle and map file transfers. For simulated player links, run the command above with `active_onesync_streaming` as the test filter and set `LOAD_WAN=1 LOAD_BURST=1 LOAD_WORKERS=32`. The 1,000-player trial verified 9,000 synthetic file downloads and 99.90% movement ACKs. A separate unlimited loopback burst fell to 93.36% and failed the 99% threshold.
+[Mixed gameplay and download tests](docs/benchmarks.md#stream-downloads-during-gameplay) add authenticated clothing, vehicle and map downloads. With 1,000 simulated players and 32 download workers, movement ACKs rose from 93.36% to 99.68–100% on a shared host. File throughput fell by 5–9% in these runs. With [separate CPU budgets](docs/benchmarks.md#udp-isolation-during-download-bursts), both updated runs delivered all 600,000 movement ACKs, 60,000 Lua replies and 30,000 damage events with zero server socket drops. Each run verified 9,000 synthetic files.
+
+To repeat the 30-second burst, use the command above with `active_onesync_streaming` as the filter and set `LOAD_BURST=1 LOAD_WORKERS=32 LOAD_SECONDS=30`. For [simulated player links](docs/benchmarks.md#simulated-network-conditions) with jitter, packet loss and download limits, add `LOAD_WAN=1` and use `LOAD_SECONDS=60`. The updated run with separate CPU budgets recorded 99.90% movement ACKs and zero server socket drops.
 
 ## Large streaming resources
 
