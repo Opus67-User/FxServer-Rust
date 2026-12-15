@@ -4,12 +4,12 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, Result, ensure};
 use axum::body::Bytes;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Value, json};
 
 use crate::{resources::ResourceDefinition, scripting::manifest};
@@ -34,6 +34,7 @@ const MAX_DEPTH: usize = 32;
 pub(crate) struct CustomResources {
     pub(super) custom_only: bool,
     packages: Vec<(String, Arc<Resource>)>,
+    pub(super) responses: Arc<Mutex<super::Responses>>,
     streams: BTreeMap<String, Arc<Streams>>,
     stream_revision: u64,
     stream_index_root: Option<Arc<Path>>,
@@ -102,6 +103,7 @@ impl CustomResources {
             self.stream_index_root.as_deref(),
         )
         .with_context(|| format!("could not package client resource {name:?}"))?;
+        self.responses = Arc::default();
         self.packages.push((name.to_owned(), Arc::new(resource)));
         if !streams.entries.is_empty() {
             self.streams.insert(name.to_owned(), Arc::new(streams));
@@ -110,7 +112,11 @@ impl CustomResources {
     }
 
     pub(crate) fn stop(&mut self, name: &str) {
+        let previous = self.packages.len();
         self.packages.retain(|(active, _)| active != name);
+        if self.packages.len() != previous {
+            self.responses = Arc::default();
+        }
         if self.streams.remove(name).is_some() {
             self.stream_revision = self.stream_revision.wrapping_add(1);
         }
@@ -234,7 +240,7 @@ fn build(
         .and_then(|assets| restore_streams(root, assets, &streams, remaining, &packed).ok())
         .filter(|restored| {
             candidates.iter().all(|path| {
-                stream_name(path).is_ok_and(|name| restored.configuration.contains_key(name))
+                stream_name(path).is_ok_and(|name| restored.configuration.contains(name))
             })
         });
     let (stream_configuration, index_update) = if let Some(RestoredStreams {
@@ -251,14 +257,14 @@ fn build(
         let save_index = packed.is_empty()
             || !streams.entries.is_empty()
             || index.as_ref().is_some_and(index::Location::exists);
-        let mut configuration = BTreeMap::new();
+        let mut configuration = BTreeSet::new();
         for path in candidates {
             let file = stream_name(&path)?;
-            if configuration.contains_key(file) {
+            if configuration.contains(file) {
                 continue;
             }
-            let entry = stream_entry(root, &path, file, &mut streams, &mut remaining, &packed)?;
-            configuration.insert(file.to_owned(), entry.metadata.configuration());
+            stream_entry(root, &path, file, &mut streams, &mut remaining, &packed)?;
+            configuration.insert(file.to_owned());
         }
         let assets = (save_index && index.is_some() && snapshot.is_some()).then(|| {
             streams
@@ -327,7 +333,10 @@ fn build(
             configuration: super::Package::new(
                 name,
                 archive_hash,
-                serde_json::value::to_raw_value(&stream_configuration)?,
+                serde_json::value::to_raw_value(&StreamConfiguration(
+                    &streams,
+                    &stream_configuration,
+                ))?,
             ),
             file_bytes: archive_budget - remaining,
         },
@@ -362,7 +371,7 @@ fn read_archive(root: &Path, files: BTreeMap<String, (ArchiveSource, usize)>) ->
 
 struct RestoredStreams {
     streams: Streams,
-    configuration: BTreeMap<String, Value>,
+    configuration: BTreeSet<String>,
     remaining: usize,
     migration: Option<Vec<index::SavedAsset>>,
 }
@@ -375,7 +384,7 @@ fn restore_streams(
     packed: &packed::Packed,
 ) -> Result<RestoredStreams> {
     let mut streams = startup.clone();
-    let mut configuration = BTreeMap::new();
+    let mut configuration = BTreeSet::new();
     let migrate = assets
         .iter()
         .any(|asset| matches!(asset, index::CachedAsset::Path(_)));
@@ -417,10 +426,7 @@ fn restore_streams(
             streams.entries.insert(name.to_owned(), file);
             metadata
         };
-        configuration.insert(
-            name.to_owned(),
-            streams.entries[name].metadata.configuration(),
-        );
+        configuration.insert(name.to_owned());
         if let Some(migration) = &mut migration {
             migration.push((relative_path, metadata));
         }
@@ -613,18 +619,41 @@ impl StreamMetadata {
             "size": self.size,
         })
     }
+}
 
-    fn configuration(&self) -> Value {
-        let size = self.size;
-        let mut entry =
-            json!({ "size": size, "hash": &self.hash, "rscFlags": size, "rscVersion": 0 });
-        if let Some(header) = self.header {
-            entry["rscVersion"] = header.version.into();
-            entry["e"] = false.into();
-            entry["rscPagesVirtual"] = header.virtual_pages.into();
-            entry["rscPagesPhysical"] = header.physical_pages.into();
+struct StreamConfiguration<'a>(&'a Streams, &'a BTreeSet<String>);
+
+impl Serialize for StreamConfiguration<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.1.len()))?;
+        for name in self.1 {
+            map.serialize_entry(name, &StreamDescription(&self.0.entries[name].metadata))?;
         }
-        entry
+        map.end()
+    }
+}
+
+struct StreamDescription<'a>(&'a StreamMetadata);
+
+impl Serialize for StreamDescription<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let metadata = self.0;
+        let mut map = serializer.serialize_map(None)?;
+        if metadata.header.is_some() {
+            map.serialize_entry("e", &false)?;
+        }
+        map.serialize_entry("hash", &metadata.hash)?;
+        map.serialize_entry("rscFlags", &metadata.size)?;
+        if let Some(header) = metadata.header {
+            map.serialize_entry("rscPagesPhysical", &header.physical_pages)?;
+            map.serialize_entry("rscPagesVirtual", &header.virtual_pages)?;
+        }
+        map.serialize_entry(
+            "rscVersion",
+            &metadata.header.map_or(0, |header| header.version),
+        )?;
+        map.serialize_entry("size", &metadata.size)?;
+        map.end()
     }
 }
 
@@ -825,6 +854,45 @@ mod tests {
                 .is_err()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn configuration_cache_tracks_packages_filters_and_file_servers() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("demo");
+        fs::create_dir(&root)?;
+        fs::write(root.join("fxmanifest.lua"), "game 'gta5'")?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let mut custom = CustomResources::new(directory.path(), false);
+        let mut mappings = crate::config::FileServers::default();
+        let body = |custom: &CustomResources,
+                    filter: Option<&str>,
+                    mappings: &crate::config::FileServers| {
+            let raw = super::super::configuration_body("local", filter, false, custom, mappings);
+            let fresh = super::super::configuration("local", filter, false, custom, mappings);
+            assert_eq!(
+                raw,
+                format!("{}\r\n", serde_json::to_string(&fresh).unwrap())
+            );
+            raw
+        };
+        custom.start("demo", catalog.resource("demo").unwrap())?;
+        let full = body(&custom, None, &mappings);
+        let single = body(&custom, Some("demo"), &mappings);
+        assert_eq!(full.as_ptr(), body(&custom, Some(""), &mappings).as_ptr());
+        assert_eq!(
+            single.as_ptr(),
+            body(&custom, Some("demo"), &mappings).as_ptr()
+        );
+        assert_ne!(full, body(&custom, Some("other"), &mappings));
+        mappings.add("demo", "https://cdn.invalid")?;
+        assert_ne!(full, body(&custom, None, &mappings));
+        mappings.remove("demo");
+        let snapshot = custom.clone();
+        custom.stop("demo");
+        assert_ne!(single, body(&custom, Some("demo"), &mappings));
+        assert_eq!(single, body(&snapshot, Some("demo"), &mappings));
         Ok(())
     }
 

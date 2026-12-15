@@ -63,6 +63,86 @@ pub(crate) fn source(path: &Path) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn evaluate(path: &Path, source: Vec<u8>) -> Result<Manifest> {
+    let mut manifest = match literal_manifest(&source) {
+        Some(manifest) => manifest,
+        None => evaluate_lua(path, source)?,
+    };
+    if path
+        .file_name()
+        .is_some_and(|name| name == "fxmanifest.lua")
+    {
+        manifest
+            .entries
+            .insert(b"is_cfxv2".to_vec(), vec![b"true".to_vec()]);
+    }
+    Ok(manifest)
+}
+
+pub(crate) fn visit_literals(source: &[u8], mut record: impl FnMut(&[u8], &[u8]) -> bool) -> bool {
+    let Ok(source) = std::str::from_utf8(source) else {
+        return false;
+    };
+    source.lines().all(|line| {
+        let line = line.trim_ascii();
+        if line.is_empty() {
+            return true;
+        }
+        let Some((key, literal)) = line.split_once([' ', '\t']) else {
+            return false;
+        };
+        if !matches!(
+            key,
+            "fx_version"
+                | "game"
+                | "server_only"
+                | "server_script"
+                | "shared_script"
+                | "client_script"
+                | "file"
+                | "author"
+                | "description"
+                | "version"
+                | "dependency"
+                | "provide"
+                | "lua54"
+                | "node_version"
+                | "ui_page"
+                | "resource_manifest_version"
+        ) {
+            return false;
+        }
+        let literal = literal.trim_ascii_start();
+        let Some(quote @ ('\'' | '"')) = literal.chars().next() else {
+            return false;
+        };
+        literal[1..].strip_suffix(quote).is_some_and(|value| {
+            !value.contains([quote, '\\', '\r', '\0']) && record(key.as_bytes(), value.as_bytes())
+        })
+    })
+}
+
+fn literal_manifest(source: &[u8]) -> Option<Manifest> {
+    if source.len() > 16 * 1024 {
+        return None;
+    }
+    let mut manifest = Manifest::default();
+    let mut declarations = 0;
+    visit_literals(source, |key, value| {
+        declarations += 1;
+        if declarations > MAX_SCRIPTS {
+            return false;
+        }
+        manifest
+            .entries
+            .entry(key.to_vec())
+            .or_default()
+            .push(value.to_vec());
+        true
+    })
+    .then_some(manifest)
+}
+
+fn evaluate_lua(path: &Path, source: Vec<u8>) -> Result<Manifest> {
     let lua = new_vm()?;
     lua.globals().raw_set("load", Value::Nil)?;
     let metadata = Rc::new(RefCell::new(Manifest::default()));
@@ -114,16 +194,7 @@ pub(crate) fn evaluate(path: &Path, source: Vec<u8>) -> Result<Manifest> {
     super::builtin::MANIFEST.load(&lua)?.call::<()>(())?;
 
     exec_source(&lua, path, None, source)?;
-    let mut manifest = std::mem::take(&mut *metadata.borrow_mut());
-    if path
-        .file_name()
-        .is_some_and(|name| name == "fxmanifest.lua")
-    {
-        manifest
-            .entries
-            .insert(b"is_cfxv2".to_vec(), vec![b"true".to_vec()]);
-    }
-    Ok(manifest)
+    Ok(std::mem::take(&mut *metadata.borrow_mut()))
 }
 
 fn c_string(value: &[u8]) -> &[u8] {
@@ -255,6 +326,36 @@ pub(crate) fn relative_path(name: &str) -> mlua::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_metadata_matches_lua_and_falls_back_on_ambiguous_input() -> Result<()> {
+        let source = b"fx_version 'cerulean'\r\ngame \"gta5\"\nserver_script 'a.lua'\nserver_script\t'b.lua'\nshared_script ''\nauthor 'O\"Neil'\nprovide 'alias'\nresource_manifest_version 'legacy'\nnode_version '22'";
+        let path = Path::new("fxmanifest.lua");
+        assert_eq!(
+            literal_manifest(source).unwrap().entries,
+            evaluate_lua(path, source.to_vec())?.entries
+        );
+        for dynamic in [
+            "game 'a' 'b'",
+            "game 'a\\0b'",
+            "game 'a\0b'",
+            "game 'a\rb'",
+            "game 'a' --[[",
+            "games {'gta5'}",
+            "error 'failed'",
+            "local a='a'\ngame(a)",
+            "game 'x'..'y'",
+            "game 'a'\nis_cfxv2 'no'",
+        ] {
+            assert!(
+                literal_manifest(dynamic.as_bytes()).is_none(),
+                "{dynamic:?}"
+            );
+        }
+        let excess = "server_script 'a.lua'\n".repeat(MAX_SCRIPTS + 1);
+        assert!(evaluate(path, excess.into_bytes()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn preserves_manifest_entries_and_groups_shared_scripts_before_server_scripts() -> Result<()> {

@@ -441,9 +441,10 @@ pub(super) fn register(
         match binding {
             Binding::PedDecoration => {
                 raw.push((PED_DECORATION_HASH, function.clone()));
-                function = lua
-                    .load(
-                        r#"
+                function = crate::scripting::builtin::load!(
+                    lua,
+                    "AddPedDecorationFromHashes",
+                    r#"
 local dispatch = ...
 local globals = _G
 local function hash(value)
@@ -455,10 +456,9 @@ end
 return function(ped, collection, overlay)
     return dispatch(ped, hash(collection), hash(overlay))
 end
-"#,
-                    )
-                    .set_name("AddPedDecorationFromHashes")
-                    .call(function)?;
+"#
+                )?
+                .call(function)?;
                 globals.raw_set("ApplyPedOverlay", function.clone())?;
                 globals.raw_set("SetPedDecoration", function.clone())?;
             }
@@ -491,8 +491,7 @@ pub(super) fn register_hash_argument_wrappers(
     globals: &Table,
     citizen: &Table,
 ) -> mlua::Result<()> {
-    lua.load(
-        r#"
+    crate::scripting::builtin::load!(lua, "Named ped RPCs with hash arguments", r#"
 local globals, invoke = ...
 
 local function native_hash(value)
@@ -534,9 +533,7 @@ end
 globals.TaskShootAtEntity = function(ped, target, duration, pattern)
     return invoke(0xac0631c9, ped, target, duration, native_hash(pattern))
 end
-"#,
-    )
-    .set_name("Named ped RPCs with hash arguments")
+"#)?
     .call((
         globals.clone(),
         citizen.raw_get::<Function>("InvokeNative")?,
@@ -622,7 +619,9 @@ fn register_animation_rpc(
         }));
         Ok(None)
     })?;
-    lua.load(
+    crate::scripting::builtin::load!(
+        lua,
+        "Ped animation RPC",
         r#"
 local dispatch, hash = ...
 local fail, format = error, string.format
@@ -633,9 +632,8 @@ return function(...)
     end
     return false
 end
-"#,
-    )
-    .set_name("Ped animation RPC")
+"#
+    )?
     .call((dispatch, hash))
 }
 
@@ -644,21 +642,21 @@ pub(super) fn register_plate_wrapper(
     globals: &Table,
     citizen: &Table,
 ) -> mlua::Result<()> {
-    let wrapper: Function = lua
-        .load(
-            r#"
+    let wrapper: Function = crate::scripting::builtin::load!(
+        lua,
+        "SetVehicleNumberPlateText",
+        r#"
 local invoke, hash, stringify = ...
 return function(vehicle, text)
     return invoke(hash, vehicle, stringify(text))
 end
-"#,
-        )
-        .set_name("SetVehicleNumberPlateText")
-        .call((
-            citizen.raw_get::<Function>("InvokeNative")?,
-            VEHICLE_PLATE_HASH,
-            string_argument(lua)?,
-        ))?;
+"#
+    )?
+    .call((
+        citizen.raw_get::<Function>("InvokeNative")?,
+        VEHICLE_PLATE_HASH,
+        string_argument(lua)?,
+    ))?;
     globals.raw_set("SetVehicleNumberPlateText", wrapper)
 }
 
@@ -696,7 +694,9 @@ fn register_plate_rpc(
         }
         Ok(false)
     })?;
-    lua.load(
+    crate::scripting::builtin::load!(
+        lua,
+        "SetVehicleNumberPlateText RPC",
         r#"
 local dispatch, hash = ...
 local fail, format = error, string.format
@@ -706,9 +706,8 @@ return function(vehicle, text)
     end
     return false
 end
-"#,
-    )
-    .set_name("SetVehicleNumberPlateText RPC")
+"#
+    )?
     .call((dispatch, VEHICLE_PLATE_HASH))
 }
 

@@ -37,6 +37,7 @@ struct Pipe {
     output: mpsc::Receiver<Vec<u8>>,
     poll: Cell<bool>,
     next_timer: Cell<Option<Instant>>,
+    deadline_cache: std::cell::OnceCell<Rc<super::tick_queue::HostDeadline>>,
     failed: Cell<bool>,
     started: Cell<bool>,
     depth: Cell<usize>,
@@ -528,6 +529,7 @@ fn launch(
             output: output_rx,
             poll: Cell::new(false),
             next_timer: Cell::new(None),
+            deadline_cache: Default::default(),
             failed: Cell::new(false),
             started: Cell::new(false),
             depth: Cell::new(0),
@@ -774,7 +776,7 @@ impl Pipe {
                 self.started.set(true);
                 let delay = &json[2];
                 self.poll.set(delay.as_bool().unwrap_or(false));
-                self.next_timer.set(if delay.is_boolean() {
+                let next = if delay.is_boolean() {
                     None
                 } else {
                     let ms = delay.as_u64().context("invalid Node timer state")?;
@@ -783,7 +785,12 @@ impl Pipe {
                             .checked_add(Duration::from_millis(ms))
                             .context("invalid Node timer deadline")?,
                     )
-                });
+                };
+                if self.next_timer.replace(next) != next
+                    && let Some(cache) = self.deadline_cache.get()
+                {
+                    cache.invalidate();
+                }
                 self.print_messages(&json[3]);
                 return Ok(json[1].to_string());
             }
@@ -816,11 +823,23 @@ impl Host {
         Ok(())
     }
 
+    pub(super) fn attach(&self, cache: &Rc<super::tick_queue::HostDeadline>) {
+        for worker in &self.workers {
+            worker.pipe.deadline_cache.get_or_init(|| Rc::clone(cache));
+        }
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.workers
             .iter()
             .filter_map(|worker| worker.pipe.next_timer.get())
             .min()
+    }
+
+    pub(super) fn sleeping(&self, now: Instant) -> bool {
+        self.workers.iter().all(|worker| {
+            !worker.pipe.poll.get() && worker.pipe.next_timer.get().is_none_or(|due| due > now)
+        })
     }
 
     pub(super) fn tick(&self) -> Option<impl FnOnce() -> Result<()> + use<>> {

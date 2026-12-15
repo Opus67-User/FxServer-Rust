@@ -40,6 +40,16 @@ pub(super) static REQUEST: Builtin =
 pub(super) static PLAYERS: Builtin =
     Builtin::new("Server player helpers", include_str!("natives/players.lua"));
 
+macro_rules! load {
+    ($lua:expr, $name:literal, $source:expr) => {{
+        static CHUNK: $crate::scripting::builtin::Builtin =
+            $crate::scripting::builtin::Builtin::new($name, $source);
+        CHUNK.load($lua)
+    }};
+}
+
+pub(super) use load;
+
 pub(super) struct Builtin {
     name: &'static str,
     source: &'static str,
@@ -47,7 +57,7 @@ pub(super) struct Builtin {
 }
 
 impl Builtin {
-    const fn new(name: &'static str, source: &'static str) -> Self {
+    pub(super) const fn new(name: &'static str, source: &'static str) -> Self {
         Self {
             name,
             source,

@@ -3,7 +3,7 @@ use std::{
     fs::{self, File},
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -24,7 +24,11 @@ const MAX_PACK_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const MAX_TABLE_BYTES: u64 = 16 * 1024 * 1024;
 const DOWNLOAD_CHUNK_BYTES: usize = 1024 * 1024;
 
+type ReadWaiter = tokio::sync::oneshot::Sender<std::io::Result<Bytes>>;
+type PendingReads = BTreeMap<(u64, usize), Vec<ReadWaiter>>;
+
 pub(crate) struct PackFile {
+    pending: Mutex<PendingReads>,
     file: File,
     #[cfg(not(any(windows, unix)))]
     position: std::sync::Mutex<()>,
@@ -33,10 +37,74 @@ pub(crate) struct PackFile {
 impl PackFile {
     fn new(file: File) -> Self {
         Self {
+            pending: Mutex::default(),
             file,
             #[cfg(not(any(windows, unix)))]
             position: std::sync::Mutex::new(()),
         }
+    }
+
+    async fn chunk(
+        self: &Arc<Self>,
+        offset: u64,
+        length: usize,
+        previous: Bytes,
+    ) -> std::io::Result<Bytes> {
+        let key = (offset, length);
+        let mut leader = false;
+        let receiver = if length >= 64 * 1024 {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(waiters) = pending.get_mut(&key) {
+                if waiters.len() < 64 {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    waiters.push(tx);
+                    Some(rx)
+                } else {
+                    None
+                }
+            } else {
+                if pending.len() < 128 {
+                    pending.insert(key, Vec::new());
+                    leader = true;
+                }
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(receiver) = receiver {
+            drop(previous);
+            return receiver.await.map_err(std::io::Error::other)?;
+        }
+        let file = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let mut bytes = if previous.is_unique() && previous.len() >= length {
+                let mut bytes = Vec::from(previous);
+                bytes.truncate(length);
+                bytes
+            } else {
+                vec![0; length]
+            };
+            let result = file.read(&mut bytes, offset).map(|()| Bytes::from(bytes));
+            if leader {
+                let waiters = file
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key)
+                    .unwrap_or_default();
+                for waiter in waiters {
+                    let _ = waiter.send(
+                        result
+                            .as_ref()
+                            .cloned()
+                            .map_err(|error| error.kind().into()),
+                    );
+                }
+            }
+            result
+        })
+        .await?
     }
 
     #[cfg(unix)]
@@ -187,28 +255,17 @@ impl Content {
                         if remaining == 0 {
                             return Ok::<_, std::io::Error>(None);
                         }
-                        tokio::task::spawn_blocking(move || {
-                            let length = remaining.min(DOWNLOAD_CHUNK_BYTES);
-                            let mut bytes = if previous.is_unique() && previous.len() >= length {
-                                let mut bytes = Vec::from(previous);
-                                bytes.truncate(length);
-                                bytes
-                            } else {
-                                vec![0; length]
-                            };
-                            file.read(&mut bytes, offset)?;
-                            let bytes = Bytes::from(bytes);
-                            let reusable = if remaining > length {
-                                bytes.clone()
-                            } else {
-                                Bytes::new()
-                            };
-                            Ok(Some((
-                                bytes,
-                                (file, offset + length as u64, remaining - length, reusable),
-                            )))
-                        })
-                        .await?
+                        let length = remaining.min(DOWNLOAD_CHUNK_BYTES);
+                        let bytes = file.chunk(offset, length, previous).await?;
+                        let reusable = if remaining > length {
+                            bytes.clone()
+                        } else {
+                            Bytes::new()
+                        };
+                        Ok(Some((
+                            bytes,
+                            (file, offset + length as u64, remaining - length, reusable),
+                        )))
                     },
                 );
                 (Body::from_stream(chunks), size)
@@ -556,6 +613,60 @@ mod tests {
     use super::*;
     use crate::resources::ResourceCatalog;
 
+    #[test]
+    fn simultaneous_reads_share_exact_slices_and_outlive_a_canceled_leader() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()?;
+        runtime.block_on(async {
+            let mut file = tempfile::tempfile()?;
+            let length = 128 * 1024;
+            file.write_all(&vec![4; length])?;
+            file.write_all(&[5])?;
+            let file = Arc::new(PackFile::new(file));
+            let (release, wait) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || wait.recv());
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let mut leader = Box::pin(file.chunk(0, length, Bytes::new()));
+            assert!(leader.as_mut().poll(&mut cx).is_pending());
+            let mut first = Box::pin(file.chunk(0, length, Bytes::new()));
+            let mut second = Box::pin(file.chunk(0, length, Bytes::new()));
+            let mut shifted = Box::pin(file.chunk(1, length, Bytes::new()));
+            let mut short = Box::pin(file.chunk(0, length - 1, Bytes::new()));
+            let mut failed = Box::pin(file.chunk(2, length, Bytes::new()));
+            let mut also_failed = Box::pin(file.chunk(2, length, Bytes::new()));
+            for read in [
+                &mut first,
+                &mut second,
+                &mut shifted,
+                &mut short,
+                &mut failed,
+                &mut also_failed,
+            ] {
+                assert!(read.as_mut().poll(&mut cx).is_pending());
+            }
+            assert_eq!(file.pending.lock().unwrap().len(), 4);
+            drop(leader);
+            release.send(())?;
+            blocker.await??;
+            let (a, b) = (first.await?, second.await?);
+            assert_eq!(a.as_ptr(), b.as_ptr());
+            assert!(a.iter().all(|&b| b == 4));
+            assert_eq!(shifted.await?[length - 1], 5);
+            assert_eq!(short.await?.len(), length - 1);
+            assert_eq!(
+                failed.await.unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+            assert_eq!(
+                also_failed.await.unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+            assert!(file.pending.lock().unwrap().is_empty());
+            Ok(())
+        })
+    }
+
     #[tokio::test]
     async fn ranges_stay_inside_each_packed_or_resident_file() -> Result<()> {
         let mut file = tempfile::tempfile()?;
@@ -760,8 +871,10 @@ mod tests {
         let mut buffer = [0; 128];
         let meta = write_asset(&root, &path, bytes.len() as u64, &mut buffer, &mut output)?;
         assert_eq!(
-            meta.configuration(),
-            StreamMetadata::read(&root, &path, &bytes)?.configuration()
+            serde_json::to_vec(&super::super::StreamDescription(&meta))?,
+            serde_json::to_vec(&super::super::StreamDescription(&StreamMetadata::read(
+                &root, &path, &bytes
+            )?))?
         );
         output.rewind()?;
         let mut copied = Vec::new();

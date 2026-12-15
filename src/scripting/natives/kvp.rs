@@ -767,8 +767,7 @@ pub(super) fn register(
         ("native_end_find_int", scalar_argument(lua, 0xb321_0203)?),
         ("make_string_getter", string_getter(lua)?),
     ])?;
-    let (set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush) = lua.load(
-        r#"
+    let (set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush) = crate::scripting::builtin::load!(lua, "Resource KVP natives", r#"
 local bindings = ...
 local set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush = bindings.set_string, bindings.set_string_no_sync, bindings.set_int, bindings.set_int_no_sync, bindings.set_float, bindings.set_float_no_sync, bindings.get_string, bindings.get_int, bindings.get_float, bindings.delete, bindings.delete_no_sync, bindings.start_find, bindings.find, bindings.end_find, bindings.flush
 local native_string = bindings.native_string
@@ -803,7 +802,7 @@ return wrap(set_string, "0000000021c7a35b", native_string, true),
     function(index) return find(bindings.native_find_int(index)) end,
     function(index) return end_find(bindings.native_end_find_int(index)) end,
     flush
-"#).set_name("Resource KVP natives").call::<(Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function)>(
+"#)?.call::<(Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function)>(
         bindings
     )?;
 

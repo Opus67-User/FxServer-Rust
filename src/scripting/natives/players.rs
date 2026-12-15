@@ -394,9 +394,7 @@ fn register_peer_statistics(lua: &Lua, globals: &Table, players: &Rc<Players>) -
             .and_then(|id| roster.sessions.as_ref()?.player_peer_statistics(id));
         Ok(statistics.map_or(Some(0), |statistics| statistics.value(index)))
     })?;
-    let wrapped = lua
-        .load(
-            r#"
+    let wrapped = crate::scripting::builtin::load!(lua, "GetPlayerPeerStatistics", r#"
 local lookup, str, scalar = ...
 local fail = error
 
@@ -411,9 +409,7 @@ return function(id, index)
     end
     return statistic
 end
-"#,
-        )
-        .set_name("GetPlayerPeerStatistics")
+"#)?
         .call::<Function>((
             lookup,
             string_argument(lua)?,
@@ -781,9 +777,10 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
             .find(|id| id.as_bytes().starts_with(c_string(&prefix)));
         Ok((identifier.cloned(), false))
     })?;
-    let by_type = lua
-        .load(
-            r#"
+    let by_type = crate::scripting::builtin::load!(
+        lua,
+        "GetPlayerIdentifierByType",
+        r#"
 local lookup, native_string, null_id, null_type = ...
 local fail = error
 return function(id, prefix)
@@ -794,15 +791,14 @@ return function(id, prefix)
     if missing_type then fail(null_type, 0) end
     return identifier
 end
-"#,
-        )
-        .set_name("GetPlayerIdentifierByType")
-        .call::<Function>((
-            by_type,
-            string_argument(lua)?,
-            null_argument_message(IDENTIFIER_BY_TYPE_HASH, 0),
-            null_argument_message(IDENTIFIER_BY_TYPE_HASH, 1),
-        ))?;
+"#
+    )?
+    .call::<Function>((
+        by_type,
+        string_argument(lua)?,
+        null_argument_message(IDENTIFIER_BY_TYPE_HASH, 0),
+        null_argument_message(IDENTIFIER_BY_TYPE_HASH, 1),
+    ))?;
     globals.raw_set("GetPlayerIdentifierByType", by_type)
 }
 

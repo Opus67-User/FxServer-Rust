@@ -121,6 +121,64 @@ impl Package {
     }
 }
 
+#[derive(Default)]
+struct Responses {
+    full: Option<CachedResponse>,
+    single: Option<CachedResponse>,
+}
+
+struct CachedResponse {
+    file_server: String,
+    onesync: bool,
+    filter: String,
+    body: Bytes,
+}
+
+pub(super) fn configuration_body(
+    file_server: &str,
+    filter: Option<&str>,
+    onesync: bool,
+    custom: &CustomResources,
+    mappings: &crate::config::FileServers,
+) -> Bytes {
+    let name = filter.unwrap_or_default();
+    let cacheable = name.len() <= 256 && !name.contains(';') && mappings.entries().next().is_none();
+    if cacheable {
+        let responses = custom.responses.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = if name.is_empty() {
+            &responses.full
+        } else {
+            &responses.single
+        };
+        if let Some(hit) = slot
+            && hit.filter == name
+            && hit.onesync == onesync
+            && hit.file_server == file_server
+        {
+            return hit.body.clone();
+        }
+    }
+    let document = configuration(file_server, filter, onesync, custom, mappings);
+    let mut body = serde_json::to_vec(&document).expect("serializable resource configuration");
+    body.extend_from_slice(b"\r\n");
+    let body = Bytes::from(body);
+    if cacheable && !document.resources.is_empty() && body.len() <= 8 * 1024 * 1024 {
+        let mut responses = custom.responses.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = if name.is_empty() {
+            &mut responses.full
+        } else {
+            &mut responses.single
+        };
+        *slot = Some(CachedResponse {
+            filter: name.to_owned(),
+            file_server: file_server.to_owned(),
+            onesync,
+            body: body.clone(),
+        });
+    }
+    body
+}
+
 pub(super) fn configuration(
     file_server: &str,
     filter: Option<&str>,

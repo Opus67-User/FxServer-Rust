@@ -150,6 +150,7 @@ pub(super) struct Host {
     active: bool,
     sent: Option<Instant>,
     next_tick: Instant,
+    deadline_cache: Option<std::rc::Rc<super::tick_queue::HostDeadline>>,
 }
 
 struct Reply {
@@ -214,6 +215,7 @@ impl Host {
             active: false,
             sent: None,
             next_tick: Instant::now(),
+            deadline_cache: None,
             child: command
                 .current_dir(
                     executable
@@ -312,6 +314,10 @@ impl Host {
         (!batch.is_empty()).then_some(batch)
     }
 
+    pub(super) fn attach(&mut self, cache: &std::rc::Rc<super::tick_queue::HostDeadline>) {
+        self.deadline_cache = Some(cache.clone());
+    }
+
     pub(super) fn enqueue(&mut self, batch: &str) -> bool {
         if self.incoming.len() + batch.len() + usize::from(!self.incoming.is_empty()) > 65536 {
             return false;
@@ -321,10 +327,17 @@ impl Host {
         }
         self.incoming.push_str(batch);
         if !self.active {
+            if let Some(cache) = &self.deadline_cache {
+                cache.invalidate();
+            }
             self.next_tick = Instant::now();
             self.active = true;
         }
         true
+    }
+
+    pub(super) fn sleeping(&self) -> bool {
+        !self.active && self.outgoing.is_empty()
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -334,6 +347,9 @@ impl Host {
     pub(super) fn tick(&mut self) -> Result<Option<String>> {
         if !self.active {
             return Ok(None);
+        }
+        if let Some(cache) = &self.deadline_cache {
+            cache.invalidate();
         }
         let mut result = None;
         if let Some(sent) = self.sent {

@@ -195,9 +195,7 @@ pub(super) fn register(
             Ok(false)
         },
     )?;
-    let named = lua.load(
-        "local raw, convert, ref = ...; return function(path, callback) return raw(convert(path), ref(callback)) end"
-    ).set_name("Resource scan native").call::<Function>((&raw, string_argument(lua)?, get_reference))?;
+    let named = crate::scripting::builtin::load!(lua, "Resource scan native", "local raw, convert, ref = ...; return function(path, callback) return raw(convert(path), ref(callback)) end")?.call::<Function>((&raw, string_argument(lua)?, get_reference))?;
     globals.raw_set("ScanResourceRoot", named)?;
     Ok(raw)
 }

@@ -15,6 +15,7 @@ use super::{InstructionBudget, MAX_INSTRUCTIONS, instruction_hook, instruction_t
 #[derive(Default)]
 struct Pending {
     registration: std::rc::Weak<super::tick_queue::Registration>,
+    batching: bool,
     last_sequence: i64,
     entries: HashMap<i64, Scheduled>,
     deadlines: BTreeSet<(Instant, i64, i64)>,
@@ -75,7 +76,9 @@ impl Pending {
     }
 
     fn publish(&self) {
-        if let Some(registration) = self.registration.upgrade() {
+        if !self.batching
+            && let Some(registration) = self.registration.upgrade()
+        {
             registration.schedule(self.deadline());
         }
     }
@@ -386,7 +389,10 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
         return false;
     }
     let due = pending.borrow().due(now);
-    let resumed = !due.is_empty();
+    if due.is_empty() {
+        return false;
+    }
+    let nested = std::mem::replace(&mut pending.borrow_mut().batching, true);
     for (_, id) in due {
         if budget.get() == 0 {
             break;
@@ -402,7 +408,10 @@ pub(super) fn tick(lua: &Lua, resource: &str, now: Instant) -> bool {
             );
         }
     }
-    resumed
+    let mut pending = pending.borrow_mut();
+    pending.batching = nested;
+    pending.publish();
+    true
 }
 
 fn resume(lua: &Lua, mut entry: Scheduled, now: Instant) -> mlua::Result<()> {

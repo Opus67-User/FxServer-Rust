@@ -15,12 +15,16 @@ fn node_timer_order_refresh_and_sleep() -> Result<()> {
         r#"
         let result = '';
         const sleeper = setTimeout(() => { throw Error('early wake'); }, 60000);
+        let ticks = 0;
+        const tick = setTick(() => {
+            if (++ticks === 2) clearTick(tick);
+        });
         const repeat = setInterval(() => {
             result += 'a';
             clearInterval(repeat);
             clearTimeout(canceled);
             setTimeout(() => {
-                if (result !== 'ab') throw Error('timer order ' + result);
+                if (ticks !== 2 || result !== 'ab') throw Error('timer order ' + result);
                 sleeper.refresh();
             }, 0);
         }, 0);
@@ -51,6 +55,7 @@ fn node_timer_order_refresh_and_sleep() -> Result<()> {
     );
     let node = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
     assert!(node.node.borrow().as_ref().unwrap().tick().is_none());
+    assert!(node.sleeping_host(Instant::now()));
     assert_eq!(runtime.names().collect::<Vec<_>>(), ["timers"]);
     Ok(())
 }

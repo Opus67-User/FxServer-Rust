@@ -322,12 +322,16 @@ impl ScriptRuntime {
         self.registry
             .resource_scans
             .deliver(&self.registry.references);
-        let resources = if profiling {
-            self.lifecycle.resources.borrow().clone()
+        let (resources, check_hosts) = if profiling {
+            (self.lifecycle.resources.borrow().clone(), false)
         } else {
-            self.lifecycle.ticks.borrow().ready(now)
+            let ticks = self.lifecycle.ticks.borrow();
+            (ticks.ready(now), ticks.has_hosts())
         };
         for resource in resources {
+            if check_hosts && resource.sleeping_host(now) {
+                continue;
+            }
             self.lifecycle.tick_resource(&resource, now, metrics);
         }
         if profiling
@@ -359,6 +363,33 @@ impl ScriptRuntime {
                 }
             }
         }
+    }
+}
+
+impl StartedResource {
+    fn sleeping_host(&self, now: Instant) -> bool {
+        if self
+            .status
+            .registration
+            .borrow()
+            .as_ref()
+            .is_none_or(|registration| registration.lua_ready(now))
+        {
+            return false;
+        }
+        let mut managed = self.managed.borrow_mut();
+        if let Some(host) = managed.as_mut()
+            && (!host.sleeping() || host.exited())
+        {
+            return false;
+        }
+        let mut node = self.node.borrow_mut();
+        if let Some(host) = node.as_mut()
+            && (!host.sleeping(Instant::now()) || host.exited())
+        {
+            return false;
+        }
+        true
     }
 }
 

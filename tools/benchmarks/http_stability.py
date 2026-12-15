@@ -8,6 +8,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext
+from dataclasses import replace
 from pathlib import Path
 
 import server_benchmark
@@ -133,8 +134,11 @@ def measure_downloads(binaries):
         return rows
 
 
-def measure_lua(binaries):
-    probes = {name: server_benchmark.PROBES[name] for name in ("simulation", "named", "hashed")}
+def measure_lua(binaries, native_iterations=None):
+    probes = {name: server_benchmark.PROBES[name] for name in ("arithmetic", "simulation", "named", "hashed")}
+    if native_iterations is not None:
+        for name in ("named", "hashed"):
+            probes[name] = replace(probes[name], iterations=native_iterations)
     rows = {p.stem: {name: [] for name in probes} for p in binaries}
     checksums = {}
     for i in range(12):
@@ -179,14 +183,17 @@ def main():
     group.add_argument("--established", action="store_true", help="Reuse warmed connections across trials")
     group.add_argument("--lua-control", action="store_true", help="Repeat short Lua probes in isolated processes")
     group.add_argument("--startup", action="store_true", help="Separate readiness, connection and request times")
+    parser.add_argument("--native-iterations", type=int, help="Override the named and hashed Lua batch size")
     args = parser.parse_args()
+    if args.native_iterations is not None and (not args.lua_control or args.native_iterations < 1):
+        parser.error("--native-iterations requires --lua-control and a positive batch size")
     binaries = [p.resolve(strict=True) for p in args.binaries]
     if len(set(p.stem for p in binaries)) != len(binaries) or not __debug__:
         parser.error("Use distinct executable names and run without -O")
     if args.startup:
         results = measure_startup(binaries)
     elif args.lua_control:
-        results = measure_lua(binaries)
+        results = measure_lua(binaries, args.native_iterations)
     elif args.downloads:
         results = measure_downloads(binaries)
     else:
