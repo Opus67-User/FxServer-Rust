@@ -1,12 +1,14 @@
 function installBuiltins(context) {
     const native = new Set([
         'timers/promises', 'diagnostics_channel', 'constants', 'punycode', 'dgram', 'dns', 'dns/promises', 'http', 'http2', 'https', 'net', 'tls',
-        'assert', 'assert/strict', 'async_hooks', 'buffer', 'crypto', 'events',
+        'assert', 'assert/strict', 'async_hooks', 'buffer', 'crypto', 'domain', 'events',
         'path', 'path/posix', 'path/win32', 'querystring', 'stream', 'stream/consumers',
         'stream/promises', 'stream/web', 'string_decoder', 'url', 'util', 'util/types', 'zlib'
     ]);
     const system = Object.freeze({ platform: process.platform, version: process.version,
         versions: {node: process.versions.node}, env: Object.freeze(Object.create(null)),
+        argv: [], hrtime: process.hrtime,
+        stdout: { fd: 1, isTTY: false, write: message => context.console.log(message) },
         stderr: { fd: 2, isTTY: false, write: message => context.console.error(message) },
         nextTick: process.nextTick, cwd: () => '.', pid: 0 });
     const builtin = context.require;
@@ -14,7 +16,7 @@ function installBuiltins(context) {
     const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = context;
     const local = new Map(Object.entries({
         process: system,
-        os: {platform: () => system.platform, EOL: require('node:os').EOL},
+        os: {platform: () => system.platform, release: require('node:os').release, EOL: require('node:os').EOL},
         tty: {isatty: () => false},
         fs: files, 'fs/promises': files.promises,
         timers: {promises: require('node:timers/promises'), setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate},
@@ -44,7 +46,7 @@ function installBuiltins(context) {
 
 function resourceFilesystem(resourceRoot) {
     const { fileURLToPath } = require('node:url');
-    const stripPrefix = value => value.replace(/^\\\\\?\\(?=[a-z]:\\)/i, '');
+    const stripPrefix = value => value.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, '');
     const root = path.resolve(stripPrefix(resourceRoot));
     function denied() {
         throw Object.assign(Error('Access outside resource permissions'), { code: 'ERR_ACCESS_DENIED' });

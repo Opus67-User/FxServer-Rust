@@ -1,4 +1,4 @@
-local dispatch, readBag, extraNatives, encodeBody = ...
+local dispatch, readBag, extraNatives, encodeBody, projectCallbacks = ...
 local decode, jsonEncode, unpack, null = json.decode, json.encode, table.unpack, json.null
 local options = {pretty = false, vectorarray = true, empty_table_as_array = true}
 local function encode(value)
@@ -127,46 +127,28 @@ local function callable(value)
     return type(meta) == "table" and type(rawget(meta, "__call")) == "function"
 end
 local function arguments(event, ...)
-    local values, refs = {}, {}
-    local function project(value, path)
-        if #path > 64 then error("Node value nesting limit exceeded") end
-        if callable(value) then
-            if #refs >= 512 then error("Lua callback limit exceeded") end
-            refs[#refs + 1] = {{unpack(path)}, remember(value)}
-            return null
-        end
-        if type(value) ~= "table" then return value end
-        local copy
-        for key, child in next, value do
-            path[#path + 1] = key
-            local replacement = project(child, path)
-            path[#path] = nil
-            if not rawequal(child, replacement) then
-                if not copy then
-                    copy = {}
-                    for k, v in next, value do copy[k] = v end
-                end
-                copy[key] = replacement
-            end
-        end
-        return copy or value
-    end
+    local values, methods = {}
     for i = 1, select("#", ...) do
         local value = select(i, ...)
         if event == "playerConnecting" and i == 3 and type(value) == "table" then
-            local methods = {}
+            methods = {}
             for name, fn in pairs(value) do
                 if callable(fn) then methods[name] = remember(fn) end
             end
-            refs[#refs + 1] = {i, methods}
             value = nil
-        else
-            value = project(value, {i})
         end
         if value == nil then value = null end
         values[i] = value
     end
-    return values, refs
+    local projected, refs = projectCallbacks(values, null)
+    for _, pair in ipairs(refs) do pair[2] = remember(pair[2]) end
+    if methods then refs[#refs + 1] = {3, methods} end
+    return projected, refs
+end
+local function encodeResult(ticket, value)
+    local values, refs = arguments(nil, value)
+    if ticket then return encode({{returned = ticket, ok = true}, values, refs}) end
+    return encode({values = values, refs = refs})
 end
 local pending, stopped = {}, false
 local nextExport, waitingExports = 0, 0
@@ -237,13 +219,14 @@ request = function(input)
             ok, result = pcall(invoke, resource, incoming(args[4]))
             if not ticket or stopped then return end
             waitingExports = waitingExports - 1
-            local encoded, reply = pcall(encode, {{returned = ticket, ok = ok}, result})
+            local encoded, reply
+            if ok then encoded, reply = pcall(encodeResult, ticket, result) end
             if not encoded then reply = encode({{returned = ticket, ok = false}}) end
             dispatch(reply, request)
         end)
         if not yielded then
             if not ok then error(result) end
-            return encode({value = result})
+            return encodeResult(nil, result)
         end
         nextExport = nextExport + 1
         waitingExports = waitingExports + 1
@@ -251,8 +234,7 @@ request = function(input)
         return encode({ticket = ticket})
     elseif op == "callback" then
         local fn = assert(callbacks[key], "Expired Lua callback")
-        local result = fn(incoming(value))
-        if result ~= nil then return encode(result) end
+        return encodeResult(nil, fn(incoming(value)))
     elseif op == "bag" then
         SetStateBagValue(key, value, bytes(args[4]), args[5], args[6])
     elseif op == "watch" then

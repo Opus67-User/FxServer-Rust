@@ -132,7 +132,7 @@ pub(crate) struct ConsoleInput {
 
 impl ConsoleInput {
     pub(crate) fn line(line: &str) -> impl Iterator<Item = Self> + '_ {
-        split_commands(line).into_iter().filter_map(Self::single)
+        split_commands(line).filter_map(Self::single)
     }
 
     pub(crate) fn single(raw: &str) -> Option<Self> {
@@ -532,17 +532,19 @@ fn load_file(
     );
     *bytes_remaining -= bytes.len() as u64;
     let mut commands = Vec::new();
-    for line in bytes.split(|byte| matches!(byte, b'\r' | b'\n')) {
-        let Ok(line) = std::str::from_utf8(line) else {
-            continue;
-        };
-        for command in split_commands(line) {
-            let tokens = tokenize(command);
-            if let Some((name, args)) = tokens.split_first() {
-                let args: Vec<_> = args.iter().map(String::as_str).collect();
-                if let Some(command) = parse_command(name, &args, Some(command)) {
-                    commands.push(command);
-                }
+    if std::str::from_utf8(&bytes).is_err() {
+        for line in bytes.split_mut(|byte| matches!(byte, b'\r' | b'\n')) {
+            if std::str::from_utf8(line).is_err() {
+                line.fill(b' ');
+            }
+        }
+    }
+    for command in split_commands(std::str::from_utf8(&bytes)?) {
+        let tokens = tokenize(command);
+        if let Some((name, args)) = tokens.split_first() {
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            if let Some(command) = parse_command(name, &args, Some(command)) {
+                commands.push(command);
             }
         }
         ensure!(

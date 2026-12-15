@@ -1,6 +1,88 @@
 use super::*;
 
 #[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_bundled_pool_uses_authorized_schema_without_exposing_credentials() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for name in ["oxmysql", "consumer", "denied"] {
+        std::fs::create_dir(root.join(name))?;
+        std::fs::write(
+            root.join(name).join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'main.js'",
+        )?;
+    }
+    std::fs::write(
+        root.join("oxmysql/main.js"),
+        r#"
+        function require_promise() { return {}; }
+        for (const name of ['query', 'single', 'scalar', 'insert', 'update', 'prepare',
+                            'rawExecute', 'transaction', 'execute', 'fetch']) {
+            exports(name + '_async', (sql, values) => [{method: name, sql, id: values[0]}]);
+        }
+        exports('startTransaction', () => {});
+        exports('awaitConnection', () => {});
+        exports('isReady', () => true);
+        "#,
+    )?;
+    let consumer = r#"
+        const driver = {createPool: () => 'original'};
+        function require_promise() { return driver; }
+        const source = 'node_modules/mysql2/promise.js';
+        const url = GetConvar('mysql_connection_string', 'unavailable');
+        const options = {host:'127.0.0.1', database:'fixture', port:NaN};
+        let status = 'pending';
+        exports('status', () => status);
+        if (GetCurrentResourceName() === 'denied') {
+            if (url !== 'unavailable' || driver.createPool(options) !== 'original') throw Error('convar permission');
+        } else {
+            if (url !== 'mysql://127.0.0.1/fixture') throw Error('credentials exposed');
+            for (const override of [{user:'user'}, {port:3307}, {database:'other'}, {host:'localhost'}]) {
+                if (driver.createPool({...options, ...override}) !== 'original') throw Error('explicit connection');
+            }
+            const pool = driver.createPool(options);
+            (async () => {
+                const [[row]] = await pool.execute('SELECT ?', [42]);
+                const [[second]] = await pool.query('SELECT ?', [11]);
+                if (row.method !== 'rawExecute' || row.sql !== 'SELECT ?' || row.id !== 42
+                    || second.method !== 'query' || second.id !== 11) throw Error('wrong rows');
+                await pool.end();
+                await require('assert').rejects(pool.execute('SELECT 1'), /closed/);
+                status = 'verified';
+            })().catch(error => status = String(error));
+        }
+    "#;
+    for name in ["consumer", "denied"] {
+        std::fs::write(root.join(name).join("main.js"), consumer)?;
+    }
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.local_oxmysql = true;
+    config.database_url.0 = Some("mysql://fixture:test@127.0.0.1/fixture".into());
+    config.start_resources = vec!["oxmysql".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    crate::config::StartupState::write(&runtime.state)
+        .grant_convar_read("consumer", b"mysql_connection_string");
+    runtime.lifecycle.start_one("denied", 0)?;
+    runtime.lifecycle.start_one("consumer", 0)?;
+    let probe = Rc::clone(&runtime.lifecycle.resources.borrow()[2]);
+    let metrics = crate::metrics::Metrics::default();
+    for _ in 0..100 {
+        runtime.tick(&metrics);
+        let state = probe
+            .test_lua()
+            .load("return exports.consumer:status()")
+            .eval::<String>()?;
+        if state != "pending" {
+            assert_eq!(state, "verified");
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    anyhow::bail!("bundled query did not finish")
+}
+
+#[test]
 fn plain_assetpacks_start_but_protected_files_require_entitlement() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

@@ -3,6 +3,62 @@ use std::fs;
 use super::*;
 
 #[test]
+fn nested_cfg_keeps_multiline_json_as_one_convar_argument() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let items = "[\r\n  [\"cola\", 1, 1],\r\n  [\"money # // ;\", 1, 50]\r\n]";
+    let options = "{\n  \"items\": [\"x\", \"y\"]\n}";
+    fs::write(
+        root.path().join("server.cfg"),
+        "exec ox.cfg\nensure inventory",
+    )?;
+    fs::write(
+        root.path().join("ox.cfg"),
+        format!(
+            "# note; skip\nset inventory:loot {items}; setr options {options} // ; skip\rset after true"
+        ),
+    )?;
+    let mut config = ServerConfig::default();
+    configure(
+        &mut config,
+        &["+exec", "server.cfg"].map(OsString::from),
+        root.path(),
+    )?;
+    assert_eq!(config.convars["inventory:loot"], items);
+    assert_eq!(config.convars["options"], options);
+    assert_eq!(config.convars["after"], "true");
+    assert_eq!(config.startup_commands.len(), 4);
+    let state = StartupState::new(&config);
+    for action in &config.startup_commands {
+        action.apply(&state);
+    }
+    let state = StartupState::read(&state);
+    assert_eq!(state.text_convar("inventory:loot"), items);
+    assert_eq!(state.text_convar("options"), options);
+    Ok(())
+}
+
+#[test]
+fn malformed_cfg_lines_do_not_consume_following_commands() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("broken.cfg"),
+        b"set first [\nset second \"unfinished\nset invalid \xff; set skipped true\nensure [ox]\nset last ok",
+    )?;
+    let mut config = ServerConfig::default();
+    configure(
+        &mut config,
+        &["+exec", "broken.cfg"].map(OsString::from),
+        root.path(),
+    )?;
+    assert_eq!(config.convars["first"], "[");
+    assert_eq!(config.convars["second"], "unfinished");
+    assert_eq!(config.convars["last"], "ok");
+    assert!(!config.convars.contains_key("skipped"));
+    assert_eq!(config.startup_commands.len(), 4);
+    Ok(())
+}
+
+#[test]
 fn line_comments_end_command_splitting_without_changing_quoted_values() {
     for comment in [
         "# setup; visszaallitas: old",

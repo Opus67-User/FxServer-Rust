@@ -505,7 +505,18 @@ static int llex (LexState *ls, SemInfo *seminfo) {
       case '/': {
         next(ls);
         if (check_next1(ls, '/')) return TK_IDIV;  /* '//' */
-        else return check_next1(ls, '=') ? TK_DIVEQ : '/';
+        if (check_next1(ls, '=')) return TK_DIVEQ;
+        if (!check_next1(ls, '*')) return '/';
+        for (;;) {
+          int current = ls->current;
+          if (current == EOZ)
+            lexerror(ls, luaO_pushfstring(ls->L,
+                       "unfinished long comment (starting at line %d)",
+                       ls->linenumber), TK_EOS);
+          next(ls);
+          if (current == '*' && check_next1(ls, '/')) break;
+        }
+        break;
       }
       case '+': case '*': case '&': case '|': case '^': {
         int op = ls->current;
