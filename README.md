@@ -52,6 +52,25 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 [Results and reproduction steps](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust) · [Raw measurements](docs/observations/2026-12-14/preview15.json)
 
+## Resource startup and runtime performance
+
+On Windows, comparing main `2710455` with dev `500383d`, median time to the first status response fell from **347.87 to 292.53 ms** with 512 simple resources discovered and one started. Starting 128 Lua VMs took 560.55 → 533.10 ms. With 4,096 stream entries, configuration p95 fell from 0.640 to 0.449 ms. Eight concurrent downloads of the same file on established connections reduced process reads from 128 to 85 MiB and elapsed time from 122.60 to 113.11 ms. The Node timer test on `93b71f8` took 1,219.95 → 195.69 ms for 500 active ticks with 10,000 sleeping timers.
+
+Eight keep-alive workers delivered 6,831 → 6,924 requests/s with p95 of 2.247 → 2.241 ms. Batches of 10,000 named and hashed Lua calls took 15.697 → 14.930 ms and 18.166 → 18.203 ms respectively. All 13 paired Lua checksums matched.
+
+Results varied by workload. Fully dynamic discovery was 16.4% slower in five pairs and 2.0% slower in a 16-pair repeat. At 32 keep-alive workers throughput fell 1.9%. One worker opening fresh connections lost 15.0% throughput. With new connections four distinct downloads took 6.3% longer and eight identical ones took 3.9% longer. Dev includes two concurrent commits. See [all comparisons, raw samples and limitations](docs/runtime-paths.md).
+
+Build both revisions with `cargo build --release --locked` and copy the executables to `before.exe` and `after.exe` in a separate directory. From the candidate checkout run the following commands with the paths adjusted to that directory.
+
+```powershell
+python -B tools/benchmarks/startup_scaling.py start.json before.exe after.exe --suite startup --rounds 5
+python -B tools/benchmarks/rust_pair_benchmark.py pair.json before.exe after.exe
+python -B tools/benchmarks/http_stability.py lua.json after.exe before.exe --lua-control --lua-cases state registry kvp kvpmutation kvpscan named hashed simulation --native-iterations 10000
+python -B tools/benchmarks/runtime_paths.py paths.json before.exe after.exe --rounds 5 --cases pack largeconfig dynamic512 --batches 5
+python -B tools/benchmarks/runtime_paths.py warmpack.json after.exe before.exe --cases warmpack --rounds 40
+python -B tools/benchmarks/runtime_paths.py repeat.json after.exe before.exe --cases dynamic512 --rounds 16
+```
+
 ## Earlier Rust builds compared
 
 The [Windows packaging change](docs/benchmarks.md#windows-single-file-size) reduced the single EXE from **34.33 MB to 23.11 MB** (−32.7%) against `b5242120c`. Build both with `cargo xtask package` using the same bridge. Copy each package's `package/escrow-host.exe` to `before.exe` and `after.exe` respectively, then run `python -B tools/benchmarks/rust_pair_benchmark.py pair.json before.exe after.exe`.
