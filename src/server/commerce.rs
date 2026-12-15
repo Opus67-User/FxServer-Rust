@@ -201,6 +201,7 @@ mod tests {
                     Err(error) => return Err(error.into()),
                 }
             };
+            socket.set_nonblocking(false)?;
             socket.set_read_timeout(Some(Duration::from_secs(2)))?;
             let mut lines = BufReader::new(&socket).lines();
             assert_eq!(lines.next().unwrap()?, "GET /player/123/packages HTTP/1.1");
