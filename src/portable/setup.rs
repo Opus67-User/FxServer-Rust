@@ -8,7 +8,7 @@ use std::{
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const DICTIONARY: &str = "e3d8f77b3e90bb475910b74feaa6315db4a39b2bb13adfd4585c632d4c0dfdd6";
@@ -50,45 +50,184 @@ fn system(name: &str) -> Result<Command> {
     Ok(command)
 }
 
-fn download(url: &str, path: &Path) -> Result<()> {
-    ensure!(url.starts_with("https://"), "Setup downloads require HTTPS");
-    let mut request = Easy::new();
-    request.url(url)?;
-    request.timeout(Duration::from_secs(300))?;
-    request.follow_location(true)?;
-    request.max_redirections(10)?;
-    request.fail_on_error(true)?;
-    let result = unsafe {
-        curl_sys::curl_easy_setopt(
-            request.raw(),
-            curl_sys::CURLOPT_REDIR_PROTOCOLS,
-            std::ffi::c_long::from(curl_sys::CURLPROTO_HTTPS),
-        )
-    };
-    if result != curl_sys::CURLE_OK {
-        return Err(curl::Error::new(result).into());
+fn phase<T>(name: &str, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    let start = Instant::now();
+    setup_status(&format!("[..] {name}"));
+    let result = action();
+    let state = if result.is_ok() { "OK" } else { "FAIL" };
+    setup_status(&format!(
+        "[{state}] {name}  {:.2}s",
+        start.elapsed().as_secs_f64()
+    ));
+    result
+}
+
+#[derive(Default)]
+struct Headers {
+    status: u16,
+    etag: Option<String>,
+    range: Option<String>,
+    length: Option<u64>,
+}
+
+impl Headers {
+    fn line(&mut self, line: &[u8]) {
+        let Ok(line) = std::str::from_utf8(line) else {
+            return;
+        };
+        if line.starts_with("HTTP/") {
+            *self = Self::default();
+            self.status = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_default();
+        } else if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("etag")
+                && value.starts_with('"')
+                && value.ends_with('"')
+                && value.bytes().all(|b| b.is_ascii_graphic())
+            {
+                self.etag = Some(value.to_owned());
+            } else if name.eq_ignore_ascii_case("content-range") {
+                self.range = Some(value.to_owned());
+            } else if name.eq_ignore_ascii_case("content-length") {
+                self.length = value.parse().ok();
+            }
+        }
     }
 
-    let mut retries = 0;
-    loop {
-        let mut file = fs::File::create(path)?;
-        let mut write_error = None;
-        let result = {
-            let mut transfer = request.transfer();
-            transfer.write_function(|bytes| match file.write_all(bytes) {
-                Ok(()) => Ok(bytes.len()),
-                Err(error) => {
-                    write_error = Some(error);
-                    Ok(0)
-                }
-            })?;
-            transfer.perform()
+    fn resumed_length(&self, offset: u64, validator: &str) -> Option<u64> {
+        if self.status != 206 || self.etag.as_deref() != Some(validator) {
+            return None;
+        }
+        let (span, total) = self
+            .range
+            .as_ref()?
+            .strip_prefix("bytes ")?
+            .split_once('/')?;
+        let total: u64 = total.parse().ok()?;
+        (total > offset && span == format!("{offset}-{}", total - 1)).then_some(total)
+    }
+}
+
+fn download(url: &str, path: &Path) -> Result<()> {
+    ensure!(url.starts_with("https://"), "Setup downloads require HTTPS");
+    let name = match url {
+        ARCHIVE_URL => "Cfx runtime",
+        WMIC_URL => "WMIC",
+        _ if url.ends_with("node.exe") => "Node.js",
+        _ if url.ends_with(".h") => "OneSync dictionary",
+        _ => "Base resources",
+    };
+    phase(&format!("Download {name}"), || transfer(url, path, name))
+}
+
+fn transfer(url: &str, path: &Path, name: &str) -> Result<()> {
+    let mut resume: Option<(u64, String)> = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            setup_status(&format!("[..] {name} retry {}/2", attempt));
+            std::thread::sleep(Duration::from_secs(attempt));
+        }
+        let mut request = Easy::new();
+        request.url(url)?;
+        #[cfg(test)]
+        if url.starts_with("http://127.0.0.1:") {
+            request.proxy("")?;
+        }
+        request.timeout(Duration::from_secs(300))?;
+        request.connect_timeout(Duration::from_secs(15))?;
+        request.follow_location(true)?;
+        request.max_redirections(10)?;
+        request.fail_on_error(true)?;
+        let result = unsafe {
+            curl_sys::curl_easy_setopt(
+                request.raw(),
+                curl_sys::CURLOPT_REDIR_PROTOCOLS,
+                std::ffi::c_long::from(curl_sys::CURLPROTO_HTTPS),
+            )
         };
-        if let Some(error) = write_error {
-            return Err(error).with_context(|| format!("Cannot write {}", path.display()));
+        if result != curl_sys::CURLE_OK {
+            return Err(curl::Error::new(result).into());
+        }
+        let offset = resume.as_ref().map_or(0, |r| r.0);
+        if let Some((_, tag)) = &resume {
+            request.range(&format!("{offset}-"))?;
+            let mut list = curl::easy::List::new();
+            list.append(&format!("If-Range: {tag}"))?;
+            request.http_headers(list)?;
+        }
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(offset == 0)
+            .open(path)?;
+        file.seek(std::io::SeekFrom::Start(offset))?;
+        let headers = std::cell::RefCell::new(Headers::default());
+        let mut written = 0u64;
+        let mut error = None;
+        let started = Instant::now();
+        let mut last = started;
+        let mut invalid = false;
+        let result = {
+            let mut t = request.transfer();
+            t.header_function(|line| {
+                headers.borrow_mut().line(line);
+                true
+            })?;
+            t.write_function(|bytes| {
+                let h = headers.borrow();
+                let total = if let Some((_, tag)) = &resume {
+                    let Some(total) = h.resumed_length(offset, tag) else {
+                        invalid = true;
+                        return Ok(0);
+                    };
+                    Some(total)
+                } else if h.status == 200 {
+                    h.length
+                } else {
+                    return Ok(0);
+                };
+                if let Err(e) = file.write_all(bytes) {
+                    error = Some(e);
+                    return Ok(0);
+                }
+                written += bytes.len() as u64;
+                if last.elapsed() >= Duration::from_secs(1) {
+                    let done = offset + written;
+                    let percent = total
+                        .filter(|n| *n > 0)
+                        .map(|n| format!("{:.0}%  ", 100.0 * done as f64 / n as f64))
+                        .unwrap_or_default();
+                    setup_status(&format!(
+                        "[>>] {name}  {percent}{:.1} MiB  {:.1} MiB/s",
+                        done as f64 / 1048576.,
+                        written as f64 / 1048576. / started.elapsed().as_secs_f64()
+                    ));
+                    last = Instant::now();
+                }
+                Ok(bytes.len())
+            })?;
+            t.perform()
+        };
+        if let Some(e) = error {
+            return Err(e.into());
         }
         let status = request.response_code()?;
-        let transient = matches!(status, 408 | 429 | 500 | 502..=504)
+        let h = headers.into_inner();
+        if result.is_ok() && status == 200 && offset == 0 {
+            return Ok(());
+        }
+        if let Some((_, tag)) = &resume
+            && result.is_ok()
+            && h.resumed_length(offset, tag) == Some(offset + written)
+        {
+            return Ok(());
+        }
+        let transient = invalid
+            || matches!(status, 408 | 416 | 429 | 500 | 502..=504)
             || result.as_ref().is_err_and(|e| {
                 e.is_operation_timedout()
                     || e.is_couldnt_connect()
@@ -96,31 +235,52 @@ fn download(url: &str, path: &Path) -> Result<()> {
                     || e.is_partial_file()
                     || e.is_recv_error()
             });
-        if retries == 2 || !transient {
-            result.with_context(|| format!("Download failed for {url}"))?;
-            ensure!(status == 200, "Download failed for {url} (HTTP {status})");
-            return Ok(());
+        if !transient || attempt == 2 {
+            result.with_context(|| format!("{name} transfer failed"))?;
+            anyhow::bail!("{name} download failed (HTTP {status})")
         }
-        retries += 1;
-        std::thread::sleep(Duration::from_secs(retries));
+        resume = if !invalid && written > 0 {
+            h.etag.map(|tag| (offset + written, tag))
+        } else {
+            None
+        };
     }
+    unreachable!()
 }
 
 fn unpack_runtime(target: &Path) -> Result<()> {
-    let archive = tempfile::NamedTempFile::new()?.into_temp_path();
+    let parent = target.parent().context("Missing runtime parent")?;
+    let cache = parent.join(".fxserver-runtime.7z");
+    if let Ok(mut file) = fs::File::open(&cache)
+        && phase("Verify cached runtime", || file_digest(&mut file))
+            .is_ok_and(|hash| hash == ARCHIVE_HASH)
+    {
+        return extract_verified(file, target);
+    }
+    let archive = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
     download(ARCHIVE_URL, &archive)?;
-    extract_runtime(&archive, ARCHIVE_HASH, target)
+    extract_runtime(&archive, ARCHIVE_HASH, target)?;
+    if archive.persist(&cache).is_err() {
+        setup_status("Runtime installed without a cached archive");
+    }
+    Ok(())
 }
 
 fn extract_runtime(archive: &Path, hash: &str, target: &Path) -> Result<()> {
     let mut file = fs::File::open(archive)?;
     ensure!(
-        file_digest(&mut file)? == hash,
+        phase("Verify Cfx runtime", || file_digest(&mut file))? == hash,
         "server.7z SHA-256 mismatch"
     );
+    extract_verified(file, target)
+}
+
+fn extract_verified(mut file: fs::File, target: &Path) -> Result<()> {
     file.rewind()?;
-    sevenz_rust2::decompress(file, target)
-        .with_context(|| format!("Cannot extract server.7z into {}", target.display()))
+    phase("Extract Cfx runtime", || {
+        sevenz_rust2::decompress(file, target)
+            .with_context(|| format!("Cannot extract server.7z into {}", target.display()))
+    })
 }
 
 fn unpack_zip(url: &str, hash: &str, target: &Path) -> Result<()> {
@@ -313,6 +473,7 @@ fn node_runtime(root: &Path) -> Result<()> {
             );
         }
         file.persist_noclobber(&node)?;
+        return Ok(());
     }
     ensure!(
         digest(&node)? == NODE_HASH,
@@ -705,7 +866,7 @@ fn dashboard_base(root: &Path, runtime: &Path) -> Result<()> {
     if runtime.try_exists()? {
         return runtime_dependencies(root);
     }
-    setup_status("Installing txAdmin and OneSync. This may take a minute...");
+    setup_status("Installing txAdmin and OneSync");
     std::thread::scope(|scope| {
         let archive = scope.spawn(|| -> Result<()> {
             let stage = tempfile::tempdir_in(root)?;
@@ -790,6 +951,8 @@ fn dashboard_command(
 pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool) -> Result<()> {
     ensure!(port > 0, "Invalid txAdmin port");
     let mode = network_setup(root, port, false)?;
+    let started = Instant::now();
+    setup_status("FXSERVER-RUST  |  txAdmin setup");
     let runtime = root.join("txRuntime");
     dashboard_base(root, &runtime)?;
     ensure!(
@@ -800,15 +963,20 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
         digest(&runtime.join("txAdmin.exe"))? == HOST_HASH,
         "Unexpected txAdmin host executable"
     );
-    dashboard_resources(&runtime).context("Failed to prepare dashboard resources")?;
-    install_host(binary, &runtime, "FXServer.exe")?;
+    phase("Dashboard resources", || dashboard_resources(&runtime))?;
+    phase("Game host", || {
+        install_host(binary, &runtime, "FXServer.exe")
+    })?;
     #[cfg(not(fxserver_bundle))]
     if use_cfx && let Err(error) = prepare_wmic() {
         crate::console::info!(
             "WMIC setup did not complete. Starting txAdmin with limited process statistics. {error:#}"
         );
     }
-    setup_status("Starting txAdmin...");
+    setup_status(&format!(
+        "[OK] Setup complete in {:.2}s  |  Starting txAdmin...",
+        started.elapsed().as_secs_f64()
+    ));
     let status = dashboard_command(root, &runtime, port, use_cfx, mode)
         .status()
         .context("Failed to start txAdmin")?;
@@ -817,18 +985,97 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
 }
 
 fn runtime_dependencies(root: &Path) -> Result<()> {
-    dictionary(root).context("Failed to prepare the OneSync dictionary")?;
-    node_runtime(root).context("Failed to prepare the portable Node runtime")
+    std::thread::scope(|scope| {
+        let dict = scope.spawn(|| phase("OneSync dictionary", || dictionary(root)));
+        let node = phase("Node.js runtime", || node_runtime(root));
+        dict.join()
+            .map_err(|_| anyhow::anyhow!("Dictionary installer stopped"))??;
+        node
+    })
 }
 
 pub(crate) fn base(root: &Path) -> Result<()> {
+    let started = Instant::now();
+    setup_status("FXSERVER-RUST  |  Standalone setup");
     runtime_dependencies(root)?;
-    resources(root).context("Failed to install base resources")
+    phase("Base resources", || resources(root))?;
+    setup_status(&format!(
+        "[OK] Setup complete in {:.2}s",
+        started.elapsed().as_secs_f64()
+    ));
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_partial_transfers_without_splicing_different_versions() -> Result<()> {
+        use std::{io::BufRead, net::TcpListener};
+        for accept in [true, false] {
+            let server = TcpListener::bind("127.0.0.1:0")?;
+            server.set_nonblocking(true)?;
+            let url = format!("http://{}/fixture", server.local_addr()?);
+            let worker = std::thread::spawn(move || -> Result<()> {
+                let started = Instant::now();
+                for i in 0..=if accept { 1 } else { 2 } {
+                    let mut stream = loop {
+                        match server.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    && started.elapsed() < Duration::from_secs(12) =>
+                            {
+                                std::thread::sleep(Duration::from_millis(5))
+                            }
+                            Err(e) => return Err(e.into()),
+                        }
+                    };
+                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    let headers = std::io::BufReader::new(&stream)
+                        .lines()
+                        .map_while(|line| line.ok().filter(|s| !s.is_empty()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .to_lowercase();
+                    assert_eq!(headers.contains("range: bytes=3-"), i == 1);
+                    assert_eq!(headers.contains("if-range: \"test\""), i == 1);
+                    let response = match i {
+                        0 => "200 OK\r\nETag: \"test\"\r\nContent-Length: 6\r\n\r\nabc",
+                        1 if accept => {
+                            "206 Partial Content\r\nETag: \"test\"\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\n\r\ndef"
+                        }
+                        _ => "200 OK\r\nETag: \"changed\"\r\nContent-Length: 6\r\n\r\n123456",
+                    };
+                    write!(stream, "HTTP/1.1 {response}")?;
+                }
+                Ok(())
+            });
+            let file = tempfile::NamedTempFile::new()?;
+            transfer(&url, file.path(), "test")?;
+            worker.join().unwrap()?;
+            assert_eq!(
+                fs::read(file.path())?,
+                if accept { b"abcdef" } else { b"123456" }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resume_requires_exact_offset_and_strong_validator() {
+        let mut h = Headers::default();
+        for line in ["HTTP/2 206", "ETag: \"v1\"", "Content-Range: bytes 4-9/10"] {
+            h.line(line.as_bytes());
+        }
+        assert_eq!(h.resumed_length(4, "\"v1\""), Some(10));
+        assert_eq!(h.resumed_length(3, "\"v1\""), None);
+        assert_eq!(h.resumed_length(4, "\"v2\""), None);
+        h.line(b"HTTP/2 206");
+        h.line(b"ETag: W/\"v1\"");
+        assert!(h.etag.is_none());
+    }
 
     #[test]
     fn setup_rejects_non_https_downloads_before_writing() -> Result<()> {
