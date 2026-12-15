@@ -112,6 +112,9 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
     let directory = tempfile::tempdir()?;
     let resource = directory.path().join("buffers");
     std::fs::create_dir_all(resource.join("node_modules/codec"))?;
+    let outside = directory.path().join("outside.txt");
+    std::fs::write(&outside, "outside")?;
+    std::fs::hard_link(outside, resource.join("link.txt"))?;
     std::fs::write(
         resource.join("fxmanifest.lua"),
         "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.js'",
@@ -172,16 +175,18 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         dns.setDefaultResultOrder('ipv4first');
         assert.equal(dns.getDefaultResultOrder(), 'ipv4first');
         assert.equal(require('node:dns/promises'), dns.promises);
-        let resolved, denied, literal;
-        dns.lookup('localhost', (err, address) => { if (!err) resolved = address; });
-        dns.lookup('example.invalid', err => { denied = err.code; });
+        let resolved, literal;
+        dns.lookup('127.0.0.1', (err, address) => { if (!err) resolved = address; });
         dns.promises.lookup('::1').then(result => { literal = result.family; });
         const fs = require('node:fs');
         assert.equal(fs, require('fs'));
         assert.throws(() => fs.readFileSync('../secret'), {code: 'ERR_ACCESS_DENIED'});
-        assert.throws(() => require('net').connect(), {code: 'ERR_ACCESS_DENIED'});
+        assert.equal(typeof require('net').connect, 'function');
         assert.equal(require('node:fs/promises'), fs.promises);
         const dir = require('node:path').join(GetResourcePath(GetCurrentResourceName()), 'node_modules');
+        assert.throws(() => fs.readFileSync(0), {code: 'ERR_ACCESS_DENIED'});
+        assert.throws(() => fs.writeFileSync(require('path').join(dir, '..', '..', 'other.txt'), 'x'), {code: 'ERR_ACCESS_DENIED'});
+        assert.throws(() => fs.readFileSync(require('path').join(dir, '..', 'link.txt')), {code: 'ERR_ACCESS_DENIED'});
         const files = fs.readdirSync(dir, {withFileTypes: true});
         assert.equal(files[0].name, 'codec');
         assert(files[0].isDirectory());
@@ -189,7 +194,6 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         assert.throws(() => fs.readdirSync('C:/'));
         on('onResourceStart', () => {
             assert.equal(resolved, '127.0.0.1');
-            assert.equal(denied, 'ERR_ACCESS_DENIED');
             assert.equal(literal, 6);
         });
         "#,
@@ -267,7 +271,7 @@ fn node_resource_exports() -> Result<()> {
             Some(path) => std::fs::read_to_string(path)?,
             None => r#"
                 if (Object.keys(process.env).length || process.binding || process.getBuiltinModule) throw Error('process access');
-                for (const operation of [require('fs').readFileSync, require('net').connect]) {
+                for (const operation of [() => require('fs').readFileSync('../secret'), () => require('fs').writeFileSync('../other', 'x')]) {
                     try { operation(); throw Error('access'); }
                     catch (error) { if (error.code !== 'ERR_ACCESS_DENIED') throw error; }
                 }

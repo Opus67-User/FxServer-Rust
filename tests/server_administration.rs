@@ -1690,6 +1690,74 @@ fn drives_replicated_convar_comparison_peer() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let probe = root.join("resources/probe");
+    let other = root.join("resources/other");
+    fs::create_dir_all(&probe)?;
+    fs::create_dir_all(&other)?;
+    fs::write(root.join("data.txt"), "server")?;
+    fs::write(other.join("data.txt"), "other")?;
+    fs::write(probe.join("data.txt"), "resource")?;
+    fs::write(probe.join("test.js"), include_str!("fixtures/node_io.js"))?;
+    fs::write(
+        probe.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nnode_version '22'\nserver_script 'test.js'",
+    )?;
+    let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
+    fs::write(
+        root.join("server.toml"),
+        format!("bind = '127.0.0.1:0'\nnode_executable = {node}\nstart_resources = ['probe']\n"),
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let expected = [
+        "cwd|false",
+        "abs|resource",
+        "rel|ERR_ACCESS_DENIED",
+        "mount|ERR_ACCESS_DENIED",
+        "write|00ff",
+        "dir|true",
+        "relwrite|ERR_ACCESS_DENIED",
+        "other|ERR_ACCESS_DENIED",
+        "js|true",
+        "missing|ENOENT",
+        "stat|8",
+        "fetch|function",
+        "exists|ERR_ACCESS_DENIED",
+        "fd|resource",
+        "denied-result|ERR_ACCESS_DENIED",
+        "denied-cb|sent",
+        "realpath|probe",
+        "net|function",
+        "http|hello",
+        "promises|4",
+        "stream|41004243",
+        "dns|127.0.0.1",
+        "udp|pong",
+        "cb|4",
+        "tcp|ping",
+        "fetch-result|ok",
+    ];
+    let log = server.wait_for_count(root, "PROBE|", expected.len() + 1)?;
+    for item in expected {
+        ensure!(
+            log.lines()
+                .any(|line| line.ends_with(&format!("PROBE|{item}"))),
+            "{item} missing in {log}"
+        );
+    }
+    ensure!(log.find("PROBE|denied-result") < log.find("PROBE|denied-cb"));
+    server.send("quit")?;
+    ensure!(server.exit()?.success());
+    assert_eq!(fs::read(probe.join("renamed.bin"))?, b"A\0BC");
+    assert!(!root.join("relative.txt").exists());
+    assert!(!probe.join("relative.txt").exists());
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires NODE_EXECUTABLE and SCREENCAPTURE_RESOURCE pointing to the extracted server bundle"]
 fn screencapture_upload_reaches_lua_through_the_server_bundle() -> Result<()> {
     check_capture_upload("screencapture", "game/dist/server.js", false)?;
