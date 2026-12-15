@@ -651,6 +651,22 @@ fn panel_assets(runtime: &Path, destination: &Path, installing: bool) -> Result<
     Ok(())
 }
 
+fn upgrade_monitor_server(path: &Path, backup: &Path, data: &[u8]) -> Result<()> {
+    let original = fs::read(path)?;
+    ensure!(
+        hex(&Sha256::digest(
+            std::str::from_utf8(&original)?.replace("\r\n", "\n")
+        )) == "1f8a1a0f4d53f2b9509446154f2905c2ea024e9002d0ec6650c17a72e68f6e95",
+        "Unexpected dashboard resource server.lua"
+    );
+    let mut staged =
+        tempfile::NamedTempFile::new_in(path.parent().context("Missing monitor directory")?)?;
+    staged.write_all(data)?;
+    install(backup, &original)?;
+    staged.persist(path)?;
+    Ok(())
+}
+
 pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
     const MENU: &[&str] = &[
         "resource/cl_playerlist.lua",
@@ -824,22 +840,28 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
             include_bytes!("../../tools/portable/dashboard-monitor.lua").as_slice(),
         ),
         (
-            "server.lua",
-            include_bytes!("../../tools/portable/monitor/server.lua").as_slice(),
-        ),
-        (
             "menu.lua",
             include_bytes!("../../tools/portable/monitor/menu.lua").as_slice(),
+        ),
+        (
+            "server.lua",
+            include_bytes!("../../tools/portable/monitor/server.lua").as_slice(),
         ),
     ] {
         if existing && !upgrade {
             let hash = script_hash(name)?;
-            ensure!(
-                hash == hex(&Sha256::digest(
-                    std::str::from_utf8(data)?.replace("\r\n", "\n")
-                )),
-                "Unexpected dashboard resource {name}"
-            );
+            if hash
+                != hex(&Sha256::digest(
+                    std::str::from_utf8(data)?.replace("\r\n", "\n"),
+                ))
+            {
+                let path = monitor.join(name);
+                ensure!(
+                    name == "server.lua" && path.canonicalize()? == path,
+                    "Unexpected dashboard resource {name}"
+                );
+                upgrade_monitor_server(&path, &runtime.join("monitor-before-beta4.lua"), data)?;
+            }
         } else {
             install(&stage.path().join("monitor").join(name), data)?;
         }
@@ -1108,6 +1130,18 @@ pub(crate) fn base(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_upgrade_preserves_custom_scripts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("server.lua");
+        let backup = directory.path().join("backup.lua");
+        fs::write(&path, b"custom")?;
+        assert!(upgrade_monitor_server(&path, &backup, b"updated").is_err());
+        assert_eq!(fs::read(path)?, b"custom");
+        assert!(!backup.exists());
+        Ok(())
+    }
 
     fn interrupted_server(
         replies: Vec<&'static str>,
