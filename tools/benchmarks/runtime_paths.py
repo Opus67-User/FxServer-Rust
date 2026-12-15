@@ -91,6 +91,50 @@ def assets(binary, root, names, hashes, case, batches):
         return row
 
 
+def warm_pack(binaries, root, rounds):
+    names, hashes = fixture(root, "pack")
+    servers = {}
+    rows = {b.stem: [] for b in binaries}
+    with ExitStack() as stack, ThreadPoolExecutor(8) as pool:
+        for binary in binaries:
+            proc, conn, _, _ = stack.enter_context(running(binary, root, names, "pack"))
+            reply = request(
+                conn, "POST", "/client", "method=initConnect&name=Perf&guid=42&protocol=12&gameName=gta5"
+            )
+            headers = {"X-CitizenFX-Token": json.loads(reply)["token"]}
+            clients = []
+            for _ in range(8):
+                client = http.client.HTTPConnection("127.0.0.1", conn.port, timeout=30)
+                stack.callback(client.close)
+                request(client, "GET", "/info.json")
+                clients.append((client, client.sock))
+            servers[binary] = proc, headers, clients
+        for i in range(rounds + 1):
+            for binary in binaries if i % 2 == 0 else binaries[::-1]:
+                proc, headers, clients = servers[binary]
+                row = {}
+                for count in (1, 4, 8):
+                    files = sorted(hashes)[:4] if count == 4 else [min(hashes)] * count
+                    initial = reads(proc)
+                    cpu = process_cycles(proc.pid)
+                    start = time.perf_counter()
+                    jobs = [
+                        pool.submit(request, client, "GET", "/files/probe000/" + name, None, headers)
+                        for (client, _), name in zip(clients, files)
+                    ]
+                    bodies = [job.result() for job in jobs]
+                    row[f"ms_{count}"] = (time.perf_counter() - start) * 1000
+                    row[f"mcycles_{count}"] = (process_cycles(proc.pid) - cpu) / 1e6
+                    row[f"read_mib_{count}"] = (reads(proc) - initial) / 1048576
+                    assert all(sock and client.sock is sock for client, sock in clients)
+                    for body, name in zip(bodies, files):
+                        assert hashlib.sha1(body).hexdigest() == hashes[name]
+                    del bodies, jobs, body
+                if i:
+                    rows[binary.stem].append(row)
+    return rows
+
+
 def host_fixture(root, count, managed, busy):
     names = [f"probe{i:03}" for i in range(count + 1)]
     for i, name in enumerate(names):
@@ -325,6 +369,7 @@ def main():
         "restart",
         "distributed",
         "dynamic512",
+        "warmpack",
     ]
     parser.add_argument("--cases", nargs="+", choices=cases, default=cases[:4] + cases[7:9])
     args = parser.parse_args()
@@ -343,6 +388,10 @@ def main():
         host_case = case.startswith(("hosts", "idle", "managed"))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            if case == "warmpack":
+                results[case] = warm_pack(bins, root, args.rounds)
+                args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+                continue
             if case in ("config", "pack"):
                 names, hashes = fixture(root, case)
             elif case == "largeconfig":
