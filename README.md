@@ -56,6 +56,12 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 ## Resource startup and runtime performance
 
+### ESX with a large clothing pack
+
+On a Windows ESX profile with 74 advertised resources and 50,335 clothing stream entries, the server and three Node workers used **362.96 → 284.41 MiB** of summed working sets four seconds after readiness. Private resident memory fell from 255.89 to 177.40 MiB. Warm startup took 1,298 → 1,197 ms. The local status endpoint handled 14,345 → 15,427 requests/s at p95 0.184 → 0.116 ms. Ten clothing archive downloads took 25.509 → 25.266 ms. The OS may keep mapped pages resident after downloads. These idle, loopback results exclude txAdmin, MariaDB and connected players.
+
+For reproduction, build bb58644 and this change with `cargo build --release --locked` and save them as `before.exe` and `after.exe` in `$out`. Follow the [ESX profile and download procedure](docs/benchmarks.md#large-clothing-resources-on-windows) with the same assets and warm cache. Run the independent controls with `python -B tools/benchmarks/rust_pair_benchmark.py "$out/pair.json" "$out/before.exe" "$out/after.exe"`. Named and hashed Lua batches took 0.535 → 0.533 ms and 0.677 → 0.674 ms. All Lua checksums matched. Single-client fresh TCP throughput fell from 185 to 176 requests/s and KVP mutation rose from 8.400 to 8.678 ms. Timings varied across runs.
+
 ### Script memory after startup
 
 Five alternating Windows release pairs with 80 Lua resources and five Node workers reduced the **sum of working sets from 334.89 to 250.19 MiB** and unique resident memory from 190.21 to 127.85 MiB. The sample was taken two seconds after readiness without players or txAdmin. A separate three-pair test with loadscreen and screencapture reduced the working-set sum from 132.93 to 117.91 MiB. See [measurements and limitations](docs/benchmarks.md#script-memory-after-startup).

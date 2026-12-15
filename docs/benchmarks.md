@@ -2,6 +2,34 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Large clothing resources on Windows
+
+Compare release build bb58644 with the revision introducing file-backed archives. Use a disposable loopback copy of the same ESX installation, including the original manifests and asset bytes. The local dataset is private. Exact reproduction requires those assets. The ten clothing resources contained 50,416 source files totaling 18,657,123,198 bytes. They advertised 50,335 stream entries. A separate local MariaDB 13.1 instance was populated from resource schemas. No production database, dashboard, registration key, player or external traffic was involved.
+
+Use the [ESX setup](esx-startup.md#reproduction) with Node 26.14.0, OneSync on, six slots, system chat and the local ESX core, standalone, addon and clothing groups. Start chat, oxmysql, esx_lib and es_extended first, then the four groups in that order. The status route reported 74 resources. Build the stream packs and allow migrations to finish before timing. The initial baseline pack build took about 128 seconds and is excluded from all warm results. Both runs can log canceled Lua threads at shutdown. These messages occurred after the quit command.
+
+Measure five alternating pairs with fresh server processes using the same warmed disk cache and disposable schema. Time launch to the UDP ready line. Four seconds later sample the parent and its three Node children with psutil on Windows. Sum working sets, unique resident bytes and private committed bytes separately. Check /info.json and time 500 sequential /dynamic.json requests on one warm HTTP connection, checking that clients stays zero. Report medians of per-launch values. The sums exclude MariaDB. Working sets can double-count shared pages. The separate USS measure excludes shared resident pages.
+
+| Warm ESX profile | bb58644 | Reused mappings |
+| --- | ---: | ---: |
+| Sum of working sets | 362.96 MiB | 284.41 MiB |
+| Unique resident memory | 255.89 MiB | 177.40 MiB |
+| Private committed bytes | 285.81 MiB | 206.42 MiB |
+| Rust process working set | 207.98 MiB | 130.34 MiB |
+| Ready | 1,298 ms | 1,197 ms |
+| HTTP requests/s | 14,345 | 15,427 |
+| HTTP p95 | 0.184 ms | 0.116 ms |
+
+An unsigned synthetic initConnect request did not receive an admission token on the full profile. The post-transfer measurement therefore used the ten clothing resources alone. Three alternating pairs sampled the Rust process before the configuration request and two seconds after six passes of the same downloads. Working sets rose from 106.28 to 108.18 MiB on the baseline and from 63.12 to 103.36 MiB on the candidate. Post-transfer USS was 94.21 vs 50.96 MiB, and private commit was 102.27 vs 57.95 MiB. A process monitor that includes file-backed pages can show a much smaller reduction after players download assets. Paging under system memory pressure, cold storage latency and live player traffic were not tested.
+
+For the transfer comparison, start just the ten clothing resources in the same directory on a loopback port. Use the initConnect and getConfiguration requests from [the stream benchmark](../tools/benchmarks/stream_pack_benchmark.py). Compare resource descriptions sorted by JSON key, then fetch all ten resource.rpf files (40,755,200 bytes) and the first three stream names per resource in sorted order (18,218,669 bytes in total). Verify each response against its advertised SHA-1 outside the timed interval. Run one warmup and 15 timed passes per group in six alternating pairs. All 12 configurations matched. The medians of the per-launch transfer medians were 25.509 → 25.266 ms for archives and 23.764 → 20.625 ms for streams. Small timing changes are within run-to-run variation.
+
+The server stores archives of at least 1 MiB in an anonymous temporary file and maps it read-only once. The sole writable handle belongs to the constructor. The file is never reopened, resized or written after mapping. Bytes owns the mapping, so outstanding transfers retain an immutable snapshot across resource stop and restart. Mapping or temporary storage failure falls back to the existing heap buffer. The original size limit still applies. Pages accessed by downloads may become resident, and the OS can reclaim clean file-backed pages. Temporary storage and the filesystem cache still cost space. The change does not reduce the bytes sent to players.
+
+Stream packs share relative paths and transfer entries directly into the filename index when there are no registered streams or saved index to reconcile. The first path in sorted order still wins for duplicate names. A first experiment using chunked file reads and a second mapping each download separately both reduced idle memory but slowed archive delivery in longer runs. The selected implementation reuses the same view across requests.
+
+The paired Lua and HTTP control used the same release builds with the standard synthetic fixtures. All 13 Lua checksums matched. Eight keep-alive workers measured 16,601 → 16,874 requests/s with p95 0.963 → 0.981 ms. Single-worker fresh TCP measured 185 → 176 requests/s with p95 15.972 → 15.863 ms. Named and hashed native batches took 0.535 → 0.533 and 0.677 → 0.674 ms. KVP mutation slowed from 8.400 to 8.678 ms and simulation from 0.841 to 0.848 ms. These independent controls do not establish that the package changes affected unrelated runtime paths.
+
 ## Script memory after startup
 
 The Windows release comparison used the parent revision 8c7e9ec and the change introducing [node_memory.py](../tools/benchmarks/node_memory.py). Five pairs alternated launch order. Each fresh loopback server started five separate Node 26.14.0 workers and 80 Lua resources. Two workers loaded a table of 120,000 strings each. Each Lua script created 2,000 temporary strings. Two seconds after the UDP readiness line, the benchmark sampled the Rust process and all five workers using psutil 7.2.2. It checked the table tails during startup and exercised commands in every worker and the last Lua resource after sampling.
