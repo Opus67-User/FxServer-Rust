@@ -561,6 +561,9 @@ fn unpack_string(value: &[u8]) -> mlua::Result<&[u8]> {
 }
 
 fn decode_native_float(value: &[u8]) -> mlua::Result<f32> {
+    if let [0xca, a, b, c, d] = value {
+        return Ok(normalize_float(f32::from_be_bytes([*a, *b, *c, *d])));
+    }
     let value = rmp_serde::from_slice::<f32>(value)
         .or_else(|_| rmp_serde::from_slice::<i64>(value).map(|value| value as f32))
         .or_else(|_| rmp_serde::from_slice::<u64>(value).map(|value| value as f32))
@@ -569,6 +572,9 @@ fn decode_native_float(value: &[u8]) -> mlua::Result<f32> {
 }
 
 fn decode_native_int(value: &[u8]) -> mlua::Result<i32> {
+    if let [number @ (0x00..=0x7f | 0xe0..=0xff)] = value {
+        return Ok(i32::from(*number as i8));
+    }
     if let Ok(value) = rmp_serde::from_slice::<i32>(value) {
         return Ok(value);
     }

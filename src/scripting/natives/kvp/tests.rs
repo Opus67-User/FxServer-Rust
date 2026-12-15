@@ -5,6 +5,33 @@ use anyhow::Result;
 use super::*;
 
 #[test]
+fn compact_numbers_match_messagepack_and_keep_fallbacks() -> Result<()> {
+    for number in -33_i32..=128 {
+        let packed = rmp_serde::to_vec(&number)?;
+        assert_eq!(decode_native_int(&packed)?, number);
+        assert_eq!(decode_native_float(&packed)?, number as f32);
+    }
+    for value in [
+        -0.0,
+        1.25,
+        -0.5,
+        f32::MIN_POSITIVE,
+        f32::from_bits(1),
+        f32::MAX,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ] {
+        let packed = rmp_serde::to_vec(&value)?;
+        let expected = normalize_float(rmp_serde::from_slice::<f32>(&packed)?);
+        assert_eq!(decode_native_float(&packed)?.to_bits(), expected.to_bits());
+    }
+    assert!(decode_native_int(&[0xd0]).is_err());
+    assert!(decode_native_float(&[0xca, 0, 0, 0]).is_err());
+    Ok(())
+}
+
+#[test]
 fn cache_retains_hot_keys_during_a_scan_and_replaces_overwritten_entries() {
     let mut cache = ReadCache {
         key: b"hot".to_vec(),
