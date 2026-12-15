@@ -134,10 +134,11 @@ def measure_downloads(binaries):
         return rows
 
 
-def measure_lua(binaries, native_iterations=None):
-    probes = {name: server_benchmark.PROBES[name] for name in ("arithmetic", "simulation", "named", "hashed")}
+def measure_lua(binaries, native_iterations=None, cases=None):
+    cases = cases or ("arithmetic", "simulation", "named", "hashed")
+    probes = {name: server_benchmark.PROBES[name] for name in cases}
     if native_iterations is not None:
-        for name in ("named", "hashed"):
+        for name in probes.keys() & {"named", "hashed"}:
             probes[name] = replace(probes[name], iterations=native_iterations)
     rows = {p.stem: {name: [] for name in probes} for p in binaries}
     checksums = {}
@@ -184,7 +185,11 @@ def main():
     group.add_argument("--lua-control", action="store_true", help="Repeat short Lua probes in isolated processes")
     group.add_argument("--startup", action="store_true", help="Separate readiness, connection and request times")
     parser.add_argument("--native-iterations", type=int, help="Override the named and hashed Lua batch size")
+    parser.add_argument("--lua-cases", nargs="+", choices=server_benchmark.PROBES,
+                        help="Run selected Lua workloads in isolated processes")
     args = parser.parse_args()
+    if args.lua_cases and not args.lua_control:
+        parser.error("--lua-cases requires --lua-control")
     if args.native_iterations is not None and (not args.lua_control or args.native_iterations < 1):
         parser.error("--native-iterations requires --lua-control and a positive batch size")
     binaries = [p.resolve(strict=True) for p in args.binaries]
@@ -193,7 +198,7 @@ def main():
     if args.startup:
         results = measure_startup(binaries)
     elif args.lua_control:
-        results = measure_lua(binaries, args.native_iterations)
+        results = measure_lua(binaries, args.native_iterations, args.lua_cases)
     elif args.downloads:
         results = measure_downloads(binaries)
     else:
