@@ -1,0 +1,469 @@
+use super::*;
+
+fn packed_bits(fields: &[(usize, u64)]) -> Vec<u8> {
+    let bits = fields.iter().flat_map(|&(width, value)| {
+        (0..width)
+            .rev()
+            .map(move |shift| (value >> shift) as u8 & 1)
+    });
+    let mut bytes = vec![
+        0;
+        fields
+            .iter()
+            .map(|(width, _)| width)
+            .sum::<usize>()
+            .div_ceil(8)
+    ];
+    for (position, bit) in bits.enumerate() {
+        bytes[position / 8] |= bit << (7 - position % 8);
+    }
+    bytes
+}
+
+fn route(p: &mut PlayerPeer, name: &str, mut fields: Vec<(usize, u64)>) -> Result<()> {
+    fields.push((3, 7));
+    let mut b = rage_hash(name).to_le_bytes().to_vec();
+    b.extend(lz4_flex::block::compress(&packed_bits(&fields)));
+    let mut pkt = rage_hash("msgRoute").to_le_bytes().to_vec();
+    pkt.extend([255, 255]);
+    pkt.extend((b.len() as u16).to_le_bytes());
+    pkt.extend(b);
+    let packet = if name == "netclones" && fields[0].1 == 2 {
+        Packet::unreliable(pkt)
+    } else {
+        Packet::reliable(pkt)
+    };
+    p.host.peer_mut(p.peer).send(1, &packet)?;
+    Ok(())
+}
+
+fn movement(p: &mut PlayerPeer, object_id: u64, i: usize, g: usize, k: u64) -> Result<()> {
+    let group = i / g;
+    let x = (i % g * 15) as u64 % 2800 + 100 + (k * 22 % 1100);
+    let tree = vec![
+        (3, 1),
+        (3, 0),
+        (1, 1),
+        (16, 26),
+        (10, 412 + (group % 12) as u64 * 19),
+        (10, 412 + (group / 12) as u64 * 19),
+        (6, 25),
+        (1, 1),
+        (16, 37),
+        (1, 0),
+        (12, x),
+        (12, 1200),
+        (12, 900),
+        (2, 0),
+    ];
+    let len = tree.iter().map(|(w, _)| *w).sum::<usize>();
+    let mut fields = vec![
+        (3, 2),
+        (16, 14),
+        (16, object_id),
+        (12, len.div_ceil(8) as u64),
+    ];
+    fields.extend(tree);
+    fields.push(((8 - len % 8) % 8, 0));
+    route(p, "netclones", fields)
+}
+
+fn shoot(p: &mut PlayerPeer, other: u16, k: u16) -> Result<()> {
+    let mut b = rage_hash("msgNetGameEventV2").to_le_bytes().to_vec();
+    b.push(1);
+    b.extend(other.to_le_bytes());
+    b.extend(rage_hash("WEAPON_DAMAGE_EVENT").to_le_bytes());
+    b.extend(k.to_le_bytes());
+    b.extend([0, 192]);
+    b.extend([0; 16]);
+    p.host.peer_mut(p.peer).send(1, &Packet::reliable(b))?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Stats {
+    latencies: Vec<u64>,
+    acks: u64,
+    updates: u64,
+    game: u64,
+    bytes: u64,
+    sequence_errors: u64,
+}
+
+struct Bot {
+    p: PlayerPeer,
+    object_id: u64,
+    sequence: u64,
+    partner: u16,
+    expected_damage: u16,
+    k: u64,
+    offset: u64,
+    changed: bool,
+    last: Option<f64>,
+}
+
+fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
+    let p = &mut bot.p;
+    while let Some(ev) = p.host.service()?.map(rusty_enet::Event::no_ref) {
+        let packet = match ev {
+            EventNoRef::Receive { packet, .. } => packet,
+            EventNoRef::Disconnect { .. } => anyhow::bail!("disconnect {}", p.id),
+            _ => continue,
+        };
+        let b = packet.data();
+        stats.bytes += b.len() as u64;
+        let kind = u32::from_le_bytes(b[..4].try_into()?);
+        if kind == rage_hash("msgObjectIds") && bot.object_id == 0 {
+            bot.object_id = u16::from_le_bytes(b[6..8].try_into()?) as u64 + 1;
+        }
+        if kind == rage_hash("msgPackedAcks") {
+            stats.acks += 1;
+        }
+        if kind == rage_hash("msgNetGameEventV2") {
+            ensure!(b[4..6] == bot.partner.to_le_bytes(), "wrong damage source");
+            ensure!(b[6..10] == rage_hash("WEAPON_DAMAGE_EVENT").to_le_bytes());
+            ensure!(
+                b[10..12] == bot.expected_damage.to_le_bytes(),
+                "damage sequence mismatch for {}",
+                p.id
+            );
+            bot.expected_damage += 20;
+            stats.game += 1;
+        }
+        if kind == rage_hash("msgNetEvent") && b.get(8..17) == Some(b"load:out\0") {
+            let (sequence, t, x): (u64, u64, f64) = rmp_serde::from_slice(&b[17..])?;
+            if sequence != bot.sequence {
+                stats.sequence_errors += 1;
+            }
+            bot.sequence = sequence + 1;
+            if bot.last.is_some_and(|last| last != x) {
+                bot.changed = true;
+            }
+            bot.last = Some(x);
+            stats
+                .latencies
+                .push((start.elapsed().as_micros() as u64).saturating_sub(t));
+        }
+        if kind == rage_hash("msgPackedClones") {
+            let header = u64::from_le_bytes(b[4..12].try_into()?);
+            let bits = lz4_flex::block::decompress(&b[12..], 16384)?;
+            let mut pos = 0;
+            let mut read = |n: usize| {
+                let mut x = 0u64;
+                for i in pos..pos + n {
+                    x = x << 1 | ((bits[i / 8] >> (7 - i % 8)) & 1) as u64;
+                }
+                pos += n;
+                x
+            };
+            let mut acks = Vec::new();
+            loop {
+                match read(3) {
+                    v @ (1 | 2) => {
+                        let object_id = read(16);
+                        read(16);
+                        if v == 1 {
+                            read(36);
+                        }
+                        let uniqifier = read(16);
+                        if v == 1 {
+                            acks.extend([(3, 1), (16, object_id), (16, uniqifier)])
+                        } else {
+                            stats.updates += 1;
+                        }
+                        read(96);
+                        let size = read(12);
+                        read(8 * size as usize);
+                    }
+                    3 => {
+                        read(33);
+                    }
+                    5 => {
+                        read(64);
+                    }
+                    _ => break,
+                }
+            }
+            if !acks.is_empty() {
+                route(p, "netacks", acks)?;
+            }
+            if header & 1 == 1 {
+                let mut msg = rage_hash("gameStateAck").to_le_bytes().to_vec();
+                msg.extend((header >> 8).to_le_bytes());
+                msg.extend([0, 0]);
+                p.host.peer_mut(p.peer).send(1, &Packet::unreliable(msg))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn usage(pid: u32) -> (u64, u64) {
+    let s = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let f: Vec<_> = s.split_whitespace().collect();
+    (
+        f[13].parse::<u64>().unwrap() + f[14].parse::<u64>().unwrap(),
+        f[23].parse::<u64>().unwrap() / 256,
+    )
+}
+
+#[test]
+#[ignore = "Linux release load test with a pinned OneSync dictionary"]
+fn active_onesync_load() -> Result<()> {
+    let setting = |name, default| -> Result<usize> {
+        match std::env::var(name) {
+            Ok(value) => Ok(value.parse()?),
+            Err(std::env::VarError::NotPresent) => Ok(default),
+            Err(error) => Err(error.into()),
+        }
+    };
+    let n = setting("LOAD_PLAYERS", 1000)?;
+    let g = setting("LOAD_GROUP", 16)?;
+    let secs = setting("LOAD_SECONDS", 60)? as u64;
+    ensure!(
+        (2..=2048).contains(&n)
+            && n.is_multiple_of(2)
+            && g >= 2
+            && g.is_multiple_of(2)
+            && (2..=3000).contains(&secs)
+    );
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let resource = root.join("resources/load");
+    fs::create_dir_all(&resource)?;
+    fs::write(resource.join("load.lua"), include_str!("load/load.lua"))?;
+    fs::write(
+        resource.join("fxmanifest.lua"),
+        include_str!("load/fxmanifest.lua"),
+    )?;
+    fs::copy(
+        std::env::var("FX_ONESYNC_DICTIONARY")?,
+        root.join("dictionary.bin"),
+    )?;
+    fs::write(
+        root.join("server.toml"),
+        format!(
+            "bind='127.0.0.1:0'\nlocal_game=true\nlocal_builtin_resources=false\nlocal_onesync=true\nlocal_onesync_extended_ids=true\nlocal_onesync_big=true\nonesync_dictionary='dictionary.bin'\nmax_clients={n}\nstart_resources=['load']\n"
+        ),
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let addr = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    ensure!(addr.ip().is_loopback());
+    let pid = server.child.id();
+    println!("START {n} group={g} seconds={secs} pid={pid}");
+    let endpoint = format!("0100007F:{:04X}", addr.port());
+    let drops = || {
+        fs::read_to_string("/proc/net/udp")
+            .unwrap()
+            .lines()
+            .find(|line| line.split_whitespace().nth(1) == Some(endpoint.as_str()))
+            .and_then(|l| l.split_whitespace().last()?.parse::<i64>().ok())
+            .unwrap_or(-1)
+    };
+    let mut bots: Vec<Bot> = Vec::new();
+    let mut stats = Stats::default();
+    let setup = Instant::now();
+    for i in 0..n {
+        let p = PlayerPeer::connect(addr, addr, 770000 + i as u64)
+            .with_context(|| format!("join {}", i + 1))?;
+        bots.push(Bot {
+            p,
+            object_id: 0,
+            k: 0,
+            sequence: 0,
+            partner: 0,
+            expected_damage: ((i ^ 1) % 20) as u16,
+            offset: (i * 50000 / n) as u64,
+            changed: false,
+            last: None,
+        });
+        if i % 4 == 0 {
+            for bot in &mut bots {
+                service(bot, &mut stats, setup)?;
+            }
+        }
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for i in 0..n {
+        let bot = &mut bots[i];
+        while bot.object_id == 0 {
+            service(bot, &mut stats, setup)?;
+            ensure!(setup.elapsed().as_secs() < 90);
+        }
+        ensure!(ids.insert(bot.p.id));
+        route(
+            &mut bot.p,
+            "netclones",
+            vec![
+                (3, 1),
+                (16, 14),
+                (16, bot.object_id),
+                (32, 0),
+                (4, 11),
+                (12, 5),
+                (16, 5),
+                (5, 25),
+                (14, 0),
+                (5, 0),
+            ],
+        )?;
+        movement(&mut bot.p, bot.object_id, i, g, 0)?;
+        bot.p.host.flush();
+        if i % 8 == 7 {
+            if std::env::var_os("FAST_SPAWN").is_some() {
+                thread::sleep(Duration::from_millis(2));
+            } else {
+                let until = Instant::now() + Duration::from_millis(60);
+                while Instant::now() < until {
+                    for b in &mut bots {
+                        service(b, &mut stats, setup)?;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+    let warm = Instant::now();
+    while warm.elapsed().as_secs() < 3 {
+        for bot in &mut bots {
+            service(bot, &mut stats, setup)?;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    println!(
+        "READY {} in {:.2}s acks={} sync={}",
+        ids.len(),
+        setup.elapsed().as_secs_f64(),
+        stats.acks,
+        stats.updates
+    );
+    for [left, right] in bots.as_chunks_mut::<2>().0 {
+        left.partner = right.p.id;
+        right.partner = left.p.id;
+    }
+    stats = Stats::default();
+    let mut sent = 0;
+    let mut scripts = 0;
+    let mut shots = 0;
+    let mut worst = 0;
+    let mut cycles = 0;
+    let cpu = usage(pid).0;
+    let driver_start = usage(std::process::id()).0;
+    let start = Instant::now();
+    let mut sample = 0;
+    while sent < n as u64 * secs * 20 {
+        ensure!(
+            start.elapsed().as_secs() < secs + 1,
+            "driver missed send deadline"
+        );
+        if start.elapsed().as_secs() >= sample {
+            sample += 1;
+            println!(
+                "t={:.2} sent={sent} acks={} replies={}/{} forwarded={}/{} server_ticks={} driver_ticks={} socket_drops={}",
+                start.elapsed().as_secs_f64(),
+                stats.acks,
+                stats.latencies.len(),
+                scripts,
+                stats.game,
+                shots,
+                usage(pid).0 - cpu,
+                usage(std::process::id()).0 - driver_start,
+                drops()
+            );
+        }
+        cycles += 1;
+        for (i, bot) in bots.iter_mut().enumerate() {
+            service(bot, &mut stats, start).with_context(|| {
+                format!(
+                    "t={:.3} socket_drops={} sent={sent} acks={} replies={}/{} forwarded={}/{}",
+                    start.elapsed().as_secs_f64(),
+                    drops(),
+                    stats.acks,
+                    stats.latencies.len(),
+                    scripts,
+                    stats.game,
+                    shots
+                )
+            })?;
+            let now = start.elapsed().as_micros() as u64;
+            let due = bot.k * 50000 + bot.offset;
+            if now >= due && bot.k < secs * 20 {
+                worst = worst.max(now - due);
+                let k = bot.k;
+                movement(&mut bot.p, bot.object_id, i, g, k + 1)?;
+                sent += 1;
+                if k % 20 == (i % 20) as u64 {
+                    shoot(&mut bot.p, bot.partner, k as u16)?;
+                    shots += 1;
+                }
+                if k % 10 == (i % 10) as u64 {
+                    bot.p.send_event("load:input", (k / 10, now))?;
+                    scripts += 1;
+                }
+                bot.p.host.flush();
+                bot.k += 1;
+            }
+        }
+        thread::sleep(Duration::from_micros(350));
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    let (end, rss) = usage(pid);
+    let driver = usage(std::process::id()).0 - driver_start;
+    let live = stats.latencies.len();
+    let delta = end - cpu;
+    let drain = Instant::now();
+    while drain.elapsed().as_secs() < 2 {
+        for bot in &mut bots {
+            service(bot, &mut stats, start)?;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    println!("end socket_drops={}", drops());
+    stats.latencies.sort_unstable();
+    let pct = |x: usize| {
+        stats
+            .latencies
+            .get(stats.latencies.len() * x / 100)
+            .copied()
+            .unwrap_or_default() as f64
+            / 1000.
+    };
+    let count = info(addr, "/dynamic.json", "")?;
+    println!(
+        "RESULT n={n} g={g} secs={elapsed:.3} connected={} moves={sent} acks={} updates={} scripts={scripts} live={live} replies={} gaps={} shots={shots} forwarded={} moving={} p50={:.1} p95={:.1} p99={:.1} worst_send_ms={} cycles={cycles} cpu={:.1} driver={:.1} rss={rss} MBps={:.2}",
+        count["clients"],
+        stats.acks,
+        stats.updates,
+        stats.latencies.len(),
+        stats.sequence_errors,
+        stats.game,
+        bots.iter().filter(|b| b.changed).count(),
+        pct(50),
+        pct(95),
+        pct(99),
+        worst / 1000,
+        delta as f64 / elapsed,
+        driver as f64 / elapsed,
+        stats.bytes as f64 / elapsed / 1e6
+    );
+    server.send("quit load")?;
+    ensure!(server.exit()?.success());
+    println!(
+        "{}",
+        fs::read_to_string(root.join("server.log"))?
+            .lines()
+            .rfind(|l| l.contains("TOTAL"))
+            .unwrap_or("missing")
+    );
+    ensure!(count["clients"] == n);
+    ensure!(
+        bots.iter().all(|b| b.changed
+            && b.sequence == secs * 2
+            && u64::from(b.expected_damage / 20) == secs)
+    );
+    ensure!(stats.latencies.len() == scripts && stats.sequence_errors == 0);
+    ensure!(stats.game == shots);
+    ensure!(stats.updates > 0 && stats.acks * 100 >= sent * 99);
+    Ok(())
+}

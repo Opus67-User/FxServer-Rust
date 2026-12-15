@@ -4,8 +4,6 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 ## Server and scripting
 
-- [ ] Fix UDP receive drops, full `TriggerClientEvent` queues and disconnects under active OneSync load. On `def4e07`, events went missing at 288 simulated players or at 256 in groups of 64. Disconnects started at 352. Profile packet processing and replication with both clustered and spread-out players.
-- [ ] Verify 1,000 active ENet peers for at least 60 seconds with 20 movement updates, two Lua event round trips and one damage event per player per second. Check for zero disconnects, missing replies or missing damage forwards. Record UDP drops, movement acknowledgements, CPU usage and p95/p99 latency.
 - [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Run vMenu.Enhanced and verify events, native calls and asynchronous tasks.
 - [ ] Verify persistent moderation, authenticated menus and scheduled shutdown in [txAdmin](docs/txadmin.md) with two signed players.
 - [ ] Test [Escrow](docs/asset-escrow.md) entitlement denial with a valid unentitled account and live player events in protected Lua. Verify Adhesive gameplay enforcement separately.

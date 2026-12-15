@@ -83,10 +83,13 @@ impl Replication {
             self.players.get_mut(&net_id)?.client_frame = Some(frame);
         }
 
-        let can_create = self
-            .players
-            .values()
-            .all(|player| player.pending_removals.len() < MAX_PENDING_REMOVALS);
+        let can_create = !records
+            .iter()
+            .any(|record| matches!(record, ClientClone::Create { .. }))
+            || self
+                .players
+                .values()
+                .all(|player| player.pending_removals.len() < MAX_PENDING_REMOVALS);
         for record in records {
             match record {
                 ClientClone::Timestamp(value) => {

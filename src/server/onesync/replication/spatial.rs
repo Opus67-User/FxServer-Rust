@@ -1,0 +1,135 @@
+use std::{cell::OnceCell, collections::BTreeMap};
+
+use super::super::population::sector_coordinate;
+use super::{
+    Entity, Player, Recipient, Replication, STREAM_IN_DISTANCE, ScriptWorld, StreamScope, UPDATE,
+};
+
+type Cell = (u8, u8);
+const SECTORS: u8 = 3;
+const _: () = assert!(STREAM_IN_DISTANCE < SECTORS as f32 * 150.0);
+
+struct FrameEntity {
+    position: Option<[f32; 3]>,
+    delta: OnceCell<(u32, Option<Vec<u8>>)>,
+}
+
+pub(in crate::server) struct SpatialIndex {
+    cells: BTreeMap<Cell, Vec<u16>>,
+    global: Vec<u16>,
+    slots: Vec<u16>,
+    entities: Vec<FrameEntity>,
+    radius_revision: u64,
+}
+
+fn cell([x, y, _]: [f32; 3]) -> Cell {
+    (
+        sector_coordinate(x) as u8 / SECTORS,
+        sector_coordinate(y) as u8 / SECTORS,
+    )
+}
+
+impl Replication {
+    pub(in crate::server::onesync) fn spatial_index(&self) -> Option<SpatialIndex> {
+        if !self.big || !self.settings.distance_culling || self.entities.len() < 128 {
+            return None;
+        }
+        let world = self.script_world.as_ref().map(ScriptWorld::read);
+        let mut index = SpatialIndex {
+            cells: BTreeMap::new(),
+            global: Vec::new(),
+            entities: Vec::with_capacity(self.entities.len()),
+            slots: vec![0; usize::from(*self.entities.last_key_value()?.0) + 1],
+            radius_revision: world.as_ref().map_or(0, |world| world.radius_revision),
+        };
+        for (&id, entity) in &self.entities {
+            let position = entity.position_3d();
+            index.slots[usize::from(id)] = index.entities.len() as u16;
+            index.entities.push(FrameEntity {
+                position,
+                delta: OnceCell::new(),
+            });
+            if let Some(pos) = position
+                && pos.iter().all(|n| n.is_finite())
+                && !world.as_ref().is_some_and(|w| w.custom_entity_radius(id))
+            {
+                index.cells.entry(cell(pos)).or_default().push(id);
+            } else {
+                index.global.push(id);
+            }
+        }
+        Some(index)
+    }
+}
+
+impl SpatialIndex {
+    fn entity(&self, id: u16) -> &FrameEntity {
+        &self.entities[usize::from(self.slots[usize::from(id)])]
+    }
+
+    pub(super) fn position(&self, id: u16) -> Option<[f32; 3]> {
+        self.entity(id).position
+    }
+
+    pub(super) fn delta(&self, id: u16, entity: &Entity, selected: u32) -> Option<Vec<u8>> {
+        let encode = || entity.tree.encode_nodes(UPDATE, false, selected);
+        let (mask, payload) = self.entity(id).delta.get_or_init(|| (selected, encode()));
+        if *mask == selected {
+            payload.clone()
+        } else {
+            encode()
+        }
+    }
+
+    pub(super) fn select(
+        &self,
+        scope: &StreamScope<'_>,
+        recipient: Recipient,
+        player: &Player,
+    ) -> Option<Vec<u16>> {
+        if scope.world.is_some_and(|world| {
+            world.radius_revision != self.radius_revision
+                || world.custom_player_radius(recipient.id)
+        }) {
+            return None;
+        }
+        let mut cells = Vec::with_capacity(18);
+        for focus in [recipient.focus, recipient.camera_position]
+            .into_iter()
+            .flatten()
+        {
+            if !focus.iter().all(|n| n.is_finite()) {
+                return None;
+            }
+            let (x, y) = cell(focus);
+            for i in x.saturating_sub(1)..=x + 1 {
+                for j in y.saturating_sub(1)..=y + 1 {
+                    cells.push((i, j));
+                }
+            }
+        }
+        if cells.is_empty() {
+            return None;
+        }
+        if let Some(population) = scope.population {
+            cells.extend(
+                population
+                    .owned_tiles(recipient.id, recipient.bucket)
+                    .map(|(x, y)| (x / SECTORS, y / SECTORS)),
+            );
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        let mut ids = self.global.clone();
+        ids.extend(player.visible.keys().copied());
+        ids.extend(player.owned.iter().copied());
+        for key in cells {
+            if let Some(objects) = self.cells.get(&key) {
+                ids.extend_from_slice(objects);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Some(ids)
+    }
+}

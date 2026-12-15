@@ -227,6 +227,18 @@ impl<'a> GameEvent<'a> {
         }
     }
 
+    pub(in crate::server) fn target_ids(&self) -> Vec<u16> {
+        let mut ids: Vec<_> = self
+            .targets
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     pub(super) fn targets(&self, player: u16) -> bool {
         self.targets.contains(&player.to_le_bytes())
     }
@@ -536,6 +548,7 @@ mod tests {
         wire.extend([1, 0, 0, 0b11000000]);
         wire.extend([0; 16]);
         let mut event = GameEvent::read(&wire, 16, 3889).unwrap();
+        assert_eq!(event.target_ids(), [4, 6, 7]);
         event.resolve_targets(|id| match id {
             4 => Some(60000),
             6 => Some(9000),

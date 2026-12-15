@@ -412,13 +412,23 @@ impl OneSync {
             .frame_with_population(player, now_millis, self.population.as_ref())
     }
 
+    pub(super) fn spatial_index(&self) -> Option<replication::SpatialIndex> {
+        self.replication.spatial_index()
+    }
+
     pub(super) fn frame_for_tick(
         &mut self,
         player: u16,
         now_millis: u64,
         occupied: &BTreeSet<u16>,
+        index: Option<&replication::SpatialIndex>,
     ) -> Option<Vec<Vec<u8>>> {
-        self.replication
-            .frame_for_tick(player, now_millis, self.population.as_ref(), occupied)
+        self.replication.frame_for_tick(
+            player,
+            now_millis,
+            self.population.as_ref(),
+            occupied,
+            index,
+        )
     }
 }

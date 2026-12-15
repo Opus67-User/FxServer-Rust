@@ -52,6 +52,7 @@ const TRANSPORT_TRACE: &str = "FXSERVER_RUST_LOG_TRANSPORT";
 const CLIENT_DROP_RESOURCE: &str = "__cfx_internal:client";
 const SERVICE_INTERVAL: Duration = Duration::from_millis(20);
 const SERVICE_BUDGET: usize = 64;
+const MAX_DATAGRAM_BATCH: usize = 256;
 
 impl Transport {
     pub(in crate::server) async fn run_many(
@@ -61,6 +62,18 @@ impl Transport {
         mut shutdown: watch::Receiver<Option<String>>,
         ready: impl FnOnce(),
     ) -> Result<()> {
+        for socket in &sockets {
+            let socket = socket2::SockRef::from(socket);
+            let target = usize::from(self.sessions.capacity())
+                .saturating_mul(4096)
+                .min(4 * 1024 * 1024);
+            if socket
+                .recv_buffer_size()
+                .is_ok_and(|current| current < target)
+            {
+                let _ = socket.set_recv_buffer_size(target);
+            }
+        }
         let sockets: Arc<[UdpSocket]> = sockets.into();
         let metrics = self
             .convars
@@ -108,13 +121,28 @@ impl Transport {
                 }
             }
             game.service()?;
+            let mut flush = false;
+            for _ in 0..SERVICE_BUDGET {
+                let Some(event) = game
+                    .script_events
+                    .as_mut()
+                    .and_then(|events| events.outgoing.try_recv().ok())
+                else {
+                    break;
+                };
+                game.send_server_event(event);
+                flush = true;
+            }
             if let Some(output) = self.command_output.as_mut() {
                 for _ in 0..SERVICE_BUDGET {
                     let Ok((player, text)) = output.try_recv() else {
                         break;
                     };
                     game.send_command_print(&player, &text);
+                    flush = true;
                 }
+            }
+            if flush {
                 game.host.flush();
             }
         }
@@ -280,9 +308,10 @@ impl GameHost {
     }
 
     fn service(&mut self) -> Result<()> {
-        self.host.socket_mut().receive_budget = SERVICE_BUDGET;
+        let batch = self.peers.len().clamp(SERVICE_BUDGET, MAX_DATAGRAM_BATCH);
+        self.host.socket_mut().receive_budget = batch;
         self.update_player_administration();
-        for _ in 0..SERVICE_BUDGET {
+        for _ in 0..batch {
             let Some(event) = self.host.service().context("ENet game transport failed")? else {
                 break;
             };

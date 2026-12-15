@@ -47,10 +47,11 @@ fn p2_profile_replication() {
     measure("scope_tick", 41, |step| {
         frames::WORLD_HOLD_NS.store(0, Relaxed);
         let occupied = sync.occupied_vehicles();
+        let index = sync.spatial_index();
         let mut bytes = 0;
         for id in 1..=96 {
             let frame = sync
-                .frame_for_tick(id, (step * 250) as u64, None, &occupied)
+                .frame_for_tick(id, (step * 250) as u64, None, &occupied, index.as_ref())
                 .unwrap_or_default();
             bytes += frame
                 .iter()

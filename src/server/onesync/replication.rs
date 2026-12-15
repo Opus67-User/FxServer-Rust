@@ -42,6 +42,8 @@ mod player_wanted;
 mod reports;
 mod schemas;
 mod scope;
+mod spatial;
+pub(super) use spatial::SpatialIndex;
 mod server_spawns;
 mod sync_tree;
 mod train_state;

@@ -22,7 +22,13 @@ impl Replication {
         now_millis: u64,
         population: Option<&Population>,
     ) -> Option<Vec<Vec<u8>>> {
-        self.frame_for_tick(net_id, now_millis, population, &self.occupied_vehicles())
+        self.frame_for_tick(
+            net_id,
+            now_millis,
+            population,
+            &self.occupied_vehicles(),
+            None,
+        )
     }
 
     pub(in crate::server::onesync) fn frame_for_tick(
@@ -31,6 +37,7 @@ impl Replication {
         now_millis: u64,
         population: Option<&Population>,
         occupied: &super::BTreeSet<u16>,
+        index: Option<&super::SpatialIndex>,
     ) -> Option<Vec<Vec<u8>>> {
         let world = self.script_world.as_ref().map(ScriptWorld::read);
         #[cfg(test)]
@@ -55,8 +62,20 @@ impl Replication {
             .retain(|_, pending| pending.expires >= frame);
         let mut candidates = Vec::new();
         let mut scope_events = Vec::new();
-        for (&object_id, entity) in &self.entities {
-            if player.entity_id.is_none() || player.has_pending_removal(object_id) {
+        let selected = index.and_then(|index| index.select(&scope, recipient, player));
+        let mut all = self.entities.iter();
+        let mut subset = selected
+            .as_ref()
+            .map(|ids| ids.iter().filter_map(|id| self.entities.get_key_value(id)));
+        let entities: &mut dyn Iterator<Item = _> = match &mut subset {
+            Some(iter) => iter,
+            None => &mut all,
+        };
+        for (&object_id, entity) in entities {
+            if player.entity_id.is_none() {
+                break;
+            }
+            if player.has_pending_removal(object_id) {
                 continue;
             }
             if entity.owner == net_id
@@ -87,7 +106,7 @@ impl Replication {
                 continue;
             }
             let position = if in_bucket {
-                entity.position_3d()
+                index.map_or_else(|| entity.position_3d(), |index| index.position(object_id))
             } else {
                 None
             };
@@ -236,7 +255,10 @@ impl Replication {
                         selected |= 1 << index;
                     }
                 }
-                entity.tree.encode_nodes(UPDATE, false, selected)
+                match index {
+                    Some(index) => index.delta(object_id, entity, selected),
+                    None => entity.tree.encode_nodes(UPDATE, false, selected),
+                }
             } else {
                 entity
                     .tree
