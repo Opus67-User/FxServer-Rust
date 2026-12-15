@@ -58,7 +58,8 @@ async function main() {
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename, timeout: 500 });
     }
-    run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
+    if (standard) context.gc = undefined;
+    else run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
     context.bridge = standard ? (input, logs) => bridge(input, logs, true) : bridge;
     context.pump = () => core || phone || (standard && process.getActiveResourcesInfo().length > 0);
     context.managed = core;
@@ -120,9 +121,9 @@ async function main() {
                         : name);
                 }
             };
-            const dns = createDns(address => call('ip', address));
-            const assert = createAssert();
-            const events = createEvents();
+            const dns = typeof createDns === 'function' && createDns(address => call('ip', address));
+            const assert = typeof createAssert === 'function' && createAssert();
+            const events = typeof createEvents === 'function' && createEvents();
             let streams;
             let httpHandler;
             let active = false;
@@ -708,8 +709,10 @@ async function main() {
                 return;
             }
         }
+        scripts.length = 0;
         if (core) await prepare();
         await new Promise(resolve => setImmediate(resolve));
+        if (standard) globalThis.gc();
         run('host.start()');
         for (;;) {
             await new Promise(resolve => setImmediate(resolve));

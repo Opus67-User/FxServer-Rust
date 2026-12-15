@@ -56,6 +56,19 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 ## Resource startup and runtime performance
 
+### Script memory after startup
+
+Five alternating Windows release pairs with 80 Lua resources and five Node workers reduced the **sum of working sets from 334.89 to 250.19 MiB** and unique resident memory from 190.21 to 127.85 MiB. The sample was taken two seconds after readiness without players or txAdmin. A separate three-pair test with loadscreen and screencapture reduced the working-set sum from 132.93 to 117.91 MiB. See [measurements and limitations](docs/benchmarks.md#script-memory-after-startup).
+
+The separate eight-client keep-alive test measured 14,575 → 16,378 requests/s and p95 0.878 → 0.873 ms. Single-client fresh connections fell from 182 to 138 requests/s. Named and hashed Lua batches rose from 0.546 to 0.577 ms and 0.647 to 0.666 ms. All Lua checksums matched. The controls varied between runs.
+
+Build 8c7e9ec and the revision introducing the memory benchmark with `cargo build --release --locked`. Save the binaries as `before.exe` and `after.exe` in `$out`. With Node 26.14.0 on PATH and Python psutil installed, run from the updated checkout.
+
+```powershell
+python -B tools/benchmarks/node_memory.py "$out/before.exe" "$out/after.exe" --rounds 5
+python -B tools/benchmarks/rust_pair_benchmark.py "$out/pair.json" "$out/before.exe" "$out/after.exe"
+```
+
 ### ESX Legacy 1.16.4
 
 On Windows, comparing `c897117` with `6d467a9`, five unprofiled pairs reduced median first ESX initialization from **2442 to 2356 ms** and restart from **2304 to 2256 ms**. First-start Rust CPU through ESX initialization fell from 2146 to 2066 million cycles. Peak Rust working set fell from 44.68 to 41.61 MiB and the separate Node peak from 66.50 to 59.63 MiB. The tests started fresh schemas and repeated each launch with persisted state. They did not time txAdmin installation or a real player joining.

@@ -538,6 +538,9 @@ fn start_resource(
             }
         }
     }
+    if lua.gc_is_running() {
+        lua.gc_collect()?;
+    }
     scheduler::reset_budget(&lua);
     Ok(lua)
 }

@@ -2,6 +2,52 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Script memory after startup
+
+The Windows release comparison used the parent revision 8c7e9ec and the change introducing [node_memory.py](../tools/benchmarks/node_memory.py). Five pairs alternated launch order. Each fresh loopback server started five separate Node 26.14.0 workers and 80 Lua resources. Two workers loaded a table of 120,000 strings each. Each Lua script created 2,000 temporary strings. Two seconds after the UDP readiness line, the benchmark sampled the Rust process and all five workers using psutil 7.2.2. It checked the table tails during startup and exercised commands in every worker and the last Lua resource after sampling.
+
+| Median | Before | After |
+| --- | ---: | ---: |
+| Sum of working sets | 334.89 MiB | 250.19 MiB |
+| Unique resident memory (USS) | 190.21 MiB | 127.85 MiB |
+| Rust USS | 70.11 MiB | 51.01 MiB |
+| Node USS combined | 119.91 MiB | 77.09 MiB |
+| Private committed bytes | 236.88 MiB | 170.53 MiB |
+| Time to UDP readiness | 865.34 ms | 746.98 ms |
+
+Working-set sums count shared pages more than once. USS counts only resident pages private to each process. Private commit also includes memory that may be paged out. Each row is a separate median. This is a startup snapshot with generated resources and no txAdmin, connected players or database. It cannot predict peak memory or steady-state usage under player load. Scripts that use web APIs immediately will still pay their initialization cost.
+
+A separate Windows loopback check started the original loadscreen 2.2.1 and screencapture 0.18.1 resources with OneSync enabled, the server dictionary and a small Lua probe checking the screenshot-basic alias. Three alternating pairs sampled the Rust process and two Node workers two seconds after launch. Median working-set sums fell from 132.93 to 117.91 MiB and USS from 61.38 to 50.98 MiB. All six launches reported the started capture resource and a callable alias. This sample covered idle memory while other test suites ran, with no transfer in progress.
+
+Ordinary workers defer web globals, skip unused fallback modules, release startup inputs and collect garbage once before starting events. Each Lua VM with a running collector collects after its startup scripts. The resource VM isolation and heap limits remain in place.
+
+The independent [paired benchmark](../tools/benchmarks/rust_pair_benchmark.py) measured these medians with no Node workload. It used seven alternating rounds per HTTP case. All Lua workload checksums matched. A prior control comparing two copies of 8c7e9ec also showed substantial variation, including 154 vs 122 requests/s on single-client fresh TCP. The following differences do not establish a causal change in networking speed.
+
+| HTTP mode and workers | Requests/s before | After | p95 ms before | After |
+| --- | ---: | ---: | ---: | ---: |
+| keep_alive/1 | 7178 | 7020 | 0.206 | 0.090 |
+| keep_alive/8 | 14575 | 16378 | 0.878 | 0.873 |
+| keep_alive/32 | 15824 | 15879 | 4.305 | 4.202 |
+| new_tcp/1 | 182 | 138 | 15.828 | 16.001 |
+| new_tcp/8 | 3463 | 6369 | 1.793 | 1.553 |
+| new_tcp/32 | 5122 | 5554 | 7.818 | 7.849 |
+
+| Lua batch | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| arithmetic | 0.036 | 0.030 |
+| hash | 1.627 | 1.690 |
+| convar | 4.767 | 4.945 |
+| state | 1.551 | 1.524 |
+| simulation | 0.789 | 0.854 |
+| named | 0.546 | 0.577 |
+| hashed | 0.647 | 0.666 |
+| registry | 17.296 | 16.615 |
+| kvp | 2.834 | 2.706 |
+| kvpmutation | 8.441 | 8.431 |
+| kvpscan | 2.153 | 2.106 |
+| files | 108.966 | 110.939 |
+| password | 270.048 | 271.110 |
+
 ## Active OneSync players
 
 The Linux release probe launches the server on a random loopback port with OneSync big mode, extended IDs, default rate limits and one small Lua resource. Each ENet peer sends 20 unreliable position updates, two reliable Lua round trips and one reliable damage event per second. It also acknowledges replication. Groups are roughly a kilometre apart. The initial spawn adds eight player entities every 60 ms while servicing the other peers. After three seconds of warm-up the driver measures active traffic, then drains replies for two seconds.
