@@ -115,7 +115,7 @@ fn matches_pattern(pattern: Option<&LuaString>, name: &[u8]) -> bool {
     )
 }
 
-fn matches_alternative(mut pattern: &[u8], mut name: &[u8]) -> bool {
+pub(in crate::scripting) fn matches_alternative(mut pattern: &[u8], mut name: &[u8]) -> bool {
     let mut wildcard = None;
     while let Some((&byte, rest)) = name.split_first() {
         match pattern.split_first() {

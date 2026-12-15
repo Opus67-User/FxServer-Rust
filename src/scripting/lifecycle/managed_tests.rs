@@ -93,8 +93,14 @@ fn managed_resource_lifecycle() -> Result<()> {
         ServerConfig::load(&config_path)
     };
     let state = crate::config::StartupState::new(&ServerConfig::default());
-    let (probe, log) =
-        crate::scripting::managed::Host::launch(&host, fs::read(&dll)?, "demo", None, &state)?;
+    let (probe, log) = crate::scripting::managed::Host::launch(
+        &host,
+        fs::read(&dll)?,
+        "demo",
+        None,
+        &state,
+        Default::default(),
+    )?;
     assert_eq!(log, "managed-start\n");
     drop(probe);
     let tick = resource.join("TickProbe.net.dll");
@@ -103,8 +109,14 @@ fn managed_resource_lifecycle() -> Result<()> {
         &tick,
         Some(&reference),
     )?;
-    let (mut probe, log) =
-        crate::scripting::managed::Host::launch(&host, fs::read(&tick)?, "demo", None, &state)?;
+    let (mut probe, log) = crate::scripting::managed::Host::launch(
+        &host,
+        fs::read(&tick)?,
+        "demo",
+        None,
+        &state,
+        Default::default(),
+    )?;
     assert_eq!(log, "MANAGED|start\n");
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut output = String::new();
@@ -135,13 +147,24 @@ fn managed_resource_lifecycle() -> Result<()> {
         settings.grant_convar_read("peer", b"vmenu_hidden");
         settings.set_convar(b"vmenu_binary", b"\xff");
     }
+    let queries = crate::scripting::managed::Queries::default();
+    assert!(
+        queries
+            .world
+            .set_state_bag(b"global", b"count", &[42], false)
+    );
     let (mut probe, mut output) = crate::scripting::managed::Host::launch(
         &host,
         fs::read(&attributes)?,
         "demo",
         None,
         &state,
+        queries,
     )?;
+    let published = crate::config::StartupState::read(&state).replicated_convars();
+    assert_eq!(published["menu_visible"], "enabled");
+    assert!(!published.contains_key("vmenu_hidden"));
+    crate::config::StartupState::write(&state).set_convar(b"vmenu_hidden", b"denied");
     crate::config::StartupState::write(&state).set_convar(b"vmenu_label", b"beta");
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline && probe.deadline().is_some() {
@@ -150,10 +173,13 @@ fn managed_resource_lifecycle() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(output, "demo|1\ndemo|2\n");
+    assert_eq!(output, "changed\ndemo|1\ndemo|2\n");
     assert!(probe.deadline().is_none());
     drop(probe);
-    let dependency = resource.join("ProbeLibrary.dll");
+    fs::create_dir(resource.join("server"))?;
+    fs::create_dir(resource.join("config"))?;
+    fs::write(resource.join("config/sample.txt"), "sample")?;
+    let dependency = resource.join("server/ProbeLibrary.dll");
     compile(
         r"tests\fixtures\mono_events\ProbeLibrary.cs",
         &dependency,
@@ -177,13 +203,20 @@ fn managed_resource_lifecycle() -> Result<()> {
         settings.replace("ProbeLibrary.dll", "../ProbeLibrary.dll"),
     )?;
     assert!(ServerConfig::load(&config_path).is_err());
-    fs::write(&config_path, &settings)?;
+    fs::write(
+        &config_path,
+        settings.replace("ProbeLibrary.dll", "server/ProbeLibrary.dll"),
+    )?;
     let trusted = ServerConfig::load(&config_path)?;
     let manifest = resource.join("fxmanifest.lua");
     let original = fs::read(&manifest)?;
     fs::copy("tests/fixtures/mono_events/fxmanifest.lua", &manifest)?;
     let catalog = ResourceCatalog::discover(directory.path())?;
     let mut active = ScriptRuntime::start(&catalog, &trusted)?;
+    for input in ConsoleInput::line("managed_sample hello") {
+        active.registry.admin.terminal(input);
+    }
+    active.apply_commands(&trusted);
     let instance = Rc::clone(&active.lifecycle.resources.borrow()[0]);
     let tick_once = || -> Result<Option<String>> {
         instance
@@ -203,7 +236,7 @@ fn managed_resource_lifecycle() -> Result<()> {
     }
     assert_eq!(
         output,
-        "CHECK|event|sample|42|True\nCHECK|ticks|12|1\nCHECK|DONE\n"
+        "CHECK|cmd|0|hello|managed_sample hello\nCHECK|event|sample|42|True\nCHECK|ticks|12|1\nCHECK|DONE\n"
     );
     for command in ["restart demo", "stop demo"] {
         let current = Rc::clone(&active.lifecycle.resources.borrow()[0]);
@@ -217,6 +250,8 @@ fn managed_resource_lifecycle() -> Result<()> {
     assert_eq!(active.lifecycle.ticks.borrow().managed().count(), 0);
     let peer = directory.path().join("peer");
     fs::create_dir(&peer)?;
+    fs::create_dir(peer.join("config"))?;
+    fs::write(peer.join("config/sample.txt"), "sample")?;
     fs::copy(&manifest, peer.join("fxmanifest.lua"))?;
     fs::copy(&dependency, peer.join("ProbeLibrary.dll"))?;
     fs::copy(&events, peer.join("Events.net.dll"))?;
@@ -224,10 +259,12 @@ fn managed_resource_lifecycle() -> Result<()> {
         &config_path,
         format!(
             "{}\n[managed.dependencies.peer]\n'ProbeLibrary.dll' = '{library_hash}'",
-            settings.replace(
-                "assemblies = {demo",
-                &format!("assemblies = {{peer = '{hash}', demo")
-            )
+            settings
+                .replace("ProbeLibrary.dll", "server/ProbeLibrary.dll")
+                .replace(
+                    "assemblies = {demo",
+                    &format!("assemblies = {{peer = '{hash}', demo")
+                )
         ),
     )?;
     let pair_config = ServerConfig::load(&config_path)?;

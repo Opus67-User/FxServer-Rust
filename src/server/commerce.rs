@@ -171,6 +171,34 @@ mod tests {
     };
 
     #[test]
+    fn commerce_failed_refresh_preserves_skus_and_allows_immediate_retry() -> anyhow::Result<()> {
+        let account = Account::default();
+        let ids = ["fivem:123".to_owned()];
+        let updated = Instant::now();
+        {
+            let mut data = account.0.lock().unwrap();
+            data.updated = Some(updated);
+            data.skus.insert(42);
+        }
+        let retry = std::cell::Cell::new(false);
+        let service = Service::start(move |_| retry.replace(true).then(|| HashSet::from([7])))?;
+        let expires = updated + Duration::from_secs(10);
+        assert!(account.load(&service, &ids, expires - Duration::from_millis(1)));
+        for success in [false, true] {
+            assert!(!account.load(&service, &ids, expires));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while account.0.lock().unwrap().pending {
+                anyhow::ensure!(Instant::now() < deadline, "package refresh timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(account.loaded(), success);
+            assert_eq!(account.owns(42), !success);
+            assert_eq!(account.owns(7), success);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn commerce_fetches_packages_and_replaces_the_cache_after_ten_seconds() -> anyhow::Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let endpoint = format!("http://{}", listener.local_addr()?);
@@ -184,7 +212,7 @@ mod tests {
             (0, r#"[{"package":{"id":42}},{"package":null}]"#),
             (11, "[]"),
         ] {
-            let now = start + Duration::from_secs(elapsed);
+            let now = Instant::now() + Duration::from_secs(elapsed);
             assert!(!account.load(&service, &ids, now));
             assert!(!account.load(&service, &ids, now));
             assert!(!account.loaded());

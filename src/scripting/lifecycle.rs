@@ -416,7 +416,7 @@ impl ResourceLifecycle {
 
     fn tick_resource(
         &self,
-        resource: &StartedResource,
+        resource: &Rc<StartedResource>,
         now: Instant,
         metrics: &crate::metrics::Metrics,
     ) {
@@ -434,6 +434,7 @@ impl ResourceLifecycle {
             crate::console::error!("Node tick failed for {:?}: {error:#}", resource.name);
         }
         let mut events = None;
+        let mut changes = Vec::new();
         let managed_failed = resource.managed.borrow_mut().as_mut().is_some_and(|host| {
             match host.tick() {
                 Ok(Some(log)) => {
@@ -450,9 +451,36 @@ impl ResourceLifecycle {
                     return true;
                 }
             }
+            if let Err(error) = host.bind_commands(resource, &self.registry) {
+                crate::console::error!("Managed command registration failed: {error:#}");
+                return true;
+            }
+            changes = host.take_changes();
             events = host.take_events(&resource.name);
+            if let Some(node) = resource.node.borrow().as_ref() {
+                match node.menu_events(&mut events) {
+                    Ok(Some(batch)) => {
+                        if !host.enqueue(&batch) {
+                            crate::console::error!("vMenu managed reply queue full");
+                            return true;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        crate::console::error!("vMenu network bridge failed: {error:#}");
+                        return true;
+                    }
+                }
+            }
             host.exited()
         });
+        for key in changes {
+            self.registry.convar_listeners.notify(
+                &self.registry.references,
+                Some(&resource.name),
+                &key,
+            );
+        }
         if let Some(batch) = events {
             for other in self.ticks.borrow().managed() {
                 if other.name != resource.name
@@ -791,6 +819,16 @@ impl ResourceLifecycle {
             node: RefCell::new(node),
             status: Rc::clone(&resource.status),
         });
+        let mut changes = Vec::new();
+        if let Some(host) = started.managed.borrow_mut().as_mut() {
+            host.bind_commands(&started, &self.registry)?;
+            changes = host.take_changes();
+        }
+        for key in changes {
+            self.registry
+                .convar_listeners
+                .notify(&self.registry.references, Some(name), &key);
+        }
         TickQueue::attach(&self.ticks, &started, &self.budget_epoch);
         self.resources.borrow_mut().push(started);
         self.resource_revision

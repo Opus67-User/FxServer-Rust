@@ -348,6 +348,7 @@ fn connect_line(value: Value) -> String {
 }
 
 struct Admission {
+    startup: SharedStartupState,
     cfx: Option<crate::escrow::Client>,
     identity: PlayerIdentity,
     sessions: Sessions,
@@ -439,7 +440,13 @@ async fn parse_connection(
         .filter_map(|id| id.split_once(':').map(|(kind, _)| kind))
         .collect();
     check_provider_policy(&state, &providers)?;
+    if let Some(reason) = state.temporary_ban_reason(&identifiers, std::time::Instant::now()) {
+        return Err(format!(
+            "You are temporarily banned from this server. {reason}"
+        ));
+    }
     Ok(Admission {
+        startup: client.startup.clone(),
         cfx,
         identity: PlayerIdentity {
             commerce: Default::default(),
@@ -499,6 +506,13 @@ impl Admission {
             Ok(handover) => handover,
             Err(reason) => return error(reason),
         };
+        if let Some(reason) = StartupState::read(&self.startup)
+            .temporary_ban_reason(&self.identity.identifiers, std::time::Instant::now())
+        {
+            return error(format!(
+                "You are temporarily banned from this server. {reason}"
+            ));
+        }
         let cfx_reply = self.cfx.as_mut().map(|client| client.response.take());
         match self.sessions.admit_with_source(
             self.address.ip(),
