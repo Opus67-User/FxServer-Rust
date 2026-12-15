@@ -1,0 +1,42 @@
+name: Package Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/package-windows.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build the pinned Cfx bridge
+        shell: pwsh
+        run: |
+          $setup = Get-Content src/portable/setup.rs -Raw
+          $url = [regex]::Match($setup, 'const ARCHIVE_URL: &str = "(https://runtime\.fivem\.net/[^"]+)"').Groups[1].Value
+          $hash = [regex]::Match($setup, 'const ARCHIVE_HASH: &str = "([a-f0-9]{64})"').Groups[1].Value
+          $archive = "$env:RUNNER_TEMP/server.7z"
+          $runtime = "$env:RUNNER_TEMP/runtime"
+          curl.exe -fL --retry 3 -o $archive $url
+          if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ne $hash) { throw 'Archive verification failed.' }
+          7z x $archive "-o$runtime" -bso0
+          if ($LASTEXITCODE) { throw 'Runtime extraction failed.' }
+          python -B tools/packaging/build_escrow.py $runtime --cache C:/bridge --bridge-only
+          if ($LASTEXITCODE) { throw 'Bridge build failed.' }
+          $bridge = Get-ChildItem C:/bridge -Recurse -Filter escrow-38781.dll
+          "CFX_ESCROW_BRIDGE=$($bridge.FullName)" >> $env:GITHUB_ENV
+      - name: Package portable server
+        run: cargo xtask package "$env:RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: FXServer-Windows-x64
+          path: ${{ runner.temp }}/dist/FXServer.exe
+          if-no-files-found: error
