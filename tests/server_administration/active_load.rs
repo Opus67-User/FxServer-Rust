@@ -1,3 +1,8 @@
+mod network;
+mod streaming;
+use network::{Network, Profile};
+type LoadPeer = PlayerPeer<Network>;
+
 use super::*;
 
 fn packed_bits(fields: &[(usize, u64)]) -> Vec<u8> {
@@ -20,7 +25,7 @@ fn packed_bits(fields: &[(usize, u64)]) -> Vec<u8> {
     bytes
 }
 
-fn route(p: &mut PlayerPeer, name: &str, mut fields: Vec<(usize, u64)>) -> Result<()> {
+fn route(p: &mut LoadPeer, name: &str, mut fields: Vec<(usize, u64)>) -> Result<()> {
     fields.push((3, 7));
     let mut b = rage_hash(name).to_le_bytes().to_vec();
     b.extend(lz4_flex::block::compress(&packed_bits(&fields)));
@@ -37,7 +42,7 @@ fn route(p: &mut PlayerPeer, name: &str, mut fields: Vec<(usize, u64)>) -> Resul
     Ok(())
 }
 
-fn movement(p: &mut PlayerPeer, object_id: u64, i: usize, g: usize, k: u64) -> Result<()> {
+fn movement(p: &mut LoadPeer, object_id: u64, i: usize, g: usize, k: u64) -> Result<()> {
     let group = i / g;
     let x = (i % g * 15) as u64 % 2800 + 100 + (k * 22 % 1100);
     let tree = vec![
@@ -68,7 +73,7 @@ fn movement(p: &mut PlayerPeer, object_id: u64, i: usize, g: usize, k: u64) -> R
     route(p, "netclones", fields)
 }
 
-fn shoot(p: &mut PlayerPeer, other: u16, k: u16) -> Result<()> {
+fn shoot(p: &mut LoadPeer, other: u16, k: u16) -> Result<()> {
     let mut b = rage_hash("msgNetGameEventV2").to_le_bytes().to_vec();
     b.push(1);
     b.extend(other.to_le_bytes());
@@ -91,7 +96,7 @@ struct Stats {
 }
 
 struct Bot {
-    p: PlayerPeer,
+    p: LoadPeer,
     object_id: u64,
     sequence: u64,
     partner: u16,
@@ -104,6 +109,7 @@ struct Bot {
 
 fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
     let p = &mut bot.p;
+    p.host.socket_mut().advance()?;
     while let Some(ev) = p.host.service()?.map(rusty_enet::Event::no_ref) {
         let packet = match ev {
             EventNoRef::Receive { packet, .. } => packet,
@@ -210,6 +216,16 @@ fn usage(pid: u32) -> (u64, u64) {
 #[test]
 #[ignore = "Linux release load test with a pinned OneSync dictionary"]
 fn active_onesync_load() -> Result<()> {
+    drive(false)
+}
+
+#[test]
+#[ignore = "Linux release load test with authenticated stream downloads"]
+fn active_onesync_streaming() -> Result<()> {
+    drive(true)
+}
+
+fn drive(stream_assets: bool) -> Result<()> {
     let setting = |name, default| -> Result<usize> {
         match std::env::var(name) {
             Ok(value) => Ok(value.parse()?),
@@ -229,6 +245,14 @@ fn active_onesync_load() -> Result<()> {
     );
     let dir = tempfile::tempdir()?;
     let root = dir.path();
+    let pack = stream_assets
+        .then(|| streaming::Pack::prepare(root))
+        .transpose()?;
+    let resources = if stream_assets {
+        "'load','wardrobe'"
+    } else {
+        "'load'"
+    };
     let resource = root.join("resources/load");
     fs::create_dir_all(&resource)?;
     fs::write(resource.join("load.lua"), include_str!("load/load.lua"))?;
@@ -243,7 +267,7 @@ fn active_onesync_load() -> Result<()> {
     fs::write(
         root.join("server.toml"),
         format!(
-            "bind='127.0.0.1:0'\nlocal_game=true\nlocal_builtin_resources=false\nlocal_onesync=true\nlocal_onesync_extended_ids=true\nlocal_onesync_big=true\nonesync_dictionary='dictionary.bin'\nmax_clients={n}\nstart_resources=['load']\n"
+            "bind='127.0.0.1:0'\nlocal_game=true\nlocal_builtin_resources=false\nlocal_onesync=true\nlocal_onesync_extended_ids=true\nlocal_onesync_big=true\nonesync_dictionary='dictionary.bin'\nmax_clients={n}\nstart_resources=[{resources}]\n"
         ),
     )?;
     let mut server = Server::launch(root, &["server.toml"])?;
@@ -261,12 +285,16 @@ fn active_onesync_load() -> Result<()> {
             .and_then(|l| l.split_whitespace().last()?.parse::<i64>().ok())
             .unwrap_or(-1)
     };
+    let mut tokens = Vec::new();
     let mut bots: Vec<Bot> = Vec::new();
     let mut stats = Stats::default();
     let setup = Instant::now();
     for i in 0..n {
-        let p = PlayerPeer::connect(addr, addr, 770000 + i as u64)
+        let (p, token) = LoadPeer::connect_session(addr, addr, 770000 + i as u64, None)
             .with_context(|| format!("join {}", i + 1))?;
+        if stream_assets {
+            tokens.push(token);
+        }
         bots.push(Bot {
             p,
             object_id: 0,
@@ -282,6 +310,12 @@ fn active_onesync_load() -> Result<()> {
             for bot in &mut bots {
                 service(bot, &mut stats, setup)?;
             }
+        }
+    }
+    let wan = std::env::var_os("LOAD_WAN").is_some();
+    if wan {
+        for (i, bot) in bots.iter_mut().enumerate() {
+            bot.p.host.socket_mut().configure(i);
         }
     }
     let mut ids = std::collections::BTreeSet::new();
@@ -348,9 +382,16 @@ fn active_onesync_load() -> Result<()> {
     let mut shots = 0;
     let mut worst = 0;
     let mut cycles = 0;
+    let mut pings: BTreeMap<u64, Vec<u128>> = BTreeMap::new();
+    if wan {
+        for bot in &mut bots {
+            bot.p.host.socket_mut().enable_loss();
+        }
+    }
     let cpu = usage(pid).0;
     let driver_start = usage(std::process::id()).0;
     let start = Instant::now();
+    let downloads = pack.map(|pack| pack.start(addr, tokens, start, secs, wan));
     let mut sample = 0;
     while sent < n as u64 * secs * 20 {
         ensure!(
@@ -358,6 +399,12 @@ fn active_onesync_load() -> Result<()> {
             "driver missed send deadline"
         );
         if start.elapsed().as_secs() >= sample {
+            if wan && sample > 0 {
+                for (i, bot) in bots.iter().enumerate() {
+                    let rtt = bot.p.host.peer(bot.p.peer).round_trip_time().as_millis();
+                    pings.entry(Profile::for_peer(i).rtt).or_default().push(rtt);
+                }
+            }
             sample += 1;
             println!(
                 "t={:.2} sent={sent} acks={} replies={}/{} forwarded={}/{} server_ticks={} driver_ticks={} socket_drops={}",
@@ -419,6 +466,24 @@ fn active_onesync_load() -> Result<()> {
         }
         thread::sleep(Duration::from_millis(1));
     }
+    if wan {
+        for (target, mut samples) in pings {
+            samples.sort_unstable();
+            println!(
+                "PING base_ms={target} samples={} p50_ms={} p95_ms={} p99_ms={}",
+                samples.len(),
+                samples[samples.len() / 2],
+                samples[samples.len() * 95 / 100],
+                samples[samples.len() * 99 / 100]
+            );
+        }
+        println!(
+            "NETWORK simulated_drops={}",
+            bots.iter()
+                .map(|b| b.p.host.socket().dropped())
+                .sum::<u64>()
+        );
+    }
     println!("end socket_drops={}", drops());
     stats.latencies.sort_unstable();
     let pct = |x: usize| {
@@ -447,6 +512,9 @@ fn active_onesync_load() -> Result<()> {
         driver as f64 / elapsed,
         stats.bytes as f64 / elapsed / 1e6
     );
+    if let Some(downloads) = downloads {
+        downloads.finish(elapsed)?;
+    }
     server.send("quit load")?;
     ensure!(server.exit()?.success());
     println!(

@@ -4,6 +4,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 ## Server and scripting
 
+- [ ] Investigate [stream downloads under active OneSync load](docs/benchmarks.md#stream-downloads-during-gameplay). Repeat the 32-worker burst with separate CPU budgets for the driver and server. Reduce UDP drops and verify at least 99% movement ACKs while preserving all file checks, script replies and damage forwards.
 - [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Run vMenu.Enhanced and verify events, native calls and asynchronous tasks.
 - [ ] Verify persistent moderation, authenticated menus and scheduled shutdown in [txAdmin](docs/txadmin.md) with two signed players.
 - [ ] Test [Escrow](docs/asset-escrow.md) entitlement denial with a valid unentitled account and live player events in protected Lua. Verify Adhesive gameplay enforcement separately.

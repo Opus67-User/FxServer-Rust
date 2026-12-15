@@ -287,8 +287,8 @@ fn rage_hash(text: &str) -> u32 {
     hash.wrapping_add(hash << 15)
 }
 
-struct PlayerPeer {
-    host: Host<UdpSocket>,
+struct PlayerPeer<S: rusty_enet::Socket = UdpSocket> {
+    host: Host<S>,
     peer: PeerID,
     id: u16,
 }
@@ -304,6 +304,20 @@ impl PlayerPeer {
         guid: u64,
         ticket: Option<&str>,
     ) -> Result<Self> {
+        Self::connect_session(tcp, udp, guid, ticket).map(|(peer, _)| peer)
+    }
+}
+
+impl<S> PlayerPeer<S>
+where
+    S: rusty_enet::Socket<Address = SocketAddr, Error = std::io::Error> + From<UdpSocket>,
+{
+    fn connect_session(
+        tcp: SocketAddr,
+        udp: SocketAddr,
+        guid: u64,
+        ticket: Option<&str>,
+    ) -> Result<(Self, String)> {
         let content = format!(
             "method=initConnect&name=Administration+Probe&guid={guid}&protocol=12&gameName=gta5&gameBuild=3889"
         );
@@ -325,7 +339,7 @@ impl PlayerPeer {
             .as_str()
             .with_context(|| format!("missing local session token: {}", session["error"]))?;
         let mut host = Host::new(
-            UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?,
+            S::from(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?),
             HostSettings {
                 peer_limit: 1,
                 channel_limit: 2,
@@ -353,7 +367,7 @@ impl PlayerPeer {
                         .next()
                         .context("missing network id")?
                         .parse()?;
-                    return Ok(Self { host, peer, id });
+                    return Ok((Self { host, peer, id }, token.to_owned()));
                 }
                 _ => {}
             }
@@ -374,7 +388,9 @@ impl PlayerPeer {
         self.host.flush();
         Ok(())
     }
+}
 
+impl PlayerPeer {
     fn send(&mut self, command: &str) -> Result<()> {
         let mut packet = rage_hash("msgServerCommand").to_le_bytes().to_vec();
         packet.extend_from_slice(&u16::try_from(command.len())?.to_le_bytes());
