@@ -223,6 +223,7 @@ fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: b
     );
     let _ = error.flush();
     if fatal {
+        crate::diagnostics::report(loop_name, None);
         std::process::exit(EXIT_STALLED);
     }
 }

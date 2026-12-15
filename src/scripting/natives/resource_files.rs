@@ -252,7 +252,7 @@ fn find_metadata(resources: &ScriptResources, name: &LuaString) -> Option<Rc<Res
     let name = std::str::from_utf8(c_string(&bytes)).ok()?;
     let registry = resources.registry.borrow();
     registry
-        .find(name)
+        .resolve(name)
         .map(|(_, resource)| Rc::clone(&resource.definition))
         .or_else(|| registry.retired_providers.get(name).cloned())
 }

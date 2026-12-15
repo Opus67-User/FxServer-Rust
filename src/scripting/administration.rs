@@ -92,6 +92,12 @@ pub(super) struct Administration {
 }
 
 impl Administration {
+    pub(super) fn network_sample(&self) -> (usize, Vec<i32>) {
+        self.sessions
+            .as_ref()
+            .map_or_else(Default::default, Sessions::network_sample)
+    }
+
     pub(super) fn new(
         state: SharedStartupState,
         sessions: Option<Sessions>,

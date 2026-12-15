@@ -1,3 +1,4 @@
+pub(super) mod dashboard;
 mod event_loop;
 
 use std::{
@@ -53,6 +54,7 @@ pub(crate) struct ScriptRuntime {
 }
 
 pub(super) struct ResourceLifecycle {
+    monitor: Cell<Option<Instant>>,
     pub(super) resources: RefCell<Vec<Rc<StartedResource>>>,
     ticks: Rc<RefCell<TickQueue>>,
     budget_epoch: Rc<Cell<u64>>,
@@ -126,6 +128,7 @@ impl ScriptRuntime {
             );
         }
         let lifecycle = Rc::new(ResourceLifecycle {
+            monitor: Cell::new(None),
             resources: RefCell::default(),
             ticks: Rc::default(),
             budget_epoch: Rc::default(),
@@ -486,11 +489,20 @@ impl ResourceLifecycle {
         }
         let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
         let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
+        let cpu = self.monitor.get().map(|_| dashboard::cpu_ns());
         let started = Instant::now();
         if let Some(lua) = lua
             && scheduler::tick(lua, &resource.name, now)
         {
-            metrics.observe_resource(&resource.name, started.elapsed());
+            let elapsed = started.elapsed();
+            if let Some(before) = cpu {
+                let mut sample = resource.sample.get();
+                sample.cpu += dashboard::cpu_ns().saturating_sub(before);
+                sample.ticks += 1;
+                sample.peak_us = sample.peak_us.max(elapsed.as_micros());
+                resource.sample.set(sample);
+            }
+            metrics.observe_resource(&resource.name, elapsed);
         }
     }
 
@@ -770,6 +782,7 @@ impl ResourceLifecycle {
                 .start(name, &resource.definition)?;
         }
         let started = Rc::new(StartedResource {
+            sample: Cell::default(),
             protected: RefCell::new(protected),
             managed: RefCell::new(managed),
             active: Cell::new(true),

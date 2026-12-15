@@ -731,23 +731,47 @@ function isolatedModules() {
     }
     class EventEmitter {
         #listeners = new Map();
+        #original = new WeakMap();
+        addListener(key, fn) { return this.on(key, fn); }
+        off(key, fn) { return this.removeListener(key, fn); }
+        eventNames() { return Array.from(this.#listeners.keys()); }
+        listenerCount(key, fn) {
+            const list = this.#listeners.get(key) || [];
+            return fn === undefined ? list.length : list.filter(f => f === fn || this.#original.get(f) === fn).length;
+        }
+        listeners(key) { return this.rawListeners(key).map(f => this.#original.get(f) || f); }
+        rawListeners(key) { return Array.from(this.#listeners.get(key) || []); }
+        removeAllListeners(key) {
+            if (arguments.length) this.#listeners.delete(key);
+            else this.#listeners.clear();
+            return this;
+        }
         on(key, fn) {
+            if (typeof fn !== "function") throw new TypeError("Expected a listener function");
             const list = this.#listeners.get(key) || [];
             list.push(fn);
             this.#listeners.set(key, list);
             return this;
         }
         once(key, fn) {
+            if (typeof fn !== "function") throw new TypeError("Expected a listener function");
+            let fired = false;
             const once = (...args) => {
+                if (fired) return;
+                fired = true;
                 this.removeListener(key, once);
                 fn.apply(this, args);
             };
+            this.#original.set(once, fn);
             return this.on(key, once);
         }
         removeListener(key, fn) {
             const list = this.#listeners.get(key) || [];
-            const index = list.lastIndexOf(fn);
+            if (typeof fn !== "function") throw new TypeError("Expected a listener function");
+            let index = list.length - 1;
+            while (index >= 0 && list[index] !== fn && this.#original.get(list[index]) !== fn) --index;
             if (index >= 0) list.splice(index, 1);
+            if (!list.length) this.#listeners.delete(key);
             return this;
         }
         emit(key, ...args) {
@@ -764,7 +788,7 @@ function isolatedModules() {
     const modules = new Map(Object.entries({
         perf_hooks: { performance: { now: host.now } },
         process, events: Object.assign(EventEmitter, { EventEmitter }),
-        timers: { setTimeout, clearTimeout, setInterval, clearInterval },
+        timers: { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate },
         net: { connect: denied, createConnection: denied },
         tls: { connect: denied, createSecureContext: denied },
         fs: { promises: { stat: denied }, createReadStream: denied, readFile: denied, readFileSync: denied, stat: denied },
