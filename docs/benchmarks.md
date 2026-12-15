@@ -4,6 +4,34 @@ See [resource startup and runtime paths](runtime-paths.md) for the December 15 r
 
 ## Large clothing resources on Windows
 
+### Stream paths and standalone files
+
+Compare 86936e0 against the revision that drops stream paths after indexing. Follow the [profile and download procedure](#archive-mappings) below with the same warm cache. Start the new build first and reverse the order for each successive pair. Sample the full profile four seconds after readiness in five alternating pairs. Each launch again advertised 74 resources and had three Node children.
+
+| Median on Windows | 86936e0 | After indexing changes |
+| --- | ---: | ---: |
+| Sum of working sets | 283.75 MiB | 267.79 MiB |
+| Unique resident memory | 176.66 MiB | 160.72 MiB |
+| Private committed memory | 206.38 MiB | 190.40 MiB |
+| Rust process working set | 130.12 MiB | 114.53 MiB |
+| Ready | 1,201 ms | 1,219 ms |
+| HTTP requests/s | 15,211 | 16,779 |
+| HTTP p95 | 0.125 ms | 0.106 ms |
+
+The full profile saved 15.96 MiB of summed working sets (5.6%). Median readiness was 18 ms slower. Individual startup times overlapped across builds. HTTP timings vary even when running the same executable twice. The original and revised builds both paid the cost of scanning and validating the resources.
+
+For the empty baseline use a temporary root with an empty resources directory and a TOML file containing only `bind='127.0.0.1:0'`. For the OneSync case enable `local_game`, `local_onesync`, `local_onesync_big` and `local_onesync_extended_ids` and set `onesync_dictionary` to the same local dictionary. Sample the Rust working set 600 ms after the UDP ready line. Medians over three launches were 13.98 → 13.93 MiB empty and 14.56 → 14.54 MiB with OneSync. Only 2.28 and 2.62 MiB respectively were uniquely resident on the new build. The small differences on an empty server are within run-to-run variation.
+
+The packed stream index now owns source paths only while preparing the filename lookup. Registered and discovered paths used for saving or migrating a cache are released after reconciliation. Large standalone streams use the same read-only snapshot as archives on both initial load and index restoration. The existing byte budget still applies. These snapshots require temporary disk space and an extra write on startup for files of at least 1 MiB. The server falls back to retaining the bytes in memory if it cannot create the mapping.
+
+With just the ten clothing resources, the working set was 63.16 → 48.53 MiB before downloads and 103.18 → 91.87 MiB two seconds after six passes. Post-transfer USS was 50.77 → 36.41 MiB and private commit was 57.25 → 43.80 MiB (three alternating pairs). The file-backed pages touched by requests explain why the reduction in working set can shrink under load.
+
+The six-pair download comparison matched all 12 configurations and every sampled file hash. Archive passes took 20.603 → 20.948 ms and stream passes took 16.407 → 19.997 ms. Per-process stream medians ranged from 11.541 to 24.906 ms on the baseline and 13.325 to 28.941 ms on the candidate. To reduce the time between comparisons, keep both builds running on separate loopback ports. Alternate which build goes first on every pass and reverse launch order for each of four process pairs. Compare the same configurations, time two warmups and 60 measured passes per group per pair, and verify every SHA-1 outside the timed interval. The pooled medians across 240 passes per build were 21.385 → 21.135 ms for archives, 16.676 → 15.848 ms for the 30 sampled streams and 4.500 → 4.558 ms for all four streams of the small standalone clothing resource (9 MiB total). Both transfer trials used a warm filesystem cache. Neither measures real players or cold disk access.
+
+The independent paired synthetic benchmark matched all 13 Lua checksums. Named and hashed native batches took 0.530 → 0.579 ms and 0.672 → 0.662 ms. KVP mutation took 8.297 → 8.389 ms, simulation 0.823 → 0.799 ms and file operations 115.737 → 113.474 ms. Eight keep-alive workers delivered 12,982 → 15,692 requests/s at p95 1.196 → 1.040 ms. Single-client fresh connections measured 107 → 118 requests/s at p95 15.982 → 16.001 ms. At 32 workers throughput fell from 16,012 to 15,867 requests/s on keep-alive and from 7,575 to 7,345 on fresh TCP. A same-binary control on the original release also varied (18,442 vs 16,161 requests/s at eight keep-alive workers). These trials do not establish a general speedup or rule out slower workloads.
+
+### Archive mappings
+
 Compare release build bb58644 with the revision introducing file-backed archives. Use a disposable loopback copy of the same ESX installation, including the original manifests and asset bytes. The local dataset is private. Exact reproduction requires those assets. The ten clothing resources contained 50,416 source files totaling 18,657,123,198 bytes. They advertised 50,335 stream entries. A separate local MariaDB 13.1 instance was populated from resource schemas. No production database, dashboard, registration key, player or external traffic was involved.
 
 Use the [ESX setup](esx-startup.md#reproduction) with Node 26.14.0, OneSync on, six slots, system chat and the local ESX core, standalone, addon and clothing groups. Start chat, oxmysql, esx_lib and es_extended first, then the four groups in that order. The status route reported 74 resources. Build the stream packs and allow migrations to finish before timing. The initial baseline pack build took about 128 seconds and is excluded from all warm results. Both runs can log canceled Lua threads at shutdown. These messages occurred after the quit command.

@@ -49,12 +49,12 @@ struct Resource {
 #[derive(Clone, Default)]
 struct Streams {
     entries: BTreeMap<String, StreamFile>,
+    pending_paths: BTreeMap<String, PathBuf>,
     file_bytes: usize,
 }
 
 #[derive(Clone)]
 struct StreamFile {
-    relative_path: Arc<Path>,
     bytes: Content,
     metadata: StreamMetadata,
 }
@@ -140,6 +140,7 @@ impl CustomResources {
             check_stream_capacity(existing.map_or(0, |files| files.entries.len()))?;
             self.remaining()
         };
+        let relative_path = path.strip_prefix(root)?;
         let file = StreamFile::read(root, path, &mut budget)?;
         if let Some(duplicate) = duplicate {
             return Ok(duplicate.metadata.cache());
@@ -147,6 +148,9 @@ impl CustomResources {
         let cache = file.metadata.cache();
         let streams = Arc::make_mut(self.streams.entry(name.to_owned()).or_default());
         streams.file_bytes += file.bytes.resident_bytes();
+        streams
+            .pending_paths
+            .insert(file_name.to_owned(), relative_path.to_owned());
         streams.entries.insert(file_name.to_owned(), file);
         self.stream_revision = self.stream_revision.wrapping_add(1);
         Ok(cache)
@@ -288,14 +292,14 @@ fn build(
             configuration.insert(file.to_owned());
         }
         let assets = (save_index && index.is_some() && snapshot.is_some()).then(|| {
-            streams
-                .entries
-                .values()
-                .map(|file| (file.relative_path.to_path_buf(), file.metadata.clone()))
+            std::mem::take(&mut streams.pending_paths)
+                .into_iter()
+                .map(|(name, path)| (path, streams.entries[&name].metadata.clone()))
                 .collect()
         });
         (Some(configuration), assets)
     };
+    streams.pending_paths.clear();
     let archive_budget = remaining;
 
     let manifest = if definition.metadata.entries(b"is_cfxv2").is_empty() {
@@ -350,7 +354,7 @@ fn build(
 
     Ok((
         Resource {
-            archive: packed::archive_bytes(archive),
+            archive: packed::snapshot_bytes(archive),
             configuration: super::Package::new(
                 name,
                 archive_hash,
@@ -425,7 +429,9 @@ fn restore_streams(
             checked_open(root, &path)?;
             match saved_metadata {
                 Some(metadata) => metadata,
-                None if file.relative_path.as_ref() == relative_path => file.metadata.clone(),
+                None if streams.pending_paths.get(name) == Some(&relative_path) => {
+                    file.metadata.clone()
+                }
                 None => {
                     let mut budget = MAX_FILE_BYTES;
                     StreamFile::read(root, &path, &mut budget)?.metadata
@@ -436,14 +442,20 @@ fn restore_streams(
             let file = match (packed.get(relative_path.as_path()), saved_metadata) {
                 (Some(file), _) => file.claim(&mut remaining)?,
                 (_, Some(metadata)) => StreamFile {
-                    relative_path: relative_path.as_path().into(),
-                    bytes: Content::Memory(Bytes::from(checked_read(root, &path, &mut remaining)?)),
+                    bytes: Content::Memory(packed::snapshot_bytes(
+                        checked_read(root, &path, &mut remaining)?.into(),
+                    )),
                     metadata,
                 },
                 (_, None) => StreamFile::read(root, &path, &mut remaining)?,
             };
             let metadata = file.metadata.clone();
             streams.file_bytes += file.bytes.resident_bytes();
+            if migrate {
+                streams
+                    .pending_paths
+                    .insert(name.to_owned(), relative_path.clone());
+            }
             streams.entries.insert(name.to_owned(), file);
             metadata
         };
@@ -473,11 +485,15 @@ fn stream_entry<'a>(
         std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
         std::collections::btree_map::Entry::Vacant(entry) => {
             check_stream_capacity(count)?;
-            let file = match packed.get(path.strip_prefix(root)?) {
+            let relative_path = path.strip_prefix(root)?;
+            let file = match packed.get(relative_path) {
                 Some(file) => file.claim(remaining)?,
                 None => StreamFile::read(root, path, remaining)?,
             };
             streams.file_bytes += file.bytes.resident_bytes();
+            streams
+                .pending_paths
+                .insert(name.to_owned(), relative_path.to_owned());
             Ok(entry.insert(file))
         }
     }
@@ -596,9 +612,8 @@ impl StreamFile {
     fn read(root: &Path, path: &Path, budget: &mut usize) -> Result<Self> {
         let bytes = checked_read(root, path, budget)?;
         Ok(Self {
-            relative_path: path.strip_prefix(root)?.into(),
             metadata: StreamMetadata::read(root, path, &bytes)?,
-            bytes: Content::Memory(bytes.into()),
+            bytes: Content::Memory(packed::snapshot_bytes(bytes.into())),
         })
     }
 }
@@ -769,6 +784,41 @@ mod tests {
     }
 
     #[test]
+    fn migrating_duplicate_names_preserves_the_registered_file_and_each_source_hash() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        fs::create_dir(root.join("stream"))?;
+        let first = PathBuf::from("model.ydr");
+        let second = PathBuf::from("stream/model.ydr");
+        fs::write(root.join(&first), b"registered")?;
+        fs::write(root.join(&second), b"discovered")?;
+        let mut custom = CustomResources::default();
+        custom.register_asset("assets", &root, &root.join(&first))?;
+        let restored = restore_streams(
+            &root,
+            vec![
+                index::CachedAsset::Path(first.clone()),
+                index::CachedAsset::Path(second.clone()),
+            ],
+            &custom.streams["assets"],
+            0,
+            &packed::Packed::new(),
+        )?;
+        let migrated = restored.migration.unwrap();
+        assert_eq!(migrated.len(), 2);
+        assert_eq!(migrated[0].0, first);
+        assert_eq!(migrated[0].1.hash, sha1_hex(b"registered"));
+        assert_eq!(migrated[1].0, second);
+        assert_eq!(migrated[1].1.hash, sha1_hex(b"discovered"));
+        assert_eq!(
+            restored.streams.entries["model.ydr"].metadata.hash,
+            sha1_hex(b"registered")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn stream_limit_applies_before_adding_the_next_entry() {
         assert!(check_stream_capacity(MAX_STREAM_FILES - 1).is_ok());
         assert!(check_stream_capacity(MAX_STREAM_FILES).is_err());
@@ -794,6 +844,7 @@ mod tests {
             let mut custom = CustomResources::new(directory.path(), true);
             custom.start("clothes", definition)?;
             assert_eq!(custom.streams["clothes"].entries.len(), count);
+            assert!(custom.streams["clothes"].pending_paths.is_empty());
             assert!(custom.download("clothes", "16384.ytd").is_some());
             let index = index::Location::new(directory.path(), &definition.root).unwrap();
             let path = index.pack_path()?;
@@ -853,6 +904,49 @@ mod tests {
         assert_eq!(
             bulk.headers()[axum::http::header::CONTENT_LENGTH],
             "33554432"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn standalone_stream_snapshots_survive_index_reuse_and_restart() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("assets");
+        fs::create_dir_all(root.join("stream"))?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'",
+        )?;
+        let path = root.join("stream/model.ydr");
+        let bytes = vec![7; 2 * 1024 * 1024];
+        fs::write(&path, &bytes)?;
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let definition = catalog.resource("assets").unwrap();
+        let mut custom = CustomResources::new(directory.path(), true);
+        let mut downloads = Vec::new();
+        let hash = sha1_hex(&bytes);
+        for _ in 0..2 {
+            custom.start("assets", definition)?;
+            let streams = &custom.streams["assets"];
+            assert!(streams.pending_paths.is_empty());
+            assert_eq!(streams.file_bytes, bytes.len());
+            assert_eq!(custom.file_hash("assets", "model.ydr"), Some(hash.as_str()));
+            downloads.push(custom.download("assets", "model.ydr").unwrap());
+            custom.stop("assets");
+        }
+        fs::write(&path, b"replacement")?;
+        custom.start("assets", definition)?;
+        for download in downloads {
+            assert_eq!(download.bytes().await?.as_ref(), bytes);
+        }
+        assert_eq!(
+            custom
+                .download("assets", "model.ydr")
+                .unwrap()
+                .bytes()
+                .await?
+                .as_ref(),
+            b"replacement"
         );
         Ok(())
     }
