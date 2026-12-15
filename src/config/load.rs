@@ -110,7 +110,10 @@ impl ServerConfig {
         let mut config: Self = toml::from_str(&contents)
             .with_context(|| format!("cannot parse configuration {}", path.display()))?;
         config.convars.retain(|name, value| {
-            if name.eq_ignore_ascii_case("sv_playersToken") {
+            if name.eq_ignore_ascii_case("sv_tebexSecret") {
+                config.tebex.0 = std::mem::take(value).into();
+                false
+            } else if name.eq_ignore_ascii_case("sv_playersToken") {
                 config.players_token = PlayersToken::new(value);
                 false
             } else if name.eq_ignore_ascii_case("rcon_password") {

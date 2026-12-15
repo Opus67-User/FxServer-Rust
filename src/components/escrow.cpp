@@ -244,7 +244,7 @@ class ResourceHost final : public fx::ServerInstanceBase {
         if (method == "initConnect" && result.contains("token") && !result.contains("error")) {
             auto approved = clients->GetClientByConnectionToken(result.at("token").get<std::string>());
             if (!approved || approved->GetGuid() != fields.at("guid")) return nullptr;
-            return json{{"reply", result}, {"identifiers", approved->GetIdentifiers()}};
+            return json{{"reply", result}, {"identifiers", approved->GetIdentifiers()}, {"tokens", approved->GetTokens()}};
         }
         return result;
     }

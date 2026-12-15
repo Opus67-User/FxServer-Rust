@@ -393,10 +393,7 @@ async function main() {
                 global: globalThis,
                 exports: resourceExports,
                 getPlayers: () => Array.from({length: GetNumPlayerIndices()}, (_, i) => GetPlayerFromIndex(i)),
-                getPlayerTokens(player) {
-                    if (!DoesPlayerExist(player) || GetConvarBool('sv_lan', false)) return [];
-                    throw Error('Authenticated player tokens unavailable');
-                },
+                getPlayerTokens: player => Array.from({length: GetNumPlayerTokens(player)}, (_, i) => GetPlayerToken(player, i)),
                 getPlayerIdentifiers: player => Array.from({length: GetNumPlayerIdentifiers(player)}, (_, i) => GetPlayerIdentifier(player, i)),
                 MumbleIsPlayerMuted: id => call('muted', id),
                 MumbleSetPlayerMuted: (id, value) => call('mute', id, value),

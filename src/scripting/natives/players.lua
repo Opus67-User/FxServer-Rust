@@ -17,3 +17,11 @@ function GetPlayerIdentifiers(player)
     end
     return identifiers
 end
+
+function GetPlayerTokens(player)
+    local tokens = {}
+    for index = 0, GetNumPlayerTokens(player) - 1 do
+        append(tokens, GetPlayerToken(player, index))
+    end
+    return tokens
+end

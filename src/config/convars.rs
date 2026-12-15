@@ -96,6 +96,18 @@ pub(crate) enum ConvarMode {
 }
 
 impl ServerConfig {
+    pub(crate) fn is_redm(&self) -> bool {
+        self.convars
+            .iter()
+            .rev()
+            .find(|(name, _)| name.eq_ignore_ascii_case("gamename"))
+            .is_some_and(|(_, game)| game.eq_ignore_ascii_case("rdr3"))
+    }
+
+    pub(crate) fn builtin_resources(&self) -> bool {
+        self.local_builtin_resources && !self.is_redm()
+    }
+
     pub(crate) fn startup_convars(&self) -> HashMap<String, String> {
         let mut variables: HashMap<_, _> = SERVER_INFO_CONVARS
             .into_iter()
@@ -109,6 +121,14 @@ impl ServerConfig {
                 .iter()
                 .map(|(name, value)| (name.to_ascii_lowercase(), value.clone())),
         );
+        if self.is_redm() {
+            variables.insert("gamename".into(), "rdr3".into());
+            for name in ["sv_enforcegamebuild", "sv_defaultgamebuild"] {
+                if variables[name] == "3889" {
+                    variables.insert(name.into(), "1491".into());
+                }
+            }
+        }
         variables.insert(POOL_SIZES.to_ascii_lowercase(), String::new());
         variables.entry("sv_icon".into()).or_default();
         variables.entry(CLIENT_ENDPOINTS.into()).or_default();

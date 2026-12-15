@@ -28,7 +28,7 @@ use crate::{
 use super::{
     client_resources,
     script_events::{ConnectionNotice, ConnectionRequest, IncomingEvent},
-    sessions::{ConnectingPlayerGuard, Sessions},
+    sessions::{ConnectingPlayerGuard, PlayerIdentity, Sessions},
 };
 
 const TOKEN_HEADER: &str = "x-citizenfx-token";
@@ -237,7 +237,7 @@ async fn init_connect(
         admission.address.ip(),
         admission.guid,
         admission.name.clone(),
-        admission.identifiers.clone(),
+        admission.identity.clone(),
     ) {
         Ok(reservation) => reservation,
         Err(reason) => return connect_line(error(reason)).into_response(),
@@ -253,7 +253,7 @@ async fn init_connect(
                 .into_response();
         };
         if let Err(reason) = panel
-            .check_join(&admission.name, &admission.identifiers)
+            .check_join(&admission.name, &admission.identity.identifiers)
             .await
         {
             return connect_line(error(reason)).into_response();
@@ -349,7 +349,7 @@ fn connect_line(value: Value) -> String {
 
 struct Admission {
     cfx: Option<crate::escrow::Client>,
-    identifiers: Arc<[String]>,
+    identity: PlayerIdentity,
     sessions: Sessions,
     address: SocketAddr,
     guid: u64,
@@ -380,10 +380,14 @@ async fn parse_connection(
         ).into());
     }
     let game = field(fields, "gameName").unwrap_or_default();
-    if !matches!(game, "" | "gta5") {
-        return Err(format!("Client/Server game mismatch: {game}/gta5"));
+    let intended = StartupState::read(&client.startup).game_name();
+    if game != intended && !(game.is_empty() && intended == "gta5") {
+        return Err(format!("Client/Server game mismatch: {game}/{intended}"));
     }
     let Some((sessions, ConnectInfo(peer))) = local_session else {
+        if intended == "rdr3" {
+            return Err(SESSION_UNAVAILABLE.replace("FiveM", "RedM"));
+        }
         return Err(SESSION_UNAVAILABLE.into());
     };
     let Ok(guid) = guid.parse::<u64>() else {
@@ -411,10 +415,13 @@ async fn parse_connection(
     };
     let state = StartupState::read(&client.startup);
     let onesync = client.onesync;
-    let mut identifiers = if let Some(verified) = &mut cfx {
-        std::mem::take(&mut verified.identifiers)
+    let (mut identifiers, tokens) = if let Some(verified) = &mut cfx {
+        (
+            std::mem::take(&mut verified.identifiers),
+            std::mem::take(&mut verified.tokens),
+        )
     } else if peer.ip().to_canonical().is_loopback() && state.convar(b"sv_lan") == Some(b"true") {
-        Vec::new()
+        (Vec::new(), Vec::new())
     } else {
         let ticket =
             field(fields, "cfxTicket2").ok_or("No authentication ticket was specified.")?;
@@ -422,7 +429,7 @@ async fn parse_connection(
             .verifier
             .as_ref()
             .ok_or("Signed Cfx.re admission is unavailable on this server.")?
-            .verify(ticket, guid)?
+            .verify(ticket, guid, intended)?
     };
     if !identifiers.iter().any(|id| id.starts_with("ip:")) {
         identifiers.push(format!("ip:{}", peer.ip().to_canonical()));
@@ -434,7 +441,11 @@ async fn parse_connection(
     check_provider_policy(&state, &providers)?;
     Ok(Admission {
         cfx,
-        identifiers: identifiers.into(),
+        identity: PlayerIdentity {
+            commerce: Default::default(),
+            identifiers: identifiers.into(),
+            tokens: tokens.into(),
+        },
         script_hook_allowed: state.convar(b"sv_scripthookallowed") == Some(b"true"),
         pure_level: state
             .convar(b"sv_purelevel")
@@ -493,7 +504,7 @@ impl Admission {
             self.address.ip(),
             self.guid,
             self.name,
-            self.identifiers,
+            self.identity,
             reservation,
             self.cfx,
         ) {

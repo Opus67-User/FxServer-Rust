@@ -69,8 +69,10 @@ fn attach_game(server: &mut ServerInstance, _: Option<&Path>) -> Result<()> {
         })
         .transpose()?;
     server.voice = config.local_voice.then(Voice::default);
+    let commerce = super::commerce::Service::configured(&config.tebex)?;
     server.sessions = config.local_game.then(|| {
         Sessions::new(config.max_clients())
+            .with_commerce(commerce)
             .with_online(config.online)
             .with_voice(server.voice.clone())
     });

@@ -171,6 +171,7 @@ enum Command {
     Exec(String),
     Database(String),
     License(zeroize::Zeroizing<String>),
+    Tebex(zeroize::Zeroizing<String>),
     Action(StartupCommand),
 }
 
@@ -283,7 +284,7 @@ pub(super) fn configure_with_license(
         &mut Vec::new(),
         &mut remaining,
         &mut replay,
-        &mut config.database_url,
+        config,
         &mut license,
     )?;
     early_pass(config, &commands, &files, &mut known);
@@ -445,7 +446,9 @@ fn load_files(
     fn exec_names(commands: &[Command]) -> impl Iterator<Item = &String> {
         commands.iter().filter_map(|command| match command {
             Command::Exec(name) => Some(name),
-            Command::Action(_) | Command::Database(_) | Command::License(_) => None,
+            Command::Action(_) | Command::Database(_) | Command::License(_) | Command::Tebex(_) => {
+                None
+            }
         })
     }
 
@@ -556,14 +559,15 @@ fn expand<'a>(
     stack: &mut Vec<&'a Path>,
     remaining: &mut usize,
     replay: &mut Vec<StartupCommand>,
-    database: &mut super::DatabaseUrl,
+    config: &mut ServerConfig,
     license: &mut Option<&mut zeroize::Zeroizing<String>>,
 ) -> Result<()> {
     for command in commands {
         ensure!(*remaining > 0, "startup command limit exceeded");
         *remaining -= 1;
         match command {
-            Command::Database(url) => database.0 = Some(url.clone()),
+            Command::Tebex(secret) => config.tebex.0 = secret.clone(),
+            Command::Database(url) => config.database_url.0 = Some(url.clone()),
             Command::License(value) => match license {
                 Some(key) => **key = value.clone(),
                 None => replay.push(license_notice()),
@@ -589,7 +593,7 @@ fn expand<'a>(
                     stack,
                     remaining,
                     replay,
-                    database,
+                    config,
                     license,
                 )?;
                 stack.pop();

@@ -291,6 +291,19 @@ async fn serve_http(
             }
             request
         })
+        .map_result(|result: io::Result<axum::response::Response>| {
+            let response = result?;
+            if response
+                .extensions()
+                .get::<crate::metrics::CloseConnection>()
+                .is_some()
+            {
+                Err(io::Error::from(io::ErrorKind::ConnectionAborted))
+            } else {
+                Ok(response)
+            }
+        })
+        .map_err(|never: std::convert::Infallible| -> io::Error { match never {} })
         .service(app);
     let connection = builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
     tokio::pin!(connection);

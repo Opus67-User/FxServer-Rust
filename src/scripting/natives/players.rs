@@ -36,6 +36,8 @@ pub(super) const PING_HASH: i64 = 0xff12_90d4;
 pub(super) const PEER_STATISTICS_HASH: i64 = 0x9a92_8294;
 pub(super) const LAST_MESSAGE_HASH: i64 = 0x427e_8e6a;
 pub(super) const TIME_ONLINE_HASH: i64 = 0x67d2_e605;
+pub(super) const NUM_TOKENS_HASH: i64 = 0x619e_4a3d;
+pub(super) const TOKEN_HASH: i64 = 0x54c0_6897;
 pub(super) const NUM_IDENTIFIERS_HASH: i64 = 0xff7f_66ab;
 pub(super) const IDENTIFIER_HASH: i64 = 0x7302_dbcf;
 pub(super) const IDENTIFIER_BY_TYPE_HASH: i64 = 0xa61c_8fc6;
@@ -211,6 +213,7 @@ pub(super) fn register(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlu
     }
     register_peer_statistics(lua, globals, players)?;
     register_identifiers(lua, globals, players)?;
+    register_commerce(lua, globals, players)?;
     crate::scripting::builtin::PLAYERS
         .load(lua)?
         .call::<()>(())?;
@@ -729,6 +732,31 @@ fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> ml
     )?;
 
     let roster = Rc::clone(players);
+    let index_slot = scalar_argument(lua, TOKEN_HASH as u32)?;
+    let token = lua.create_function(move |_, (id, index): (LuaString, Value)| {
+        let index = index_slot.call::<i32>(index)? as usize;
+        Ok(script_player_id(&id.as_bytes())
+            .and_then(|id| roster.sessions.as_ref()?.player_tokens(id))
+            .and_then(|tokens| tokens.get(index).cloned()))
+    })?;
+    globals.raw_set(
+        "GetPlayerToken",
+        wrap_query(lua, token, "GetPlayerToken", TOKEN_HASH)?,
+    )?;
+    register_query(
+        lua,
+        globals,
+        players,
+        "GetNumPlayerTokens",
+        NUM_TOKENS_HASH,
+        |sessions, id| {
+            sessions
+                .and_then(|sessions| sessions.player_tokens(id))
+                .map_or(0, |tokens| tokens.len() as i32)
+        },
+    )?;
+
+    let roster = Rc::clone(players);
     let index_slot = scalar_argument(lua, IDENTIFIER_HASH as u32)?;
     let by_index = lua.create_function(move |_, (id, index): (LuaString, Value)| {
         let index = index_slot.call::<i32>(index)? as usize;
@@ -776,4 +804,49 @@ end
             null_argument_message(IDENTIFIER_BY_TYPE_HASH, 1),
         ))?;
     globals.raw_set("GetPlayerIdentifierByType", by_type)
+}
+
+pub(super) const LOAD_COMMERCE: i64 = 0x7995_539e;
+pub(super) const COMMERCE_LOADED: i64 = 0x1d14_f4fe;
+pub(super) const OWNS_SKU: i64 = 0xdef0_480b;
+
+fn register_commerce(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua::Result<()> {
+    fn result(value: bool) -> Value {
+        if value {
+            Value::Integer(1)
+        } else {
+            Value::Boolean(false)
+        }
+    }
+    register_query(
+        lua,
+        globals,
+        players,
+        "LoadPlayerCommerceDataExt",
+        LOAD_COMMERCE,
+        |sessions, id| result(sessions.is_some_and(|sessions| sessions.load_commerce(id))),
+    )?;
+    register_query(
+        lua,
+        globals,
+        players,
+        "IsPlayerCommerceInfoLoadedExt",
+        COMMERCE_LOADED,
+        |sessions, id| result(sessions.is_some_and(|sessions| sessions.commerce_loaded(id))),
+    )?;
+    let roster = Rc::clone(players);
+    let scalar = scalar_argument(lua, OWNS_SKU as u32)?;
+    let owns = lua.create_function(move |_, (id, value): (LuaString, Value)| {
+        let sku = scalar.call::<i32>(value)?;
+        Ok(result(script_player_id(&id.as_bytes()).is_some_and(|id| {
+            roster
+                .sessions
+                .as_ref()
+                .is_some_and(|sessions| sessions.owns_sku(id, sku))
+        })))
+    })?;
+    globals.raw_set(
+        "DoesPlayerOwnSkuExt",
+        wrap_query(lua, owns, "DoesPlayerOwnSkuExt", OWNS_SKU)?,
+    )
 }

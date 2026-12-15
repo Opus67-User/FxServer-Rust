@@ -4,12 +4,35 @@
 
 | Area | Verified scope and limits |
 | --- | --- |
-| [Lua](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#port-status) | 378 of 385 names, 378 hashes and 4 aliases registered. [Seven names are missing](../TODO.md#missing-lua-natives). |
+| [Lua](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/native-compatibility.md#port-status) | 383 of 385 names, 383 hashes and 4 aliases registered. [Two names are missing](../TODO.md#missing-lua-natives). |
 | [OneSync](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/onesync-control.md) | Two GTA V Legacy 3889 clients on loopback. Ownership and [state bags](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/onesync-lua-gameplay.md) have live tests. Timing can differ. |
 | [RPCs](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/onesync-transform-rpc.md) | 154 of 156 calls matched per ID width. Rust intentionally removes blips in both `RemoveBlip` cases. |
 | [Game events](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/onesync-game-events.md) | V2 checks cover build 3889. Legacy packets and [latent event limits](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/latent-resource-events.md) need further comparisons. |
 | [Mumble](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/local-mumble-voice.md) | Both clients negotiated UDP. Synthetic audio decoded over UDP and TLS. Live spatial playback remains unverified. |
 | [Server access](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/server-audit-comparisons.md) | Local gameplay only. Public listing and internet play are pending. |
+
+## Player tokens and commerce
+
+Run `cargo test --locked --test server_administration compares_lan_tokens_and_commerce_with_stock`. This starts isolated Rust servers on ephemeral loopback ports and runs the same ENet drivers as the recorded Windows probes. All 29 [token calls](../tests/fixtures/player-token-availability/stock.log) and 20 [commerce calls](../tests/fixtures/extended-commerce/stock.log) matched in order, along with the admission and completion markers.
+
+- The token probe checks named and hash calls for missing and connected players, numeric and null sources, omitted and nil indices, and negative and out-of-range indices. LAN sessions have no hardware tokens. Signed admission reads the verified ticket's `hw` array separately from `tk` identifiers. The Windows bridge passes the approved client's token list separately from the connection reply. Rebuild the bridge and host together. [Identity provider](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/LicenseIdentityProvider.cpp)
+- All three commerce natives returned one boolean false for missing and LAN players without a linked identity. Set `sv_tebexSecret` in a private startup CFG using `set`, or under `[convars]` in a private TOML file. The server removes the value from public and script convars. With a configured store and a verified `fivem:` identifier, the loader queues a package lookup. The server coalesces pending requests per session and reuses a successful result for ten seconds. A failed refresh leaves the previous SKU set available while the loaded flag stays false. [Package handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerExtCommerce.cpp#L482-L530)
+
+Run `cargo test --locked reads_synthetic_tokens_and_packages` for positive named and hash results, token order, bounds, missing SKU and table coercion. Run `cargo test --locked commerce_fetches_packages` for the HTTP path, synthetic secret header and cache replacement on a local fixture. No player tokens or real store credentials are needed. Signed Windows admission and live Tebex results still require verification.
+
+## RedM admission
+
+Set `local_game = true` and `local_onesync = false` before the TOML `[convars]` table, then set `gamename = "rdr3"` in that table. The title is selected at startup. The default build is 1491. The server excludes the bundled GTA V resources. RedM requires an FXv2 manifest and an exact first `rdr3_warning` for resources declaring `rdr3`. Common-only resources need no warning. See the [example manifest](../tests/fixtures/ped-mount-availability/ped_mount_probe/fxmanifest.lua) and [stock checks](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/ServerResources.cpp#L510-L565).
+
+Run `cargo test --locked redm_` for manifest errors, HTTP status, explicit title matching, session creation and resource selection. The tests use loopback requests. The Windows Cfx bridge and OneSync replication currently require GTA V. No RedM gameplay was tested.
+
+## Relay URLs and metrics
+
+Run `cargo test --locked relay_` to check the [relay suffix rule](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/HttpScriptFunctions.cpp#L26-L67) and a Lua request to the server's own health endpoint. HTTP and HTTPS requests to a nonempty subdomain of `.users.cfx.re` use HTTP on localhost and the bound primary TCP port. The path and query following the slash are preserved. Rust skips rewriting without a bound TCP port, for userinfo, and for unsupported schemes.
+
+Run `cargo test --locked perf_closes` and `cargo test --locked metrics_cooldown`. The [stock handler](https://github.com/citizenfx/fivem/blob/8cbec36a01aedf659430869cddaee6ac1c949d08/code/components/citizen-server-impl/src/PerfHttpHandler.cpp#L85-L102) checks the direct peer against `sv_proxyIPRanges`. Forwarded headers do not grant an exemption. Configured credentials still require authentication.
+
+For a real-time Linux check, start a loopback listener with `sv_proxyIPRanges` set to `127.0.0.1/32`. Forward 14 immediate GET requests to `/perf` through a TCP proxy bound to source `127.0.0.2`. The Rust server returned five 200 responses and eight 429 responses, then closed the next connection without a response. After 15.2 seconds a new request succeeded. Changing the range to `127.0.0.2/32` allowed all 20 requests in the next burst. The proxy ran on the same host. The timing and thresholds still need a Windows stock comparison.
 
 ## Network event delivery
 

@@ -21,9 +21,9 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 ## Tools and services
 
-- [ ] Compare Cfx relay URLs. Test metrics through a remote proxy, cooldown and recovery.
+- [ ] Compare [relay rewriting and metrics](docs/native-compatibility.md#relay-urls-and-metrics) with Windows 38781 through a remote proxy, including cooldown and recovery.
 - [ ] Compare watchdog termination, profiler frame timings and allocation counters on Windows.
-- [ ] Add RedM manifest and session support, RDR3 replication and mount state.
+- [ ] Verify [RedM admission](docs/native-compatibility.md#redm-admission) with a signed client. Add RDR3 replication and mount state.
 - [ ] Verify Tebex ownership, authenticated player tokens, listing privacy and temporary bans with authorized accounts.
 
 ## Deferred comparisons
@@ -34,12 +34,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 ## Missing Lua natives
 
-- [ ] `DoesPlayerOwnSkuExt`
 - [ ] `FlagServerAsPrivate`
-- [ ] `GetNumPlayerTokens`
-- [ ] `GetPlayerToken`
-- [ ] `IsPlayerCommerceInfoLoadedExt`
-- [ ] `LoadPlayerCommerceDataExt`
 - [ ] `TempBanPlayer`
 
 ## LAN and public hosting

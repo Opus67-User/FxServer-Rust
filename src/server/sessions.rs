@@ -14,6 +14,7 @@ const CONNECTED_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Clone)]
 pub(crate) struct Sessions {
+    commerce: Option<super::commerce::Service>,
     online: bool,
     capacity: u16,
     entries: Arc<Mutex<Registry>>,
@@ -77,8 +78,15 @@ impl Registry {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct PlayerIdentity {
+    pub(super) identifiers: Arc<[String]>,
+    pub(super) tokens: Arc<[String]>,
+    pub(super) commerce: super::commerce::Account,
+}
+
 struct ConnectingPlayer {
-    identifiers: Arc<[String]>,
+    identity: PlayerIdentity,
     card_token: String,
     guid: u64,
     name: String,
@@ -103,7 +111,7 @@ impl Drop for ConnectingPlayerGuard {
 
 struct Session {
     _cfx: Option<crate::escrow::Client>,
-    identifiers: Arc<[String]>,
+    identity: PlayerIdentity,
     id: Option<u16>,
     ip: IpAddr,
     guid: u64,
@@ -181,9 +189,34 @@ impl Default for Sessions {
 }
 
 impl Sessions {
+    #[cfg(test)]
+    pub(crate) fn with_test_player_tokens(tokens: &[&str]) -> Self {
+        let sessions = Self::default();
+        let peer: SocketAddr = "127.0.0.1:30121".parse().unwrap();
+        let identity = PlayerIdentity {
+            identifiers: Arc::from(["fivem:123".into()]),
+            commerce: Default::default(),
+            tokens: tokens.iter().map(|value| value.to_string()).collect(),
+        };
+        let token = sessions
+            .admit_with_source(peer.ip(), 42, "Test".into(), identity, None, None)
+            .unwrap();
+        sessions.connect(peer, "42", &token).unwrap();
+        sessions
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_store(self) -> Self {
+        self.with_commerce(Some(
+            super::commerce::Service::start(|user| (user == 123).then(|| HashSet::from([42])))
+                .unwrap(),
+        ))
+    }
+
     pub(super) fn new(capacity: u16) -> Self {
         Self {
             capacity,
+            commerce: None,
             online: false,
             entries: Arc::new(Mutex::new(Registry {
                 next_expiry: None,
@@ -201,6 +234,11 @@ impl Sessions {
             })),
             voice: None,
         }
+    }
+
+    pub(super) fn with_commerce(mut self, commerce: Option<super::commerce::Service>) -> Self {
+        self.commerce = commerce;
+        self
     }
 
     pub(super) fn with_online(mut self, online: bool) -> Self {
@@ -258,7 +296,7 @@ impl Sessions {
         ip: IpAddr,
         guid: u64,
         name: String,
-        identifiers: Arc<[String]>,
+        identity: PlayerIdentity,
     ) -> Result<ConnectingPlayerGuard, &'static str> {
         let mut entries = self.live_entries();
         if entries.connecting.values().any(|entry| entry.guid == guid) {
@@ -273,7 +311,7 @@ impl Sessions {
         entries.connecting.insert(
             id,
             ConnectingPlayer {
-                identifiers,
+                identity,
                 guid,
                 name,
                 ip,
@@ -307,7 +345,11 @@ impl Sessions {
             ip,
             guid,
             name,
-            Arc::from([format!("ip:{}", ip.to_canonical())]),
+            PlayerIdentity {
+                identifiers: Arc::from([format!("ip:{}", ip.to_canonical())]),
+                tokens: Arc::default(),
+                commerce: Default::default(),
+            },
             None,
             None,
         )
@@ -318,7 +360,7 @@ impl Sessions {
         ip: IpAddr,
         guid: u64,
         name: String,
-        identifiers: Arc<[String]>,
+        identity: PlayerIdentity,
         reservation: Option<&ConnectingPlayerGuard>,
         cfx: Option<crate::escrow::Client>,
     ) -> Result<String, &'static str> {
@@ -375,7 +417,7 @@ impl Sessions {
                 .map_or(name, |entry| entry.name.clone());
             entries.slots[index] = Some(Session {
                 _cfx: cfx,
-                identifiers,
+                identity,
                 id: None,
                 ip,
                 guid,
@@ -690,11 +732,41 @@ impl Sessions {
             .or_else(|| self.connecting_player(id, |entry| entry.ip.to_string()))
     }
 
+    fn identity<T>(&self, id: u32, read: impl FnOnce(&PlayerIdentity) -> T) -> Option<T> {
+        if let Ok(id) = u16::try_from(id) {
+            self.connected_player(id, |session| read(&session.identity))
+        } else {
+            self.connecting_player(id, |entry| read(&entry.identity))
+        }
+    }
+
     pub(crate) fn player_identifiers(&self, id: u32) -> Option<Arc<[String]>> {
-        u16::try_from(id)
-            .ok()
-            .and_then(|id| self.connected_player(id, |session| session.identifiers.clone()))
-            .or_else(|| self.connecting_player(id, |entry| entry.identifiers.clone()))
+        self.identity(id, |identity| identity.identifiers.clone())
+    }
+
+    pub(crate) fn player_tokens(&self, id: u32) -> Option<Arc<[String]>> {
+        self.identity(id, |identity| identity.tokens.clone())
+    }
+
+    pub(crate) fn load_commerce(&self, id: u32) -> bool {
+        self.commerce.as_ref().is_some_and(|service| {
+            self.identity(id, |identity| {
+                identity
+                    .commerce
+                    .load(service, &identity.identifiers, Instant::now())
+            })
+            .unwrap_or(false)
+        })
+    }
+
+    pub(crate) fn commerce_loaded(&self, id: u32) -> bool {
+        self.identity(id, |identity| identity.commerce.loaded())
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn owns_sku(&self, id: u32, sku: i32) -> bool {
+        self.identity(id, |identity| identity.commerce.owns(sku))
+            .unwrap_or(false)
     }
 
     pub(crate) fn connected_snapshot(&self, id: u16) -> Option<PlayerSnapshot> {
@@ -784,7 +856,7 @@ impl Sessions {
     ) -> Option<(u16, Arc<[String]>)> {
         self.connected_player(player.id, |session| {
             Weak::ptr_eq(&player.lifetime, &Arc::downgrade(&session.lifetime))
-                .then(|| (player.id, session.identifiers.clone()))
+                .then(|| (player.id, session.identity.identifiers.clone()))
         })?
     }
 

@@ -25,6 +25,7 @@ const BYTE_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub(in crate::scripting) struct Requests {
+    primary_port: Option<u16>,
     sequence: Cell<i32>,
     active: RefCell<BTreeMap<i32, Pending>>,
 }
@@ -162,12 +163,36 @@ impl Request {
     }
 }
 
+fn relay_url(url: &str, port: u16) -> Option<String> {
+    let (scheme, destination) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let (authority, path) =
+        destination.split_at(destination.find('/').unwrap_or(destination.len()));
+    if authority.contains(['@', '?', '#']) {
+        return None;
+    }
+    let host = authority
+        .split_once(':')
+        .map_or(authority, |(host, _)| host);
+    let prefix = host.strip_suffix(".users.cfx.re")?;
+    (!prefix.is_empty()).then(|| format!("http://localhost:{port}{path}"))
+}
+
 impl Requests {
+    pub(in crate::scripting) fn new(primary_port: Option<u16>) -> Self {
+        Self {
+            primary_port,
+            ..Self::default()
+        }
+    }
+
     fn submit(
         &self,
         lua: &Lua,
         owner: &str,
-        request: Request,
+        mut request: Request,
         client: Arc<Client>,
         sender: &mpsc::UnboundedSender<Completed>,
     ) -> i32 {
@@ -177,6 +202,11 @@ impl Requests {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return -1;
         };
+        if let Some(port) = self.primary_port
+            && let Some(local) = relay_url(&request.url, port)
+        {
+            request.url = local;
+        }
         let token = self.sequence.get();
         let Some(next) = token.checked_add(1) else {
             return -1;
@@ -420,6 +450,36 @@ mod tests {
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
     };
+
+    #[test]
+    fn relay_uses_the_bound_port_and_preserves_the_request_target() {
+        for (url, target) in [
+            (
+                "https://probe.users.cfx.re:443/test?x=a%2Fb",
+                "/test?x=a%2Fb",
+            ),
+            ("http://nested.probe.users.cfx.re", ""),
+            ("HTTPS://probe.users.cfx.re/", "/"),
+        ] {
+            assert_eq!(
+                relay_url(url, 31415),
+                Some(format!("http://localhost:31415{target}"))
+            );
+        }
+        for url in [
+            "https://users.cfx.re/",
+            "https://.users.cfx.re/",
+            "https://probe.users.cfx.re.example/",
+            "https://probe.USERS.CFX.RE/",
+            "https://probe.users.cfx.re?test",
+            "https://example.org/probe.users.cfx.re",
+            "https://name@probe.users.cfx.re/",
+            "file://probe.users.cfx.re/",
+            "probe.users.cfx.re",
+        ] {
+            assert_eq!(relay_url(url, 31415), None, "{url}");
+        }
+    }
 
     #[test]
     fn reuse_is_per_resource_and_resets_the_request_and_response() -> anyhow::Result<()> {

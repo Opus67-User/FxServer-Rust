@@ -464,6 +464,26 @@ const BINDINGS: &[(i64, &str, &str, &str)] = &[
         "int32",
         super::players::NUM_IDENTIFIERS_HASH
     ),
+    binding!(
+        GetNumPlayerTokens,
+        "s",
+        "int32",
+        super::players::NUM_TOKENS_HASH
+    ),
+    binding!(GetPlayerToken, "sn", "string", super::players::TOKEN_HASH),
+    binding!(
+        LoadPlayerCommerceDataExt,
+        "s",
+        "int32",
+        super::players::LOAD_COMMERCE
+    ),
+    binding!(
+        IsPlayerCommerceInfoLoadedExt,
+        "s",
+        "int32",
+        super::players::COMMERCE_LOADED
+    ),
+    binding!(DoesPlayerOwnSkuExt, "sn", "int32", super::players::OWNS_SKU),
     binding!(GetNumPlayerIndices, "", "int32"),
     binding!(GetNumResourceMetadata, "ss", "int32"),
     binding!(GetNumResources, "", "int32"),
@@ -856,7 +876,7 @@ mod tests {
             };
             assert_eq!(call(&natives, hash)?, expected, "{name}");
         }
-        assert_eq!(bindings().count(), 378);
+        assert_eq!(bindings().count(), 383);
         assert_eq!(layouts.len(), super::LAYOUT.signatures.len());
         let hash_key = server_hash!(GetHashKey) * 32 + 1;
         assert_eq!(call(&fast, hash_key)?, -3);
@@ -959,6 +979,61 @@ assert(not pcall(Citizen.PointerValueIntInitialized, 1.25))
                 .expect_err("invalid native call succeeded");
             ensure!(actual.to_string().contains(error), "{actual}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_synthetic_tokens_and_packages_by_name_and_hash() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/extended-commerce");
+        let mut config = ServerConfig::default();
+        config
+            .start_resources
+            .push("extended_commerce_probe".into());
+        let sessions = crate::server::Sessions::with_test_player_tokens(&["first", "second"])
+            .with_test_store();
+        let runtime = ScriptRuntime::start_with_state(
+            &ResourceCatalog::discover(&root)?,
+            &config,
+            crate::config::StartupState::new(&config),
+            Some(sessions),
+            None,
+            None,
+        )?;
+        let resources = runtime.lifecycle.resources.borrow();
+        let lua = resources
+            .first()
+            .context("commerce probe did not start")?
+            .test_lua();
+        lua.load("assert(LoadPlayerCommerceDataExt('1') == false)")
+            .exec()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !lua
+            .load("return IsPlayerCommerceInfoLoadedExt(1)")
+            .eval::<bool>()?
+        {
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for commerce data"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        lua.load(
+            r#"
+local invoke = Citizen.InvokeNative
+assert(GetNumPlayerTokens(1) == 2 and invoke(0x619e4a3d, '1', Citizen.ResultAsInteger()) == 2)
+assert(GetPlayerToken(1) == 'first' and GetPlayerToken('1', nil) == 'first')
+assert(table.concat(GetPlayerTokens(1), ',') == 'first,second')
+assert(GetPlayerToken('1', 1) == 'second' and invoke(0x54c06897, '1', 1, Citizen.ResultAsString()) == 'second')
+assert(GetPlayerToken(1, -1) == nil and GetPlayerToken(1, 2) == nil)
+assert(GetPlayerIdentifier(1, 0) == 'fivem:123' and GetNumPlayerIdentifiers(1) == 1)
+assert(invoke(0x1d14f4fe, '1') == 1 and invoke(0x7995539e, '1') == 1)
+assert(DoesPlayerOwnSkuExt('1', 42) == 1 and invoke(0xdef0480b, '1', 42) == 1)
+assert(DoesPlayerOwnSkuExt('1', 7) == false and DoesPlayerOwnSkuExt('1') == false)
+assert(DoesPlayerOwnSkuExt('1', {__data = 42}) == 1)
+assert(DoesPlayerOwnSkuExt('2', 42) == false)
+"#,
+        )
+        .exec()?;
         Ok(())
     }
 

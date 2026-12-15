@@ -16,6 +16,7 @@ pub(crate) struct StartupState {
     convar_names: HashMap<Vec<u8>, Vec<u8>>,
     server_info: HashMap<Vec<u8>, Vec<u8>>,
     status_revision: u64,
+    pub(crate) primary_tcp_port: Option<u16>,
     pub(crate) local_builtin_resources: bool,
     pub(crate) server_icon: Option<String>,
     pub(crate) listing_refresh: tokio::sync::watch::Sender<()>,
@@ -105,7 +106,8 @@ impl StartupState {
             convar_names,
             server_info,
             status_revision: 0,
-            local_builtin_resources: config.local_builtin_resources,
+            primary_tcp_port: None,
+            local_builtin_resources: config.builtin_resources(),
             server_icon: None,
             listing_refresh: tokio::sync::watch::channel(()).0,
             replicated: HashSet::new(),
@@ -228,9 +230,18 @@ impl StartupState {
         self.convar(FILE_SERVER_PROXY_ONLY.as_bytes()) == Some(b"true")
     }
 
+    pub(crate) fn game_name(&self) -> &'static str {
+        if self.convar(b"gamename") == Some(b"rdr3") {
+            "rdr3"
+        } else {
+            "gta5"
+        }
+    }
+
     pub(crate) fn set_convar(&mut self, name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         let normalized = name.to_ascii_lowercase();
         let value = match normalized.as_slice() {
+            b"gamename" => return None,
             b"sv_lan" if self.escrow.is_some() => b"false".to_vec(),
             b"sv_scripthookallowed"
             | b"sv_enhancedhostsupport"
