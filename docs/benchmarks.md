@@ -1,5 +1,7 @@
 # Benchmarks
 
+See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
+
 ## Active OneSync players
 
 The Linux release probe launches the server on a random loopback port with OneSync big mode, extended IDs, default rate limits and one small Lua resource. Each ENet peer sends 20 unreliable position updates, two reliable Lua round trips and one reliable damage event per second. It also acknowledges replication. Groups are roughly a kilometre apart. The initial spawn adds eight player entities every 60 ms while servicing the other peers. After three seconds of warm-up the driver measures active traffic, then drains replies for two seconds.
