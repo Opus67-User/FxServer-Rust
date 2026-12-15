@@ -17,6 +17,8 @@ On a disposable loopback Windows 38781 instance with OneSync on, LAN admission a
 
 All 204 records matched. Seven server calls by name and hash with nine input lists produced 126 records covering omitted arguments, booleans, numbers, strings, embedded NUL, extra arguments, __data and invalid tables. These are calls without a connected player or store. The other 78 records cover six observations at each of 13 headings for a server-created Blista. They compare rotation, heading, lights, colours, plate and door lock. The initial script rotation now uses the same compressed quaternion as the network tree. A 60 degree heading produces `vec3(-0.054075, -0.014500, 59.979519)` before an owner updates the entity.
 
+Windows compares all 204 records exactly. On Ubuntu 24.04, 199 matched exactly and five differed by one adjacent single-precision value in vehicle yaw (rotation 8–10 and heading 8 and 10). The Linux test accepts that one-step difference only in the final yaw component or heading. Other fields, including the first two rotation components, still require identical text.
+
 ### Signed vehicle and token comparison
 
 Use a disposable Windows profile with OneSync on, game build 3889, signed admission and spawnmanager followed by [signed_vehicle](../tests/fixtures/signed_vehicle). Connect one FiveM client to the game port, then repeat against the other host using the same profile resources, registration and account. The test spawns one Blista, waits for client control, changes the vehicle on the owning client and reads the replicated state 2.5 seconds after its report.

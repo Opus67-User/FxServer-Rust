@@ -8,13 +8,13 @@ full FXServer compatibility are still in development.
 
 ## Set up a local FiveM server on Windows
 
-1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-beta.4/FXServer.exe) ([Beta 4](https://github.com/Pandatean/FxServer-Rust/releases/tag/v0.1.0-beta.4)) into a new writable folder on Windows 10 or 11 x64.
+1. [Download FXServer.exe](https://github.com/Pandatean/FxServer-Rust/releases/download/v0.1.0-beta.5/FXServer.exe) ([Beta 5](https://github.com/Pandatean/FxServer-Rust/releases/tag/v0.1.0-beta.5)) into a new writable folder on Windows 10 or 11 x64.
 2. Double-click it, enter `n` for Local and set up [txAdmin](docs/txadmin.md) at http://127.0.0.1:40120. First launch needs internet.
 3. Start the server in txAdmin. In FiveM press **F8** and enter `connect 127.0.0.1:30120`.
 
 The launcher downloads and unpacks the txAdmin runtime without external `curl.exe`, `tar.exe` or 7-Zip.
 
-To upgrade from Beta 3, stop the server and txAdmin, back up your installation and server data, then replace only `FXServer.exe`. The launcher saves the original stock monitor script as `txRuntime/monitor-before-beta4.lua` before updating it. It refuses to overwrite a customized monitor script or an existing backup.
+To upgrade from Beta 4 or Beta 3, stop the server and txAdmin, back up your installation and server data, then replace only `FXServer.exe`. For Beta 3, the launcher saves the original stock monitor script as `txRuntime/monitor-before-beta4.lua` before updating it. It refuses to overwrite a customized monitor script or an existing backup.
 
 On first launch, choose [Local or Online](docs/txadmin.md#network-setup) in the console. Enter `y` for Online or `n` for Local. Use the txAdmin wizard to create or select your server data. Online binds the game to `0.0.0.0`. Remote dashboard access and port forwarding require separate choices.
 
