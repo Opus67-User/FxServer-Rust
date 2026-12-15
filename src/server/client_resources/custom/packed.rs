@@ -247,7 +247,7 @@ fn byte_range(left: &str, right: &str, total: usize) -> Option<std::ops::Range<u
     Some(start..end)
 }
 
-pub(super) fn archive_bytes(bytes: Bytes) -> Bytes {
+pub(super) fn snapshot_bytes(bytes: Bytes) -> Bytes {
     if bytes.len() >= DOWNLOAD_CHUNK_BYTES
         && let Ok(mut file) = tempfile::tempfile()
         && file.write_all(&bytes).is_ok()
@@ -375,7 +375,7 @@ impl Content {
     }
 }
 
-pub(super) type Packed = BTreeMap<Arc<Path>, StreamFile>;
+pub(super) type Packed = BTreeMap<PathBuf, StreamFile>;
 
 pub(super) fn prepare(
     root: &Path,
@@ -678,14 +678,9 @@ fn entries(
             }
         };
         offset += metadata.size as u64;
-        let relative_path: Arc<Path> = path.strip_prefix(root)?.into();
         entries.insert(
-            Arc::clone(&relative_path),
-            StreamFile {
-                relative_path,
-                metadata,
-                bytes,
-            },
+            path.strip_prefix(root)?.to_owned(),
+            StreamFile { metadata, bytes },
         );
     }
     ensure!(offset == size, "invalid stream pack extents");
@@ -773,7 +768,7 @@ mod tests {
         let mut bytes = vec![0; DOWNLOAD_CHUNK_BYTES + 3];
         bytes[DOWNLOAD_CHUNK_BYTES..].copy_from_slice(b"end");
         let input = Bytes::from(bytes);
-        let archive = archive_bytes(input.clone());
+        let archive = snapshot_bytes(input.clone());
         assert_ne!(input.as_ptr(), archive.as_ptr());
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(header::RANGE, HeaderValue::from_static("bytes=-3"));

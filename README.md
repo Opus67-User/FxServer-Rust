@@ -58,9 +58,17 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 ### ESX with a large clothing pack
 
+With the same Windows ESX profile and three Node workers, releasing the startup paths and mapping large standalone streams reduced **283.75 → 267.79 MiB** of summed working sets. Unique resident memory fell from 176.66 to 160.72 MiB. The ten clothing packs alone used 103.18 → 91.87 MiB after six download passes. An empty OneSync server stayed near 14.5 MiB. These loopback tests exclude players, txAdmin and MariaDB.
+
+Median readiness changed from 1,201 to 1,219 ms. The local status route handled 15,211 → 16,779 requests/s at p95 0.125 → 0.106 ms. The independent eight-worker HTTP control measured 12,982 → 15,692 requests/s at p95 1.196 → 1.040 ms. Named and hashed Lua batches took 0.530 → 0.579 ms and 0.672 → 0.662 ms. All 13 checksums matched. Sampled stream batches took 16.407 → 19.997 ms in separate launches and 16.676 → 15.848 ms when alternating requests across running servers. Large standalone files trade temporary disk space for lower private memory.
+
+To reproduce, build 86936e0 and the updated version with `cargo build --release --locked`. Save both binaries in `$out` as `before.exe` and `after.exe`. Follow the [ESX and transfer procedure](docs/benchmarks.md#stream-paths-and-standalone-files) and run `python -B tools/benchmarks/rust_pair_benchmark.py "$out/pair.json" "$out/before.exe" "$out/after.exe"`.
+
+#### Earlier archive mapping results
+
 On a Windows ESX profile with 74 advertised resources and 50,335 clothing stream entries, the server and three Node workers used **362.96 → 284.41 MiB** of summed working sets four seconds after readiness. Private resident memory fell from 255.89 to 177.40 MiB. Warm startup took 1,298 → 1,197 ms. The local status endpoint handled 14,345 → 15,427 requests/s at p95 0.184 → 0.116 ms. Ten clothing archive downloads took 25.509 → 25.266 ms. The OS may keep mapped pages resident after downloads. These idle, loopback results exclude txAdmin, MariaDB and connected players.
 
-For reproduction, build bb58644 and this change with `cargo build --release --locked` and save them as `before.exe` and `after.exe` in `$out`. Follow the [ESX profile and download procedure](docs/benchmarks.md#large-clothing-resources-on-windows) with the same assets and warm cache. Run the independent controls with `python -B tools/benchmarks/rust_pair_benchmark.py "$out/pair.json" "$out/before.exe" "$out/after.exe"`. Named and hashed Lua batches took 0.535 → 0.533 ms and 0.677 → 0.674 ms. All Lua checksums matched. Single-client fresh TCP throughput fell from 185 to 176 requests/s and KVP mutation rose from 8.400 to 8.678 ms. Timings varied across runs.
+For reproduction, build bb58644 and 86936e0 with `cargo build --release --locked` and save them as `before.exe` and `after.exe` in `$out`. Follow the [ESX profile and download procedure](docs/benchmarks.md#large-clothing-resources-on-windows) with the same assets and warm cache. Run the independent controls with `python -B tools/benchmarks/rust_pair_benchmark.py "$out/pair.json" "$out/before.exe" "$out/after.exe"`. Named and hashed Lua batches took 0.535 → 0.533 ms and 0.677 → 0.674 ms. All Lua checksums matched. Single-client fresh TCP throughput fell from 185 to 176 requests/s and KVP mutation rose from 8.400 to 8.678 ms. Timings varied across runs.
 
 ### Script memory after startup
 
