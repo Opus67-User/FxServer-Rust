@@ -54,6 +54,22 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 ## Resource startup and runtime performance
 
+### ESX Legacy 1.16.4
+
+On Windows, comparing `c897117` with `6d467a9`, five unprofiled pairs reduced median first ESX initialization from **2442 to 2356 ms** and restart from **2304 to 2256 ms**. First-start Rust CPU through ESX initialization fell from 2146 to 2066 million cycles. Peak Rust working set fell from 44.68 to 41.61 MiB and the separate Node peak from 66.50 to 59.63 MiB. The tests started fresh schemas and repeated each launch with persisted state. They did not time txAdmin installation or a real player joining.
+
+The longer HTTP repeat lost 2% throughput on first launches (5170 → 5066 requests/s, p95 0.231 → 0.239 ms). Named and hashed Lua batches took 15.504 → 15.653 ms and 18.726 → 18.393 ms respectively. Some Lua and TCP cases regressed. See [measurements, controls and setup](docs/esx-startup.md).
+
+Build both commits with `cargo build --release --locked` and save them in an external directory as `before.exe` and `compact.exe`. Set `$out` to that directory. Use the [isolated ESX profile](docs/esx-startup.md#reproduction) for each first launch and restart. Run the independent controls from the candidate checkout.
+
+```powershell
+python -B tools/benchmarks/rust_pair_benchmark.py "$out/normal.json" "$out/before.exe" "$out/compact.exe"
+python -B tools/benchmarks/rust_pair_benchmark.py "$out/reverse.json" "$out/compact.exe" "$out/before.exe"
+python -B tools/benchmarks/http_stability.py "$out/longlua.json" "$out/compact.exe" "$out/before.exe" --lua-control --native-iterations 10000 --lua-cases arithmetic simulation named hashed hash convar state registry kvp kvpmutation kvpscan
+```
+
+### Earlier resource and transport benchmarks
+
 On Windows, comparing main `2710455` with dev `500383d`, median time to the first status response fell from **347.87 to 292.53 ms** with 512 simple resources discovered and one started. Starting 128 Lua VMs took 560.55 → 533.10 ms. With 4,096 stream entries, configuration p95 fell from 0.640 to 0.449 ms. Eight concurrent downloads of the same file on established connections reduced process reads from 128 to 85 MiB and elapsed time from 122.60 to 113.11 ms. The Node timer test on `93b71f8` took 1,219.95 → 195.69 ms for 500 active ticks with 10,000 sleeping timers.
 
 Eight keep-alive workers delivered 6,831 → 6,924 requests/s with p95 of 2.247 → 2.241 ms. Batches of 10,000 named and hashed Lua calls took 15.697 → 14.930 ms and 18.166 → 18.203 ms respectively. All 13 paired Lua checksums matched.
