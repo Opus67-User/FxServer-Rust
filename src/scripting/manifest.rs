@@ -55,17 +55,18 @@ impl Manifest {
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
 ))]
 pub(crate) fn read(path: &Path) -> Result<Manifest> {
-    evaluate(path, source(path)?)
+    evaluate(path, source(path)?, true)
 }
 
 pub(crate) fn source(path: &Path) -> Result<Vec<u8>> {
     read_source(path, "Lua", MAX_SOURCE_BYTES)
 }
 
-pub(crate) fn evaluate(path: &Path, source: Vec<u8>) -> Result<Manifest> {
-    let mut manifest = match literal_manifest(&source) {
-        Some(manifest) => manifest,
-        None => evaluate_lua(path, source)?,
+pub(crate) fn evaluate(path: &Path, source: Vec<u8>, try_literals: bool) -> Result<Manifest> {
+    let mut manifest = if try_literals && let Some(manifest) = literal_manifest(&source) {
+        manifest
+    } else {
+        evaluate_lua(path, source)?
     };
     if path
         .file_name()
@@ -353,7 +354,12 @@ mod tests {
             );
         }
         let excess = "server_script 'a.lua'\n".repeat(MAX_SCRIPTS + 1);
-        assert!(evaluate(path, excess.into_bytes()).is_err());
+        assert!(evaluate(path, excess.into_bytes(), true).is_err());
+        let dynamic = b"game 'gta5'\nlocal x = 'runtime'\ndescription(x)";
+        assert_eq!(
+            evaluate(path, dynamic.to_vec(), true)?.entries,
+            evaluate(path, dynamic.to_vec(), false)?.entries
+        );
         Ok(())
     }
 

@@ -356,7 +356,7 @@ impl ResourceCatalog {
         {
             return Ok(resource);
         }
-        let metadata = manifest::evaluate(&manifest, source)?;
+        let metadata = manifest::evaluate(&manifest, source, fingerprint.is_some())?;
         Ok(Rc::new(ResourceDefinition {
             fingerprint,
             root,
