@@ -86,6 +86,10 @@ fn local_onesync_mode_tracks_the_enabled_transport() -> Result<()> {
         ))?;
         config.validate()?;
         assert_eq!(config.startup_convars()["onesync"], mode);
+        assert_eq!(
+            config.startup_convars()["onesync_enableinfinity"],
+            big.to_string()
+        );
     }
     Ok(())
 }

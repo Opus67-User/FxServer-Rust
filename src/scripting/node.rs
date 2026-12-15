@@ -66,6 +66,36 @@ struct ModuleTree {
 }
 
 impl ModuleTree {
+    fn directory(&self, name: &str) -> Result<Vec<(String, bool)>> {
+        ensure!(
+            name.len() <= 2048
+                && !name.contains(['*', '?', '\\', ':', '\0'])
+                && (name.is_empty()
+                    || name.split('/').all(|part| !matches!(part, "" | "." | ".."))),
+            "invalid directory"
+        );
+        let path = self.root.join(name).canonicalize()?;
+        ensure!(path.starts_with(&self.root), "directory outside resource");
+        let mut entries = Vec::new();
+        let mut bytes = 0;
+        for entry in path.read_dir()? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if !kind.is_file() && !kind.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            bytes += name.len();
+            ensure!(
+                entries.len() < 2048 && bytes <= 32768,
+                "directory too large"
+            );
+            entries.push((name, kind.is_file()));
+        }
+        entries.sort_unstable();
+        Ok(entries)
+    }
+
     fn source(&self, name: &str) -> Result<Option<String>> {
         ensure!(
             name.len() <= 2048
@@ -211,6 +241,7 @@ pub(super) fn start(
     let standalone = local_oxmysql && name == "oxmysql";
     let core = local_oxmysql && name == "ox_core";
     let mut driver = None;
+    let mut owned_scripts = Vec::new();
     let mut scripts = Vec::new();
     let mut bytes = 0;
     for declaration in definition.metadata.scripts() {
@@ -243,9 +274,12 @@ pub(super) fn start(
             let source = String::from_utf8(source).context("JavaScript must be UTF-8")?;
             let database = local_oxmysql && !core && oxmysql_bundle(&source);
             ensure!(
-                !(standalone || database) || root == definition.root,
+                !database || root == definition.root,
                 "OxMySQL must load its database script from its own resource"
             );
+            if standalone && root == definition.root {
+                owned_scripts.push(scripts.len());
+            }
             if database {
                 ensure!(driver.is_none(), "multiple OxMySQL bundles in {name}");
                 driver = Some(scripts.len());
@@ -274,8 +308,15 @@ pub(super) fn start(
         );
     }
     if standalone && driver.is_none() {
-        ensure!(scripts.len() == 1, "Expected one OxMySQL bundle in {name}");
-        driver = Some(0);
+        ensure!(
+            !owned_scripts.is_empty(),
+            "OxMySQL must load its database script from its own resource"
+        );
+        ensure!(
+            owned_scripts.len() == 1,
+            "Expected one OxMySQL bundle in {name}"
+        );
+        driver = Some(owned_scripts[0]);
     }
     let database = driver.map(|index| scripts.remove(index));
     if database.is_none()
@@ -827,6 +868,19 @@ impl Pipe {
                 let file = json[1].as_str().unwrap_or("JavaScript");
                 let reason = json[2].as_str().unwrap_or("Node script failed");
                 anyhow::bail!("@{}/{file}: {reason}", self.resource);
+            }
+            if json[0] == "readdir" {
+                self.requests.set(self.requests.get() + 1);
+                message = match self
+                    .modules
+                    .as_ref()
+                    .zip(json[1].as_str())
+                    .and_then(|(tree, path)| tree.directory(path).ok())
+                {
+                    Some(entries) => serde_json::to_vec(&entries)?,
+                    None => b"!Directory unavailable".to_vec(),
+                };
+                continue;
             }
             if json[0] == "module" {
                 let tree = self

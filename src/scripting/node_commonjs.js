@@ -158,17 +158,18 @@ function commonJS(readFile, compile, evaluate) {
             dir = directory(dir.slice(0, -1));
         }
     }
+    const builtins = new Set(['path', 'buffer', 'events', 'dns', 'dns/promises', 'fs', 'assert', 'assert/strict']);
     function loader(parent) {
         function lookup(id) {
             if (typeof id !== 'string') throw TypeError('Expected a module name');
-            if (id === 'path' || id === 'buffer' || id.startsWith('node:')) return id;
+            if (builtins.has(id) || id.startsWith('node:')) return id;
             const key = resolve(id, parent);
             if (!key) throw failure('MODULE_NOT_FOUND', 'Unsupported Node module: ' + id);
             return key;
         }
         function require(id) {
             const key = lookup(id);
-            if (key === 'path' || key === 'buffer' || key.startsWith('node:')) return builtin(key);
+            if (builtins.has(key) || key.startsWith('node:')) return builtin(key);
             if (cache[key]) return cache[key].exports;
             const child = loader(key);
             const module = {id: key, exports: {}, filename: key, require: child, loaded: false};

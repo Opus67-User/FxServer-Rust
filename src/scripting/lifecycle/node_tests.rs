@@ -62,7 +62,7 @@ fn node_timer_order_refresh_and_sleep() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
-fn node_buffer_is_shared_with_nested_commonjs_without_host_access() -> Result<()> {
+fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let resource = directory.path().join("buffers");
     std::fs::create_dir_all(resource.join("node_modules/codec"))?;
@@ -86,9 +86,38 @@ fn node_buffer_is_shared_with_nested_commonjs_without_host_access() -> Result<()
         view[0] = 65;
         if (bytes[1] !== 65 || Buffer.concat([Buffer.alloc(1, 255), view]).toString('hex') !== 'ff41a1') throw Error('view');
         if (typeof process !== 'undefined') throw Error('process access');
-        try { require('node:fs'); throw Error('fs access'); } catch (e) {
-            if (!e.message.startsWith('Unsupported Node module')) throw e;
-        }
+        const assert = require('node:assert/strict');
+        const {EventEmitter} = require('node:events');
+        assert.equal(EventEmitter, require('events'));
+        const emitter = new EventEmitter();
+        let calls = 0;
+        emitter.once('ready', () => calls++);
+        emitter.emit('ready');
+        emitter.emit('ready');
+        assert.equal(calls, 1);
+        const dns = require('node:dns');
+        assert.equal(dns, require('dns'));
+        dns.setDefaultResultOrder('ipv4first');
+        assert.equal(dns.getDefaultResultOrder(), 'ipv4first');
+        assert.equal(require('node:dns/promises'), dns.promises);
+        let resolved, denied, literal;
+        dns.lookup('localhost', (err, address) => { if (!err) resolved = address; });
+        dns.lookup('example.invalid', err => { denied = err.code; });
+        dns.promises.lookup('::1').then(result => { literal = result.family; });
+        const fs = require('node:fs');
+        assert.equal(fs, require('fs'));
+        assert.equal(fs.readFileSync, undefined);
+        const dir = require('node:path').join(GetResourcePath(GetCurrentResourceName()), 'node_modules');
+        const files = fs.readdirSync(dir, {withFileTypes: true});
+        assert.equal(files[0].name, 'codec');
+        assert(files[0].isDirectory());
+        assert.throws(() => fs.readdirSync('../'));
+        assert.throws(() => fs.readdirSync('C:/'));
+        on('onResourceStart', () => {
+            assert.equal(resolved, '127.0.0.1');
+            assert.equal(denied, 'ERR_ACCESS_DENIED');
+            assert.equal(literal, 6);
+        });
         "#,
     )?;
     let mut config = ServerConfig::default();
@@ -103,11 +132,21 @@ fn node_buffer_is_shared_with_nested_commonjs_without_host_access() -> Result<()
 fn local_oxmysql_starts_an_unpinned_custom_version_offline() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
+    let helper = root.join("helper");
+    std::fs::create_dir(&helper)?;
+    std::fs::write(
+        helper.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'",
+    )?;
+    std::fs::write(
+        helper.join("init.js"),
+        "if (typeof process !== 'undefined') throw Error('privileged helper');",
+    )?;
     let resource = root.join("oxmysql");
     std::fs::create_dir(&resource)?;
     std::fs::write(
         resource.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nversion 'custom-local'\nserver_script 'build.js'",
+        "fx_version 'cerulean'\ngame 'gta5'\nversion 'custom-local'\nserver_scripts {'@helper/init.js', 'build.js'}",
     )?;
     std::fs::write(
         resource.join("build.js"),
@@ -520,7 +559,7 @@ fn node_resource_lifecycle() -> Result<()> {
             try { GetGamePool(null); throw Error('missing native error'); }
             catch (error) { if (!error.message.includes('Argument at index 0 was null')) throw error; }
             if (Citizen.invokeNative(0x6ccd2564, 'sv_licensekey', 'fallback', Citizen.resultAsString()) !== 'fallback') throw Error('private convar access');
-            for (const id of ['node:fs', 'process', 'net', 'child_process']) {
+            for (const id of ['process', 'net', 'child_process']) {
                 try { require(id); throw Error('host access'); } catch (error) {
                     if (!error.message.startsWith('Unsupported Node module')) throw error;
                 }

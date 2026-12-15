@@ -23,6 +23,7 @@ function bridge(input, logs) {
     if (typeof input !== 'string' || input.length > 65536) return null;
     try {
         const [operation, method, ...args] = JSON.parse(input);
+        if (operation === 'ip') return JSON.stringify(require('node:net').isIP(method));
         if (operation === 'now') return JSON.stringify(performance.now());
         if (operation === 'path') {
             if (!['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse'].includes(method)) return null;
@@ -54,6 +55,7 @@ async function main() {
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename, timeout: 500 });
     }
+    run([createDns, createAssert, createEvents].map(fn => fn.toString()).join('\n'));
     context.bridge = bridge;
     context.pump = core || phone;
     context.managed = core;
@@ -103,6 +105,21 @@ async function main() {
             for (const key of ['basename', 'dirname', 'extname', 'join', 'normalize', 'isAbsolute', 'parse']) {
                 path[key] = (...args) => call('path', key, ...args);
             }
+            const resourceFiles = {
+                readdirSync(input, options) {
+                    const base = path.normalize(GetResourcePath(name));
+                    const dir = path.normalize(input);
+                    const rel = dir === base ? '' : dir.startsWith(base + path.sep) ? dir.slice(base.length + 1) : dir;
+                    if (path.isAbsolute(rel)) throw Error('Directory outside resource');
+                    const rows = call('readdir', rel.split(path.sep).join('/').replace(/[/]$/, ''));
+                    return rows.map(([name, file]) => options?.withFileTypes
+                        ? { name, isFile: () => file, isDirectory: () => !file, isSymbolicLink: () => false }
+                        : name);
+                }
+            };
+            const dns = createDns(address => call('ip', address));
+            const assert = createAssert();
+            const events = createEvents();
             let active = false;
             const name = resourceName;
             const listeners = new Map();
@@ -393,6 +410,12 @@ async function main() {
                     require(id) { return require(id); }
                 },
                 require(module) {
+                    if (module === 'events' || module === 'node:events') return events;
+                    if (module === 'dns' || module === 'node:dns') return dns;
+                    if (module === 'dns/promises' || module === 'node:dns/promises') return dns.promises;
+                    if (module === 'assert' || module === 'node:assert') return assert;
+                    if (module === 'assert/strict' || module === 'node:assert/strict') return assert.strict;
+                    if (module === 'fs' || module === 'node:fs') return resourceFiles;
                     if (module === 'path' || module === 'node:path') return path;
                     throw Error('Unsupported Node module: ' + module);
                 },
@@ -746,13 +769,77 @@ function installBuffer(codec) {
     globalThis.Buffer = Buffer;
     globalThis.require = id => id === 'buffer' || id === 'node:buffer' ? buffer : builtin(id);
 }
-function isolatedModules() {
-    const original = require;
-    function denied() {
-        const error = Error('Operation denied by isolated Node host');
-        error.code = 'ERR_ACCESS_DENIED';
-        throw error;
+function createDns(ipVersion) {
+    let order = 'verbatim';
+    function setDefaultResultOrder(value) {
+        if (!['ipv4first', 'ipv6first', 'verbatim'].includes(value))
+            throw TypeError('Invalid DNS result order');
+        order = value;
     }
+    function lookup(hostname, options, callback) {
+        if (typeof options === 'function') { callback = options; options = {}; }
+        if (typeof callback !== 'function') throw TypeError('Expected a DNS callback');
+        const family = typeof options === 'number' ? options : options?.family || 0;
+        const version = ipVersion(hostname);
+        const addresses = version ? [{address: hostname, family: version}] :
+            hostname.toLowerCase() === 'localhost' ? [
+                {address: '127.0.0.1', family: 4}, {address: '::1', family: 6}
+            ] : [];
+        if ((options?.order || order) === 'ipv6first') addresses.reverse();
+        const matches = addresses.filter(entry => !family || entry.family === family);
+        queue(() => {
+            if (!matches.length) {
+                const code = addresses.length ? 'ENOTFOUND' : 'ERR_ACCESS_DENIED';
+                callback(Object.assign(Error('DNS lookup unavailable in isolated Node host'), {code, hostname}));
+            } else if (options?.all) callback(null, matches);
+            else callback(null, matches[0].address, matches[0].family);
+        });
+    }
+    const queue = fn => Promise.resolve().then(fn);
+    const getDefaultResultOrder = () => order;
+    const promises = {
+        setDefaultResultOrder, getDefaultResultOrder,
+        lookup: (hostname, options) => new Promise((resolve, reject) => {
+            lookup(hostname, options, (error, address, family) =>
+                error ? reject(error) : resolve(options?.all ? address : {address, family}));
+        })
+    };
+    return {getDefaultResultOrder, setDefaultResultOrder, lookup, promises};
+}
+
+function createAssert() {
+    class AssertionError extends Error {
+        constructor(message, actual, expected, operator) {
+            super(message || 'Assertion failed');
+            Object.assign(this, {name: 'AssertionError', code: 'ERR_ASSERTION', actual, expected, operator});
+        }
+    }
+    function ok(value, message) {
+        if (!value) throw new AssertionError(message, value, true, '==');
+    }
+    const methods = { AssertionError, ok,
+        fail(message) { throw new AssertionError(message); },
+        strictEqual(a, b, message) { if (!Object.is(a,b)) throw new AssertionError(message,a,b,'strictEqual'); },
+        notStrictEqual(a, b, message) { if (Object.is(a,b)) throw new AssertionError(message,a,b,'notStrictEqual'); },
+        throws(fn, expected) {
+            try { fn(); } catch (error) {
+                if (expected instanceof RegExp && !expected.test(String(error))) throw error;
+                if (typeof expected === 'function' && !(error instanceof expected)) throw error;
+                return;
+            }
+            throw new AssertionError('Missing expected exception');
+        }
+    };
+    const strict = Object.assign((...args) => ok(...args), methods,
+        {equal: methods.strictEqual, notEqual: methods.notStrictEqual});
+    strict.strict = strict;
+    return Object.assign(ok, methods, {strict,
+        equal(a,b,message) { if (a != b) throw new AssertionError(message,a,b,'=='); },
+        notEqual(a,b,message) { if (a == b) throw new AssertionError(message,a,b,'!='); }
+    });
+}
+
+function createEvents() {
     class EventEmitter {
         #listeners = new Map();
         #original = new WeakMap();
@@ -805,13 +892,22 @@ function isolatedModules() {
             return list.length !== 0;
         }
     }
+    return Object.assign(EventEmitter, { EventEmitter });
+}
+function isolatedModules() {
+    const original = require;
+    function denied() {
+        const error = Error('Operation denied by isolated Node host');
+        error.code = 'ERR_ACCESS_DENIED';
+        throw error;
+    }
     const process = Object.freeze({
         env: Object.freeze(Object.create(null)),
         nextTick: (fn, ...args) => Promise.resolve().then(() => fn(...args))
     });
     const modules = new Map(Object.entries({
         perf_hooks: { performance: { now: host.now } },
-        process, events: Object.assign(EventEmitter, { EventEmitter }),
+        process,
         timers: { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate },
         net: { connect: denied, createConnection: denied },
         tls: { connect: denied, createSecureContext: denied },

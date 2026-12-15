@@ -83,12 +83,17 @@ impl Pending {
         }
     }
 
-    fn enqueue(&mut self, mut entry: Scheduled, immediate: bool) -> mlua::Result<i64> {
+    fn reserve_id(&mut self) -> mlua::Result<i64> {
         let sequence = self
             .last_sequence
             .checked_add(1)
             .ok_or_else(|| Error::runtime("scheduler ID limit reached"))?;
         self.last_sequence = sequence;
+        Ok(sequence)
+    }
+
+    fn enqueue(&mut self, mut entry: Scheduled, immediate: bool) -> mlua::Result<i64> {
+        let sequence = self.reserve_id()?;
         entry.sequence = sequence;
         if entry.id == 0 {
             entry.id = sequence;
@@ -267,19 +272,28 @@ pub(super) fn schedule_resume(
 }
 
 pub(super) fn run_immediate(lua: &Lua, callback: Function) -> mlua::Result<()> {
-    start_immediate(lua, callback).map(|_| ())
+    start_immediate(lua, callback, false).map(|_| ())
 }
 
-fn start_immediate(lua: &Lua, callback: Function) -> mlua::Result<bool> {
+fn start_immediate(lua: &Lua, callback: Function, pass_id: bool) -> mlua::Result<bool> {
     let thread = new_thread(lua, callback)?;
-    let value = thread.resume::<Value>(())?;
+    let id = if pass_id {
+        lua.app_data_ref::<RefCell<Pending>>()
+            .expect("scheduler")
+            .borrow_mut()
+            .reserve_id()?
+    } else {
+        0
+    };
+    let value = if pass_id {
+        thread.resume::<Value>(id)?
+    } else {
+        thread.resume::<Value>(())?
+    };
     if thread.status() == ThreadStatus::Resumable {
-        defer(
-            lua,
-            Scheduled::new(thread, None),
-            Some(&value),
-            Instant::now(),
-        )?;
+        let mut entry = Scheduled::new(thread, None);
+        entry.id = id;
+        defer(lua, entry, Some(&value), Instant::now())?;
         return Ok(true);
     }
     Ok(false)
@@ -320,16 +334,16 @@ end
     let citizen: Table = globals.raw_get("Citizen")?;
     citizen.raw_set(
         "CreateThreadNow",
-        lua.create_function(
-            |lua, function: Function| match start_immediate(lua, function) {
+        lua.create_function(|lua, function: Function| {
+            match start_immediate(lua, function, true) {
                 Ok(yielded) => Ok(yielded),
                 Err(error) => {
                     super::charge_instruction_budget(lua, 0)?;
                     crate::console::error!("Lua thread failed during startup: {error:#}");
                     Ok(false)
                 }
-            },
-        )?,
+            }
+        })?,
     )?;
     for (name, function) in [
         ("Wait", wait),
