@@ -1,12 +1,9 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -31,37 +28,97 @@ type ReadWaiter = tokio::sync::oneshot::Sender<std::io::Result<Bytes>>;
 type PendingReads = BTreeMap<(u64, usize), Vec<ReadWaiter>>;
 
 pub(crate) struct PackFile {
-    readers: AtomicUsize,
+    direct: Mutex<BTreeSet<(u64, usize)>>,
     pending: Mutex<PendingReads>,
     file: File,
     #[cfg(not(any(windows, unix)))]
     position: std::sync::Mutex<()>,
 }
 
-struct PackReader(Arc<PackFile>);
+struct DirectReader {
+    file: Arc<PackFile>,
+    key: Option<(u64, usize)>,
+}
 
-impl PackReader {
-    fn new(file: Arc<PackFile>) -> Self {
-        file.readers.fetch_add(1, Ordering::Relaxed);
-        Self(file)
+impl Drop for DirectReader {
+    fn drop(&mut self) {
+        if let Some(key) = self.key {
+            self.file
+                .direct
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+        }
     }
 }
 
-impl Drop for PackReader {
-    fn drop(&mut self) {
-        self.0.readers.fetch_sub(1, Ordering::Relaxed);
+impl DirectReader {
+    fn body(self, offset: u64, size: usize) -> Body {
+        Body::from_stream(futures_util::stream::try_unfold(
+            (self, offset, size, Bytes::new()),
+            |(reader, offset, remaining, previous)| async move {
+                if remaining == 0 {
+                    return Ok::<_, std::io::Error>(None);
+                }
+                tokio::task::spawn_blocking(move || {
+                    let length = remaining.min(DOWNLOAD_CHUNK_BYTES);
+                    let bytes = reader.file.read_chunk(offset, length, previous)?;
+                    let reusable = if remaining > length {
+                        bytes.clone()
+                    } else {
+                        Bytes::new()
+                    };
+                    Ok(Some((
+                        bytes,
+                        (reader, offset + length as u64, remaining - length, reusable),
+                    )))
+                })
+                .await?
+            },
+        ))
     }
 }
 
 impl PackFile {
     fn new(file: File) -> Self {
         Self {
-            readers: AtomicUsize::new(0),
+            direct: Mutex::default(),
             pending: Mutex::default(),
             file,
             #[cfg(not(any(windows, unix)))]
             position: std::sync::Mutex::new(()),
         }
+    }
+
+    fn direct_reader(self: &Arc<Self>, offset: u64, size: usize) -> Option<DirectReader> {
+        let key = if size < 64 * 1024 {
+            None
+        } else {
+            let mut active = self.direct.lock().unwrap_or_else(|e| e.into_inner());
+            if active.len() >= 128 {
+                None
+            } else if active.insert((offset, size)) {
+                Some((offset, size))
+            } else {
+                return None;
+            }
+        };
+        Some(DirectReader {
+            file: self.clone(),
+            key,
+        })
+    }
+
+    fn read_chunk(&self, offset: u64, length: usize, previous: Bytes) -> std::io::Result<Bytes> {
+        let mut bytes = if previous.is_unique() && previous.len() >= length {
+            let mut bytes = Vec::from(previous);
+            bytes.truncate(length);
+            bytes
+        } else {
+            vec![0; length]
+        };
+        self.read(&mut bytes, offset)?;
+        Ok(Bytes::from(bytes))
     }
 
     async fn chunk(
@@ -72,7 +129,7 @@ impl PackFile {
     ) -> std::io::Result<Bytes> {
         let key = (offset, length);
         let mut leader = false;
-        let receiver = if length >= 64 * 1024 && self.readers.load(Ordering::Relaxed) > 1 {
+        let receiver = if length >= 64 * 1024 {
             let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(waiters) = pending.get_mut(&key) {
                 if waiters.len() < 64 {
@@ -98,14 +155,7 @@ impl PackFile {
         }
         let file = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            let mut bytes = if previous.is_unique() && previous.len() >= length {
-                let mut bytes = Vec::from(previous);
-                bytes.truncate(length);
-                bytes
-            } else {
-                vec![0; length]
-            };
-            let result = file.read(&mut bytes, offset).map(|()| Bytes::from(bytes));
+            let result = file.read_chunk(offset, length, previous);
             if leader {
                 let waiters = file
                     .pending
@@ -269,26 +319,30 @@ impl Content {
                 (Body::from(bytes), length)
             }
             Self::Packed { file, offset, size } => {
-                let chunks = futures_util::stream::try_unfold(
-                    (PackReader::new(file), offset, size, Bytes::new()),
-                    |(reader, offset, remaining, previous)| async move {
-                        if remaining == 0 {
-                            return Ok::<_, std::io::Error>(None);
-                        }
-                        let length = remaining.min(DOWNLOAD_CHUNK_BYTES);
-                        let bytes = reader.0.chunk(offset, length, previous).await?;
-                        let reusable = if remaining > length {
-                            bytes.clone()
-                        } else {
-                            Bytes::new()
-                        };
-                        Ok(Some((
-                            bytes,
-                            (reader, offset + length as u64, remaining - length, reusable),
-                        )))
-                    },
-                );
-                (Body::from_stream(chunks), size)
+                if let Some(reader) = file.direct_reader(offset, size) {
+                    (reader.body(offset, size), size)
+                } else {
+                    let chunks = futures_util::stream::try_unfold(
+                        (file, offset, size, Bytes::new()),
+                        |(reader, offset, remaining, previous)| async move {
+                            if remaining == 0 {
+                                return Ok::<_, std::io::Error>(None);
+                            }
+                            let length = remaining.min(DOWNLOAD_CHUNK_BYTES);
+                            let bytes = reader.chunk(offset, length, previous).await?;
+                            let reusable = if remaining > length {
+                                bytes.clone()
+                            } else {
+                                Bytes::new()
+                            };
+                            Ok(Some((
+                                bytes,
+                                (reader, offset + length as u64, remaining - length, reusable),
+                            )))
+                        },
+                    );
+                    (Body::from_stream(chunks), size)
+                }
             }
         };
         (
@@ -656,10 +710,11 @@ mod tests {
                 .response()
             };
             let one = response();
-            let mut single = Box::pin(file.chunk(0, length, Bytes::new()));
-            assert!(single.as_mut().poll(&mut cx).is_pending());
-            assert!(file.pending.lock().unwrap().is_empty());
+            assert!(file.direct_reader(0, length).is_none());
+            assert!(file.direct_reader(1, length).is_some());
+            assert!(file.direct_reader(0, length - 1).is_some());
             let two = response();
+            assert_eq!(file.direct.lock().unwrap().len(), 1);
             let mut leader = Box::pin(file.chunk(0, length, Bytes::new()));
             assert!(leader.as_mut().poll(&mut cx).is_pending());
             let mut first = Box::pin(file.chunk(0, length, Bytes::new()));
@@ -681,11 +736,10 @@ mod tests {
             assert_eq!(file.pending.lock().unwrap().len(), 4);
             drop(leader);
             drop((one, two));
-            assert_eq!(file.readers.load(Ordering::Relaxed), 0);
+            assert!(file.direct.lock().unwrap().is_empty());
             release.send(())?;
             blocker.await??;
             let (a, b) = (first.await?, second.await?);
-            assert_eq!(single.await?, a);
             assert_eq!(a.as_ptr(), b.as_ptr());
             assert!(a.iter().all(|&b| b == 4));
             assert_eq!(shifted.await?[length - 1], 5);
