@@ -360,12 +360,6 @@ pub(super) fn start(
             after_lua: false,
         }));
     }
-    let capture = name == "screencapture"
-        && database.is_none()
-        && matches!(scripts.as_slice(), [(path, source)]
-            if path.replace('\\', "/") == "game/dist/server.js"
-            && script_digest(source.as_bytes()) == "273c1d3faa8159d0da4f70463a940ae60eae035ece5896c97d1c3945857f13cd")
-        && definition.metadata.entries(b"node_module").is_empty();
     let script_count = scripts.len() + usize::from(database.is_some());
     let library = name == "ox_lib"
         && scripts.len() == 1
@@ -427,12 +421,8 @@ pub(super) fn start(
         !phone || declarations.is_empty(),
         "sd-phone cannot load extra modules in the cryptography profile"
     );
-    let discover = !capture
-        && !library
-        && !phone
-        && declarations.is_empty()
-        && !scripts.is_empty()
-        && digest.is_none();
+    let discover =
+        !library && !phone && declarations.is_empty() && !scripts.is_empty() && digest.is_none();
     let module_tree = discover.then(|| ModuleTree {
         root: definition.root.clone(),
         lookups: Cell::new(0),
@@ -519,17 +509,9 @@ pub(super) fn start(
         }
     }
     let input = if core {
-        serde_json::to_vec(&(name, scripts, false, modules, connection))?
+        serde_json::to_vec(&(name, scripts, modules, connection))?
     } else {
-        serde_json::to_vec(&(
-            name,
-            scripts,
-            digest.is_some(),
-            modules,
-            (),
-            discover,
-            capture,
-        ))?
+        serde_json::to_vec(&(name, scripts, modules, (), discover))?
     };
     let selected = definition
         .metadata
@@ -572,12 +554,6 @@ pub(super) fn start(
             include_str!("node_stream.js"),
             include_str!("node.js")
         )
-    } else if capture {
-        concat!(
-            include_str!("node_capture.js"),
-            include_str!("node_stream.js"),
-            include_str!("node.js")
-        )
     } else if phone {
         concat!(
             include_str!("sdphone.js"),
@@ -587,10 +563,13 @@ pub(super) fn start(
         )
     } else {
         command.args([
+            "--zero-fill-buffers",
+            "--disallow-code-generation-from-strings",
             "--experimental-vm-modules",
             "--disable-warning=ExperimentalWarning",
         ]);
         concat!(
+            include_str!("node_builtins.js"),
             include_str!("node_commonjs.js"),
             include_str!("node_stream.js"),
             include_str!("node.js")

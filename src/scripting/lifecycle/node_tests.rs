@@ -73,10 +73,11 @@ fn node_stream_pipelines_preserve_bytes_and_report_errors() -> Result<()> {
     std::fs::write(
         resource.join("start.js"),
         r#"
-        for (const id of ['node:process', 'node:crypto', 'node:worker_threads', 'node:http']) {
+        for (const id of ['node:module', 'node:vm', 'node:worker_threads', 'node:child_process']) {
             require('assert').throws(() => require(id), /Unsupported Node module/);
         }
-        require('assert').throws(() => Function('return 42'), EvalError);
+        if (Function('return process')() !== process) throw Error('wrong scope');
+        require('assert').throws(() => Buffer.constructor('return process'), /Code generation/);
         const stream = require('stream');
         const { Readable, Writable, Transform, PassThrough } = require('node:stream');
         if (stream !== require('node:stream') || stream.promises !== require('stream/promises')) throw Error('alias');
@@ -116,8 +117,34 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.js'",
     )?;
     std::fs::write(
+        resource.join("node_modules/codec/check.mjs"),
+        r#"
+        import crypto, { createHash } from 'node:crypto';
+        import { Buffer } from 'buffer';
+        import fs from 'node:fs';
+        export const digest = createHash('sha256').update(Buffer.from('abc')).digest('hex');
+        export { crypto, fs };
+        "#,
+    )?;
+    std::fs::write(
         resource.join("node_modules/codec/index.js"),
-        "module.exports = require('node:buffer')",
+        r#"
+        const assert = require('assert/strict');
+        for (const id of ['crypto', 'http', 'https', 'net', 'process', 'async_hooks', 'util',
+                'stream/web', 'querystring', 'url', 'zlib', 'string_decoder', 'timers', 'os']) {
+            assert.equal(require(id), require('node:' + id));
+            assert.equal(require.resolve(id), id);
+        }
+        assert.equal(require('process'), process);
+        const esm = require('./check.mjs');
+        assert.equal(esm.crypto, require('crypto'));
+        assert.equal(esm.fs, require('fs'));
+        assert.equal(esm.digest,
+            'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+        const zip = require('zlib');
+        assert.equal(zip.gunzipSync(zip.gzipSync('round trip')).toString(), 'round trip');
+        module.exports = require('node:buffer');
+        "#,
     )?;
     std::fs::write(
         resource.join("test.js"),
@@ -130,7 +157,7 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         if (!Buffer.isBuffer(view) || !Buffer.from('AMOh/w==', 'base64').equals(bytes)) throw Error('binary');
         view[0] = 65;
         if (bytes[1] !== 65 || Buffer.concat([Buffer.alloc(1, 255), view]).toString('hex') !== 'ff41a1') throw Error('view');
-        if (typeof process !== 'undefined') throw Error('process access');
+        if (Object.keys(process.env).length || process.binding || process.getBuiltinModule) throw Error('process access');
         const assert = require('node:assert/strict');
         const {EventEmitter} = require('node:events');
         assert.equal(EventEmitter, require('events'));
@@ -151,7 +178,9 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         dns.promises.lookup('::1').then(result => { literal = result.family; });
         const fs = require('node:fs');
         assert.equal(fs, require('fs'));
-        assert.equal(fs.readFileSync, undefined);
+        assert.throws(() => fs.readFileSync('../secret'), {code: 'ERR_ACCESS_DENIED'});
+        assert.throws(() => require('net').connect(), {code: 'ERR_ACCESS_DENIED'});
+        assert.equal(require('node:fs/promises'), fs.promises);
         const dir = require('node:path').join(GetResourcePath(GetCurrentResourceName()), 'node_modules');
         const files = fs.readdirSync(dir, {withFileTypes: true});
         assert.equal(files[0].name, 'codec');
@@ -185,7 +214,7 @@ fn local_oxmysql_starts_an_unpinned_custom_version_offline() -> Result<()> {
     )?;
     std::fs::write(
         helper.join("init.js"),
-        "if (typeof process !== 'undefined') throw Error('privileged helper');",
+        "if (Object.keys(process.env).length || process.binding || process.getBuiltinModule) throw Error('privileged helper');",
     )?;
     let resource = root.join("oxmysql");
     std::fs::create_dir(&resource)?;
@@ -593,7 +622,7 @@ fn node_resource_lifecycle() -> Result<()> {
     std::fs::write(
         &server,
         r#"
-            if (typeof process !== 'undefined' || typeof bridge !== 'undefined') throw Error('host access');
+            if (Object.keys(process.env).length || typeof bridge !== 'undefined') throw Error('host access');
             if (GetCurrentResourceName() !== 'demo' || GetGameName() !== 'fxserver' || !IsDuplicityVersion()) throw Error('identity');
             if (GetResourceState('provider') !== 'started' || exports.provider.double(21) !== 42) throw Error('dependency');
             if (GetHashKey('adder') !== -1216765807) throw Error('named native');
@@ -604,7 +633,7 @@ fn node_resource_lifecycle() -> Result<()> {
             try { GetGamePool(null); throw Error('missing native error'); }
             catch (error) { if (!error.message.includes('Argument at index 0 was null')) throw error; }
             if (Citizen.invokeNative(0x6ccd2564, 'sv_licensekey', 'fallback', Citizen.resultAsString()) !== 'fallback') throw Error('private convar access');
-            for (const id of ['process', 'net', 'child_process']) {
+            for (const id of ['vm', 'module', 'child_process']) {
                 try { require(id); throw Error('host access'); } catch (error) {
                     if (!error.message.startsWith('Unsupported Node module')) throw error;
                 }
