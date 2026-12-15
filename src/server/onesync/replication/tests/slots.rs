@@ -142,3 +142,26 @@ fn big_mode_thousand_player_replication() {
         );
     }
 }
+
+#[test]
+fn closer_players_replace_distant_slots_only_when_full() {
+    let (mut sync, _world) = big_world(129);
+    for frame in 1..=9 {
+        sync.frame(1, frame * 20).unwrap();
+    }
+    assert_eq!(slot_changes(&mut sync, 1).len(), 127);
+    set_position(
+        &mut sync.entities.get_mut(&2).unwrap().tree,
+        28,
+        29,
+        513,
+        true,
+    );
+    sync.frame(1, 200).unwrap();
+    assert_eq!(
+        slot_changes(&mut sync, 1),
+        [(2, 127, false), (129, 127, true)]
+    );
+    sync.frame(1, 220).unwrap();
+    assert!(slot_changes(&mut sync, 1).is_empty());
+}

@@ -23,6 +23,7 @@ struct Asset {
 pub(super) struct Pack {
     assets: Vec<Asset>,
     workers: usize,
+    rounds: usize,
     rate: u64,
 }
 
@@ -36,6 +37,7 @@ struct Batch {
 pub(super) struct Downloads {
     handles: Vec<thread::JoinHandle<Result<Batch>>>,
     peers: usize,
+    rounds: usize,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -103,11 +105,16 @@ impl Pack {
             .unwrap_or_else(|_| "16".into())
             .parse()?;
         ensure!((1..=64).contains(&workers));
+        let rounds = std::env::var("LOAD_DOWNLOAD_ROUNDS")
+            .unwrap_or_else(|_| "1".into())
+            .parse()?;
+        ensure!((1..=288).contains(&rounds));
         let rate = std::env::var("LOAD_BYTES_PER_SEC")
             .unwrap_or_else(|_| "0".into())
             .parse()?;
         Ok(Self {
             assets,
+            rounds,
             workers,
             rate,
         })
@@ -194,6 +201,8 @@ impl Pack {
         let peers = tokens.len();
         let tokens = Arc::new(tokens);
         let workers = pack.workers.min(peers);
+        let rounds = pack.rounds;
+        let packs = peers * rounds;
         let burst = std::env::var_os("LOAD_BURST").is_some();
         println!(
             "STREAM_START workers={workers} burst={burst} bytes_per_sec_per_worker={}",
@@ -210,10 +219,11 @@ impl Pack {
                         latencies: Vec::new(),
                         last: Duration::ZERO,
                     };
-                    for i in (worker..peers).step_by(workers) {
+                    for index in (worker..packs).step_by(workers) {
+                        let i = index % peers;
                         if !burst {
                             let due = Duration::from_secs_f64(
-                                seconds as f64 * 0.9 * i as f64 / peers as f64,
+                                seconds as f64 * 0.9 * index as f64 / packs as f64,
                             );
                             thread::sleep(due.saturating_sub(start.elapsed()));
                         }
@@ -232,7 +242,11 @@ impl Pack {
                 })
             })
             .collect();
-        Downloads { handles, peers }
+        Downloads {
+            handles,
+            peers,
+            rounds,
+        }
     }
 }
 
@@ -285,14 +299,15 @@ impl Downloads {
             files += batch.files;
             last = last.max(batch.last);
         }
-        ensure!(times.len() == self.peers);
+        ensure!(times.len() == self.peers * self.rounds);
         times.sort_unstable();
         let seconds = last.as_secs_f64();
         println!(
-            "STREAM workers={workers} peers={} files={files} bytes={bytes} end_s={seconds:.3} MBps={:.2} pack_p95_ms={:.2}",
-            times.len(),
+            "STREAM workers={workers} peers={} files={files} bytes={bytes} end_s={seconds:.3} MBps={:.2} pack_p95_ms={:.2} rounds={}",
+            self.peers,
             bytes as f64 / seconds / 1e6,
-            times[times.len() * 95 / 100].as_secs_f64() * 1000.
+            times[times.len() * 95 / 100].as_secs_f64() * 1000.,
+            self.rounds
         );
         ensure!(
             seconds <= elapsed,

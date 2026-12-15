@@ -168,6 +168,8 @@ struct GameHost {
     trace_enabled: bool,
     next_latent_event: u64,
     latent_cursor: usize,
+    next_replica: PeerID,
+    replica_order: Vec<PeerID>,
     last_latent_tick: Instant,
 }
 
@@ -303,6 +305,8 @@ impl GameHost {
             trace_enabled: std::env::var(TRANSPORT_TRACE).is_ok_and(|value| value == "1"),
             next_latent_event: 0,
             latent_cursor: 0,
+            next_replica: PeerID(0),
+            replica_order: Vec::new(),
             last_latent_tick: Instant::now(),
         })
     }

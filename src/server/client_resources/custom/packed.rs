@@ -85,7 +85,88 @@ pub(crate) enum Content {
     },
 }
 
+fn byte_range(left: &str, right: &str, total: usize) -> Option<std::ops::Range<usize>> {
+    if !left
+        .bytes()
+        .chain(right.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    if left.is_empty() {
+        return Some(total.saturating_sub(right.parse().ok()?)..total);
+    }
+    let start = left.parse::<usize>().ok()?;
+    let end = if right.is_empty() {
+        total
+    } else {
+        let last = right.parse::<usize>().ok()?;
+        if last < start {
+            return None;
+        }
+        total.min(last.saturating_add(1))
+    };
+    Some(start..end)
+}
+
 impl Content {
+    pub(crate) fn serve(self, headers: &axum::http::HeaderMap, hash: Option<&str>) -> Response {
+        use axum::http::StatusCode;
+        let tag = hash.and_then(|v| HeaderValue::from_str(&format!("\"{v}\"")).ok());
+        let total = match &self {
+            Self::Memory(bytes) => bytes.len(),
+            Self::Packed { size, .. } => *size,
+        };
+        let request = headers
+            .get(header::RANGE)
+            .filter(|_| headers.get_all(header::RANGE).iter().count() == 1)
+            .filter(|_| {
+                headers
+                    .get(header::IF_RANGE)
+                    .is_none_or(|condition| Some(condition) == tag.as_ref())
+            })
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("bytes="))
+            .and_then(|s| s.split_once('-'));
+        let mut response = match request.and_then(|(left, right)| byte_range(left, right, total)) {
+            None => self.response(),
+            Some(range) if range.is_empty() => (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{total}"))],
+            )
+                .into_response(),
+            Some(range) => {
+                let mut part = match self {
+                    Self::Memory(bytes) => Self::Memory(bytes.slice(range.clone())),
+                    Self::Packed { file, offset, .. } => Self::Packed {
+                        file,
+                        offset: offset + range.start as u64,
+                        size: range.len(),
+                    },
+                }
+                .response();
+                *part.status_mut() = StatusCode::PARTIAL_CONTENT;
+                part.headers_mut().insert(
+                    header::CONTENT_RANGE,
+                    HeaderValue::from_str(&format!(
+                        "bytes {}-{}/{total}",
+                        range.start,
+                        range.end - 1
+                    ))
+                    .unwrap(),
+                );
+                part
+            }
+        };
+        response
+            .headers_mut()
+            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        if let Some(tag) = tag {
+            response.headers_mut().insert(header::ETAG, tag);
+        }
+        response
+    }
+
     pub(super) fn resident_bytes(&self) -> usize {
         match self {
             Self::Memory(bytes) => bytes.len(),
@@ -474,6 +555,38 @@ mod tests {
     use super::super::{CustomResources, build, sha1_hex};
     use super::*;
     use crate::resources::ResourceCatalog;
+
+    #[tokio::test]
+    async fn ranges_stay_inside_each_packed_or_resident_file() -> Result<()> {
+        let mut file = tempfile::tempfile()?;
+        file.write_all(b"prefixABCDsuffix")?;
+        for content in [
+            Content::Memory(Bytes::from_static(b"ABCD")),
+            Content::Packed {
+                file: Arc::new(PackFile::new(file)),
+                offset: 6,
+                size: 4,
+            },
+        ] {
+            for (spec, status, expected) in [
+                ("1-2", 206, "BC"),
+                ("2-", 206, "CD"),
+                ("-1", 206, "D"),
+                ("0-99", 206, "ABCD"),
+                ("4-", 416, ""),
+                ("1-2,3-", 200, "ABCD"),
+            ] {
+                let mut h = axum::http::HeaderMap::new();
+                h.insert(header::RANGE, format!("bytes={spec}").parse()?);
+                h.insert(header::IF_RANGE, r#""v1""#.parse()?);
+                let r = content.clone().serve(&h, Some("v1"));
+                assert_eq!(r.status(), status);
+                assert_eq!(axum::body::to_bytes(r.into_body(), 10).await?, expected);
+                assert_eq!(content.clone().serve(&h, Some("v2")).status(), 200);
+            }
+        }
+        Ok(())
+    }
 
     const MANIFEST: &str = "fx_version 'cerulean'\ngame 'gta5'";
 

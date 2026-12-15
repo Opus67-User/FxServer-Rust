@@ -28,6 +28,7 @@ pub(crate) fn finish() {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stage {
+    Assets,
     Manifest,
     Vm,
     Natives,
@@ -103,6 +104,7 @@ impl fmt::Display for Profile {
 
 #[derive(Default)]
 struct Timings {
+    assets: Duration,
     manifest: Duration,
     vm: Duration,
     natives: Duration,
@@ -112,6 +114,7 @@ struct Timings {
 impl Timings {
     fn add(&mut self, stage: Stage, elapsed: Duration) {
         match stage {
+            Stage::Assets => self.assets += elapsed,
             Stage::Manifest => self.manifest += elapsed,
             Stage::Vm => self.vm += elapsed,
             Stage::Natives => self.natives += elapsed,
@@ -120,7 +123,7 @@ impl Timings {
     }
 
     fn total(&self) -> Duration {
-        self.manifest + self.vm + self.natives + self.scripts
+        self.assets + self.manifest + self.vm + self.natives + self.scripts
     }
 }
 
@@ -128,12 +131,13 @@ impl fmt::Display for Timings {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             out,
-            "total_ms={:.3} manifest_ms={:.3} vm_ms={:.3} natives_ms={:.3} scripts_ms={:.3}",
+            "total_ms={:.3} manifest_ms={:.3} vm_ms={:.3} natives_ms={:.3} scripts_ms={:.3} assets_ms={:.3}",
             self.total().as_secs_f64() * 1000.0,
             self.manifest.as_secs_f64() * 1000.0,
             self.vm.as_secs_f64() * 1000.0,
             self.natives.as_secs_f64() * 1000.0,
             self.scripts.as_secs_f64() * 1000.0,
+            self.assets.as_secs_f64() * 1000.0,
         )
     }
 }
@@ -202,7 +206,7 @@ mod tests {
         assert_eq!(profile.totals.total(), ms(25));
         assert_eq!(
             profile.totals.to_string(),
-            "total_ms=25.000 manifest_ms=3.000 vm_ms=5.000 natives_ms=7.000 scripts_ms=10.000"
+            "total_ms=25.000 manifest_ms=3.000 vm_ms=5.000 natives_ms=7.000 scripts_ms=10.000 assets_ms=0.000"
         );
     }
 

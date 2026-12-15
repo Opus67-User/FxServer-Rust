@@ -42,9 +42,22 @@ fn route(p: &mut LoadPeer, name: &str, mut fields: Vec<(usize, u64)>) -> Result<
     Ok(())
 }
 
-fn movement(p: &mut LoadPeer, object_id: u64, i: usize, g: usize, k: u64) -> Result<()> {
+fn movement(
+    p: &mut LoadPeer,
+    object_id: u64,
+    i: usize,
+    g: usize,
+    k: u64,
+    walk: bool,
+) -> Result<()> {
     let group = i / g;
-    let x = (i % g * 15) as u64 % 2800 + 100 + (k * 22 % 1100);
+    let (x, y) = if walk {
+        let slot = (i % g) as u64;
+        let step = (k * 6 % 1200).abs_diff(600);
+        (100 + slot % 44 * 76 + step, 100 + slot / 44 * 76)
+    } else {
+        ((i % g * 15) as u64 % 2800 + 100 + (k * 22 % 1100), 1200)
+    };
     let tree = vec![
         (3, 1),
         (3, 0),
@@ -57,7 +70,7 @@ fn movement(p: &mut LoadPeer, object_id: u64, i: usize, g: usize, k: u64) -> Res
         (16, 37),
         (1, 0),
         (12, x),
-        (12, 1200),
+        (12, y),
         (12, 900),
         (2, 0),
     ];
@@ -86,8 +99,49 @@ fn shoot(p: &mut LoadPeer, other: u16, k: u16) -> Result<()> {
 }
 
 #[derive(Default)]
+struct Histogram {
+    bins: Vec<usize>,
+    count: usize,
+}
+
+impl Histogram {
+    fn push(&mut self, value: u64) {
+        let index = value.min(600_000) as usize;
+        if index >= self.bins.len() {
+            self.bins.resize(index + 1, 0);
+        }
+        self.bins[index] += 1;
+        self.count += 1;
+    }
+
+    fn percentile(&self, percent: usize) -> usize {
+        let mut rank = self.count * percent / 100;
+        for (i, n) in self.bins.iter().enumerate() {
+            if rank < *n {
+                return i;
+            }
+            rank -= *n;
+        }
+        0
+    }
+}
+
+#[test]
+fn bounded_histogram_reports_order_statistics() {
+    let mut h = Histogram::default();
+    for x in (0..100).rev() {
+        h.push(x);
+    }
+    assert_eq!(h.percentile(95), 95);
+    h.push(u64::MAX);
+    assert_eq!(h.percentile(99), 99);
+    assert_eq!(h.bins.len(), 600001);
+}
+
+#[derive(Default)]
 struct Stats {
-    latencies: Vec<u64>,
+    latencies: Histogram,
+    window: Histogram,
     acks: u64,
     updates: u64,
     game: u64,
@@ -100,7 +154,7 @@ struct Bot {
     object_id: u64,
     sequence: u64,
     partner: u16,
-    expected_damage: u16,
+    expected_damage: u64,
     k: u64,
     offset: u64,
     changed: bool,
@@ -129,7 +183,7 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
             ensure!(b[4..6] == bot.partner.to_le_bytes(), "wrong damage source");
             ensure!(b[6..10] == rage_hash("WEAPON_DAMAGE_EVENT").to_le_bytes());
             ensure!(
-                b[10..12] == bot.expected_damage.to_le_bytes(),
+                b[10..12] == (bot.expected_damage as u16).to_le_bytes(),
                 "damage sequence mismatch for {}",
                 p.id
             );
@@ -146,9 +200,11 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
                 bot.changed = true;
             }
             bot.last = Some(x);
-            stats
-                .latencies
-                .push((start.elapsed().as_micros() as u64).saturating_sub(t));
+            let latency = (start.elapsed().as_micros() as u64)
+                .saturating_sub(t)
+                .div_ceil(100);
+            stats.latencies.push(latency);
+            stats.window.push(latency);
         }
         if kind == rage_hash("msgPackedClones") {
             let header = u64::from_le_bytes(b[4..12].try_into()?);
@@ -248,6 +304,7 @@ fn drive(stream_assets: bool) -> Result<()> {
             Err(error) => Err(error.into()),
         }
     };
+    let walk = std::env::var_os("LOAD_WALK").is_some();
     let n = setting("LOAD_PLAYERS", 1000)?;
     let g = setting("LOAD_GROUP", 16)?;
     let secs = setting("LOAD_SECONDS", 60)? as u64;
@@ -256,7 +313,7 @@ fn drive(stream_assets: bool) -> Result<()> {
             && n.is_multiple_of(2)
             && g >= 2
             && g.is_multiple_of(2)
-            && (2..=3000).contains(&secs)
+            && (2..=86400).contains(&secs)
     );
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -291,7 +348,7 @@ fn drive(stream_assets: bool) -> Result<()> {
     ensure!(addr.ip().is_loopback());
     let pid = server.child.id();
     pin_current_thread("LOAD_GAME_CPUS")?;
-    println!("START {n} group={g} seconds={secs} pid={pid}");
+    println!("START {n} group={g} seconds={secs} walk={walk} pid={pid}");
     let endpoint = format!("0100007F:{:04X}", addr.port());
     let drops = || {
         fs::read_to_string("/proc/net/udp")
@@ -317,7 +374,7 @@ fn drive(stream_assets: bool) -> Result<()> {
             k: 0,
             sequence: 0,
             partner: 0,
-            expected_damage: ((i ^ 1) % 20) as u16,
+            expected_damage: ((i ^ 1) % 20) as u64,
             offset: (i * 50000 / n) as u64,
             changed: false,
             last: None,
@@ -329,6 +386,11 @@ fn drive(stream_assets: bool) -> Result<()> {
         }
     }
     let wan = std::env::var_os("LOAD_WAN").is_some();
+    let loss = setting("LOAD_LOSS_BPS", 5)? as u64;
+    ensure!(
+        loss <= 500 && (wan || std::env::var_os("LOAD_LOSS_BPS").is_none()),
+        "LOAD_LOSS_BPS requires LOAD_WAN=1 and 0..=500 basis points"
+    );
     if wan {
         for (i, bot) in bots.iter_mut().enumerate() {
             bot.p.host.socket_mut().configure(i);
@@ -358,7 +420,7 @@ fn drive(stream_assets: bool) -> Result<()> {
                 (5, 0),
             ],
         )?;
-        movement(&mut bot.p, bot.object_id, i, g, 0)?;
+        movement(&mut bot.p, bot.object_id, i, g, 0, walk)?;
         bot.p.host.flush();
         if i % 8 == 7 {
             if std::env::var_os("FAST_SPAWN").is_some() {
@@ -398,10 +460,10 @@ fn drive(stream_assets: bool) -> Result<()> {
     let mut shots = 0;
     let mut worst = 0;
     let mut cycles = 0;
-    let mut pings: BTreeMap<u64, Vec<u128>> = BTreeMap::new();
+    let mut pings: BTreeMap<u64, Histogram> = BTreeMap::new();
     if wan {
         for bot in &mut bots {
-            bot.p.host.socket_mut().enable_loss();
+            bot.p.host.socket_mut().enable_loss(loss);
         }
     }
     let cpu = usage(pid).0;
@@ -434,15 +496,29 @@ fn drive(stream_assets: bool) -> Result<()> {
             if wan && sample > 0 {
                 for (i, bot) in bots.iter().enumerate() {
                     let rtt = bot.p.host.peer(bot.p.peer).round_trip_time().as_millis();
-                    pings.entry(Profile::for_peer(i).rtt).or_default().push(rtt);
+                    pings
+                        .entry(Profile::for_peer(i).rtt)
+                        .or_default()
+                        .push(rtt as u64);
                 }
+            }
+            if sample > 0 && sample.is_multiple_of(300) {
+                println!(
+                    "WINDOW t={sample} replies={} lua_p95_ms={:.1} lua_p99_ms={:.1} rss_mib={} fds={}",
+                    stats.window.count,
+                    stats.window.percentile(95) as f64 / 10.,
+                    stats.window.percentile(99) as f64 / 10.,
+                    usage(pid).1,
+                    fs::read_dir(format!("/proc/{pid}/fd"))?.count()
+                );
+                stats.window = Histogram::default();
             }
             sample += 1;
             println!(
                 "t={:.2} sent={sent} acks={} replies={}/{} forwarded={}/{} server_ticks={} driver_ticks={} socket_drops={}",
                 start.elapsed().as_secs_f64(),
                 stats.acks,
-                stats.latencies.len(),
+                stats.latencies.count,
                 scripts,
                 stats.game,
                 shots,
@@ -459,7 +535,7 @@ fn drive(stream_assets: bool) -> Result<()> {
                     start.elapsed().as_secs_f64(),
                     drops(),
                     stats.acks,
-                    stats.latencies.len(),
+                    stats.latencies.count,
                     scripts,
                     stats.game,
                     shots
@@ -470,7 +546,7 @@ fn drive(stream_assets: bool) -> Result<()> {
             if now >= due && bot.k < secs * 20 {
                 worst = worst.max(now - due);
                 let k = bot.k;
-                movement(&mut bot.p, bot.object_id, i, g, k + 1)?;
+                movement(&mut bot.p, bot.object_id, i, g, k + 1, walk)?;
                 sent += 1;
                 if k % 20 == (i % 20) as u64 {
                     shoot(&mut bot.p, bot.partner, k as u16)?;
@@ -489,7 +565,7 @@ fn drive(stream_assets: bool) -> Result<()> {
     let elapsed = start.elapsed().as_secs_f64();
     let (end, rss) = usage(pid);
     let driver = usage(std::process::id()).0 - driver_start;
-    let live = stats.latencies.len();
+    let live = stats.latencies.count;
     let delta = end - cpu;
     let drain = Instant::now();
     while drain.elapsed().as_secs() < 2 {
@@ -499,14 +575,13 @@ fn drive(stream_assets: bool) -> Result<()> {
         thread::sleep(Duration::from_millis(1));
     }
     if wan {
-        for (target, mut samples) in pings {
-            samples.sort_unstable();
+        for (target, samples) in pings {
             println!(
                 "PING base_ms={target} samples={} p50_ms={} p95_ms={} p99_ms={}",
-                samples.len(),
-                samples[samples.len() / 2],
-                samples[samples.len() * 95 / 100],
-                samples[samples.len() * 99 / 100]
+                samples.count,
+                samples.percentile(50),
+                samples.percentile(95),
+                samples.percentile(99)
             );
         }
         println!(
@@ -517,22 +592,14 @@ fn drive(stream_assets: bool) -> Result<()> {
         );
     }
     println!("end socket_drops={}", drops());
-    stats.latencies.sort_unstable();
-    let pct = |x: usize| {
-        stats
-            .latencies
-            .get(stats.latencies.len() * x / 100)
-            .copied()
-            .unwrap_or_default() as f64
-            / 1000.
-    };
+    let pct = |x: usize| stats.latencies.percentile(x) as f64 / 10.;
     let count = info(addr, "/dynamic.json", "")?;
     println!(
         "RESULT n={n} g={g} secs={elapsed:.3} connected={} moves={sent} acks={} updates={} scripts={scripts} live={live} replies={} gaps={} shots={shots} forwarded={} moving={} p50={:.1} p95={:.1} p99={:.1} worst_send_ms={} cycles={cycles} cpu={:.1} driver={:.1} rss={rss} MBps={:.2}",
         count["clients"],
         stats.acks,
         stats.updates,
-        stats.latencies.len(),
+        stats.latencies.count,
         stats.sequence_errors,
         stats.game,
         bots.iter().filter(|b| b.changed).count(),
@@ -558,11 +625,10 @@ fn drive(stream_assets: bool) -> Result<()> {
     );
     ensure!(count["clients"] == n);
     ensure!(
-        bots.iter().all(|b| b.changed
-            && b.sequence == secs * 2
-            && u64::from(b.expected_damage / 20) == secs)
+        bots.iter()
+            .all(|b| b.changed && b.sequence == secs * 2 && b.expected_damage / 20 == secs)
     );
-    ensure!(stats.latencies.len() == scripts && stats.sequence_errors == 0);
+    ensure!(stats.latencies.count == scripts && stats.sequence_errors == 0);
     ensure!(stats.game == shots);
     ensure!(stats.updates > 0 && stats.acks * 100 >= sent * 99);
     Ok(())

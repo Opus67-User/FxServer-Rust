@@ -212,12 +212,37 @@ impl GameHost {
                 }
             }
             let index = onesync.spatial_index();
-            for (&peer, state) in &mut self.peers {
-                let Some(player) = &state.player else {
-                    continue;
-                };
+            self.replica_order.clear();
+            self.replica_order.extend(
+                self.peers
+                    .iter()
+                    .filter_map(|(&peer, state)| state.player.as_ref().map(|_| peer)),
+            );
+            self.replica_order.sort_unstable();
+            let start = self
+                .replica_order
+                .partition_point(|&peer| peer < self.next_replica);
+            self.replica_order.rotate_left(start);
+            let frame_start = Instant::now();
+            let mut deferred = false;
+            for (position, &peer) in self.replica_order.iter().enumerate() {
+                let state = self.peers.get_mut(&peer).unwrap();
+                let player = state.player.as_ref().unwrap();
                 let connection = self.host.peer_mut(peer);
-                let fragments = onesync.frame_for_tick(player.id, now, &occupied, index.as_ref());
+                if !deferred
+                    && onesync.big()
+                    && position > 0
+                    && position % 8 == 0
+                    && frame_start.elapsed() >= super::SERVICE_INTERVAL / 3
+                {
+                    self.next_replica = peer;
+                    deferred = true;
+                }
+                let fragments = if deferred {
+                    None
+                } else {
+                    onesync.frame_for_tick(player.id, now, &occupied, index.as_ref())
+                };
                 if onesync.big()
                     && onesync
                         .take_slot_events(player.id)

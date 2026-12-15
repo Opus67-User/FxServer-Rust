@@ -61,6 +61,7 @@ impl Replication {
             .pending_removals
             .retain(|_, pending| pending.expires >= frame);
         let mut candidates = Vec::new();
+        let mut slot_distances = Vec::new();
         let mut scope_events = Vec::new();
         let selected = index.and_then(|index| index.select(&scope, recipient, player));
         let mut all = self.entities.iter();
@@ -134,6 +135,22 @@ impl Replication {
                     continue;
                 }
             };
+            let distance_squared =
+                position.and_then(|position| recipient.distance_squared(position, 2));
+            if self.big
+                && self.names.len() > 128
+                && entity.entity_type == PLAYER_TYPE
+                && entity.owner != net_id
+                && self.names.contains_key(&entity.owner)
+            {
+                let distance = distance_squared.unwrap_or(f32::INFINITY);
+                let rank = if known.is_some() {
+                    distance * 0.5
+                } else {
+                    distance
+                };
+                slot_distances.push((rank.to_bits(), known.is_none(), object_id));
+            }
             let (last_frame, creating) = if let Some(known) = known {
                 let creating = known.create_frame.is_none();
                 if known.sent_frame != 0 {
@@ -169,8 +186,6 @@ impl Replication {
             } else {
                 (0, true)
             };
-            let distance_squared =
-                position.and_then(|position| recipient.distance_squared(position, 2));
             let priority = match entity.entity_type {
                 _ if owner_notice || entity.needs_owner_update() => 20,
                 PLAYER_TYPE => 12,
@@ -199,6 +214,29 @@ impl Replication {
             std::sync::atomic::Ordering::Relaxed,
         );
         drop(world);
+        const REMOTE_SLOTS: usize = u128::BITS as usize - 1;
+        if slot_distances.len() > REMOTE_SLOTS {
+            slot_distances.select_nth_unstable(REMOTE_SLOTS);
+            let (near, far) = slot_distances.split_at_mut(REMOTE_SLOTS);
+            near.sort_unstable_by_key(|&(_, _, id)| id);
+            for &(_, _, id) in far.iter().filter(|(_, unknown, _)| !unknown).take(8) {
+                if player.pending_removals.len() >= MAX_PENDING_REMOVALS {
+                    break;
+                }
+                let entity = &self.entities[&id];
+                if player.leave_scope(id, entity.owner, &self.names) {
+                    player.queue_removal(id, entity.uniqifier, Some(PLAYER_TYPE));
+                    scope_events.push((entity.owner, false));
+                }
+            }
+            candidates.retain(|&(_, _, id, entity, _)| {
+                entity.entity_type != PLAYER_TYPE
+                    || entity.owner == net_id
+                    || near
+                        .binary_search_by_key(&id, |&(_, _, object)| object)
+                        .is_ok()
+            });
+        }
         let mut removals: Vec<_> = player
             .pending_removals
             .iter()
@@ -229,13 +267,24 @@ impl Replication {
                 still_alive,
             });
         }
+        let mut free_slots = !player.assigned_slots & !(1_u128 << control::RESERVED_SLOT);
+        if self.big && free_slots == 0 {
+            candidates.retain(|&(_, _, id, entity, _)| {
+                entity.entity_type != PLAYER_TYPE || player.visible.contains_key(&id)
+            });
+        }
         candidates.sort_unstable_by_key(|&(last_frame, priority, id, _, creating)| {
             (last_frame, priority, !creating, id)
         });
-        let mut free_slots = !player.assigned_slots & !(1_u128 << control::RESERVED_SLOT);
         let mut written = Vec::new();
         let mut payload_size = 0;
         for (_, _, object_id, entity, creating) in candidates {
+            let needs_slot = self.big
+                && entity.entity_type == PLAYER_TYPE
+                && !player.visible.contains_key(&object_id);
+            if needs_slot && (free_slots == 0 || !self.names.contains_key(&entity.owner)) {
+                continue;
+            }
             let create = creating
                 .then(|| entity.tree.encode(CREATE, false))
                 .flatten();
@@ -272,11 +321,8 @@ impl Replication {
             if create.is_none() && update.is_none() {
                 continue;
             }
-            let slot = if self.big
-                && entity.entity_type == PLAYER_TYPE
-                && !player.visible.contains_key(&object_id)
-            {
-                if create.is_none() || free_slots == 0 || !self.names.contains_key(&entity.owner) {
+            let slot = if needs_slot {
+                if create.is_none() {
                     continue;
                 }
                 let slot = (127 - free_slots.leading_zeros()) as u8;
