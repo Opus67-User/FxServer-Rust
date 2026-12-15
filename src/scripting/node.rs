@@ -17,7 +17,7 @@ use crate::{
     config::{SharedStartupState, StartupState},
     server::ScriptWorld,
 };
-use mlua::{Function, Lua};
+use mlua::{Function, Lua, Table, Value};
 use sha2::{Digest, Sha256};
 
 pub(super) struct Host {
@@ -513,7 +513,16 @@ pub(super) fn start(
     let input = if core {
         serde_json::to_vec(&(name, scripts, modules, connection))?
     } else {
-        serde_json::to_vec(&(name, scripts, modules, (), discover))?
+        let bundled_pool = local_oxmysql
+            && scripts.iter().any(|(_, source)| {
+                source.contains("mysql2/promise.js")
+                    && source.contains("require_promise")
+                    && source.contains("mysql_connection_string")
+            })
+            && StartupState::read(state)
+                .script_convar(name, b"mysql_connection_string")
+                .is_some();
+        serde_json::to_vec(&(name, scripts, modules, (), discover, bundled_pool))?
     };
     let selected = definition
         .metadata
@@ -1076,6 +1085,79 @@ impl Host {
     }
 }
 
+struct CallbackProjection<'a> {
+    lua: &'a Lua,
+    null: Function,
+    references: Table,
+    path: Vec<Value>,
+    remaining: usize,
+}
+
+impl CallbackProjection<'_> {
+    fn project(&mut self, value: &Value) -> mlua::Result<Option<Value>> {
+        if self.path.len() > 64 || self.remaining == 0 {
+            return Err(mlua::Error::runtime("Node value traversal limit exceeded"));
+        }
+        self.remaining -= 1;
+        let callable = match value {
+            Value::Function(function) => function != &self.null,
+            Value::Table(table) => match table.metatable() {
+                Some(meta) => {
+                    table.raw_get::<bool>("__cfx_functionReference")?
+                        && matches!(meta.raw_get::<Value>("__call")?, Value::Function(_))
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if callable {
+            if self.references.raw_len() >= 512 {
+                return Err(mlua::Error::runtime("Lua callback limit exceeded"));
+            }
+            let path = self.lua.create_sequence_from(self.path.iter())?;
+            let pair = self
+                .lua
+                .create_sequence_from([Value::Table(path), value.clone()])?;
+            self.references
+                .raw_set(self.references.raw_len() + 1, pair)?;
+            return Ok(Some(Value::Function(self.null.clone())));
+        }
+        let Value::Table(table) = value else {
+            return Ok(None);
+        };
+        let mut copy = None;
+        for pair in table.clone().pairs::<Value, Value>() {
+            let (key, child) = pair?;
+            self.path.push(key.clone());
+            let replacement = self.project(&child)?;
+            self.path.pop();
+            if let Some(replacement) = replacement {
+                if copy.is_none() {
+                    let output = self.lua.create_table()?;
+                    table.for_each::<Value, Value>(|k, v| output.raw_set(k, v))?;
+                    copy = Some(output);
+                }
+                if let Some(output) = &copy {
+                    output.raw_set(key, replacement)?;
+                }
+            }
+        }
+        Ok(copy.map(Value::Table))
+    }
+}
+
+fn project_callbacks(lua: &Lua, (values, null): (Value, Function)) -> mlua::Result<(Value, Table)> {
+    let mut projection = CallbackProjection {
+        lua,
+        null,
+        references: lua.create_table()?,
+        path: Vec::new(),
+        remaining: 512 * 1024,
+    };
+    let result = projection.project(&values)?.unwrap_or(values);
+    Ok((result, projection.references))
+}
+
 impl Worker {
     fn bind(&mut self, lua: &Lua, world: &ScriptWorld) -> Result<()> {
         let pipe = Rc::downgrade(&self.pipe);
@@ -1110,6 +1192,7 @@ impl Worker {
                         use base64::{Engine as _, engine::general_purpose::STANDARD};
                         Ok(STANDARD.encode(data.as_bytes()))
                     })?,
+                    lua.create_function(project_callbacks)?,
                 ))?,
         );
         Ok(())

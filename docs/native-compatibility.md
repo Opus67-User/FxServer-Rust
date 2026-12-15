@@ -11,6 +11,16 @@
 | [Mumble](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/local-mumble-voice.md) | Both clients negotiated UDP. Synthetic audio decoded over UDP and TLS. Live spatial playback remains unverified. |
 | [Server access](https://github.com/Pandatean/FxServer-Rust/blob/95b9fbaffd780318746934c3853217c462beef92/docs/server-audit-comparisons.md) | Local gameplay only. Public listing and internet play are pending. |
 
+## Qbox resource startup
+
+The reference was the original Windows FXServer 38781 on loopback. A multiline JSON array in a CFG retained its CRLFs, including string data containing comment markers and semicolons. Invalid single-quoted lists still split into commands. In the Rust replay, both seven-item loot lists from the [Qbox recipe](https://github.com/Qbox-project/txAdminRecipe/tree/0a12aa7) decoded in the consuming resource. The three warnings for networked sounds, networked script entity states and request control filtering also occur with the stock defaults of true, true and 0.
+
+The reference allowed an immediate startup script to run `add_ace` with console authority and refused the same operation after a yield. Rust requires the resource's own permission. During initial CFG replay, up to 1,024 direct requests of at most 1,024 bytes each can wait for a later explicit grant. The permission check runs before replay and again during dispatch. Explicit denials, stopped resources and matching removals prevent stale entries. Runtime commands still require permission immediately.
+
+The Lua lexer accepts C-style block comments inside scripts and dynamically loaded text. Seven stock probes exercised arithmetic around a comment, floor division, an unfinished comment, the first closing delimiter, CRLFs, a global variable as divisor and a syntax error after a comment. As in 38781, embedded line breaks inside a block comment do not advance the reported line number. Strings are unaffected.
+
+Run `cargo test --locked matches_stock_glm_zones_probe` to replay the [GLM fixture](../src/scripting/natives/vectors/glm_probe.lua). All 28 assertions passed on both hosts. Using ox_lib at `c9b7c375` and qbx_vehicleshop at `9502c64`, four additional comparisons matched. The pdm, boats and air polygons agreed on vertex count, centroid to six decimal places and inside/outside checks at the centroid and nine units above it with thickness 5. A rotated box also matched. This covers the zone subset of GLM. Arbitrary Lua package loading remains unavailable.
+
 ## Server signatures and spawn rotations
 
 On a disposable loopback Windows 38781 instance with OneSync on, LAN admission and an empty master, start [server_probe](../tests/native_invoke/server_probe) alone. Capture the SERVERTEST records through SERVERTEST-END. Run `cargo test --locked matches_stock_server_signature_and_spawn_outputs` to replay the same Lua against Rust and compare each line with the saved stock output.

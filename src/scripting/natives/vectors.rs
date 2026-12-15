@@ -1,5 +1,6 @@
 mod arithmetic;
 mod constructors;
+mod glm;
 mod index;
 mod math;
 
@@ -185,7 +186,8 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
             original_type.call(value)
         })?,
     )?;
-    constructors::register(lua)
+    constructors::register(lua)?;
+    glm::register(lua)
 }
 
 #[cfg(test)]

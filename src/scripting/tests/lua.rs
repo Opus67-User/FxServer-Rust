@@ -266,6 +266,44 @@ fn stops_resource_scripts_that_exhaust_the_instruction_budget() -> Result<()> {
 }
 
 #[test]
+fn cfxlua_block_comments_in_resource_configs_and_text_loads() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let directory = root.path().join("fuel");
+    fs::create_dir(&directory)?;
+    write_manifest(
+        directory.join("fxmanifest.lua"),
+        "server_scripts {'config.lua', 'test.lua'}",
+    )?;
+    fs::write(
+        directory.join("config.lua"),
+        "return {enabled=true,\n /*\n * 0 / 1 / 2\n **/\n mode=2}",
+    )?;
+    fs::write(
+        directory.join("test.lua"),
+        r#"
+local config = assert(load(LoadResourceFile('fuel', 'config.lua'), '@fuel/config.lua', 't', {}))()
+assert(config.enabled and config.mode == 2)
+local value = 12/**//3
+value /= 2
+assert(value == 2 and 10//3 == 3)
+assert("/* test */" == [[/* test */]])
+assert(assert(load("return 1 /* hi */ + 2"))() == 3)
+assert(assert(load("/*a\r\nb\n*/\nreturn 8"))() == 8)
+assert(not pcall(assert(load("return 1 // hello\n", "=fuel", "t", {}))))
+assert(assert(load("return 1 /* nested /* */ + 2"))() == 3)
+assert(assert(load("return 1 /*\0**/ + 4"))() == 5)
+local fn, message = load("\nreturn 1 /*a\r\nb", "=fuel")
+assert(not fn and message:find("unfinished long comment (starting at line 2)", 1, true), message)
+local bad, line = load("/*a\r\nb\n*/\nreturn )", "=fuel")
+assert(not bad and line:find("fuel:2:", 1, true), line)
+fixture_verified = true
+"#,
+    )?;
+    let catalog = ResourceCatalog::discover(root.path())?;
+    verify_resource_assertions(&start_scripts(&catalog, &["fuel"])?)
+}
+
+#[test]
 fn cfxlua_syntax_in_server_files_and_loaded_chunks() -> Result<()> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("syntax");

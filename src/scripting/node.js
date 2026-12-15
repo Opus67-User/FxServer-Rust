@@ -46,7 +46,7 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, sources, connection, discover] = JSON.parse(read());
+    const [name, scripts, sources, connection, discover, bundledPool] = JSON.parse(read());
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
     const phone = typeof initPhone === "function";
@@ -63,6 +63,7 @@ async function main() {
     context.bridge = standard ? (input, logs) => bridge(input, logs, true) : bridge;
     context.pump = () => core || phone || (standard && process.getActiveResourcesInfo().length > 0);
     context.managed = core;
+    context.bundledPool = standard && bundledPool;
     run(`
         const host = ((invoke) => {
             delete globalThis.bridge;
@@ -71,6 +72,8 @@ async function main() {
             const commands = [];
             const localOnly = managed;
             delete globalThis.managed;
+            let useLocalPool = globalThis.bundledPool;
+            delete globalThis.bundledPool;
             const registeredExports = new Map();
             const network = [];
             let response = {};
@@ -240,12 +243,15 @@ async function main() {
                 return packet;
             }
             function incoming(values, refs) {
-                const invoke = id => (...args) => call('callback', id, outgoing(args));
+                const invoke = id => (...args) => resultValue(call('callback', id, outgoing(args)));
                 for (const [index, ref] of refs || []) {
                     if (typeof ref === 'number') restore(values, index, () => invoke(ref));
                     else values[index - 1] = Object.fromEntries(Object.entries(ref).map(([name, id]) => [name, invoke(id)]));
                 }
                 return values;
+            }
+            function resultValue(reply) {
+                return incoming(reply.values, reply.refs)[0];
             }
             function emit(event, ...args) {
                 if (!localOnly || active) call('emit', event, outgoing(args));
@@ -259,7 +265,7 @@ async function main() {
                         get: (_, key) => (...args) => {
                             if (resource === name && registeredExports.has(key)) return registeredExports.get(key)(...args);
                             const reply = call('export', resource, key, outgoing(args));
-                            if (!reply.ticket) return reply.value ?? null;
+                            if (!reply.ticket) return resultValue(reply);
                             return new Promise((resolve, reject) => waitingExports.set(reply.ticket, {resolve, reject}));
                         }
                     });
@@ -309,7 +315,37 @@ async function main() {
                 globalThis[native] = (...args) => call('native', native, ...args);
             }
             const str = value => value == null || value === false || value === 0 ? null : String(value);
-            globalThis.GetConvar = (key, fallback) => call('native', 'GetConvar', str(key), str(fallback));
+            function connectLocalPool(url) {
+                if (!url?.startsWith('mysql://127.0.0.1/') || typeof globalThis.require_promise !== 'function'
+                    || resourceState('oxmysql') !== 'started') return;
+                useLocalPool = false;
+                const driver = globalThis.require_promise();
+                if (typeof driver?.createPool !== 'function') return;
+                const createPool = driver.createPool;
+                const schema = url.slice('mysql://127.0.0.1/'.length);
+                driver.createPool = function(options) {
+                    if (options !== url && (options?.host !== '127.0.0.1' || options.database !== schema
+                        || (options.port != null && !Number.isNaN(options.port))
+                        || options.user != null || options.password != null || options.socketPath || options.stream))
+                        return createPool.apply(this, arguments);
+                    let closed = false;
+                    const request = method => async (sql, values = []) => {
+                        if (closed) throw Error('Pool is closed.');
+                        const rows = await resourceExports.oxmysql[method](sql, values);
+                        return [rows, []];
+                    };
+                    return {
+                        query: request('query_async'),
+                        execute: request('rawExecute_async'),
+                        async end() { closed = true; }
+                    };
+                };
+            }
+            globalThis.GetConvar = (key, fallback) => {
+                const value = call('native', 'GetConvar', str(key), str(fallback));
+                if (useLocalPool && key === 'mysql_connection_string') connectLocalPool(value);
+                return value;
+            };
             const resourceState = GetResourceState;
             const stateHandlers = new Map();
             const cookies = new Map();
@@ -544,7 +580,7 @@ async function main() {
                     } else if (index?.returned) {
                         const pending = waitingExports.get(index.returned);
                         waitingExports.delete(index.returned);
-                        if (index.ok) pending?.resolve(source ?? null);
+                        if (index.ok) pending?.resolve(incoming(source, args)[0]);
                         else pending?.reject(Error('Resource callback failed'));
                     } else if (typeof index === 'object' && typeof index?.event === 'string') {
                         deliver(index.event, source, incoming(args, raw));

@@ -23,6 +23,7 @@ use super::natives::{convar_listeners::Listeners, references::References};
 
 const MAX_NESTING: usize = 32;
 const MAX_PENDING: usize = 1024;
+const MAX_PENDING_ACE_BYTES: usize = 1024;
 const MAX_PLAYER_OUTPUT: usize = 64 * 1024;
 const BUILTINS: &[(&str, i32)] = &[
     ("add_ace", 3),
@@ -86,6 +87,7 @@ pub(super) struct Administration {
     pools: RefCell<pools::PoolSizes>,
     registered: RefCell<BTreeMap<String, Registered>>,
     contexts: RefCell<Vec<Vec<String>>>,
+    startup_aces: RefCell<Option<Vec<(String, ConsoleInput)>>>,
     effects: RefCell<VecDeque<Effect>>,
     player_output: RefCell<Option<String>>,
     pub(super) console: super::natives::console_output::ConsoleOutput,
@@ -117,6 +119,7 @@ impl Administration {
             pools: RefCell::default(),
             registered: RefCell::default(),
             contexts: RefCell::default(),
+            startup_aces: RefCell::default(),
             effects: RefCell::default(),
             player_output: RefCell::default(),
             console: super::natives::console_output::ConsoleOutput::default(),
@@ -172,6 +175,9 @@ impl Administration {
 
     pub(super) fn unregister(&self, resource: &str) {
         self.console.remove_resource(resource);
+        if let Some(pending) = self.startup_aces.borrow_mut().as_mut() {
+            pending.retain(|(owner, _)| owner != resource);
+        }
         let mut acl = self.acl.borrow_mut();
         let owner = format!("resource.{resource}");
         self.registered.borrow_mut().retain(|key, entry| {
@@ -332,10 +338,46 @@ impl Administration {
         }
     }
 
+    pub(super) fn begin_startup_aces(&self) {
+        self.startup_aces.replace(Some(Vec::new()));
+    }
+
+    pub(super) fn finish_startup_aces(&self) {
+        let Some(mut pending) = self.startup_aces.take() else {
+            return;
+        };
+        pending.retain(|(owner, _)| {
+            if self.principal_allowed(&format!("resource.{owner}"), "command.add_ace") {
+                return true;
+            }
+            self.diagnostic("Access denied for command add_ace.\n");
+            false
+        });
+        for (owner, input) in pending {
+            self.dispatch(input, vec![format!("resource.{owner}")], 0, Some(&owner));
+        }
+    }
+
     pub(super) fn execute(&self, resource: &str, raw: &str) {
         let mut principals = self.contexts.borrow().last().cloned().unwrap_or_default();
-        principals.push(format!("resource.{resource}"));
         if let Some(input) = ConsoleInput::single(raw) {
+            let owner = format!("resource.{resource}");
+            if input.name == "add_ace"
+                && principals.is_empty()
+                && input.args.len() == 3
+                && raw.len() <= MAX_PENDING_ACE_BYTES
+                && let Some(pending) = self.startup_aces.borrow_mut().as_mut()
+                && pending.len() < MAX_PENDING
+                && self
+                    .acl
+                    .borrow()
+                    .access(&owner, "command.add_ace")
+                    .is_none()
+            {
+                pending.push((resource.to_owned(), input));
+                return;
+            }
+            principals.push(owner);
             self.dispatch(input, principals, 0, Some(resource));
         }
     }
@@ -514,6 +556,15 @@ impl Administration {
                 {
                     crate::console::error!("Changing ones own access is not permitted.");
                     return;
+                }
+                if name == "remove_ace"
+                    && let Some(pending) = self.startup_aces.borrow_mut().as_mut()
+                {
+                    pending.retain(|(_, entry)| {
+                        !entry.args[0].eq_ignore_ascii_case(principal)
+                            || !entry.args[1].eq_ignore_ascii_case(object)
+                            || Access::parse(&entry.args[2]) != Some(access)
+                    });
                 }
                 self.acl
                     .borrow_mut()

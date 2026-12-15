@@ -1,6 +1,85 @@
 use super::*;
 
 #[test]
+fn startup_resource_aces_require_explicit_permission_and_respect_revocation() -> Result<()> {
+    use std::{ffi::OsString, fs};
+
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let path = dir.join("server.toml");
+    fs::write(&path, "bind = '127.0.0.1:0'\n")?;
+    for resource in ["library", "untrusted", "stopped", "blocked", "revoked"] {
+        let target = dir.join("resources").join(resource);
+        fs::create_dir_all(&target)?;
+        fs::write(
+            target.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.lua'",
+        )?;
+        fs::write(
+            target.join("test.lua"),
+            r#"
+            local resource = GetCurrentResourceName()
+            ExecuteCommand('add_ace group.probe command.' .. resource .. ' allow')
+            ExecuteCommand('add_ace group.probe command.removed allow')
+            ExecuteCommand('add_principal group.probe group.other')
+        "#,
+        )?;
+    }
+    let permissions = dir.join("permissions.cfg");
+    fs::write(
+        &permissions,
+        concat!(
+            "add_ace resource.library command.add_ace allow\n",
+            "add_ace resource.stopped command.add_ace allow\n",
+            "remove_ace resource.blocked command.add_ace deny\n",
+            "add_ace resource.blocked command.add_ace allow\n",
+            "add_ace resource.revoked command.add_ace allow\n",
+            "remove_ace resource.revoked command.add_ace allow\n",
+            "add_ace group.other inherited allow\n",
+            "remove_ace GROUP.PROBE command.removed allow\n",
+        ),
+    )?;
+    let cfg = dir.join("server.cfg");
+    fs::write(
+        &cfg,
+        format!(
+            concat!(
+                "add_ace resource.blocked command.add_ace deny\n",
+                "ensure library\nensure untrusted\nensure stopped\nensure blocked\nensure revoked\n",
+                "stop stopped\nexec \"{}\"\n",
+            ),
+            permissions.display()
+        ),
+    )?;
+    let config = ServerConfig::load_args(
+        &[
+            path.into_os_string(),
+            OsString::from("+exec"),
+            cfg.into_os_string(),
+        ],
+        None,
+    )?;
+    let runtime = ScriptRuntime::start(&ResourceCatalog::from_config(&config)?, &config)?;
+    let admin = &runtime.registry.admin;
+    assert!(admin.principal_allowed("group.probe", "command.library"));
+    for object in [
+        "command.untrusted",
+        "command.stopped",
+        "command.blocked",
+        "command.revoked",
+        "command.removed",
+        "inherited",
+    ] {
+        assert!(!admin.principal_allowed("group.probe", object), "{object}");
+    }
+    let denied =
+        admin.capture_console(|| admin.execute("untrusted", "add_ace group.probe runtime allow"));
+    assert_eq!(denied, "Access denied for command add_ace.\n");
+    assert!(!admin.principal_allowed("group.probe", "runtime"));
+    Ok(())
+}
+
+#[test]
 fn repeated_runaway_scripts_cannot_reset_the_resource_startup_limit() -> Result<()> {
     use super::super::{MAX_RESOURCE_START_INSTRUCTIONS, MAX_SCRIPT_START_INSTRUCTIONS};
     use std::fs;

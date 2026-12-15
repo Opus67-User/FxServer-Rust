@@ -134,11 +134,18 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         r#"
         const assert = require('assert/strict');
         for (const id of ['crypto', 'http', 'https', 'net', 'process', 'async_hooks', 'util',
-                'stream/web', 'querystring', 'url', 'zlib', 'string_decoder', 'timers', 'os']) {
+                'stream/web', 'querystring', 'url', 'zlib', 'string_decoder', 'timers', 'os', 'domain']) {
             assert.equal(require(id), require('node:' + id));
             assert.equal(require.resolve(id), id);
         }
         assert.equal(require('process'), process);
+        assert.equal(process.argv.length, 0);
+        assert.equal(process.argv.indexOf('--'), -1);
+        assert.equal(process.stdout.isTTY, false);
+        assert.equal(typeof require('os').release(), 'string');
+        assert.equal(typeof require('domain').create, 'function');
+        assert.equal(process.hrtime(process.hrtime()).length, 2);
+        assert.equal(typeof process.hrtime.bigint(), 'bigint');
         const esm = require('./check.mjs');
         assert.equal(esm.crypto, require('crypto'));
         assert.equal(esm.fs, require('fs'));
@@ -208,6 +215,52 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
     config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
     let runtime = ScriptRuntime::start(&ResourceCatalog::discover(directory.path())?, &config)?;
     runtime.lifecycle.start_one("buffers", 0)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_accepts_portable_windows_paths_without_escaping_the_resource() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let resource = root.join("[standalone]/probe");
+    std::fs::create_dir_all(resource.join("html/assets"))?;
+    std::fs::write(resource.join("html/assets/logo.png"), "asset")?;
+    std::fs::write(root.join("outside.txt"), "outside")?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'test.js'",
+    )?;
+    std::fs::write(
+        resource.join("test.js"),
+        r#"
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const { join } = require('node:path');
+        const root = GetResourcePath(GetCurrentResourceName());
+        assert(root.startsWith('//?/'));
+        const files = fs.readdirSync(join(root, 'html', 'assets'), {withFileTypes: true});
+        assert(files[0].isFile());
+        assert.equal(files[0].name, 'logo.png');
+        assert.equal(fs.readFileSync(root + '/html/assets/logo.png', 'utf8'), 'asset');
+        for (const outside of [root + '/../../outside.txt', join(root, '..', '..', 'outside.txt')]) {
+            assert.throws(() => fs.readFileSync(outside), {code: 'ERR_ACCESS_DENIED'});
+        }
+        require('node:fs/promises').mkdir(join(root, 'tmp'), { recursive: true });
+        "#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(&root)?, &config)?;
+    runtime.lifecycle.start_one("probe", 0)?;
+    let metrics = crate::metrics::Metrics::default();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !resource.join("tmp").is_dir() && Instant::now() < deadline {
+        runtime.tick(&metrics);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(resource.join("tmp").is_dir());
     Ok(())
 }
 
@@ -395,6 +448,83 @@ fn node_resource_exports() -> Result<()> {
         .expect("digest mismatch must fail");
     assert!(format!("{error:#}").contains("SHA-256 mismatch"));
     Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_calls_nested_functions_returned_by_lua_exports_and_callbacks() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for (resource, script) in [("provider", "core.lua"), ("probe", "probe.js")] {
+        let dir = root.join(resource);
+        std::fs::create_dir(&dir)?;
+        std::fs::write(
+            dir.join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\nserver_script '{script}'"),
+        )?;
+    }
+    std::fs::write(
+        root.join("provider/core.lua"),
+        r#"
+exports('GetCoreObject', function(delayed)
+    if delayed then Wait(0) end
+    return {
+        label = 'core',
+        Functions = {
+            GetQBPlayers = function()
+                return {{id = 7, Functions = {GetName = function() return 'Ada' end}}}
+            end,
+            make = function(n) return function(value) return n + value end end,
+            empty = function() end,
+        },
+        list = {false, function(x) return x * 2 end},
+    }
+end)
+exports('plain', function() return {{value = false}, {value = 42}} end)
+exports('failed', function() Wait(0) error('expected') end)
+"#,
+    )?;
+    std::fs::write(
+        root.join("probe/probe.js"),
+        r#"
+const assert = require('node:assert/strict');
+function verify(core) {
+    assert.equal(core.label, 'core');
+    assert.equal(core.list[0], false);
+    assert.equal(core.list[1](21), 42);
+    const players = core.Functions.GetQBPlayers();
+    assert.equal(players[0].id, 7);
+    assert.equal(players[0].Functions.GetName(), 'Ada');
+    assert.equal(core.Functions.make(12)(30), 42);
+    assert.equal(core.Functions.empty(), null);
+}
+const provider = exports.provider;
+verify(provider.GetCoreObject(false));
+assert.deepEqual(provider.plain(), [{value: false}, {value: 42}]);
+let result = 'pending';
+exports('status', () => result);
+Promise.all([provider.GetCoreObject(true).then(verify), assert.rejects(provider.failed())])
+    .then(() => result = 'ok', error => result = String(error));
+"#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    config.start_resources = vec!["provider".into(), "probe".into()];
+    let mut runtime = ScriptRuntime::start(&ResourceCatalog::discover(root)?, &config)?;
+    let lua = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+    let metrics = crate::metrics::Metrics::default();
+    for _ in 0..20 {
+        runtime.tick(&metrics);
+        let status: String = lua
+            .test_lua()
+            .load("return exports.probe:status()")
+            .eval()?;
+        if status != "pending" {
+            assert_eq!(status, "ok");
+            return Ok(());
+        }
+    }
+    anyhow::bail!("Lua exports did not settle")
 }
 
 #[test]

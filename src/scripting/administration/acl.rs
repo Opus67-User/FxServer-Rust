@@ -70,6 +70,10 @@ impl Acl {
     }
 
     pub(super) fn allowed(&self, principal: &str, object: &str) -> bool {
+        self.access(principal, object) == Some(Access::Allow)
+    }
+
+    pub(super) fn access(&self, principal: &str, object: &str) -> Option<Access> {
         let principal = principal.to_ascii_lowercase();
         let object = object.to_ascii_lowercase();
         let mut allowed = false;
@@ -87,7 +91,7 @@ impl Acl {
                 loop {
                     if let Some(entries) = grants.get(name) {
                         if entries.contains(&Access::Deny) {
-                            return false;
+                            return Some(Access::Deny);
                         }
                         allowed |= entries.contains(&Access::Allow);
                     }
@@ -98,7 +102,7 @@ impl Acl {
                 }
             }
         }
-        allowed
+        allowed.then_some(Access::Allow)
     }
 
     pub(super) fn list_entries(&self, write: impl Fn(&str)) {

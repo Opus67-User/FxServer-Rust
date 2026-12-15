@@ -33,6 +33,12 @@ To restrict which resource can host the driver, put `add_convar_permission frame
 
 ESX Multicharacter reads the database name through `GetConvar`. With a connection set in the CFG, permitted scripts receive a schema-only URL such as `mysql://127.0.0.1/esx_test`. The user, password, port and query parameters are omitted. Use a schema name of up to 64 ASCII letters, digits, underscores or hyphens. When restricting reads, also grant `add_convar_permission esx_multicharacter read mysql_connection_string` before starting Multicharacter.
 
+## Bundled MySQL pools
+
+Start `oxmysql` before the consuming resource. With local OxMySQL enabled and a configured schema, the Node bridge recognizes the bundled `mysql2/promise.js` loader used in NPWD 3.16.0. When a permitted script reads `mysql_connection_string`, a pool for that schema-only URL can delegate `query` and `execute` to the running OxMySQL resource. The caller receives results with an empty field metadata list. Closing this pool leaves the shared driver running. Explicit user, password, port, stream, socket or different host/database settings stay with the original driver.
+
+This adapter covers the bundled promise loader named `require_promise`. Other bundle layouts, dedicated connections, transactions through that pool and mysql2 column metadata have not been implemented. The database credentials stay in the dedicated worker. Convar permissions control access to the schema URL. They do not restrict access to already exported OxMySQL functions.
+
 ## Packaged checks
 
 The packaged game host ran three unmodified server bundles with Node 26.14.0 and a disposable MariaDB 13.1 schema on loopback.

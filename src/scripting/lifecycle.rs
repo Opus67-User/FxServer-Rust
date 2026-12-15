@@ -169,6 +169,7 @@ impl ScriptRuntime {
                 return Ok(runtime);
             }
         }
+        runtime.registry.admin.begin_startup_aces();
         for command in &config.startup_commands {
             let input = match command {
                 StartupCommand::Set { name, value, mode } => {
@@ -199,6 +200,7 @@ impl ScriptRuntime {
                 }
             }
         }
+        runtime.registry.admin.finish_startup_aces();
         runtime.on_initial_configuration();
         Ok(runtime)
     }

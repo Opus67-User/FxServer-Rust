@@ -126,16 +126,22 @@ fn json_prefix(text: &str) -> Option<usize> {
     Some(values.byte_offset())
 }
 
-pub(super) fn split_commands(mut line: &str) -> Vec<&str> {
-    let mut commands = Vec::new();
-    while !line.is_empty() {
+pub(super) fn split_commands(mut line: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        line = line.trim_start_matches(['\r', '\n']);
+        if line.is_empty() {
+            return None;
+        }
         let mut quoted = false;
         let mut end = 0;
         while let Some(&next) = line.as_bytes().get(end) {
+            if matches!(next, b'\r' | b'\n') {
+                break;
+            }
             if !quoted && (end == 0 || line.as_bytes()[end - 1] <= b' ') {
                 let rest = &line[end..];
                 if next == b'#' || rest.starts_with("//") {
-                    end = line.len();
+                    end += rest.find(['\r', '\n']).unwrap_or(rest.len());
                     break;
                 }
                 if let Some(length) = json_prefix(rest) {
@@ -143,17 +149,17 @@ pub(super) fn split_commands(mut line: &str) -> Vec<&str> {
                     continue;
                 }
             }
-            if next == b'"' {
+            if next == b'"' && !(quoted && line.as_bytes()[end - 1] == b'\\') {
                 quoted = !quoted;
             } else if next == b';' && !quoted {
                 break;
             }
             end += 1;
         }
-        commands.push(&line[..end]);
+        let command = &line[..end];
         line = line.get(end + 1..).unwrap_or_default();
-    }
-    commands
+        Some(command)
+    })
 }
 
 pub(super) fn tokenize(mut command: &str) -> Vec<String> {
