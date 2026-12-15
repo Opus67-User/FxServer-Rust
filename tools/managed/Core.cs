@@ -328,6 +328,8 @@ namespace CitizenFX.Core.Native
             return data == null ? fallback : BitConverter.ToSingle(data, 0);
         }
         public static string GetCurrentResourceName() { return resource; }
+        public static bool IsDuplicityVersion() { return true; }
+        public static int GetGameBuildNumber() { return 0; }
         public static string GetGameName() { return "fxserver"; }
     }
 }

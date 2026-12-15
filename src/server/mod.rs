@@ -274,6 +274,12 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
                                 if let Some(port) = mdns_port {
                                     mdns::announce(port);
                                 }
+                                if crate::startup_profile::enabled() {
+                                    crate::console::info!(
+                                        "Game transport ready in {:.3}s",
+                                        crate::SERVER_START.elapsed().as_secs_f64()
+                                    );
+                                }
                                 if show_banner {
                                     crate::console::game_ready(started, slots);
                                 }

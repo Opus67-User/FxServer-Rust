@@ -89,6 +89,14 @@ impl ScriptRuntime {
             if let Some(reason) = self.quit_reason.take() {
                 return reason;
             }
+            if self
+                .lifecycle
+                .monitor
+                .get()
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
+            {
+                self.dashboard();
+            }
             let revision = self.lifecycle.resource_revision.get();
             let stream_revision = self.registry.client_packages.borrow().stream_revision();
             let status_revision = crate::config::StartupState::read(&self.state).status_revision();
@@ -124,7 +132,18 @@ impl ScriptRuntime {
             tokio::select! {
                 command = commands.recv(), if console_open => {
                     match command {
-                        Some(CommandRequest::Terminal(line)) => self.console_line(config, &line),
+                        Some(CommandRequest::Terminal(line)) => match line.trim() {
+                            "rustperf" => self.dashboard(),
+                            "rustperf on" => {
+                                self.lifecycle.monitor.set(Some(Instant::now()));
+                                crate::console::info!("Live performance samples every 5s | rustperf off to stop");
+                            }
+                            "rustperf off" => {
+                                self.dashboard();
+                                self.lifecycle.monitor.set(None);
+                            }
+                            _=>self.console_line(config,&line),
+                        },
                         Some(CommandRequest::Rcon(line, reply)) => {
                             let admin = Rc::clone(&self.registry.admin);
                             reply(admin.capture_console(|| self.console_line(config, &line)));

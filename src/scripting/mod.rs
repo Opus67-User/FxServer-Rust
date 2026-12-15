@@ -86,6 +86,7 @@ pub(crate) use administration::CommandRequest;
 pub(crate) use lifecycle::ScriptRuntime;
 
 struct StartedResource {
+    sample: Cell<lifecycle::dashboard::Sample>,
     protected: RefCell<Option<crate::escrow::Asset>>,
     managed: RefCell<Option<managed::Host>>,
     active: Cell<bool>,
@@ -271,7 +272,7 @@ impl ResourceRegistry {
         }
     }
 
-    fn find(&self, name: &str) -> Option<(Rc<str>, Rc<ScriptResource>)> {
+    fn resolve(&self, name: &str) -> Option<(&Rc<str>, &Rc<ScriptResource>)> {
         let exact = self.entries.get_key_value(name);
         if exact.is_none() && self.retired_providers.contains_key(name) {
             return None;
@@ -282,11 +283,16 @@ impl ResourceRegistry {
             for provider in providers {
                 let resource = &self.entries[provider];
                 if exact.is_none() || resource.status.state.get() == ResourceState::Started {
-                    return Some((Rc::clone(provider), Rc::clone(resource)));
+                    return Some((provider, resource));
                 }
             }
         }
-        exact.map(|(name, resource)| (Rc::clone(name), Rc::clone(resource)))
+        exact
+    }
+
+    fn find(&self, name: &str) -> Option<(Rc<str>, Rc<ScriptResource>)> {
+        self.resolve(name)
+            .map(|(name, resource)| (Rc::clone(name), Rc::clone(resource)))
     }
 }
 

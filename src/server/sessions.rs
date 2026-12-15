@@ -612,6 +612,24 @@ impl Sessions {
         }
     }
 
+    pub(crate) fn network_sample(&self) -> (usize, Vec<i32>) {
+        let entries = self.live_entries();
+        let mut count = 0;
+        let mut pings = Vec::with_capacity(entries.by_id.len());
+        for session in entries
+            .slots
+            .iter()
+            .flatten()
+            .filter(|s| s.peer.is_some() && !s.dropping)
+        {
+            count += 1;
+            if let Some(stats) = session.peer_statistics {
+                pings.push(stats.ping());
+            }
+        }
+        (count, pings)
+    }
+
     pub(crate) fn connected_count(&self) -> usize {
         self.live_entries()
             .slots

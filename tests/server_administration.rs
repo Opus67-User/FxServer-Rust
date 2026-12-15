@@ -2071,3 +2071,36 @@ async fn posts_private_listing_heartbeat_with_the_public_status_snapshot() -> Re
 #[cfg(target_os = "linux")]
 #[path = "server_administration/active_load.rs"]
 mod active_load;
+
+#[test]
+#[cfg(windows)]
+fn managed_server_identity_matches_lua() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let probe = dir.path().join("Identity.cs");
+    let exe = dir.path().join("Identity.exe");
+    fs::write(
+        &probe,
+        r#"using CitizenFX.Core.Native;
+public static class Identity {
+    public static int Main() {
+        return API.IsDuplicityVersion() && API.GetGameBuildNumber() == 0 && API.GetGameName() == "fxserver" ? 0 : 1;
+    }
+}"#,
+    )?;
+    let csc = std::path::PathBuf::from(std::env::var("SystemRoot")?)
+        .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    if !csc.is_file() {
+        return Ok(());
+    }
+    ensure!(
+        Command::new(csc)
+            .arg("/nologo")
+            .arg(format!("/out:{}", exe.display()))
+            .arg(r"tools\managed\Core.cs")
+            .arg(probe)
+            .status()?
+            .success()
+    );
+    ensure!(Command::new(exe).status()?.success());
+    Ok(())
+}
