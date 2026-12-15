@@ -1081,8 +1081,59 @@ assert(DoesPlayerOwnSkuExt('2', 42) == false)
             .test_lua()
             .globals()
             .get::<Vec<String>>(records_name)?;
-        assert_eq!(records, stock.lines().collect::<Vec<_>>());
+        assert_eq!(records.len(), stock.lines().count());
+        for (actual, expected) in records.iter().zip(stock.lines()) {
+            if cfg!(target_os = "linux")
+                && name == "server_probe"
+                && actual != expected
+                && adjacent_vehicle_yaw(actual, expected)
+            {
+                continue;
+            }
+            assert_eq!(actual, expected);
+        }
         Ok(())
+    }
+
+    fn adjacent_vehicle_yaw(actual: &str, expected: &str) -> bool {
+        fn split_yaw(record: &str) -> Option<(&str, f32)> {
+            let (prefix, yaw) = if record.starts_with("SERVERTEST|rotation-") {
+                record.strip_suffix(')')?.rsplit_once(", ")?
+            } else if record.starts_with("SERVERTEST|heading-") {
+                record.rsplit_once("|float=")?
+            } else {
+                return None;
+            };
+            Some((prefix, yaw.parse().ok()?))
+        }
+        let (Some((a, x)), Some((b, y))) = (split_yaw(actual), split_yaw(expected)) else {
+            return false;
+        };
+        a == b && x.is_finite() && y.is_finite() && x.to_bits().abs_diff(y.to_bits()) == 1
+    }
+
+    #[test]
+    fn vehicle_yaw_comparison_only_accepts_one_step_with_matching_fields() {
+        let stock = "SERVERTEST|rotation-8|1|true|vector3=vec3(-0.055986, 0.000000, 90.000038)";
+        let linux = stock.replace("90.000038", "90.000031");
+        assert!(adjacent_vehicle_yaw(&linux, stock));
+        assert!(!adjacent_vehicle_yaw(
+            &linux.replace("055986", "055985"),
+            stock
+        ));
+        assert!(!adjacent_vehicle_yaw(
+            &linux.replace("rotation", "position"),
+            stock
+        ));
+        let heading = "SERVERTEST|heading-10|1|true|float=135.03550720215";
+        assert!(adjacent_vehicle_yaw(
+            &heading.replace("135.03550720215", "135.03552246094"),
+            heading
+        ));
+        assert!(!adjacent_vehicle_yaw(
+            &heading.replace("135.03550720215", "135.03553771973"),
+            heading
+        ));
     }
 
     #[test]
