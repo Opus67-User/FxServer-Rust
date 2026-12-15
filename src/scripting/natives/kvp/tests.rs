@@ -282,6 +282,16 @@ assert(FindKvp(updated) == 'pre_b' and FindKvp(updated) == nil)
 EndFindKvp(old)
 EndFindKvp(peer)
 EndFindKvp(updated)
+local wrapped = StartFindKvp('pre_')
+assert(FindKvp(wrapped + 0x100000000) == 'pre_b')
+assert(select('#', FindKvp(wrapped)) == 1)
+EndFindKvp(wrapped)
+local indirect = StartFindKvp('pre_')
+local calls = 0
+local proxy = setmetatable({}, {__data = function() calls = calls + 1 return indirect end})
+assert(FindKvp(proxy) == 'pre_b' and calls == 1)
+assert(FindKvp(2147483647) == nil)
+EndFindKvp(indirect)
 "#,
     )
     .exec()?;

@@ -778,6 +778,7 @@ local bindings = ...
 local set_string, set_string_no_sync, set_int, set_int_no_sync, set_float, set_float_no_sync, get_string, get_int, get_float, delete, delete_no_sync, start_find, find, end_find, flush = bindings.set_string, bindings.set_string_no_sync, bindings.set_int, bindings.set_int_no_sync, bindings.set_float, bindings.set_float_no_sync, bindings.get_string, bindings.get_int, bindings.get_float, bindings.delete, bindings.delete_no_sync, bindings.start_find, bindings.find, bindings.end_find, bindings.flush
 local native_string = bindings.native_string
 local make_string_getter = bindings.make_string_getter
+local number_kind = math.type
 local fail = error
 local function wrap(fn, hash, second, required_second)
     local null_name = "native " .. hash .. ": Argument at index 0 was null."
@@ -805,7 +806,12 @@ return wrap(set_string, "0000000021c7a35b", native_string, true),
     wrap(delete, "000000007389b5df"),
     wrap(delete_no_sync, "0000000004152c90"),
     wrap(start_find, "00000000dd379006"),
-    function(index) return find(bindings.native_find_int(index)) end,
+    function(index)
+        if number_kind(index) == "integer" and index >= 0 and index <= 2147483647 then
+            return find(index)
+        end
+        return find(bindings.native_find_int(index))
+    end,
     function(index) return end_find(bindings.native_end_find_int(index)) end,
     flush
 "#)?.call::<(Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function, Function)>(
