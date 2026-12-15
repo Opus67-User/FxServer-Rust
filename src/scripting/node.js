@@ -19,8 +19,10 @@ function write(line) {
     for (let offset = 0; offset < data.length;) offset += fs.writeSync(1, data, offset);
 }
 let nested;
-function bridge(input, logs) {
-    if (typeof input !== 'string' || input.length > 65536) return null;
+function bridge(input, logs, capture = false) {
+    if (typeof input !== 'string') return null;
+    if (input.length > 65536 &&
+        (!capture || !input.startsWith('["callback",') || Buffer.byteLength(input) >= 1024 * 1024)) return null;
     try {
         const [operation, method, ...args] = JSON.parse(input);
         if (operation === 'ip') return JSON.stringify(require('node:net').isIP(method));
@@ -44,20 +46,20 @@ async function main() {
     if (process.argv[1] && process.versions.node.split('.')[0] !== process.argv[1]) {
         throw Error('Configured Node executable does not match node_version ' + process.argv[1]);
     }
-    const [name, scripts, modules, sources, connection, discover] = JSON.parse(read());
+    const [name, scripts, modules, sources, connection, discover, capture] = JSON.parse(read());
     const library = typeof initLibrary === "function";
     const core = typeof initOx === "function";
     const phone = typeof initPhone === "function";
     const context = vm.createContext({ resourceName: name }, {
-        codeGeneration: { strings: false, wasm: false },
-        microtaskMode: core || library ? undefined : 'afterEvaluate'
+        codeGeneration: { strings: capture === true, wasm: false },
+        microtaskMode: core || library || capture ? undefined : 'afterEvaluate'
     });
     function run(source, filename = 'resource-host') {
         return vm.runInContext(source, context, { filename, timeout: 500 });
     }
-    run([createDns, createAssert, createEvents].map(fn => fn.toString()).join('\n'));
-    context.bridge = bridge;
-    context.pump = core || phone;
+    run([createDns, createAssert, createEvents, createStreams].map(fn => fn.toString()).join('\n'));
+    context.bridge = capture ? (input, logs) => bridge(input, logs, true) : bridge;
+    context.pump = core || phone || capture;
     context.managed = core;
     run(`
         const host = ((invoke) => {
@@ -120,6 +122,8 @@ async function main() {
             const dns = createDns(address => call('ip', address));
             const assert = createAssert();
             const events = createEvents();
+            let streams;
+            let httpHandler;
             let active = false;
             const name = resourceName;
             const listeners = new Map();
@@ -410,6 +414,8 @@ async function main() {
                     require(id) { return require(id); }
                 },
                 require(module) {
+                    if (module === 'stream' || module === 'node:stream') return streams ??= createStreams(events);
+                    if (module === 'stream/promises' || module === 'node:stream/promises') return (streams ??= createStreams(events)).promises;
                     if (module === 'events' || module === 'node:events') return events;
                     if (module === 'dns' || module === 'node:dns') return dns;
                     if (module === 'dns/promises' || module === 'node:dns/promises') return dns.promises;
@@ -425,6 +431,11 @@ async function main() {
                     commands.push([command, !!restricted, handler]);
                 },
                 global: globalThis,
+                SetHttpHandler(fn) {
+                    if (fn != null && typeof fn !== 'function') throw TypeError('Expected an HTTP handler');
+                    call('http', !!fn);
+                    httpHandler = fn;
+                },
                 exports: resourceExports,
                 getPlayers: () => Array.from({length: GetNumPlayerIndices()}, (_, i) => GetPlayerFromIndex(i)),
                 getPlayerTokens: player => Array.from({length: GetNumPlayerTokens(player)}, (_, i) => GetPlayerToken(player, i)),
@@ -518,7 +529,17 @@ async function main() {
                 },
                 command(input) {
                     const [index, source, args, raw] = parse(input);
-                    if (index?.returned) {
+                    if (index?.http) {
+                        const [req, res] = incoming(source, args);
+                        const register = req.setDataHandler;
+                        req.setDataHandler = (handler, mode) => register(encoded => {
+                            const data = Buffer.from(encoded, 'base64');
+                            handler(mode === 'binary' ? data : data.toString('utf8'));
+                        });
+                        const write = res.write;
+                        res.write = data => write(typeof data === 'string' ? data : toHex(new Uint8Array(data)), typeof data !== 'string');
+                        httpHandler(req, res);
+                    } else if (index?.returned) {
                         const pending = waitingExports.get(index.returned);
                         waitingExports.delete(index.returned);
                         if (index.ok) pending?.resolve(source ?? null);
@@ -601,6 +622,7 @@ async function main() {
     };
     if (!library && !core && !phone) run('(' + installBuffer.toString() + ')')(bufferCodec);
     if (modules) run('(' + isolatedModules.toString() + ')()');
+    if (capture) installCaptureModules(context);
     if (phone) initPhone(context);
     if (!library && (discover || Object.keys(sources).length)) {
         const loader = run('(' + commonJS.toString() + ')');
@@ -675,7 +697,7 @@ async function main() {
         await new Promise(resolve => setImmediate(resolve));
         run('host.start()');
         for (;;) {
-            if (core || library || phone) await new Promise(resolve => setImmediate(resolve));
+            if (core || library || phone || capture) await new Promise(resolve => setImmediate(resolve));
             const ready = run('host.ready()');
             if (typeof ready !== 'string') throw Error('Invalid response');
             write(ready);
@@ -913,7 +935,6 @@ function isolatedModules() {
         tls: { connect: denied, createSecureContext: denied },
         fs: { promises: { stat: denied }, createReadStream: denied, readFile: denied, readFileSync: denied, stat: denied },
         http: { request: denied }, https: { request: denied },
-        stream: { Readable: denied, pipeline: denied, PassThrough: denied },
         url: { URL: denied }, crypto: { randomBytes: denied, createHash: denied },
         zlib: { deflate: denied, inflate: denied },
         string_decoder: { StringDecoder: denied },

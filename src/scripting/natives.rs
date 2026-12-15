@@ -106,6 +106,7 @@ pub(super) fn register(
         &globals,
         resource,
         manifest.entries(b"server_export"),
+        Rc::downgrade(&resources),
         &resources.references,
     )?;
     let [(_, get_reference), ..] = &reference_helpers;

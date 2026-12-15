@@ -19,7 +19,7 @@ fn resource(references: &Rc<References>, name: &str, instance: i32) -> Result<Lu
         lua.create_function(move |_, ()| Ok(instance))?,
     )?;
     let citizen = lua.create_table()?;
-    let helpers = references::register(&lua, &globals, name, &[], references)?;
+    let helpers = references::register(&lua, &globals, name, &[], Default::default(), references)?;
     build_tasks::register(&lua, &globals, name, references, &helpers[0].1)?;
     for (name, helper) in helpers {
         citizen.raw_set(name, helper)?;

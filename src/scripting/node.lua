@@ -1,4 +1,4 @@
-local dispatch, readBag, extraNatives = ...
+local dispatch, readBag, extraNatives, encodeBody = ...
 local decode, jsonEncode, unpack, null = json.decode, json.encode, table.unpack, json.null
 local options = {pretty = false, vectorarray = true, empty_table_as_array = true}
 local function encode(value)
@@ -209,6 +209,17 @@ request = function(input)
         local ok, response = pcall(nativeCall, key, unpack(args, 3))
         if not ok then return "!" .. tostring(response) end
         return response
+    elseif op == "http" then
+        SetHttpHandler(key and function(req, res)
+            local register = req.setDataHandler
+            req.setDataHandler = function(handler)
+                register(function(body) handler(encodeBody(body)) end)
+            end
+            local write = res.write
+            res.write = function(data, binary) write(binary and bytes(data) or data) end
+            local data, refs = arguments(nil, req, res)
+            dispatch(encode({{http = true}, data, refs}), request)
+        end or nil)
     elseif op == "listen" then
         if value then RegisterNetEvent(key) end
         if args[4] then

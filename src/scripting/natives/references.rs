@@ -81,13 +81,15 @@ impl Runtime {
             .transpose()
     }
 
-    fn export(&self, lua: &Lua, name: &[u8]) -> mlua::Result<Option<Function>> {
+    fn export(&self, lua: &Lua, owner: &[u8], name: &[u8]) -> mlua::Result<Option<Function>> {
         let key = lua.create_string(name)?;
+        let direct = owner == self.name.as_bytes() || owner == b"txAdmin";
         let registered = self.runtime_exports.raw_get::<Option<Function>>(&key)?;
-        if registered.is_some() {
+        if direct && registered.is_some() {
             return Ok(registered);
         }
-        if self.manifest_exports.contains(name)
+        if direct
+            && self.manifest_exports.contains(name)
             && let Value::Function(callback) = lua.globals().raw_get::<Value>(&key)?
         {
             return Ok(Some(callback));
@@ -97,7 +99,14 @@ impl Runtime {
         else {
             return Ok(None);
         };
-        resolver.call((self.name.as_ref(), key))
+        resolver.call((
+            if direct {
+                lua.create_string(self.name.as_bytes())?
+            } else {
+                lua.create_string(owner)?
+            },
+            key,
+        ))
     }
 }
 
@@ -337,10 +346,18 @@ impl References {
         result
     }
 
-    fn lookup_export(&self, owner: &[u8]) -> Option<Rc<Runtime>> {
+    fn lookup_export(
+        &self,
+        owner: &[u8],
+        resources: &Weak<crate::scripting::ScriptResources>,
+    ) -> Option<Rc<Runtime>> {
         let owner = std::str::from_utf8(owner).ok()?;
         let owner = if owner == "txAdmin" { "monitor" } else { owner };
-        self.runtimes.borrow().get(owner).cloned()
+        let found = self.runtimes.borrow().get(owner).cloned();
+        found.or_else(|| {
+            let (provider, _) = resources.upgrade()?.find(owner)?;
+            self.runtimes.borrow().get(&provider).cloned()
+        })
     }
 }
 
@@ -510,6 +527,7 @@ pub(super) fn register(
     globals: &Table,
     name: &str,
     manifest_exports: &[Vec<u8>],
+    resources: Weak<crate::scripting::ScriptResources>,
     references: &Rc<References>,
 ) -> mlua::Result<[(&'static str, Function); 3]> {
     let owner: Rc<str> = Rc::from(name);
@@ -606,11 +624,12 @@ pub(super) fn register(
         })?;
 
     let registry = Rc::clone(references);
+    let providers = resources.clone();
     let resolve = lua.create_function(move |lua, (resource, name): (LuaString, LuaString)| {
         let service = lua.app_data_ref::<crate::config::SharedStartupState>()
             .and_then(|state| crate::config::StartupState::read(&state).escrow.clone());
         if let Some(service) = service.filter(|s| s.runs_lua(&resource.to_string_lossy()))
-            && registry.lookup_export(&resource.as_bytes()).is_none_or(|target| {
+            && registry.lookup_export(&resource.as_bytes(), &providers).is_none_or(|target| {
                 !target.runtime_exports.raw_get::<Value>(name.to_string_lossy()).is_ok_and(|value| !value.is_nil())
             })
         {
@@ -624,9 +643,9 @@ pub(super) fn register(
             })?;
             return Ok((Some(call), None));
         }
-        let Some(target) = registry.lookup_export(&resource.as_bytes()) else { return Ok((None, None)) };
+        let Some(target) = registry.lookup_export(&resource.as_bytes(), &providers) else { return Ok((None, None)) };
         let Some(target_lua) = target.lua.try_upgrade() else { return Ok((None, None)) };
-        let Some(callback) = target.export(&target_lua, &name.as_bytes())? else { return Ok((None, None)) };
+        let Some(callback) = target.export(&target_lua, &resource.as_bytes(), &name.as_bytes())? else { return Ok((None, None)) };
         let id = target.add_reference(&target_lua, &callback, 1)?;
         let generation = target.generation;
         let reference = RetainedReference { runtime: target, id };
@@ -645,7 +664,7 @@ pub(super) fn register(
     let registry = Rc::clone(references);
     let generation = lua.create_function(move |_, resource: LuaString| {
         Ok(registry
-            .lookup_export(&resource.as_bytes())
+            .lookup_export(&resource.as_bytes(), &resources)
             .map(|runtime| runtime.generation))
     })?;
     let runtime_exports = runtime.runtime_exports.clone();

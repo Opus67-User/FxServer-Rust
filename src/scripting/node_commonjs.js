@@ -158,7 +158,7 @@ function commonJS(readFile, compile, evaluate) {
             dir = directory(dir.slice(0, -1));
         }
     }
-    const builtins = new Set(['path', 'buffer', 'events', 'dns', 'dns/promises', 'fs', 'assert', 'assert/strict']);
+    const builtins = new Set(['path', 'buffer', 'events', 'stream', 'stream/promises', 'dns', 'dns/promises', 'fs', 'assert', 'assert/strict']);
     function loader(parent) {
         function lookup(id) {
             if (typeof id !== 'string') throw TypeError('Expected a module name');

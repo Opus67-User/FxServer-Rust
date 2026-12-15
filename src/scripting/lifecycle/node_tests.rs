@@ -62,6 +62,51 @@ fn node_timer_order_refresh_and_sleep() -> Result<()> {
 
 #[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_stream_pipelines_preserve_bytes_and_report_errors() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let resource = dir.path().join("streams");
+    std::fs::create_dir(&resource)?;
+    std::fs::write(
+        resource.join("fxmanifest.lua"),
+        "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts {'start.js','verify.js'}",
+    )?;
+    std::fs::write(
+        resource.join("start.js"),
+        r#"
+        for (const id of ['node:process', 'node:crypto', 'node:worker_threads', 'node:http']) {
+            require('assert').throws(() => require(id), /Unsupported Node module/);
+        }
+        require('assert').throws(() => Function('return 42'), EvalError);
+        const stream = require('stream');
+        const { Readable, Writable, Transform, PassThrough } = require('node:stream');
+        if (stream !== require('node:stream') || stream.promises !== require('stream/promises')) throw Error('alias');
+        const chunks = [];
+        const output = new Writable({write(chunk, encoding, done) { chunks.push(chunk); done(); }});
+        const input = Readable.from(Array.from({length: 40}, (_, i) => Buffer.from([i, 0, 255])));
+        const transform = new Transform({ transform(chunk, encoding, done) { done(null, chunk.slice(1)); }});
+        let complete = false, failed = false;
+        require('node:stream/promises').pipeline(input, new PassThrough(), transform, output)
+            .then(() => { complete = true; });
+        stream.pipeline(Readable.from(['x']), new Writable({write(data, enc, done) { done(Error('probe')); }}),
+            error => { failed = error?.message === 'probe'; });
+    "#,
+    )?;
+    std::fs::write(
+        resource.join("verify.js"),
+        r#"
+        if (!complete || !failed || !output.writableFinished || Buffer.concat(chunks).toString('hex') !== '00ff'.repeat(40))
+            throw Error('stream pipeline failed');
+    "#,
+    )?;
+    let mut config = ServerConfig::default();
+    config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());
+    let runtime = ScriptRuntime::start(&ResourceCatalog::discover(dir.path())?, &config)?;
+    runtime.lifecycle.start_one("streams", 0)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let resource = directory.path().join("buffers");

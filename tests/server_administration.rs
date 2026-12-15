@@ -1690,6 +1690,92 @@ fn drives_replicated_convar_comparison_peer() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires NODE_EXECUTABLE and SCREENCAPTURE_RESOURCE pointing to release 0.18.1"]
+fn screencapture_upload_reaches_lua_through_the_server_bundle() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
+    fs::write(
+        root.join("server.toml"),
+        format!("bind = '127.0.0.1:0'\nlocal_game = true\nnode_executable = {node}\n"),
+    )?;
+    let capture = root.join("resources/screencapture");
+    let probe = root.join("resources/probe");
+    fs::create_dir_all(capture.join("game/dist"))?;
+    fs::create_dir_all(&probe)?;
+    let source = std::path::PathBuf::from(std::env::var("SCREENCAPTURE_RESOURCE")?);
+    fs::copy(
+        source.join("game/dist/server.js"),
+        capture.join("game/dist/server.js"),
+    )?;
+    let manifest = "fx_version 'cerulean'\ngame 'gta5'\n";
+    fs::write(
+        capture.join("fxmanifest.lua"),
+        format!(
+            "{manifest}provide 'screenshot-basic'\nnode_version '22'\nserver_script 'game/dist/server.js'"
+        ),
+    )?;
+    fs::write(
+        probe.join("fxmanifest.lua"),
+        format!("{manifest}dependency 'screenshot-basic'\nserver_script 'server.lua'"),
+    )?;
+    fs::write(
+        probe.join("server.lua"),
+        r#"
+        RegisterNetEvent('probe:request', function()
+            local player = source
+            exports['screenshot-basic']:requestClientScreenshot(player, {encoding='png'}, function(err, data)
+                TriggerClientEvent('probe:reply', player, err, #data, data:sub(1,30), data:sub(-8))
+            end)
+        end)
+    "#,
+    )?;
+    let mut server = Server::launch(root, &["server.toml", "+ensure", "probe"])?;
+    let log = server.wait_for(root, "UDP discovery listening on ")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut peer = PlayerPeer::connect(tcp, udp, 424242)?;
+    peer.send_event("probe:request", (1,))?;
+    let (token, _, format): (String, Value, String) =
+        peer.wait_player_event(b"screencapture:captureScreen\0", |_| true)?;
+    assert_eq!(format, "base64");
+    let mut body = b"--probe\r\nContent-Disposition: form-data; name=\"file\"; filename=\"frame.png\"\r\nContent-Type: image/png\r\n\r\n".to_vec();
+    let payload = b"\x89PNG\0\xff".repeat(21846);
+    body.extend_from_slice(&payload);
+    body.extend_from_slice(b"\r\n--probe--\r\n");
+    let upload = || -> Result<String> {
+        let mut socket = TcpStream::connect(tcp)?;
+        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        write!(
+            socket,
+            "POST /screencapture/upload/{token} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=probe\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )?;
+        socket.write_all(&body)?;
+        let mut response = String::new();
+        socket.read_to_string(&mut response)?;
+        Ok(response)
+    };
+    let response = upload()?;
+    ensure!(response.contains("200 OK"), "{response}");
+    let result: (bool, usize, String, String) =
+        peer.wait_player_event(b"probe:reply\0", |_| true)?;
+    assert_eq!(
+        result,
+        (
+            false,
+            22 + 21846 * 8,
+            "data:image/png;base64,iVBORwD/".into(),
+            "iVBORwD/".into()
+        )
+    );
+    assert!(upload()?.contains("401 Unauthorized"));
+    server.send("quit")?;
+    assert!(server.exit()?.success());
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_database_exports_and_network_events_survive_resource_restart() -> Result<()> {
     let dir = tempfile::tempdir()?;
