@@ -7,10 +7,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 ### First priority — portable setup
 
 - [ ] Measure [portable setup](src/portable/setup.rs) from launch to the first successful txAdmin HTTP response, then separately to game readiness. Exclude time waiting for user choices. Record per-download bytes, retries, verification, extraction, dashboard preparation and host installation. Compare fresh installs, restarts and upgrades on the same Windows machine. Use `FXSERVER_STARTUP_PROFILE=1` for the game process.
-- [ ] Replace the generic installation message with per-component progress, transfer rate, elapsed time and retry status. Show extraction and verification progress even when download size is unknown. Keep credentials and signed URLs out of logs.
-- [ ] Resume interrupted downloads when the server supports ranges and a stable validator. Restart safely on changed content or ignored ranges. Test disconnects halfway through, corrupt partial files and offline restarts. Verify the complete SHA-256 before use.
 - [ ] Benchmark fetching the OneSync dictionary and Node independently alongside the existing runtime installer. Compare total time and peak CPU, disk and network use on slow and fast connections. Keep concurrency bounded.
-- [ ] Avoid reading the same newly verified Node executable twice during installation. Test both local copy and download paths. Retain integrity checks for existing installations and reject tampered binaries.
 - [ ] Evaluate a size-limited cache of verified runtime archives shared by txAdmin and standalone Escrow setup. Test reuse after failed extraction, stale versions, low disk space and repair without overwriting user configuration.
 
 ### Next — restarts and sustained load
