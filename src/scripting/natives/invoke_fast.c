@@ -50,18 +50,19 @@ static int dispatch(lua_State *state) {
                 result = -1;
         }
         const int parameters = count - (result == IMPLICIT_RESULT ? 1 : 2);
-        const int scalar = parameters == 2 && (lua_isinteger(state, 3) || lua_isboolean(state, 3));
+        const int last_type = parameters == 2 ? lua_type(state, 3) : LUA_TNONE;
+        const int scalar = last_type == LUA_TBOOLEAN || (last_type == LUA_TNUMBER && lua_isinteger(state, 3));
 
         if (result >= 0 && parameters <= 2 && hash >= 0 && hash <= UINT32_MAX &&
             (parameters == 0 || lua_type(state, 2) == LUA_TSTRING) &&
-            (parameters < 2 || scalar || lua_type(state, 3) == LUA_TSTRING)) {
+            (parameters < 2 || scalar || last_type == LUA_TSTRING)) {
             const lua_Integer key = hash * 32 + result + parameters + 4 * scalar;
             if (lua_rawgeti(state, lua_upvalueindex(2), key) == LUA_TFUNCTION) {
                 if (parameters >= 1)
                     lua_pushvalue(state, 2);
                 if (parameters == 2) {
                     if (scalar) {
-                        uint32_t bits = lua_isboolean(state, 3)
+                        uint32_t bits = last_type == LUA_TBOOLEAN
                             ? (uint32_t)lua_toboolean(state, 3)
                             : (uint32_t)lua_tointeger(state, 3);
                         lua_pushinteger(state, signed_word(bits));

@@ -13,8 +13,18 @@ pub(super) struct TickQueue {
     deadlines: BTreeSet<(Instant, u64)>,
     requested: BTreeSet<u64>,
     hosts: BTreeSet<u64>,
+    host_deadline: Rc<HostDeadline>,
     managed: BTreeSet<u64>,
     next_id: u64,
+}
+
+#[derive(Default)]
+pub(super) struct HostDeadline(Cell<Option<Option<Instant>>>);
+
+impl HostDeadline {
+    pub(super) fn invalidate(&self) {
+        self.0.set(None);
+    }
 }
 
 pub(super) struct Registration {
@@ -40,6 +50,10 @@ impl Registration {
         }
     }
 
+    pub(super) fn lua_ready(&self, now: Instant) -> bool {
+        self.deadline.get().is_some_and(|deadline| deadline <= now)
+    }
+
     pub(super) fn request(&self) {
         if let Some(queue) = self.queue.upgrade() {
             queue.borrow_mut().requested.insert(self.id);
@@ -58,13 +72,16 @@ impl TickQueue {
             let id = queue.next_id;
             queue.next_id += 1;
             queue.resources.insert(id, Rc::downgrade(resource));
-            let managed = resource.managed.borrow().is_some();
-            if managed {
+            if let Some(host) = resource.managed.borrow_mut().as_mut() {
+                host.attach(&queue.host_deadline);
                 queue.managed.insert(id);
-            }
-            if managed || resource.node.borrow().is_some() {
                 queue.hosts.insert(id);
             }
+            if let Some(host) = resource.node.borrow().as_ref() {
+                host.attach(&queue.host_deadline);
+                queue.hosts.insert(id);
+            }
+            queue.host_deadline.invalidate();
             id
         };
         let registration = Rc::new(Registration {
@@ -89,6 +106,7 @@ impl TickQueue {
             let id = registration.id;
             self.resources.remove(&id);
             self.hosts.remove(&id);
+            self.host_deadline.invalidate();
             self.managed.remove(&id);
             self.requested.remove(&id);
             if let Some(deadline) = registration.deadline.get() {
@@ -106,20 +124,37 @@ impl TickQueue {
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
-        self.deadlines
-            .first()
-            .map(|&(time, _)| time)
-            .into_iter()
-            .chain(
-                self.managed()
-                    .filter_map(|resource| resource.managed.borrow().as_ref()?.deadline()),
-            )
-            .chain(
-                self.hosts
-                    .iter()
-                    .filter_map(|&id| self.get(id)?.node.borrow().as_ref()?.deadline()),
-            )
-            .min()
+        let lua = self.deadlines.first().map(|&(time, _)| time);
+        if self.hosts.is_empty() {
+            return lua;
+        }
+        let host = self.host_deadline.0.get().unwrap_or_else(|| {
+            let earliest = self
+                .hosts
+                .iter()
+                .filter_map(|&id| self.get(id))
+                .flat_map(|resource| {
+                    let managed = resource
+                        .managed
+                        .borrow()
+                        .as_ref()
+                        .and_then(super::managed::Host::deadline);
+                    let node = resource
+                        .node
+                        .borrow()
+                        .as_ref()
+                        .and_then(super::node::Host::deadline);
+                    managed.into_iter().chain(node)
+                })
+                .min();
+            self.host_deadline.0.set(Some(earliest));
+            earliest
+        });
+        lua.into_iter().chain(host).min()
+    }
+
+    pub(super) fn has_hosts(&self) -> bool {
+        !self.hosts.is_empty()
     }
 
     pub(super) fn has_requests(&self) -> bool {

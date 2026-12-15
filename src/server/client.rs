@@ -140,22 +140,33 @@ async fn handle(State(state): State<Arc<ClientState>>, request: Request) -> Resp
                     if sessions.authorizes_http(peer.ip(), token) =>
                 {
                     let filter = field(&fields, "resources");
-                    let document = client_resources::configuration(
-                        &state.file_server,
-                        filter,
-                        state.onesync.is_some(),
-                        &state.custom_resources.borrow(),
-                        &StartupState::read(&state.startup).file_servers,
-                    );
-                    let service = StartupState::read(&state.startup).escrow.clone();
-                    let Some(service) = service else {
-                        let mut body = serde_json::to_string(&document)
-                            .expect("serializable resource configuration");
-                        body.push_str("\r\n");
-                        return body.into_response();
+                    let (service, base) = {
+                        let custom = state.custom_resources.borrow();
+                        let startup = StartupState::read(&state.startup);
+                        let Some(service) = startup.escrow.clone() else {
+                            let body = client_resources::configuration_body(
+                                &state.file_server,
+                                filter,
+                                state.onesync.is_some(),
+                                &custom,
+                                &startup.file_servers,
+                            );
+                            return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body)
+                                .into_response();
+                        };
+                        let document = client_resources::configuration(
+                            &state.file_server,
+                            filter,
+                            state.onesync.is_some(),
+                            &custom,
+                            &startup.file_servers,
+                        );
+                        (
+                            service,
+                            serde_json::to_value(document)
+                                .expect("serializable resource configuration"),
+                        )
                     };
-                    let base = serde_json::to_value(document)
-                        .expect("serializable resource configuration");
                     service
                         .configuration(peer, token, filter, base)
                         .await

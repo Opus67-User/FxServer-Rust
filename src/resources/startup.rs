@@ -62,45 +62,7 @@ pub(super) fn fingerprint(path: &Path, source: &[u8]) -> Option<(PathBuf, [u8; 3
 }
 
 fn literal_manifest(source: &[u8]) -> bool {
-    let Ok(source) = std::str::from_utf8(source) else {
-        return false;
-    };
-    source.lines().all(|line| {
-        let line = line.trim_ascii();
-        if line.is_empty() {
-            return true;
-        }
-        let Some((key, literal)) = line.split_once([' ', '\t']) else {
-            return false;
-        };
-        if !matches!(
-            key,
-            "fx_version"
-                | "game"
-                | "server_only"
-                | "server_script"
-                | "shared_script"
-                | "client_script"
-                | "file"
-                | "author"
-                | "description"
-                | "version"
-                | "dependency"
-                | "provide"
-                | "lua54"
-                | "ui_page"
-                | "resource_manifest_version"
-        ) {
-            return false;
-        }
-        let literal = literal.trim_ascii_start();
-        let Some(quote @ ('\'' | '"')) = literal.chars().next() else {
-            return false;
-        };
-        literal[1..]
-            .strip_suffix(quote)
-            .is_some_and(|value| !value.contains([quote, '\\', '\r']))
-    })
+    crate::scripting::manifest::visit_literals(source, |_, _| true)
 }
 
 #[test]

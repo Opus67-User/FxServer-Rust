@@ -107,19 +107,32 @@ async function main() {
             const name = resourceName;
             const listeners = new Map();
             const timers = new Map();
+            const immediate = new Set();
+            let nextSleeping = Infinity;
             let nextTimer = Infinity;
+            function indexTimer(key, timer) {
+                timers.set(key, timer);
+                if (timer.interval === 0) immediate.add(key);
+                else nextSleeping = Math.min(nextSleeping, timer.due);
+                if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
+            }
             function timerDelay() {
                 if (keepAlive) return true;
                 if (completed.length) return 0;
                 if (nextTimer === undefined) {
-                    nextTimer = Infinity;
-                    for (const timer of timers.values()) nextTimer = Math.min(nextTimer, timer.due);
+                    nextSleeping = nextTimer = Infinity;
+                    for (const timer of timers.values()) {
+                        nextTimer = Math.min(nextTimer, timer.due);
+                        if (timer.interval) nextSleeping = Math.min(nextSleeping, timer.due);
+                    }
                 }
                 if (nextTimer === Infinity) return false;
                 return Math.min(2147483647, Math.max(0, Math.ceil(nextTimer - Date.now())));
             }
             function removeTimer(key) {
-                if (timers.get(key)?.due === nextTimer) nextTimer = undefined;
+                const timer = timers.get(key);
+                if (timer && (timer.due === nextTimer || timer.due === nextSleeping)) nextTimer = undefined;
+                immediate.delete(key);
                 timers.delete(key);
             }
             const messages = [];
@@ -334,8 +347,7 @@ async function main() {
                 const interval = Math.max(0, Number(delay) || 0);
                 const key = ++id;
                 const timer = {fn, interval, repeat, args, due: Date.now() + interval};
-                timers.set(key, timer);
-                if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
+                indexTimer(key, timer);
                 if (tick) return key;
                 let referenced = true, closed = false;
                 const handle = {
@@ -344,10 +356,9 @@ async function main() {
                     hasRef() { return referenced; },
                     refresh() {
                         if (!closed) {
-                            if (timer.due === nextTimer) nextTimer = undefined;
+                            if (timer.due === nextTimer || timer.due === nextSleeping) nextTimer = undefined;
                             timer.due = Date.now() + interval;
-                            timers.set(key, timer);
-                            if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
+                            indexTimer(key, timer);
                         }
                         return handle;
                     },
@@ -529,19 +540,32 @@ async function main() {
                     const now = Date.now();
                     if (nextTimer > now) return;
                     const due = [];
-                    nextTimer = Infinity;
-                    for (const [key, timer] of timers) {
-                        if (timer.due <= now) due.push(key);
-                        else nextTimer = Math.min(nextTimer, timer.due);
+                    if (nextSleeping > now && nextTimer !== undefined) {
+                        nextTimer = nextSleeping;
+                        for (const key of immediate) {
+                            const timer = timers.get(key);
+                            if (timer.due <= now) due.push(key);
+                            else nextTimer = Math.min(nextTimer, timer.due);
+                        }
+                    } else {
+                        nextSleeping = nextTimer = Infinity;
+                        for (const [key, timer] of timers) {
+                            if (timer.due <= now) due.push(key);
+                            else {
+                                nextTimer = Math.min(nextTimer, timer.due);
+                                if (timer.interval) nextSleeping = Math.min(nextSleeping, timer.due);
+                            }
+                        }
                     }
                     for (const key of due) {
                         const timer = timers.get(key);
                         if (!timer || timer.due > now) continue;
                         if (timer.repeat) {
                             timer.due = now + timer.interval;
+                            if (timer.interval) nextSleeping = Math.min(nextSleeping, timer.due);
                             if (nextTimer !== undefined) nextTimer = Math.min(nextTimer, timer.due);
                         }
-                        else timers.delete(key);
+                        else removeTimer(key);
                         timer.fn.apply(timer.handle, timer.args);
                     }
                 }

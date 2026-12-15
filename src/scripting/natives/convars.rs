@@ -69,13 +69,21 @@ pub(super) fn register(
     let get_string = lua.create_function(
         move |lua, (name, default): (LuaString, Option<LuaString>)| {
             let name = name.as_bytes();
-            let default = default.as_ref().map(LuaString::as_bytes);
             let state = StartupState::read(&string_state);
-            let value = state
-                .script_convar(&owner, c_string(&name))
-                .or(default.as_deref());
-            value
-                .map(|value| lua.create_string(c_string(value)))
+            if let Some(value) = state.script_convar(&owner, c_string(&name)) {
+                return lua.create_string(c_string(value)).map(Some);
+            }
+            drop(state);
+            default
+                .map(|value| {
+                    let bytes = value.as_bytes();
+                    let text = c_string(&bytes);
+                    if text.len() == bytes.len() {
+                        Ok(value)
+                    } else {
+                        lua.create_string(text)
+                    }
+                })
                 .transpose()
         },
     )?;
@@ -124,9 +132,7 @@ pub(super) fn register(
         (0x7e8e_bfe5, get_bool.clone()),
         (0x009e_666d, get_float.clone()),
     ];
-    let (get_string, get_int, get_bool, get_float, wrapped_float_word) = lua
-        .load(
-            r#"
+    let (get_string, get_int, get_bool, get_float, wrapped_float_word) = crate::scripting::builtin::load!(lua, "Console variable natives", r#"
 local get_string, get_int, get_bool, get_float, get_float_word, native_string, native_int, native_bool, native_float, numeric, strings = ...
 local fail = error
 
@@ -145,9 +151,7 @@ return strings(wrap(get_string, "000000006ccd2564", native_string), get_string, 
     numeric(wrap(get_bool, "000000007e8ebfe5", native_bool), get_bool),
     numeric(wrap(get_float, "00000000009e666d", native_float), get_float),
     wrap(get_float_word, "00000000009e666d", native_float)
-"#,
-        )
-        .set_name("Console variable natives")
+"#)?
         .call::<(Function, Function, Function, Function, Function)>((
             get_string,
             get_int,
@@ -219,9 +223,7 @@ fn register_setters(lua: &Lua, globals: &Table, writes: Writes) -> mlua::Result<
     let set_server_info = make_setter(ConvarMode::ServerInfo)?;
     let set_replicated = make_setter(ConvarMode::Replicated)?;
 
-    let (set_game_type, set_map_name, set_enhanced, set_convar, set_server_info, set_replicated) = lua
-        .load(
-            r#"
+    let (set_game_type, set_map_name, set_enhanced, set_convar, set_server_info, set_replicated) = crate::scripting::builtin::load!(lua, "Startup console variable setters", r#"
 local set_game_type, set_map_name, set_enhanced, set_convar, set_server_info, set_replicated, native_string, native_scalar = ...
 local fail = error
 
@@ -245,9 +247,7 @@ return string_argument(set_game_type, "00000000f90b7469", 1),
     string_argument(set_convar, "00000000341b16d2", 2),
     string_argument(set_server_info, "000000009338d547", 2),
     string_argument(set_replicated, "00000000f292858c", 2)
-"#,
-        )
-        .set_name("Startup console variable setters")
+"#)?
         .call::<(Function, Function, Function, Function, Function, Function)>(
             (
                 set_game_type,

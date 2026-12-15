@@ -11,19 +11,21 @@ pub(super) fn string_getter(lua: &Lua) -> mlua::Result<Function> {
 fn argument_factory(
     lua: &Lua,
     name: &str,
-    create: impl FnOnce(&Lua, &str) -> mlua::Result<Function>,
+    create: impl FnOnce(&Lua) -> mlua::Result<Function>,
 ) -> mlua::Result<Function> {
     if let Some(factory) = lua.named_registry_value::<Option<Function>>(name)? {
         return Ok(factory);
     }
-    let factory = create(lua, name)?;
+    let factory = create(lua)?;
     lua.set_named_registry_value(name, &factory)?;
     Ok(factory)
 }
 
 pub(super) fn string_argument(lua: &Lua) -> mlua::Result<Function> {
-    argument_factory(lua, "Native string argument", |lua, name| {
-        lua.load(
+    argument_factory(lua, "Native string argument", |lua| {
+        crate::scripting::builtin::load!(
+            lua,
+            "Native string argument",
             r#"
 local stringify = tostring
 
@@ -31,9 +33,8 @@ return function(value)
     if value == 0 or not value then return nil end
     return stringify(value)
 end
-"#,
-        )
-        .set_name(name)
+"#
+        )?
         .call(())
     })
 }
@@ -67,7 +68,7 @@ pub(super) fn scalar_argument(lua: &Lua, hash: u32) -> mlua::Result<Function> {
     argument_factory(lua, "Native scalar argument", scalar_factory)?.call(i64::from(hash))
 }
 
-fn scalar_factory(lua: &Lua, name: &str) -> mlua::Result<Function> {
+fn scalar_factory(lua: &Lua) -> mlua::Result<Function> {
     let scalar_slot = lua.create_function(|_, value: Value| {
         Ok(match value {
             Value::Boolean(false) => Some(0),
@@ -78,9 +79,12 @@ fn scalar_factory(lua: &Lua, name: &str) -> mlua::Result<Function> {
             _ => None,
         })
     })?;
-    lua.load(include_str!("scalar_argument.lua"))
-        .set_name(name)
-        .call((scalar_slot, data_metafield(lua)?))
+    crate::scripting::builtin::load!(
+        lua,
+        "Native scalar argument",
+        include_str!("scalar_argument.lua")
+    )?
+    .call((scalar_slot, data_metafield(lua)?))
 }
 
 pub(super) fn data_metafield(lua: &Lua) -> mlua::Result<Function> {
