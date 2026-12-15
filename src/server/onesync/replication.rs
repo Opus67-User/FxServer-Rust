@@ -45,6 +45,7 @@ mod scope;
 mod spatial;
 pub(super) use spatial::SpatialIndex;
 mod server_spawns;
+pub(super) use server_spawns::spawn_rotation;
 mod sync_tree;
 mod train_state;
 mod vehicle_state;

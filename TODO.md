@@ -18,11 +18,10 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 ## Server and scripting
 
-- [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Resolve [vMenu.Enhanced 1.0.22 CLR verification and scheduling](docs/managed-vmenu.md), bridge the managed HTTP handler and client events, then verify the original package with a connected FiveM client, permissions, menu actions, state updates and restart.
-- [ ] Verify persistent moderation, authenticated menus and scheduled shutdown in [txAdmin](docs/txadmin.md) with two signed players.
-- [ ] Test [Escrow](docs/asset-escrow.md) entitlement denial with a valid unentitled account and live player events in protected Lua. Verify Adhesive gameplay enforcement separately.
-- [ ] Verify public listing changes and the duration and reconnect effects of temporary bans against stock with signed sessions. Compare live hardware tokens and Tebex package changes.
-- [ ] Extend the [native call comparisons](docs/native-compatibility.md#lua-coordinates-and-output-pointers) to other signatures, missing arguments, coercion and errors. Check exact spawn rotations, nondefault vehicle outputs and live effects with connected players.
+- [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Resolve [vMenu.Enhanced 1.0.22 CLR verification and scheduling](docs/managed-vmenu.md), inbound event sources, structured payloads and HTTP body callbacks. Verify the original package with a connected FiveM client, permissions, menu actions, state updates and restart.
+- [ ] Verify [txAdmin](docs/txadmin.md#signed-moderation-and-restart) menu rendering and moderation isolation across two independent signed accounts.
+- [ ] Exercise live player events in entitled [Escrow Lua](docs/asset-escrow.md) and verify Adhesive gameplay enforcement separately.
+- [ ] Compare [listing privacy and temporary ban duration and reconnects](docs/native-compatibility.md#listing-privacy-and-temporary-bans) with stock using a reachable directory registration and a disposable signed player.
 
 ## Two-client checks
 
@@ -39,7 +38,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 - [ ] Compare [relay rewriting and metrics](docs/native-compatibility.md#relay-urls-and-metrics) with Windows 38781 through a remote proxy, including cooldown and recovery.
 - [ ] Compare watchdog termination, profiler frame timings and allocation counters on Windows.
 - [ ] Verify [RedM admission](docs/native-compatibility.md#redm-admission) with a signed client. Add RDR3 replication and mount state.
-- [ ] Verify Tebex ownership, authenticated player tokens, listing privacy and temporary bans with authorized accounts.
+- [ ] Verify live Tebex package changes with an authorized test store.
 
 ## Deferred comparisons
 

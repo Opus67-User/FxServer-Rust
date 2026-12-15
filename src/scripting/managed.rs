@@ -1,3 +1,5 @@
+mod callbacks;
+
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Write},
@@ -150,6 +152,9 @@ pub(super) fn start(
 }
 
 pub(super) struct Host {
+    pending_http: callbacks::Pending,
+    script_calls: mpsc::Receiver<callbacks::ScriptCall>,
+    script_vm: Option<mlua::WeakLua>,
     _dependencies: Option<tempfile::TempDir>,
     child: Child,
     input: mpsc::SyncSender<String>,
@@ -158,6 +163,7 @@ pub(super) struct Host {
     outgoing: String,
     commands: Vec<(String, bool)>,
     changed: Vec<Vec<u8>>,
+    callbacks: Vec<callbacks::Operation>,
     active: bool,
     sent: Option<Instant>,
     next_tick: Instant,
@@ -169,6 +175,7 @@ struct Reply {
     events: String,
     commands: Vec<(String, bool)>,
     changed: Vec<Vec<u8>>,
+    callbacks: Vec<callbacks::Operation>,
 }
 
 fn convar(state: &SharedStartupState, owner: &str, query: &str) -> Result<Option<Vec<u8>>> {
@@ -205,6 +212,7 @@ pub(super) struct Queries {
     watch: ConvarWatch,
     commands: Vec<(String, bool)>,
     changed: Vec<Vec<u8>>,
+    callbacks: Vec<callbacks::Operation>,
 }
 
 impl Queries {
@@ -235,6 +243,10 @@ impl Queries {
             {
                 self.changed.push(key);
             }
+            None
+        } else if let Some(op) = callbacks::Operation::parse(query)? {
+            ensure!(self.callbacks.len() < 256, "managed callback queue full");
+            self.callbacks.push(op);
             None
         } else if query == "timer " {
             Some(
@@ -468,7 +480,12 @@ impl Host {
         );
         let (input, requests) = mpsc::sync_channel(1);
         let (sender, output) = mpsc::sync_channel(1);
+        let (script, script_calls) = mpsc::sync_channel(1);
         let mut host = Self {
+            script_calls,
+            script_vm: None,
+            pending_http: Default::default(),
+            callbacks: Vec::new(),
             _dependencies: dependencies,
             input,
             output,
@@ -500,6 +517,7 @@ impl Host {
             let mut exchange = || -> Result<()> {
                 input.write_all(&(image.len() as u32).to_le_bytes())?;
                 input.write_all(&image)?;
+                let mut started = false;
                 loop {
                     let mut reply = String::new();
                     output.by_ref().take(98304).read_line(&mut reply)?;
@@ -509,8 +527,14 @@ impl Host {
                         .strip_prefix("CONVAR ")
                         .or_else(|| reply.strip_prefix("QUERY "))
                     {
-                        let answer =
-                            queries.answer(&state, &owner, reply.starts_with("CONVAR "), query)?;
+                        let answer = if query.starts_with("save ") && queries.root.is_none() {
+                            None
+                        } else if query.starts_with("kvp_") || query.starts_with("save ") {
+                            ensure!(started, "managed script request requires the first tick");
+                            callbacks::ScriptCall::request(&script, query)?
+                        } else {
+                            queries.answer(&state, &owner, reply.starts_with("CONVAR "), query)?
+                        };
                         if let Some(bytes) = answer {
                             input.write_all(&i32::try_from(bytes.len())?.to_le_bytes())?;
                             input.write_all(&bytes)?;
@@ -533,10 +557,12 @@ impl Host {
                         events: events.to_owned(),
                         commands: std::mem::take(&mut queries.commands),
                         changed: std::mem::take(&mut queries.changed),
+                        callbacks: std::mem::take(&mut queries.callbacks),
                     };
                     if sender.send(Ok(reply)).is_err() {
                         return Ok(());
                     }
+                    started = true;
                     let Ok(batch) = requests.recv() else {
                         return Ok(());
                     };
@@ -558,6 +584,7 @@ impl Host {
             .recv_timeout(Duration::from_secs(5))
             .context("managed startup did not complete")??;
         host.active = reply.active;
+        host.callbacks = reply.callbacks;
         host.changed = reply.changed;
         host.commands = reply.commands;
         host.outgoing = reply.events;
@@ -569,11 +596,18 @@ impl Host {
         std::mem::take(&mut self.changed)
     }
 
-    pub(super) fn bind_commands(
+    pub(super) fn apply_callbacks(
         &mut self,
         resource: &std::rc::Rc<super::StartedResource>,
         registry: &ScriptResources,
+        commands: &mut Vec<String>,
     ) -> Result<()> {
+        if self.script_vm.is_none() {
+            self.script_vm = resource.lua.as_ref().map(mlua::Lua::weak);
+        }
+        for op in self.callbacks.drain(..) {
+            self.pending_http.apply(resource, op, commands)?;
+        }
         for (command, restricted) in self.commands.drain(..) {
             let lua = resource.lua.as_ref().context("missing command VM")?;
             let weak = std::rc::Rc::downgrade(resource);
@@ -586,7 +620,11 @@ impl Host {
                         frame.push_str(&STANDARD.encode(arg));
                     }
                     if let Some(resource) = weak.upgrade()
-                        && let Some(host) = resource.managed.borrow_mut().as_mut()
+                        && let Some(host) = resource
+                            .managed
+                            .try_borrow_mut()
+                            .map_err(mlua::Error::external)?
+                            .as_mut()
                         && !host.enqueue(&frame)
                     {
                         return Err(mlua::Error::runtime("managed command queue full"));
@@ -646,10 +684,20 @@ impl Host {
         }
         let mut result = None;
         if let Some(sent) = self.sent {
+            if let Ok(call) = self.script_calls.try_recv() {
+                let lua = self
+                    .script_vm
+                    .as_ref()
+                    .and_then(mlua::WeakLua::try_upgrade)
+                    .context("missing managed script VM")?;
+                call.resolve(&lua)?;
+                self.next_tick = Instant::now();
+            }
             match self.output.try_recv() {
                 Ok(reply) => {
                     let reply = reply?;
                     self.active = reply.active || !self.incoming.is_empty();
+                    self.callbacks.extend(reply.callbacks);
                     self.changed.extend(reply.changed);
                     self.commands.extend(reply.commands);
                     self.outgoing = reply.events;

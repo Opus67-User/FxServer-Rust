@@ -9,6 +9,8 @@ using System.Reflection;
 
 namespace CitizenFX.Core
 {
+    public delegate object CallbackDelegate(params object[] args);
+
     public sealed class StateBag
     {
         private readonly string name;
@@ -193,6 +195,29 @@ namespace CitizenFX.Core
             }
             if (pendingEvents.Count >= 256) throw new InvalidOperationException("Too many pending managed events");
             pendingEvents.Add(task);
+        }
+
+        public static void TriggerClientEvent(string name, params object[] args)
+        {
+            SendClient("-1", name, null, args);
+        }
+        public static void TriggerClientEvent(Player player, string name, params object[] args)
+        {
+            SendClient(player.Handle, name, null, args);
+        }
+        public static void TriggerLatentClientEvent(string name, int bytesPerSecond, params object[] args)
+        {
+            SendClient("-1", name, bytesPerSecond, args);
+        }
+        public static void TriggerLatentClientEvent(Player player, string name, int bytesPerSecond, params object[] args)
+        {
+            SendClient(player.Handle, name, bytesPerSecond, args);
+        }
+        private static void SendClient(string target, string name, int? speed, object[] args)
+        {
+            var frame = EncodeEvent(name, args);
+            if (frame == null) throw new ArgumentException("Unsupported managed client event");
+            Native.API.Queue("client", target + ":" + (speed.HasValue ? speed.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "") + ":" + frame);
         }
 
         public static void TriggerEvent(string name, params object[] args)
@@ -386,6 +411,53 @@ namespace CitizenFX.Core.Native
             convars.Read("command", (restricted ? "1" : "0") + name);
             commands[name] = handler.Handler;
         }
+        public static void ExecuteCommand(string command) { Queue("execute", command); }
+        internal static void Queue(string kind, string data)
+        {
+            if (data.Length > 16384) throw new InvalidOperationException("Managed request too large");
+            convars.Read(kind, data);
+        }
+        private static Delegate http;
+        public static void SetHttpHandler(InputArgument handler)
+        {
+            http = handler == null ? null : handler.Handler;
+            Queue("http", http == null ? "0" : "1");
+        }
+        private static string Encode(string text)
+        {
+            return Convert.ToBase64String(Encoding.UTF8.GetBytes(text ?? ""));
+        }
+        public static void DeliverHttp(string frame)
+        {
+            string[] fields = frame.Substring(1).Split(':');
+            var headers = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 4; i < fields.Length; i += 2)
+                headers[Decode(fields[i])] = Decode(fields[i + 1]);
+            var request = new Dictionary<string, object> {
+                {"method", Decode(fields[1])}, {"path", Decode(fields[2])},
+                {"address", Decode(fields[3])}, {"headers", headers}
+            };
+            var head = new StringBuilder("200");
+            bool sent = false;
+            var response = new Dictionary<string, object>();
+            response["writeHead"] = new CallbackDelegate(args => {
+                if (sent) throw new InvalidOperationException("Response closed");
+                head.Clear().Append(Convert.ToInt32(args[0]).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                if (args.Length > 1 && args[1] != null)
+                    foreach (System.Collections.DictionaryEntry entry in (System.Collections.IDictionary)args[1])
+                        head.Append(':').Append(Encode((string)entry.Key)).Append(':').Append(Encode((string)entry.Value));
+                return null;
+            });
+            response["send"] = new CallbackDelegate(args => {
+                if (sent) throw new InvalidOperationException("Response closed");
+                Queue("respond", fields[0] + ":" + Encode(args.Length == 0 ? "" : (string)args[0]) + ":" + head);
+                sent = true;
+                return null;
+            });
+            if (http == null) Queue("respond", fields[0] + "::404");
+            else http.DynamicInvoke(request, response);
+        }
+
         private static string Decode(string encoded) { return Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
         public static void DeliverCommand(string frame)
         {
@@ -488,6 +560,36 @@ namespace CitizenFX.Core.Native
         public static void ProfilerExitScope() { convars.Read("exit", ""); }
         public static bool ProfilerIsRecording() { return convars.Read("recording", "") != null; }
         public static string GetCurrentResourceName() { return resource; }
+        public static int StartFindKvp(string prefix)
+        {
+            return BitConverter.ToInt32(convars.Read("kvp_start", prefix ?? ""), 0);
+        }
+        public static string FindKvp(int handle)
+        {
+            byte[] data = convars.Read("kvp_next", handle.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return data == null ? null : Encoding.UTF8.GetString(data);
+        }
+        public static void EndFindKvp(int handle)
+        {
+            convars.Read("kvp_end", handle.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        public static string GetResourceKvpString(string key)
+        {
+            byte[] data = convars.Read("kvp_get", key);
+            return data == null ? null : Encoding.UTF8.GetString(data);
+        }
+        public static void SetResourceKvp(string key, string value)
+        {
+            if (key == null || value == null) throw new ArgumentNullException();
+            Queue("kvp_set", key.Split('\0')[0] + "\0" + value);
+        }
+        public static void DeleteResourceKvp(string key) { Queue("kvp_delete", key); }
+        public static bool SaveResourceFile(string owner, string path, string data, int length)
+        {
+            if (owner != resource || path == null || path.IndexOf('\0') >= 0 || data == null) return false;
+            string request = length.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\0" + path + "\0" + data;
+            return convars.Read("save", request) != null;
+        }
         public static string LoadResourceFile(string owner, string path)
         {
             if (owner != resource || path == null) return null;

@@ -253,7 +253,11 @@ async fn init_connect(
                 .into_response();
         };
         if let Err(reason) = panel
-            .check_join(&admission.name, &admission.identity.identifiers)
+            .check_join(
+                &admission.name,
+                &admission.identity.identifiers,
+                &admission.identity.tokens,
+            )
             .await
         {
             return connect_line(error(reason)).into_response();

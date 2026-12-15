@@ -238,7 +238,7 @@ fn server_spawn_uses_each_vehicle_tree_initial_layout() {
         assert_eq!(entity.model, model);
         assert_eq!(entity.population, 7);
         assert_eq!(entity.net_type, expected_type);
-        assert_eq!(entity.rotation, [0.0, 0.0, 265.0]);
+        assert!((entity.rotation[2] + 95.0).abs() < 0.1);
         assert_eq!(entity.flags.script_hash, Some(1));
         assert_eq!(
             world.entity_coordinates(handle),
@@ -247,9 +247,13 @@ fn server_spawn_uses_each_vehicle_tree_initial_layout() {
         assert!(world.entity_pool(2).contains(&handle));
         let id = entity.object_id;
         sync.process_world(80);
-        let clone = &sync.entities[&id];
+        let clone = sync.entities.get_mut(&id).unwrap();
         assert_eq!(clone.owner, 10);
         assert_eq!(clone.entity_type, expected_type);
+        assert_eq!(
+            entity.rotation,
+            clone.tree.entity_data(expected_type).rotation
+        );
         let [x, y] = clone.position().unwrap();
         assert!((x - 22.25).abs() < 0.02);
         assert!((y + 33.5).abs() < 0.02);
