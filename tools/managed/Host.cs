@@ -69,6 +69,11 @@ public sealed class Runner : MarshalByRefObject
         {
             foreach (string frame in frames.Split(','))
             {
+                if (frame.StartsWith("!", StringComparison.Ordinal))
+                {
+                    API.DeliverHttp(frame);
+                    continue;
+                }
                 if (frame.StartsWith(":", StringComparison.Ordinal))
                 {
                     API.DeliverCommand(frame);

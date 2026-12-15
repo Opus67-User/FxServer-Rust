@@ -21,3 +21,9 @@ The HUD server export and an isolated RoadPhone shared Lua probe ran locally. Ca
 ## Build and run
 
 Follow the [Windows bridge build](svadhesive.md). A normal Cargo build omits the bridge.
+
+## Denied stream package
+
+On Windows, copy the Fat Cop ped resource to a disposable profile as `fat_cop`. Keep its original manifest, .fxap and four walter stream files together. Start it with an authenticated registration that lacks the entitlement. Compare build 38781 with the Rust host built against the same artifact. Check resource state, public resource list and `IsModelInCdimage(joaat('walter'))` from a signed client without another copy of this model.
+
+Stock reported a missing entitlement. The Rust bridge reported a rejected protected package or manifest, left the resource stopped and omitted it from info.json. The two signed client instances reported the model absent and completed ordinary client/server round trips on Rust. The Rust error does not distinguish an entitlement denial from other loading failures. This package has no protected server Lua, so it cannot exercise protected Lua player callbacks or prove Adhesive gameplay enforcement.
