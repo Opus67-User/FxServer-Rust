@@ -33,12 +33,19 @@ fn digest(path: &Path) -> Result<String> {
 fn file_digest(file: &mut fs::File) -> Result<String> {
     let mut sha = Sha256::new();
     let mut buffer = [0; 65536];
+    let mut last = Instant::now();
+    let mut read = 0u64;
     loop {
         let size = file.read(&mut buffer)?;
         if size == 0 {
             break;
         }
         sha.update(&buffer[..size]);
+        read += size as u64;
+        if last.elapsed() >= Duration::from_secs(1) {
+            setup_status(&format!("[>>] Verified {:.1} MiB", read as f64 / 1048576.));
+            last = Instant::now();
+        }
     }
     Ok(hex(&sha.finalize()))
 }
@@ -278,8 +285,25 @@ fn extract_runtime(archive: &Path, hash: &str, target: &Path) -> Result<()> {
 fn extract_verified(mut file: fs::File, target: &Path) -> Result<()> {
     file.rewind()?;
     phase("Extract Cfx runtime", || {
-        sevenz_rust2::decompress(file, target)
-            .with_context(|| format!("Cannot extract server.7z into {}", target.display()))
+        let mut last = Instant::now();
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        sevenz_rust2::decompress_with_extract_fn(file, target, |entry, reader, path| {
+            let next = sevenz_rust2::default_entry_extract_fn(entry, reader, path)?;
+            if !entry.is_directory() {
+                files += 1;
+                bytes += entry.size();
+            }
+            if last.elapsed() >= Duration::from_secs(1) {
+                setup_status(&format!(
+                    "[>>] Extracted {files} files  {:.1} MiB",
+                    bytes as f64 / 1048576.
+                ));
+                last = Instant::now();
+            }
+            Ok(next)
+        })
+        .with_context(|| format!("Cannot extract server.7z into {}", target.display()))
     })
 }
 
@@ -1032,6 +1056,7 @@ mod tests {
                             Err(e) => return Err(e.into()),
                         }
                     };
+                    stream.set_nonblocking(false)?;
                     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
                     let headers = std::io::BufReader::new(&stream)
                         .lines()
