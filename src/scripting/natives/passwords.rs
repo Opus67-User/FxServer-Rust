@@ -47,10 +47,12 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<()> {
                 Err(message) => Ok((Value::Boolean(false), Some(lua.create_string(message)?))),
             },
         )?;
-    let (get_hash, verify_hash) = lua
-        .load(PASSWORD_WRAPPERS)
-        .set_name("Password natives")
-        .call::<(Function, Function)>((hash_bytes, verify_bytes, string_argument(lua)?))?;
+    let (get_hash, verify_hash) = crate::scripting::builtin::load!(
+        lua,
+        "Password natives",
+        PASSWORD_WRAPPERS
+    )?
+    .call::<(Function, Function)>((hash_bytes, verify_bytes, string_argument(lua)?))?;
 
     globals.raw_set("GetPasswordHash", get_hash)?;
     globals.raw_set("VerifyPasswordHash", verify_hash)

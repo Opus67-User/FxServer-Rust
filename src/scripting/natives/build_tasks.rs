@@ -220,9 +220,7 @@ pub(super) fn register(
             Ok(false)
         },
     )?;
-    let named: Function = lua
-        .load("local raw, text, ref = ...; return function(id, factory) return raw(text(id), ref(factory)) end")
-        .set_name("Resource build task factory native")
+    let named: Function = crate::scripting::builtin::load!(lua, "Resource build task factory native", "local raw, text, ref = ...; return function(id, factory) return raw(text(id), ref(factory)) end")?
         .call((&raw, string_argument(lua)?, get_reference))?;
     globals.raw_set("RegisterResourceBuildTaskFactory", named)?;
     Ok(raw)

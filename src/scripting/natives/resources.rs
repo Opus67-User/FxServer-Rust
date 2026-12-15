@@ -35,9 +35,7 @@ pub(super) fn register_lifecycle(
                 .is_some_and(|(target, lifecycle)| lifecycle.set_running(&owner, target, running));
             Ok(i32::from(success))
         })?;
-        let named = lua
-            .load("local raw, convert = ...; return function(name) local result = raw(convert(name)); if result == 0 then return false end; return result end")
-            .set_name("Resource lifecycle native")
+        let named = crate::scripting::builtin::load!(lua, "Resource lifecycle native", "local raw, convert = ...; return function(name) local result = raw(convert(name)); if result == 0 then return false end; return result end")?
             .call::<Function>((&raw, string_argument(lua)?))?;
         globals.raw_set(name, named)?;
         Ok((hash, raw))
@@ -86,9 +84,10 @@ pub(super) fn register(
             .transpose()
     })?;
 
-    let (get_state, by_index, get_name, get_state_by_text) = lua
-        .load(
-            r#"
+    let (get_state, by_index, get_name, get_state_by_text) = crate::scripting::builtin::load!(
+        lua,
+        "Resource natives",
+        r#"
 local own_name, own_state, get_state, by_index, index_argument = ...
 local as_string, fail, number_kind = tostring, error, math.type
 
@@ -114,16 +113,15 @@ end, function(index)
 end, function()
     return own_name
 end, get_state_by_text
-"#,
-        )
-        .set_name("Resource natives")
-        .call::<(Function, Function, Function, Function)>((
-            resource,
-            &own_state,
-            get_state,
-            by_index,
-            scalar_argument(lua, 0x3872_46b7)?,
-        ))?;
+"#
+    )?
+    .call::<(Function, Function, Function, Function)>((
+        resource,
+        &own_state,
+        get_state,
+        by_index,
+        scalar_argument(lua, 0x3872_46b7)?,
+    ))?;
     let make_state = unsafe { lua.create_c_function(fxserver_new_resource_state)? };
     globals.raw_set(
         "GetResourceState",
@@ -156,9 +154,10 @@ pub(super) fn register_schedule_tick(
         }
         Ok(())
     })?;
-    let (named, raw): (Function, Function) = lua
-        .load(
-            r#"
+    let (named, raw): (Function, Function) = crate::scripting::builtin::load!(
+        lua,
+        "ScheduleResourceTick",
+        r#"
 local monitoring, request, convert = ...
 local fail = error
 
@@ -176,10 +175,9 @@ return function(name)
     schedule(convert(name))
     return false
 end, schedule
-"#,
-        )
-        .set_name("ScheduleResourceTick")
-        .call((monitoring, request, string_argument(lua)?))?;
+"#
+    )?
+    .call((monitoring, request, string_argument(lua)?))?;
     globals.raw_set("ScheduleResourceTick", named)?;
     Ok(raw)
 }

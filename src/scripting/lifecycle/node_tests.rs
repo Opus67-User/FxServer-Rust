@@ -111,7 +111,11 @@ fn local_oxmysql_starts_an_unpinned_custom_version_offline() -> Result<()> {
     )?;
     std::fs::write(
         resource.join("build.js"),
-        r#"
+        [
+            " ".repeat(128 * 1024).as_str(),
+            r#"
+        if ("é🦀".length !== 3 || typeof readText !== 'undefined') throw Error('bundle framing');
+
         function require_promise() { return {}; }
         for (const name of ['query', 'single', 'scalar', 'insert', 'update', 'prepare',
                             'rawExecute', 'transaction', 'execute', 'fetch']) {
@@ -121,6 +125,8 @@ fn local_oxmysql_starts_an_unpinned_custom_version_offline() -> Result<()> {
         exports('awaitConnection', () => {});
         exports('isReady', () => true);
         "#,
+        ]
+        .concat(),
     )?;
     let mut config = ServerConfig::default();
     config.node_executable = Some(std::env::var("NODE_EXECUTABLE")?.into());

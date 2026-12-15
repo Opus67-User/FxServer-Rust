@@ -4,6 +4,8 @@ mod lua;
 mod resources;
 mod startup;
 
+use std::fs;
+
 use super::*;
 use crate::config::{ServerConfig, StartupState};
 

@@ -451,13 +451,13 @@ pub(super) fn start(
     if let Some((filename, source)) = database {
         let mut command = node_command(runtime.default)?;
         command.args(["--allow-net", "--disable-warning=ExperimentalWarning"]);
-        let input = serde_json::to_vec(&(source, &connection, name, filename))?;
+        let input = serde_json::to_vec(&(&connection, name, filename))?;
         host.workers.push(launch(
             command,
             name,
             input,
             None,
-            None,
+            Some(StartupArgument::Database(source)),
             concat!(
                 include_str!("local_database.js"),
                 include_str!("oxmysql.js")
@@ -526,7 +526,7 @@ pub(super) fn start(
         name,
         input,
         module_tree,
-        selected.map(|(version, _)| version.as_str()),
+        selected.map(|(version, _)| StartupArgument::Version(version)),
         runner,
     )?);
     Ok(Some(host))
@@ -545,19 +545,32 @@ fn node_command(executable: &Path) -> Result<Command> {
     Ok(command)
 }
 
+enum StartupArgument<'a> {
+    Version(&'a str),
+    Database(String),
+}
+
 fn launch(
     mut command: Command,
     name: &str,
     input: Vec<u8>,
     module_tree: Option<ModuleTree>,
-    version: Option<&str>,
+    argument: Option<StartupArgument<'_>>,
     runner: &'static str,
 ) -> Result<Worker> {
     command.args(["-e", include_str!("node_bootstrap.js")]);
     command.arg(runner.len().to_string());
-    if let Some(version) = version {
-        command.arg(version);
-    }
+    let source = match argument {
+        Some(StartupArgument::Database(source)) => {
+            command.arg(source.len().to_string());
+            Some(source)
+        }
+        Some(StartupArgument::Version(version)) => {
+            command.arg(version);
+            None
+        }
+        None => None,
+    };
     let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -588,6 +601,11 @@ fn launch(
     let mut stdout = BufReader::new(host.child.stdout.take().context("missing Node output")?);
     thread::Builder::new().spawn(move || {
         if stdin.write_all(runner.as_bytes()).is_err() {
+            return;
+        }
+        if let Some(source) = source
+            && stdin.write_all(source.as_bytes()).is_err()
+        {
             return;
         }
         while let Ok(message) = input_rx.recv() {

@@ -75,10 +75,12 @@ pub(super) fn register(
         }
         Ok(false)
     })?;
-    let named_listener = lua
-        .load("local register, ref = ...; return function(callback) return register(ref(callback)) end")
-        .set_name("Resource console listener registration")
-        .call::<Function>((&register_listener, get_reference))?;
+    let named_listener = crate::scripting::builtin::load!(
+        lua,
+        "Resource console listener registration",
+        "local register, ref = ...; return function(callback) return register(ref(callback)) end"
+    )?
+    .call::<Function>((&register_listener, get_reference))?;
     globals.raw_set("RegisterConsoleListener", named_listener)?;
 
     let owner = resource.to_owned();
@@ -104,9 +106,7 @@ pub(super) fn register(
             Ok(false)
         },
     )?;
-    let named = lua
-        .load("local register, ref = ...; return function(name, fn, restricted) return register(name, ref(fn), restricted) end")
-        .set_name("Resource command registration")
+    let named = crate::scripting::builtin::load!(lua, "Resource command registration", "local register, ref = ...; return function(name, fn, restricted) return register(name, ref(fn), restricted) end")?
         .call::<Function>((&register, get_reference))?;
     globals.raw_set("RegisterCommand", named)?;
 
