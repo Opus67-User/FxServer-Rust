@@ -93,16 +93,26 @@ sequence = 'server'",
         first.join("scripts/check.lua"),
         "assert(sequence == 'server')
 assert(exports.second:fromEvent(21) == 42)
+assert(exports.alternate:aliasOnly(21) == 22)
+assert(not pcall(function() return exports.alternate:fromEvent(21) end))
+assert(not pcall(function() return exports.alternate:privateMethod() end))
 assert(not pcall(function() return exports.second:removed() end))
 fixture_verified = true",
     )?;
     let second = root.path().join("second");
     fs::create_dir(&second)?;
-    fs::write(second.join("__resource.lua"), "server_script 'server.lua'")?;
+    fs::write(
+        second.join("__resource.lua"),
+        "provide 'alternate'\nserver_script 'server.lua'",
+    )?;
     fs::write(
             second.join("server.lua"),
             "assert(GetCurrentResourceName() == 'second')
 assert(sequence == nil)
+exports('privateMethod', function() return 'second' end)
+AddEventHandler('__cfx_export_alternate_aliasOnly', function(set)
+    set(function(value) return value + 1 end)
+end)
 AddEventHandler('__cfx_export_second_fromEvent', function(set)
     set(function(value) return value * 2 end)
 end)
