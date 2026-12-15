@@ -50,6 +50,7 @@ struct SharedWorld {
 }
 
 pub(super) struct World {
+    pub(super) radius_revision: u64,
     next_handle: i32,
     next_creation: u64,
     next_blip_token: usize,
@@ -76,6 +77,7 @@ pub(super) struct World {
 impl Default for World {
     fn default() -> Self {
         Self {
+            radius_revision: 0,
             next_handle: FIRST_HANDLE,
             next_creation: 0,
             next_blip_token: 0,
@@ -728,6 +730,18 @@ impl World {
 
     pub(super) fn entity(&self, object_id: u16) -> Option<Entity> {
         self.entities.get(&object_id).copied()
+    }
+
+    pub(super) fn custom_entity_radius(&self, object: u16) -> bool {
+        self.entities
+            .get(&object)
+            .is_some_and(|entity| entity.culling_radius_squared != 0.0)
+    }
+
+    pub(super) fn custom_player_radius(&self, player: u16) -> bool {
+        self.players
+            .get(&player)
+            .is_some_and(|player| player.culling_radius_squared != 0.0)
     }
 
     pub(super) fn culling_radius_squared(&self, player: u16, object_id: u16) -> Option<f32> {

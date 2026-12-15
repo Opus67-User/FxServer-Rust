@@ -211,12 +211,13 @@ impl GameHost {
                     }
                 }
             }
+            let index = onesync.spatial_index();
             for (&peer, state) in &mut self.peers {
                 let Some(player) = &state.player else {
                     continue;
                 };
                 let connection = self.host.peer_mut(peer);
-                let fragments = onesync.frame_for_tick(player.id, now, &occupied);
+                let fragments = onesync.frame_for_tick(player.id, now, &occupied, index.as_ref());
                 if onesync.big()
                     && onesync
                         .take_slot_events(player.id)

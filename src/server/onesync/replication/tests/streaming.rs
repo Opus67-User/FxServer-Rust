@@ -229,3 +229,82 @@ fn idle_vehicle_observes_sync_delay_without_advancing_the_dependency() {
     assert!(updates(&mut sync, 181).is_empty());
     assert_eq!(updates(&mut sync, 240), [2]);
 }
+
+#[test]
+fn indexed_big_frames_match_full_scan_across_moves_and_radius_changes() {
+    let (mut indexed, world) = big_world(160);
+    let (mut reference, control) = big_world(160);
+    for step in 0..6 {
+        for (sync, state) in [(&mut indexed, &world), (&mut reference, &control)] {
+            if step == 0 {
+                for (&id, entity) in &mut sync.entities {
+                    set_position(
+                        &mut entity.tree,
+                        28,
+                        29,
+                        400 + usize::from(id / 8) * 24,
+                        true,
+                    );
+                }
+            }
+            if step == 1 {
+                set_position(
+                    &mut sync.entities.get_mut(&2).unwrap().tree,
+                    28,
+                    29,
+                    624,
+                    true,
+                );
+                state.set_player_bucket(3, 5);
+            }
+            if step == 3 {
+                state.set_player_culling_radius(1, 2000.0);
+            }
+            if step == 4 {
+                state.set_player_culling_radius(1, 0.0);
+                set_position(
+                    &mut sync.entities.get_mut(&1).unwrap().tree,
+                    28,
+                    29,
+                    624,
+                    true,
+                );
+            }
+        }
+        let index = indexed.spatial_index().unwrap();
+        if step == 2 {
+            for state in [&world, &control] {
+                state.set_entity_culling_radius(
+                    state.entity_for_object(100).unwrap().handle,
+                    30000.0,
+                );
+            }
+        }
+        for player in [1, 2, 22, 107, 159] {
+            let time = (step + 1) * 100;
+            let expected = reference.frame(player, time).unwrap();
+            let actual = indexed
+                .frame_for_tick(player, time, None, &BTreeSet::new(), Some(&index))
+                .unwrap();
+            assert_eq!(actual, expected, "step {step}, player {player}");
+            assert_eq!(
+                slot_changes(&mut indexed, player),
+                slot_changes(&mut reference, player)
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_frame_deltas_keep_per_recipient_node_masks() {
+    let (sync, _) = big_world(128);
+    let index = sync.spatial_index().unwrap();
+    let entity = &sync.entities[&1];
+    let sector = 1 << 28;
+    let offset = 1 << 29;
+    let encode = |mask| entity.tree.encode_nodes(UPDATE, false, mask);
+    assert_ne!(encode(sector), encode(offset));
+    for mask in [sector, offset, sector | offset, 0, sector] {
+        assert_eq!(index.delta(1, entity, mask), encode(mask));
+    }
+}

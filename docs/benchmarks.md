@@ -1,5 +1,36 @@
 # Benchmarks
 
+## Active OneSync players
+
+The Linux release probe launches the server on a random loopback port with OneSync big mode, extended IDs, default rate limits and one small Lua resource. Each ENet peer sends 20 unreliable position updates, two reliable Lua round trips and one reliable damage event per second. It also acknowledges replication. Groups are roughly a kilometre apart. The initial spawn adds eight player entities every 60 ms while servicing the other peers. After three seconds of warm-up the driver measures active traffic, then drains replies for two seconds.
+
+Run on Linux with the dictionary prepared by [setup-server.ps1](../tools/setup-server.ps1). Allow more file descriptors than players. Use even player counts and group sizes.
+
+```sh
+export FX_ONESYNC_DICTIONARY="$PWD/server-data/onesync-dictionary.bin"
+LOAD_PLAYERS=1000 LOAD_GROUP=16 LOAD_SECONDS=60 cargo test --release --locked --test server_administration active_onesync_load -- --ignored --nocapture
+```
+
+The test checks the final connection count, changing coordinates for every player, script reply order, damage sender and sequence, replicated updates and at least 99 movement ACK packets per 100 movement sends. The ACK ratio is a proxy. UDP drops count all datagrams discarded at the server socket, including protocol traffic, from startup. The p95 and p99 columns give Lua round-trip times in milliseconds. CPU uses Linux process ticks at 100 Hz and 100% means one logical CPU. RSS assumes 4 KiB pages.
+
+The driver and server shared a four-CPU Linux quota on an AMD EPYC 9V45 with 16 GiB RAM. The system UDP receive buffer default was 212,992 bytes and the maximum request was 4 MiB. On the original release (`93663c9`, server code identical to `def4e07`), a 500-player repeat disconnected after 1.50 seconds with 78,739 socket drops. At 1,000 players the original staged trial lost a peer during setup. In a separate fast-spawn run the first disconnect came 2.05 seconds into traffic, with 30 of 4,103 replies received at cutoff.
+
+The server builds a spatial index once per large replication tick. Known and owned objects, population sectors and custom radii still go through scope checks. A per-tick cache shares encoded updates only for identical node masks. Movement-only batches skip the all-player creation check. The transport requests receive buffer space based on capacity, drains bounded batches of events and routes damage to the addressed peers.
+
+| Players | Group | Seconds | Movement ACKs / sends | Script replies / sends | Damage forwards / sends | p95 | p99 | Socket drops | CPU |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 64 | 15 | 76,800 / 76,800 | 7,680 / 7,680 | 3,840 / 3,840 | 22.2 | 68.5 | 0 | 41.3% |
+| 500 | 16 | 15 | 150,000 / 150,000 | 15,000 / 15,000 | 7,500 / 7,500 | 5.0 | 11.1 | 0 | 37.5% |
+| 1,000 | 16 | 60 | 1,200,000 / 1,200,000 | 120,000 / 120,000 | 60,000 / 60,000 | 11.9 | 22.7 | 0 | 67.7% |
+
+A second 1,000-player run with `FAST_SPAWN=1 LOAD_SECONDS=15` paused 2 ms per eight entities during spawn. All 300,000 movement ACKs, 30,000 replies and 15,000 damage events arrived with no disconnects or socket drops. Script p95/p99 was 17.3/56.2 ms.
+
+The original 256-player dense run missed 65 script replies and 31 damage forwards. Its successful replies had lower p95 latency (13.9 ms). In the new dense run the driver fell up to 250 ms behind schedule and caught up. An intermediate build with a fixed 64-datagram budget held 1,000 players for 60 seconds with 1,196,610 ACKs, 14,065 socket drops and all 180,000 reliable events delivered. Its script p95/p99 was 28.1/123.5 ms. The final transport can process up to 256 datagrams per pass. These synthetic tests exclude client rendering, real combat simulation, voice, NPCs, production scripts, database traffic and WAN latency.
+
+The separate Lua and HTTP control used `tools/benchmarks/rust_pair_benchmark.py` with Python's Windows-only `subprocess.CREATE_NO_WINDOW` set to 0 on Linux. All 13 Lua checksums matched. Median named and hashed Lua native batches took 0.447 → 0.493 ms and 0.507 → 0.532 ms. Eight-worker keep-alive throughput was 14,417 → 14,273 requests/s (p95 1.185 → 1.248 ms) and fresh TCP was 8,160 → 8,322 (p95 1.700 → 1.683 ms). Single-worker keep-alive fell from 33,452 to 26,118 requests/s. Reversing the launch order gave 0.446 → 0.421 ms for named calls and 0.504 → 0.509 ms for hashes. Eight-worker keep-alive was 17,665 → 17,508 requests/s (p95 1.006 → 0.965 ms), fresh TCP was 8,371 → 8,383 (p95 1.769 → 1.540 ms) and single-worker keep-alive rose from 19,528 to 25,476 requests/s. The single-worker result varied with run order.
+
+In two isolated runs per version, all 12 checksums from the release `p2_profile` probes matched. The 96-player scope tick medians were 242 and 253 µs before, 256 and 280 µs after. This smaller case uses a full scan on both versions.
+
 ## Large streaming resources
 
 Windows 11 x64, i7-13700H, 20 logical processors, 32 GiB RAM. Release builds used the same local resource trees. Each trial started a separate process, checked `/info.json`, checked the advertised stream names and sizes, shut down and repeated against the same directory. Cold means a new server cache. The OS file cache was left alone. Times include process startup through the first active resource list. They exclude player connection, download and game rendering.

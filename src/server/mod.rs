@@ -110,7 +110,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     #[cfg(windows)]
     let mdns_port = mdns::game_port(config, &StartupState::read(&state), primary_tcp);
     let (incoming, mut client_events) = mpsc::channel(INCOMING_EVENT_CAPACITY);
-    let (server_events, outgoing) = mpsc::channel(64);
+    let (server_events, outgoing) = mpsc::channel(INCOMING_EVENT_CAPACITY);
     let game_events = sessions.as_ref().map(|_| script_events::GameEvents {
         incoming: incoming.clone(),
         outgoing,

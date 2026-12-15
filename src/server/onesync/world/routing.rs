@@ -31,6 +31,7 @@ impl ScriptWorld {
             && entity.state != CloneState::Removed
         {
             entity.culling_radius_squared = radius * radius;
+            world.radius_revision = world.radius_revision.wrapping_add(1);
         }
     }
 

@@ -18,6 +18,12 @@ On first launch, choose [Local or Online](docs/txadmin.md#network-setup) in the 
 
 For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](docs/asset-escrow.md#portable-release), put `sv_licenseKey` in the active private CFG. txAdmin starts the Rust server with Escrow automatically. [Build from source](docs/guide.md)
 
+## Active OneSync players
+
+A Linux loopback test kept **1,000 simulated players** connected and moving for 60 seconds in groups of 16. The server acknowledged 1,200,000 movement updates and delivered all 120,000 Lua replies and 60,000 damage events. Script p95 was 11.9 ms. The server socket recorded zero drops in this run. Production capacity depends on scripts, player density and network conditions.
+
+Run `FX_ONESYNC_DICTIONARY="$PWD/server-data/onesync-dictionary.bin" cargo test --release --locked --test server_administration active_onesync_load -- --ignored --nocapture` on Linux. [Workload and controls](docs/benchmarks.md#active-onesync-players)
+
 ## Large streaming resources
 
 The server now prepares [large packs](docs/guide.md#large-streaming-resources) with up to 16 workers. For a 26,296-file clothing pack, median startup fell from 5.85 to 4.22 s with a new cache and from 0.39 to 0.28 s with a reused cache. The control needed higher limits to load the pack. All 26,296 downloads matched their source files. One of three new-cache runs took 13.09 s.

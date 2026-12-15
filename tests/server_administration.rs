@@ -358,7 +358,7 @@ impl PlayerPeer {
                 _ => {}
             }
             ensure!(Instant::now() < deadline, "player did not connect");
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -2051,3 +2051,7 @@ async fn posts_private_listing_heartbeat_with_the_public_status_snapshot() -> Re
     server.abort();
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[path = "server_administration/active_load.rs"]
+mod active_load;

@@ -57,6 +57,14 @@ impl Grid {
 }
 
 impl Population {
+    pub(super) fn owned_tiles(&self, player: u16, bucket: i32) -> impl Iterator<Item = Tile> + '_ {
+        self.players
+            .get(&player)
+            .filter(move |grid| grid.bucket == Some(bucket))
+            .into_iter()
+            .flat_map(|grid| grid.entries.iter().flatten().copied())
+    }
+
     pub(super) fn owns_sector(&self, player: u16, bucket: i32, [x, y]: [f32; 2]) -> bool {
         let tile = |position: f32| {
             let sector = sector_coordinate(position);
@@ -179,7 +187,7 @@ fn sector_range(position: f32) -> Option<RangeInclusive<u8>> {
     Some(relative(-299.0) as u8..=relative(299.0) as u8)
 }
 
-fn sector_coordinate(position: f32) -> f32 {
+pub(super) fn sector_coordinate(position: f32) -> f32 {
     ((position + 8192.0) / 150.0).max(0.0)
 }
 

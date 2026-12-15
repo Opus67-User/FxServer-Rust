@@ -84,7 +84,6 @@ impl GameHost {
         } else {
             self.broadcast(&packet);
         }
-        self.host.flush();
     }
 
     pub(super) fn send_entity_rpc(&mut self, rpc: EntityRpc) {
@@ -295,11 +294,11 @@ impl GameHost {
         let Some(sender) = self.sessions.connected_snapshot(source) else {
             return;
         };
-        let targets = self
-            .peers
-            .values()
-            .filter_map(|state| {
-                let recipient = state.player.as_ref()?.id;
+        let targets = event
+            .target_ids()
+            .into_iter()
+            .filter_map(|recipient| {
+                self.player_peers.get(&recipient)?;
                 if !onesync.can_route_game_event(source, recipient, &event, config.as_deref()) {
                     return None;
                 }
@@ -335,14 +334,9 @@ impl GameHost {
             return;
         }
         let packet = message(GAME_EVENT_MESSAGE, &[&source.to_le_bytes(), &event.event]);
-        for (&peer, state) in &self.peers {
-            let Some(target) = state.player.as_ref().map(|player| player.id) else {
-                continue;
-            };
-            if event
-                .targets
-                .iter()
-                .any(|snapshot| snapshot.id() == Some(target))
+        for snapshot in &event.targets {
+            if let Some(target) = snapshot.id()
+                && let Some(&peer) = self.player_peers.get(&target)
                 && onesync.game_event_in_scope(source, target)
                 && self.host.peer_mut(peer).send(DATA_CHANNEL, &packet).is_ok()
                 && self.trace_enabled
