@@ -15,11 +15,20 @@ function TriggerEvent() end
 function DoesPlayerExist(id) return id == 12 or id == 34 end
 function GetPlayers() return {'12','34'} end
 function GetPlayerIdentifiers(id) return {'test:'..id, 'other:'..id} end
+function GetPlayerName(id) return 'Player '..id end
+function GetPlayerTokens(id) return id == 12 and {'one', 'two'} or {} end
 function PrintStructuredTrace(text) traces[#traces+1] = json.decode(text) end
 function TriggerClientEvent(...) shown[#shown+1] = table.pack(...) end
 function DropPlayer(id, text) dropped[#dropped+1] = {id, text} end
 
 function checkActions()
+    source = 12
+    events.playerJoining()
+    assert(table.concat(traces[1].player.hwids, ',') == 'one,two')
+    source = 34
+    events.playerJoining()
+    assert(#traces[2].player.hwids == 0)
+    traces = {}
     local initial = {json.encode({netId=12,pendingWarn={targetNetId=12,reason='test',author='staff',actionId='stored'}})}
     local function walk(id) source = id events['txsv:startedWalking']() end
     invoking = 'resource'

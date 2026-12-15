@@ -466,6 +466,7 @@ impl ResourceLifecycle {
         }
         let mut events = None;
         let mut changes = Vec::new();
+        let mut commands = Vec::new();
         let managed_failed = resource.managed.borrow_mut().as_mut().is_some_and(|host| {
             match host.tick() {
                 Ok(Some(log)) => {
@@ -482,8 +483,8 @@ impl ResourceLifecycle {
                     return true;
                 }
             }
-            if let Err(error) = host.bind_commands(resource, &self.registry) {
-                crate::console::error!("Managed command registration failed: {error:#}");
+            if let Err(error) = host.apply_callbacks(resource, &self.registry, &mut commands) {
+                crate::console::error!("Managed callback failed: {error:#}");
                 return true;
             }
             changes = host.take_changes();
@@ -505,6 +506,11 @@ impl ResourceLifecycle {
             }
             host.exited()
         });
+        if !managed_failed {
+            for line in commands {
+                self.registry.admin.execute(&resource.name, &line);
+            }
+        }
         for key in changes {
             self.registry.convar_listeners.notify(
                 &self.registry.references,
@@ -851,9 +857,13 @@ impl ResourceLifecycle {
             status: Rc::clone(&resource.status),
         });
         let mut changes = Vec::new();
+        let mut commands = Vec::new();
         if let Some(host) = started.managed.borrow_mut().as_mut() {
-            host.bind_commands(&started, &self.registry)?;
+            host.apply_callbacks(&started, &self.registry, &mut commands)?;
             changes = host.take_changes();
+        }
+        for line in commands {
+            self.registry.admin.execute(name, &line);
         }
         for key in changes {
             self.registry

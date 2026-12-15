@@ -281,41 +281,7 @@ impl SyncTree {
     }
 
     fn vehicle_rotation(&self) -> Option<[f32; 3]> {
-        let mut reader = self.nodes[18].as_ref()?.reader();
-        let largest = reader.read(2)?;
-        const COMPONENT_LIMIT: f32 = 1.0 / f32::from_bits(0x3fb5_04f7);
-        let minimum = -COMPONENT_LIMIT;
-        let range = -2.0 * minimum;
-        let mut quaternion = [0.0; 4];
-        let mut remaining = 1.0;
-        for (index, component) in quaternion.iter_mut().enumerate() {
-            if index != largest {
-                *component = reader.read(11)? as f32 * (1.0 / 2047.0) * range + minimum;
-                remaining -= *component * *component;
-            }
-        }
-        quaternion[largest] = remaining.sqrt();
-        let [x, y, z, w] = quaternion;
-        let right = [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y + z * w),
-            2.0 * (x * z - y * w),
-        ];
-        let forward = [
-            2.0 * (x * y - z * w),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z + x * w),
-        ];
-        let up = [
-            2.0 * (x * z + y * w),
-            2.0 * (y * z - x * w),
-            1.0 - 2.0 * (x * x + y * y),
-        ];
-        let yaw = (-forward[0]).atan2(forward[1]);
-        let pitch = forward[2].atan2((right[2] * right[2] + up[2] * up[2]).sqrt());
-        let (sine, cosine) = yaw.sin_cos();
-        let roll = (cosine * up[0] + sine * up[1]).atan2(cosine * right[0] + sine * right[1]);
-        Some([pitch, roll, yaw].map(f32::to_degrees))
+        decode_rotation(self.nodes[18].as_ref()?.reader())
     }
 
     pub(super) fn model_and_population(&self, net_type: u8) -> (u32, u8) {
@@ -527,4 +493,41 @@ impl SyncTree {
         let mut state = self.nodes[node].as_ref()?.reader();
         ped_state::vehicle(&mut state, codec::id_width(self.extended_ids))?
     }
+}
+
+pub(super) fn decode_rotation(mut reader: Bits<'_>) -> Option<[f32; 3]> {
+    let largest = reader.read(2)?;
+    const COMPONENT_LIMIT: f32 = 1.0 / f32::from_bits(0x3fb5_04f7);
+    let minimum = -COMPONENT_LIMIT;
+    let range = -2.0 * minimum;
+    let mut quaternion = [0.0; 4];
+    let mut remaining = 1.0;
+    for (index, component) in quaternion.iter_mut().enumerate() {
+        if index != largest {
+            *component = reader.read(11)? as f32 * (range / 2047.0) + minimum;
+            remaining -= *component * *component;
+        }
+    }
+    quaternion[largest] = remaining.sqrt();
+    let [x, y, z, w] = quaternion;
+    let right = [
+        1.0 - 2.0 * (y * y + z * z),
+        2.0 * (x * y + z * w),
+        2.0 * (x * z - y * w),
+    ];
+    let forward = [
+        2.0 * (x * y - z * w),
+        1.0 - 2.0 * (x * x + z * z),
+        2.0 * (y * z + x * w),
+    ];
+    let up = [
+        2.0 * (x * z + y * w),
+        2.0 * (y * z - x * w),
+        1.0 - 2.0 * (x * x + y * y),
+    ];
+    let yaw = (-forward[0]).atan2(forward[1]);
+    let pitch = forward[2].atan2((right[2] * right[2] + up[2] * up[2]).sqrt());
+    let (sine, cosine) = yaw.sin_cos();
+    let roll = (cosine * up[0] + sine * up[1]).atan2(cosine * right[0] + sine * right[1]);
+    Some([pitch, roll, yaw].map(f32::to_degrees))
 }

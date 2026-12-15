@@ -143,7 +143,11 @@ impl ScriptWorld {
                 },
                 velocity: [0.0; 3],
                 angular_velocity: [0.0; 3],
-                rotation: [0.0, 0.0, heading],
+                rotation: if super::is_vehicle(kind.wire_type()) {
+                    super::super::replication::spawn_rotation(heading)
+                } else {
+                    [0.0, 0.0, heading]
+                },
                 desired_heading: if matches!(kind, SpawnKind::Ped) {
                     heading
                 } else {

@@ -1040,10 +1040,27 @@ assert(DoesPlayerOwnSkuExt('2', 42) == false)
     }
 
     #[test]
+    fn matches_stock_server_signature_and_spawn_outputs() -> Result<()> {
+        compare_world_probe(
+            "server_probe",
+            "server_records",
+            include_str!("../../../tests/native_invoke/server_probe/stock-38781.txt"),
+        )
+    }
+
+    #[test]
     fn matches_stock_coordinate_arguments_and_outputs() -> Result<()> {
+        compare_world_probe(
+            "coordinate_probe",
+            "coordinate_records",
+            include_str!("../../../tests/native_invoke/coordinate_probe/stock-38781.txt"),
+        )
+    }
+
+    fn compare_world_probe(name: &str, records_name: &str, stock: &str) -> Result<()> {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native_invoke");
         let mut config = ServerConfig::default();
-        config.start_resources.push("coordinate_probe".into());
+        config.start_resources.push(name.into());
         let (world, _process_world) = crate::server::test_onesync_world();
         let (send, _events) = tokio::sync::mpsc::channel(16);
         let runtime = ScriptRuntime::start_with_state(
@@ -1055,14 +1072,11 @@ assert(DoesPlayerOwnSkuExt('2', 42) == false)
             Some(world),
         )?;
         let resources = runtime.lifecycle.resources.borrow();
-        let probe = resources
-            .first()
-            .context("coordinate probe did not start")?;
+        let probe = resources.first().context("world probe did not start")?;
         let records = probe
             .test_lua()
             .globals()
-            .get::<Vec<String>>("coordinate_records")?;
-        let stock = include_str!("../../../tests/native_invoke/coordinate_probe/stock-38781.txt");
+            .get::<Vec<String>>(records_name)?;
         assert_eq!(records, stock.lines().collect::<Vec<_>>());
         Ok(())
     }

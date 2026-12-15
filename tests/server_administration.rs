@@ -2207,6 +2207,7 @@ fn managed_vmenu_bridge_handshake() -> Result<()> {
         format!(
             r#"
 bind = '127.0.0.1:0'
+local_game = true
 start_resources = ['vMenu.Enhanced']
 node_executable = '{node}'
 [node_module_sha256]
@@ -2220,7 +2221,19 @@ host = '{}'
         ),
     )?;
     let mut child = Server::launch(base, &["server.toml"])?;
-    child.wait_for(base, "MENU-HANDSHAKE-OK")?;
+    let log = child.wait_for(base, "MENU-HANDSHAKE-OK")?;
+    let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
+    let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
+    let mut peer = PlayerPeer::connect(tcp, udp, 73)?;
+    let world = http_json(
+        tcp,
+        "/vMenu.Enhanced/world?test=1",
+        "",
+        "X-Probe: fixture\r\n",
+    )?;
+    assert_eq!(world["world"], true);
+    let response: (i32, bool, String) = peer.wait_player_event(b"managed:world\0", |_| true)?;
+    assert_eq!(response, (42, true, "ready\0now".into()));
     child.send("quit")?;
     assert!(child.exit()?.success());
     Ok(())
