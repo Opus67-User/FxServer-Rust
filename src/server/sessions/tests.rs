@@ -106,6 +106,9 @@ fn binds_token_to_guid_and_peer_until_disconnect() {
     assert!(sessions.admit(remote_ip, 42, "Remote".into()).is_err());
     let token = sessions.admit(ip, 42, "Local".into()).unwrap();
     assert_eq!(token.len(), 36);
+    let collision = format!("\0{token}");
+    assert_eq!(rage_hash(collision.bytes()), rage_hash(token.bytes()));
+    assert!(!sessions.authorizes_http(ip, &collision));
     assert!(sessions.authorizes_http(ip, &token));
     assert!(!sessions.authorizes_http(remote_ip, &token));
     let hash = rage_hash(token.bytes());
@@ -163,6 +166,7 @@ fn revokes_dropping_player_token_before_removing_the_registry_entry() {
     assert_eq!(sessions.connect(peer, "101", &token), None);
 
     sessions.disconnect_snapshot(&dropping);
+    assert!(sessions.live_entries().by_token_hash.is_empty());
     assert_eq!(sessions.player_name(1), None);
     let replacement = sessions.admit(ip, 101, "Beta".into()).unwrap();
     assert_eq!(
@@ -345,6 +349,7 @@ fn rotates_pending_tokens_and_expires_unused_capacity() {
     );
     let replacement = sessions.admit(ip, 101, "Replacement".into()).unwrap();
     assert!(!sessions.authorizes_http(ip, &pending));
+    assert_eq!(sessions.live_entries().by_token_hash.len(), 1);
     assert!(!sessions.allows_token_hash(rage_hash(pending.bytes()), peer));
     assert!(sessions.authorizes_http(ip, &replacement));
 
@@ -356,6 +361,7 @@ fn rotates_pending_tokens_and_expires_unused_capacity() {
     }
 
     assert!(!sessions.authorizes_http(ip, &expired));
+    assert_eq!(sessions.live_entries().by_token_hash.len(), 1);
     assert!(sessions.admit(ip, 103, "New".into()).is_ok());
     assert_eq!(
         sessions.connect(peer, "101", &replacement),

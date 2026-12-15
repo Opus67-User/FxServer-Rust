@@ -58,6 +58,45 @@ Every player stayed connected and received all expected Lua replies and damage e
 
 For the rate-limited trial, add `LOAD_BYTES_PER_SEC=8388608` and set `LOAD_SECONDS=60` in the burst command. The speed cap is per download worker. It applies only to the client test driver and leaves server settings unchanged.
 
+### UDP isolation during download bursts
+
+The server runs the ENet sockets and their I/O driver on a dedicated thread so that HTTP work cannot queue ahead of gameplay on the same runtime worker. HTTP session lookup uses the existing unique token hash as an index and still checks the exact token, address and drop state. No bandwidth cap or change to the 99% ACK threshold was applied.
+
+The repeat used the same Linux AMD EPYC 9V45 host with a four-CPU quota. An initial attempt to put the entire driver on two CPUs delayed gameplay sends by up to 1.66 seconds during file hashing. At 2.13 seconds it had sent just 13,000 movements. For the controlled comparison the server inherited CPUs 2 and 3, the gameplay driver used CPU 0 and all 32 download workers shared CPU 1. The unpinned runs shared the host's scheduling and CPU quota. Each run used 1,000 peers in groups of 16 for 30 seconds.
+
+| Server | CPU placement | Movement ACKs / 600,000 | Socket drops | Lua p95 / p99 ms | Last pack s | MB/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| a023c24 | Separate | 599,336 | 3,753 | 48.0 / 88.7 | 6.169 | 1,361.17 |
+| a023c24 | Separate | 597,049 | 10,684 | 38.6 / 170.9 | 6.213 | 1,351.54 |
+| Updated | Separate | 600,000 | 0 | 29.1 / 150.1 | 6.104 | 1,375.59 |
+| Updated | Separate | 600,000 | 0 | 15.4 / 35.0 | 6.035 | 1,391.30 |
+| Original burst above | Shared | 560,184 | 77,760 | 1,037.7 / 2,141.7 | 2.036 | 4,124.34 |
+| Updated | Shared | 598,075 | 4,246 | 165.7 / 320.2 | 2.237 | 3,752.85 |
+| Updated | Shared | 600,000 | 0 | 74.7 / 169.7 | 2.135 | 3,932.99 |
+
+Each run checked all 9,000 files, 60,000 ordered Lua replies and 30,000 damage forwards. The server and the driver still use the same physical host. Unpinned transfer throughput was 5–9% lower than in the original burst. These are individual runs and scheduling varied. The first isolated run also had a higher Lua p99 than the first baseline.
+
+To reproduce the separate CPU budgets on Linux, select four CPU IDs available to the process. Use the dictionary export above. The server inherits the requested affinity before the test moves its own threads. Omit both CPU variables and the `taskset` prefix to repeat with shared scheduling.
+
+```sh
+LOAD_GAME_CPUS=0 LOAD_HTTP_CPUS=1 LOAD_PLAYERS=1000 LOAD_SECONDS=30 LOAD_WORKERS=32 LOAD_BURST=1 \
+  taskset -c 2,3 cargo test --release --locked --test server_administration active_onesync_streaming -- --ignored --nocapture
+```
+
+For the separate Lua and HTTP control, run `tools/benchmarks/rust_pair_benchmark.py` on the two release binaries in both launch orders. On Linux set `subprocess.CREATE_NO_WINDOW = 0` before calling its `main()`. All 13 Lua checksums matched in both comparisons. The following medians always show a023c24 → updated. HTTP results use eight workers. Lua batches used 500 iterations for named and hashed natives and 5,000 for the registry probe.
+
+| Control | Original launched first | Updated launched first |
+| --- | ---: | ---: |
+| Named native batch, ms | 0.436 → 0.473 | 0.433 → 0.404 |
+| Hashed native batch, ms | 0.511 → 0.534 | 0.508 → 0.476 |
+| Resource registry, ms | 10.404 → 12.417 | 10.285 → 11.729 |
+| HTTP keep-alive, requests/s | 17,114 → 18,164 | 17,138 → 16,978 |
+| HTTP keep-alive p95, ms | 0.926 → 0.945 | 0.970 → 0.983 |
+| Fresh TCP, requests/s | 8,555 → 8,604 | 7,518 → 7,951 |
+| Fresh TCP p95, ms | 1.490 → 1.521 | 1.787 → 1.764 |
+
+The resource registry probe was 14–19% slower in both orders. Single-worker fresh TCP throughput also decreased (15,359 → 14,716 and 16,189 → 15,894 requests/s). Named and hashed native timings and keep-alive throughput changed direction with launch order.
+
 ### Simulated network conditions
 
 Set `LOAD_WAN=1` for a reproducible mix of network conditions. The profile is an assumption for testing, independent of any actual player telemetry.
@@ -85,6 +124,15 @@ One 60-second run with 32 workers completed 9,000 verified downloads (8,396,800,
 | 46 ms | 24,000 | 54 ms | 60 ms | 66 ms |
 | 76 ms | 18,000 | 84 ms | 90 ms | 95 ms |
 | 124 ms | 6,000 | 132 ms | 139 ms | 143 ms |
+
+With the dedicated UDP thread and separate CPU budgets above, a 60-second repeat with `LOAD_WAN=1` kept all 1,000 players moving. The 9,000 files finished in 45.744 s (pack p95 3.341 s). The driver dropped 4,514 datagrams by design. The server socket dropped zero. The test received 1,198,804 of 1,200,000 movement ACKs (99.90%), 120,000 ordered Lua replies and 60,000 ordered damage forwards after the drain. Lua p50/p95/p99 was 56.5/136.1/147.2 ms. Server CPU averaged 86.6% of one logical CPU. Maximum send delay was 61 ms.
+
+| Base RTT | ENet samples | Measured p50 | p95 | p99 |
+| ---: | ---: | ---: | ---: | ---: |
+| 24 ms | 11,800 | 31 ms | 36 ms | 40 ms |
+| 46 ms | 23,600 | 53 ms | 58 ms | 61 ms |
+| 76 ms | 17,700 | 83 ms | 88 ms | 91 ms |
+| 124 ms | 5,900 | 132 ms | 137 ms | 141 ms |
 
 ## Large streaming resources
 

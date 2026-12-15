@@ -25,6 +25,7 @@ struct Registry {
     slots: Vec<Option<Session>>,
     next_expiry: Option<Instant>,
     by_id: HashMap<u16, usize>,
+    by_token_hash: HashMap<u32, usize>,
     next_net_id: u16,
     legacy_host: Option<PlayerSnapshot>,
     order: RegistryOrder,
@@ -60,6 +61,7 @@ impl Registry {
 
     fn remove(&mut self, index: usize) {
         if let Some(session) = self.slots[index].take() {
+            self.by_token_hash.remove(&session.token_hash);
             if let Some(id) = session.id {
                 self.by_id.remove(&id);
             }
@@ -224,6 +226,7 @@ impl Sessions {
                     .take(usize::from(capacity))
                     .collect(),
                 by_id: HashMap::new(),
+                by_token_hash: HashMap::new(),
                 next_net_id: 1,
                 legacy_host: None,
                 order: RegistryOrder::new(),
@@ -398,18 +401,19 @@ impl Sessions {
                 .or_else(generate_token)
                 .ok_or("Could not create a connection token.")?;
             let token_hash = rage_hash(token.bytes());
-            if entries
-                .slots
-                .iter()
-                .flatten()
-                .any(|entry| entry.token_hash == token_hash)
-            {
+            if entries.by_token_hash.contains_key(&token_hash) {
                 continue;
             }
 
-            if entries.slots[index].is_none() {
+            if let Some(previous) = entries.slots[index]
+                .as_ref()
+                .map(|session| session.token_hash)
+            {
+                entries.by_token_hash.remove(&previous);
+            } else {
                 entries.order.insert(guid.to_string());
             }
+            entries.by_token_hash.insert(token_hash, index);
             let now = Instant::now();
             entries.track_expiry(now + JOIN_TIMEOUT);
             let name = reservation
@@ -440,11 +444,13 @@ impl Sessions {
 
     pub(super) fn authorizes_http(&self, ip: IpAddr, token: &str) -> bool {
         let ip = ip.to_canonical();
-        self.live_entries()
-            .slots
-            .iter()
-            .flatten()
-            .any(|session| !session.dropping && session.ip == ip && session.token == token)
+        let hash = rage_hash(token.bytes());
+        let entries = self.live_entries();
+        entries
+            .by_token_hash
+            .get(&hash)
+            .and_then(|&slot| entries.slots[slot].as_ref())
+            .is_some_and(|session| !session.dropping && session.ip == ip && session.token == token)
     }
 
     pub(super) fn allows_token_hash(&self, hash: u32, peer: SocketAddr) -> bool {

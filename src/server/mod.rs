@@ -250,31 +250,49 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     let started = started_resources.len();
     let slots = config.max_clients();
     let mut game = JoinSet::new();
-    game.spawn(async move {
-        network_watchdog
-            .watch(Lane::Network, async move {
-                if let Some(sessions) = sessions {
-                    transport::Transport::new(sessions)
-                        .with_onesync(onesync)
-                        .with_script_events(game_events)
-                        .with_convars(state)
-                        .with_commands(command_tx, output_rx)
-                        .run_many(endpoints.udp, discovery, game_shutdown, move || {
-                            #[cfg(windows)]
-                            if let Some(port) = mdns_port {
-                                mdns::announce(port);
-                            }
-                            if show_banner {
-                                crate::console::game_ready(started, slots);
-                            }
-                        })
-                        .await
-                } else {
-                    run_discovery(endpoints.udp, discovery, game_shutdown).await
-                }
+    if let Some(sessions) = sessions {
+        game.spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("cannot create game UDP runtime")?;
+            runtime.block_on(async move {
+                let sockets = endpoints
+                    .udp
+                    .into_iter()
+                    .map(|socket| UdpSocket::from_std(socket.into_std()?))
+                    .collect::<io::Result<Vec<_>>>()?;
+                network_watchdog
+                    .watch(Lane::Network, async move {
+                        transport::Transport::new(sessions)
+                            .with_onesync(onesync)
+                            .with_script_events(game_events)
+                            .with_convars(state)
+                            .with_commands(command_tx, output_rx)
+                            .run_many(sockets, discovery, game_shutdown, move || {
+                                #[cfg(windows)]
+                                if let Some(port) = mdns_port {
+                                    mdns::announce(port);
+                                }
+                                if show_banner {
+                                    crate::console::game_ready(started, slots);
+                                }
+                            })
+                            .await
+                    })
+                    .await
             })
-            .await
-    });
+        });
+    } else {
+        game.spawn(async move {
+            network_watchdog
+                .watch(
+                    Lane::Network,
+                    run_discovery(endpoints.udp, discovery, game_shutdown),
+                )
+                .await
+        });
+    }
 
     let mut resource_host_failed = false;
     let reason = tokio::select! {
