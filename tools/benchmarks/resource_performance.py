@@ -109,7 +109,8 @@ def peak_mib(process):
 
 
 @contextmanager
-def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovered=None, toml=None):
+def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovered=None, toml=None,
+            startup_lines=None):
     directory = tempfile.TemporaryDirectory() if workdir is None else nullcontext(workdir)
     with directory as work, ThreadPoolExecutor(1) as pool:
         config = Path(work) / "server.toml"
@@ -125,7 +126,7 @@ def running(binary, root, names, case, *, workdir=None, exec_cfg=None, discovere
                                 stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
         connection = None
         try:
-            port, count = pool.submit(listening, proc, case in PATTERNS).result(timeout=60)
+            port, count = pool.submit(listening, proc, case in PATTERNS, startup_lines).result(timeout=60)
             if discovered is None:
                 discovered = 512 if case == "registry" else len(names)
             assert count == discovered, (count, discovered)

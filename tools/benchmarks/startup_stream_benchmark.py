@@ -63,9 +63,11 @@ def fixture(root, case):
     return config, set(names[:started]), hashes
 
 
-def listening(process, scripts):
+def listening(process, scripts, startup_lines=None):
     completed = False
     for line in process.stdout:
+        if startup_lines is not None:
+            startup_lines.append(line)
         completed |= b"RESEARCH_SCRIPT_OK" in line
         match = re.search(rb"HTTP status listening on http://127\.0\.0\.1:(\d+) \((\d+) resources discovered", line)
         if match:

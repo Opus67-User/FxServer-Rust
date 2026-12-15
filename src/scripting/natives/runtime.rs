@@ -46,10 +46,12 @@ end, hash_text, cache
 "#;
 
 pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<Function> {
-    let (is_server, game_name, build_number) = lua
-        .load("return function() return 1 end, function() return 'fxserver' end, function() return 0 end")
-        .set_name("Startup runtime identity")
-        .eval::<(Function, Function, Function)>()?;
+    let (is_server, game_name, build_number) = crate::scripting::builtin::load!(
+        lua,
+        "Startup runtime identity",
+        "return function() return 1 end, function() return 'fxserver' end, function() return 0 end"
+    )?
+    .call::<(Function, Function, Function)>(())?;
     globals.raw_set("IsDuplicityVersion", is_server)?;
     globals.raw_set("GetGameName", game_name)?;
     globals.raw_set("GetGameBuildNumber", build_number)?;
@@ -71,14 +73,16 @@ pub(super) fn register(lua: &Lua, globals: &Table) -> mlua::Result<Function> {
 }
 
 fn hash_bindings(lua: &Lua, hash_bytes: Function) -> mlua::Result<(Function, Function)> {
-    let (named, hash_text, cache) =
-        lua.load(HASH_KEY_WRAPPER)
-            .set_name("GetHashKey")
-            .call::<(Function, Function, Table)>((
-                hash_bytes,
-                HASH_CACHE_ENTRIES,
-                HASH_CACHE_KEY_BYTES,
-            ))?;
+    let (named, hash_text, cache) = crate::scripting::builtin::load!(
+        lua,
+        "GetHashKey",
+        HASH_KEY_WRAPPER
+    )?
+    .call::<(Function, Function, Table)>((
+        hash_bytes,
+        HASH_CACHE_ENTRIES,
+        HASH_CACHE_KEY_BYTES,
+    ))?;
     let make_cached_hash = unsafe { lua.create_c_function(fxserver_new_cached_hash)? };
     Ok((make_cached_hash.call((named, cache))?, hash_text))
 }

@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use mlua::{Function, IntoLua, Lua, LuaString, Table, Value};
 
@@ -7,7 +7,7 @@ use super::{
     vectors::Vector,
 };
 use crate::{
-    scripting::ScriptResources,
+    scripting::{ScriptResources, builtin::Builtin},
     server::{
         PlayerModifiers, PlayerProtection, PlayerSnapshot, PlayerWanted, ScriptWorld, Sessions,
     },
@@ -613,7 +613,7 @@ fn register_wanted_query<R: IntoLua>(
     lua: &Lua,
     globals: &Table,
     world: &Option<ScriptWorld>,
-    name: &str,
+    name: &'static str,
     hash: i64,
     query: impl Fn(PlayerWanted) -> R + 'static,
 ) -> mlua::Result<()> {
@@ -679,7 +679,7 @@ fn register_query<R: IntoLua>(
     lua: &Lua,
     globals: &Table,
     players: &Rc<Players>,
-    name: &str,
+    name: &'static str,
     hash: i64,
     query: impl Fn(Option<&Sessions>, u32) -> R + 'static,
 ) -> mlua::Result<()> {
@@ -695,11 +695,10 @@ fn register_query<R: IntoLua>(
 pub(super) fn wrap_query(
     lua: &Lua,
     lookup: Function,
-    name: &str,
+    name: &'static str,
     hash: i64,
 ) -> mlua::Result<Function> {
-    lua.load(
-        r#"
+    const SOURCE: &str = r#"
 local lookup, native_string, null_id = ...
 local fail = error
 return function(id, ...)
@@ -707,14 +706,22 @@ return function(id, ...)
     if id == nil then fail(null_id, 0) end
     return lookup(id, ...)
 end
-"#,
-    )
-    .set_name(name)
-    .call::<Function>((
-        lookup,
-        string_argument(lua)?,
-        null_argument_message(hash, 0),
-    ))
+"#;
+    thread_local! {
+        static QUERIES: RefCell<HashMap<&'static str, Builtin>> = RefCell::default();
+    }
+    QUERIES
+        .with_borrow_mut(|queries| {
+            queries
+                .entry(name)
+                .or_insert_with(|| Builtin::new(name, SOURCE))
+                .load(lua)
+        })?
+        .call::<Function>((
+            lookup,
+            string_argument(lua)?,
+            null_argument_message(hash, 0),
+        ))
 }
 
 fn register_identifiers(lua: &Lua, globals: &Table, players: &Rc<Players>) -> mlua::Result<()> {

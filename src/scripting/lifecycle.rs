@@ -68,6 +68,7 @@ pub(super) struct ResourceLifecycle {
     managed: Option<crate::config::ManagedConfig>,
     database_url: crate::config::DatabaseUrl,
     local_oxmysql: bool,
+    server_root: std::path::PathBuf,
     node_executable: Option<std::path::PathBuf>,
     node_versions: BTreeMap<String, std::path::PathBuf>,
     node_module_sha256: BTreeMap<String, String>,
@@ -142,6 +143,7 @@ impl ScriptRuntime {
             managed: config.managed.clone(),
             database_url: config.database_url.clone(),
             local_oxmysql: config.local_oxmysql,
+            server_root: config.server_root.clone(),
             node_executable: config.node_executable.clone(),
             node_versions: config.node_versions.clone(),
             node_module_sha256: config.node_module_sha256.clone(),
@@ -804,6 +806,7 @@ impl ResourceLifecycle {
                 .as_deref()
                 .map(|default| super::node::Runtime {
                     default,
+                    server_root: &self.server_root,
                     versions: &self.node_versions,
                     database_url: self.database_url.0.as_deref(),
                 }),
