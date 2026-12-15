@@ -573,6 +573,7 @@ pub(super) fn start(
         command.arg(format!("--allow-fs-write={path}"));
         allow_network(&mut command)?;
         command.args([
+            "--expose-gc",
             "--zero-fill-buffers",
             "--disallow-code-generation-from-strings",
             "--experimental-vm-modules",
@@ -581,7 +582,6 @@ pub(super) fn start(
         concat!(
             include_str!("node_builtins.js"),
             include_str!("node_commonjs.js"),
-            include_str!("node_stream.js"),
             include_str!("node.js")
         )
     };

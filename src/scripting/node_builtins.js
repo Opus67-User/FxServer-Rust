@@ -20,9 +20,18 @@ function installBuiltins(context) {
         timers: {promises: require('node:timers/promises'), setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate},
         perf_hooks: {performance: {now: () => performance.now()}}
     }));
+    for (const key of ['fetch', 'Headers', 'Request', 'Response', 'FormData', 'Blob', 'WebSocket',
+                       'ReadableStream', 'WritableStream', 'TransformStream']) {
+        Object.defineProperty(context, key, {
+            configurable: true, enumerable: true,
+            get() { return globalThis[key]; },
+            set(value) {
+                Object.defineProperty(context, key, { value, writable: true, configurable: true, enumerable: true });
+            }
+        });
+    }
     Object.assign(context, {
         process: system, Buffer, URL, URLSearchParams, AbortController, AbortSignal, TextEncoder, TextDecoder,
-        fetch, Headers, Request, Response, FormData, Blob, WebSocket, ReadableStream, WritableStream, TransformStream,
         require(id) {
             const key = id.replace(/^node:/, '');
             if (native.has(key)) return require('node:' + key);

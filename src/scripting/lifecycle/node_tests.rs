@@ -152,6 +152,12 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
     std::fs::write(
         resource.join("test.js"),
         r#"
+        if (typeof gc !== 'undefined') throw Error('host garbage collector exposed');
+        const original = globalThis.Headers;
+        if (typeof original !== 'function' || new original({x: 'ok'}).get('x') !== 'ok') throw Error('headers');
+        globalThis.Headers = class CustomHeaders {};
+        if (Headers.name !== 'CustomHeaders') throw Error('global override');
+        globalThis.Headers = original;
         const codec = require('codec');
         if (codec !== require('buffer') || codec.Buffer !== Buffer || require.resolve('buffer') !== 'buffer') throw Error('alias');
         const bytes = Buffer.from('00c3a1ff', 'hex');
