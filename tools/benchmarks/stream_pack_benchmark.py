@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 
-EXTENSIONS = {".ydd", ".ytd", ".ymt", ".yft", ".ydr", ".ybn", ".ycd", ".ytyp"}
+EXTENSIONS = {".ydd", ".ytd", ".ymt", ".yft", ".ydr", ".ybn", ".ycd", ".ytyp", ".ymap", ".ymf"}
 LISTENING = re.compile(rb"HTTP status listening on http://127\.0\.0\.1:(\d+)")
 
 
@@ -36,7 +36,25 @@ def request_bytes(connection, method, path, body=None, headers=None):
     return content
 
 
-def trial(binary, directory, root, files, verify, startup_timeout=600):
+def split_download(connection, url, headers, size, digest):
+    if size < 2:
+        return request_bytes(connection, "GET", url, headers=headers)
+    split = size // 2
+    data = bytearray()
+    for start, end in [(0, split - 1), (split, size - 1)]:
+        request = dict(headers, Range=f"bytes={start}-{end}", **{"If-Range": f'"{digest}"'})
+        connection.request("GET", url, headers=request)
+        response = connection.getresponse()
+        if response.status != 206 or response.getheader("Content-Range") != f"bytes {start}-{end}/{size}":
+            raise RuntimeError(f"Bad partial response for {url}")
+        part = response.read()
+        if len(part) != end - start + 1 or response.getheader("ETag") != f'"{digest}"':
+            raise RuntimeError(f"Invalid resumed data for {url}")
+        data.extend(part)
+    return data
+
+
+def trial(binary, directory, root, files, verify, startup_timeout=600, ranges=False):
     config = directory / "server.toml"
     config.write_text(
         'bind="127.0.0.1:0"\nlocal_game=true\nresources_dir='
@@ -91,7 +109,10 @@ def trial(binary, directory, root, files, verify, startup_timeout=600):
                     for filename, entry in entries.items():
                         url = f"/files/{quote(name, safe='')}/{quote(filename, safe='')}"
                         before = time.perf_counter()
-                        data = request_bytes(connection, "GET", url, headers=headers)
+                        if ranges:
+                            data = split_download(connection, url, headers, entry["size"], entry["hash"])
+                        else:
+                            data = request_bytes(connection, "GET", url, headers=headers)
                         transfer += time.perf_counter() - before
                         with files[name][filename].open("rb") as source:
                             digest = hashlib.file_digest(source, "sha1").hexdigest()
@@ -123,7 +144,9 @@ def main():
     parser.add_argument("--startup-timeout", type=int, default=600,
                         help="seconds to wait for the HTTP listener (default: 600)")
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--ranges", action="store_true", help="Verify resumed downloads in two authenticated requests")
     args = parser.parse_args()
+    args.verify |= args.ranges
     if args.startup_timeout <= 0 or args.trials <= 0:
         parser.error("--startup-timeout and --trials must be positive")
     root = args.resource_root.resolve(strict=True)
@@ -134,7 +157,7 @@ def main():
         for binary in binaries if run % 2 == 0 else reversed(binaries):
             with tempfile.TemporaryDirectory() as temp:
                 for stage in ("cold", "warm"):
-                    row = trial(binary, Path(temp), root, files, args.verify and run == 0 and stage == "warm", args.startup_timeout)
+                    row = trial(binary, Path(temp), root, files, args.verify and run == 0 and stage == "warm", args.startup_timeout, args.ranges)
                     row.update(build=binary.stem, trial=run + 1, stage=stage)
                     print(json.dumps(row), flush=True)
                     rows.append(row)

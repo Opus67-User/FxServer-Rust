@@ -45,11 +45,11 @@ struct Link {
 }
 
 impl Link {
-    fn push(&mut self, profile: Profile, loss: bool, address: SocketAddr, data: &[u8]) {
+    fn push(&mut self, profile: Profile, loss: u64, address: SocketAddr, data: &[u8]) {
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 7;
         self.seed ^= self.seed << 17;
-        if loss && self.seed.is_multiple_of(2000) {
+        if self.seed % 10000 < loss {
             self.dropped += 1;
             return;
         }
@@ -77,7 +77,7 @@ pub(super) struct Network {
     profile: Profile,
     up: Link,
     down: Link,
-    loss: bool,
+    loss: u64,
 }
 
 impl From<UdpSocket> for Network {
@@ -87,7 +87,7 @@ impl From<UdpSocket> for Network {
             profile: Profile::default(),
             up: Link::default(),
             down: Link::default(),
-            loss: false,
+            loss: 0,
         }
     }
 }
@@ -99,8 +99,8 @@ impl Network {
         self.down.seed = (i as u64 + 1) * 0x85ebca6b;
     }
 
-    pub(super) fn enable_loss(&mut self) {
-        self.loss = true;
+    pub(super) fn enable_loss(&mut self, basis_points: u64) {
+        self.loss = basis_points;
     }
 
     pub(super) fn dropped(&self) -> u64 {

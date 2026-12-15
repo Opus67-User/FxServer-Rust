@@ -89,6 +89,7 @@ impl CustomResources {
         {
             return Ok(());
         }
+        let _profile = crate::startup_profile::Stage::Assets.start(name);
         let streams = self
             .streams
             .get(name)
@@ -153,6 +154,18 @@ impl CustomResources {
             .iter()
             .filter(move |(name, _)| requested.is_empty() || requested.contains(&name.as_str()))
             .map(|(_, resource)| resource.configuration.clone())
+    }
+
+    pub(crate) fn file_hash(&self, name: &str, file: &str) -> Option<&str> {
+        if file == ARCHIVE_NAME {
+            let (_, resource) = self.packages.iter().find(|(active, _)| active == name)?;
+            return resource
+                .configuration
+                .files
+                .get(ARCHIVE_NAME)
+                .map(String::as_str);
+        }
+        Some(&self.streams.get(name)?.entries.get(file)?.metadata.hash)
     }
 
     pub(super) fn download(&self, name: &str, file: &str) -> Option<Content> {

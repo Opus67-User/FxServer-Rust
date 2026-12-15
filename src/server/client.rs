@@ -578,8 +578,9 @@ async fn download(
             Err(_) => StatusCode::FORBIDDEN.into_response(),
         };
     }
-    match client_resources::download(&resource, &file, &state.custom_resources.borrow()) {
-        Some(content) => content.response(),
+    let resources = state.custom_resources.borrow();
+    match client_resources::download(&resource, &file, &resources) {
+        Some(content) => content.serve(request.headers(), resources.file_hash(&resource, &file)),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
