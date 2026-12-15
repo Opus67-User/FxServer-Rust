@@ -19,6 +19,16 @@ The Rust launcher verifies txAdmin 8.1.2 and runs its original entry point on th
 | `FXServer.exe +exec server.cfg` | Run standalone from the current data directory |
 | `FXServer.exe --escrow` | Run standalone with licensed assets |
 
+## Portable setup progress and recovery
+
+The [installer](../src/portable/setup.rs) identifies each component in the console. During a transfer it reports bytes received, MiB/s and elapsed time. The percentage appears only when the total is known. Verification and Cfx archive extraction report processed bytes even for short operations. Transfer errors identify the component and the HTTP and curl status codes without printing the download address, query string or ETag.
+
+The launcher makes up to three attempts during one setup run. After an interrupted transfer it requests the remaining bytes only with a strong ETag. A partial response must match the ETag, start at the expected offset, end at the last byte and have a consistent length. A full response to a range request replaces the staged data immediately. A mismatched partial response triggers a fresh request. Closing the launcher discards incomplete staging files. The next launch validates completed installations and can reuse a verified runtime archive.
+
+For Node.js, setup verifies the staged local copy or download against the pinned SHA-256 before publishing it. It does not hash it a second time after installation. An existing portable executable is checked on every launch. A mismatch stops setup and leaves the existing file intact.
+
+Run `cargo test --locked --bin portable-setup -- --nocapture` to reproduce the checks. Loopback fixtures disconnect halfway through a six-byte transfer, resume it, replace it with a shorter full response and change the ETag during a partial response. Tests reject a corrupt prefix, check that errors omit a synthetic signed query, exercise local copy and HTTP fallback with fixture digests, restart without fetching and reject a modified executable. The fixtures do not require a live account, a production Node download or a Windows elevation prompt.
+
 ## Network setup
 
 The single-file Windows build asks in the console on first launch. Enter `y` for Online or `n` for Local with a single keypress. Online setup asks separately about port forwarding and remote txAdmin access. The launcher saves the choice in `network-mode.txt` beside the executable. Stop the server and dashboard before changing the choice. For unattended setup, pre-create the file with one of these values.
