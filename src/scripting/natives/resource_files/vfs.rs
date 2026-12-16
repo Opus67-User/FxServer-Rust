@@ -71,6 +71,8 @@ impl MountedFile {
 
     fn open_read(&self, resources: &ScriptResources) -> Option<File> {
         let (file, _) = open_regular_file(&self.path(resources)?)?;
+        #[cfg(test)]
+        tests::record_open();
         Some(file)
     }
 
@@ -211,6 +213,8 @@ fn open_file(
         return None;
     }
     let _file = open_regular_file(&path)?;
+    #[cfg(test)]
+    tests::record_open();
     if writable && !resources.open_writers.borrow_mut().insert(path.clone()) {
         return None;
     }
@@ -296,6 +300,8 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
                 return Ok(None);
             }
             let mut bytes = Vec::new();
+            #[cfg(test)]
+            let file = tests::CountReads(file);
             let mut reader = file.take(count.unwrap_or(u64::MAX).min(MAX_LUA_MEMORY as u64));
             let result = if count.is_some() {
                 reader.read_to_end(&mut bytes)
@@ -324,4 +330,106 @@ pub(super) fn register(lua: &Lua, caller: &str, resources: Rc<ScriptResources>) 
         MAX_LUA_MEMORY,
         close,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, fs, io::Read, time::Instant};
+
+    use anyhow::Result;
+
+    use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
+
+    thread_local! {
+        static OPENS: Cell<usize> = const { Cell::new(0) };
+        static READS: Cell<usize> = const { Cell::new(0) };
+        static BYTES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record_open() {
+        OPENS.set(OPENS.get() + 1);
+    }
+
+    pub(super) struct CountReads(pub(super) fs::File);
+
+    impl Read for CountReads {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            READS.set(READS.get() + 1);
+            let n = self.0.read(buf)?;
+            BYTES.set(BYTES.get() + n);
+            Ok(n)
+        }
+    }
+
+    fn probe(
+        input: &str,
+        run: impl FnOnce(&mlua::Lua, &std::path::Path) -> Result<()>,
+    ) -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resource = directory.path().join("probe");
+        fs::create_dir(&resource)?;
+        fs::write(
+            resource.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'",
+        )?;
+        fs::write(resource.join("server.lua"), "")?;
+        let path = resource.join("lines.txt");
+        fs::write(&path, input)?;
+        let mut config = ServerConfig::default();
+        config.start_resources.push("probe".into());
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let runtime = ScriptRuntime::start(&catalog, &config)?;
+        let resources = runtime.lifecycle.resources.borrow();
+        run(resources[0].test_lua(), &path)
+    }
+
+    #[test]
+    fn lines_rechecks_path_and_preserves_cursor() -> Result<()> {
+        probe("one\ntwo\n", |lua, path| {
+            lua.load("f = assert(io.open('@probe/lines.txt')); line = f:lines(); assert(line() == 'one' and f:seek() == 4)").exec()?;
+            let old = path.with_extension("old");
+            fs::rename(path, &old)?;
+            lua.load("assert(line() == nil and f:seek() == 4)").exec()?;
+            fs::write(path, "abc\nxyz\n")?;
+            lua.load("assert(line() == 'xyz' and f:seek('set', 1) == 1 and f:read(1) == 'b' and line() == 'c')").exec()?;
+            fs::write(path, "abc\n123\n")?;
+            lua.load("assert(line() == '123' and line() == nil and f:close() and line() == nil)")
+                .exec()?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "release VFS I/O measurement"]
+    fn measure_short_lines() -> Result<()> {
+        let input: String = (0..10000).map(|i| format!("{i:04}\n")).collect();
+        probe(&input, |lua, _| {
+            let scan = lua
+                .load(
+                    r#"
+                local f = assert(io.open('@probe/lines.txt'))
+                local n = 0
+                for line in f:lines() do
+                    assert(#line == 4 and tonumber(line) == n)
+                    n = n + 1
+                end
+                assert(n == 10000 and f:seek() == 50000 and f:close())
+            "#,
+                )
+                .into_function()?;
+            OPENS.set(0);
+            READS.set(0);
+            BYTES.set(0);
+            let start = Instant::now();
+            scan.call::<()>(())?;
+            eprintln!(
+                "elapsed={:?} opens={} reads={} bytes={}",
+                start.elapsed(),
+                OPENS.get(),
+                READS.get(),
+                BYTES.get()
+            );
+            Ok(())
+        })
+    }
 }
