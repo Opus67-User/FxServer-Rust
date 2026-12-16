@@ -1,4 +1,6 @@
 mod files;
+#[cfg(test)]
+mod tests;
 
 use std::{path::Path, time::Instant};
 
@@ -32,6 +34,7 @@ struct Recording {
 struct OpenSpan {
     index: usize,
     owner: Option<String>,
+    rejected_depth: usize,
 }
 
 #[derive(Serialize)]
@@ -100,8 +103,19 @@ impl Recording {
         let index = self.events.len();
         self.events
             .push(Event::new(CATEGORY, label, "B", self.time(), 2));
-        self.spans.push(OpenSpan { index, owner });
+        self.spans.push(OpenSpan {
+            index,
+            owner,
+            rejected_depth: 0,
+        });
         Some(index)
+    }
+
+    fn last_scope(&mut self, owner: &str) -> Option<&mut OpenSpan> {
+        self.spans
+            .iter_mut()
+            .rev()
+            .find(|span| span.owner.as_deref() == Some(owner))
     }
 
     fn end(&mut self, index: usize) {
@@ -132,19 +146,26 @@ impl Profiler {
     pub(crate) fn enter(&mut self, owner: &str, name: &str) {
         if let Some(recording) = self.recording.as_mut() {
             let label = &name[..name.floor_char_boundary(MAX_LABEL_BYTES)];
-            recording.begin(label.to_owned(), Some(owner.to_owned()));
+            if recording
+                .begin(label.to_owned(), Some(owner.to_owned()))
+                .is_none()
+                && let Some(span) = recording.last_scope(owner)
+            {
+                span.rejected_depth = span.rejected_depth.saturating_add(1);
+            }
         }
     }
 
     pub(crate) fn exit(&mut self, owner: &str) {
         if let Some(recording) = self.recording.as_mut()
-            && let Some(span) = recording
-                .spans
-                .iter()
-                .rev()
-                .find(|span| span.owner.as_deref() == Some(owner))
+            && let Some(span) = recording.last_scope(owner)
         {
-            recording.end(span.index);
+            if span.rejected_depth > 0 {
+                span.rejected_depth -= 1;
+                return;
+            }
+            let index = span.index;
+            recording.end(index);
         }
     }
 
