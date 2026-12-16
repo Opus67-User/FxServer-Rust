@@ -1,7 +1,8 @@
 use super::{
     Ack, ClientClone, ClientPacket, CloneAckBatch, Entity, EntityAdmissionError,
-    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, NODE_COUNT, PLAYER_TYPE, PREVIOUS_OWNER_MILLIS,
-    Replication, SyncTree, UPDATE, control, entity_schema, is_newer, is_vehicle,
+    MAX_OWNED_ENTITIES, MAX_PENDING_REMOVALS, NODE_COUNT, OwnerFrame, PLAYER_TYPE,
+    PREVIOUS_OWNER_MILLIS, Replication, SyncTree, UPDATE, control, entity_schema, is_newer,
+    is_vehicle,
 };
 
 impl Replication {
@@ -69,7 +70,8 @@ impl Replication {
         owns_id: impl Fn(u16) -> bool,
         now: u64,
     ) -> Option<CloneAckBatch> {
-        let previous = self.players.get(&net_id)?.client_frame;
+        let player = self.players.get(&net_id)?;
+        let previous = player.client_frame;
         let frame = records.iter().find_map(|record| match record {
             ClientClone::Frame(value) => Some(*value),
             _ => None,
@@ -79,6 +81,7 @@ impl Replication {
         let is_stale = frame
             .zip(previous)
             .is_some_and(|(next, previous)| next != previous && !is_newer(next, previous));
+        let mut packet_timestamp = (!is_stale).then_some(player.timestamp);
         if let Some(frame) = frame.filter(|_| !is_stale) {
             self.players.get_mut(&net_id)?.client_frame = Some(frame);
         }
@@ -97,6 +100,7 @@ impl Replication {
                     if !is_stale && (*timestamp == 0 || is_newer(value, *timestamp)) {
                         *timestamp = value;
                     }
+                    packet_timestamp = Some(if is_stale { value } else { *timestamp });
                     acks.push(Ack::Timestamp(value));
                 }
                 ClientClone::Create {
@@ -160,11 +164,12 @@ impl Replication {
                                 object_id,
                                 Entity {
                                     owner: net_id,
+                                    owner_frame: frame.map(OwnerFrame::Received),
                                     entity_type,
                                     uniqifier,
                                     token: creation_token,
                                     previous_owner: None,
-                                    timestamp: player.timestamp,
+                                    timestamp: packet_timestamp.unwrap_or_default(),
                                     revision: 1,
                                     node_revisions: (is_vehicle(entity_type)
                                         || entity_type == PLAYER_TYPE)
@@ -211,19 +216,18 @@ impl Replication {
                                 && self.can_request_control(net_id, entity.owner, object_id)
                         });
                     let player = self.players.get_mut(&net_id)?;
-                    let (status, revision) = if is_stale {
-                        ("stale sync", 0)
-                    } else if !player.culled_owned.contains(&object_id)
+                    let (status, revision) = if !player.culled_owned.contains(&object_id)
                         && let Some(entity) = self.entities.get_mut(&object_id)
                         && entity.uniqifier == uniqifier
                         && (late
                             || (entity.owner == net_id
+                                && entity.accepts_owner_frame(frame, is_stale)
                                 && (entity.server_slot || owns_id(object_id))))
                     {
                         let status = if payload.is_empty() {
                             "empty sync"
                         } else if let Some(mut changed) = entity.tree.apply(UPDATE, &payload) {
-                            entity.timestamp = player.timestamp;
+                            entity.timestamp = packet_timestamp.unwrap_or(entity.timestamp);
                             entity.revision += 1;
                             if let Some(nodes) = &mut entity.node_revisions {
                                 while changed != 0 {
@@ -248,10 +252,13 @@ impl Replication {
                                     previous.last_update = Some(player.timestamp);
                                 }
                             } else {
+                                entity.owner_frame = frame.map(OwnerFrame::Received);
                                 entity.awaiting_owner = false;
                             }
                         }
                         (status, entity.revision)
+                    } else if is_stale {
+                        ("stale sync", 0)
                     } else {
                         ("unowned sync", 0)
                     };
@@ -271,16 +278,16 @@ impl Replication {
                     object_id,
                     uniqifier,
                 } => {
-                    if !is_stale
-                        && !self.players.get(&net_id)?.culled_owned.contains(&object_id)
+                    if !self.players.get(&net_id)?.culled_owned.contains(&object_id)
                         && self.entities.get(&object_id).is_some_and(|entity| {
-                            (entity.server_slot || owns_id(object_id))
+                            entity.accepts_owner_frame(frame, is_stale)
+                                && (entity.server_slot || owns_id(object_id))
                                 && !(entity.server_slot && self.settings.protect_server_entities)
                                 && entity.owner == net_id
                                 && entity.uniqifier == uniqifier
                         })
                     {
-                        self.remove_entity(object_id);
+                        self.remove_entity(object_id, frame);
                     } else if let Some(frame) = frame
                         && !self.entities.contains_key(&object_id)
                         && owns_id(object_id)
@@ -304,11 +311,10 @@ impl Replication {
                 } => {
                     if !is_stale
                         && !self.players.get(&net_id)?.culled_owned.contains(&object_id)
-                        && (owns_id(object_id)
-                            || self
-                                .entities
-                                .get(&object_id)
-                                .is_some_and(|entity| entity.server_slot))
+                        && let Some(entity) = self.entities.get(&object_id)
+                        && entity.owner == net_id
+                        && entity.accepts_owner_frame(frame, is_stale)
+                        && (entity.server_slot || owns_id(object_id))
                     {
                         transfers.extend(self.transfer_entity(net_id, client_id, object_id));
                     }

@@ -1,7 +1,7 @@
 use super::{
-    BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, PLAYER_TYPE, Population, PreviousOwner,
-    Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS, ScriptWorld, StreamScope,
-    SyncTree, TRAIN_TYPE, Visibility, codec, control, is_vehicle, ped_state,
+    BTreeMap, BTreeSet, Entity, MAX_OWNED_ENTITIES, OwnerFrame, PLAYER_TYPE, Population,
+    PreviousOwner, Recipient, Replication, SERVER_OBJECT_SLOT, STALE_OWNER_MILLIS, ScriptWorld,
+    StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec, control, is_vehicle, ped_state,
 };
 
 impl Replication {
@@ -35,13 +35,14 @@ impl Replication {
                         transferred.push((object_id, SERVER_OBJECT_SLOT));
                     }
                     entity.owner = 0;
+                    entity.owner_frame = None;
                     entity.previous_owner = None;
                     entity.awaiting_owner = false;
                     if let Some(world) = &self.script_world {
                         world.transfer_entity(object_id, 0);
                     }
                 } else {
-                    self.remove_entity(object_id);
+                    self.remove_entity(object_id, None);
                 }
             }
         }
@@ -165,9 +166,10 @@ impl Replication {
 
     fn set_owner(&mut self, id: u16, owner: u16, target: u16) {
         let entity = self.entities.get_mut(&id).expect("transferred clone");
-        if let Some(next) = self.players.get_mut(&target) {
+        entity.owner_frame = self.players.get_mut(&target).and_then(|next| {
             next.owned.insert(id);
-        }
+            next.client_frame.map(OwnerFrame::AtTransfer)
+        });
         if let Some(previous) = self.players.get_mut(&owner) {
             previous.owned.remove(&id);
             if !previous.culled_owned.remove(&id) {
@@ -200,7 +202,7 @@ impl Replication {
         }
     }
 
-    pub(super) fn remove_entity(&mut self, object_id: u16) {
+    pub(super) fn remove_entity(&mut self, object_id: u16, removal_frame: Option<u32>) {
         let Some(entity) = self.entities.remove(&object_id) else {
             return;
         };
@@ -231,7 +233,7 @@ impl Replication {
         }
         if let Some(owner) = self.players.get_mut(&entity.owner) {
             if !entity.server_slot
-                && let Some(frame) = owner.client_frame
+                && let Some(frame) = removal_frame.or(owner.client_frame)
             {
                 owner
                     .removed_clones
@@ -296,6 +298,7 @@ impl Replication {
                 id,
                 Entity {
                     owner: 0,
+                    owner_frame: None,
                     entity_type: spawn.kind.wire_type(),
                     uniqifier: spawn.uniqifier,
                     token: now as u32,
@@ -417,7 +420,7 @@ impl Replication {
                 if let Some(owner) = self.players.get_mut(&entity.owner) {
                     owner.queue_removal(id, entity.uniqifier, None);
                 }
-                self.remove_entity(id);
+                self.remove_entity(id, None);
             } else {
                 world.remove_entity(id);
                 world.release_server_slot(id);

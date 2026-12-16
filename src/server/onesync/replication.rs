@@ -152,8 +152,15 @@ struct PreviousOwner {
     last_update: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
+enum OwnerFrame {
+    AtTransfer(u32),
+    Received(u32),
+}
+
 struct Entity {
     owner: u16,
+    owner_frame: Option<OwnerFrame>,
     previous_owner: Option<PreviousOwner>,
     entity_type: u8,
     uniqifier: u16,
@@ -185,6 +192,14 @@ struct StreamScope<'a> {
 }
 
 impl Entity {
+    fn accepts_owner_frame(&self, frame: Option<u32>, stale: bool) -> bool {
+        match (frame, self.owner_frame) {
+            (Some(next), Some(OwnerFrame::AtTransfer(last))) => is_newer(next, last),
+            (Some(next), Some(OwnerFrame::Received(last))) => next == last || is_newer(next, last),
+            _ => !stale,
+        }
+    }
+
     fn needs_owner_update(&self) -> bool {
         self.awaiting_owner
             || self
