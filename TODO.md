@@ -52,6 +52,80 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 - [ ] Add numbered traffic to [the mixed load driver](tests/server_administration/active_load.rs). Keep the unnumbered run as a control. In `movement` and `route`, preserve unreliable delivery when adding a frame record. In `service`, match each ACK to a peer and frame instead of counting every `msgPackedAcks` packet. Exercise duplicate, missing and wrapped frames, including the [special frame-zero encoding](src/server/onesync/codec.rs). Report unique ACKs, duplicates and gaps separately.
 - [ ] Check the state observers actually receive. Replay [the reordered vehicle cases](src/server/onesync/replication/tests/reordering.rs) during the [256-peer workload](docs/benchmarks.md#reproduce-the-mixed-load). Decode removals in `service` instead of skipping 33 bits. Acknowledge the correct generation and deliberately drop one removal ACK. After retries, verify the old vehicle is gone, its replacement survives and pending removals drain. Check final positions as well as packet counts.
 
+## FiveM compatibility investigations
+
+Reproduce each case on Windows FXServer 38781 and Rust with the same inputs before changing behavior. Treat the proposed fixes as hypotheses. For network cases record what the sending client, receiving client and server each observe.
+
+### Permissions, sessions and privacy
+
+- [ ] In [command registration](src/scripting/administration.rs), grant `builtin.everyone command.foo allow` manually, register a public `foo`, then stop its resource. Compare `IsPrincipalAceAllowed` before and after. Track rule origins if unregistering removes the manual grant.
+- [ ] Register the same command twice in one resource, switching from public to restricted and back. Check the handler and actual access from an unprivileged client after each change. Reconcile the automatic ACE with `unrestricted` if needed.
+- [ ] Trigger `adminsUpdated` while [replyWhenReady](tools/portable/monitor/menu.lua) awaits a WebPipe response. Try terminating pending requests before invalidating sessions. Verify exactly one response per request, no hung panel and no data shared across two signed accounts.
+- [ ] In [Listing::for_masters](src/server/listing.rs), reverse the order of a custom HTTP master and the Cfx master without a license. Compare the `private` field using captured requests in an isolated fixture. Determine visibility before constructing payloads if order changes it unexpectedly.
+- [ ] In [Lease::update](src/server/voice.rs), combine an invalid channel with `self_mute=true`. Compare audio and peer notifications. Validate the channel before applying changes if the reference rejects the entire update.
+- [ ] Send a valid channel change and `plugin_context` in one Mumble UserState. Check that listeners receive the public change without the private field. Test splitting the forwarded update from the private state.
+
+### OneSync and discovery
+
+- [ ] Keep the first 32 keys changing in [Bags::updates](src/server/onesync/state_bags.rs) while deleting key 33. Check every recipient and the pending deletion count. Try a per-recipient rotating cursor if later keys starve.
+- [ ] In [update_seat](src/server/onesync/world.rs), deliver A entering, B claiming the same seat, then A leaving. Compare seat-to-ped and ped-to-vehicle Lua queries. Reconcile displaced occupants without clearing the new occupant.
+- [ ] In [Arrays::send](src/server/onesync/arrays.rs), move a player from bucket A to B and back with different values at the same index. Verify A is restored without leaking B's data. Invalidate slot delivery records on transitions if needed.
+- [ ] Compare [info_response](src/server/discovery.rs) with eight-byte LAN challenges followed by LF, CRLF or no terminator. Check a ninth byte separately. Apply the length check to the parsed challenge only if the reference does so.
+
+### Resource and script behavior
+
+- [ ] In [start_one](src/scripting/lifecycle.rs), create an A → B → A dependency cycle and fail A after B starts. Record states and lifecycle events in both VMs. Test rollback of newly started dependants without stopping pre-existing resources.
+- [ ] Return `1, nil, nil` through a cross-resource export. Compare `select('#', ...)` and positions in both directions. Check [pack_results and unpack_values](src/scripting/messagepack.rs) for lost array length before changing encoding.
+- [ ] Disconnect a managed HTTP request with the [callback queue](src/scripting/managed/callbacks.rs) at 64 KiB. Check whether `cancel_request` drops the cancellation. Retain a bounded retry if needed and verify one C# callback and complete cleanup.
+- [ ] Give `a.js` and `a/index.js` different exports. Compare `require('./a/')` with `require('./a')` in [CommonJS resolve and find](src/scripting/node_commonjs.js). Preserve directory intent through normalization.
+- [ ] Test `require('#x')` under `app_node_modules/` with a local imports map and under a real `node_modules/` boundary. Check complete path components in `scope` and `resolve` without broadening resource access.
+- [ ] Queue two writes in [Writable](src/scripting/node_stream.js) and fail the first. Compare error, close and callback order. Drain queued callbacks with the correct error exactly once on destruction.
+- [ ] Call [resourceFiles.readdirSync](src/scripting/node.js) with buffer encoding and non-ASCII names. Compare returned types and filename bytes, including directory entries, before adding encoding handling.
+- [ ] Send the same parameter table containing byte 0xFF twice through [databaseStrings](src/scripting/node.lua). Compare both bound binary values. Try mapping each visited table to its converted copy and test nested references.
+- [ ] Execute a 950 KiB file through nine relative aliases in [load_files](src/config/startup.rs). Measure reads and command order. Consider canonical cache keys while preserving path containment, repeated execution, cycle detection and the byte budget.
+- [ ] Nest 1,025 scopes in [Profiler::enter and exit](src/profiler.rs). Inspect JSON nesting at the depth limit. Track rejected depth if an unmatched exit closes a valid outer scope.
+- [ ] In an isolated process, make [report](src/diagnostics.rs) fail its first file write, restore the directory and retry. Check whether the reporting guard needs resetting after failure. Verify exactly one valid JSON report and no recursive reporting.
+
+## FiveM performance experiments
+
+Use repeated release trials on the same host. Record baseline and candidate CPU, elapsed time and peak memory alongside the correctness checks below. Keep changes only when the measured benefit justifies the complexity.
+
+### Replication and transport
+
+- [ ] With dropped ACKs and a large removal backlog, compare a full sort in [frame_for_tick](src/server/onesync/replication/frames.rs) with selecting and ordering only the first 32 due removals. Check identical retry order and eventual drain.
+- [ ] Run [SpatialIndex::select](src/server/onesync/replication/spatial.rs) with 256 players and a 100 m custom radius. Try cell filtering for small overrides. Compare every visibility set with a full scan, including boundary crossings.
+- [ ] In dense 256-player scenes, reuse the 2D distance from `position_allows` in `frame_for_tick`. Compare tick p95 and transmitted records, including priority ties.
+- [ ] Share decoding of player nodes 28 and 29 between [coordinates and decoded_position](src/server/onesync/replication/entity_data.rs). Verify existing rounding and defaults for missing fields in full and partial syncs.
+- [ ] Cache each candidate distance once in [reserve_near](src/server/onesync/world/spawning.rs). Count evaluations for 256 players and compare selected owners for ties and missing positions.
+- [ ] Benchmark [rpc_pending_creation](src/server/onesync/world.rs) hits and misses with 128 pending spawns. Try a handle index and check removal on creation, expiration and disconnect.
+- [ ] Compare rebuilding coverage in [Population::update](src/server/onesync/population.rs) with retaining it in the grid. Test 128 stationary and moving clients. Check identical sector assignments and packet order.
+- [ ] Send 1,000 entity RPCs via [send_entity_rpc](src/server/transport/host/events.rs). Compare per-call and end-of-batch ENet flushes using datagram counts, ordering and p95 latency. Include isolated RPCs.
+- [ ] With 1,000 stable peers, compare sorting and rotating every tick in [update_peers](src/server/transport/host/replication.rs) with a membership cache traversed in two slices. Check fairness and reconnects.
+- [ ] Profile [allows_token_hash and admit_with_source](src/server/sessions.rs) at 100, 500 and 1,000 players. Count scans for token, address, GUID and free slots. Reuse indexes where beneficial and verify occupied addresses, slot reuse and reconnects.
+
+### HTTP and server discovery
+
+- [ ] Compare [metrics check_peer](src/metrics.rs) and [RequestLimits::allow](src/server/resource_http.rs) with time-ordered eviction using 5,000 synthetic addresses in unit fixtures. Measure lock hold time above 4,000 entries. Preserve eviction decisions and 429 responses.
+- [ ] Repeat anonymous [players.json](src/server/status.rs) requests with 128 peers. Try caching the anonymous representation by count. Compare bytes after joins and leaves and keep authenticated data separate.
+- [ ] In [resource HTTP dispatch](src/server/resource_http.rs), skip the body reader task for known empty bodies. Measure single-connection throughput and p99. Check Lua `setDataHandler` timing with empty, delayed and chunked bodies.
+- [ ] Write LAN [discovery responses](src/server/discovery.rs) directly into a prefixed byte buffer. Compare allocations and bytes for identical getinfo and getstatus requests.
+- [ ] Configure three local mock masters in [Listing::run](src/server/listing.rs), delaying the first two. Compare bounded concurrent sends with sequential delivery. Check arrival times, payloads, retry intervals and shutdown.
+
+### Resource startup and scripting
+
+- [ ] Stop 100, 500 and 1,000 resource pairs. Compare full scans in [remove_dependant](src/scripting/manifest/admission.rs) with reverse dependency tracking. Verify event order and cleanup after restart.
+- [ ] Run [Expansion::visit](src/scripting/manifest/globs.rs) on `**/*.lua` with 40,000 unrelated files and one script. Count visits and skip impossible empty directory matches. Verify nested matches, order and traversal limits.
+- [ ] Profile cold [load_resource](src/resources.rs) across many small manifests. Try combining fingerprint and literal metadata scans. Compare metadata and cache invalidation for dynamic and static manifests.
+- [ ] Encode a key larger than `MAX_BYTES` in [Encoder::table](src/scripting/json/encode.rs). Check length before copying where possible. Measure peak allocation while preserving Lua error behavior.
+- [ ] Compare bulk writes of plain spans and fixed escape buffers in `Encoder::string` with byte-wise encoding. Check exact bytes on long ASCII, embedded NULs and control characters.
+- [ ] Run 1,000 and 10,000 sequential `p(1)` calls in [packer append](src/scripting/messagepack/packer.rs). Measure copied bytes and try reusing storage. Verify snapshots, size limits and final encoded bytes.
+- [ ] With 64 occupied [KVP search handles](src/scripting/natives/kvp.rs), request a large uncached prefix. Check capacity before collecting keys if the 65th call can return −1 without querying storage. Verify reuse after closing a handle.
+- [ ] Compare `collect_keys` with a linear merge of ordered SQL and pending journal keys. Include inserts, overwrites and deletions under a large prefix. Verify ordering and uniqueness.
+- [ ] Delay Lua string creation in [ScriptCall::resolve](src/scripting/managed/callbacks.rs) until a branch consumes it. Profile repeated C# file saves and native calls, verifying file bytes and return values.
+- [ ] Trace serialization of 500 KiB query results through [oxmysql complete and dispatch](src/scripting/oxmysql.js). Try retaining validated serialized results across batching. Compare latency, binary values, errors and batch limits.
+- [ ] Count `GetPlayerName` calls per join in [the monitor menu](tools/portable/monitor/menu.lua) with several admins. Try one lookup per player and verify the same per-admin events and permissions.
+- [ ] Reuse the UTF-8 validation result in [load_file](src/config/startup.rs) for large valid configs. Compare startup time and verify unchanged handling of malformed lines.
+
 ## Two-client checks
 
 - [ ] OneSync — compare slot reuse, concurrent migrations, late owner updates under packet loss, asynchronous callbacks, deletion timing, train control and distance transitions in big mode.
