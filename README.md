@@ -58,6 +58,19 @@ Stock authenticated its license during startup and closed some keep-alive connec
 
 ## Resource startup and runtime performance
 
+### December roadmap comparison
+
+On Windows with an i7-13700H, the median for one persistent HTTP connection rose from **4,581 to 4,902 requests/s** and p95 fell from **0.298 to 0.281 ms**. At eight persistent connections p95 rose from 2.355 to 2.414 ms. The two launch orders varied substantially. Lua batches of 500 iterations using named natives took **0.689 → 1.107 ms** and the hashed equivalent took **0.873 → 1.279 ms**. All 13 Lua checksums matched. A second Lua comparison pinned to one logical processor measured 0.810 → 0.756 ms and 0.954 → 0.892 ms respectively. The reversal makes a general speedup or slowdown uncertain.
+
+Build each revision with `cargo build --release --locked` in a separate target directory. Save the executables from `cf5cccb95` and `bdd48ec32` as `before.exe` and `after.exe` respectively. Run both orders on the same host.
+
+```powershell
+python -B tools/benchmarks/rust_pair_benchmark.py forward.json before.exe after.exe
+python -B tools/benchmarks/rust_pair_benchmark.py reverse.json after.exe before.exe
+```
+
+[All HTTP and Lua results, controls and focused experiments](docs/windows-roadmap-checks.md#combined-release-comparison)
+
 ### Windows memory including Node
 
 Across five warm ESX pairs (74 resources, three Node workers), the median sum of working sets fell from **269.46 to 251.14 MiB** and unique resident memory from **162.26 to 143.92 MiB**. With Qbox (81 resources, six Node workers), three launches per build measured **426.07 → 422.85 MiB** and **226.98 → 218.57 MiB** respectively. Both tests excluded txAdmin, MariaDB and connected players. The large clothing profile benefited most. Stream transfers were slower in several trials, and CPU results varied by run.
