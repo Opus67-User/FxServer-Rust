@@ -409,8 +409,25 @@ fn v2_drains_seventeen_transfers_in_two_rounds() {
         assert!(peer.acknowledge(sent.unwrap(), now));
     }
     assert!(!peer.prepare_tick(start + Duration::from_millis(175), true));
+    assert_eq!(peer.sending_bytes, 0);
     let expected = (0..2).flat_map(|i| (1..=17).map(move |id| (i, id)));
     assert_eq!(seen, expected.collect::<Vec<_>>());
+}
+
+#[test]
+fn v2_bounds_tiny_pending_transfers_to_one_tick_of_first_fragments() {
+    let mut peer = LatentPeer::default();
+    let now = Instant::now();
+    let event = outgoing_payload(b"test", &[1]);
+    for id in 0..=MAX_SEND_PER_TICK {
+        peer.enqueue(id as u64, event.clone(), 0, now);
+    }
+    assert_eq!(peer.sending.len(), MAX_SEND_PER_TICK);
+    let mut budget = MAX_SEND_PER_TICK;
+    let mut packets = 0;
+    peer.send_due(now, Duration::from_millis(5), &mut budget, |_| packets += 1);
+    assert_eq!(packets, MAX_SEND_PER_TICK);
+    assert_eq!(budget, 0);
 }
 
 #[test]
@@ -422,4 +439,8 @@ fn v2_keeps_the_pending_byte_limit() {
     peer.enqueue(2, large, 0, now);
     peer.enqueue(3, outgoing_payload(b"x", &[1]), 0, now);
     assert_eq!(peer.sending.len(), 2);
+    assert!(!peer.prepare_tick(now + ENTRY_LIFETIME, true));
+    assert_eq!(peer.sending_bytes, 0);
+    peer.enqueue(4, outgoing_payload(b"x", &[1]), 0, now + ENTRY_LIFETIME);
+    assert_eq!(peer.sending.len(), 1);
 }
