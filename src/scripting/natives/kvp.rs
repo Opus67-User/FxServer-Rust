@@ -2,7 +2,7 @@ mod journal;
 
 use std::{
     cell::{Ref, RefCell},
-    collections::{BTreeSet, hash_map::RandomState},
+    collections::hash_map::RandomState,
     fs,
     hash::BuildHasher,
     path::{Path, PathBuf},
@@ -435,14 +435,6 @@ impl KvpStore {
             .sql
             .prepare_cached("SELECT key FROM kvp WHERE key >= ?1 ORDER BY key")?;
         let rows = statement.query_map(params![prefix], |row| row.get::<_, Vec<u8>>(0))?;
-        let mut keys = Vec::new();
-        for row in rows {
-            let key = row?;
-            if !key.starts_with(prefix) {
-                break;
-            }
-            keys.push(key);
-        }
         let journal = connection.journal.borrow();
         let mut changes = journal
             .pending
@@ -452,17 +444,23 @@ impl KvpStore {
             ))
             .take_while(|(key, _)| key.starts_with(prefix))
             .peekable();
-        if changes.peek().is_some() {
-            let mut merged: BTreeSet<_> = keys.into_iter().collect();
-            for (key, value) in changes {
+        let mut keys = Vec::new();
+        for row in rows {
+            let key = row?;
+            if !key.starts_with(prefix) {
+                break;
+            }
+            while let Some((pending, value)) = changes.next_if(|(pending, _)| *pending < &key) {
                 if value.is_some() {
-                    merged.insert(key.clone());
-                } else {
-                    merged.remove(key);
+                    keys.push(pending.clone());
                 }
             }
-            keys = merged.into_iter().collect();
+            if let Some((_, None)) = changes.next_if(|(pending, _)| *pending == &key) {
+                continue;
+            }
+            keys.push(key);
         }
+        keys.extend(changes.filter_map(|(key, value)| value.as_ref().map(|_| key.clone())));
         Ok(keys.into())
     }
 
@@ -841,3 +839,6 @@ mod tests;
 
 #[cfg(test)]
 mod search_capacity;
+
+#[cfg(test)]
+mod ordered_keys;
