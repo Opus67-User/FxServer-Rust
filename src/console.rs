@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     io::{self, IsTerminal, Write},
     sync::OnceLock,
 };
@@ -130,29 +129,7 @@ fn render(
     } else {
         format!("[{label:>20}] ")
     };
-    let text = terminal_text(message, colors);
-    for line in text.split_inclusive(|&byte| byte == b'\n') {
-        result.write_all(prefix.as_bytes())?;
-        if colors && error {
-            let body = line
-                .strip_suffix(b"\r\n")
-                .or_else(|| line.strip_suffix(b"\n"))
-                .unwrap_or(line);
-            result.write_all(
-                if body.starts_with(b"Warning:") || body.starts_with(b"[WARN]") {
-                    COLORS[3]
-                } else {
-                    COLORS[1]
-                },
-            )?;
-            result.write_all(body)?;
-            result.write_all(RESET)?;
-            result.write_all(&line[body.len()..])?;
-        } else {
-            result.write_all(line)?;
-        }
-    }
-    Ok(())
+    write_lines(result, prefix.as_bytes(), message, colors, error)
 }
 
 const RESET: &[u8] = b"\x1b[0m";
@@ -175,38 +152,54 @@ fn color_codes(text: &[u8]) -> impl Iterator<Item = (usize, u8)> {
     })
 }
 
-fn terminal_text(text: &[u8], colors: bool) -> Cow<'_, [u8]> {
-    if color_codes(text).next().is_none() {
-        return Cow::Borrowed(text);
+fn diagnostic_color(mut body: &[u8]) -> &'static [u8] {
+    while let [b'^', b'0'..=b'9', rest @ ..] = body {
+        body = rest;
     }
+    if body.starts_with(b"Warning:") || body.starts_with(b"[WARN]") {
+        COLORS[3]
+    } else {
+        COLORS[1]
+    }
+}
 
-    let mut rendered = Vec::with_capacity(text.len());
-    let mut active: Option<&[u8]> = None;
+fn write_lines(
+    result: &mut impl Write,
+    prefix: &[u8],
+    text: &[u8],
+    colors: bool,
+    error: bool,
+) -> io::Result<()> {
+    let mut active = None;
     for line in text.split_inclusive(|&byte| byte == b'\n') {
+        result.write_all(prefix)?;
         let body = line
             .strip_suffix(b"\r\n")
             .or_else(|| line.strip_suffix(b"\n"))
             .unwrap_or(line);
-        if let Some(color) = active {
-            rendered.extend_from_slice(color);
+        let initial = active.or_else(|| (colors && error).then(|| diagnostic_color(body)));
+        if let Some(color) = initial {
+            result.write_all(color)?;
         }
         let mut start = 0;
         for (index, digit) in color_codes(body) {
-            rendered.extend_from_slice(&body[start..index]);
-            let color = COLORS[usize::from(digit - b'0')];
+            result.write_all(&body[start..index])?;
             if colors {
-                rendered.extend_from_slice(color);
+                let color = COLORS[usize::from(digit - b'0')];
+                if index != 0 || initial != Some(color) {
+                    result.write_all(color)?;
+                }
                 active = (digit != b'7').then_some(color);
             }
             start = index + 2;
         }
-        rendered.extend_from_slice(&body[start..]);
-        if active.is_some() {
-            rendered.extend_from_slice(RESET);
+        result.write_all(&body[start..])?;
+        if active.is_some() || (initial.is_some() && start == 0) {
+            result.write_all(RESET)?;
         }
-        rendered.extend_from_slice(&line[body.len()..]);
+        result.write_all(&line[body.len()..])?;
     }
-    Cow::Owned(rendered)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -248,20 +241,48 @@ mod tests {
     }
 
     #[test]
+    fn warning_color_and_reset_are_applied_once() {
+        let warning = "^3Warning: próba\r\n".as_bytes();
+        assert_eq!(
+            render(SERVER, warning, false, true),
+            "[       fxserver-rust] Warning: próba\r\n".as_bytes()
+        );
+        let colored = render(SERVER, warning, true, true);
+        assert!(
+            colored.ends_with(b"] \x1b[0m\x1b[93mWarning: pr\xc3\xb3ba\x1b[0m\r\n"),
+            "{:?}",
+            String::from_utf8_lossy(&colored)
+        );
+    }
+
+    #[test]
+    fn classifies_warnings_after_leading_color_codes() {
+        assert_eq!(diagnostic_color(b"^3Warning: test"), COLORS[3]);
+        assert_eq!(diagnostic_color(b"^7^3[WARN] test"), COLORS[3]);
+        assert_eq!(diagnostic_color(b"^xWarning: test"), COLORS[1]);
+    }
+
+    fn terminal_text(text: &[u8], colors: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        write_lines(&mut bytes, b"", text, colors, false).unwrap();
+        bytes
+    }
+
+    #[test]
     fn renders_caret_colors_and_resets_each_terminal_line() {
         let text = b"^0a^1b^2c^3d^4e^5f^6g^7h^8i^9j";
         assert_eq!(
-            terminal_text(text, true).as_ref(),
+            terminal_text(text, true),
             b"\x1b[97ma\x1b[91mb\x1b[32mc\x1b[93md\x1b[94me\x1b[36mf\x1b[35mg\x1b[0mh\x1b[31mi\x1b[34mj\x1b[0m"
         );
         assert_eq!(
-            terminal_text(b"^2first\r\nsecond\t^7plain ^x\x00\n", true).as_ref(),
+            terminal_text(b"^2first\r\nsecond\t^7plain ^x\x00\n", true),
             b"\x1b[32mfirst\x1b[0m\r\n\x1b[32msecond\t\x1b[0mplain ^x\x00\n"
         );
         assert_eq!(
-            terminal_text(b"\x1b[32mplain ^x^\xff\x1b[0m", true).as_ref(),
+            terminal_text(b"\x1b[32mplain ^x^\xff\x1b[0m", true),
             b"\x1b[32mplain ^x^\xff\x1b[0m"
         );
-        assert_eq!(terminal_text(text, false).as_ref(), b"abcdefghij");
+        assert_eq!(terminal_text(text, false), b"abcdefghij");
     }
 }
