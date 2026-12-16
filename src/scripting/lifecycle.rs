@@ -32,6 +32,8 @@ use super::{
 #[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
+mod build_tests;
+#[cfg(test)]
 mod managed_tests;
 #[cfg(test)]
 mod node_tests;
@@ -83,6 +85,11 @@ pub(super) struct ResourceLifecycle {
 enum StartOutcome {
     Started,
     Deferred,
+}
+
+enum StartAttempt {
+    New,
+    BuildCompleted,
 }
 
 impl ScriptRuntime {
@@ -357,7 +364,10 @@ impl ScriptRuntime {
                 Ok(BuildState::Pending) => {}
                 Ok(BuildState::Ready) => {
                     self.lifecycle.pending_builds.borrow_mut().remove(&name);
-                    if let Err(error) = self.lifecycle.start_one(&name, 0) {
+                    if let Err(error) =
+                        self.lifecycle
+                            .start_attempt(&name, 0, StartAttempt::BuildCompleted)
+                    {
                         crate::console::error!("Couldn't start resource {name}: {error:#}");
                     }
                 }
@@ -671,6 +681,15 @@ impl ResourceLifecycle {
     }
 
     fn start_one(&self, requested: &str, depth: usize) -> Result<StartOutcome> {
+        self.start_attempt(requested, depth, StartAttempt::New)
+    }
+
+    fn start_attempt(
+        &self,
+        requested: &str,
+        depth: usize,
+        attempt: StartAttempt,
+    ) -> Result<StartOutcome> {
         ensure!(
             depth < MAX_DEPENDENCY_DEPTH,
             "resource dependency depth exceeds {MAX_DEPENDENCY_DEPTH}"
@@ -688,7 +707,7 @@ impl ResourceLifecycle {
 
         self.dependencies.borrow_mut().remove_pending(&name);
         resource.status.set(ResourceState::Starting)?;
-        let result = self.prepare_start(&name, &resource, depth);
+        let result = self.prepare_start(&name, &resource, depth, attempt);
         if !matches!(result, Ok(StartOutcome::Started)) {
             resource.status.own_lua_state.borrow_mut().take();
             resource.status.set(ResourceState::Stopped)?;
@@ -706,6 +725,7 @@ impl ResourceLifecycle {
         name: &str,
         resource: &super::ScriptResource,
         depth: usize,
+        attempt: StartAttempt,
     ) -> Result<StartOutcome> {
         let marked = super::protected_resource(&resource.definition)?;
         let service = crate::config::StartupState::read(&self.state)
@@ -777,10 +797,12 @@ impl ResourceLifecycle {
         );
         let errors = admission.manifest_errors(name, metadata);
         ensure!(errors.is_empty(), "{}", errors.join("\n"));
-        if matches!(
-            self.registry.references.build_tasks().poll(name)?,
-            BuildState::Pending
-        ) {
+        if matches!(attempt, StartAttempt::New)
+            && matches!(
+                self.registry.references.build_tasks().poll(name)?,
+                BuildState::Pending
+            )
+        {
             self.pending_builds.borrow_mut().insert(name.to_owned());
             return Ok(StartOutcome::Deferred);
         }
