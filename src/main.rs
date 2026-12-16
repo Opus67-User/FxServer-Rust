@@ -125,5 +125,7 @@ fn start_trace() {
 
 #[tokio::main]
 async fn run(config: ServerConfig, citizen: Option<std::path::PathBuf>) -> Result<()> {
-    server::run(config, citizen.as_deref()).await
+    let result = server::run(config, citizen.as_deref()).await;
+    structured_trace::shutdown();
+    result
 }
