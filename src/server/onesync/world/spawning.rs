@@ -7,6 +7,16 @@ use super::{
     WorldEvent,
 };
 
+fn nearest_player(
+    players: impl Iterator<Item = u16>,
+    mut distance: impl FnMut(u16) -> f32,
+) -> Option<u16> {
+    players
+        .map(|id| (id, distance(id)))
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(id, _)| id)
+}
+
 impl ScriptWorld {
     pub(crate) fn reserve_vehicle(&self, position: [f32; 3]) -> Option<(u32, i32, u16)> {
         let (token, handle, target) = self.reserve_near(CreationKind::Vehicle, position)?;
@@ -23,15 +33,12 @@ impl ScriptWorld {
         [x, y, z]: [f32; 3],
     ) -> Option<(u32, i32, Option<u16>)> {
         self.reserve_creation(kind, |world| {
-            world.players.keys().copied().min_by(|first, second| {
-                let distance = |id| {
-                    world
-                        .player_focus_position(id)
-                        .map_or(f32::INFINITY, |[a, b, c]| {
-                            (x - a).powi(2) + (y - b).powi(2) + (z - c).powi(2)
-                        })
-                };
-                distance(*first).total_cmp(&distance(*second))
+            nearest_player(world.players.keys().copied(), |id| {
+                world
+                    .player_focus_position(id)
+                    .map_or(f32::INFINITY, |[a, b, c]| {
+                        (x - a).powi(2) + (y - b).powi(2) + (z - c).powi(2)
+                    })
             })
         })
     }
@@ -201,3 +208,6 @@ impl ScriptWorld {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod reserve_near_tests;
