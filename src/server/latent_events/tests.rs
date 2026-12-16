@@ -376,3 +376,50 @@ fn sends_at_the_requested_rate_and_retries_only_the_unacknowledged_fragment() {
     });
     assert!(peer.sending.is_empty());
 }
+
+#[test]
+fn v2_drains_seventeen_transfers_in_two_rounds() {
+    let mut peer = LatentPeer::default();
+    let start = Instant::now();
+    let size = Version::V2.fragment_size();
+    for id in 1..=17 {
+        peer.enqueue(
+            id,
+            outgoing_payload(b"x", &vec![id as u8; size]),
+            10_000_000,
+            start,
+        );
+    }
+    let mut seen = Vec::new();
+    for step in 1..=34 {
+        let now = start + Duration::from_millis(step * 5);
+        if !peer.prepare_tick(now, true) {
+            break;
+        }
+        let mut budget = 1;
+        let mut sent = None;
+        peer.send_due(now, Duration::from_millis(5), &mut budget, |packet| {
+            let (h, data) = Header::read(Version::V2, &packet.data()[4..]).unwrap();
+            assert_eq!(h.count, 2);
+            assert_eq!(data.last(), Some(&(h.key.id as u8)));
+            seen.push((h.index, h.key.id));
+            sent = Some(h);
+        });
+        assert_eq!(budget, 0);
+        assert!(peer.acknowledge(sent.unwrap(), now));
+    }
+    assert!(!peer.prepare_tick(start + Duration::from_millis(175), true));
+    let expected = (0..2).flat_map(|i| (1..=17).map(move |id| (i, id)));
+    assert_eq!(seen, expected.collect::<Vec<_>>());
+}
+
+#[test]
+fn v2_keeps_the_pending_byte_limit() {
+    let mut peer = LatentPeer::default();
+    let now = Instant::now();
+    let large = outgoing_payload(&[b'x'; MAX_EVENT_NAME], &vec![1; MAX_LATENT_EVENT_PAYLOAD]);
+    peer.enqueue(1, large.clone(), 0, now);
+    peer.enqueue(2, large, 0, now);
+    peer.enqueue(3, outgoing_payload(b"x", &[1]), 0, now);
+    assert_eq!(peer.sending.len(), 2);
+}

@@ -13,7 +13,7 @@ use crate::{config::StartupState, hash::rage_hash};
 use super::script_events::{MAX_EVENT_NAME, MAX_LATENT_EVENT_PAYLOAD};
 
 const MAX_EVENT_BYTES: usize = 2 + MAX_EVENT_NAME + 1 + MAX_LATENT_EVENT_PAYLOAD;
-const MAX_OUTGOING: usize = 16;
+const MAX_OUTGOING: usize = 17;
 const MAX_PENDING_BYTES: usize = 2 * MAX_EVENT_BYTES;
 const MAX_COMPLETED: usize = 8192;
 const DEFAULT_BPS: u32 = 25_000;
