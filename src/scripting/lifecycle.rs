@@ -1064,3 +1064,80 @@ impl ResourceLifecycle {
             .set(self.budget_epoch.get().wrapping_add(1));
     }
 }
+
+#[test]
+fn failed_cycle_leaves_new_dependant_running_alongside_existing_dependency() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for (name, declarations) in [
+        ("watch", ""),
+        ("a", "dependencies {'b', '/server:38782'}"),
+        ("b", "dependencies {'watch', 'a'}"),
+    ] {
+        let resource = root.join(name);
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            format!(
+                "fx_version 'cerulean'\ngame 'gta5'\n{declarations}\nserver_script 'probe.lua'"
+            ),
+        )?;
+        std::fs::write(
+            resource.join("probe.lua"),
+            r#"
+            observed = {}
+            function snapshot(event, name)
+                observed[#observed + 1] = table.concat({
+                    event, name, GetResourceState('a'), GetResourceState('b'), GetResourceState('watch')
+                }, ':')
+            end
+            for _, event in ipairs({'onResourceStarting', 'onResourceStart', 'onResourceStop'}) do
+                AddEventHandler(event, function(name) snapshot(event, name) end)
+            end
+            "#,
+        )?;
+    }
+    let runtime =
+        ScriptRuntime::start(&ResourceCatalog::discover(root)?, &ServerConfig::default())?;
+    let lifecycle = &runtime.lifecycle;
+    lifecycle.start_one("watch", 0)?;
+    let watch = Rc::clone(&lifecycle.resources.borrow()[0]);
+    watch.test_lua().load("observed = {}").exec()?;
+    let error = lifecycle
+        .start_one("a", 0)
+        .err()
+        .context("unexpected cycle start")?;
+    assert_eq!(
+        error.to_string(),
+        "Resource 'a' can't run:\n  1. server needs to be 38782 or higher"
+    );
+    let resources = lifecycle.resources.borrow();
+    assert_eq!(resources.len(), 2);
+    assert!(Rc::ptr_eq(&watch, &resources[0]));
+    assert_eq!(resources[1].name, "b");
+    for (resource, expected) in [
+        (
+            &watch,
+            concat!(
+                "onResourceStarting:a:starting:stopped:started,",
+                "onResourceStarting:b:starting:starting:started,",
+                "onResourceStart:b:starting:starting:started,",
+                "after:watch:stopped:started:started"
+            ),
+        ),
+        (
+            &resources[1],
+            concat!(
+                "onResourceStart:b:starting:starting:started,",
+                "after:b:stopped:started:started"
+            ),
+        ),
+    ] {
+        let trace = resource
+            .test_lua()
+            .load("snapshot('after', GetCurrentResourceName()); return table.concat(observed, ',')")
+            .eval::<String>()?;
+        assert_eq!(trace, expected);
+    }
+    Ok(())
+}
