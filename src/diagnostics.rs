@@ -21,8 +21,12 @@ pub(crate) fn report(reason: &str, line: Option<u32>) {
     let Some(directory) = std::env::var_os("FXSERVER_CRASH_DIR") else {
         return;
     };
-    if !REPORTED.swap(true, Ordering::Relaxed) {
-        let _ = write_report(Path::new(&directory), reason, line);
+    report_once(|| write_report(Path::new(&directory), reason, line));
+}
+
+fn report_once(write: impl FnOnce() -> std::io::Result<()>) {
+    if !REPORTED.swap(true, Ordering::Relaxed) && write().is_err() {
+        REPORTED.store(false, Ordering::Relaxed);
     }
 }
 
@@ -41,6 +45,9 @@ fn write_report(directory: &Path, reason: &str, line: Option<u32>) -> std::io::R
     file.keep()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod retry_tests;
 
 #[cfg(test)]
 mod tests {
