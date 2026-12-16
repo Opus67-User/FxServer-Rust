@@ -64,7 +64,12 @@ struct Activity {
 #[derive(Clone)]
 enum Label {
     Sync,
-    Resource { resource: String, callback: String },
+    Resource {
+        resource: String,
+        callback: String,
+    },
+    #[cfg(test)]
+    Tick(Arc<str>),
 }
 
 thread_local! {
@@ -227,6 +232,11 @@ fn lock(lanes: &Mutex<Lanes>) -> MutexGuard<'_, Lanes> {
 
 fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: bool) {
     let (loop_name, context) = match label {
+        #[cfg(test)]
+        Some(Label::Tick(resource)) => (
+            default_loop,
+            format!("resource {resource:?}, callback \"tick\""),
+        ),
         Some(Label::Sync) => ("svSync", "OneSync replication".to_owned()),
         Some(Label::Resource { resource, callback }) => (
             default_loop,
@@ -262,6 +272,51 @@ mod tests {
     use std::{env, process::Command};
 
     use super::*;
+
+    #[test]
+    fn stalled_tick_restores_outer_resource_after_nested_callback() -> Result<()> {
+        const CHILD: &str = "FXSERVER_RUST_WATCHDOG_TICK_CHILD";
+        const TEST: &str =
+            "watchdog::tests::stalled_tick_restores_outer_resource_after_nested_callback";
+        if let Ok(mode) = env::var(CHILD) {
+            let monitor = Monitor::start(WatchdogSettings {
+                warn_after_ms: 20,
+                shutdown_after_ms: 200,
+            })?;
+            let name: Arc<str> = "outer\n\"é".into();
+            monitor.run(Lane::Main, || {
+                let _tick = if mode == "shared" {
+                    label(|| Label::Tick(Arc::clone(&name)))
+                } else {
+                    resource(&name, || "tick".into())
+                }
+                .unwrap();
+                drop(resource("inner", || "event:test".into()).unwrap());
+                check_in();
+                thread::sleep(Duration::from_secs(5));
+            });
+            anyhow::bail!("watchdog did not terminate the test process");
+        }
+        for mode in ["owned", "shared"] {
+            let output = Command::new(env::current_exe()?)
+                .args(["--exact", TEST])
+                .env(CHILD, mode)
+                .output()?;
+            let stderr = String::from_utf8(output.stderr)?;
+            assert_eq!(output.status.code(), Some(EXIT_STALLED), "{stderr}");
+            let mut lines = stderr.lines();
+            for action in ["warning", "terminating process"] {
+                let line = lines.next().unwrap();
+                let elapsed = line
+                    .strip_prefix(&format!("Watchdog {action}: svMain stalled for "))
+                    .and_then(|s| s.strip_suffix(r#" ms (resource "outer\n\"é", callback "tick")"#))
+                    .unwrap_or_else(|| panic!("{stderr}"));
+                assert!(elapsed.parse::<u128>()? >= 20);
+            }
+            assert_eq!(lines.next(), None);
+        }
+        Ok(())
+    }
 
     #[test]
     fn reports_network_and_sync_watchdog_diagnostics() -> Result<()> {
