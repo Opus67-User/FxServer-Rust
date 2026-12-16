@@ -1013,26 +1013,61 @@ fn setup_status(text: &str) {
     println!("  FXSERVER  /  {text}");
 }
 
-fn dashboard_base(root: &Path, runtime: &Path) -> Result<()> {
+fn dashboard_base(
+    root: &Path,
+    runtime: &Path,
+    host_hash: &str,
+    unpack: impl FnOnce(&Path) -> Result<()> + Send,
+    dependencies: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let validate = || -> Result<()> {
+        ensure!(
+            runtime.is_dir() && runtime.canonicalize()? == root.canonicalize()?.join("txRuntime"),
+            "Invalid txRuntime directory"
+        );
+        ensure!(
+            digest(&runtime.join("txAdmin.exe"), "txAdmin host")? == host_hash,
+            "Unexpected txAdmin host executable"
+        );
+        Ok(())
+    };
     if runtime.try_exists()? {
-        return runtime_dependencies(root);
+        validate()?;
+        dependencies()?;
+    } else {
+        parallel_setup(
+            "Dashboard",
+            || {
+                let stage = tempfile::tempdir_in(root)?;
+                unpack(stage.path())?;
+                fs::rename(
+                    stage.path().join("FXServer.exe"),
+                    stage.path().join("txAdmin.exe"),
+                )?;
+                fs::rename(stage.path(), runtime)?;
+                Ok(())
+            },
+            dependencies,
+        )?;
     }
+    validate()
+}
+
+fn parallel_setup(
+    name: &str,
+    worker: impl FnOnce() -> Result<()> + Send,
+    foreground: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     std::thread::scope(|scope| {
-        let archive = scope.spawn(|| -> Result<()> {
-            let stage = tempfile::tempdir_in(root)?;
-            unpack_runtime(stage.path())?;
-            fs::rename(
-                stage.path().join("FXServer.exe"),
-                stage.path().join("txAdmin.exe"),
-            )?;
-            fs::rename(stage.path(), runtime)?;
-            Ok(())
-        });
-        let installed = runtime_dependencies(root);
-        archive
+        let handle = scope.spawn(worker);
+        let foreground = foreground();
+        let background = handle
             .join()
-            .map_err(|_| anyhow::anyhow!("Dashboard installer stopped"))??;
-        installed
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("{name} installer stopped")));
+        match (background, foreground) {
+            (Err(first), Err(second)) => anyhow::bail!("{first:#}\n{second:#}"),
+            (first, second) => first.and(second),
+        }
     })
 }
 
@@ -1104,15 +1139,9 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
     let started = Instant::now();
     setup_status("FXSERVER-RUST  |  txAdmin setup");
     let runtime = root.join("txRuntime");
-    dashboard_base(root, &runtime)?;
-    ensure!(
-        runtime.canonicalize()? == root.canonicalize()?.join("txRuntime"),
-        "Invalid txRuntime directory"
-    );
-    ensure!(
-        digest(&runtime.join("txAdmin.exe"), "txAdmin host")? == HOST_HASH,
-        "Unexpected txAdmin host executable"
-    );
+    dashboard_base(root, &runtime, HOST_HASH, unpack_runtime, || {
+        runtime_dependencies(root)
+    })?;
     phase("Dashboard resources", || dashboard_resources(&runtime))?;
     phase("Game host", || {
         install_host(binary, &runtime, "FXServer.exe")
@@ -1135,13 +1164,18 @@ pub(crate) fn dashboard(root: &Path, binary: impl Host, port: u16, use_cfx: bool
 }
 
 fn runtime_dependencies(root: &Path) -> Result<()> {
-    std::thread::scope(|scope| {
-        let dict = scope.spawn(|| phase("OneSync dictionary", || dictionary(root)));
-        let node = phase("Node.js runtime", || node_runtime(root));
-        dict.join()
-            .map_err(|_| anyhow::anyhow!("Dictionary installer stopped"))??;
-        node
-    })
+    install_dependencies(|| dictionary(root), || node_runtime(root))
+}
+
+fn install_dependencies(
+    dictionary: impl FnOnce() -> Result<()> + Send,
+    node: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    parallel_setup(
+        "Dictionary",
+        || phase("OneSync dictionary", dictionary),
+        || phase("Node.js runtime", node),
+    )
 }
 
 pub(crate) fn base(root: &Path) -> Result<()> {
@@ -1159,6 +1193,120 @@ pub(crate) fn base(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_setup_checks_existing_runtime_before_repairing_node() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let runtime = root.join("txRuntime");
+        let host = runtime.join("txAdmin.exe");
+        let node = root.join("node.exe");
+        let requests = std::cell::Cell::new(0);
+        let setup = || {
+            dashboard_base(
+                root,
+                &runtime,
+                &hex(&Sha256::digest(b"host")),
+                |_| panic!("unexpected runtime download"),
+                || {
+                    install_node(root, None, 4, &hex(&Sha256::digest(b"node")), |path| {
+                        requests.set(requests.get() + 1);
+                        fs::write(path, b"node")?;
+                        Ok(())
+                    })
+                },
+            )
+        };
+        fs::create_dir(&runtime)?;
+        fs::write(&host, b"wrong")?;
+        assert!(
+            setup()
+                .unwrap_err()
+                .to_string()
+                .contains("Unexpected txAdmin host")
+        );
+        assert_eq!(requests.get(), 0);
+        assert!(!node.exists());
+        fs::remove_dir_all(&runtime)?;
+        fs::write(&runtime, b"file")?;
+        assert!(
+            setup()
+                .unwrap_err()
+                .to_string()
+                .contains("Invalid txRuntime")
+        );
+        assert_eq!(requests.get(), 0);
+        assert!(!node.exists());
+        fs::remove_file(&runtime)?;
+        fs::create_dir(&runtime)?;
+        fs::write(&host, b"host")?;
+        setup()?;
+        setup()?;
+        assert_eq!(requests.get(), 1);
+        assert_eq!(fs::read(node)?, b"node");
+        Ok(())
+    }
+
+    #[test]
+    fn dashboard_setup_reports_all_failed_transfers_and_retries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let runtime = root.join("txRuntime");
+        let fail = |name| -> Result<()> {
+            let (url, worker) =
+                interrupted_server(vec!["403 Forbidden\r\nContent-Length: 0\r\n\r\n"])?;
+            let file = tempfile::NamedTempFile::new()?;
+            let result = transfer(&url, file.path(), name);
+            worker.join().unwrap()?;
+            result
+        };
+        let setup = |archive: bool, dict: bool, node: bool| {
+            dashboard_base(
+                root,
+                &runtime,
+                &hex(&Sha256::digest(b"host")),
+                |stage| {
+                    if archive {
+                        return fail("Cfx runtime");
+                    }
+                    fs::write(stage.join("FXServer.exe"), b"host")?;
+                    Ok(())
+                },
+                || {
+                    install_dependencies(
+                        || {
+                            if dict {
+                                fail("OneSync dictionary")
+                            } else {
+                                Ok(())
+                            }
+                        },
+                        || if node { fail("Node.js") } else { Ok(()) },
+                    )
+                },
+            )
+        };
+        for (archive, dict, node) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let error = setup(archive, dict, node).unwrap_err();
+            let text = format!("{error:#}");
+            for (name, failed) in [
+                ("Cfx runtime", archive),
+                ("OneSync dictionary", dict),
+                ("Node.js", node),
+            ] {
+                assert_eq!(text.matches(name).count(), usize::from(failed), "{text}");
+            }
+            assert!(!text.contains("private-test-marker") && !text.contains("http://"));
+        }
+        setup(false, false, false)?;
+        assert_eq!(fs::read(runtime.join("txAdmin.exe"))?, b"host");
+        Ok(())
+    }
 
     #[test]
     fn monitor_upgrade_reuses_only_an_identical_backup() -> Result<()> {
