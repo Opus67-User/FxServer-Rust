@@ -30,7 +30,7 @@ messages in English. Keep the README focused on setup, current capabilities,
 and verified benchmark results. Keep detailed evidence in `docs/` so later
 agents can reproduce it.
 
-Take requested changes through verification, commit, and push on `dev`.
+The main chat takes requested changes through verification, commit, and push on `dev`.
 Resolve routine test failures and Git conflicts within scope.
 For a handoff, record the branch and commit, the checks that actually passed,
 and any known differences or work still open.
@@ -141,9 +141,22 @@ Compare `dev` with `origin/dev` and `origin/main`. Fast-forward where possible.
 Merge divergent published history into `dev` and verify the combined result.
 Never rewrite published history without explicit approval.
 
-When work is delegated, coordinate file ownership on `dev` and have one
-integrator review, verify, commit and push the combined changes. Use the
-configured Git identity and keep commits scoped to verified changes.
+When the user requests subagents, open separate Codex chats in this project
+for the assignments. The main chat coordinates non-overlapping file ownership
+on `dev`, records the starting commit and reserves shared files for integration.
+Serialize work that touches the same files. Do not delegate recursively.
+
+Each worker chat runs focused checks and makes a local commit on `dev` for
+its own verified changes. Use explicit paths with `git commit --only -- <paths>`.
+Preserve other chats' staged and unstaged work. Never stage the whole tree,
+reset, stash, switch branches, merge or push from a worker chat. Report the
+commit ID, changed files, checks and remaining gaps. If there is no justified
+change, report the finding without making an empty commit.
+
+Only the main chat reconciles remote history, reviews every worker commit,
+resolves integration issues, runs the standard checks on the combined tree,
+updates shared documentation and pushes the reviewed result to `dev`.
+Verify the remote commit after pushing. Use the configured Git identity.
 
 Never update remote `main` without the user's explicit permission for that
 specific push or merge. Check the approved scope before publishing, verify
