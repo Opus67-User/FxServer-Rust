@@ -51,7 +51,15 @@ struct PendingStep {
 
 impl BuildTasks {
     pub(in crate::scripting) fn poll(&self, target: &str) -> Result<BuildState> {
-        let current = self.jobs.borrow_mut().remove(target);
+        let current = {
+            let mut jobs = self.jobs.borrow_mut();
+            if let Some(pending) = jobs.get(target).and_then(|job| job.pending.as_ref())
+                && pending.done.borrow().is_none()
+            {
+                return Ok(BuildState::Pending);
+            }
+            jobs.remove(target)
+        };
         let mut job = match current {
             Some(job) => job,
             None => self.prepare(target),
@@ -224,4 +232,94 @@ pub(super) fn register(
         .call((&raw, string_argument(lua)?, get_reference))?;
     globals.raw_set("RegisterResourceBuildTaskFactory", named)?;
     Ok(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn resumed_build_can_cancel_another_waiting_target() -> Result<()> {
+        let references = Rc::new(References::default());
+        let lua = crate::scripting::new_vm()?;
+        let globals = lua.globals();
+        globals.raw_set("GetInstanceId", lua.create_function(|_, ()| Ok(1))?)?;
+        let helpers = super::super::references::register(
+            &lua,
+            &globals,
+            "provider",
+            &[],
+            Weak::new(),
+            &references,
+        )?;
+        register(&lua, &globals, "provider", &references, &helpers[0].1)?;
+        let registry = Rc::clone(&references);
+        globals.raw_set(
+            "CancelOther",
+            lua.create_function(move |_, ()| {
+                registry.build_tasks().stop("other");
+                Ok(())
+            })?,
+        )?;
+        lua.load(
+            r#"
+            RegisterResourceBuildTaskFactory("a", function()
+                return {
+                    shouldBuild = function() return true end,
+                    build = function(name, finish)
+                        if name == "target" then ResumeTarget = finish end
+                    end
+                }
+            end)
+            RegisterResourceBuildTaskFactory("b", function()
+                return {
+                    shouldBuild = function() return true end,
+                    build = function(name, finish)
+                        CancelOther()
+                        finish(true)
+                    end
+                }
+            end)
+        "#,
+        )
+        .exec()?;
+        let tasks = references.build_tasks();
+        for _ in 0..3 {
+            for name in ["other", "target"] {
+                assert!(matches!(tasks.poll(name)?, BuildState::Pending));
+            }
+        }
+        lua.load("ResumeTarget(true)").exec()?;
+        assert!(matches!(tasks.poll("target")?, BuildState::Ready));
+        assert!(tasks.jobs.borrow().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "release polling benchmark"]
+    fn measure_delayed_build_tasks() {
+        let tasks = BuildTasks::default();
+        let names: Vec<_> = (0..4096).map(|id| format!("resource_{id:04}")).collect();
+        for name in &names {
+            tasks.jobs.borrow_mut().insert(
+                name.clone(),
+                Job {
+                    pending: Some(PendingStep {
+                        owner: Rc::from("provider"),
+                        done: Rc::default(),
+                    }),
+                    ..Job::default()
+                },
+            );
+        }
+        let start = Instant::now();
+        for _ in 0..1024 {
+            for name in &names {
+                assert!(matches!(tasks.poll(name), Ok(BuildState::Pending)));
+            }
+        }
+        println!("time per sweep {:?}", start.elapsed() / 1024);
+        assert_eq!(tasks.jobs.borrow().len(), names.len());
+    }
 }
