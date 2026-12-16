@@ -5,6 +5,9 @@ use serde::{Deserialize, de::IgnoredAny};
 
 use super::arguments::scalar_argument;
 
+#[cfg(test)]
+mod tests;
+
 const MAX_SHAPES: usize = 1 << 16;
 const MAX_POINTS: usize = 1 << 20;
 const MAX_EVENTS_PER_SAMPLE: usize = 4096;
@@ -129,6 +132,7 @@ pub(in crate::scripting) struct Shapes {
     free: Vec<usize>,
     point_count: usize,
     next_generation: u64,
+    next_sample_slot: usize,
 }
 
 impl Shapes {
@@ -199,8 +203,12 @@ impl Shapes {
     ) -> Vec<(i32, i32, u64, bool)> {
         samples.sort_unstable_by(|a, b| a.2[0].total_cmp(&b.2[0]));
         let mut events = Vec::new();
-        for (id, slot) in self.slots.iter_mut().enumerate() {
-            let Some(shape) = slot else { continue };
+        let first_slot = std::mem::take(&mut self.next_sample_slot);
+        let slot_count = self.slots.len();
+        for id in (first_slot..slot_count).chain(0..first_slot) {
+            let Some(shape) = &mut self.slots[id] else {
+                continue;
+            };
             let first = samples.partition_point(|sample| sample.2[0] < shape.x_bounds[0]);
             let end = samples.partition_point(|sample| sample.2[0] <= shape.x_bounds[1]);
             let inside: BTreeSet<_> = samples[first..end]
@@ -226,6 +234,7 @@ impl Shapes {
                     }),
             );
             if events.len() == MAX_EVENTS_PER_SAMPLE {
+                self.next_sample_slot = (id + 1) % slot_count;
                 for &(entity, _, _, entered) in &events[start..] {
                     if entered {
                         shape.inside.insert(entity);
