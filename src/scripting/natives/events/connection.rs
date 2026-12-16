@@ -211,11 +211,10 @@ pub(super) fn arguments(
             } else {
                 Ok(())
             };
-            connection
-                .resources
-                .entry(Rc::clone(&owner))
-                .or_default()
-                .result = Some(result);
+            let deferral = connection.resources.entry(Rc::clone(&owner)).or_default();
+            if result.is_err() || !matches!(deferral.result, Some(Err(_))) {
+                deferral.result = Some(result);
+            }
             connection.publish();
             Ok(())
         })?,
@@ -261,4 +260,55 @@ pub(super) fn arguments(
     )?;
     args.raw_set(3, deferrals)?;
     Ok(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_done_preserves_rejection_with_another_resource_pending() -> mlua::Result<()> {
+        for denied in [true, false] {
+            let (notices, mut receiver) = mpsc::channel(4);
+            let connection = Connection::new(ConnectionRequest {
+                source: 65536,
+                name: "Probe".into(),
+                finish: notices.clone().try_reserve_owned().unwrap(),
+                notices,
+            });
+            let hold_vm = Lua::new();
+            let check_vm = Lua::new();
+            let hold =
+                arguments(&hold_vm, &Rc::from("hold"), "Probe", &connection)?.get::<Table>(3)?;
+            let check =
+                arguments(&check_vm, &Rc::from("check"), "Probe", &connection)?.get::<Table>(3)?;
+            hold.get::<Function>("defer")?.call::<()>(())?;
+            check.get::<Function>("defer")?.call::<()>(())?;
+            let done = check.get::<Function>("done")?;
+            if denied {
+                done.call::<()>("denied")?;
+            } else {
+                done.call::<()>(())?;
+            }
+            done.call::<()>(())?;
+            connection.borrow_mut().dispatched(true);
+            if !denied {
+                assert!(
+                    matches!(receiver.try_recv(), Ok(ConnectionNotice::Frame(frame))
+                    if frame["message"] == "hold: Deferring connection...\n")
+                );
+            }
+            hold.get::<Function>("done")?.call::<()>(())?;
+            let ConnectionNotice::Finished(result) = receiver.try_recv().unwrap() else {
+                panic!("expected final admission decision");
+            };
+            if denied {
+                assert_eq!(result.unwrap_err(), "denied");
+            } else {
+                assert!(result.unwrap().is_empty());
+            }
+            assert!(receiver.try_recv().is_err());
+        }
+        Ok(())
+    }
 }
