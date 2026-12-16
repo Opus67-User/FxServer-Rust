@@ -436,6 +436,73 @@ mod tests {
     }
 
     #[test]
+    fn tracks_deletion_delivery_under_continuous_full_batches() {
+        let mut bags = Bags::default();
+        let id = BagId::Global;
+        let mut recipients = [SentBags::default(), SentBags::default()];
+        for key in 1..=33 {
+            assert!(bags.set(id, &[key], &[1], true));
+        }
+        for sent in &mut recipients {
+            for expected in [32, 1] {
+                let batch = bags.updates(sent, u64::MAX, |_| true);
+                assert_eq!(batch.len(), expected);
+                for update in batch {
+                    update.mark_sent(sent);
+                }
+            }
+            assert_eq!(sent.known[&id].len(), 33);
+        }
+        assert!(bags.set(id, &[33], &[0xc0], true));
+        let mut delivered = [None; 2];
+        for round in 1..=65 {
+            if round <= 64 {
+                for key in 1..=32 {
+                    assert!(bags.set(id, &[key], &[round + 1], true));
+                }
+            }
+            for index in 0..recipients.len() {
+                let sent = &mut recipients[index];
+                let batch = bags.updates(sent, u64::MAX, |_| true);
+                if round <= 64 {
+                    assert_eq!(batch.len(), 32);
+                }
+                for update in batch {
+                    if update.deleted {
+                        assert_eq!(update.key, [33]);
+                        assert_eq!(update.payload.last(), Some(&0xc0));
+                        assert!(delivered[index].replace(round).is_none());
+                    } else {
+                        assert_eq!(update.payload.last(), Some(&(round.min(64) + 1)));
+                    }
+                    update.mark_sent(sent);
+                }
+                assert_eq!(
+                    sent.known[&id].contains_key(&[33][..]),
+                    delivered[index].is_none()
+                );
+                bags.reap_deletions(recipients.iter());
+                assert_eq!(bags.deletions.len(), usize::from(delivered.contains(&None)));
+            }
+            if round == 64 {
+                println!(
+                    "after 64 rounds: delivered={delivered:?} pending={}",
+                    bags.deletions.len()
+                );
+            }
+        }
+        println!(
+            "after drain: delivered={delivered:?} pending={}",
+            bags.deletions.len()
+        );
+        assert!(!delivered.contains(&None));
+        assert_eq!(bags.keys, 32);
+        for sent in &mut recipients {
+            assert!(bags.updates(sent, u64::MAX, |_| true).is_empty());
+        }
+    }
+
+    #[test]
     fn reclaims_replicated_deletions_after_the_last_recipient_is_updated() {
         let mut bags = Bags::default();
         let mut first = SentBags::default();
