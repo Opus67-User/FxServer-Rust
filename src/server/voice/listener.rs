@@ -445,6 +445,11 @@ async fn connected(
                         let pong = encode(PING, Ping { timestamp: ping.timestamp, good: Some(lease.received_udp()) });
                         timeout(IO_TIMEOUT, send(&mut writer, &pong)).await??;
                     }
+                    PERMISSION_QUERY => {
+                        let query = PermissionQuery::decode(body.as_slice())?;
+                        let response = query.reply(false);
+                        timeout(IO_TIMEOUT, send(&mut writer, &response)).await??;
+                    }
                     VOICE_TARGET => lease.voice_target(VoiceTarget::decode(body.as_slice())?),
                     USER_STATE => lease.update(UserState::decode(body.as_slice())?),
                     CHANNEL_STATE => lease.temporary_channel(ChannelState::decode(body.as_slice())?),

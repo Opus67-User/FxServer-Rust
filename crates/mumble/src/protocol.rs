@@ -15,6 +15,7 @@ pub const USER_REMOVE: u16 = 8;
 pub const USER_STATE: u16 = 9;
 pub const CRYPT_SETUP: u16 = 15;
 pub const VOICE_TARGET: u16 = 19;
+pub const PERMISSION_QUERY: u16 = 20;
 pub const CODEC_VERSION: u16 = 21;
 
 const HEADER_SIZE: usize = 6;
@@ -283,4 +284,44 @@ pub struct CodecVersion {
     pub prefer_alpha: bool,
     #[prost(bool, optional, tag = "4")]
     pub opus: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct PermissionQuery {
+    #[prost(uint32, optional, tag = "1")]
+    pub channel_id: Option<u32>,
+    #[prost(uint32, optional, tag = "2")]
+    pub permissions: Option<u32>,
+    #[prost(bool, optional, tag = "3")]
+    pub flush: Option<bool>,
+}
+
+impl PermissionQuery {
+    pub fn reply(mut self, is_admin: bool) -> Packet {
+        let regular = 0x0d0e;
+        let extra = if is_admin { 0x0003_0030 } else { 0 };
+        self.permissions = Some(regular | extra);
+        encode(PERMISSION_QUERY, self)
+    }
+}
+
+#[test]
+fn permission_query_wire() {
+    for (admin, bits) in [(false, 3342), (true, 199998)] {
+        for input in [
+            &[][..],
+            &[8, 0, 24, 0],
+            &[8, 42, 16, 0, 24, 1],
+            &[8, 42, 16, 255, 255, 255, 255, 15],
+        ] {
+            let query = PermissionQuery::decode(input).unwrap();
+            let packet = query.clone().reply(admin);
+            assert_eq!(&packet[..2], &[0, 20]);
+            assert_eq!(&packet[2..6], &((packet.len() - 6) as u32).to_be_bytes());
+            let response = PermissionQuery::decode(&packet[6..]).unwrap();
+            assert_eq!(response.channel_id, query.channel_id);
+            assert_eq!(response.flush, query.flush);
+            assert_eq!(response.permissions, Some(bits));
+        }
+    }
 }
