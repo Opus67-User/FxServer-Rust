@@ -10,9 +10,21 @@ use crate::scripting::natives::references::{References, RetainedReference};
 
 const RECORD_LIMIT: usize = 1500;
 const BYTE_LIMIT: usize = 1024 * 1024;
+
+struct Record {
+    data: Box<[u8]>,
+    start: usize,
+}
+
+impl Record {
+    fn remaining(&self) -> &[u8] {
+        &self.data[self.start..]
+    }
+}
+
 #[derive(Default)]
 pub(in crate::scripting) struct ConsoleOutput {
-    records: RefCell<VecDeque<Vec<u8>>>,
+    records: RefCell<VecDeque<Record>>,
     bytes: Cell<usize>,
     listeners: RefCell<BTreeMap<String, Vec<Rc<RetainedReference>>>>,
     delivering: Cell<bool>,
@@ -35,7 +47,7 @@ impl ConsoleOutput {
         let records = self.records.borrow();
         let data = records
             .iter()
-            .flat_map(|record| record.iter().copied())
+            .flat_map(|record| record.remaining().iter().copied())
             .collect::<Vec<_>>();
         lua.create_string(data)
     }
@@ -51,24 +63,32 @@ impl ConsoleOutput {
             let mut records = self.records.borrow_mut();
             let mut bytes = self.bytes.get() + recent.len();
             if records.len() == RECORD_LIMIT {
-                bytes -= records.pop_front().expect("full console buffer").len();
+                bytes -= records
+                    .pop_front()
+                    .expect("full console buffer")
+                    .remaining()
+                    .len();
             }
             while bytes > BYTE_LIMIT {
                 let excess = bytes - BYTE_LIMIT;
                 let oldest = records
                     .front_mut()
                     .expect("console buffer exceeds byte limit");
-                if oldest.len() > excess {
-                    oldest.drain(..excess);
+                if oldest.remaining().len() > excess {
+                    oldest.start += excess;
                     bytes -= excess;
                 } else {
                     bytes -= records
                         .pop_front()
                         .expect("console buffer exceeds byte limit")
+                        .remaining()
                         .len();
                 }
             }
-            records.push_back(recent.to_vec());
+            records.push_back(Record {
+                data: recent.into(),
+                start: 0,
+            });
             self.bytes.set(bytes);
         }
 
@@ -134,5 +154,44 @@ mod tests {
         assert!(bytes[..BYTE_LIMIT - 1].iter().all(|&byte| byte == b'y'));
         assert_eq!(bytes[BYTE_LIMIT - 1], b'\n');
         Ok(())
+    }
+
+    #[test]
+    fn trims_partial_utf8_then_evicts_the_remaining_record() -> mlua::Result<()> {
+        let console = ConsoleOutput::default();
+        let references = Rc::new(References::default());
+        let lua = Lua::new();
+        let mut initial = vec![b'a'; BYTE_LIMIT];
+        initial[1498..1501].copy_from_slice("€".as_bytes());
+        console.record(&references, "test", &initial);
+        let suffix = (0..1499).map(|i| i as u8).collect::<Vec<_>>();
+        for byte in &suffix {
+            console.record(&references, "test", std::slice::from_ref(byte));
+        }
+        let expected = [&initial[1499..], &suffix].concat();
+        assert_eq!(console.buffer(&lua)?.as_bytes().as_ref(), expected);
+        assert_eq!(console.bytes.get(), BYTE_LIMIT);
+        console.record(&references, "test", b"");
+        assert_eq!(console.buffer(&lua)?.as_bytes().as_ref(), suffix);
+        assert_eq!(console.bytes.get(), suffix.len());
+        assert_eq!(console.records.borrow().len(), RECORD_LIMIT);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn measure_console_front_trimming() {
+        let references = Rc::new(References::default());
+        let initial = vec![b'a'; BYTE_LIMIT];
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            let console = ConsoleOutput::default();
+            console.record(&references, "test", &initial);
+            for _ in 1..RECORD_LIMIT {
+                console.record(&references, "test", b"x");
+            }
+            std::hint::black_box(&console);
+        }
+        println!("50 batches {:?}", start.elapsed());
     }
 }
