@@ -368,6 +368,7 @@ fn configure(easy: &mut Easy2<Receiver>, request: Request) -> Result<(), curl::E
         }
     }
     easy.proxy("")?;
+    easy.useragent("FXServer/PerformHttpRequest")?;
     easy.max_connects(1)?;
     easy.progress(true)?;
     easy.connect_timeout(Duration::from_secs(5))?;
@@ -533,6 +534,64 @@ mod tests {
             assert_eq!(response.status, 200);
             assert_eq!(response.body.unwrap(), b"ok");
             assert_eq!(response.headers.contains_key(&b"X-Once"[..]), index == 0);
+        }
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn user_agent_override_is_request_scoped_and_empty_404_returns_lua_string() -> anyhow::Result<()>
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/missing", listener.local_addr()?);
+        let server = std::thread::spawn(move || -> std::io::Result<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut input = BufReader::new(stream);
+            for expected in [
+                "FXServer/PerformHttpRequest",
+                "Probe/14",
+                "FXServer/PerformHttpRequest",
+            ] {
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(input.read_line(&mut head)?, 0);
+                }
+                let agents: Vec<_> = head
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("User-Agent"))
+                    .map(|(_, value)| value.trim())
+                    .collect();
+                assert_eq!(agents, [expected]);
+                input
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")?;
+            }
+            Ok(())
+        });
+        let client = Client::default();
+        let lua = Lua::new();
+        for token in 1..=3 {
+            let mut request = Request::from(JsonRequest::default());
+            request.url = url.clone();
+            if token == 2 {
+                request
+                    .headers
+                    .insert("user-agent".into(), "Probe/14".into());
+            }
+            let response = client.transfer(request, Arc::new(AtomicBool::new(false)));
+            let [
+                _,
+                Value::Integer(404),
+                Value::Nil,
+                Value::Table(_),
+                Value::String(error),
+            ] = response.values(&lua, token)?
+            else {
+                panic!("unexpected Lua values for empty HTTP 404");
+            };
+            assert_eq!(error.as_bytes().as_ref(), b"HTTP 404");
         }
         server.join().unwrap()?;
         Ok(())
