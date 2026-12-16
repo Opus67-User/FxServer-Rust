@@ -525,3 +525,6 @@ impl Sending {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod assembly_tests;
