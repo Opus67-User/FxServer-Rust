@@ -367,9 +367,20 @@ mod tests {
 
     #[test]
     fn menu_preserves_pending_replies_only_for_current_admins() -> mlua::Result<()> {
+        check_menu_replies(false)?;
+        check_menu_replies(true)
+    }
+
+    fn check_menu_replies(reassembly: bool) -> mlua::Result<()> {
         let lua = Lua::new();
+        lua.globals().set("reassembly", reassembly)?;
         lua.load(r#"
             TX_SERVER_MODE, TX_MENU_ENABLED, source = true, true, 7
+            function GetConvarBool(name, fallback)
+                assert(name == 'sv_enableNetEventReassembly' and fallback == true)
+                return reassembly
+            end
+            panel = '<html>' .. string.rep('x', 196608) .. '</html>'
             handlers, calls, ticks = {}, {}, {}
             function RegisterNetEvent(name, fn) handlers[name] = fn end
             AddEventHandler = RegisterNetEvent
@@ -379,9 +390,20 @@ mod tests {
             function GetPlayerName() return 'tester' end
             function SetTimeout(_, fn) table.insert(ticks, fn) end
             replies = {}
-            function TriggerClientEvent(name, ...)
+            local function record(name, ...)
                 calls[name] = {...}
                 if name == 'txcl:webpipe:resp' then table.insert(replies, {...}) end
+            end
+            function TriggerClientEvent(name, ...)
+                if name == 'txcl:webpipe:resp' then
+                    assert(not reassembly or select(3, ...) == 403)
+                end
+                record(name, ...)
+            end
+            function TriggerLatentClientEvent(name, target, rate, ...)
+                assert(reassembly and name == 'txcl:webpipe:resp' and rate == 125000)
+                assert(TX_ADMINS[tostring(target)])
+                record(name, target, ...)
             end
             function TriggerEvent() end
             function __txAdminMenuRequest(id, method, path)
@@ -390,7 +412,7 @@ mod tests {
                     return function() return 200, 'player' end
                 end
                 if path == '/server/server-log?refresh12345678' then
-                    return function() return 200, '<html>panel</html>', true end
+                    return function() return 200, panel, true end
                 end
                 assert(path == '/auth/self')
                 return function() return authStatus or 200, 'fixture' end
@@ -420,7 +442,8 @@ mod tests {
             local reply = 'txcl:webpipe:resp'
             handlers['txsv:webpipe:req'](10, 'GET', '/server/server-log?refresh12345678', {}, '')
             step()
-            assert(calls[reply][4] == '<html>panel</html>')
+            assert(#replies == 1 and calls[reply][1] == 7 and calls[reply][2] == 10)
+            assert(calls[reply][3] == 200 and calls[reply][4] == panel)
             assert(calls[reply][5]['Content-Type'] == 'text/html; charset=utf-8')
             assert(calls[reply][5]['Content-Security-Policy']:find('cfx%-nui%-monitor'))
             calls[reply], replies = nil, {}

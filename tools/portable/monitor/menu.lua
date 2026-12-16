@@ -3,6 +3,7 @@ __txAdminMenuRequest = nil
 TX_ADMINS = {}
 if not TX_SERVER_MODE or not TX_MENU_ENABLED then return end
 
+local useLatentEvents = GetConvarBool('sv_enableNetEventReassembly', true)
 local sessions = {}
 local failed = {}
 local vehicleKinds = {automobile = 1, bike = 2, boat = 3, heli = 4, plane = 5, submarine = 6, trailer = 7, train = 8}
@@ -122,7 +123,11 @@ RegisterNetEvent('txsv:webpipe:req', function(callback, method, path, _, body)
         if html then
             headers['Content-Security-Policy'] = 'frame-ancestors https://monitor/ https://cfx-nui-monitor/ nui://game/'
         end
-        TriggerClientEvent('txcl:webpipe:resp', src, callback, status, data, headers)
+        if useLatentEvents and TX_ADMINS[id] then
+            TriggerLatentClientEvent('txcl:webpipe:resp', src, 125000, callback, status, data, headers)
+        else
+            TriggerClientEvent('txcl:webpipe:resp', src, callback, status, data, headers)
+        end
     end
     local session = sessions[id]
     if not session or not TX_ADMINS[id] then return respond(403, '{}') end
