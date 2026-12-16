@@ -199,28 +199,68 @@ fn native_hash(value: &str) -> Option<u64> {
 }
 
 #[derive(Default)]
-pub(in crate::scripting) struct Dependencies {
+struct DependencyIndex {
     dependants: HashMap<String, BTreeSet<String>>,
-    pending: HashMap<String, BTreeSet<String>>,
+    providers: HashMap<String, BTreeSet<String>>,
+}
+
+impl DependencyIndex {
+    fn record(&mut self, provider: &str, dependant: &str) {
+        if provider != dependant
+            && self
+                .dependants
+                .entry(provider.to_owned())
+                .or_default()
+                .insert(dependant.to_owned())
+        {
+            self.providers
+                .entry(dependant.to_owned())
+                .or_default()
+                .insert(provider.to_owned());
+        }
+    }
+
+    fn take(&mut self, provider: &str) -> Vec<String> {
+        let Some(dependants) = self.dependants.remove(provider) else {
+            return Vec::new();
+        };
+        for dependant in &dependants {
+            Self::unlink(&mut self.providers, dependant, provider);
+        }
+        dependants.into_iter().collect()
+    }
+
+    fn remove(&mut self, dependant: &str) {
+        if let Some(providers) = self.providers.remove(dependant) {
+            for provider in providers {
+                Self::unlink(&mut self.dependants, &provider, dependant);
+            }
+        }
+    }
+
+    fn unlink(index: &mut HashMap<String, BTreeSet<String>>, key: &str, value: &str) {
+        if let Some(names) = index.get_mut(key) {
+            names.remove(value);
+            if names.is_empty() {
+                index.remove(key);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::scripting) struct Dependencies {
+    active: DependencyIndex,
+    pending: DependencyIndex,
 }
 
 impl Dependencies {
     pub(in crate::scripting) fn record(&mut self, provider: &str, dependant: &str) {
-        if provider != dependant {
-            self.dependants
-                .entry(provider.to_owned())
-                .or_default()
-                .insert(dependant.to_owned());
-        }
+        self.active.record(provider, dependant);
     }
 
     pub(in crate::scripting) fn record_pending(&mut self, provider: &str, dependant: &str) {
-        if provider != dependant {
-            self.pending
-                .entry(provider.to_owned())
-                .or_default()
-                .insert(dependant.to_owned());
-        }
+        self.pending.record(provider, dependant);
     }
 
     pub(in crate::scripting) fn any_dependant(
@@ -231,7 +271,7 @@ impl Dependencies {
         let mut seen = std::collections::HashSet::from([provider]);
         let mut pending = vec![provider];
         while let Some(name) = pending.pop() {
-            for dependant in self.dependants.get(name).into_iter().flatten() {
+            for dependant in self.active.dependants.get(name).into_iter().flatten() {
                 if seen.insert(dependant.as_str()) {
                     if matches(dependant) {
                         return true;
@@ -244,35 +284,20 @@ impl Dependencies {
     }
 
     pub(in crate::scripting) fn take_dependants(&mut self, provider: &str) -> Vec<String> {
-        self.dependants
-            .remove(provider)
-            .into_iter()
-            .flatten()
-            .collect()
+        self.active.take(provider)
     }
 
     pub(in crate::scripting) fn take_pending(&mut self, provider: &str) -> Vec<String> {
-        self.pending
-            .remove(provider)
-            .into_iter()
-            .flatten()
-            .collect()
+        self.pending.take(provider)
     }
 
     pub(in crate::scripting) fn remove_dependant(&mut self, name: &str) {
-        remove_dependant(&mut self.dependants, name);
+        self.active.remove(name);
     }
 
     pub(in crate::scripting) fn remove_pending(&mut self, name: &str) {
-        remove_dependant(&mut self.pending, name);
+        self.pending.remove(name);
     }
-}
-
-fn remove_dependant(index: &mut HashMap<String, BTreeSet<String>>, name: &str) {
-    index.retain(|_, dependants| {
-        dependants.remove(name);
-        !dependants.is_empty()
-    });
 }
 
 #[cfg(test)]
@@ -464,3 +489,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "dependency_pair_tests.rs"]
+mod dependency_pair_tests;
