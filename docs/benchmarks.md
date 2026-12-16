@@ -2,6 +2,116 @@
 
 See [resource startup and runtime paths](runtime-paths.md) for the December 15 release comparisons, workload checks and reproduction commands.
 
+## Windows mixed load on December 16
+
+The [measurements](observations/2026-12-16/windows-load.json) include both five-minute series and executable hashes. All traffic stayed on a Windows 11 Core i7-13700H machine. The synthetic ENet peers exercised the game transport, Lua events and authenticated HTTP downloads. They do not measure GTA rendering, real internet capacity, player admission through Cfx or the txAdmin dashboard.
+
+### One hour in one area
+
+Each run kept 32 moving peers in the same area for 3,600 seconds. A separate connection joined at 30 seconds, disconnected and reused its identity every minute. The driver verified that the player count rose to 33 and returned to 32 each time. Four workers spread 12 download rounds across the first 90% of the run. Both servers completed all 60 joins and departures, 2,304,000 movement acknowledgements, 230,400 ordered Lua replies and 115,200 forwarded game events. Each verified all 3,456 files (3,224,371,200 bytes) by SHA-1.
+
+| Metric | Baseline 8ae595e | OneSync and stream candidate |
+|---|---:|---:|
+| Lua round trip p50 / p95 / p99, ms | 0.8 / 2.2 / 3.5 | 0.9 / 2.4 / 3.9 |
+| First and last five-minute working set, MiB | 27 → 28 | 37 → 37 |
+| First and last handle count | 206 → 208 | 206 → 208 |
+| Last private resident sample, MiB | 7.53 | 7.48 |
+| Last private commit sample, MiB | 13.27 | 13.19 |
+| Maximum Lua scheduler gap, ms | 51 | 53 |
+| Server CPU, % of one logical CPU | 8.3 | 19.5 |
+
+The candidate was an intermediate release build (`inline16`) with the OneSync changes and compact stream metadata. The later 128 KiB archive threshold and final managed host changes were absent. The two hour runs overlapped and compilation and other load trials ran concurrently. The higher candidate CPU and working set are visible in these runs. Their different driver CPU (13.7% and 20.6%) also warrants a separate comparison. The Windows host IPv4 UDP error counter stayed at zero throughout both runs. Per-socket kernel drops are unavailable on Windows and printed as -1. The ACK counts and artificial losses are measured separately.
+
+The Lua probe records successive `Wait(0)` resume intervals in milliseconds from resource startup. This includes scheduling delays. Its five-minute windows start before the driver's three-second warmup. The driver measures event round trips in 0.1 ms bins from the active phase and drains for two seconds before the last sample. Process counters come from Windows process APIs. Additional psutil samples started at 802 s and 187 s respectively. The two additional handles stayed open through the last sample. No continuing increase in handles was observed.
+
+For two short controls with the final game host, set the Windows driver affinity mask to `0xF0` and the game host to `0xF00` before the active phase. Use one download round and an eight-second rejoin interval. All eight runs finished with 28 MiB working sets, complete ACKs, replies and file checks. CPU varied substantially even on the same cores.
+
+| Trials | Before CPU, % | Updated CPU, % | Before p99, ms | Updated p99, ms |
+|---|---:|---:|---:|---:|
+| 24 s, separate file names, before first then reversed | 16.8, 15.2 | 22.5, 21.8 | 3.3, 2.9 | 3.5, 3.3 |
+| 18 s, same executable path, updated first then reversed | 7.3, 14.1 | 6.9, 10.8 | 1.9, 3.8 | 2.4, 3.6 |
+
+Other profiles were running on the machine. The change in direction between controls leaves the CPU cost unresolved.
+
+### Simulated links on Windows
+
+For the [network model](#simulated-network-conditions) with 5 basis points of loss in each direction, peers used groups of 16. The extra identity rejoined every 15 seconds. The 256 and 1,000 peer runs used the 128 KiB archive candidate (`small16`). All players moved and stayed connected. Every script reply and game event arrived in order. All downloads matched their expected size and hash.
+
+| Peers and build | Seconds | Movement ACKs / sends | Injected losses | Lua replies | Events | Files | Lua p95 / p99, ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 128 baseline | 90 | 230,161 / 230,400 | 916 | 23,040 | 11,520 | 1,152 | 133.2 / 141.0 |
+| 128 candidate | 90 | 230,157 / 230,400 | 917 | 23,040 | 11,520 | 1,152 | 133.0 / 140.9 |
+| 128 packaged host | 90 | 230,166 / 230,400 | 917 | 23,040 | 11,520 | 1,152 | 132.9 / 142.0 |
+| 256 candidate | 100 | 511,499 / 512,000 | 1,936 | 51,200 | 25,600 | 4,608 | 134.8 / 143.5 |
+| 1,000 candidate | 120 | 2,397,623 / 2,400,000 | 6,774 | 240,000 | 120,000 | 9,000 | 153.1 / 170.7 |
+
+The 1,000-peer run delivered 8,396,800,000 bytes in 110.25 seconds including the pacing schedule. The server used 109.8% of one logical CPU. The earlier Linux simulation measured p95 / p99 of 136.8 / 149.7 ms at 1,000 peers with separate CPU budgets. The Windows times are higher. The hosts, duration and concurrent jobs differ.
+
+### Reproduce the mixed load
+
+Use the pinned dictionary from the Windows installation. Omit `LOAD_EXECUTABLE` to test the binary built by Cargo. The optional override accepts an absolute path to a separate game host for release comparisons.
+
+```powershell
+$env:FX_ONESYNC_DICTIONARY = (Resolve-Path .\onesync-dictionary.bin).Path
+$env:LOAD_PLAYERS = '32'
+$env:LOAD_GROUP = '32'
+$env:LOAD_SECONDS = '3600'
+$env:LOAD_REJOIN_SECONDS = '60'
+$env:LOAD_WALK = '1'
+$env:LOAD_WORKERS = '4'
+$env:LOAD_DOWNLOAD_ROUNDS = '12'
+cargo test --release --locked --test server_administration active_onesync_streaming -- --ignored --nocapture
+```
+
+In the same shell set `LOAD_WAN=1`, group 16, rejoin interval 15 and the player count and duration from the table. Use 8, 16 and 32 workers for 128, 256 and 1,000 peers respectively. Set download rounds to 1, 2 and 1 respectively. Run the same Cargo command. The Linux-only CPU pinning options require taskset.
+
+## Windows memory with client assets
+
+The release comparison uses `8ae595e` and `0b02ec1`. Build both with `cargo build --locked --release --bin fxserver-rust` and save them under equally long names, such as `before.exe` and `update.exe`. The [samples](observations/2026-12-16/windows-load.json) include the executable SHA-256 values. The package check used the game host inside the Windows distribution. The test did not run the full installer.
+
+Stream metadata now keeps each SHA-1 in a fixed 40-byte array, validates the cached hex text and stores file names without spare capacity. The cache and wire representations stay the same. Client RPF archives of at least 128 KiB and serialized stream lists of at least 1 MiB use temporary read-only mappings when available. They fall back to resident bytes if a file cannot be created or mapped. HTTP configuration responses reserve space based on the serialized lists and copy the validated JSON fragments directly. The trade-off is extra temporary storage. Accessing a mapped page can bring it back into the working set.
+
+### ESX and Qbox process trees
+
+On the same Windows machine, follow the [ESX reproduction steps](esx-startup.md#reproduction) and use the 74-resource profile described below with a disposable MariaDB instance, OneSync and Node 26.14.0. Warm both executables and the stream index, then alternate launch order for five pairs. Sample four seconds after UDP readiness with psutil, including all three Node descendants. Check the resource count, warm one persistent connection and time 500 sequential `/dynamic.json` requests. The following numbers are medians. Working sets can double-count shared pages. USS counts only uniquely resident pages. The process trees exclude MariaDB, txAdmin and players.
+
+| ESX metric | Before | Updated |
+|---|---:|---:|
+| Working sets, MiB | 269.46 | 251.14 |
+| USS, MiB | 162.26 | 143.92 |
+| Private commit, MiB | 191.66 | 174.00 |
+| Peak game host working set, MiB | 114.85 | 105.76 |
+| Readiness, ms | 1,169 | 1,197 |
+| HTTP requests/s | 12,810 | 12,471 |
+| HTTP p95, ms | 0.180 | 0.230 |
+
+Two trial changes forced a collection in the database worker, immediately or at idle after 1.5 s. Neither yielded a repeatable saving across profiles. Neither is included. The final build retains the existing Node worker boundaries, heap limits and filesystem grants.
+
+The separate Qbox recipe started 81 resources with six Node children. The NPWD schema check succeeded. With the same isolated database and one warmup per executable, sample each tree four, five and six seconds after the first successful `/info.json`. Take the median within each launch and then across three launches per build. The sum of working sets was 426.07 → 422.85 MiB, USS was 226.98 → 218.57 MiB and private commit was 343.84 → 335.41 MiB. The Rust host alone went from 112.62 to 105.31 MiB resident. The six Node workers went from 313.56 to 317.54 MiB. Readiness was 1.33 → 1.30 seconds. These were separate launch batches and the machine was also running other jobs. No player joined either framework.
+
+### Clothing pack downloads
+
+Start the ten local clothing resources with a warmed cache. Use an authenticated configuration request filtered to all ten names, then fetch every RPF and the first three stream paths per resource in sorted order. Check each body against its advertised SHA-1. The ten archives total 40,755,200 bytes and the 30 streams total 18,218,669 bytes. Across five pairs the configuration had the same 50,335 files, 11,065,157 bytes and normalized SHA-256 prefix `e0bd39a847401989`. The median repeated configuration request took 13.321 → 9.881 ms (13 requests after the first per launch).
+
+Before the first request the game host working set fell from 47.66 to 34.40 MiB and USS from 34.56 to 21.46 MiB. Two seconds after six download passes the working set was 91.30 → 88.45 MiB and USS was 35.78 → 23.32 MiB. The smaller working-set difference after downloads reflects the cost of reading mapped data.
+
+In five further pairs with 15 timed passes per launch, the median archive batch took 26.325 → 26.799 ms and the stream batch took 28.024 → 33.021 ms. Keeping both servers open and alternating the client request order for 60 passes after two warmups gave 22.263 → 21.951 ms and 25.611 → 26.724 ms for archives across the two launch orders. Streams took 15.670 → 15.830 ms and 16.616 → 22.852 ms. The repeated stream slowdown needs further profiling. The memory savings do not establish equal throughput.
+
+### December 16 Lua and HTTP controls
+
+Run `python -B tools/benchmarks/rust_pair_benchmark.py ab.json before.exe update.exe` and repeat in reverse order with `ba.json`. Both launch orders ran twice. All 13 Lua checksums matched. The first pair overlapped the Windows package build. It measured 0.572 → 0.565 ms for the named batch and 0.684 → 0.704 ms for hashes. Eight keep-alive workers measured 10,863 → 10,560 requests/s and p95 of 1.411 → 1.430 ms.
+
+After compilation the repeated pair (`ab2`, `ba2`) measured 0.581 → 0.553 ms for 500 named calls, 0.657 → 0.638 ms for 500 hashed calls and 15.123 → 15.242 ms for the registry batch. The table pools the HTTP samples from this second pair. One-worker keep-alive throughput fell in both orders. At 32 workers the direction reversed. These are local Python client measurements.
+
+| HTTP workload | Requests/s before → updated | p95 ms before → updated |
+|---|---:|---:|
+| Keep-alive, 1 worker | 14,616 → 9,657 | 0.129 → 0.137 |
+| Keep-alive, 8 workers | 16,598 → 16,032 | 0.957 → 0.893 |
+| Keep-alive, 32 workers | 16,025 → 16,252 | 4.319 → 4.084 |
+| Fresh TCP, 1 worker | 83 → 79 | 26.176 → 25.986 |
+| Fresh TCP, 8 workers | 5,151 → 4,666 | 1.698 → 1.764 |
+| Fresh TCP, 32 workers | 7,871 → 7,790 | 6.064 → 6.091 |
+
 ## Lua registration, Node startup and RPF packaging
 
 [Raw release measurements](observations/2026-12-15/resource-startup-dee379d.json) compare `e21005a` and `dee379d`. Times are medians in milliseconds. Change compares the two medians. The last column counts pairs in which the updated build took less time.

@@ -22,6 +22,8 @@ For standalone play run `.\FXServer.exe +exec server.cfg`. For [Asset Escrow](do
 
 ## Active OneSync players
 
+The [Windows mixed load test](docs/benchmarks.md#windows-mixed-load-on-december-16) kept 32 simulated peers together for an hour, with 60 additional joins and departures and 3,456 verified downloads. Both runs received all 2,304,000 movement acknowledgements, 230,400 Lua replies and 115,200 forwarded events. A separate 120-second run with 1,000 simulated peers and network loss received 99.90% of movement ACKs and all ordered replies. It verified 9,000 files. These are loopback transport tests.
+
 A Linux loopback test kept **1,000 simulated players** connected and moving for 60 seconds in groups of 16. The server acknowledged 1,200,000 movement updates and delivered all 120,000 Lua replies and 60,000 damage events. Script p95 was 11.9 ms. The server socket recorded zero drops in this run. Production capacity depends on scripts, player density and network conditions.
 
 Run `FX_ONESYNC_DICTIONARY="$PWD/server-data/onesync-dictionary.bin" cargo test --release --locked --test server_administration active_onesync_load -- --ignored --nocapture` on Linux. [Workload and controls](docs/benchmarks.md#active-onesync-players)
@@ -55,6 +57,14 @@ Stock authenticated its license during startup and closed some keep-alive connec
 [Results and reproduction steps](docs/benchmarks.md#fxserver-38781-vs-fxserver-rust) · [Raw measurements](docs/observations/2026-12-14/preview15.json)
 
 ## Resource startup and runtime performance
+
+### Windows memory including Node
+
+Across five warm ESX pairs (74 resources, three Node workers), the median sum of working sets fell from **269.46 to 251.14 MiB** and unique resident memory from **162.26 to 143.92 MiB**. With Qbox (81 resources, six Node workers), three launches per build measured **426.07 → 422.85 MiB** and **226.98 → 218.57 MiB** respectively. Both tests excluded txAdmin, MariaDB and connected players. The large clothing profile benefited most. Stream transfers were slower in several trials, and CPU results varied by run.
+
+To reproduce, build `8ae595e` and `0b02ec1` with `cargo build --locked --release --bin fxserver-rust`. Follow the [profile setup, timing and download checks](docs/benchmarks.md#windows-memory-with-client-assets). Run `python -B tools/benchmarks/rust_pair_benchmark.py ab.json before.exe update.exe` and repeat with the executables reversed and a separate output file. See the [five-minute load measurements and Windows commands](docs/benchmarks.md#reproduce-the-mixed-load).
+
+In the [repeat controls](docs/benchmarks.md#december-16-lua-and-http-controls), 500 named and hashed Lua calls took 0.581 → 0.553 ms and 0.657 → 0.638 ms respectively. All 13 checksums matched. Eight keep-alive workers reported 16,598 → 16,032 requests/s with p95 of 0.957 → 0.893 ms. At one worker throughput fell from 14,616 to 9,657 requests/s.
 
 ### Lua, Node and RPF startup
 
