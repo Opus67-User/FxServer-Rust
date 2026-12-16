@@ -83,3 +83,48 @@ async fn windows_registers_game_service_on_loopback() -> Result<()> {
     assert_eq!(status, 0, "{}", io::Error::from_raw_os_error(status as i32));
     Ok(())
 }
+
+#[tokio::test]
+async fn dns_after_bind() -> Result<()> {
+    use crate::server::endpoints::Bound;
+    use std::net::{TcpListener, UdpSocket};
+
+    let mut config = ServerConfig::default();
+    config.local_game = true;
+    config.online = true;
+    let state = StartupState::new(&config);
+    let calls = Cell::new(None);
+    let ready = |config: &ServerConfig, address| {
+        if let Some(port) = game_port(config, &StartupState::read(&state), Some(address)) {
+            assert_eq!(calls.replace(Some(port)), None);
+        }
+    };
+    let busy = TcpListener::bind("127.0.0.1:0")?;
+    let first = busy.local_addr()?;
+    config.tcp_endpoints = vec![first];
+    config.udp_endpoints = vec!["127.0.0.1:0".parse()?];
+    let bind = async |settings: &ServerConfig| -> Result<_> {
+        let sockets = Bound::bind(settings).await?;
+        let primary = sockets.tcp[0].local_addr()?;
+        ready(settings, primary);
+        Ok((sockets, primary))
+    };
+    assert!(bind(&config).await.is_err());
+    let udp = UdpSocket::bind("127.0.0.1:0")?;
+    config.tcp_endpoints = vec!["127.0.0.1:0".parse()?];
+    config.udp_endpoints = vec![udp.local_addr()?];
+    assert!(bind(&config).await.is_err());
+    config.udp_endpoints = vec!["127.0.0.1:0".parse()?];
+    config.tcp_endpoints = vec![first, "[::1]:0".parse()?, "127.0.0.1:0".parse()?];
+    let (sockets, primary) = bind(&config).await?;
+    assert_eq!(sockets.tcp.len(), 2);
+    assert!(primary.is_ipv6());
+    let v4 = sockets.tcp[1].local_addr()?;
+    assert!(v4.is_ipv4());
+    ready(&config, v4);
+    ready(&config, SocketAddr::from(([0u16; 8], primary.port())));
+    assert_eq!(calls.get(), None);
+    ready(&config, SocketAddr::from(([192, 0, 2, 1], v4.port())));
+    assert_eq!(calls.get(), Some(v4.port()));
+    Ok(())
+}
