@@ -782,6 +782,17 @@ fn node_resource_lifecycle() -> Result<()> {
                 }
             }
             if (require('path').basename('folder/example.js') !== 'example.js') throw Error('path');
+            const received = [];
+            const capture = label => (bytes, sender) => received.push([label, Array.from(bytes), sender, source]);
+            if (addRawEventListener !== addRawEventHandler) throw Error('raw alias');
+            setMaxRawEventListeners(0);
+            addRawEventListener('probe:raw11', capture('a'));
+            addRawEventHandler('probe:raw11', capture('b'));
+            on('probe:raw11', (bytes, n) => received.push(['decoded', Array.from(new Uint8Array(bytes)), n, source]));
+            emit('probe:raw11', Uint8Array.of(0, 255, 65).buffer, 7);
+            const packet = [146, 196, 3, 0, 255, 65, 7];
+            const expected = [['a', packet, '', ''], ['b', packet, '', ''], ['decoded', [0, 255, 65], 7, '']];
+            if (JSON.stringify(received) !== JSON.stringify(expected)) throw Error('raw dispatch ' + JSON.stringify(received));
             emit('add', 3);
             on('onResourceStart', name => {
                 if (GetResourceState(name) !== 'starting' || count !== 3) throw Error('startup');

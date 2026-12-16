@@ -178,6 +178,7 @@ local function bytes(hex)
     if #hex % 2 ~= 0 or hex:find("[^0-9a-f]") then error("Invalid byte sequence") end
     return (hex:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end))
 end
+local emitting
 request = function(input)
     local args = decode(input, 1, nil)
     local op, key, value = args[1], args[2], args[3]
@@ -206,6 +207,12 @@ request = function(input)
         if value then RegisterNetEvent(key) end
         if args[4] then
             AddEventHandler(key, function(...)
+                if emitting and emitting.event == key and source == "" then
+                    local packet = emitting
+                    emitting = nil
+                    dispatch(encode({packet, "", {}, {}}), request)
+                    return
+                end
                 local values, refs = arguments(key, ...)
                 dispatch(encode({{event = key}, source or "", values, refs}), request)
             end)
@@ -294,6 +301,13 @@ request = function(input)
         TriggerLatentClientEvent(unpack(args, 2))
     elseif op == "ace" then
         return encode(not not IsPlayerAceAllowed(key, value))
+    elseif op == "emitPacked" then
+        local payload = bytes(value)
+        local previous = emitting
+        emitting = {event = key, payload = value}
+        local ok, err = pcall(TriggerEventInternal, key, payload, #payload)
+        emitting = previous
+        if not ok then error(err, 0) end
     elseif op == "emit" then
         TriggerEvent(key, incoming(value))
     else

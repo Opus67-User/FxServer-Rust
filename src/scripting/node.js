@@ -166,15 +166,39 @@ async function main() {
             let state = 'starting';
             let id = 0;
             const remote = new Set();
-            function subscribe(event, handler, net) {
+            function listen(event, handler, net) {
                 if (typeof event !== 'string' || typeof handler !== 'function') throw Error('Invalid event registration');
                 const first = !listeners.has(event);
                 if (first && listeners.size >= 256) throw Error('Node listener limit exceeded');
                 if (!localOnly && (first || (net && !remote.has(event)))) call('listen', event, net, first);
                 if (net) remote.add(event);
                 if (first) listeners.set(event, []);
+            }
+            function subscribe(event, handler, net) {
+                listen(event, handler, net);
                 listeners.get(event).push(handler);
             }
+            const RawEmitter = events || (${createEvents})();
+            const rawEmitter = new class extends RawEmitter {
+                #max = 10;
+                #warned = new Set();
+                setMaxListeners(limit) {
+                    if (!Number.isInteger(limit) || limit < 0) throw new RangeError('Invalid listener limit');
+                    this.#max = limit;
+                    return this;
+                }
+                getMaxListeners() { return this.#max; }
+                on(event, handler) {
+                    listen(event, handler, false);
+                    super.on(event, handler);
+                    if (this.#max && this.listenerCount(event) > this.#max && !this.#warned.has(event)) {
+                        this.#warned.add(event);
+                        log('warn', ['MaxListenersExceededWarning', event]);
+                    }
+                    return this;
+                }
+            };
+            const addRawEventListener = rawEmitter.on.bind(rawEmitter);
             function on(event, handler, netSafe = false) {
                 subscribe(event, handler, netSafe);
             }
@@ -190,10 +214,18 @@ async function main() {
                 const index = list?.indexOf(handler);
                 if (index >= 0) list.splice(index, 1);
             }
-            function deliver(event, source, args) {
+            function deliver(event, source, args, payload) {
                 const previous = globalThis.source;
                 globalThis.source = source;
                 try {
+                    if (rawEmitter.listenerCount(event)) {
+                        try {
+                            rawEmitter.emit(event, payload ?? pack(args), source);
+                        } catch (error) {
+                            log('error', ['Unhandled error during running raw event listeners', reason(error)]);
+                        }
+                    }
+                    if (payload && listeners.get(event)?.length) args = unpack(payload);
                     for (const handler of [...(listeners.get(event) || [])]) {
                         try {
                             const result = handler(...args);
@@ -233,6 +265,7 @@ async function main() {
             function outgoing(values) {
                 const packet = { callbacks: [], count: values.length };
                 packet.values = project(values, (value, path) => {
+                    if (value instanceof ArrayBuffer) packet.binary = true;
                     if (typeof value !== 'function') return value;
                     if (packet.callbacks.length >= 512) throw Error('Node callback limit exceeded');
                     callbacks.set(++nextCallback, value);
@@ -254,8 +287,16 @@ async function main() {
                 return incoming(reply.values, reply.refs)[0];
             }
             function emit(event, ...args) {
-                if (!localOnly || active) call('emit', event, outgoing(args));
-                if (localOnly) deliver(event, '', args);
+                if (localOnly && !active) return deliver(event, '', args);
+                const packet = outgoing(args);
+                if (!packet.callbacks.length && (packet.binary || rawEmitter.listenerCount(event))) {
+                    const hex = packHex(packet.values);
+                    call('emitPacked', event, hex);
+                    if (localOnly) deliver(event, '', args, fromHex(hex));
+                } else {
+                    call('emit', event, packet);
+                    if (localOnly) deliver(event, '', args);
+                }
             }
             const waitingExports = new Map();
             const resourceExports = new Proxy(register, {
@@ -354,6 +395,9 @@ async function main() {
                 if (!(bytes instanceof Uint8Array) || bytes.length > 32000) throw Error('Invalid byte array');
                 return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
             }
+            function fromHex(hex) {
+                return Uint8Array.from(hex.match(/../g) || [], pair => parseInt(pair, 16));
+            }
             function unpack(bytes) {
                 if (bytes instanceof Uint8Array && bytes.length <= 32000) {
                     const size = bytes[0] === 0xc4 ? 1 : bytes[0] === 0xc5 ? 2 : bytes[0] === 0xc6 ? 4 : 0;
@@ -365,7 +409,7 @@ async function main() {
                 }
                 const [value, paths] = call('unpack', toHex(bytes));
                 for (const path of paths) {
-                    restore(value, path, hex => Uint8Array.from(hex.match(/../g) || [], pair => parseInt(pair, 16)).buffer);
+                    restore(value, path, hex => fromHex(hex).buffer);
                 }
                 return value;
             }
@@ -379,6 +423,9 @@ async function main() {
                     bytes.set(new Uint8Array(value), header.length);
                     return bytes;
                 }
+                return fromHex(packHex(value));
+            }
+            function packHex(value) {
                 const paths = [];
                 const data = project(value, (child, path) => {
                     if (!(child instanceof ArrayBuffer)) return child;
@@ -386,8 +433,7 @@ async function main() {
                     paths.push(path);
                     return toHex(new Uint8Array(child));
                 });
-                const hex = call('pack', data, paths);
-                return Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
+                return call('pack', data, paths);
             }
             function setState(bag, key, value, replicate) {
                 const bytes = pack(value);
@@ -514,6 +560,8 @@ async function main() {
                 GetCurrentResourceName: () => name,
                 GetResourceState: localOnly ? target => target === name ? state : 'missing' : resourceState,
                 on, emit, addEventListener: on, removeEventListener, AddEventHandler: on, TriggerEvent: emit,
+                addRawEventListener, addRawEventHandler: addRawEventListener,
+                setMaxRawEventListeners: rawEmitter.setMaxListeners.bind(rawEmitter),
                 RemoveEventHandler: removeEventListener, RegisterNetEvent: registerNetwork,
                 RegisterServerEvent: registerNetwork, addNetEventListener: onNet, onNet,
                 emitNet, TriggerClientEvent: emitNet,
@@ -583,7 +631,7 @@ async function main() {
                         if (index.ok) pending?.resolve(incoming(source, args)[0]);
                         else pending?.reject(Error('Resource callback failed'));
                     } else if (typeof index === 'object' && typeof index?.event === 'string') {
-                        deliver(index.event, source, incoming(args, raw));
+                        deliver(index.event, source, incoming(args, raw), index.payload && fromHex(index.payload));
                     } else if (typeof index === 'object' && index?.state) {
                         stateHandlers.get(index.state)(...source);
                     } else if (index === 0) {
