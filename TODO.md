@@ -14,7 +14,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 - [ ] Rank the slowest resources by discovery, manifest loading, script initialization and stream preparation. Compare clean and reused caches with the [large clothing pack](docs/benchmarks.md#large-streaming-resources). Verify changed and deleted assets are reflected after restart.
 - [ ] Investigate the [resource registry slowdown](docs/benchmarks.md#udp-isolation-during-download-bursts) and lower shared-CPU download throughput. Repeat both launch orders and preserve the movement ACK, ordered event and file integrity checks.
-- [ ] Run a one-hour mixed OneSync test with staggered joins, reconnects, crowded areas and repeated asset downloads. Track memory growth, open handles, tick times, UDP drops and p95/p99 event latency in five-minute windows. Compare with the [simulated network baseline](docs/benchmarks.md#simulated-network-conditions).
+- [ ] Isolate the [Windows CPU variation](docs/benchmarks.md#one-hour-in-one-area), [single-connection HTTP regression](docs/benchmarks.md#december-16-lua-and-http-controls) and [stream batch slowdown](docs/benchmarks.md#clothing-pack-downloads) with independent load and server machines. Repeat the one-hour test on the packaged release with per-socket UDP tracing. The Windows host counter cannot isolate socket drops.
 
 ## Server and scripting
 
