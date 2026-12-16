@@ -336,6 +336,9 @@ fn unavailable_server_runtimes_fail_closed_for_local_resources() -> Result<()> {
             format!("fx_version 'cerulean'\ngame 'gta5'\nserver_script '{script}'"),
         )?;
         std::fs::write(resource.join("a.js"), "throw Error('disabled')")?;
+        if name == "managed" {
+            std::fs::write(resource.join(script), b"disabled runtime fixture")?;
+        }
     }
     let catalog = ResourceCatalog::discover(directory.path())?;
     let runtime = ScriptRuntime::start(&catalog, &ServerConfig::default())?;

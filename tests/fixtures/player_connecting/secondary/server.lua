@@ -1,5 +1,5 @@
 AddEventHandler("playerConnecting", function(name, _, deferrals)
-    if name ~= "Combined" then
+    if name ~= "Combined" and name ~= "RepeatedDenied" then
         return
     end
     deferrals.defer()

@@ -7,6 +7,10 @@ AddEventHandler("playerConnecting", function(name, setKickReason, deferrals)
     if name == "Denied" then
         setKickReason("Fixture refused this connection.")
         CancelEvent()
+    elseif name == "RepeatedDenied" then
+        deferrals.defer()
+        deferrals.done("Repeated fixture refusal.")
+        deferrals.done()
     elseif name == "DefaultDenied" then
         CancelEvent()
     elseif name == "Handover" then
