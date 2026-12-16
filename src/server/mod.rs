@@ -143,6 +143,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
     let (shutdown, _) = watch::channel::<Option<String>>(None);
     let (resource_http_tx, resource_http_rx) = mpsc::channel(64);
     let mut listeners = JoinSet::new();
+    let mut background = JoinSet::new();
     let show_banner = sessions.is_some()
         && crate::console::styled()
         && endpoints.tcp.len() == 1
@@ -154,7 +155,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         let registration_shutdown = shutdown.subscribe();
         let state = state.clone();
         let events = incoming.clone();
-        tokio::spawn(async move {
+        background.spawn(async move {
             tokio::select! {
                 () = registration.run(address.port(), state, events) => {}
                 () = wait_for_shutdown(registration_shutdown) => {}
@@ -173,7 +174,7 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         } else {
             None
         };
-        tokio::spawn(async move {
+        background.spawn(async move {
             tokio::select! {
                 () = listing.run(primary_tcp.map(|address| address.port()), udp, listing_status, listing_state) => {}
                 () = wait_for_shutdown(listing_shutdown) => {}
@@ -300,47 +301,97 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
         });
     }
 
-    let mut resource_host_failed = false;
-    let reason = tokio::select! {
-        () = async {
-            if let Some(service) = &config.escrow {
-                service.wait_for_exit().await;
-            }
-        }, if config.escrow.is_some() => {
-            resource_host_failed = true;
-            Some("Cfx resource host exited".to_owned())
-        }
-        result = listeners.join_next(), if !listeners.is_empty() => {
-            result.context("HTTP listener set ended")?.context("HTTP listener task failed")??;
-            None
-        }
-        result = game.join_next() => {
-            result.context("game transport task ended")?.context("game transport task failed")??;
-            None
-        }
-        reason = watchdog.watch(Lane::Main, scripts.run(config, commands, output_tx, &mut client_events, resource_http_rx, |scripts| {
-            let names = scripts.names().collect::<Vec<_>>();
-            resource_status.publish(&names.iter().map(String::as_str).collect::<Vec<_>>());
-            package_sender.send_replace(scripts.client_packages());
-        })) => Some(reason),
-        result = tokio::signal::ctrl_c() => {
-            result.context("could not listen for Ctrl+C")?;
-            Some("Ctrl+C".to_owned())
-        }
-    };
-    if let Some(reason) = reason {
+    ServerTasks {
+        shutdown,
+        listeners,
+        game,
+        background,
+    }
+    .supervise(
+        config,
+        &watchdog,
+        &mut scripts,
+        &mut client_events,
+        async |scripts, client_events| {
+            scripts
+                .run(
+                    config,
+                    commands,
+                    output_tx,
+                    client_events,
+                    resource_http_rx,
+                    |scripts| {
+                        let names = scripts.names().collect::<Vec<_>>();
+                        resource_status
+                            .publish(&names.iter().map(String::as_str).collect::<Vec<_>>());
+                        package_sender.send_replace(scripts.client_packages());
+                    },
+                )
+                .await
+        },
+    )
+    .await
+}
+
+struct ServerTasks {
+    shutdown: watch::Sender<Option<String>>,
+    listeners: JoinSet<Result<()>>,
+    game: JoinSet<Result<()>>,
+    background: JoinSet<()>,
+}
+
+impl ServerTasks {
+    async fn supervise(
+        self,
+        config: &ServerConfig,
+        watchdog: &Monitor,
+        scripts: &mut ScriptRuntime,
+        client_events: &mut mpsc::Receiver<IncomingEvent>,
+        run_scripts: impl AsyncFnOnce(&mut ScriptRuntime, &mut mpsc::Receiver<IncomingEvent>) -> String,
+    ) -> Result<()> {
+        let Self {
+            shutdown,
+            mut listeners,
+            mut game,
+            mut background,
+        } = self;
+        let (reason, mut outcome) = tokio::select! {
+            () = async {
+                if let Some(service) = &config.escrow {
+                    service.wait_for_exit().await;
+                }
+            }, if config.escrow.is_some() => (
+                "Cfx resource host exited".to_owned(),
+                Err(anyhow::anyhow!("Cfx resource host stopped unexpectedly")),
+            ),
+            Some(result) = listeners.join_next() => (
+                "HTTP listener stopped".to_owned(),
+                result.context("HTTP listener task failed").flatten(),
+            ),
+            Some(result) = game.join_next() => (
+                "Game transport stopped".to_owned(),
+                result.context("game transport task failed").flatten(),
+            ),
+            reason = watchdog.watch(Lane::Main, run_scripts(scripts, client_events)) => (reason, Ok(())),
+            result = tokio::signal::ctrl_c() => (
+                "Ctrl+C".to_owned(),
+                result.context("could not listen for Ctrl+C"),
+            ),
+        };
         crate::console::info!("-> Quitting: {reason}");
         shutdown.send_replace(Some(reason));
-        let transport_result = loop {
+        while !game.is_empty() {
             tokio::select! {
-                result = game.join_next() => break result,
+                Some(result) = game.join_next() => {
+                    outcome = outcome.and(result.context("game transport task failed during shutdown").flatten());
+                }
                 Some(event) = client_events.recv() => {
                     if let IncomingEvent::PlayerDropped(notice) = event {
                         watchdog.run(Lane::Main, || scripts.player_dropped(notice));
                     }
                 }
             }
-        };
+        }
         client_events.close();
         while let Ok(event) = client_events.try_recv() {
             if let IncomingEvent::PlayerDropped(notice) = event {
@@ -348,28 +399,26 @@ pub(super) async fn run(config: ServerConfig, citizen: Option<&std::path::Path>)
             }
         }
         watchdog.run(Lane::Main, || scripts.stop_all());
-        transport_result
-            .context("game transport task ended during shutdown")?
-            .context("game transport task failed during shutdown")??;
-        match tokio::time::timeout(Duration::from_secs(5), async {
-            while let Some(result) = listeners.join_next().await {
-                result.context("HTTP listener task failed")??;
+        background.shutdown().await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match tokio::time::timeout_at(deadline, listeners.join_next()).await {
+                Ok(Some(result)) => {
+                    outcome = outcome.and(result.context("HTTP listener task failed").flatten());
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    listeners.shutdown().await;
+                    break;
+                }
             }
-            anyhow::Ok(())
-        })
-        .await
-        {
-            Ok(result) => result?,
-            Err(_) => listeners.shutdown().await,
         }
-    } else {
-        watchdog.run(Lane::Main, || scripts.stop_all());
+        outcome
     }
-    if resource_host_failed {
-        anyhow::bail!("Cfx resource host stopped unexpectedly");
-    }
-    Ok(())
 }
+
+#[cfg(test)]
+mod shutdown_tests;
 
 async fn wait_for_shutdown(mut shutdown: watch::Receiver<Option<String>>) {
     let _ = shutdown.wait_for(|reason| reason.is_some()).await;
