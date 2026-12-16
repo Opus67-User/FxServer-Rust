@@ -57,7 +57,7 @@ pub(super) struct World {
     blip_sprites: BTreeMap<u32, i32>,
     entities: BTreeMap<u16, Entity>,
     handles: BTreeMap<i32, u16>,
-    pending_creations: BTreeMap<u32, PendingCreation>,
+    pending_creations: PendingCreations,
     vehicle_seats: BTreeMap<VehicleSeat, SeatOccupants>,
     server_spawns: BTreeMap<u16, ServerSpawn>,
     next_uniqifier: u16,
@@ -84,7 +84,7 @@ impl Default for World {
             blip_sprites: BTreeMap::new(),
             entities: BTreeMap::new(),
             handles: BTreeMap::new(),
-            pending_creations: BTreeMap::new(),
+            pending_creations: PendingCreations::default(),
             vehicle_seats: BTreeMap::new(),
             server_spawns: BTreeMap::new(),
             next_uniqifier: 1,
@@ -147,6 +147,50 @@ struct Player {
     bucket: i32,
     ped: Option<u16>,
     culling_radius_squared: f32,
+}
+
+#[derive(Default)]
+struct PendingCreations {
+    by_token: BTreeMap<u32, PendingCreation>,
+    by_handle: BTreeMap<i32, u32>,
+}
+
+impl PendingCreations {
+    fn len(&self) -> usize {
+        self.by_token.len()
+    }
+
+    fn contains_key(&self, token: &u32) -> bool {
+        self.by_token.contains_key(token)
+    }
+
+    fn get(&self, token: &u32) -> Option<&PendingCreation> {
+        self.by_token.get(token)
+    }
+
+    fn insert(&mut self, token: u32, pending: PendingCreation) {
+        let handle = pending.handle;
+        if let Some(previous) = self.by_token.insert(token, pending) {
+            self.by_handle.remove(&previous.handle);
+        }
+        self.by_handle.insert(handle, token);
+    }
+
+    fn remove(&mut self, token: &u32) {
+        if let Some(pending) = self.by_token.remove(token) {
+            self.by_handle.remove(&pending.handle);
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&u32, &PendingCreation) -> bool) {
+        self.by_token.retain(|token, pending| {
+            let retained = keep(token, pending);
+            if !retained {
+                self.by_handle.remove(&pending.handle);
+            }
+            retained
+        });
+    }
 }
 
 struct PendingCreation {
@@ -722,10 +766,9 @@ impl World {
     }
 
     fn rpc_pending_creation(&self, handle: i32) -> Option<(u32, &PendingCreation)> {
-        self.pending_creations.iter().find_map(|(&token, pending)| {
-            (pending.handle == handle && pending.expires > Instant::now())
-                .then_some((token, pending))
-        })
+        let token = *self.pending_creations.by_handle.get(&handle)?;
+        let pending = self.pending_creations.get(&token)?;
+        (pending.expires > Instant::now()).then_some((token, pending))
     }
 
     pub(super) fn entity(&self, object_id: u16) -> Option<Entity> {
@@ -875,3 +918,6 @@ impl ScriptWorld {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pending_rpc_66;
