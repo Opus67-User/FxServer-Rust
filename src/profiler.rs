@@ -1,3 +1,5 @@
+mod files;
+
 use std::{path::Path, time::Instant};
 
 use axum::body::Bytes;
@@ -192,15 +194,16 @@ impl Profiler {
     }
 
     fn trace(&self) -> Result<Bytes, serde_json::Error> {
+        Self::serialize_trace(&self.retained)
+    }
+
+    fn serialize_trace(events: &[Event]) -> Result<Bytes, serde_json::Error> {
         #[derive(Serialize)]
         struct Trace<'a> {
             #[serde(rename = "traceEvents")]
             events: &'a [Event],
         }
-        serde_json::to_vec(&Trace {
-            events: &self.retained,
-        })
-        .map(Bytes::from)
+        serde_json::to_vec(&Trace { events }).map(Bytes::from)
     }
 
     pub(crate) fn published(&self) -> Option<Bytes> {
@@ -232,15 +235,22 @@ impl Profiler {
                 }
                 Err(error) => format!("Could not build profile results: {error}\n"),
             },
-            [command, file] if command.eq_ignore_ascii_case("saveJSON") => {
+            ["view", file] => match files::load(root, file) {
+                Ok(trace) => {
+                    self.published = Some(trace);
+                    "Building profile results\n".to_owned()
+                }
+                Err(error) => format!("profiler view failed: {error}\n"),
+            },
+            [command, file] if command.eq_ignore_ascii_case("saveJSON") || command.eq_ignore_ascii_case("save") => {
                 let path = root.join(file);
-                let result = self.trace().map_err(std::io::Error::other).and_then(|trace| std::fs::write(&path, trace));
+                let result = files::save(root, file, self, command.eq_ignore_ascii_case("saveJSON"));
                 match result {
                     Ok(()) => "Save complete\n".to_owned(),
                     Err(error) => format!("Could not save profiler trace {}: {error}\n", path.display()),
                 }
             }
-            _ => "Usage: profiler record start|stop|<frames>, profiler view, profiler saveJSON <filename>\n".to_owned(),
+            _ => "Usage: profiler record start|stop|<frames>, profiler view [filename], profiler save <filename>, profiler saveJSON <filename>\n".to_owned(),
         }
     }
 }
