@@ -247,8 +247,12 @@ fn byte_range(left: &str, right: &str, total: usize) -> Option<std::ops::Range<u
     Some(start..end)
 }
 
-pub(super) fn snapshot_bytes(bytes: Bytes) -> Bytes {
-    if bytes.len() >= DOWNLOAD_CHUNK_BYTES
+pub(in crate::server::client_resources) fn snapshot_bytes(bytes: Bytes) -> Bytes {
+    snapshot_large(bytes, DOWNLOAD_CHUNK_BYTES)
+}
+
+pub(super) fn snapshot_large(bytes: Bytes, threshold: usize) -> Bytes {
+    if bytes.len() >= threshold
         && let Ok(mut file) = tempfile::tempfile()
         && file.write_all(&bytes).is_ok()
         && let Ok(view) = unsafe { memmap2::Mmap::map(&file) }
@@ -546,7 +550,7 @@ fn write_asset(
         "stream grew during cache preparation"
     );
     Ok(StreamMetadata {
-        hash: super::super::digest_hex(&hash.finalize()),
+        hash: super::StreamHash::from_digest(hash.finalize().into()),
         size: size as usize,
         header,
     })
@@ -666,7 +670,7 @@ fn entries(
             let mut data = vec![0; metadata.size];
             reader.read_exact(&mut data)?;
             ensure!(
-                super::sha1_hex(&data) == metadata.hash,
+                super::StreamHash::of(&data) == metadata.hash,
                 "invalid stream pack hash"
             );
             Content::Memory(data.into())
@@ -854,7 +858,7 @@ mod tests {
             assert_eq!(files.len(), candidates.len());
             for id in 0..64 {
                 let file = &files[Path::new(&format!("stream/{id}.ytd"))];
-                assert_eq!(file.metadata.hash, sha1_hex(&[id; 32]));
+                assert_eq!(file.metadata.hash.as_str(), sha1_hex(&[id; 32]));
                 assert_eq!(file.bytes.resident_bytes(), 0);
                 assert_eq!(file.bytes.clone().bytes().await?.as_ref(), &[id; 32]);
             }
@@ -892,7 +896,7 @@ mod tests {
             assert_eq!(streams.file_bytes, PACK_FILE_THRESHOLD - 2 + 5);
             let model = &streams.entries["model.ytd"];
             assert_eq!(model.metadata.header.unwrap().version, 16);
-            assert_eq!(model.metadata.hash, sha1_hex(b"first"));
+            assert_eq!(model.metadata.hash.as_str(), sha1_hex(b"first"));
             assert_eq!(download(resources, "model.ytd").await?.as_ref(), b"first");
         }
         let mut damaged = fs::read(&pack)?;
@@ -912,7 +916,7 @@ mod tests {
         edit(&selected, b"other")?;
         let edited = start()?;
         let model = &edited.streams["assets"].entries["model.ytd"];
-        assert_eq!(model.metadata.hash, sha1_hex(b"other"));
+        assert_eq!(model.metadata.hash.as_str(), sha1_hex(b"other"));
         assert_eq!(download(&edited, "model.ytd").await?.as_ref(), b"other");
         edit(&raw, b"RSC7\x12\0\0\0\x01\0\0\0\x02\0\0\0")?;
         let changed = start()?;
@@ -953,7 +957,10 @@ mod tests {
                 streams.file_bytes,
                 PACK_FILE_THRESHOLD - 1 + b"startup".len()
             );
-            assert_eq!(streams.entries["0.ytd"].metadata.hash, sha1_hex(b"startup"));
+            assert_eq!(
+                streams.entries["0.ytd"].metadata.hash.as_str(),
+                sha1_hex(b"startup")
+            );
         }
         let (_, disk) = build(MANIFEST.len())?;
         assert_eq!(disk.file_bytes, b"startup".len());
