@@ -11,6 +11,20 @@ Reviewed Rust revision `36eec30fb` against Windows build 38781, pinned to [8cbec
 3. Check operational compatibility before migrating an existing server (2, 9 and 15). Use disposable copies of persisted data.
 4. Use two real FiveM clients for ownership, scope, state and voice claims. Capture client and server results separately.
 
+## Client-free integration
+
+The table below records the original findings at `36eec30fb`. The follow-up on `dev` through `e615ef4` integrated 24 worker commits and tested the combined server on Windows. The tests below use local fixtures and synthetic traffic. They do not establish full 38781 parity.
+
+- CLI, resources and permissions (1–5, 16, 30). Public plus-prefixed set values can be reconsidered as commands. Runtime `exec` accepts bounded server-root CFG files with caller permissions. The tests exercise nested reloads, missing files, cycles, direct and inherited everyone rules, Windows literal names, constraint diagnostics and empty names. A two-resource HTTP admission probe confirms that a second successful completion cannot erase a rejection or issue a token.
+- Lua and JS (6–8, 10–11). Start [audit06](../tests/fixtures/audit06) as the only resource for 11 promise checks. Run `python -B tests/fixtures/fx_audit_7/run.py target/debug/fxserver-rust.exe` for 12 checks across two VMs. These verify the observed marker behavior, not a custom native decoder. JSON precedence and JS selection are regression coverage only. Run `python -B tests/fixtures/fx_audit_10/test_selection.py` and `node tests/node_events.cjs`. With NODE_EXECUTABLE pointing to Node 26.14.0, all 11 tests selected by `cargo test --locked --bin fxserver-rust scripting::lifecycle::node_tests -- --ignored --test-threads=1` passed. Local Node events preserve binary payloads and call raw listeners first. Cross-resource bytes still need comparison.
+- Storage and managed scripts (9, 12). With rocksdict 0.3.29, `python -B -m unittest discover -s tests -p test_stock_kvp_import.py` passed six cases including rejection of target-table triggers. `python -B tests/fixtures/fx_audit_12/test_host.py` passed the restricted host probe for public static events and attributed commands. Private handlers remain open.
+- HTTP and assets (13–15). Tests cover request-time refresh of separate public and private player snapshots after one second, per-peer rate limits, proxy exemption, default and overridden outbound user agents, empty 404 results, particle files, dot directories and repeat asset discovery.
+- Networking (17–20, 25). The mDNS tests preserve loopback privacy. ENet scales shared peer capacity with endpoint count. Latent sends keep the existing byte cap and allow up to one tick's packet budget in pending transfers per peer. Tests check 17 transfers, tiny-event saturation, acknowledgements and expiration. ACK frame selection is separate from entity ordering. Mumble tests cover both permission masks on the wire, with the live listener using the regular role.
+- txAdmin (26). The loopback check uses the test ticket and mock panel. In five trials a 503 followed by approval completed in 30.14 s, delayed approval in 3.13 s, and malformed, denied and approved decisions each took one request. The server sends progress, stops on a decision and allows up to five attempts spaced 30 seconds apart for transport failures or non-200 responses. The framework must also approve. WebPipe tests exercise a 196,608-byte reply in both reassembly modes.
+- Profiler (28). Local tests cover MessagePack round trips, JSON export, invalid paths and oversized files. The loader caps files at 32 MiB. Stock file interchange remains open.
+
+Both `cargo test --locked` and `cargo test --release --locked` passed 600 tests each, with 95 ignored in each default run. Formatting, all-target Clippy with warnings denied, six comparator tests and the inventory check passed. The local native smoke run emitted 63 cases and six completion groups. No FiveM client, public listing or live commerce test was used.
+
 ## Comparison by area
 
 | ID | Area | Reference | Rust project | Finding and verification |

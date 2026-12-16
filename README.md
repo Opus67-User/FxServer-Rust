@@ -14,7 +14,7 @@ full FXServer compatibility are still in development.
 
 The launcher downloads and unpacks the txAdmin runtime without external `curl.exe`, `tar.exe` or 7-Zip.
 
-To upgrade from Beta 4 or Beta 3, stop the server and txAdmin, back up your installation and server data, then replace only `FXServer.exe`. For Beta 3, the launcher saves the original stock monitor script as `txRuntime/monitor-before-beta4.lua` before updating it. It refuses to overwrite a customized monitor script or an existing backup.
+To upgrade from Beta 4 or Beta 3, stop the server and txAdmin, back up your installation and server data, then replace only `FXServer.exe`. The launcher backs up recognized older monitor scripts in `txRuntime` as `monitor-before-beta4.lua` or `menu-before-latent.lua`. A retry can reuse a byte-identical backup. Customized scripts and conflicting backups are preserved.
 
 On first launch, choose [Local or Online](docs/txadmin.md#network-setup) in the console. Enter `y` for Online or `n` for Local. Use the txAdmin wizard to create or select your server data. Online binds the game to `0.0.0.0`. Remote dashboard access and port forwarding require separate choices.
 

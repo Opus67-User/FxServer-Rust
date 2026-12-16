@@ -6,38 +6,38 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 The [30-area audit](docs/fxserver-38781-audit.md#comparison-by-area) links the pinned source and Rust implementation for each numbered case. Confirm source differences with matching fixtures before changing behavior. Record counts and remaining differences in the compatibility notes.
 
-### Admission, permissions and existing server data
+### Outstanding reference comparisons
 
-- [ ] 16 — Hold one resource's deferral open while a second calls `done("denied")` then `done()`. Compare the final decision, reason and player events. Include a second success-only control. Preserve the rejection if stock does.
-- [ ] 3 — In a disposable ACL, give `builtin.everyone` a parent with a synthetic permission. Compare an unrelated principal, the parent and everyone under allow and deny. Check both console and Lua results before changing inheritance traversal.
-- [ ] 9 — Test migration from an existing stock KVP store to SQLite. Use a copy and verify resource isolation, binary bytes, enumeration, retry and rollback. Preserve original data and never silently overwrite an existing target.
-- [ ] 1, 2, 30 — Compare CLI and runtime command parsing for empty or plus-prefixed values, empty resource names and runtime `exec`. Check command permissions, nested file limits and missing-file errors.
+See the [client-free integration results](docs/fxserver-38781-audit.md#client-free-integration) for the local tests. Use paired Windows 38781 captures for the remaining behavior.
+
+- [ ] 3, 16 — Compare direct and inherited everyone rules and repeated deferral completion on stock. Include denial followed by success while another resource waits.
+- [ ] 9 — Check migration against a disposable store populated by stock, including binary values, namespaces, retries and rollback. Preserve original data.
+- [ ] 1, 2, 30 — Check empty CLI tokens, plus-prefixed values, reloads and empty resource names against the actual Windows console. Verify runtime exec permissions and the restricted CFG path policy.
 
 ### Scripting and resource compatibility
 
-- [ ] 6 — Add paired fixtures for `promise.new` initializers, `all`, `map` and `first`. Implement missing helpers with matching ordering, rejection and callback errors.
-- [ ] 7 — Test custom `Citizen.ResultAsObject2` decoders across VMs, including binary input and a failing decoder. Preserve default object results.
-- [ ] 11 — Compare and implement raw Node event listener registration, aliases and listener limits. Verify sender identity, binary payloads, decoded listener coexistence and cleanup after restart.
-- [ ] 12 — Extend the trusted classic C# fixture with static and private event handlers and attributed commands. Check registration, restricted access, invocation and removal on restart.
-- [ ] 4, 5, 10 — Compare literal path casing, filename selection and failed dependency constraints. Record the scripts actually loaded, all diagnostics and which dependencies started.
-- [ ] 8, 14 — Capture conflicting JSON layout options across fresh VMs and HTTP defaults against a loopback responder. Preserve observed variation separately from deterministic differences.
-- [ ] 15 — Compare particle assets and dot directories in stock and Rust stream listings. Verify download bytes and resource containment before changing the extension filter.
+- [ ] 6, 7 — Run the promise and two-VM decoder fixtures on stock. Capture the first registered decoder and its actual binary input before changing ResultAsObject2.
+- [ ] 11 — Preserve original raw bytes across resources and network senders. Compare raw and decoded events, callback arguments and listener limits with stock.
+- [ ] 12 — Resolve private C# handler support within the restricted host. Compare attributed commands, real ACL decisions and resource restarts with stock.
+- [ ] 4, 5, 10 — Compare literal path casing, JS filename selection and dependency failure order against 38781. Do not broaden script selection based on source alone.
+- [ ] 8, 14 — Capture conflicting JSON options across stock VMs, plus default HTTP headers and the exact empty 404 error text.
+- [ ] 15 — Compare real particle assets, hidden subfolders and the remaining stream extensions with stock stream listings and file bytes.
 
 ### Network and administration
 
-- [ ] 13, 17, 18 — Check status throttling and snapshot cadence, DNS-SD timing and peer allocation across two UDP endpoints. Keep loopback-only configurations private.
-- [ ] 19, 20 — Deliver 17 concurrent latent events and compare clone acknowledgements with repeated and absent frame indices. Record per-peer delivery, queue drain and frame headers.
+- [ ] 13, 17, 18 — Compare player snapshots and throttling, real DNS-SD timing and simultaneous endpoint capacity. Keep local-only profiles private.
+- [ ] 19, 20 — Compare latent delivery on a connected client and ACK headers for repeated and absent frame indices on stock. Record any difference at the bounded queue limit.
 - [ ] 21–23 — Compare retained client entities with server spawns, scope transitions at 424 and 450 m and late-join state after a local overwrite. Verify both client views before changing ownership or replication rules.
-- [ ] 25, 26 — Capture Mumble permission replies, txAdmin authentication retries and large WebPipe responses with event reassembly enabled and disabled.
+- [ ] 25, 26 — Compare Mumble permission replies over TLS and actual admin roles. Check signed txAdmin deferrals and large WebPipe replies in game with reassembly on and off.
 - [ ] 27 — Check whether the documented Escrow bridge can distinguish entitlement denial from invalid package data. Preserve rejection and avoid guessing the failure reason.
-- [ ] 28 — Test stock profiler MessagePack save and view commands. Verify file exchange in both directions, invalid inputs and existing JSON export.
+- [ ] 28 — Exchange profiler MessagePack files with stock in both directions. Check memory counters, event kinds and thread metadata.
 - [ ] 29 — Review stock commerce queue and connection event coverage against the package-only path using offline fixtures. Keep live store actions out of this audit.
 
 ## Windows startup and performance
 
 ### First priority — portable setup
 
-- [ ] Resume interrupted monitor upgrades in [upgrade_monitor_server](src/portable/setup.rs). Simulate a stop after saving the original `server.lua` but before replacing it. Reuse an existing backup only after verifying its contents and location. Test that retry finishes, a second restart does nothing and a conflicting backup remains untouched.
+- [ ] Exercise the packaged Windows [monitor upgrade](src/portable/setup.rs) after stopping setup between backup and replacement. Check both server.lua and menu.lua, then verify a second startup leaves both scripts and backups unchanged.
 - [ ] Check an existing `txRuntime` before [dashboard](src/portable/setup.rs) starts dependency downloads. Pair an unexpected host hash or invalid directory with a missing Node installation. Use a counting download stub to verify early failure with zero requests and successful repair of missing dependencies on a valid installation.
 - [ ] Report concurrent setup failures together in `dashboard_base` and `runtime_dependencies`. Simulate failures in both workers, collect both results before returning and check that each failed component appears once without leaking credentials. Retest a single failure and a successful retry.
 - [ ] Measure [portable setup](src/portable/setup.rs) from launch to the first successful txAdmin HTTP response, then separately to game readiness. Exclude time waiting for user choices. Record per-download bytes, retries, verification, extraction, dashboard preparation and host installation. Compare fresh installs, restarts and upgrades on the same Windows machine. Use `FXSERVER_STARTUP_PROFILE=1` for the game process.
@@ -154,7 +154,7 @@ Use repeated release trials on the same host. Record baseline and candidate CPU,
 ### HTTP and server discovery
 
 - [ ] Compare [metrics check_peer](src/metrics.rs) and [RequestLimits::allow](src/server/resource_http.rs) with time-ordered eviction using 5,000 synthetic addresses in unit fixtures. Measure lock hold time above 4,000 entries. Preserve eviction decisions and 429 responses.
-- [ ] Repeat anonymous [players.json](src/server/status.rs) requests with 128 peers. Try caching the anonymous representation by count. Compare bytes after joins and leaves and keep authenticated data separate.
+- [ ] Repeat anonymous [players.json](src/server/status.rs) requests with 128 peers. Measure throughput and latency with the cached public snapshot. Compare bytes after joins and leaves and keep authenticated data separate.
 - [ ] In [resource HTTP dispatch](src/server/resource_http.rs), skip the body reader task for known empty bodies. Measure single-connection throughput and p99. Check Lua `setDataHandler` timing with empty, delayed and chunked bodies.
 - [ ] Write LAN [discovery responses](src/server/discovery.rs) directly into a prefixed byte buffer. Compare allocations and bytes for identical getinfo and getstatus requests.
 - [ ] Configure three local mock masters in [Listing::run](src/server/listing.rs), delaying the first two. Compare bounded concurrent sends with sequential delivery. Check arrival times, payloads, retry intervals and shutdown.
