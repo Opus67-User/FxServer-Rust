@@ -117,6 +117,11 @@ pub(in crate::scripting) fn register(lua: &Lua, module: &Table) -> Result<()> {
     module.raw_set("packers", packers)
 }
 
+#[cfg(test)]
+thread_local! {
+    static COPIED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn append(lua: &Lua, data: &AnyUserData, name: &str, args: MultiValue) -> Result<()> {
     let packer = data.borrow_mut::<Packer>()?;
     let options = packer.0;
@@ -126,6 +131,8 @@ fn append(lua: &Lua, data: &AnyUserData, name: &str, args: MultiValue) -> Result
         state: false,
         lua: Some(lua),
     };
+    #[cfg(test)]
+    let prefix = writer.bytes.len();
     match name {
         "nil" | "null" => writer.value(Value::Nil, 0)?,
         "true" | "t" => writer.value(Value::Boolean(true), 0)?,
@@ -212,6 +219,8 @@ fn append(lua: &Lua, data: &AnyUserData, name: &str, args: MultiValue) -> Result
             }
         }
     }
+    #[cfg(test)]
+    COPIED_BYTES.set(COPIED_BYTES.get() + prefix + writer.bytes.len());
     data.set_user_value(lua.create_string(writer.bytes)?)
 }
 
@@ -246,4 +255,76 @@ fn pack_integer(writer: &mut Writer, name: &str, value: i64) -> Result<()> {
         _ => return Err(Error::runtime("unknown integer encoding")),
     }
     .map_err(|_| invalid_payload())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packer_vm() -> Result<Lua> {
+        let lua = Lua::new();
+        let module = lua.create_table()?;
+        register(&lua, &module)?;
+        lua.globals().set("msgpack", module)?;
+        Ok(lua)
+    }
+
+    #[test]
+    fn snapshots_and_failed_appends() -> Result<()> {
+        let lua = packer_vm()?;
+        lua.globals().set("limit", MAX_BYTES)?;
+        lua.load(
+            r#"
+            local p = msgpack.new()
+            p(1)
+            local snapshot = tostring(p)
+            local fill = string.rep("\0", limit - 2)
+            local _ = p .. fill
+            assert(#p == limit - 1)
+            assert(not pcall(function() p(2, 3) end))
+            assert(tostring(p) == snapshot .. fill)
+            p(4)
+            assert(#p == limit and snapshot == "\1")
+            assert(not pcall(function() p(5) end))
+            assert(tostring(p) == "\1" .. fill .. "\4")
+        "#,
+        )
+        .exec()
+    }
+
+    #[test]
+    #[ignore = "release measurement"]
+    fn sequential_appends() -> Result<()> {
+        let lua = packer_vm()?;
+        let run = lua
+            .load(
+                r#"
+            local n = ...
+            local p = msgpack.new()
+            for i = 1, n do p(1) end
+            assert(#p == n)
+            return tostring(p)
+        "#,
+            )
+            .into_function()?;
+        for n in [1000, 10000] {
+            let expected = vec![1u8; n];
+            for _ in 0..5 {
+                lua.gc_collect()?;
+                COPIED_BYTES.set(0);
+                let start = std::time::Instant::now();
+                for _ in 0..10 {
+                    let result = run.call::<mlua::LuaString>(n)?;
+                    assert_eq!(&*result.as_bytes(), expected);
+                }
+                eprintln!(
+                    "{n} {:?} lua={} copied={}",
+                    start.elapsed() / 10,
+                    lua.used_memory(),
+                    COPIED_BYTES.get() / 10
+                );
+            }
+        }
+        Ok(())
+    }
 }
