@@ -123,20 +123,38 @@ impl Encoder<'_> {
         }
 
         self.push("\"")?;
-        for &byte in value {
-            let character = char::from(byte);
-            match character {
-                '"' => self.push("\\\"")?,
-                '\\' => self.push("\\\\")?,
-                '\u{8}' => self.push("\\b")?,
-                '\u{c}' => self.push("\\f")?,
-                '\n' => self.push("\\n")?,
-                '\r' => self.push("\\r")?,
-                '\t' => self.push("\\t")?,
-                '\0'..='\u{1f}' => self.push(&format!("\\u{:04X}", character as u32))?,
-                _ => self.push_bytes(&[byte])?,
+        let mut start = 0;
+        for (index, &byte) in value.iter().enumerate() {
+            let buffer;
+            let escape: &[u8] = match byte {
+                b'"' => b"\\\"",
+                b'\\' => b"\\\\",
+                8 => b"\\b",
+                12 => b"\\f",
+                b'\n' => b"\\n",
+                b'\r' => b"\\r",
+                b'\t' => b"\\t",
+                0..=31 => {
+                    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                    buffer = [
+                        b'\\',
+                        b'u',
+                        b'0',
+                        b'0',
+                        b'0' + (byte >> 4),
+                        HEX[(byte & 15) as usize],
+                    ];
+                    &buffer
+                }
+                _ => continue,
+            };
+            if start < index {
+                self.push_bytes(&value[start..index])?;
             }
+            self.push_bytes(escape)?;
+            start = index + 1;
         }
+        self.push_bytes(&value[start..])?;
         self.push("\"")
     }
 
@@ -328,6 +346,28 @@ impl Encoder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_string_exact_bytes() -> Result<()> {
+        let lua = Lua::new();
+        super::super::register(&lua)?;
+        lua.globals().set("limit", MAX_BYTES)?;
+        lua.load(
+            r#"
+            local span = string.rep("a", 65536)
+            local controls = {}
+            for i = 0, 31 do controls[i + 1] = string.char(i) end
+            local raw = table.concat(controls) .. '"\\' .. string.char(128, 255)
+            local escaped = [[\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000B\f\r\u000E\u000F\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F\"\\]] .. string.char(128, 255)
+            assert(json.encode(span .. raw .. span) == '"' .. span .. escaped .. span .. '"')
+            local fits = string.rep("x", limit - 8)
+            assert(json.encode(fits .. "\0") == '"' .. fits .. [[\u0000"]])
+            local ok, err = pcall(json.encode, fits .. "x\0")
+            assert(not ok and tostring(err):find("JSON output exceeds the byte limit", 1, true))
+            "#,
+        )
+        .exec()
+    }
 
     #[test]
     fn json_object_key_byte_limits() -> Result<()> {
