@@ -89,7 +89,9 @@ impl<'pattern> Expansion<'pattern> {
                 .remaining
                 .checked_sub(entries.len())
                 .context("script glob traversal limit exceeded")?;
-            self.visit(&parent, &mask[1..], depth + 1, Some(entries))?;
+            if !suffix.starts_with('/') {
+                self.visit(&parent, &mask[1..], depth + 1, Some(entries))?;
+            }
             self.visit(
                 &parent,
                 suffix.trim_start_matches('/'),
@@ -219,4 +221,50 @@ fn wildcard_matches(pattern: &[u8], value: &[u8]) -> bool {
         }
     }
     pattern[token..].iter().all(|&byte| byte == b'*')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recursive_glob_skips_empty_names_and_charges_every_directory() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir_all(root.path().join("a/b"))?;
+        for name in ["z.lua", "a/c.lua", "a/b/d.lua", "ignored.txt"] {
+            fs::write(root.path().join(name), "")?;
+        }
+        let expected = ["a/b/d.lua", "a/c.lua", "z.lua"].map(PathBuf::from);
+        assert_eq!(expand(root.path(), "**/*.lua")?, expected);
+
+        let run = |remaining| {
+            let mut expansion = Expansion {
+                root: root.path().canonicalize()?,
+                visited: HashSet::new(),
+                matches: BTreeSet::new(),
+                remaining,
+            };
+            expansion.visit("", "**/*.lua", 0, None)?;
+            Ok::<_, anyhow::Error>((expansion.visited.len(), expansion.remaining))
+        };
+        let work = 2 * (3 + 6);
+        assert_eq!(run(work)?, (6, 0));
+        assert_eq!(
+            run(work - 1).unwrap_err().to_string(),
+            "script glob traversal limit exceeded"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "creates 40,001 files"]
+    fn recursive_glob_finds_one_script_among_40000_unrelated_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for index in 1..=40_000 {
+            fs::write(root.path().join(format!("{index}.txt")), "")?;
+        }
+        fs::write(root.path().join("one.lua"), "")?;
+        assert_eq!(expand(root.path(), "**/*.lua")?, [PathBuf::from("one.lua")]);
+        Ok(())
+    }
 }
