@@ -1,4 +1,5 @@
 mod acl;
+mod exec;
 mod icon;
 mod pools;
 
@@ -32,6 +33,7 @@ const BUILTINS: &[(&str, i32)] = &[
     ("add_principal", 2),
     ("block_net_game_event", 1),
     ("ensure", 1),
+    ("exec", 1),
     ("fileserver_add", 2),
     ("fileserver_list", 0),
     ("fileserver_remove", 1),
@@ -84,6 +86,7 @@ pub(super) struct Administration {
     references: Rc<References>,
     listeners: Rc<Listeners>,
     acl: RefCell<Acl>,
+    exec: RefCell<exec::Execution>,
     pools: RefCell<pools::PoolSizes>,
     registered: RefCell<BTreeMap<String, Registered>>,
     contexts: RefCell<Vec<Vec<String>>>,
@@ -116,6 +119,7 @@ impl Administration {
             references,
             listeners,
             acl: RefCell::new(acl),
+            exec: RefCell::default(),
             pools: RefCell::default(),
             registered: RefCell::default(),
             contexts: RefCell::default(),
@@ -471,6 +475,7 @@ impl Administration {
             return;
         }
         match (name.as_str(), args.as_slice()) {
+            ("exec", [path]) => self.execute_config(path, &principals, source, caller),
             ("block_net_game_event" | "unblock_net_game_event", [event]) => {
                 let blocked = name == "block_net_game_event";
                 if event.is_empty() {
