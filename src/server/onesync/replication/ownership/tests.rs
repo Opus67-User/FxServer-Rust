@@ -84,3 +84,59 @@ fn mass_migration_tick() {
     crate::performance::report("mass_migration_tick", samples, total);
     assert_eq!(total, 101 * count as u64);
 }
+
+#[test]
+#[ignore = "observe delayed vehicle positions pending FXServer 38781 comparison"]
+fn previous_owner_position_after_first_owner_sync() {
+    fn position(sector: usize, timestamp: u32) -> Vec<ClientClone> {
+        let mut bits = BitOutput::default();
+        bits.write(4, 0b1011);
+        bits.write(13, 26);
+        bits.write(10, sector);
+        bits.write(10, 512);
+        bits.write(6, 25);
+        bits.write(1, 1);
+        bits.write(13, 36);
+        bits.write(24, 0);
+        bits.write(12, 4095);
+        bits.write(16, 0);
+        vec![
+            ClientClone::Timestamp(timestamp),
+            ClientClone::Sync {
+                object_id: 3,
+                uniqifier: 14,
+                payload: bits.bytes,
+            },
+        ]
+    }
+
+    let mut sync = Replication::default();
+    for peer in [1, 2] {
+        sync.add_peer(peer);
+        let mut records = vec![create(peer, PLAYER_TYPE)];
+        if peer == 1 {
+            records.push(create(3, 0));
+            records.extend(position(512, 40));
+        }
+        sync.handle_clones(peer, records, |_| true, 0).unwrap();
+    }
+    sync.frame(2, 1).unwrap();
+    assert_eq!(sync.transfer_entity(1, 2, 3), [(3, 2)]);
+    let entity = &sync.entities[&3];
+    let start = entity.previous_owner.as_ref().unwrap().migrated_at;
+    let initial = entity.position_3d().unwrap();
+    sync.handle_clones(2, position(513, 60), |_| true, start + 10)
+        .unwrap();
+    let entity = &sync.entities[&3];
+    let current = entity.position_3d().unwrap();
+    assert!(!entity.awaiting_owner);
+    assert_ne!(initial, current);
+    assert!(sync.can_request_control(1, 2, 3));
+    sync.handle_clones(1, position(512, 50), |_| false, start + 500)
+        .unwrap();
+    let entity = &sync.entities[&3];
+    let delayed = entity.position_3d().unwrap();
+    assert_eq!(entity.owner, 2);
+    assert!(delayed == initial || delayed == current);
+    println!("initial={initial:?} B+10ms={current:?} after_A+500ms={delayed:?}");
+}
