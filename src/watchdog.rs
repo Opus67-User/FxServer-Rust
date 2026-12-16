@@ -4,7 +4,7 @@ use std::{
     io::{self, Write},
     pin::pin,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, LazyLock, Mutex, MutexGuard,
         mpsc::{self, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
@@ -16,6 +16,30 @@ use anyhow::{Context, Result};
 use crate::config::WatchdogSettings;
 
 const EXIT_STALLED: i32 = 70;
+const STDERR_GRACE: Duration = Duration::from_millis(25);
+
+struct Report {
+    message: String,
+    flushed: Option<mpsc::Sender<()>>,
+}
+
+static OUTPUT: LazyLock<Option<mpsc::SyncSender<Report>>> = LazyLock::new(|| {
+    let (sender, receiver) = mpsc::sync_channel::<Report>(4);
+    thread::Builder::new()
+        .name("watchdog-stderr".into())
+        .spawn(move || {
+            for report in receiver {
+                let mut error = io::stderr().lock();
+                let _ = error.write_all(report.message.as_bytes());
+                let _ = error.flush();
+                if let Some(flushed) = report.flushed {
+                    let _ = flushed.send(());
+                }
+            }
+        })
+        .ok()?;
+    Some(sender)
+});
 
 #[derive(Clone, Copy)]
 pub(crate) enum Lane {
@@ -215,15 +239,20 @@ fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: b
     } else {
         "warning"
     };
-    let mut error = io::stderr().lock();
-    let _ = writeln!(
-        error,
-        "Watchdog {action}: {loop_name} stalled for {} ms ({context})",
+    let message = format!(
+        "Watchdog {action}: {loop_name} stalled for {} ms ({context})\n",
         elapsed.as_millis()
     );
-    let _ = error.flush();
+    let (flushed, completion) = mpsc::channel();
+    if let Some(output) = OUTPUT.as_ref() {
+        let _ = output.try_send(Report {
+            message,
+            flushed: fatal.then_some(flushed),
+        });
+    }
     if fatal {
         crate::diagnostics::report(loop_name, None);
+        let _ = completion.recv_timeout(STDERR_GRACE);
         std::process::exit(EXIT_STALLED);
     }
 }
