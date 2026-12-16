@@ -3,12 +3,15 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import struct
 import tempfile
 from collections import Counter
 from pathlib import Path
 from statistics import median
+from urllib.parse import quote
 
+from stream_pack_benchmark import sources
 from resource_performance import MANIFEST, request, running
 
 
@@ -95,22 +98,121 @@ def measure(binary, root, case, node, inputs):
     return row
 
 
+def stream_snapshot(conn, files, removed):
+    reply = request(conn, "POST", "/client", "method=initConnect&name=Perf&guid=42&protocol=12&gameName=gta5")
+    headers = {"X-CitizenFX-Token": json.loads(reply)["token"]}
+    body = "method=getConfiguration&resources=" + ";".join(files)
+    config = json.loads(request(conn, "POST", "/client", body, headers))
+    snapshot = {}
+    for resource in config["resources"]:
+        name = resource["name"]
+        entries = resource["streamFiles"]
+        assert entries.keys() == files[name].keys(), name
+        snapshot[name] = {key: (entry["size"], entry["hash"]) for key, entry in entries.items()}
+        for key in sorted(files[name])[:2]:
+            data = request(conn, "GET", f"/files/{name}/{quote(key, safe='')}", headers=headers)
+            assert data == files[name][key].read_bytes()
+            assert snapshot[name][key] == (len(data), hashlib.sha1(data).hexdigest())
+        if name in removed:
+            conn.request("GET", f"/files/{name}/{quote(removed[name], safe='')}", headers=headers)
+            response = conn.getresponse()
+            response.read()
+            assert response.status == 404, response.status
+    assert snapshot.keys() == files.keys()
+    return snapshot
+
+
+def profile_streams(binary, root, labels, output, rounds):
+    files = sources(root / "resources", labels)
+    assert all(len(paths) >= 2 for paths in files.values())
+    removed = {}
+    rows = []
+    for trial in range(rounds):
+        with tempfile.TemporaryDirectory(dir=root) as work:
+            for phase in ["clean", "reused"] + (["changed", "deleted"] if trial == rounds - 1 else []):
+                if phase == "changed":
+                    for name, paths in files.items():
+                        key = min(paths)
+                        path = paths[key]
+                        data = path.read_bytes()
+                        data = data[:-1] + bytes([data[-1] ^ 1])
+                        path.write_bytes(data)
+                        expected[name][key] = (len(data), hashlib.sha1(data).hexdigest())
+                if phase == "deleted":
+                    for name, paths in files.items():
+                        key = removed[name] = sorted(paths)[1]
+                        paths.pop(key).unlink()
+                        del expected[name][key]
+                lines = []
+                with running(binary, root, list(labels), "streams", workdir=Path(work),
+                             startup_lines=lines) as (_, conn, _, row):
+                    timings = {}
+                    for line in lines:
+                        match = re.search(rb'Startup profile resource="(probe\d+)"', line)
+                        if match:
+                            label = labels[match[1].decode()]
+                            timings[label] = {k.decode(): float(v) for k, v in re.findall(rb"(\w+_ms)=([\d.]+)", line)}
+                    assert not any(b"could not load script" in line or b"Couldn't start" in line for line in lines)
+                    assert set(timings) == set(labels.values()), timings
+                    snapshot = stream_snapshot(conn, files, removed)
+                    if not rows:
+                        expected = snapshot
+                    assert expected == snapshot, phase
+                packs = {p: p.stat().st_mtime_ns for p in Path(work).rglob("*.pack")}
+                if phase == "clean":
+                    assert packs, "No stream packs created; provide a larger resource"
+                    initial = packs
+                if phase == "reused":
+                    assert initial == packs, "Stream packs were rebuilt"
+                row.update(phase=phase, resources=timings, packs=len(packs),
+                           streams=sum(map(len, files.values())))
+                rows.append(row)
+                output.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+                print(row, flush=True)
+    print("manifest_ms includes resource loading during discovery. assets_ms includes archive preparation.")
+    for phase in ("clean", "reused"):
+        for stage in ("manifest_ms", "vm_ms", "natives_ms", "scripts_ms", "assets_ms"):
+            times = {label: median(row["resources"][label][stage] for row in rows if row["phase"] == phase)
+                     for label in labels.values()}
+            print(phase, stage, sorted(times.items(), key=lambda item: -item[1]))
+
+
+def stream_cases(binary, directories, output, rounds):
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        labels = {}
+        for index, source in enumerate(directories):
+            name = f"probe{index:03}"
+            labels[name] = source.name
+            destination = root / "resources" / name
+            shutil.copytree(source, destination, symlinks=True)
+            if any(path.is_symlink() or path.is_junction() for path in destination.rglob("*")):
+                raise ValueError("Use self-contained resource directories")
+        profile_streams(binary, root, labels, output, rounds)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Compare Windows release startup through the first /info.json")
     parser.add_argument("output", type=Path)
-    parser.add_argument("binaries", type=Path, nargs=2)
+    parser.add_argument("binaries", type=Path, nargs="+")
+    parser.add_argument("--streams", nargs="+", type=Path, help="Copy and profile trusted local stream resources")
     parser.add_argument("--node", type=Path)
     parser.add_argument("--rounds", type=int, default=7)
     parser.add_argument("--cases", choices=CASES, nargs="+", default=CASES)
     args = parser.parse_args()
     binaries = [path.resolve(strict=True) for path in args.binaries]
-    if not __debug__ or binaries[0].stem == binaries[1].stem or args.rounds < 1:
+    os.environ["FXSERVER_STARTUP_PROFILE"] = "1"
+    if args.streams:
+        if (not __debug__ or len(binaries) != 1 or args.rounds < 1 or len(args.streams) > 10
+                or len({p.name for p in args.streams}) != len(args.streams)):
+            parser.error("Use assertions, positive rounds, one binary and up to ten distinct resources")
+        return stream_cases(binaries[0], args.streams, args.output, args.rounds)
+    if not __debug__ or len(binaries) != 2 or binaries[0].stem == binaries[1].stem or args.rounds < 1:
         parser.error("Use assertions, positive rounds and distinct executable names")
     if any(case.startswith("node") for case in args.cases):
         if not args.node:
             parser.error("Provide --node for JavaScript cases")
         args.node = args.node.resolve(strict=True)
-    os.environ["FXSERVER_STARTUP_PROFILE"] = "1"
     results = {}
     for case in args.cases:
         series = results[case] = {binary.stem: [] for binary in binaries}
