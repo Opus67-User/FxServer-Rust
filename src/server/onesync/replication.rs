@@ -136,6 +136,7 @@ struct Player {
     slot_events: Vec<SlotEvent>,
     timestamp: u32,
     client_frame: Option<u32>,
+    ack_frame: Option<u32>,
     server_frame: u64,
     entity_id: Option<u16>,
     owned: BTreeSet<u16>,

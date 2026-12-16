@@ -319,11 +319,11 @@ impl Replication {
                         transfers.extend(self.transfer_entity(net_id, client_id, object_id));
                     }
                 }
-                ClientClone::Frame(_) => {}
+                ClientClone::Frame(value) => self.players.get_mut(&net_id)?.ack_frame = Some(value),
             }
         }
         Some(CloneAckBatch {
-            frame,
+            frame: self.players.get(&net_id)?.ack_frame,
             acks,
             transfers,
         })
