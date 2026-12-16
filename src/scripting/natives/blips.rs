@@ -153,3 +153,47 @@ pub(super) fn register(
 fn token(handle: i32) -> u32 {
     (handle as u32).wrapping_sub(BLIP_HANDLE_BASE)
 }
+
+#[test]
+fn remove_blip_manual_retry_after_full_queue_targets_original_marker() -> mlua::Result<()> {
+    let lua = Lua::new();
+    let globals = lua.globals();
+    let (send, mut events) = mpsc::channel(1);
+    register(
+        &lua,
+        &globals,
+        &Some(ScriptWorld::default()),
+        42,
+        Some(&send),
+        &mut Vec::new(),
+    )?;
+    let add: Function = globals.get("AddBlipForCoord")?;
+    let remove: Function = globals.get("RemoveBlip")?;
+    let position = (1.0, 2.0, 3.0);
+    let original = add.call::<i32>(position)?;
+    let Ok(ServerEvent::Blip(first)) = events.try_recv() else {
+        panic!("missing original blip");
+    };
+    assert_eq!(first.token, token(original));
+    let replacement = add.call::<i32>(position)?;
+    assert_ne!(replacement, original);
+    assert_eq!(send.capacity(), 0);
+    assert_eq!(remove.call::<i32>(original)?, original);
+
+    let Ok(ServerEvent::Blip(second)) = events.try_recv() else {
+        panic!("missing replacement blip");
+    };
+    assert!(matches!(second.operation, BlipOperation::Coordinate(_)));
+    assert_eq!(second.token, token(replacement));
+    assert!(events.is_empty());
+
+    assert_eq!(remove.call::<i32>(original)?, original);
+    let Ok(ServerEvent::Blip(retry)) = events.try_recv() else {
+        panic!("missing retried removal");
+    };
+    assert!(matches!(retry.operation, BlipOperation::Remove));
+    assert_eq!(retry.resource, 42);
+    assert_eq!(retry.token, first.token);
+    assert!(events.is_empty());
+    Ok(())
+}
