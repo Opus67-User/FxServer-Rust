@@ -133,7 +133,7 @@ impl Replication {
     fn can_receive_group(&self, target: u16, owner: u16, group: &[u16]) -> bool {
         target != owner
             && self.players.get(&target).is_some_and(|player| {
-                player.owned.len() + group.len() <= MAX_OWNED_ENTITIES
+                player.can_receive_entities(group.len())
                     && group
                         .iter()
                         .all(|&id| self.can_request_control(target, owner, id))
@@ -230,6 +230,13 @@ impl Replication {
             }
         }
         if let Some(owner) = self.players.get_mut(&entity.owner) {
+            if !entity.server_slot
+                && let Some(frame) = owner.client_frame
+            {
+                owner
+                    .removed_clones
+                    .insert(object_id, (frame, entity.uniqifier));
+            }
             owner.owned.remove(&object_id);
             owner.culled_owned.remove(&object_id);
             if owner.entity_id == Some(object_id) {
@@ -353,7 +360,7 @@ impl Replication {
             };
             let target = self.players.iter().find_map(|(&id, player)| {
                 (world.player_bucket(id) == Some(bucket)
-                    && player.owned.len() + chain.len() <= MAX_OWNED_ENTITIES
+                    && player.can_receive_entities(chain.len())
                     && chain.iter().all(|&car| {
                         self.has_seen_entity(id, car) && !player.has_pending_removal(car)
                     }))

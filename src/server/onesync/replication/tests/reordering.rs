@@ -1,0 +1,143 @@
+use super::*;
+
+fn vehicle(id: u16, generation: u16) -> ClientClone {
+    let mut record = land_entity(id, 0, 2);
+    if let ClientClone::Create { uniqifier, .. } = &mut record {
+        *uniqifier = generation;
+    }
+    record
+}
+
+fn remove(object_id: u16, uniqifier: u16) -> ClientClone {
+    ClientClone::Remove {
+        object_id,
+        uniqifier,
+    }
+}
+
+#[test]
+fn delayed_create_cannot_revive_a_deleted_vehicle_or_block_other_ids() {
+    let world = ScriptWorld::default();
+    let mut sync = wire_pair(Some(&world));
+    let first = clone_wire(&[ClientClone::Frame(u32::MAX - 1), vehicle(2, 14)]);
+    sync.route(1, &first).unwrap();
+    let original = world.entity_for_object(2).unwrap().handle;
+    assert!(world.resolve_creation(original, true));
+    sync.route(
+        1,
+        &clone_wire(&[ClientClone::Frame(u32::MAX), remove(2, 14)]),
+    )
+    .unwrap();
+    assert!(world.entity_for_handle(original).is_none());
+    let ack = sync.route(1, &first).unwrap();
+    assert_eq!(&ack[4..12], &((u64::from(u32::MAX) - 1) << 8).to_le_bytes());
+    assert!(world.entity_for_object(2).is_none());
+    sync.route(
+        1,
+        &clone_wire(&[ClientClone::Frame(u32::MAX - 1), vehicle(3, 14)]),
+    )
+    .unwrap();
+    assert!(world.entity_for_object(3).is_some());
+    sync.route(1, &clone_wire(&[ClientClone::Frame(0), vehicle(2, 15)]))
+        .unwrap();
+    let replacement = world.entity_for_object(2).unwrap().handle;
+    assert_ne!(original, replacement);
+    sync.route(1, &first).unwrap();
+    sync.route(1, &clone_wire(&[ClientClone::Frame(1), remove(2, 14)]))
+        .unwrap();
+    assert_eq!(world.entity_for_object(2).unwrap().handle, replacement);
+}
+
+#[test]
+fn removal_before_create_is_scoped_to_the_session_and_object_grant() {
+    let mut sync = wire_pair(None);
+    let delayed = clone_wire(&[ClientClone::Frame(4), vehicle(2, 14)]);
+    sync.route(1, &clone_wire(&[ClientClone::Frame(6), create(1)]))
+        .unwrap();
+    sync.route(
+        1,
+        &clone_wire(&[ClientClone::Frame(5), remove(2, 14), remove(65, 14)]),
+    )
+    .unwrap();
+    sync.route(1, &clone_wire(&[ClientClone::Frame(3), remove(2, 13)]))
+        .unwrap();
+    assert_eq!(sync.replication.players[&1].removed_clones.len(), 1);
+    sync.route(1, &delayed).unwrap();
+    assert!(!sync.replication.entities.contains_key(&2));
+    sync.route(2, &clone_wire(&[ClientClone::Frame(4), create(65)]))
+        .unwrap();
+    assert_eq!(sync.replication.entities[&65].owner, 2);
+    sync.remove_peer(1);
+    sync.add_peer(1);
+    sync.grant(1, 64);
+    sync.route(1, &delayed).unwrap();
+    assert_eq!(sync.replication.entities[&2].owner, 1);
+}
+
+#[test]
+fn same_frame_reuse_requires_a_new_generation() {
+    let mut sync = wire_pair(None);
+    let original = clone_wire(&[ClientClone::Frame(7), vehicle(2, 14)]);
+    sync.route(1, &original).unwrap();
+    sync.route(1, &clone_wire(&[ClientClone::Frame(7), remove(2, 14)]))
+        .unwrap();
+    sync.route(1, &original).unwrap();
+    assert!(!sync.replication.entities.contains_key(&2));
+    sync.route(1, &clone_wire(&[ClientClone::Frame(7), vehicle(2, 15)]))
+        .unwrap();
+    assert_eq!(sync.replication.entities[&2].uniqifier, 15);
+    assert!(sync.replication.players[&1].removed_clones.is_empty());
+}
+
+#[test]
+fn takeover_and_disconnect_skip_a_peer_without_a_live_player_clone() {
+    let mut sync = parked_vehicle();
+    sync.route(2, &clone_wire(&[remove(65, 14)])).unwrap();
+    let transfer = ClientClone::Takeover {
+        object_id: 2,
+        client_id: 2,
+    };
+    sync.route(1, &clone_wire(&[transfer])).unwrap();
+    assert_eq!(sync.replication.entities[&2].owner, 1);
+    sync.remove_peer(1);
+    assert!(!sync.replication.entities.contains_key(&2));
+}
+
+#[test]
+fn stale_frame_cannot_advance_a_migrating_owners_timestamp() {
+    let mut sync = parked_vehicle();
+    sync.route(
+        1,
+        &clone_wire(&[ClientClone::Timestamp(50), ClientClone::Frame(10)]),
+    )
+    .unwrap();
+    sync.route(
+        1,
+        &clone_wire(&[ClientClone::Timestamp(100), ClientClone::Frame(9)]),
+    )
+    .unwrap();
+    sync.route(
+        1,
+        &clone_wire(&[
+            ClientClone::Frame(11),
+            ClientClone::Takeover {
+                object_id: 2,
+                client_id: 2,
+            },
+            vehicle_position_update(Some(513)),
+        ]),
+    )
+    .unwrap();
+    let entity = &sync.replication.entities[&2];
+    assert_eq!(entity.owner, 2);
+    assert_eq!(entity.timestamp, 50);
+    sync.route(
+        2,
+        &clone_wire(&[
+            ClientClone::Timestamp(51),
+            vehicle_position_update(Some(512)),
+        ]),
+    )
+    .unwrap();
+    assert!(!sync.replication.entities[&2].needs_owner_update());
+}

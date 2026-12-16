@@ -6,6 +6,7 @@ mod migration;
 mod pickups;
 mod players;
 mod recovery;
+mod reordering;
 mod slots;
 mod spawns;
 mod streaming;
@@ -429,7 +430,25 @@ fn clone_wire(records: &[ClientClone]) -> Vec<u8> {
                 bits.write(16, usize::from(*uniqifier));
                 continue;
             }
-            _ => panic!("unsupported fixture clone"),
+            ClientClone::Frame(value) => {
+                bits.write(3, 6);
+                bits.write(32, *value as usize);
+                continue;
+            }
+            ClientClone::Timestamp(value) => {
+                bits.write(3, 5);
+                bits.write(32, *value as usize);
+                continue;
+            }
+            ClientClone::Takeover {
+                object_id,
+                client_id,
+            } => {
+                bits.write(3, 4);
+                bits.write(16, usize::from(*client_id));
+                bits.write(13, usize::from(*object_id));
+                continue;
+            }
         };
         bits.write(12, payload.len());
         for byte in payload {

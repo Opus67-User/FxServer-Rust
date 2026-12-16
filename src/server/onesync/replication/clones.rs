@@ -94,7 +94,7 @@ impl Replication {
             match record {
                 ClientClone::Timestamp(value) => {
                     let timestamp = &mut self.players.get_mut(&net_id)?.timestamp;
-                    if *timestamp == 0 || is_newer(value, *timestamp) {
+                    if !is_stale && (*timestamp == 0 || is_newer(value, *timestamp)) {
                         *timestamp = value;
                     }
                     acks.push(Ack::Timestamp(value));
@@ -112,6 +112,8 @@ impl Replication {
                         && owns_id(object_id))
                     {
                         Err("ungranted ID")
+                    } else if player.already_removed(object_id, uniqifier, frame) {
+                        Err("removed clone")
                     } else if !can_create {
                         Err("pending removals full")
                     } else if player
@@ -173,6 +175,7 @@ impl Replication {
                                     tree,
                                 },
                             );
+                            player.removed_clones.remove(&object_id);
                             player.owned.insert(object_id);
                             if entity_type == PLAYER_TYPE {
                                 player.entity_id = Some(object_id);
@@ -278,6 +281,17 @@ impl Replication {
                         })
                     {
                         self.remove_entity(object_id);
+                    } else if let Some(frame) = frame
+                        && !self.entities.contains_key(&object_id)
+                        && owns_id(object_id)
+                    {
+                        let removed = &mut self.players.get_mut(&net_id)?.removed_clones;
+                        if removed
+                            .get(&object_id)
+                            .is_none_or(|&(previous, _)| is_newer(frame, previous))
+                        {
+                            removed.insert(object_id, (frame, uniqifier));
+                        }
                     }
                     acks.push(Ack::Remove {
                         object_id,
