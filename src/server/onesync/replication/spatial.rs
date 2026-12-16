@@ -87,11 +87,19 @@ impl SpatialIndex {
         recipient: Recipient,
         player: &Player,
     ) -> Option<Vec<u16>> {
-        if scope.world.is_some_and(|world| {
-            world.radius_revision != self.radius_revision
-                || world.custom_player_radius(recipient.id)
-        }) {
-            return None;
+        if let Some(world) = scope.world {
+            if world.radius_revision != self.radius_revision {
+                return None;
+            }
+            if world.custom_player_radius(recipient.id) {
+                let object = player.entity_id?;
+                if world.custom_entity_radius(object)
+                    || world.culling_radius_squared(recipient.id, object)?
+                        > STREAM_IN_DISTANCE.powi(2)
+                {
+                    return None;
+                }
+            }
         }
         let mut cells = Vec::with_capacity(18);
         for focus in [recipient.focus, recipient.camera_position]
@@ -133,3 +141,7 @@ impl SpatialIndex {
         Some(ids)
     }
 }
+
+#[cfg(test)]
+#[path = "spatial_radius_tests.rs"]
+mod radius_tests;
