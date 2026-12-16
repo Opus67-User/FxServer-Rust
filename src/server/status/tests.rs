@@ -83,10 +83,16 @@ fn reports_connected_players_and_discovery_counts() -> anyhow::Result<()> {
     let token = sessions.admit(peer.ip(), 42, "First".into()).unwrap();
     let uri = "/players.json".parse()?;
     let headers = HeaderMap::new();
-    assert_eq!(responses.players(&headers, &uri), "[]");
+    let now = Instant::now();
+    assert_eq!(responses.players_at(&headers, &uri, now), "[]");
     let (id, _) = sessions.connect(peer, "42", &token).unwrap();
+    let first = now + Duration::from_secs(1);
     assert_eq!(
-        serde_json::from_slice::<Value>(&responses.players(&headers, &uri))?,
+        responses.players_at(&headers, &uri, first - Duration::from_millis(1)),
+        "[]"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&responses.players_at(&headers, &uri, first))?,
         json!([{ "id": 0, "name": "Player", "identifiers": [],
             "endpoint": "127.0.0.1", "ping": 0 }])
     );
@@ -116,7 +122,12 @@ fn reports_connected_players_and_discovery_counts() -> anyhow::Result<()> {
         serde_json::from_slice::<Value>(&responses.dynamic())?["clients"],
         0
     );
-    assert_eq!(responses.players(&headers, &uri), "[]");
+    let second = first + Duration::from_secs(1);
+    assert_ne!(
+        responses.players_at(&headers, &uri, second - Duration::from_millis(1)),
+        "[]"
+    );
+    assert_eq!(responses.players_at(&headers, &uri, second), "[]");
     Ok(())
 }
 
@@ -266,4 +277,99 @@ async fn a_rejected_ipv6_peer_can_reuse_its_connection_but_cannot_reconnect() ->
     .await;
     server.abort();
     result?
+}
+
+#[test]
+fn players_refill_one_request_per_quarter_second() {
+    let startup = StartupState::new(&Default::default());
+    let mut state = StartupState::write(&startup);
+    state.set_convar(b"sv_proxyIPRanges", b"");
+    let mut limits = PlayerLimits::default();
+    let peer = IpAddr::from([127, 0, 0, 1]);
+    let now = Instant::now();
+    for _ in 0..10 {
+        assert!(matches!(
+            limits.check(peer, &state, now),
+            PlayerDecision::Allow
+        ));
+    }
+    for ms in [0, 249] {
+        assert!(matches!(
+            limits.check(peer, &state, now + Duration::from_millis(ms)),
+            PlayerDecision::Reject
+        ));
+    }
+    let next = now + Duration::from_millis(250);
+    assert!(matches!(
+        limits.check(peer, &state, next),
+        PlayerDecision::Allow
+    ));
+    assert!(matches!(
+        limits.check(peer, &state, next),
+        PlayerDecision::Reject
+    ));
+    assert!(matches!(
+        limits.check(IpAddr::from([127, 0, 0, 2]), &state, next),
+        PlayerDecision::Allow
+    ));
+}
+
+#[tokio::test]
+async fn players_limit_precedes_auth_and_proxy_keeps_anonymous_view() -> anyhow::Result<()> {
+    use tower::ServiceExt;
+    let state = StartupState::new(&Default::default());
+    StartupState::write(&state).set_convar(b"sv_proxyIPRanges", b"");
+    StartupState::write(&state).set_convar(b"ratelimiter_http_players_rate", b"0.02");
+    StartupState::write(&state).set_players_token(crate::config::PlayersToken::new("fixture"));
+    let sessions = Sessions::new(128);
+    for i in 1..=128u64 {
+        let peer = SocketAddr::from(([127, 0, 0, 1], 2000 + i as u16));
+        let token = sessions.admit(peer.ip(), i, format!("Private{i}")).unwrap();
+        sessions.connect(peer, &i.to_string(), &token).unwrap();
+    }
+    let (app, _, _publisher) = router(state.clone(), &[], Some(sessions), PeerBlocks::default());
+    let request = |port, path: &'static str| {
+        let app = app.clone();
+        async move {
+            let req = Request::builder()
+                .uri(path)
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], port))))
+                .body(Body::empty())
+                .unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            (
+                res.status(),
+                axum::body::to_bytes(res.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+            )
+        }
+    };
+    let path = "/players.json";
+    let token_path = "/players.json?token=fixture";
+    for port in 1000..1010 {
+        assert_eq!(request(port, path).await.0, StatusCode::OK);
+    }
+    let (status, body) = request(1010, token_path).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body, "Rate limit exceeded.");
+    StartupState::write(&state).set_convar(b"sv_proxyIPRanges", b"127.0.0.1/32");
+    let public = request(1012, path).await.1;
+    let rows = serde_json::from_slice::<Vec<Value>>(&public)?;
+    assert_eq!(rows.len(), 128);
+    assert!(
+        rows.iter().all(|v| *v
+            == json!({"id":0,"name":"Player","identifiers":[],"ping":0,"endpoint":"127.0.0.1"}))
+    );
+    let private = request(1012, token_path).await.1;
+    let rows = serde_json::from_slice::<Vec<Value>>(&private)?;
+    assert_eq!(rows.len(), 128);
+    assert!(
+        rows.iter()
+            .all(|v| v["name"].as_str().unwrap().starts_with("Private"))
+    );
+    assert_eq!(public, request(1012, path).await.1);
+    StartupState::write(&state).set_players_token(crate::config::PlayersToken::new("replacement"));
+    assert_eq!(public, request(1012, token_path).await.1);
+    Ok(())
 }
