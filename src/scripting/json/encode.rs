@@ -1,4 +1,4 @@
-use std::{collections::HashSet, rc::Rc};
+use std::{borrow::Cow, collections::HashSet, rc::Rc};
 
 use mlua::{Error, Function, Lua, Result, Table, Value};
 
@@ -272,23 +272,27 @@ impl Encoder<'_> {
         }
         let mut entries = Vec::new();
         table.for_each::<Value, Value>(|key, value| {
-            let key = match key {
-                Value::String(key) if order.strings.contains(&key) => return Ok(()),
-                Value::String(key) => key.as_bytes().to_vec(),
+            let bytes;
+            let key = match &key {
+                Value::String(key) if order.strings.contains(key) => return Ok(()),
+                Value::String(key) => {
+                    bytes = key.as_bytes();
+                    Cow::Borrowed(bytes.as_ref())
+                }
                 Value::Integer(_) | Value::Number(_)
                     if self.sort_keys || !order.keys.is_empty() =>
                 {
                     return Ok(());
                 }
-                Value::Integer(key) => key.to_string().into_bytes(),
-                Value::Number(key) => key.to_string().into_bytes(),
-                key => return Err(key_order_error(&key)),
+                Value::Integer(key) => Cow::Owned(key.to_string().into_bytes()),
+                Value::Number(key) => Cow::Owned(key.to_string().into_bytes()),
+                key => return Err(key_order_error(key)),
             };
             self.object_budget = self
                 .object_budget
                 .checked_sub(key.len() + 32)
                 .ok_or_else(|| Error::runtime("JSON object exceeds the byte limit"))?;
-            entries.push((key, value));
+            entries.push((key.into_owned(), value));
             Ok(())
         })?;
         if self.sort_keys {
@@ -318,5 +322,33 @@ impl Encoder<'_> {
             self.newline(depth)?;
         }
         self.push("}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_object_key_byte_limits() -> Result<()> {
+        let lua = Lua::new();
+        super::super::register(&lua)?;
+        lua.globals().set("limit", MAX_BYTES)?;
+        lua.load(
+            r#"
+            local function rejected(key, options, expected)
+                local ok, err = pcall(json.encode, {[key] = 1}, options)
+                assert(not ok and tostring(err):find(expected, 1, true), tostring(err))
+            end
+            local large = string.rep("x", limit + 1)
+            rejected(large, nil, "JSON object exceeds the byte limit")
+            rejected(large, {sort_keys = true}, "JSON object exceeds the byte limit")
+            rejected(large, {keyorder = {large}}, "JSON string exceeds the byte limit")
+            local fits = string.rep("x", limit - 32)
+            rejected(fits .. "x", nil, "JSON object exceeds the byte limit")
+            assert(json.encode({[fits] = 1}) == '{"' .. fits .. '":1}')
+            "#,
+        )
+        .exec()
     }
 }
