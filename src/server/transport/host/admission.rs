@@ -418,3 +418,7 @@ fn player_event(event: &[u8], player: &Player) -> Packet {
         player.slot.map_or(u32::MAX, u32::from),
     )
 }
+
+#[cfg(test)]
+#[path = "admission_burst.rs"]
+mod admission_burst;
