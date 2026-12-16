@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
@@ -26,6 +26,9 @@ struct Registry {
     next_expiry: Option<Instant>,
     by_id: HashMap<u16, usize>,
     by_token_hash: HashMap<u32, usize>,
+    by_guid: HashMap<u64, usize>,
+    peers: HashSet<SocketAddr>,
+    free_slots: BTreeSet<usize>,
     next_net_id: u16,
     legacy_host: Option<PlayerSnapshot>,
     order: RegistryOrder,
@@ -36,6 +39,19 @@ struct Registry {
 }
 
 impl Registry {
+    fn session_for_peer(&self, hash: u32, peer: SocketAddr) -> Option<usize> {
+        let &index = self.by_token_hash.get(&hash)?;
+        let session = self.slots[index].as_ref()?;
+        if session.dropping || session.ip != peer.ip().to_canonical() {
+            return None;
+        }
+        let allowed = match session.peer {
+            Some(bound) => bound == peer,
+            None => !self.peers.contains(&peer),
+        };
+        allowed.then_some(index)
+    }
+
     fn track_expiry(&mut self, expires: Instant) {
         if self.next_expiry.is_none_or(|next| expires < next) {
             self.next_expiry = Some(expires);
@@ -62,6 +78,13 @@ impl Registry {
     fn remove(&mut self, index: usize) {
         if let Some(session) = self.slots[index].take() {
             self.by_token_hash.remove(&session.token_hash);
+            self.by_guid.remove(&session.guid);
+            if let Some(peer) = session.peer {
+                self.peers.remove(&peer);
+            }
+            if !self.dropping_slots.contains(&index) {
+                self.free_slots.insert(index);
+            }
             if let Some(id) = session.id {
                 self.by_id.remove(&id);
             }
@@ -227,6 +250,9 @@ impl Sessions {
                     .collect(),
                 by_id: HashMap::new(),
                 by_token_hash: HashMap::new(),
+                by_guid: HashMap::new(),
+                peers: HashSet::new(),
+                free_slots: (0..usize::from(capacity)).collect(),
                 next_net_id: 1,
                 legacy_host: None,
                 order: RegistryOrder::new(),
@@ -373,23 +399,18 @@ impl Sessions {
         }
 
         let mut entries = self.live_entries();
-        let same_guid = entries.slots.iter().enumerate().find_map(|(index, entry)| {
-            let session = entry.as_ref()?;
-            (session.guid == guid).then_some((index, session))
-        });
-        let index = if let Some((index, session)) = same_guid {
+        let index = if let Some(&index) = entries.by_guid.get(&guid) {
+            let session = entries.slots[index]
+                .as_ref()
+                .expect("indexed GUID has a session");
             if session.peer.is_some() || session.ip != ip {
                 return Err("A client with this GUID already has a session.");
             }
             index
         } else {
-            entries
-                .slots
-                .iter()
-                .enumerate()
-                .find_map(|(index, slot)| {
-                    (slot.is_none() && !entries.dropping_slots.contains(&index)).then_some(index)
-                })
+            *entries
+                .free_slots
+                .first()
                 .ok_or("The local game server is full.")?
         };
 
@@ -411,6 +432,8 @@ impl Sessions {
             {
                 entries.by_token_hash.remove(&previous);
             } else {
+                entries.free_slots.remove(&index);
+                entries.by_guid.insert(guid, index);
                 entries.order.insert(guid.to_string());
             }
             entries.by_token_hash.insert(token_hash, index);
@@ -454,16 +477,7 @@ impl Sessions {
     }
 
     pub(super) fn allows_token_hash(&self, hash: u32, peer: SocketAddr) -> bool {
-        let ip = peer.ip().to_canonical();
-        let mut authorized = false;
-        for session in self.live_entries().slots.iter().flatten() {
-            let matches = !session.dropping && session.token_hash == hash && session.ip == ip;
-            if session.peer == Some(peer) {
-                return matches;
-            }
-            authorized |= matches && session.peer.is_none();
-        }
-        authorized
+        self.live_entries().session_for_peer(hash, peer).is_some()
     }
 
     #[cfg(test)]
@@ -485,7 +499,7 @@ impl Sessions {
         onesync: bool,
     ) -> Option<ConnectedPlayer> {
         let mut entries = self.live_entries();
-        let (index, session) = match_session(&mut entries.slots, peer, guid, token)?;
+        let (index, session) = match_session(&mut entries, peer, guid, token)?;
         let slot_index = player_id(index);
         let id = match session.id {
             Some(id) => id,
@@ -493,6 +507,7 @@ impl Sessions {
             None => slot_index,
         };
         entries.by_id.insert(id, index);
+        entries.peers.insert(peer);
         let now = Instant::now();
         entries.track_expiry(now + CONNECTED_TIMEOUT);
         let session = entries.slots[index].as_mut()?;
@@ -510,7 +525,7 @@ impl Sessions {
 
     pub(super) fn validate_pending(&self, peer: SocketAddr, guid: &str, token: &str) -> bool {
         let mut entries = self.live_entries();
-        let Some((_, session)) = match_session(&mut entries.slots, peer, guid, token) else {
+        let Some((_, session)) = match_session(&mut entries, peer, guid, token) else {
             return false;
         };
         if session.peer.is_some() {
@@ -522,7 +537,7 @@ impl Sessions {
 
     pub(super) fn cancel_pending(&self, peer: SocketAddr, guid: &str, token: &str) {
         let mut entries = self.live_entries();
-        if let Some((index, session)) = match_session(&mut entries.slots, peer, guid, token)
+        if let Some((index, session)) = match_session(&mut entries, peer, guid, token)
             && session.peer.is_none()
         {
             entries.remove(index);
@@ -823,7 +838,9 @@ impl Sessions {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.dropping_slots.remove(&slot_index);
+        if entries.dropping_slots.remove(&slot_index) {
+            entries.free_slots.insert(slot_index);
+        }
     }
 
     pub(crate) fn rename_player(&self, id: u32, name: String, resource: &str) -> Option<String> {
@@ -972,31 +989,15 @@ fn matching_player<'a>(
 }
 
 fn match_session<'a>(
-    entries: &'a mut [Option<Session>],
+    entries: &'a mut Registry,
     peer: SocketAddr,
     guid: &str,
     token: &str,
 ) -> Option<(usize, &'a mut Session)> {
     let guid = guid.parse::<u64>().ok()?;
-    let ip = peer.ip().to_canonical();
-    if entries
-        .iter()
-        .flatten()
-        .any(|session| session.peer == Some(peer) && session.token != token)
-    {
-        return None;
-    }
-    entries
-        .iter_mut()
-        .enumerate()
-        .filter_map(|(index, entry)| Some((index, entry.as_mut()?)))
-        .find(|(_, session)| {
-            !session.dropping
-                && session.token == token
-                && session.guid == guid
-                && session.ip == ip
-                && session.peer.is_none_or(|bound| bound == peer)
-        })
+    let index = entries.session_for_peer(rage_hash(token.bytes()), peer)?;
+    let session = entries.slots[index].as_mut()?;
+    (session.guid == guid && session.token == token).then_some((index, session))
 }
 
 fn player_id(index: usize) -> u16 {
@@ -1023,3 +1024,6 @@ fn generate_token() -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod admission_profile;
