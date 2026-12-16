@@ -1,6 +1,9 @@
+mod movement_acks;
 mod network;
 mod streaming;
+use movement_acks::{MovementAcks, PeerFrames};
 use network::{Network, Profile};
+use rusty_enet::PacketKind;
 type LoadPeer = PlayerPeer<Network>;
 
 use super::*;
@@ -25,7 +28,20 @@ fn packed_bits(fields: &[(usize, u64)]) -> Vec<u8> {
     bytes
 }
 
-fn route(p: &mut LoadPeer, name: &str, mut fields: Vec<(usize, u64)>) -> Result<()> {
+enum Route {
+    Create,
+    Movement(Option<u32>),
+    Acks,
+}
+
+fn route_packet(route: Route, mut fields: Vec<(usize, u64)>) -> (Vec<u8>, PacketKind) {
+    let name = match route {
+        Route::Acks => "netacks",
+        Route::Create | Route::Movement(_) => "netclones",
+    };
+    if let Route::Movement(Some(frame)) = route {
+        fields.splice(..0, [(3, 6), (32, u64::from(frame))]);
+    }
     fields.push((3, 7));
     let mut b = rage_hash(name).to_le_bytes().to_vec();
     b.extend(lz4_flex::block::compress(&packed_bits(&fields)));
@@ -33,18 +49,23 @@ fn route(p: &mut LoadPeer, name: &str, mut fields: Vec<(usize, u64)>) -> Result<
     pkt.extend([255, 255]);
     pkt.extend((b.len() as u16).to_le_bytes());
     pkt.extend(b);
-    let packet = if name == "netclones" && fields[0].1 == 2 {
-        Packet::unreliable(pkt)
-    } else {
-        Packet::reliable(pkt)
+    let kind = match route {
+        Route::Movement(_) => PacketKind::Unreliable { sequenced: true },
+        Route::Create | Route::Acks => PacketKind::Reliable,
     };
-    p.host.peer_mut(p.peer).send(1, &packet)?;
+    (pkt, kind)
+}
+
+fn route(p: &mut LoadPeer, route: Route, fields: Vec<(usize, u64)>) -> Result<()> {
+    let (data, kind) = route_packet(route, fields);
+    p.host.peer_mut(p.peer).send(1, &Packet::new(data, kind))?;
     Ok(())
 }
 
 fn movement(
     p: &mut LoadPeer,
     object_id: u64,
+    frame: Option<u32>,
     i: usize,
     g: usize,
     k: u64,
@@ -83,7 +104,7 @@ fn movement(
     ];
     fields.extend(tree);
     fields.push(((8 - len % 8) % 8, 0));
-    route(p, "netclones", fields)
+    route(p, Route::Movement(frame), fields)
 }
 
 fn shoot(p: &mut LoadPeer, other: u16, k: u16) -> Result<()> {
@@ -142,7 +163,7 @@ fn bounded_histogram_reports_order_statistics() {
 struct Stats {
     latencies: Histogram,
     window: Histogram,
-    acks: u64,
+    acks: MovementAcks,
     updates: u64,
     game: u64,
     bytes: u64,
@@ -151,6 +172,7 @@ struct Stats {
 
 struct Bot {
     p: LoadPeer,
+    frames: PeerFrames,
     object_id: u64,
     sequence: u64,
     partner: u16,
@@ -177,7 +199,8 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
             bot.object_id = u16::from_le_bytes(b[6..8].try_into()?) as u64 + 1;
         }
         if kind == rage_hash("msgPackedAcks") {
-            stats.acks += 1;
+            bot.frames
+                .receive(&b[4..], bot.object_id, &mut stats.acks)?;
         }
         if kind == rage_hash("msgNetGameEventV2") {
             ensure!(b[4..6] == bot.partner.to_le_bytes(), "wrong damage source");
@@ -247,7 +270,7 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
                 }
             }
             if !acks.is_empty() {
-                route(p, "netacks", acks)?;
+                route(p, Route::Acks, acks)?;
             }
             if header & 1 == 1 {
                 let mut msg = rage_hash("gameStateAck").to_le_bytes().to_vec();
@@ -364,6 +387,11 @@ fn drive(stream_assets: bool) -> Result<()> {
             Err(error) => Err(error.into()),
         }
     };
+    let numbered = match setting("LOAD_NUMBERED", 0)? {
+        0 => false,
+        1 => true,
+        _ => anyhow::bail!("LOAD_NUMBERED must be 0 or 1"),
+    };
     let walk = std::env::var_os("LOAD_WALK").is_some();
     let n = setting("LOAD_PLAYERS", 1000)?;
     let g = setting("LOAD_GROUP", 16)?;
@@ -418,7 +446,7 @@ fn drive(stream_assets: bool) -> Result<()> {
     ensure!(addr.ip().is_loopback());
     let pid = server.child.id();
     pin_current_thread("LOAD_GAME_CPUS")?;
-    println!("START {n} group={g} seconds={secs} walk={walk} pid={pid}");
+    println!("START {n} group={g} seconds={secs} walk={walk} numbered={numbered} pid={pid}");
     #[cfg(windows)]
     println!(
         "HOST_UDP t=0 ipv4_errors={}",
@@ -450,6 +478,7 @@ fn drive(stream_assets: bool) -> Result<()> {
         bots.push(Bot {
             p,
             object_id: 0,
+            frames: PeerFrames::new(numbered),
             k: 0,
             sequence: 0,
             partner: 0,
@@ -485,7 +514,7 @@ fn drive(stream_assets: bool) -> Result<()> {
         ensure!(ids.insert(bot.p.id));
         route(
             &mut bot.p,
-            "netclones",
+            Route::Create,
             vec![
                 (3, 1),
                 (16, 14),
@@ -499,7 +528,15 @@ fn drive(stream_assets: bool) -> Result<()> {
                 (5, 0),
             ],
         )?;
-        movement(&mut bot.p, bot.object_id, i, g, 0, walk)?;
+        movement(
+            &mut bot.p,
+            bot.object_id,
+            bot.frames.warmup(),
+            i,
+            g,
+            0,
+            walk,
+        )?;
         bot.p.host.flush();
         if i % 8 == 7 {
             if std::env::var_os("FAST_SPAWN").is_some() {
@@ -526,7 +563,7 @@ fn drive(stream_assets: bool) -> Result<()> {
         "READY {} in {:.2}s acks={} sync={}",
         ids.len(),
         setup.elapsed().as_secs_f64(),
-        stats.acks,
+        stats.acks.matched(),
         stats.updates
     );
     for [left, right] in bots.as_chunks_mut::<2>().0 {
@@ -597,7 +634,7 @@ fn drive(stream_assets: bool) -> Result<()> {
             println!(
                 "t={:.2} sent={sent} acks={} replies={}/{} forwarded={}/{} server_ticks={} driver_ticks={} socket_drops={}",
                 start.elapsed().as_secs_f64(),
-                stats.acks,
+                stats.acks.matched(),
                 stats.latencies.count,
                 scripts,
                 stats.game,
@@ -614,7 +651,7 @@ fn drive(stream_assets: bool) -> Result<()> {
                     "t={:.3} socket_drops={} sent={sent} acks={} replies={}/{} forwarded={}/{}",
                     start.elapsed().as_secs_f64(),
                     drops(),
-                    stats.acks,
+                    stats.acks.matched(),
                     stats.latencies.count,
                     scripts,
                     stats.game,
@@ -626,7 +663,15 @@ fn drive(stream_assets: bool) -> Result<()> {
             if now >= due && bot.k < secs * 20 {
                 worst = worst.max(now - due);
                 let k = bot.k;
-                movement(&mut bot.p, bot.object_id, i, g, k + 1, walk)?;
+                movement(
+                    &mut bot.p,
+                    bot.object_id,
+                    bot.frames.next_frame(),
+                    i,
+                    g,
+                    k + 1,
+                    walk,
+                )?;
                 sent += 1;
                 if k % 20 == (i % 20) as u64 {
                     shoot(&mut bot.p, bot.partner, k as u16)?;
@@ -682,7 +727,7 @@ fn drive(stream_assets: bool) -> Result<()> {
     println!(
         "RESULT n={n} g={g} secs={elapsed:.3} connected={} moves={sent} acks={} updates={} scripts={scripts} live={live} replies={} gaps={} shots={shots} forwarded={} moving={} p50={:.1} p95={:.1} p99={:.1} worst_send_ms={} cycles={cycles} cpu={:.1} driver={:.1} rss={rss} MBps={:.2}",
         count["clients"],
-        stats.acks,
+        stats.acks.matched(),
         stats.updates,
         stats.latencies.count,
         stats.sequence_errors,
@@ -696,6 +741,17 @@ fn drive(stream_assets: bool) -> Result<()> {
         driver as f64 / elapsed,
         stats.bytes as f64 / elapsed / 1e6
     );
+    if numbered {
+        println!(
+            "MOVEMENT_ACKS unique={} duplicates={} gaps={} unexpected={}",
+            stats.acks.unique,
+            stats.acks.duplicates,
+            stats.acks.gaps(sent),
+            stats.acks.unexpected
+        );
+    } else {
+        println!("MOVEMENT_ACKS unnumbered_sync={}", stats.acks.unnumbered);
+    }
     if let Some(downloads) = downloads {
         downloads.finish(elapsed)?;
     }
@@ -718,7 +774,7 @@ fn drive(stream_assets: bool) -> Result<()> {
     );
     ensure!(stats.latencies.count == scripts && stats.sequence_errors == 0);
     ensure!(stats.game == shots);
-    ensure!(stats.updates > 0 && stats.acks * 100 >= sent * 99);
+    ensure!(stats.updates > 0 && stats.acks.matched() * 100 >= sent * 99);
     Ok(())
 }
 
