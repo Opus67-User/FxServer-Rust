@@ -616,3 +616,6 @@ fn has_prefix(path: &str, prefix: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod players_snapshot;
