@@ -260,6 +260,7 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn usage(pid: u32) -> (u64, u64) {
     let s = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
     let f: Vec<_> = s.split_whitespace().collect();
@@ -269,18 +270,56 @@ fn usage(pid: u32) -> (u64, u64) {
     )
 }
 
+#[cfg(windows)]
+mod windows_metrics;
+#[cfg(windows)]
+use windows_metrics::{handles, usage};
+
+#[cfg(target_os = "linux")]
+fn handles(pid: u32) -> Result<usize> {
+    Ok(fs::read_dir(format!("/proc/{pid}/fd"))?.count())
+}
+
+fn report_window(seconds: u64, pid: u32, window: &mut Histogram) -> Result<()> {
+    println!(
+        "WINDOW t={seconds} replies={} lua_p95_ms={:.1} lua_p99_ms={:.1} rss_mib={} handles={}",
+        window.count,
+        window.percentile(95) as f64 / 10.,
+        window.percentile(99) as f64 / 10.,
+        usage(pid).1,
+        handles(pid)?
+    );
+    #[cfg(windows)]
+    println!(
+        "HOST_UDP t={seconds} ipv4_errors={}",
+        windows_metrics::udp_errors()?
+    );
+    *window = Histogram::default();
+    Ok(())
+}
+
 #[test]
-#[ignore = "Linux release load test with a pinned OneSync dictionary"]
+#[ignore = "release load test with a pinned OneSync dictionary"]
 fn active_onesync_load() -> Result<()> {
     drive(false)
 }
 
 #[test]
-#[ignore = "Linux release load test with authenticated stream downloads"]
+#[ignore = "release load test with authenticated stream downloads"]
 fn active_onesync_streaming() -> Result<()> {
     drive(true)
 }
 
+#[cfg(windows)]
+fn pin_current_thread(variable: &str) -> Result<()> {
+    ensure!(
+        std::env::var_os(variable).is_none(),
+        "{variable} requires Linux taskset"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn pin_current_thread(variable: &str) -> Result<()> {
     let Some(cpus) = std::env::var_os(variable) else {
         return Ok(());
@@ -296,6 +335,27 @@ fn pin_current_thread(variable: &str) -> Result<()> {
     Ok(())
 }
 
+fn reconnect(addr: SocketAddr, n: usize) -> Result<()> {
+    let (mut client, _) = LoadPeer::connect_session(addr, addr, 800000, None)?;
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        client.host.service()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    ensure!(
+        info(addr, "/dynamic.json", "")?["clients"] == n + 1,
+        "join count"
+    );
+    client.host.peer_mut(client.peer).disconnect_now(0);
+    client.host.flush();
+    let deadline = Instant::now() + TIMEOUT;
+    while info(addr, "/dynamic.json", "")?["clients"] != n {
+        ensure!(Instant::now() < deadline, "client did not leave");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
 fn drive(stream_assets: bool) -> Result<()> {
     let setting = |name, default| -> Result<usize> {
         match std::env::var(name) {
@@ -308,6 +368,14 @@ fn drive(stream_assets: bool) -> Result<()> {
     let n = setting("LOAD_PLAYERS", 1000)?;
     let g = setting("LOAD_GROUP", 16)?;
     let secs = setting("LOAD_SECONDS", 60)? as u64;
+    let churn = setting("LOAD_REJOIN_SECONDS", 0)? as u64;
+    let slots = n
+        .checked_add(usize::from(churn > 0))
+        .context("invalid player count")?;
+    ensure!(
+        slots <= 2048 && (churn == 0 || (3..=secs).contains(&churn)),
+        "rejoins need a free slot and an interval of 3..={secs}s"
+    );
     ensure!(
         (2..=2048).contains(&n)
             && n.is_multiple_of(2)
@@ -339,17 +407,28 @@ fn drive(stream_assets: bool) -> Result<()> {
     fs::write(
         root.join("server.toml"),
         format!(
-            "bind='127.0.0.1:0'\nlocal_game=true\nlocal_builtin_resources=false\nlocal_onesync=true\nlocal_onesync_extended_ids=true\nlocal_onesync_big=true\nonesync_dictionary='dictionary.bin'\nmax_clients={n}\nstart_resources=[{resources}]\n"
+            "bind='127.0.0.1:0'\nlocal_game=true\nlocal_builtin_resources=false\nlocal_onesync=true\nlocal_onesync_extended_ids=true\nlocal_onesync_big=true\nonesync_dictionary='dictionary.bin'\nmax_clients={slots}\nstart_resources=[{resources}]\n"
         ),
     )?;
-    let mut server = Server::launch(root, &["server.toml"])?;
+    let binary = std::env::var_os("LOAD_EXECUTABLE")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_fxserver-rust").into());
+    let mut server = Server::launch_binary(Path::new(&binary), root, &["server.toml"], &[])?;
     let log = server.wait_for(root, "UDP discovery listening on ")?;
     let addr = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
     ensure!(addr.ip().is_loopback());
     let pid = server.child.id();
     pin_current_thread("LOAD_GAME_CPUS")?;
     println!("START {n} group={g} seconds={secs} walk={walk} pid={pid}");
+    #[cfg(windows)]
+    println!(
+        "HOST_UDP t=0 ipv4_errors={}",
+        windows_metrics::udp_errors()?
+    );
+    #[cfg(windows)]
+    let drops = || -1;
+    #[cfg(target_os = "linux")]
     let endpoint = format!("0100007F:{:04X}", addr.port());
+    #[cfg(target_os = "linux")]
     let drops = || {
         fs::read_to_string("/proc/net/udp")
             .unwrap()
@@ -487,6 +566,8 @@ fn drive(stream_assets: bool) -> Result<()> {
         None
     };
     let mut sample = 0;
+    let mut rejoin = None;
+    let mut joins = 0;
     while sent < n as u64 * secs * 20 {
         ensure!(
             start.elapsed().as_secs() < secs + 1,
@@ -502,16 +583,15 @@ fn drive(stream_assets: bool) -> Result<()> {
                         .push(rtt as u64);
                 }
             }
-            if sample > 0 && sample.is_multiple_of(300) {
-                println!(
-                    "WINDOW t={sample} replies={} lua_p95_ms={:.1} lua_p99_ms={:.1} rss_mib={} fds={}",
-                    stats.window.count,
-                    stats.window.percentile(95) as f64 / 10.,
-                    stats.window.percentile(99) as f64 / 10.,
-                    usage(pid).1,
-                    fs::read_dir(format!("/proc/{pid}/fd"))?.count()
-                );
-                stats.window = Histogram::default();
+            if sample > 0 && sample < secs && sample.is_multiple_of(300) {
+                report_window(sample, pid, &mut stats.window)?;
+            }
+            if churn > 0 && sample % churn == churn / 2 && sample + 1 < secs {
+                if let Some(task) = rejoin.take() {
+                    finish_join(task)?;
+                }
+                rejoin = Some(thread::spawn(move || reconnect(addr, n)));
+                joins += 1;
             }
             sample += 1;
             println!(
@@ -591,6 +671,11 @@ fn drive(stream_assets: bool) -> Result<()> {
                 .sum::<u64>()
         );
     }
+    if let Some(task) = rejoin {
+        finish_join(task)?;
+        println!("CHURN completed={joins}");
+    }
+    report_window(secs, pid, &mut stats.window)?;
     println!("end socket_drops={}", drops());
     let pct = |x: usize| stats.latencies.percentile(x) as f64 / 10.;
     let count = info(addr, "/dynamic.json", "")?;
@@ -616,10 +701,13 @@ fn drive(stream_assets: bool) -> Result<()> {
     }
     server.send("quit load")?;
     ensure!(server.exit()?.success());
+    let log = fs::read_to_string(root.join("server.log"))?;
+    for line in log.lines().filter(|l| l.contains("TICK_WINDOW")) {
+        println!("{line}");
+    }
     println!(
         "{}",
-        fs::read_to_string(root.join("server.log"))?
-            .lines()
+        log.lines()
             .rfind(|l| l.contains("TOTAL"))
             .unwrap_or("missing")
     );
@@ -632,4 +720,9 @@ fn drive(stream_assets: bool) -> Result<()> {
     ensure!(stats.game == shots);
     ensure!(stats.updates > 0 && stats.acks * 100 >= sent * 99);
     Ok(())
+}
+
+fn finish_join(task: thread::JoinHandle<Result<()>>) -> Result<()> {
+    task.join()
+        .map_err(|_| anyhow::anyhow!("join worker failed"))?
 }

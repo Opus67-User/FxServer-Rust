@@ -30,8 +30,22 @@ impl Server {
     }
 
     fn launch_with_env(root: &Path, args: &[&str], vars: &[(&str, &str)]) -> Result<Self> {
+        Self::launch_binary(
+            Path::new(env!("CARGO_BIN_EXE_fxserver-rust")),
+            root,
+            args,
+            vars,
+        )
+    }
+
+    fn launch_binary(
+        binary: &Path,
+        root: &Path,
+        args: &[&str],
+        vars: &[(&str, &str)],
+    ) -> Result<Self> {
         let log = File::create(root.join("server.log"))?;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_fxserver-rust"))
+        let mut child = Command::new(binary)
             .args(args)
             .envs(vars.iter().copied())
             .current_dir(root)
@@ -1689,19 +1703,10 @@ fn drives_replicated_convar_comparison_peer() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
-fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
+fn prepare_node_probe(root: &Path, script: &str, convars: &str) -> Result<()> {
     let probe = root.join("resources/probe");
-    let other = root.join("resources/other");
     fs::create_dir_all(&probe)?;
-    fs::create_dir_all(&other)?;
-    fs::write(root.join("data.txt"), "server")?;
-    fs::write(other.join("data.txt"), "other")?;
-    fs::write(probe.join("data.txt"), "resource")?;
-    fs::write(probe.join("test.js"), include_str!("fixtures/node_io.js"))?;
+    fs::write(probe.join("test.js"), script)?;
     fs::write(
         probe.join("fxmanifest.lua"),
         "fx_version 'cerulean'\ngame 'gta5'\nnode_version '22'\nserver_script 'test.js'",
@@ -1709,8 +1714,25 @@ fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
     let node = toml::Value::String(std::env::var("NODE_EXECUTABLE")?);
     fs::write(
         root.join("server.toml"),
-        format!("bind = '127.0.0.1:0'\nnode_executable = {node}\nstart_resources = ['probe']\n"),
+        format!(
+            "bind = '127.0.0.1:0'\nnode_executable = {node}\nstart_resources = ['probe']\n[convars]\n{convars}\n"
+        ),
     )?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    prepare_node_probe(root, include_str!("fixtures/node_io.js"), "")?;
+    let probe = root.join("resources/probe");
+    let other = root.join("resources/other");
+    fs::create_dir_all(&other)?;
+    fs::write(root.join("data.txt"), "server")?;
+    fs::write(other.join("data.txt"), "other")?;
+    fs::write(probe.join("data.txt"), "resource")?;
     let expected = [
         "cwd|false",
         "abs|resource",
@@ -1718,6 +1740,12 @@ fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
         "mount|ERR_ACCESS_DENIED",
         "write|00ff",
         "dir|true",
+        "recursive-sync|sub,sub/item",
+        "recursive-cb|sub,sub/item",
+        "recursive-entries|sub/item:f,sub:d",
+        "opendir-sync|sub/item:f,sub:d",
+        "opendir-async|sub/item:f,sub:d",
+        "recursive-denied|ERR_ACCESS_DENIED",
         "relwrite|ERR_ACCESS_DENIED",
         "other|ERR_ACCESS_DENIED",
         "js|true",
@@ -1734,6 +1762,9 @@ fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
         "promises|4",
         "stream|41004243",
         "dns|127.0.0.1",
+        "dns-timeout-cb|ETIMEOUT",
+        "dns-timeout-promise|ETIMEOUT",
+        "dns-packets|2",
         "udp|pong",
         "cb|4",
         "tcp|ping",
@@ -1755,9 +1786,59 @@ fn node_resource_files_and_loopback_network_match_stock() -> Result<()> {
         assert_eq!(fs::read(probe.join("renamed.bin"))?, b"A\0BC");
         assert!(!root.join("relative.txt").exists());
         assert!(!probe.join("relative.txt").exists());
-        fs::remove_dir(probe.join("nested"))?;
+        fs::remove_dir_all(probe.join("nested"))?;
         fs::remove_file(probe.join("renamed.bin"))?;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
+fn node_resource_restart_cancels_pending_http_request() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    prepare_node_probe(
+        root,
+        include_str!("fixtures/node_http_restart.js"),
+        &format!("node_test_port = '{port}'"),
+    )?;
+    let mut server = Server::launch(root, &["server.toml"])?;
+    let accept = |server: &mut Server, count| -> Result<TcpStream> {
+        server.wait_for_count(root, "PROBE|http-sent", count)?;
+        let (mut client, _) = listener.accept()?;
+        client.set_nonblocking(false)?;
+        client.set_read_timeout(Some(TIMEOUT))?;
+        let mut header = [0; 8192];
+        let mut used = 0;
+        while !header[..used].ends_with(b"\r\n\r\n") {
+            let n = client.read(&mut header[used..])?;
+            ensure!(n > 0, "missing or oversized HTTP request headers");
+            used += n;
+        }
+        ensure!(header.starts_with(b"GET /pending HTTP/1.1\r\n"));
+        Ok(client)
+    };
+    let mut pending = accept(&mut server, 1)?;
+    server.send("restart probe")?;
+    let mut fresh = accept(&mut server, 2)?;
+    match pending.read(&mut [0]) {
+        Ok(0) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            ) => {}
+        result => anyhow::bail!("pending HTTP connection still open after restart: {result:?}"),
+    }
+    fresh.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")?;
+    let log = server.wait_for(root, "PROBE|http-result|ok")?;
+    ensure!(!log.contains("PROBE|http-error"));
+    ensure!(log.matches("PROBE|http-result|").count() == 1);
+    server.send("quit")?;
+    ensure!(server.exit()?.success());
     Ok(())
 }
 
@@ -2315,7 +2396,7 @@ async fn posts_private_listing_heartbeat_with_the_public_status_snapshot() -> Re
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "server_administration/active_load.rs"]
 mod active_load;
 
@@ -2331,9 +2412,24 @@ fn managed_vmenu_bridge_handshake() -> Result<()> {
     fs::create_dir_all(&server)?;
     let source = std::path::PathBuf::from(std::env::var("VMENU_SERVER")?).join("net_bridge.js");
     fs::copy(source, server.join("net_bridge.js"))?;
+    let (sync, mode) = if let Some(dictionary) = std::env::var_os("FX_ONESYNC_DICTIONARY") {
+        fs::copy(dictionary, base.join("dictionary.bin"))?;
+        (
+            "local_onesync = true\nlocal_onesync_big = true\nonesync_dictionary = 'dictionary.bin'\n",
+            "yes",
+        )
+    } else {
+        ("", "no")
+    };
     fs::write(
         resource.join("fxmanifest.lua"),
-        "fx_version 'cerulean'\ngame 'gta5'\nnode_version '22'\nserver_scripts {'server/net_bridge.js', 'server/vMenu.Legacy.Core.Server.net.dll'}",
+        format!(
+            "fx_version 'cerulean'\ngame 'gta5'\nnode_version '22'\nmanaged_sync '{mode}'\nserver_scripts {{'server/net_bridge.js', 'server/vMenu.Legacy.Core.Server.net.dll', 'local.lua'}}"
+        ),
+    )?;
+    fs::write(
+        resource.join("local.lua"),
+        "AddEventHandler('managed:echo', function() print('MANAGED-LUA-LEAK') end)",
     )?;
     let compiler = std::path::PathBuf::from(std::env::var("SystemRoot")?)
         .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
@@ -2377,7 +2473,7 @@ fn managed_vmenu_bridge_handshake() -> Result<()> {
             r#"
 bind = '127.0.0.1:0'
 local_game = true
-start_resources = ['vMenu.Enhanced']
+{sync}start_resources = ['vMenu.Enhanced']
 node_executable = '{node}'
 [node_module_sha256]
 'vMenu.Enhanced' = '6887daeaaf269603e8dc9ee6989458f3642d75bd9f6f49476807d60eaed81840'
@@ -2394,6 +2490,8 @@ host = '{}'
     let tcp = addresses(&log, "FxServer-Rust HTTP status listening on http://")?[0];
     let udp = addresses(&log, "FxServer-Rust UDP discovery listening on ")?[0];
     let mut peer = PlayerPeer::connect(tcp, udp, 73)?;
+    child.wait_for(base, &format!("MANAGED-JOIN {}", peer.id))?;
+    peer.send_event("playerJoining", ("forged",))?;
     let world = http_json(
         tcp,
         "/vMenu.Enhanced/world?test=1",
@@ -2403,6 +2501,52 @@ host = '{}'
     assert_eq!(world["world"], true);
     let response: (i32, bool, String) = peer.wait_player_event(b"managed:world\0", |_| true)?;
     assert_eq!(response, (42, true, "ready\0now".into()));
+    for path in ["text", "binary"] {
+        assert_eq!(info(tcp, &format!("/vMenu.Enhanced/{path}"), "a\0b")?, true);
+    }
+    let oversized = info(tcp, "/vMenu.Enhanced/text", &"a".repeat(50 * 1024)).unwrap_err();
+    assert!(oversized.to_string().contains("413"), "{oversized}");
+    let mut cancelled = TcpStream::connect_timeout(&tcp, TIMEOUT)?;
+    cancelled.write_all(b"POST /vMenu.Enhanced/cancel HTTP/1.0\r\nContent-Length: 4\r\n\r\nx")?;
+    child.wait_for(base, "MENU-CANCEL-WAIT")?;
+    drop(cancelled);
+    child.wait_for(base, "MENU-CANCEL-OK")?;
+    peer.send_event("managed:fail", [0u8; 0])?;
+    child.wait_for(
+        base,
+        "Managed network handler failed: InvalidOperationException",
+    )?;
+    peer.send_event("vMenu.Enhanced:NetBridge:HelloBack", ("untrusted",))?;
+    let payload =
+        serde_json::json!({"values": [42, true, "nested\0string", {"name": "echo"}, null, [], {}]});
+    peer.send_event("managed:echo", ("net:65535", &payload))?;
+    let (source, echo): (String, Value) = peer
+        .wait_player_event(b"managed:echo:reply\0", |_| true)
+        .with_context(|| fs::read_to_string(base.join("server.log")).unwrap_or_default())?;
+    assert_eq!(source, peer.id.to_string());
+    assert_eq!(echo, payload);
+    peer.send_event("managed:source", ("net:65535",))?;
+    let (source,): (String,) = peer.wait_player_event(b"managed:echo:source\0", |_| true)?;
+    assert_eq!(source, format!("net:{}", peer.id));
+    child.send("add_ace group.menu menu.probe allow")?;
+    for (round, action) in ["add", "remove"].into_iter().enumerate() {
+        child.send(&format!("{action}_principal player.{} group.menu", peer.id))?;
+        child.send("menu_check ready")?;
+        let log = child.wait_for_count(base, "MENU-HANDSHAKE-OK", round + 2)?;
+        assert!(!log.contains("-LEAK"), "{log}");
+        assert_eq!(log.matches("MANAGED-JOIN ").count(), 1, "{log}");
+        peer.send_event("managed:acl", [0u8; 0])?;
+        let response: (bool, bool, bool) = peer
+            .wait_player_event(b"managed:permission\0", |_| true)
+            .with_context(|| fs::read_to_string(base.join("server.log")).unwrap_or_default())?;
+        assert_eq!(response, (round == 0, true, true));
+    }
+    child.send("restart vMenu.Enhanced")?;
+    child.wait_for_count(base, "MENU-HANDSHAKE-OK", 4)?;
+    assert_eq!(info(tcp, "/vMenu.Enhanced/text", "a\0b")?, true);
+    peer.send_event("managed:source", [0u8; 0])?;
+    let (source,): (String,) = peer.wait_player_event(b"managed:echo:source\0", |_| true)?;
+    assert_eq!(source, format!("net:{}", peer.id));
     child.send("quit")?;
     assert!(child.exit()?.success());
     Ok(())

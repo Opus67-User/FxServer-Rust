@@ -114,6 +114,7 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
     std::fs::create_dir_all(resource.join("node_modules/codec"))?;
     let outside = directory.path().join("outside.txt");
     std::fs::write(&outside, "outside")?;
+    std::fs::hard_link(&outside, resource.join("node_modules/codec/linked.txt"))?;
     std::fs::hard_link(outside, resource.join("link.txt"))?;
     std::fs::write(
         resource.join("fxmanifest.lua"),
@@ -203,6 +204,8 @@ fn node_builtins_are_shared_with_nested_commonjs_without_host_access() -> Result
         const files = fs.readdirSync(dir, {withFileTypes: true});
         assert.equal(files[0].name, 'codec');
         assert(files[0].isDirectory());
+        assert.throws(() => fs.readdirSync(dir, {recursive: true}), {code: 'ERR_ACCESS_DENIED'});
+        assert.throws(() => fs.opendirSync(dir, {recursive: true}), {code: 'ERR_ACCESS_DENIED'});
         assert.throws(() => fs.readdirSync('../'));
         assert.throws(() => fs.readdirSync('C:/'));
         on('onResourceStart', () => {

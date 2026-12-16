@@ -53,9 +53,13 @@ impl Peer {
 #[tokio::test]
 async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Result<()> {
     let local = Ipv4Addr::LOCALHOST;
-    let listener = TcpListener::bind((local, 0)).await?;
+    let mut config = GameConfig::default();
+    config.bind = (local, 0).into();
+    let mut bound = crate::server::endpoints::Bound::bind(&config).await?;
+    let listener = bound.tcp.pop().unwrap();
     let address = listener.local_addr()?;
-    let socket = UdpSocket::bind(address).await?;
+    let socket = bound.udp.pop().unwrap();
+    assert_eq!(socket.local_addr()?, address);
     let (acceptor, certificate) = tls(false)?;
     let mut roots = RootCertStore::empty();
     roots.add(certificate)?;
@@ -73,7 +77,7 @@ async fn mumble_udp_shares_the_game_port_and_routes_in_both_directions() -> Resu
         2
     );
     let listener = crate::server::endpoints::PeerBlocks::default()
-        .listener(listener, StartupState::new(&GameConfig::default()));
+        .listener(listener, StartupState::new(&config));
     let mixed = MixedListener::new(listener, Some((sessions.clone(), voice.clone())), acceptor);
     let server = tokio::spawn(async move { mixed.test_server(Router::new()).await });
     let discovery = Discovery::new("test", "", "", "2".into(), 1);

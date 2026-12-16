@@ -1,27 +1,34 @@
 use std::{
     collections::HashMap,
-    io::Read,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use mlua::{Function, Lua, MultiValue, Table, Value};
+use mlua::{Function, Lua, Table, Value};
 
 use super::super::StartedResource;
 
 #[derive(Default)]
 pub(super) struct Pending {
     next: u64,
-    replies: HashMap<u64, (Instant, Table)>,
+    replies: HashMap<u64, Reply>,
+}
+
+struct Reply {
+    expires: Instant,
+    request: Table,
+    response: Table,
 }
 
 pub(super) enum Operation {
     Execute(String),
     Http(bool),
+    HttpData(u64),
     Respond(String),
     Client(String),
+    Subscribe(String),
 }
 
 impl Operation {
@@ -31,10 +38,115 @@ impl Operation {
         Ok(match kind {
             "execute" => Some(Self::Execute(decode()?)),
             "http" => Some(Self::Http(decode()? == "1")),
+            "http_data" => Some(Self::HttpData(decode()?.parse()?)),
             "respond" => Some(Self::Respond(decode()?)),
+            "subscribe" => Some(Self::Subscribe(decode()?)),
             "client" => Some(Self::Client(decode()?)),
             _ => None,
         })
+    }
+}
+
+fn with_host(
+    weak: &Weak<StartedResource>,
+    handle: impl FnOnce(&mut super::Host) -> mlua::Result<()>,
+) -> mlua::Result<()> {
+    if let Some(resource) = weak.upgrade()
+        && let Some(host) = resource
+            .managed
+            .try_borrow_mut()
+            .map_err(mlua::Error::external)?
+            .as_mut()
+    {
+        handle(host)?;
+    }
+    Ok(())
+}
+
+fn reject(response: &Table, status: u16) -> mlua::Result<()> {
+    response
+        .raw_get::<Function>("writeHead")?
+        .call::<()>(status)?;
+    response.raw_get::<Function>("send")?.call::<()>(())
+}
+
+impl super::Host {
+    fn open_request(
+        &mut self,
+        lua: &Lua,
+        owner: &Weak<StartedResource>,
+        request: Table,
+        response: Table,
+    ) -> mlua::Result<()> {
+        let now = Instant::now();
+        self.pending_http
+            .replies
+            .retain(|_, reply| reply.expires > now);
+        if self.pending_http.replies.len() >= 64 {
+            return reject(&response, 503);
+        }
+        let id = self.pending_http.next;
+        self.pending_http.next += 1;
+        let mut frame = format!("!{id}");
+        for field in ["method", "path", "address"] {
+            frame.push(':');
+            frame.push_str(&STANDARD.encode(request.raw_get::<mlua::LuaString>(field)?.as_bytes()));
+        }
+        for pair in request
+            .raw_get::<Table>("headers")?
+            .pairs::<mlua::LuaString, mlua::LuaString>()
+        {
+            let (name, value) = pair?;
+            frame.push(':');
+            frame.push_str(&STANDARD.encode(name.as_bytes()));
+            frame.push(':');
+            frame.push_str(&STANDARD.encode(value.as_bytes()));
+        }
+        let weak = owner.clone();
+        let cancel = lua.create_function(move |_, ()| {
+            with_host(&weak, |host| {
+                host.cancel_request(id);
+                Ok(())
+            })
+        })?;
+        request
+            .raw_get::<Function>("setCancelHandler")?
+            .call::<()>(cancel)?;
+        if !self.enqueue(&frame) {
+            return reject(&response, 503);
+        }
+        self.pending_http.replies.insert(
+            id,
+            Reply {
+                expires: now + Duration::from_secs(30),
+                request,
+                response,
+            },
+        );
+        Ok(())
+    }
+
+    fn cancel_request(&mut self, id: u64) -> Option<Reply> {
+        self.enqueue(&format!("!-{id}"));
+        self.pending_http.replies.remove(&id)
+    }
+
+    fn request_body(&mut self, id: u64, body: mlua::LuaString) -> mlua::Result<()> {
+        if !self.pending_http.replies.contains_key(&id) {
+            return Ok(());
+        }
+        const MAX_BODY: usize = (super::MAX_BATCH - 24) / 4 * 3;
+        let status = if body.as_bytes().len() > MAX_BODY {
+            413
+        } else if !self.enqueue(&format!("!+{id}:{}", STANDARD.encode(body.as_bytes()))) {
+            503
+        } else {
+            return Ok(());
+        };
+        if let Some(reply) = self.cancel_request(id) {
+            reject(&reply.response, status)?;
+        }
+        Ok(())
     }
 }
 
@@ -42,6 +154,7 @@ impl Pending {
     pub(super) fn apply(
         &mut self,
         resource: &Rc<StartedResource>,
+        routes: &super::Routes,
         op: Operation,
         commands: &mut Vec<String>,
     ) -> Result<()> {
@@ -59,56 +172,33 @@ impl Pending {
                 }
                 let weak = Rc::downgrade(resource);
                 let callback =
-                    lua.create_function(move |_, (request, response): (Table, Table)| {
-                        let Some(resource) = weak.upgrade() else {
-                            return Ok(());
-                        };
-                        let mut managed = resource
-                            .managed
-                            .try_borrow_mut()
-                            .map_err(mlua::Error::external)?;
-                        let host = managed
-                            .as_mut()
-                            .ok_or_else(|| mlua::Error::runtime("managed host stopped"))?;
-                        let id = host.pending_http.next;
-                        host.pending_http.next += 1;
-                        let mut frame = format!("!{id}");
-                        for field in ["method", "path", "address"] {
-                            frame.push(':');
-                            frame.push_str(
-                                &STANDARD
-                                    .encode(request.raw_get::<mlua::LuaString>(field)?.as_bytes()),
-                            );
-                        }
-                        for pair in request
-                            .raw_get::<Table>("headers")?
-                            .pairs::<mlua::LuaString, mlua::LuaString>()
-                        {
-                            let (name, value) = pair?;
-                            frame.push(':');
-                            frame.push_str(&STANDARD.encode(name.as_bytes()));
-                            frame.push(':');
-                            frame.push_str(&STANDARD.encode(value.as_bytes()));
-                        }
-                        let now = Instant::now();
-                        host.pending_http
-                            .replies
-                            .retain(|_, (expiry, _)| *expiry > now);
-                        if host.pending_http.replies.len() >= 64 || !host.enqueue(&frame) {
-                            response.raw_get::<Function>("writeHead")?.call::<()>(503)?;
-                            return response.raw_get::<Function>("send")?.call::<()>(());
-                        }
-                        host.pending_http
-                            .replies
-                            .insert(id, (now + Duration::from_secs(30), response));
-                        Ok(())
+                    lua.create_function(move |lua, (request, response): (Table, Table)| {
+                        with_host(&weak, |host| {
+                            host.open_request(lua, &weak, request, response)
+                        })
                     })?;
                 set.call::<()>(callback)?;
+            }
+            Operation::HttpData(id) => {
+                let Some(reply) = self.replies.get(&id) else {
+                    return Ok(());
+                };
+                let weak = Rc::downgrade(resource);
+                let data = lua.create_function(move |_, body: mlua::LuaString| {
+                    with_host(&weak, |host| host.request_body(id, body))
+                })?;
+                reply
+                    .request
+                    .raw_get::<Function>("setDataHandler")?
+                    .call::<()>(data)?;
             }
             Operation::Respond(data) => {
                 let mut fields = data.split(':');
                 let id = fields.next().context("missing HTTP id")?.parse::<u64>()?;
-                let Some((_, reply)) = self.replies.remove(&id) else {
+                let Some(Reply {
+                    response: reply, ..
+                }) = self.replies.remove(&id)
+                else {
                     return Ok(());
                 };
                 let body = STANDARD.decode(fields.next().context("missing HTTP body")?)?;
@@ -131,65 +221,52 @@ impl Pending {
                     .raw_get::<Function>("send")?
                     .call::<()>(lua.create_string(body)?)?;
             }
-            Operation::Client(data) => client_event(lua, &data)?,
+            Operation::Client(data) => super::events::client_event(lua, &data)?,
+            Operation::Subscribe(name) => routes.subscribe(resource, name)?,
         }
         Ok(())
     }
 }
 
-fn string(lua: &Lua, input: &mut &[u8]) -> Result<mlua::LuaString> {
-    let mut length = 0;
-    for shift in (0..=21).step_by(7) {
-        let byte = read::<1>(input)?[0];
-        length |= usize::from(byte & 127) << shift;
-        if byte < 128 {
-            let text = input
-                .split_off(..length)
-                .context("truncated event string")?;
-            return Ok(lua.create_string(text)?);
+fn native(lua: &Lua, data: &str) -> Result<Option<Vec<u8>>> {
+    let (name, args) = data
+        .split_once('\0')
+        .context("missing managed native arguments")?;
+    let function = || lua.globals().raw_get::<Function>(name);
+    let args = args.split('\0').collect::<Vec<_>>();
+    let value = match (name, args.as_slice()) {
+        ("IsPrincipalAceAllowed" | "IsPlayerAceAllowed", [principal, object]) => {
+            let allowed = function()?.call::<Value>((*principal, *object))?;
+            return Ok(matches!(allowed, Value::Integer(1) | Value::Boolean(true)).then(Vec::new));
         }
-    }
-    anyhow::bail!("invalid string length")
-}
-
-fn read<const N: usize>(input: &mut &[u8]) -> Result<[u8; N]> {
-    let mut bytes = [0; N];
-    input.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn client_event(lua: &Lua, data: &str) -> Result<()> {
-    let mut fields = data.split(':');
-    let target = fields.next().context("missing player")?.parse::<i32>()?;
-    let speed = fields.next().context("missing event speed")?;
-    let frame = STANDARD.decode(fields.next().context("missing client event")?)?;
-    let mut input = frame.as_slice();
-    let name = string(lua, &mut input)?;
-    let count = read::<1>(&mut input)?[0];
-    let mut args = MultiValue::new();
-    for _ in 0..count {
-        args.push_back(match read::<1>(&mut input)?[0] {
-            0 => Value::Nil,
-            1 => Value::String(string(lua, &mut input)?),
-            2 => Value::Integer(i32::from_le_bytes(read(&mut input)?).into()),
-            3 => Value::Boolean(read::<1>(&mut input)?[0] != 0),
-            4 => Value::Number(f64::from_le_bytes(read(&mut input)?)),
-            5 => Value::Number(f32::from_le_bytes(read(&mut input)?).into()),
-            6 => Value::Integer(i64::from_le_bytes(read(&mut input)?)),
-            _ => anyhow::bail!("invalid client event argument"),
-        });
-    }
-    ensure!(input.is_empty(), "trailing client event data");
-    if speed.is_empty() {
-        lua.globals()
-            .raw_get::<Function>("TriggerClientEvent")?
-            .call::<()>((name, target, args))?;
-    } else {
-        lua.globals()
-            .raw_get::<Function>("TriggerLatentClientEvent")?
-            .call::<()>((name, target, speed.parse::<i32>()?, args))?;
-    }
-    Ok(())
+        ("GetNumResourceMetadata", [resource, key]) => {
+            function()?.call::<Value>((*resource, *key))?
+        }
+        ("GetResourceMetadata", [resource, key, index]) => {
+            function()?.call::<Value>((*resource, *key, index.parse::<i32>()?))?
+        }
+        (
+            "GetPlayerPing"
+            | "GetPlayerRoutingBucket"
+            | "GetPlayerPed"
+            | "GetPlayerEndpoint"
+            | "GetNumPlayerIdentifiers",
+            [player],
+        ) => function()?.call::<Value>(*player)?,
+        ("GetPlayerIdentifier" | "SetPlayerRoutingBucket", [player, index]) => {
+            function()?.call::<Value>((*player, index.parse::<i32>()?))?
+        }
+        ("SetRoutingBucketPopulationEnabled", [bucket, enabled]) => {
+            function()?.call::<Value>((bucket.parse::<i32>()?, *enabled == "1"))?
+        }
+        _ => anyhow::bail!("unsupported managed native request"),
+    };
+    Ok(match value {
+        Value::Nil => None,
+        Value::String(value) => Some(value.as_bytes().to_vec()),
+        Value::Integer(value) => Some(i32::try_from(value)?.to_le_bytes().to_vec()),
+        _ => anyhow::bail!("unexpected managed native result"),
+    })
 }
 
 pub(super) struct ScriptCall {
@@ -220,6 +297,7 @@ impl ScriptCall {
         let id = || -> Result<i32> { Ok(std::str::from_utf8(&data)?.parse()?) };
         let key = lua.create_string(&data)?;
         let response = match kind {
+            "native" => native(lua, std::str::from_utf8(&data)?)?,
             "save" => {
                 let mut parts = data.splitn(3, |b| *b == 0);
                 let length =

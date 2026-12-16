@@ -45,11 +45,22 @@ function installBuiltins(context) {
 }
 
 function resourceFilesystem(resourceRoot) {
+    const { isUtf8 } = require('node:buffer');
     const { fileURLToPath } = require('node:url');
     const stripPrefix = value => value.replace(/^[\\/]{2}\?[\\/](?=[a-z]:[\\/])/i, '');
     const root = path.resolve(stripPrefix(resourceRoot));
     function denied() {
         throw Object.assign(Error('Access outside resource permissions'), { code: 'ERR_ACCESS_DENIED' });
+    }
+    function childPath(parent, name) {
+        if (/[. ]$/.test(name) || name.includes(':')) denied();
+        return path.join(parent, name);
+    }
+    function verifyEntry(current) {
+        const stat = fs.lstatSync(current);
+        if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1)) denied();
+        if (path.relative(current, stripPrefix(fs.realpathSync.native(current)))) denied();
+        return stat;
     }
     function checked(file, allowRoot) {
         if (file instanceof URL) file = fileURLToPath(file);
@@ -60,20 +71,28 @@ function resourceFilesystem(resourceRoot) {
         const target = path.resolve(file);
         const relative = path.relative(root, target);
         if (!relative) return allowRoot ? root : denied();
-        if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) || relative.includes(':')) denied();
+        if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) denied();
         let current = root;
         for (const part of relative.split(path.sep)) {
-            if (/[. ]$/.test(part)) denied();
-            current = path.join(current, part);
+            current = childPath(current, part);
             try {
-                const stat = fs.lstatSync(current);
-                if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1)) denied();
-                if (path.relative(current, stripPrefix(fs.realpathSync.native(current)))) denied();
+                verifyEntry(current);
             } catch (error) {
                 if (error.code !== 'ENOENT') throw error;
             }
         }
         return target;
+    }
+    function verifyTree(directory) {
+        const pending = [directory];
+        while (pending.length) {
+            const parent = pending.pop();
+            for (const name of fs.readdirSync(parent, {encoding: 'buffer'})) {
+                if (!isUtf8(name)) denied();
+                const child = childPath(parent, name.toString());
+                if (verifyEntry(child).isDirectory()) pending.push(child);
+            }
+        }
     }
     const files = { constants: fs.constants, Dirent: fs.Dirent, Stats: fs.Stats, promises: {} };
     const descriptors = new Set();
@@ -128,7 +147,13 @@ function resourceFilesystem(resourceRoot) {
             args[0] = checked(args[0], queries.has(operation));
         }
         if (operation === 'rename' || operation === 'copyFile') args[1] = checked(args[1], false);
-        if (['readdir', 'opendir', 'watch'].includes(operation) && args[1]?.recursive) denied();
+        if (['readdir', 'opendir', 'watch'].includes(operation) && args[1] && typeof args[1] === 'object') {
+            args[1] = { ...args[1] };
+            if (args[1].recursive) {
+                if (operation === 'watch') denied();
+                verifyTree(args[0]);
+            }
+        }
         if (operation === 'createReadStream' || operation === 'createWriteStream') {
             if (args[1] && typeof args[1] === 'object') {
                 args[1] = {...args[1]};

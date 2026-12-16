@@ -44,6 +44,7 @@ struct Receiver {
 
 #[derive(Default)]
 pub(in crate::scripting) struct Events {
+    pub(in crate::scripting) managed: crate::scripting::managed::Routes,
     sessions: Option<crate::server::Sessions>,
     clients_disconnected: Cell<bool>,
     routes: RefCell<HashMap<Vec<u8>, Rc<Vec<Route>>>>,
@@ -100,6 +101,7 @@ impl Events {
     }
 
     pub(in crate::scripting) fn unregister(&self, resource: &str) {
+        self.managed.unregister(resource);
         for connection in self.connecting.borrow().iter() {
             connection.borrow_mut().remove_card_callback(resource);
         }
@@ -170,6 +172,8 @@ impl Events {
         ) {
             return;
         }
+        self.managed
+            .deliver(&event.name, &event.payload, event.source.into());
         if let Err(error) = self.dispatch(&event.name, &event.payload, Some(event.source), None) {
             crate::console::error!("could not dispatch a client resource event: {error:#}");
         }
@@ -264,6 +268,7 @@ impl Events {
     }
 
     fn trigger_player_event(&self, event: &[u8], payload: &[u8], source: u32) {
+        self.managed.deliver(event, payload, source);
         if let Err(error) = self.dispatch_with(event, true, None, |route| {
             route.deliver_internal(event, payload, source)
         }) {

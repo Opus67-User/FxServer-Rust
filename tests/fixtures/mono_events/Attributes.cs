@@ -50,7 +50,11 @@ public sealed class Attributes : BaseScript
     public async Task Start()
     {
         Tick -= Start;
+        int thread = System.Environment.CurrentManagedThreadId;
+        await Task.Delay(20);
         await Delay(0);
+        if (thread != System.Environment.CurrentManagedThreadId)
+            throw new System.InvalidOperationException("Detached tick did not resume on the script thread");
         if (API.GetConvar("vmenu_label", "") != "beta")
             throw new System.InvalidOperationException("Stale convar");
         TriggerEvent("probe:first", 1);
