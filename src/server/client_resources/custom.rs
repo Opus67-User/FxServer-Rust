@@ -170,34 +170,29 @@ impl CustomResources {
             .map(|(_, resource)| resource.configuration.clone())
     }
 
-    pub(crate) fn file_hash(&self, name: &str, file: &str) -> Option<&str> {
-        if file == ARCHIVE_NAME {
-            let (_, resource) = self.packages.iter().find(|(active, _)| active == name)?;
-            return resource
+    #[cfg(test)]
+    fn download(&self, name: &str, file: &str) -> Option<Content> {
+        Some(self.download_with_hash(name, file)?.0)
+    }
+
+    pub(super) fn download_with_hash(
+        &self,
+        name: &str,
+        file: &str,
+    ) -> Option<(Content, Option<&str>)> {
+        if file == ARCHIVE_NAME
+            && let Some((_, resource)) = self.packages.iter().find(|(active, _)| active == name)
+        {
+            let hash = resource
                 .configuration
                 .files
                 .get(ARCHIVE_NAME)
                 .map(String::as_str);
-        }
-        Some(
-            self.streams
-                .get(name)?
-                .entries
-                .get(file)?
-                .metadata
-                .hash
-                .as_str(),
-        )
-    }
-
-    pub(super) fn download(&self, name: &str, file: &str) -> Option<Content> {
-        if file == ARCHIVE_NAME
-            && let Some((_, resource)) = self.packages.iter().find(|(active, _)| active == name)
-        {
-            return Some(Content::Memory(resource.archive.clone()));
+            return Some((Content::Memory(resource.archive.clone()), hash));
         }
         let entry = self.streams.get(name)?.entries.get(file)?;
-        Some(entry.bytes.clone())
+        let hash = (file != ARCHIVE_NAME).then(|| entry.metadata.hash.as_str());
+        Some((entry.bytes.clone(), hash))
     }
 
     fn remaining(&self) -> usize {
@@ -783,6 +778,64 @@ mod tests {
     use crate::resources::ResourceCatalog;
 
     #[test]
+    #[ignore = "release archive lookup timing"]
+    fn measure_archive_lookup() {
+        use std::{hint::black_box, time::Instant};
+        let mut custom = CustomResources::default();
+        for index in 0..512 {
+            let name = format!("asset{index:03}");
+            let (archive, hash) = super::super::archive([("data", name.as_bytes())]);
+            let resource = Resource {
+                file_bytes: archive.len(),
+                archive,
+                configuration: super::super::Package::new(
+                    &name,
+                    hash,
+                    serde_json::from_str("{}").unwrap(),
+                ),
+            };
+            custom.packages.push((name, Arc::new(resource)));
+        }
+        let headers = axum::http::HeaderMap::new();
+        let baseline = std::env::var_os("ARCHIVE_BASELINE").is_some();
+        for name in ["asset000", "asset511"] {
+            let mut timings = Vec::with_capacity(250000);
+            for _ in 0..250000 {
+                let start = Instant::now();
+                let name = black_box(name);
+                let (content, hash) = if baseline {
+                    let (_, resource) = custom
+                        .packages
+                        .iter()
+                        .find(|(active, _)| active == name)
+                        .unwrap();
+                    let content = Content::Memory(resource.archive.clone());
+                    let (_, resource) = custom
+                        .packages
+                        .iter()
+                        .find(|(active, _)| active == name)
+                        .unwrap();
+                    (
+                        content,
+                        resource
+                            .configuration
+                            .files
+                            .get(ARCHIVE_NAME)
+                            .map(String::as_str),
+                    )
+                } else {
+                    super::super::download_with_hash(black_box(name), ARCHIVE_NAME, &custom)
+                        .unwrap()
+                };
+                drop(black_box(content.serve(&headers, hash)));
+                timings.push(start.elapsed().as_nanos() as u64);
+            }
+            timings.sort_unstable();
+            eprintln!("{name} p95={}ns", timings[237499]);
+        }
+    }
+
+    #[test]
     fn refuses_outside_paths_and_oversized_registrations() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().join("assets");
@@ -1022,8 +1075,9 @@ mod tests {
             let streams = &custom.streams["assets"];
             assert!(streams.pending_paths.is_empty());
             assert_eq!(streams.file_bytes, bytes.len());
-            assert_eq!(custom.file_hash("assets", "model.ydr"), Some(hash.as_str()));
-            downloads.push(custom.download("assets", "model.ydr").unwrap());
+            let (content, validator) = custom.download_with_hash("assets", "model.ydr").unwrap();
+            assert_eq!(validator, Some(hash.as_str()));
+            downloads.push(content);
             custom.stop("assets");
         }
         fs::write(&path, b"replacement")?;
@@ -1058,17 +1112,31 @@ mod tests {
         let definition = catalog.resource("assets").unwrap();
         let mut custom = CustomResources::new(directory.path(), true);
         custom.start("assets", definition)?;
-        let hash = custom.file_hash("assets", ARCHIVE_NAME).unwrap().to_owned();
-        let original = custom.download("assets", ARCHIVE_NAME).unwrap();
-        custom.stop("assets");
+        let (original, hash) =
+            super::super::download_with_hash("assets", ARCHIVE_NAME, &custom).unwrap();
+        let hash = hash.unwrap().to_owned();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(axum::http::header::RANGE, "bytes=0-3".parse()?);
+        headers.insert(
+            axum::http::header::IF_RANGE,
+            format!(r#""{hash}""#).parse()?,
+        );
+        let response = original.clone().serve(&headers, Some(&hash));
+        assert_eq!(response.status(), 206);
+        assert_eq!(axum::body::to_bytes(response.into_body(), 4).await?, "RPF2");
         fs::write(&path, b"changed")?;
         custom.start("assets", definition)?;
-        let current = custom.download("assets", ARCHIVE_NAME).unwrap();
+        let (first, validator) =
+            super::super::download_with_hash("assets", ARCHIVE_NAME, &custom).unwrap();
+        assert_eq!(validator, Some(hash.as_str()));
+        assert_eq!(sha1_hex(&first.bytes().await?), hash);
+        custom.stop("assets");
+        custom.start("assets", definition)?;
+        let (current, validator) =
+            super::super::download_with_hash("assets", ARCHIVE_NAME, &custom).unwrap();
         assert!(current.resident_bytes() < 1024 * 1024);
-        assert_ne!(
-            custom.file_hash("assets", ARCHIVE_NAME),
-            Some(hash.as_str())
-        );
+        assert_ne!(validator.unwrap(), hash);
+        assert_eq!(current.serve(&headers, validator).status(), 200);
         assert_eq!(sha1_hex(&original.bytes().await?), hash);
         Ok(())
     }

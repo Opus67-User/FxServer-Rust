@@ -632,8 +632,8 @@ async fn download(
         };
     }
     let resources = state.custom_resources.borrow();
-    match client_resources::download(&resource, &file, &resources) {
-        Some(content) => content.serve(request.headers(), resources.file_hash(&resource, &file)),
+    match client_resources::download_with_hash(&resource, &file, &resources) {
+        Some((content, hash)) => content.serve(request.headers(), hash),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
