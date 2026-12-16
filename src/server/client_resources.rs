@@ -303,21 +303,30 @@ pub(super) fn configuration(
     }
 }
 
-pub(super) fn download(resource: &str, file: &str, custom: &CustomResources) -> Option<Content> {
-    if let Some(content) = custom.download(resource, file) {
+#[cfg(test)]
+fn download(resource: &str, file: &str, custom: &CustomResources) -> Option<Content> {
+    Some(download_with_hash(resource, file, custom)?.0)
+}
+
+pub(super) fn download_with_hash<'a>(
+    resource: &str,
+    file: &str,
+    custom: &'a CustomResources,
+) -> Option<(Content, Option<&'a str>)> {
+    if let Some(content) = custom.download_with_hash(resource, file) {
         return Some(content);
     }
     if resource == BLIP_RESOURCE && file == ARCHIVE_NAME {
-        return Some(Content::Memory(BLIP_ARCHIVE.0.clone()));
+        return Some((Content::Memory(BLIP_ARCHIVE.0.clone()), None));
     }
     if custom.custom_only || file != ARCHIVE_NAME {
         return None;
     }
     match resource {
-        SPAWN_RESOURCE => Some(Content::Memory(SPAWN_ARCHIVE.0.clone())),
-        PISTOL_RESOURCE => Some(Content::Memory(PISTOL_ARCHIVE.0.clone())),
+        SPAWN_RESOURCE => Some((Content::Memory(SPAWN_ARCHIVE.0.clone()), None)),
+        PISTOL_RESOURCE => Some((Content::Memory(PISTOL_ARCHIVE.0.clone()), None)),
         #[cfg(feature = "live-onesync-probe")]
-        PROBE_RESOURCE => Some(Content::Memory(PROBE_ARCHIVE.0.clone())),
+        PROBE_RESOURCE => Some((Content::Memory(PROBE_ARCHIVE.0.clone()), None)),
         _ => None,
     }
 }
