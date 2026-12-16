@@ -1,6 +1,8 @@
 use std::{
-    net::SocketAddr,
-    sync::{Arc, RwLock},
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -16,7 +18,10 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::{
-    client_resources::SPAWN_RESOURCE, discovery::Discovery, endpoints::PeerBlocks,
+    client_resources::SPAWN_RESOURCE,
+    discovery::Discovery,
+    endpoints::PeerBlocks,
+    event_limits::{Bucket, Limit},
     sessions::Sessions,
 };
 use crate::{
@@ -33,7 +38,122 @@ struct PlayerStatus<'a> {
     ping: i32,
 }
 
+struct PlayerViews {
+    public: Bytes,
+    private: Bytes,
+    next: Instant,
+}
+
+impl PlayerViews {
+    fn refresh(&mut self, sessions: &Sessions, now: Instant) {
+        if now >= self.next {
+            *self = Self::capture(sessions, now);
+        }
+    }
+
+    fn capture(sessions: &Sessions, now: Instant) -> Self {
+        let players = sessions.player_status();
+        let mut private = Vec::new();
+        serde_json::Serializer::new(&mut private)
+            .collect_seq(
+                players
+                    .iter()
+                    .map(|(id, name, identifier, ping)| PlayerStatus {
+                        endpoint: "127.0.0.1",
+                        id: *id,
+                        identifiers: std::slice::from_ref(identifier),
+                        name,
+                        ping: *ping,
+                    }),
+            )
+            .expect("private player status serializes to JSON");
+        let anonymous = PlayerStatus {
+            endpoint: "127.0.0.1",
+            id: 0,
+            identifiers: &[],
+            name: "Player",
+            ping: 0,
+        };
+        let mut public = Vec::new();
+        serde_json::Serializer::new(&mut public)
+            .collect_seq(std::iter::repeat_n(&anonymous, players.len()))
+            .expect("public player status serializes to JSON");
+        Self {
+            public: public.into(),
+            private: private.into(),
+            next: now + Duration::from_secs(1),
+        }
+    }
+}
+
+struct PlayerPeer {
+    updated: Instant,
+    requests: Bucket,
+    excess: Bucket,
+    cooldown: Option<Instant>,
+}
+
+enum PlayerDecision {
+    Allow,
+    Reject,
+    Close,
+}
+
+#[derive(Default)]
+struct PlayerLimits(HashMap<IpAddr, PlayerPeer>);
+
+impl PlayerLimits {
+    fn check(&mut self, peer: IpAddr, state: &StartupState, now: Instant) -> PlayerDecision {
+        let peer = peer.to_canonical();
+        if state.is_status_proxy(peer) {
+            return PlayerDecision::Allow;
+        }
+        let defaults = Limit {
+            rate: 4.0,
+            burst: 10.0,
+        };
+        let limit = defaults.with_convars(
+            state,
+            b"ratelimiter_http_players_rate",
+            b"ratelimiter_http_players_burst",
+        );
+        let limit = if limit.rate <= 0.01 || limit.burst <= 0.01 {
+            defaults
+        } else {
+            limit
+        };
+        if self.0.len() >= 4000
+            && !self.0.contains_key(&peer)
+            && let Some((&oldest, _)) = self.0.iter().min_by_key(|(_, entry)| entry.updated)
+        {
+            self.0.remove(&oldest);
+        }
+        let entry = self.0.entry(peer).or_insert_with(|| PlayerPeer {
+            updated: now,
+            requests: Bucket::default(),
+            excess: Bucket::default(),
+            cooldown: None,
+        });
+        if entry.cooldown.is_some_and(|until| now <= until) {
+            return PlayerDecision::Close;
+        }
+        entry.updated = now;
+        if entry.requests.consume(limit, 1.0, now) {
+            return PlayerDecision::Allow;
+        }
+        let excess = Limit {
+            rate: limit.rate * 1.5,
+            burst: limit.burst * 1.5,
+        };
+        if !entry.excess.consume(excess, 1.0, now) {
+            entry.cooldown = Some(now + Duration::from_secs(15));
+        }
+        PlayerDecision::Reject
+    }
+}
+
 struct StatusRoutes {
+    player_limits: Mutex<PlayerLimits>,
     startup: SharedStartupState,
     peer_blocks: PeerBlocks,
     responses: watch::Receiver<StatusResponses>,
@@ -76,6 +196,7 @@ pub(super) struct StatusResponses {
     info: Bytes,
     dynamic: Bytes,
     live: Option<Arc<LiveStatus>>,
+    views: Arc<Mutex<Option<PlayerViews>>>,
 }
 
 struct LiveStatus {
@@ -112,8 +233,9 @@ impl ResourceStatusPublisher {
         }
         self.status_revision = revision;
         self.names = names.iter().map(|name| (*name).to_owned()).collect();
-        let (responses, discovery) =
+        let (mut responses, discovery) =
             StatusResponses::new(self.state.clone(), names, self.sessions.clone());
+        responses.views = self.responses.borrow().views.clone();
         self.discovery.replace_status(&discovery);
         self.responses.send_replace(responses);
     }
@@ -177,6 +299,7 @@ impl StatusResponses {
             Self {
                 info: Bytes::from(info.to_string()),
                 dynamic: Bytes::from(dynamic.to_string()),
+                views: Default::default(),
                 live: sessions.map(|sessions| {
                     Arc::new(LiveStatus {
                         dynamic,
@@ -222,52 +345,33 @@ impl StatusResponses {
     }
 
     fn players(&self, headers: &HeaderMap, uri: &Uri) -> Bytes {
-        self.live.as_ref().map_or_else(
-            || Bytes::from_static(b"[]"),
-            |live| {
-                let state = StartupState::read(&live.state);
-                let authenticated = headers
-                    .get("x-players-token")
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|token| state.authorizes_players_view(token))
-                    || uri
-                        .query()
-                        .and_then(|query| {
-                            form_urlencoded::parse(query.as_bytes())
-                                .find(|(name, _)| name == "token")
-                        })
-                        .is_some_and(|(_, token)| state.authorizes_players_view(&token));
-                drop(state);
-                let mut bytes = Vec::new();
-                let mut serializer = serde_json::Serializer::new(&mut bytes);
-                if authenticated {
-                    let players = live.sessions.player_status();
-                    serializer.collect_seq(players.iter().map(|(id, name, identifier, ping)| {
-                        PlayerStatus {
-                            endpoint: "127.0.0.1",
-                            id: *id,
-                            identifiers: std::slice::from_ref(identifier),
-                            name,
-                            ping: *ping,
-                        }
-                    }))
-                } else {
-                    let anonymous = PlayerStatus {
-                        endpoint: "127.0.0.1",
-                        id: 0,
-                        identifiers: &[],
-                        name: "Player",
-                        ping: 0,
-                    };
-                    serializer.collect_seq(std::iter::repeat_n(
-                        &anonymous,
-                        live.sessions.connected_count(),
-                    ))
-                }
-                .expect("player status serializes to JSON");
-                Bytes::from(bytes)
-            },
-        )
+        self.players_at(headers, uri, Instant::now())
+    }
+
+    fn players_at(&self, headers: &HeaderMap, uri: &Uri, now: Instant) -> Bytes {
+        let Some(live) = &self.live else {
+            return Bytes::from_static(b"[]");
+        };
+        let state = StartupState::read(&live.state);
+        let authenticated = headers
+            .get("x-players-token")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|token| state.authorizes_players_view(token))
+            || uri
+                .query()
+                .and_then(|query| {
+                    form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "token")
+                })
+                .is_some_and(|(_, token)| state.authorizes_players_view(&token));
+        drop(state);
+        let mut views = self.views.lock().unwrap();
+        let snapshot = views.get_or_insert_with(|| PlayerViews::capture(&live.sessions, now));
+        snapshot.refresh(&live.sessions, now);
+        if authenticated {
+            snapshot.private.clone()
+        } else {
+            snapshot.public.clone()
+        }
     }
 }
 
@@ -306,6 +410,25 @@ pub(super) fn router(
 ) -> (Router, Discovery, ResourceStatusPublisher) {
     let (responses, discovery) =
         StatusResponses::new(state.clone(), started_resources, sessions.clone());
+    if let Some(sessions) = sessions.clone() {
+        let views = Arc::downgrade(&responses.views);
+        tokio::spawn(async move {
+            loop {
+                let next = {
+                    let Some(views) = views.upgrade() else { break };
+                    let mut views = views.lock().unwrap();
+                    let now = Instant::now();
+                    if let Some(snapshot) = views.as_mut() {
+                        snapshot.refresh(&sessions, now);
+                        snapshot.next
+                    } else {
+                        now + Duration::from_secs(1)
+                    }
+                };
+                tokio::time::sleep_until(next.into()).await;
+            }
+        });
+    }
     let (responses, receiver) = watch::channel(responses);
     let state_for_perf = state.clone();
     let perf = any(
@@ -336,6 +459,7 @@ pub(super) fn router(
             startup: state.clone(),
             peer_blocks,
             responses: receiver,
+            player_limits: Default::default(),
         }));
     let status_revision = StartupState::read(&state).status_revision();
     let publisher = ResourceStatusPublisher {
@@ -402,18 +526,43 @@ async fn stock_status(State(routes): State<Arc<StatusRoutes>>, request: Request)
             close = level >= 3 && route != StatusRoute::Dynamic;
             (StatusCode::FORBIDDEN, Bytes::from_static(b"Nope."))
         } else {
-            let body = match route {
-                StatusRoute::Info => routes.responses.borrow().info.clone(),
+            match route {
+                StatusRoute::Info => (StatusCode::OK, routes.responses.borrow().info.clone()),
                 StatusRoute::Dynamic => {
                     let responses = routes.responses.borrow().clone();
-                    responses.dynamic()
+                    (StatusCode::OK, responses.dynamic())
                 }
                 StatusRoute::Players => {
-                    let responses = routes.responses.borrow().clone();
-                    responses.players(headers, uri)
+                    let decision = parts.extensions.get::<ConnectInfo<SocketAddr>>().map_or(
+                        PlayerDecision::Allow,
+                        |ConnectInfo(peer)| {
+                            let state = StartupState::read(&routes.startup);
+                            routes.player_limits.lock().unwrap().check(
+                                peer.ip(),
+                                &state,
+                                Instant::now(),
+                            )
+                        },
+                    );
+                    match decision {
+                        PlayerDecision::Allow => {
+                            let responses = routes.responses.borrow().clone();
+                            (StatusCode::OK, responses.players(headers, uri))
+                        }
+                        PlayerDecision::Reject => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Bytes::from_static(b"Rate limit exceeded."),
+                        ),
+                        PlayerDecision::Close => {
+                            return (
+                                axum::Extension(crate::metrics::CloseConnection),
+                                StatusCode::TOO_MANY_REQUESTS,
+                            )
+                                .into_response();
+                        }
+                    }
                 }
-            };
-            (StatusCode::OK, body)
+            }
         }
     } else {
         if let Some(response) = super::resource_http::handle(&parts, request_body).await {
