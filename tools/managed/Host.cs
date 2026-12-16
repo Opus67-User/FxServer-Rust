@@ -65,6 +65,23 @@ public sealed class Runner : MarshalByRefObject
 
     public string Tick(string frames)
     {
+        try { return RunTick(frames); }
+        catch (Exception error)
+        {
+            var failure = error.GetBaseException();
+            if (!(failure is VerificationException)) throw;
+            var site = failure.TargetSite;
+            if (site == null || site.DeclaringType == null) throw;
+            string name = site.DeclaringType.FullName + "." + site.Name;
+            if (name.Length > 256) throw;
+            foreach (char c in name)
+                if (!Char.IsLetterOrDigit(c) && "._+<>".IndexOf(c) < 0) throw;
+            return "ERROR VerificationException in " + name;
+        }
+    }
+
+    private string RunTick(string frames)
+    {
         if (frames.Length != 0)
         {
             foreach (string frame in frames.Split(','))
@@ -80,6 +97,11 @@ public sealed class Runner : MarshalByRefObject
                     continue;
                 }
                 int split = frame.IndexOf(':');
+                if (frame.StartsWith("@", StringComparison.Ordinal))
+                {
+                    BaseScript.DeliverEvent(scripts, null, frame.Substring(split + 1), frame.Substring(1, split - 1));
+                    continue;
+                }
                 string sender = Encoding.UTF8.GetString(Convert.FromBase64String(frame.Substring(0, split)));
                 BaseScript.DeliverEvent(scripts, sender, frame.Substring(split + 1));
             }
@@ -137,16 +159,19 @@ internal static class Host
             {
                 int operation = input.BaseStream.ReadByte();
                 if (operation == -1) break;
-                if (operation == 1) Console.WriteLine(runner.Tick(""));
-                else if (operation == 2)
+                string frames = "";
+                if (operation == 2)
                 {
                     int size = input.ReadInt32();
                     if (size <= 0 || size > 65536) throw new InvalidDataException("Invalid managed event batch");
                     byte[] data = input.ReadBytes(size);
                     if (data.Length != size) throw new EndOfStreamException();
-                    Console.WriteLine(runner.Tick(Encoding.ASCII.GetString(data)));
+                    frames = Encoding.ASCII.GetString(data);
                 }
-                else throw new InvalidDataException("Invalid managed operation");
+                else if (operation != 1) throw new InvalidDataException("Invalid managed operation");
+                string reply = runner.Tick(frames);
+                Console.WriteLine(reply);
+                if (reply.StartsWith("ERROR ", StringComparison.Ordinal)) return 1;
             }
             GC.KeepAlive(runner);
             GC.KeepAlive(convars);

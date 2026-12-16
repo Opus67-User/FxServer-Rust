@@ -1,4 +1,7 @@
 mod callbacks;
+mod events;
+
+pub(super) use events::Routes;
 
 use std::{
     fs::File,
@@ -18,6 +21,8 @@ use super::natives::convars::{parse_float, parse_integer};
 use super::{MAX_SOURCE_BYTES, ScriptResources, StartupScripts, resolve_file};
 use crate::config::{ManagedConfig, SharedStartupState, StartupState, private_convar};
 use crate::server::{PlayerSnapshot, ScriptWorld, Sessions};
+
+const MAX_BATCH: usize = 64 * 1024;
 
 pub(super) fn digest(image: &[u8]) -> String {
     use std::fmt::Write;
@@ -332,6 +337,15 @@ impl Queries {
                     "i" => rmp_serde::to_vec(&text.parse::<i64>()?)?,
                     "d" => rmp_serde::to_vec(&text.parse::<f64>()?)?,
                     "r" => rmp_serde::to_vec(&text.parse::<f32>()?)?,
+                    "x" => {
+                        let decoded = STANDARD.decode(text)?;
+                        let mut input = decoded.as_slice();
+                        let value = events::read_value(&mut input, 0)?;
+                        ensure!(input.is_empty(), "trailing managed state data");
+                        let mut output = Vec::new();
+                        rmpv::encode::write_value(&mut output, &value)?;
+                        output
+                    }
                     _ => anyhow::bail!("unknown managed state value"),
                 };
                 (self.world.can_set_state_bag(bag, key, &data)
@@ -355,29 +369,12 @@ impl Queries {
                         output.push(1);
                         output.extend_from_slice(value.as_bytes());
                     }
-                    rmpv::Value::Integer(value) => {
-                        if let Some(value) = value.as_i64() {
-                            if let Ok(value) = i32::try_from(value) {
-                                output.push(2);
-                                output.extend(value.to_le_bytes());
-                            } else {
-                                output.push(6);
-                                output.extend(value.to_le_bytes());
-                            }
-                        } else {
+                    other => {
+                        if events::write_value(&mut output, other, 0).is_err() {
+                            output.clear();
                             output.push(0);
                         }
                     }
-                    rmpv::Value::Boolean(value) => output.extend([3, u8::from(value)]),
-                    rmpv::Value::F64(value) => {
-                        output.push(4);
-                        output.extend(value.to_le_bytes());
-                    }
-                    rmpv::Value::F32(value) => {
-                        output.push(5);
-                        output.extend(value.to_le_bytes());
-                    }
-                    _ => output.push(0),
                 }
                 Some(output)
             }
@@ -531,7 +528,10 @@ impl Host {
                     {
                         let answer = if query.starts_with("save ") && queries.root.is_none() {
                             None
-                        } else if query.starts_with("kvp_") || query.starts_with("save ") {
+                        } else if query.starts_with("kvp_")
+                            || query.starts_with("save ")
+                            || query.starts_with("native ")
+                        {
                             ensure!(started, "managed script request requires the first tick");
                             callbacks::ScriptCall::request(&script, query)?
                         } else {
@@ -608,7 +608,8 @@ impl Host {
             self.script_vm = resource.lua.as_ref().map(mlua::Lua::weak);
         }
         for op in self.callbacks.drain(..) {
-            self.pending_http.apply(resource, op, commands)?;
+            self.pending_http
+                .apply(resource, &registry.events.managed, op, commands)?;
         }
         for (command, restricted) in self.commands.drain(..) {
             let lua = resource.lua.as_ref().context("missing command VM")?;
@@ -647,7 +648,7 @@ impl Host {
         let sender = STANDARD.encode(resource);
         let mut batch = String::new();
         for event in std::mem::take(&mut self.outgoing).split(',') {
-            if batch.len() + sender.len() + event.len() + 2 > 65536 {
+            if batch.len() + sender.len() + event.len() + 2 > MAX_BATCH {
                 eprintln!("Managed event batch too large for {resource:?}");
                 break;
             }
@@ -666,7 +667,7 @@ impl Host {
     }
 
     pub(super) fn enqueue(&mut self, batch: &str) -> bool {
-        if self.incoming.len() + batch.len() + usize::from(!self.incoming.is_empty()) > 65536 {
+        if self.incoming.len() + batch.len() + usize::from(!self.incoming.is_empty()) > MAX_BATCH {
             return false;
         }
         if !self.incoming.is_empty() {

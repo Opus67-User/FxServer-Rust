@@ -100,29 +100,75 @@ namespace CitizenFX.Core
     [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
     public sealed class TickAttribute : Attribute {}
 
+    [AttributeUsage(AttributeTargets.Parameter)]
+    public sealed class FromSourceAttribute : Attribute {}
+
     public sealed class EventHandlerEntry
     {
-        private readonly List<Delegate> handlers = new List<Delegate>();
+        private struct Handler
+        {
+            public readonly Delegate Callback;
+            public readonly Type Source;
+            public readonly int Count;
+
+            public Handler(Delegate callback)
+            {
+                Callback = callback;
+                var parameters = callback.Method.GetParameters();
+                Count = parameters.Length;
+                Source = null;
+                if (Count > 0 && parameters[0].IsDefined(typeof(FromSourceAttribute), false))
+                {
+                    var type = parameters[0].ParameterType;
+                    if (type == typeof(Player) || type == typeof(string)) Source = type;
+                }
+            }
+        }
+
+        private readonly List<Handler> handlers = new List<Handler>();
 
         public static EventHandlerEntry operator +(EventHandlerEntry entry, Delegate handler)
         {
-            entry.handlers.Add(handler);
+            entry.handlers.Add(new Handler(handler));
             return entry;
         }
 
         public static EventHandlerEntry operator -(EventHandlerEntry entry, Delegate handler)
         {
-            int index = entry.handlers.LastIndexOf(handler);
+            int index = entry.handlers.FindLastIndex(item => item.Callback == handler);
             if (index >= 0) entry.handlers.RemoveAt(index);
             return entry;
         }
 
-        internal void Invoke(object[] args)
+        internal bool AcceptsSource { get { return handlers.Exists(handler => handler.Source != null); } }
+
+        internal void Invoke(object[] args, string player)
         {
             foreach (var handler in handlers.ToArray())
             {
-                var task = handler.DynamicInvoke(args) as Task;
-                if (task != null) BaseScript.TrackEvent(task);
+                var arguments = args;
+                if (handler.Source != null)
+                {
+                    arguments = new object[handler.Count];
+                    if (handler.Source == typeof(Player))
+                    {
+                        if (player == null) continue;
+                        arguments[0] = new Player(player);
+                    }
+                    else arguments[0] = player == null ? "internal" : "net:" + player;
+                    Array.Copy(args, 0, arguments, 1, Math.Min(args.Length, arguments.Length - 1));
+                }
+                else if (player != null) continue;
+                try
+                {
+                    var task = handler.Callback.DynamicInvoke(arguments) as Task;
+                    if (task != null) BaseScript.TrackEvent(task, player != null);
+                }
+                catch (Exception error)
+                {
+                    if (player == null) throw;
+                    Debug.NetworkError(error);
+                }
             }
         }
     }
@@ -130,6 +176,7 @@ namespace CitizenFX.Core
     public sealed class EventHandlerDictionary
     {
         private readonly Dictionary<string, EventHandlerEntry> entries = new Dictionary<string, EventHandlerEntry>();
+        private static readonly HashSet<string> subscriptions = new HashSet<string>();
         public EventHandlerEntry this[string name]
         {
             get
@@ -138,14 +185,19 @@ namespace CitizenFX.Core
                 if (!entries.TryGetValue(name, out entry)) entries[name] = entry = new EventHandlerEntry();
                 return entry;
             }
-            set { entries[name] = value; }
+            set
+            {
+                entries[name] = value;
+                if (value.AcceptsSource && subscriptions.Add(name))
+                    Native.API.Queue("subscribe", name);
+            }
         }
 
         public void Add(string name, Delegate callback) { this[name] += callback; }
-        internal void Deliver(string name, object[] args)
+        internal void Deliver(string name, object[] args, string player = null)
         {
             EventHandlerEntry entry;
-            if (entries.TryGetValue(name, out entry)) entry.Invoke(args);
+            if (entries.TryGetValue(name, out entry)) entry.Invoke(args, player);
         }
     }
 
@@ -184,9 +236,9 @@ namespace CitizenFX.Core
             }
         }
 
-        private static readonly List<Task> pendingEvents = new List<Task>();
+        private static readonly List<Tuple<Task, bool>> pendingEvents = new List<Tuple<Task, bool>>();
 
-        internal static void TrackEvent(Task task)
+        internal static void TrackEvent(Task task, bool network = false)
         {
             if (task.IsCompleted)
             {
@@ -194,7 +246,7 @@ namespace CitizenFX.Core
                 return;
             }
             if (pendingEvents.Count >= 256) throw new InvalidOperationException("Too many pending managed events");
-            pendingEvents.Add(task);
+            pendingEvents.Add(Tuple.Create(task, network));
         }
 
         public static void TriggerClientEvent(string name, params object[] args)
@@ -232,6 +284,86 @@ namespace CitizenFX.Core
             events.Enqueue(Tuple.Create(name, (object[])args.Clone()));
         }
 
+        internal static bool WriteValue(BinaryWriter writer, object value, int depth)
+        {
+            if (depth > 16) return false;
+            if (value == null) writer.Write((byte)0);
+            else if (value is string && ((string)value).Length <= 8192) { writer.Write((byte)1); writer.Write((string)value); }
+            else if (value is int) { writer.Write((byte)2); writer.Write((int)value); }
+            else if (value is bool) { writer.Write((byte)3); writer.Write((bool)value); }
+            else if (value is double) { writer.Write((byte)4); writer.Write((double)value); }
+            else if (value is float) { writer.Write((byte)5); writer.Write((float)value); }
+            else if (value is long) { writer.Write((byte)6); writer.Write((long)value); }
+            else if (value is byte[])
+            {
+                var bytes = (byte[])value;
+                if (bytes.Length > 24576) return false;
+                writer.Write((byte)9);
+                writer.Write((ushort)bytes.Length);
+                writer.Write(bytes);
+            }
+            else if (value is System.Collections.IList)
+            {
+                var items = (System.Collections.IList)value;
+                if (items.Count > 4096) return false;
+                writer.Write((byte)7);
+                writer.Write((ushort)items.Count);
+                foreach (var item in items)
+                    if (!WriteValue(writer, item, depth + 1)) return false;
+            }
+            else if (value is System.Collections.IDictionary)
+            {
+                var map = (System.Collections.IDictionary)value;
+                if (map.Count > 4096) return false;
+                writer.Write((byte)8);
+                writer.Write((ushort)map.Count);
+                foreach (System.Collections.DictionaryEntry entry in map)
+                {
+                    string key = entry.Key as string;
+                    if (key == null || key.Length > 8192) return false;
+                    writer.Write(key);
+                    if (!WriteValue(writer, entry.Value, depth + 1)) return false;
+                }
+            }
+            else return false;
+            return writer.BaseStream.Length <= 24576;
+        }
+
+        internal static object ReadValue(BinaryReader reader, int depth)
+        {
+            if (depth > 16) throw new InvalidDataException("Managed event nested too deeply");
+            byte tag = reader.ReadByte();
+            switch (tag)
+            {
+                case 0: return null;
+                case 1: return reader.ReadString();
+                case 2: return reader.ReadInt32();
+                case 3: return reader.ReadBoolean();
+                case 4: return reader.ReadDouble();
+                case 5: return reader.ReadSingle();
+                case 6: return reader.ReadInt64();
+                case 7:
+                case 8:
+                    int count = reader.ReadUInt16();
+                    if (count > 4096) throw new InvalidDataException("Managed collection too large");
+                    if (tag == 7)
+                    {
+                        var list = new List<object>(count);
+                        for (int i = 0; i < count; i++) list.Add(ReadValue(reader, depth + 1));
+                        return list;
+                    }
+                    var map = new Dictionary<string, object>(count);
+                    for (int i = 0; i < count; i++) map[reader.ReadString()] = ReadValue(reader, depth + 1);
+                    return map;
+                case 9:
+                    int length = reader.ReadUInt16();
+                    byte[] data = reader.ReadBytes(length);
+                    if (data.Length != length) throw new EndOfStreamException();
+                    return data;
+                default: throw new InvalidDataException("Invalid managed event argument");
+            }
+        }
+
         private static string EncodeEvent(string name, object[] args)
         {
             if (String.IsNullOrEmpty(name) || name.Length > 1024 || args.Length > 64) return null;
@@ -241,17 +373,7 @@ namespace CitizenFX.Core
                 writer.Write(name);
                 writer.Write((byte)args.Length);
                 foreach (object value in args)
-                {
-                    if (value == null) writer.Write((byte)0);
-                    else if (value is string && ((string)value).Length <= 8192) { writer.Write((byte)1); writer.Write((string)value); }
-                    else if (value is int) { writer.Write((byte)2); writer.Write((int)value); }
-                    else if (value is bool) { writer.Write((byte)3); writer.Write((bool)value); }
-                    else if (value is double) { writer.Write((byte)4); writer.Write((double)value); }
-                    else if (value is float) { writer.Write((byte)5); writer.Write((float)value); }
-                    else if (value is long) { writer.Write((byte)6); writer.Write((long)value); }
-                    else return null;
-                    if (buffer.Length > 24576) return null;
-                }
+                    if (!WriteValue(writer, value, 0)) return null;
                 return Convert.ToBase64String(buffer.ToArray());
             }
         }
@@ -264,31 +386,18 @@ namespace CitizenFX.Core
             return frames;
         }
 
-        public static void DeliverEvent(List<BaseScript> scripts, string sender, string frame)
+        public static void DeliverEvent(List<BaseScript> scripts, string sender, string frame, string player = null)
         {
             using (var reader = new BinaryReader(new MemoryStream(Convert.FromBase64String(frame))))
             {
                 string name = reader.ReadString();
                 var args = new object[reader.ReadByte()];
-                for (int i = 0; i < args.Length; i++)
-                {
-                    switch (reader.ReadByte())
-                    {
-                        case 0: break;
-                        case 1: args[i] = reader.ReadString(); break;
-                        case 2: args[i] = reader.ReadInt32(); break;
-                        case 3: args[i] = reader.ReadBoolean(); break;
-                        case 4: args[i] = reader.ReadDouble(); break;
-                        case 5: args[i] = reader.ReadSingle(); break;
-                        case 6: args[i] = reader.ReadInt64(); break;
-                        default: throw new InvalidDataException("Invalid managed event argument");
-                    }
-                }
+                for (int i = 0; i < args.Length; i++) args[i] = ReadValue(reader, 0);
                 string previous = Native.API.Invoking;
                 Native.API.Invoking = sender;
                 try
                 {
-                    foreach (var script in scripts) script.EventHandlers.Deliver(name, args);
+                    foreach (var script in scripts) script.EventHandlers.Deliver(name, args, player);
                 }
                 finally { Native.API.Invoking = previous; }
             }
@@ -298,6 +407,7 @@ namespace CitizenFX.Core
         {
             public Func<Task> Invoke;
             public Task Pending;
+            public bool Removed;
         }
 
         private readonly List<Handler> handlers = new List<Handler>();
@@ -311,20 +421,28 @@ namespace CitizenFX.Core
             remove
             {
                 int index = handlers.FindLastIndex(item => item.Invoke == value);
-                if (index >= 0) handlers.RemoveAt(index);
+                if (index < 0) return;
+                var handler = handlers[index];
+                handlers.RemoveAt(index);
+                handler.Removed = true;
+                if (handler.Pending != null && !handler.Pending.IsCompleted) TrackEvent(handler.Pending);
             }
         }
 
         public static Task Delay(int milliseconds)
         {
             var result = new TaskCompletionSource<bool>();
-            timers.Add(Tuple.Create(clock.ElapsedMilliseconds + Math.Max(0, milliseconds), result));
+            lock (timers)
+            {
+                timers.Add(Tuple.Create(clock.ElapsedMilliseconds + Math.Max(0, milliseconds), result));
+            }
             return result.Task;
         }
 
         public static bool NeedsTick(List<BaseScript> scripts)
         {
-            return Native.API.HasListeners || events.Count > 0 || timers.Count > 0 || pendingEvents.Count > 0
+            lock (timers) if (timers.Count > 0) return true;
+            return Native.API.HasListeners || events.Count > 0 || pendingEvents.Count > 0
                 || scripts.Exists(script => script.handlers.Count > 0);
         }
 
@@ -333,10 +451,13 @@ namespace CitizenFX.Core
             Native.API.NotifyChanges();
             for (int i = pendingEvents.Count - 1; i >= 0; i--)
             {
-                var task = pendingEvents[i];
+                var pending = pendingEvents[i];
+                var task = pending.Item1;
                 if (!task.IsCompleted) continue;
                 pendingEvents.RemoveAt(i);
-                if (task.IsFaulted) throw task.Exception;
+                if (!task.IsFaulted) continue;
+                if (!pending.Item2) throw task.Exception;
+                Debug.NetworkError(task.Exception);
             }
             for (int n = events.Count; n > 0; n--)
             {
@@ -344,25 +465,31 @@ namespace CitizenFX.Core
                 foreach (var script in scripts) script.EventHandlers.Deliver(item.Item1, item.Item2);
             }
             long now = clock.ElapsedMilliseconds;
-            var scheduled = timers.ToArray();
+            List<Tuple<long, TaskCompletionSource<bool>>> scheduled = null;
+            lock (timers)
+            {
+                if (timers.Count != 0)
+                {
+                    scheduled = timers.FindAll(timer => timer.Item1 <= now);
+                    if (scheduled.Count != 0) timers.RemoveAll(timer => timer.Item1 <= now);
+                }
+            }
             foreach (var script in scripts)
             {
                 foreach (var handler in script.handlers.ToArray())
                 {
+                    if (handler.Removed) continue;
                     if (handler.Pending != null)
                     {
                         if (!handler.Pending.IsCompleted) continue;
                         if (handler.Pending.IsFaulted) throw handler.Pending.Exception;
                     }
                     handler.Pending = handler.Invoke();
+                    if (handler.Removed && handler.Pending != null) TrackEvent(handler.Pending);
                 }
             }
-            foreach (var timer in scheduled)
-            {
-                if (timer.Item1 > now) continue;
-                timers.Remove(timer);
-                timer.Item2.SetResult(true);
-            }
+            if (scheduled != null)
+                foreach (var timer in scheduled) timer.Item2.SetResult(true);
         }
     }
 
@@ -375,6 +502,12 @@ namespace CitizenFX.Core
             if (Log.Length + (long)(message ?? "").Length >= 16384)
                 throw new InvalidOperationException("Managed startup output exceeded its limit");
             Log.Append(message).Append('\n');
+        }
+
+        internal static void NetworkError(Exception error)
+        {
+            string message = "Managed network handler failed: " + error.GetBaseException().GetType().Name;
+            if (Log.Length + message.Length < 16384) WriteLine(message);
         }
 
         public static string Drain()
@@ -427,9 +560,57 @@ namespace CitizenFX.Core.Native
         {
             return Convert.ToBase64String(Encoding.UTF8.GetBytes(text ?? ""));
         }
+        private sealed class HttpCallbacks
+        {
+            public Delegate Data;
+            public Delegate Cancel;
+            public bool Binary;
+            public bool Cancelled;
+            public readonly Stopwatch Age = Stopwatch.StartNew();
+        }
+        private static readonly Dictionary<string, HttpCallbacks> requests = new Dictionary<string, HttpCallbacks>();
+
+        private static void InvokeHttpCallback(Delegate callback, params object[] args)
+        {
+            if (callback == null) return;
+            object result = callback is CallbackDelegate
+                ? ((CallbackDelegate)callback)(args)
+                : callback.DynamicInvoke(args);
+            if (result is Task) BaseScript.TrackEvent((Task)result);
+        }
+
         public static void DeliverHttp(string frame)
         {
             string[] fields = frame.Substring(1).Split(':');
+            HttpCallbacks callbacks;
+            if (fields[0][0] == '-' || fields[0][0] == '+')
+            {
+                string key = fields[0].Substring(1);
+                if (!requests.TryGetValue(key, out callbacks)) return;
+                if (fields[0][0] == '-')
+                {
+                    requests.Remove(key);
+                    callbacks.Cancelled = true;
+                    InvokeHttpCallback(callbacks.Cancel);
+                }
+                else
+                {
+                    var data = callbacks.Data;
+                    callbacks.Data = null;
+                    InvokeHttpCallback(data, callbacks.Binary ? (object)Convert.FromBase64String(fields[1]) : Decode(fields[1]));
+                }
+                return;
+            }
+            if (http == null) { Queue("respond", fields[0] + "::404"); return; }
+            if (requests.Count >= 64)
+            {
+                foreach (string key in new List<string>(requests.Keys))
+                    if (requests[key].Age.ElapsedMilliseconds >= 30000) requests.Remove(key);
+                if (requests.Count >= 64) { Queue("respond", fields[0] + "::503"); return; }
+            }
+            string id = fields[0];
+            callbacks = new HttpCallbacks();
+            requests.Add(id, callbacks);
             var headers = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             for (int i = 4; i < fields.Length; i += 2)
                 headers[Decode(fields[i])] = Decode(fields[i + 1]);
@@ -437,11 +618,23 @@ namespace CitizenFX.Core.Native
                 {"method", Decode(fields[1])}, {"path", Decode(fields[2])},
                 {"address", Decode(fields[3])}, {"headers", headers}
             };
+            request["setDataHandler"] = new CallbackDelegate(args => {
+                if (callbacks.Cancelled) return null;
+                if (!requests.ContainsKey(id)) throw new InvalidOperationException("Request closed");
+                if (callbacks.Data == null) Queue("http_data", id);
+                callbacks.Data = (Delegate)args[0];
+                callbacks.Binary = args.Length > 1 && (string)args[1] == "binary";
+                return null;
+            });
+            request["setCancelHandler"] = new CallbackDelegate(args => {
+                callbacks.Cancel = (Delegate)args[0];
+                return null;
+            });
             var head = new StringBuilder("200");
-            bool sent = false;
             var response = new Dictionary<string, object>();
             response["writeHead"] = new CallbackDelegate(args => {
-                if (sent) throw new InvalidOperationException("Response closed");
+                if (callbacks.Cancelled) return null;
+                if (!requests.ContainsKey(id)) throw new InvalidOperationException("Response closed");
                 head.Clear().Append(Convert.ToInt32(args[0]).ToString(System.Globalization.CultureInfo.InvariantCulture));
                 if (args.Length > 1 && args[1] != null)
                     foreach (System.Collections.DictionaryEntry entry in (System.Collections.IDictionary)args[1])
@@ -449,13 +642,13 @@ namespace CitizenFX.Core.Native
                 return null;
             });
             response["send"] = new CallbackDelegate(args => {
-                if (sent) throw new InvalidOperationException("Response closed");
-                Queue("respond", fields[0] + ":" + Encode(args.Length == 0 ? "" : (string)args[0]) + ":" + head);
-                sent = true;
+                if (callbacks.Cancelled) return null;
+                if (!requests.ContainsKey(id)) throw new InvalidOperationException("Response closed");
+                Queue("respond", id + ":" + Encode(args.Length == 0 ? "" : (string)args[0]) + ":" + head);
+                requests.Remove(id);
                 return null;
             });
-            if (http == null) Queue("respond", fields[0] + "::404");
-            else http.DynamicInvoke(request, response);
+            InvokeHttpCallback(http, request, response);
         }
 
         private static string Decode(string encoded) { return Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
@@ -598,6 +791,36 @@ namespace CitizenFX.Core.Native
         }
         public static bool IsDuplicityVersion() { return true; }
         public static int GetGameBuildNumber() { return 0; }
+        private static byte[] ScriptNative(string name, params string[] args)
+        {
+            for (int i = 0; i < args.Length; i++) args[i] = (args[i] ?? "").Split('\0')[0];
+            string data = name + "\0" + String.Join("\0", args);
+            if (data.Length > 16384) throw new ArgumentException("Managed native arguments too long");
+            return convars.Read("native", data);
+        }
+        private static string NativeText(string name, params string[] args)
+        {
+            var data = ScriptNative(name, args);
+            return data == null ? null : Encoding.UTF8.GetString(data);
+        }
+        private static int NativeNumber(string name, params string[] args)
+        {
+            return BitConverter.ToInt32(ScriptNative(name, args), 0);
+        }
+        private static string Number(int value) { return value.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+
+        public static bool IsPlayerAceAllowed(string player, string permission) { return ScriptNative("IsPlayerAceAllowed", player, permission) != null; }
+        public static bool IsPrincipalAceAllowed(string principal, string permission) { return ScriptNative("IsPrincipalAceAllowed", principal, permission) != null; }
+        public static int GetNumResourceMetadata(string resource, string key) { return NativeNumber("GetNumResourceMetadata", resource, key); }
+        public static string GetResourceMetadata(string resource, string key, int index) { return NativeText("GetResourceMetadata", resource, key, Number(index)); }
+        public static int GetPlayerPing(string player) { return NativeNumber("GetPlayerPing", player); }
+        public static int GetPlayerPed(string player) { return NativeNumber("GetPlayerPed", player); }
+        public static string GetPlayerEndpoint(string player) { return NativeText("GetPlayerEndpoint", player); }
+        public static int GetNumPlayerIdentifiers(string player) { return NativeNumber("GetNumPlayerIdentifiers", player); }
+        public static string GetPlayerIdentifier(string player, int index) { return NativeText("GetPlayerIdentifier", player, Number(index)); }
+        public static int GetPlayerRoutingBucket(string player) { return NativeNumber("GetPlayerRoutingBucket", player); }
+        public static void SetPlayerRoutingBucket(string player, int bucket) { ScriptNative("SetPlayerRoutingBucket", player, Number(bucket)); }
+        public static void SetRoutingBucketPopulationEnabled(int bucket, bool enabled) { ScriptNative("SetRoutingBucketPopulationEnabled", Number(bucket), enabled ? "1" : "0"); }
         public static string GetPlayerName(string handle)
         {
             byte[] data = convars.Read("player", handle);
@@ -620,7 +843,15 @@ namespace CitizenFX.Core.Native
             else if (value is int || value is long) payload = "i" + Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture);
             else if (value is double) payload = "d" + ((double)value).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
             else if (value is float) payload = "r" + ((float)value).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-            else throw new NotSupportedException("Unsupported managed state value");
+            else
+            {
+                using (var buffer = new MemoryStream())
+                using (var writer = new BinaryWriter(buffer))
+                {
+                    if (!BaseScript.WriteValue(writer, value, 0)) throw new NotSupportedException("Unsupported managed state value");
+                    payload = "x" + Convert.ToBase64String(buffer.ToArray());
+                }
+            }
             if (convars.Read(replicated ? "publish" : "store", bag + "\0" + key + "\0" + payload) == null)
                 throw new InvalidOperationException("State bag write rejected");
         }
@@ -628,16 +859,10 @@ namespace CitizenFX.Core.Native
         {
             byte[] data = convars.Read("bag", bag + "\0" + key);
             if (data == null) return null;
-            switch (data[0])
-            {
-                case 1: return Encoding.UTF8.GetString(data, 1, data.Length - 1);
-                case 2: return BitConverter.ToInt32(data, 1);
-                case 3: return BitConverter.ToBoolean(data, 1);
-                case 4: return BitConverter.ToDouble(data, 1);
-                case 5: return BitConverter.ToSingle(data, 1);
-                case 6: return BitConverter.ToInt64(data, 1);
-                default: throw new NotSupportedException("Unsupported managed state value");
-            }
+            if (data[0] == 0) throw new NotSupportedException("Unsupported managed state value");
+            if (data[0] == 1) return Encoding.UTF8.GetString(data, 1, data.Length - 1);
+            using (var reader = new BinaryReader(new MemoryStream(data)))
+                return BaseScript.ReadValue(reader, 0);
         }
         public static bool StateBagHasKey(string bag, string key)
         {

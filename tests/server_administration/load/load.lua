@@ -1,6 +1,34 @@
 local events, shots, changed, seen, nshooters = 0, 0, 0, 0, 0
 local positions, shooters = {}, {}
 
+CreateThread(function()
+    local last = GetGameTimer()
+    local start = last
+    local times, count, peak = {}, 0, 0
+    local function percentile(p)
+        local total = 0
+        for ms = 0, math.min(peak, 10000) do
+            total = total + (times[ms] or 0)
+            if total * 100 >= p * count then return ms end
+        end
+    end
+    while true do
+        Wait(0)
+        local now = GetGameTimer()
+        local gap = now - last
+        last = now
+        peak = math.max(gap, peak)
+        gap = math.min(gap, 10000)
+        times[gap] = (times[gap] or 0) + 1
+        count = count + 1
+        if now - start >= 300000 then
+            print(('TICK_WINDOW samples=%d p95_ms=%d p99_ms=%d max_ms=%d'):format(
+                count, percentile(95), percentile(99), peak))
+            times, count, peak, start = {}, 0, 0, now
+        end
+    end
+end)
+
 RegisterNetEvent('load:input')
 AddEventHandler('load:input', function(sequence, sent)
     local player = source

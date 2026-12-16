@@ -18,8 +18,7 @@ Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · 
 
 ## Server and scripting
 
-- [ ] Extend the [Node I/O comparison](docs/guide.md#node-filesystem-and-network-access) to recursive directory traversal, DNS timeouts and cancellation of in-flight requests during resource restart. Compare public API behavior separately from host process permissions.
-- [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Resolve [vMenu.Enhanced 1.0.22 CLR verification and scheduling](docs/managed-vmenu.md), inbound event sources, structured payloads and HTTP body callbacks. Verify the original package with a connected FiveM client, permissions, menu actions, state updates and restart.
+- [ ] Extend [C# support](docs/guide.md#script-runtimes) beyond trusted classic assemblies. Resolve [vMenu.Enhanced 1.0.22 CLR verification and main-thread scheduling](docs/managed-vmenu.md). Check connection deferrals and latent event timing. Verify the original package with a connected FiveM client, permissions, menu actions, state updates and restart.
 - [ ] Verify [txAdmin](docs/txadmin.md#signed-moderation-and-restart) menu rendering and moderation isolation across two independent signed accounts.
 - [ ] Exercise live player events in entitled [Escrow Lua](docs/asset-escrow.md) and verify Adhesive gameplay enforcement separately.
 - [ ] Compare [listing privacy and temporary ban duration and reconnects](docs/native-compatibility.md#listing-privacy-and-temporary-bans) with stock using a reachable directory registration and a disposable signed player.
