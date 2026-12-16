@@ -167,14 +167,13 @@ end
 
 local function number(state)
     local s
-    repeat
+    while true do
         s = read(state.file, state.position, 256)
         if not s or #s == 0 then return nil end
         local space = s:match('^%s*()') - 1
+        if space == 0 then break end
         state.position = state.position + space
-        s = s:sub(space + 1)
-    until #s > 0
-    if #s < 256 then s = read(state.file, state.position, 256) or '' end
+    end
     local hex = s:find('^[+-]?0[xX]')
     local body = s:match(hex and '^[+-]?0[xX]%x*%.?%x*' or '^[+-]?%d*%.?%d*')
     local power = s:sub(#body + 1):match(hex and '^[pP][+-]?%d*' or '^[eE][+-]?%d*')
