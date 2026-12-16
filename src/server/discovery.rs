@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    fmt::Write,
+    io::Write,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, RwLock},
     time::Instant,
@@ -219,27 +219,29 @@ impl Discovery {
             return None;
         }
         let packet = packet.strip_prefix(OOB_PREFIX)?;
-        let body = if let Some(suffix) = packet.strip_prefix(b"getinfo") {
+        if let Some(suffix) = packet.strip_prefix(b"getinfo") {
             if !peer.is_loopback() && !self.take_status_token(peer, Instant::now()) {
                 return None;
             }
-            self.info_response(suffix)?
+            self.info_response(suffix)
         } else if packet
             .get(..GET_STATUS.len())
             .is_some_and(|command| command.eq_ignore_ascii_case(GET_STATUS))
             && matches!(packet.get(GET_STATUS.len()), None | Some(b' ' | b'\n'))
         {
-            self.status_response(peer)?
+            self.status_response(peer)
         } else {
-            return None;
-        };
-        let mut response = Vec::with_capacity(OOB_PREFIX.len() + body.len());
-        response.extend_from_slice(OOB_PREFIX);
-        response.extend_from_slice(body.as_bytes());
-        Some(response)
+            None
+        }
     }
 
-    fn info_response(&self, suffix: &[u8]) -> Option<String> {
+    fn response_buffer(capacity: usize) -> Vec<u8> {
+        let mut response = Vec::with_capacity(OOB_PREFIX.len() + capacity);
+        response.extend_from_slice(OOB_PREFIX);
+        response
+    }
+
+    fn info_response(&self, suffix: &[u8]) -> Option<Vec<u8>> {
         let challenge = match suffix {
             [] => "",
             [b' ' | b'\n', challenge @ ..] if challenge.len() <= 8 => {
@@ -262,7 +264,14 @@ impl Discovery {
             .status
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Some(format!(
+        let mut response = Self::response_buffer(
+            144 + status.max_clients.len()
+                + status.hostname.len()
+                + status.gametype.len()
+                + status.mapname.len(),
+        );
+        write!(
+            response,
             "infoResponse\n\\sv_maxclients\\{}\\clients\\{}\\challenge\\{challenge}\\gamename\\CitizenFX\\protocol\\4\\hostname\\{}\\gametype\\{}\\mapname\\{}\\iv\\{}",
             status.max_clients,
             self.sessions.as_ref().map_or(0, Sessions::connected_count),
@@ -270,10 +279,11 @@ impl Discovery {
             status.gametype,
             status.mapname,
             status.version,
-        ))
+        ).ok()?;
+        Some(response)
     }
 
-    fn status_response(&self, peer: IpAddr) -> Option<String> {
+    fn status_response(&self, peer: IpAddr) -> Option<Vec<u8>> {
         let status = self
             .status
             .read()
@@ -286,21 +296,30 @@ impl Discovery {
             || (0, Vec::new()),
             |sessions| sessions.discovery_players(detail.show_players),
         );
-        let mut body = format!(
+        let mut response = Self::response_buffer(
+            (64 + status.max_clients.len()
+                + detail.server_info.len()
+                + names.iter().map(|name| name.len() + 7).sum::<usize>())
+            .min(MAX_STATUS_BYTES),
+        );
+        write!(
+            response,
             "statusResponse\n\\sv_maxclients\\{}\\clients\\{count}\n",
             info_field(&status.max_clients)
-        );
+        )
+        .ok()?;
         for name in names {
-            let name = info_field(&name).replace('"', "");
-            if body.len() + name.len() + 7 > MAX_STATUS_BYTES {
+            let mut name = info_field(&name);
+            name.retain(|character| character != '"');
+            if response.len() + name.len() + 7 > OOB_PREFIX.len() + MAX_STATUS_BYTES {
                 break;
             }
-            let _ = writeln!(body, "0 0 \"{name}\"");
+            writeln!(response, "0 0 \"{name}\"").ok()?;
         }
-        if body.len() + detail.server_info.len() <= MAX_STATUS_BYTES {
-            body.push_str(&detail.server_info);
+        if response.len() + detail.server_info.len() <= OOB_PREFIX.len() + MAX_STATUS_BYTES {
+            response.extend_from_slice(detail.server_info.as_bytes());
         }
-        Some(body)
+        Some(response)
     }
 
     fn take_status_token(&self, peer: IpAddr, now: Instant) -> bool {
@@ -352,6 +371,34 @@ fn info_field(value: &str) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn discovery_preserves_wire_bytes_and_status_payload_limit() {
+        let discovery = Discovery::new("Server", "game", "map", "32".into(), 123);
+        let peer = "127.0.0.1".parse().unwrap();
+        assert_eq!(
+            discovery.response(b"\xff\xff\xff\xffgetinfo 12345678", peer).unwrap(),
+            b"\xff\xff\xff\xffinfoResponse\n\\sv_maxclients\\32\\clients\\0\\challenge\\12345678\\gamename\\CitizenFX\\protocol\\4\\hostname\\Server\\gametype\\game\\mapname\\map\\iv\\123"
+        );
+        let header = b"\xff\xff\xff\xffstatusResponse\n\\sv_maxclients\\32\\clients\\0\n";
+        let remaining = 65_507 - header.len();
+        for size in [remaining, remaining + 1] {
+            discovery.status.write().unwrap().detailed = Some(DetailedStatus {
+                show_players: true,
+                server_info: "x".repeat(size),
+            });
+            let mut expected = header.to_vec();
+            if size == remaining {
+                expected.resize(65_507, b'x');
+            }
+            assert_eq!(
+                discovery
+                    .response(b"\xff\xff\xff\xffgetstatus", peer)
+                    .unwrap(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn online_discovery_limits_remote_info_requests() {
