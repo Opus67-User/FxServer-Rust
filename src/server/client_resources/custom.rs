@@ -531,7 +531,7 @@ fn find_streams(
     directory: &Path,
     depth: usize,
     streams: &mut Vec<PathBuf>,
-    snapshot: &mut Vec<(PathBuf, u64, std::time::SystemTime)>,
+    snapshot: &mut Vec<index::Entry>,
 ) -> Result<()> {
     ensure!(depth <= MAX_DEPTH, "stream path is too deep");
     let metadata = match fs::symlink_metadata(directory) {
@@ -557,13 +557,22 @@ fn find_streams(
                 continue;
             }
             find_streams(root, &path, depth + 1, streams, snapshot)?;
+        } else if is_sidecar(&path) && (kind.is_file() || kind.is_symlink()) {
+            if snapshot.len() <= index::MAX_SNAPSHOT_FILES {
+                let header = read_sidecar(root, &path)?;
+                snapshot.push((
+                    path.strip_prefix(root)?.to_owned(),
+                    header.len() as u64,
+                    index::Stamp::Header(header),
+                ));
+            }
         } else if kind.is_file() {
             if snapshot.len() <= index::MAX_SNAPSHOT_FILES {
                 let metadata = entry.metadata()?;
                 snapshot.push((
                     path.strip_prefix(root)?.to_owned(),
                     metadata.len(),
-                    metadata.modified()?,
+                    index::Stamp::Modified(metadata.modified()?),
                 ));
             }
             if stream_extension(&path) {
@@ -573,6 +582,19 @@ fn find_streams(
         }
     }
     Ok(())
+}
+
+fn is_sidecar(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.as_encoded_bytes().eq_ignore_ascii_case(b"stream_raw"))
+}
+
+fn read_sidecar(root: &Path, path: &Path) -> Result<Vec<u8>> {
+    let mut header = Vec::new();
+    checked_open(root, path)?
+        .take(16)
+        .read_to_end(&mut header)?;
+    Ok(header)
 }
 
 fn check_stream_capacity(count: usize) -> Result<()> {
@@ -672,13 +694,7 @@ impl StreamMetadata {
         raw_path.push(".stream_raw");
         let raw_path = Path::new(&raw_path);
         let header = match fs::symlink_metadata(raw_path) {
-            Ok(_) => {
-                let mut header = Vec::new();
-                checked_open(root, raw_path)?
-                    .take(16)
-                    .read_to_end(&mut header)?;
-                ResourceHeader::parse(&header)?
-            }
+            Ok(_) => ResourceHeader::parse(&read_sidecar(root, raw_path)?)?,
             Err(error) if error.kind() == ErrorKind::NotFound => ResourceHeader::parse(bytes)?,
             Err(error) => return Err(error.into()),
         };

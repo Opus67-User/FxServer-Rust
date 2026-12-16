@@ -834,6 +834,58 @@ mod tests {
         resources.download("assets", name).unwrap().bytes().await
     }
 
+    #[test]
+    fn linked_sidecars_match_clean_restarts_after_target_edits() -> Result<()> {
+        for count in [1, PACK_FILE_THRESHOLD] {
+            let (directory, catalog) = stream_fixture(count)?;
+            let definition = catalog.resource("assets").unwrap();
+            let target = definition.root.join("header.bin");
+            let raw = definition.root.join("stream/0.ytd.stream_raw");
+            let mut header = *b"RSC7\x10\0\0\0\x01\0\0\0\x02\0\0\0";
+            fs::write(&target, header)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &raw)?;
+            #[cfg(windows)]
+            if let Err(error) = std::os::windows::fs::symlink_file(&target, &raw) {
+                if error.raw_os_error() != Some(1314) {
+                    return Err(error.into());
+                }
+                fs::hard_link(&target, &raw)?;
+            }
+            let start = |mut resources: CustomResources| -> Result<u32> {
+                resources.start("assets", definition)?;
+                Ok(resources.streams["assets"].entries["0.ytd"]
+                    .metadata
+                    .header
+                    .unwrap()
+                    .version)
+            };
+            let cached = || start(CustomResources::new(directory.path(), true));
+            assert_eq!(cached()?, 16);
+            let modified = target.metadata()?.modified()?;
+            header[4] = 18;
+            fs::write(&target, header)?;
+            File::options()
+                .write(true)
+                .open(&target)?
+                .set_modified(modified)?;
+            let clean = start(CustomResources::default())?;
+            assert_eq!(clean, 18);
+            assert_eq!(cached()?, clean);
+            if raw.is_symlink() {
+                fs::remove_file(&target)?;
+                let outside = directory.path().join("outside.bin");
+                fs::write(&outside, header)?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(outside, target)?;
+                #[cfg(windows)]
+                std::os::windows::fs::symlink_file(outside, target)?;
+                assert!(format!("{:#}", cached().unwrap_err()).contains("outside its resource"));
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn bucket_packs_reuse_the_same_layout_across_worker_counts() -> Result<()> {
         let (directory, catalog) = stream_fixture(64)?;
@@ -846,7 +898,11 @@ mod tests {
             let relative = PathBuf::from(format!("stream/{id}.ytd"));
             let file = root.join(&relative);
             fs::write(&file, [id; 32])?;
-            snapshot.push((relative, 32, file.metadata()?.modified()?));
+            snapshot.push((
+                relative,
+                32,
+                index::Stamp::Modified(file.metadata()?.modified()?),
+            ));
             candidates.push(file);
         }
         let snapshot = index::Snapshot::from_entries(snapshot);
