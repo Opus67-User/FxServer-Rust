@@ -87,25 +87,32 @@ impl GameHost {
     }
 
     pub(super) fn send_entity_rpc(&mut self, rpc: EntityRpc) {
+        if self.queue_entity_rpc(rpc) {
+            self.host.flush();
+        }
+    }
+
+    fn queue_entity_rpc(&mut self, rpc: EntityRpc) -> bool {
         let Some(target) = self
             .onesync
             .as_ref()
             .and_then(|sync| sync.rpc_target(rpc.handle))
         else {
-            return;
+            return false;
         };
         let RpcTarget::Peer { owner, context } = target else {
             if self.deferred_entity_rpcs.len() < MAX_DEFERRED_ENTITY_RPCS {
                 self.deferred_entity_rpcs.push_back(rpc);
             }
-            return;
+            return false;
         };
         if let Some(&peer) = self.player_peers.get(&owner) {
             let body = rpc.operation.encode(rpc.resource, context);
             let packet = message("msgRpcNative", &[&body]);
             let _ = self.host.peer_mut(peer).send(GAME_CHANNEL, &packet);
-            self.host.flush();
+            return true;
         }
+        false
     }
 
     pub(super) fn receive_server_event(&mut self, peer: PeerID, source: u16, body: &[u8]) {
@@ -361,3 +368,7 @@ impl GameHost {
 #[cfg(test)]
 #[path = "latent_routing.rs"]
 mod latent_routing;
+
+#[cfg(test)]
+#[path = "entity_rpc_flush.rs"]
+mod entity_rpc_flush;
