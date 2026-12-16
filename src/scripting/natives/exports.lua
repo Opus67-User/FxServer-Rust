@@ -10,19 +10,24 @@ return set_mt({}, {
                     fail("Invalid export name: " .. stringify(name), 2)
                 end
                 local by_name = cached[resource]
-                if not by_name then
-                    by_name = {}
-                    cached[resource] = by_name
+                if resource == nil or resource ~= resource then
+                    cached[resource] = nil
                 end
                 local owner = stringify(resource)
-                local entry = by_name[name]
+                local entry = by_name and by_name[name]
                 if not entry or entry.generation ~= generation(owner) then
                     local callback, current_generation = resolve(owner, name)
                     if not callback then
-                        by_name[name] = nil
+                        if by_name then
+                            by_name[name] = nil
+                        end
                         fail("No such export " .. name .. " in resource " .. stringify(resource), 2)
                     end
                     entry = { callback = callback, generation = current_generation }
+                    if not by_name then
+                        by_name = cached[resource] or {}
+                        cached[resource] = by_name
+                    end
                     by_name[name] = entry
                 end
                 return function(self, ...)
