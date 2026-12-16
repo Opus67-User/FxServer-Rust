@@ -90,7 +90,7 @@ struct StartedResource {
     protected: RefCell<Option<crate::escrow::Asset>>,
     managed: RefCell<Option<managed::Host>>,
     active: Cell<bool>,
-    name: String,
+    name: std::sync::Arc<str>,
     lua: Option<Lua>,
     node: RefCell<Option<node::Host>>,
     status: Rc<ResourceStatus>,

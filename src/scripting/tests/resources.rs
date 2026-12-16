@@ -188,7 +188,7 @@ fixture_verified = true
         .resources
         .borrow()
         .iter()
-        .find(|resource| resource.name == "first")
+        .find(|resource| resource.name.as_ref() == "first")
         .cloned()
         .context("first resource did not start")?;
     first

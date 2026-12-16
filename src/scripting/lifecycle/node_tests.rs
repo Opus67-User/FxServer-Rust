@@ -821,7 +821,7 @@ fn node_resource_lifecycle() -> Result<()> {
             .resources
             .borrow()
             .iter()
-            .find(|resource| resource.name == "demo")
+            .find(|resource| resource.name.as_ref() == "demo")
             .cloned()
             .context("demo resource did not start")?;
         assert!(old.node.borrow().is_some());
