@@ -535,14 +535,18 @@ fn load_file(
     );
     *bytes_remaining -= bytes.len() as u64;
     let mut commands = Vec::new();
-    if std::str::from_utf8(&bytes).is_err() {
-        for line in bytes.split_mut(|byte| matches!(byte, b'\r' | b'\n')) {
-            if std::str::from_utf8(line).is_err() {
-                line.fill(b' ');
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            for line in bytes.split_mut(|byte| matches!(byte, b'\r' | b'\n')) {
+                if std::str::from_utf8(line).is_err() {
+                    line.fill(b' ');
+                }
             }
+            std::str::from_utf8(&bytes)?
         }
-    }
-    for command in split_commands(std::str::from_utf8(&bytes)?) {
+    };
+    for command in split_commands(text) {
         let tokens = tokenize(command);
         if let Some((name, args)) = tokens.split_first() {
             let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -613,6 +617,27 @@ fn license_notice() -> StartupCommand {
         message: "sv_licenseKey ignored: svadhesive is not active in Rust. No Cfx server license authentication, Adhesive anti-cheat or Asset Escrow verification.".into(),
         early: false,
     }
+}
+
+#[test]
+#[ignore = "release timing for large UTF-8 startup configs"]
+fn measure_large_cfg_startup() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let data = format!(
+        "{}set marker loaded\n",
+        format!("# {}\r\n", "東京".repeat(165)).repeat(1050)
+    );
+    std::fs::write(root.path().join("large.cfg"), &data)?;
+    let args = ["+exec", "large.cfg"].map(OsString::from);
+    let start = std::time::Instant::now();
+    for _ in 0..200 {
+        let mut config = ServerConfig::default();
+        configure(&mut config, &args, root.path())?;
+        assert_eq!(config.convars["marker"], "loaded");
+        assert_eq!(config.startup_commands.len(), 1);
+    }
+    println!("{} bytes, {} us", data.len(), start.elapsed().as_micros());
+    Ok(())
 }
 
 #[cfg(test)]
