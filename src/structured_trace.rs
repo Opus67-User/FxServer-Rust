@@ -2,17 +2,34 @@ use std::{
     fs::File,
     io::{self, Write},
     sync::{
-        OnceLock,
-        mpsc::{SyncSender, sync_channel},
+        Mutex, OnceLock,
+        mpsc::{Receiver, SyncSender, sync_channel},
     },
     thread,
+    time::Duration,
 };
 
 use serde_json::{Value, json};
 
 const QUEUE_CAPACITY: usize = 32;
 const MAX_RECORD_BYTES: usize = 1024 * 1024;
-static OUTPUT: OnceLock<SyncSender<Vec<u8>>> = OnceLock::new();
+static OUTPUT: OnceLock<Mutex<Option<Output>>> = OnceLock::new();
+
+#[derive(Debug)]
+struct Output {
+    sender: SyncSender<Vec<u8>>,
+    finished: Receiver<()>,
+}
+
+pub(crate) fn shutdown() {
+    if let Some(output) = OUTPUT.get() {
+        let pending = output.lock().unwrap().take();
+        if let Some(Output { sender, finished }) = pending {
+            drop(sender);
+            let _ = finished.recv_timeout(Duration::from_millis(200));
+        }
+    }
+}
 
 unsafe extern "C" {
     fn fxserver_duplicate_trace_descriptor() -> isize;
@@ -36,6 +53,7 @@ pub(crate) fn init() -> io::Result<()> {
     };
 
     let (sender, receiver) = sync_channel::<Vec<u8>>(QUEUE_CAPACITY);
+    let (done, finished) = sync_channel(1);
     thread::Builder::new()
         .name("structured-trace".to_owned())
         .spawn(move || {
@@ -47,8 +65,9 @@ pub(crate) fn init() -> io::Result<()> {
                     }
                 }
             }
+            let _ = done.send(());
         })?;
-    let _ = OUTPUT.set(sender);
+    let _ = OUTPUT.set(Mutex::new(Some(Output { sender, finished })));
     Ok(())
 }
 
@@ -80,7 +99,7 @@ pub(crate) fn nucleus_connected(url: &str) {
 }
 
 #[track_caller]
-fn emit(output: &SyncSender<Vec<u8>>, function: &str, data: Value) {
+fn emit(output: &Mutex<Option<Output>>, function: &str, data: Value) {
     let source = std::panic::Location::caller();
     let record = json!({
         "channel": "citizen-server-impl",
@@ -91,8 +110,9 @@ fn emit(output: &SyncSender<Vec<u8>>, function: &str, data: Value) {
     });
     if let Ok(bytes) = serde_json::to_vec(&record)
         && bytes.len() <= MAX_RECORD_BYTES
+        && let Some(output) = output.lock().unwrap().as_ref()
     {
-        let _ = output.try_send(bytes);
+        let _ = output.sender.try_send(bytes);
     }
 }
 
@@ -100,7 +120,10 @@ fn emit(output: &SyncSender<Vec<u8>>, function: &str, data: Value) {
 pub(crate) fn capture() -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (sender, receiver) = sync_channel(QUEUE_CAPACITY);
     OUTPUT
-        .set(sender)
+        .set(Mutex::new(Some(Output {
+            sender,
+            finished: sync_channel(1).1,
+        })))
         .expect("only one process-wide trace listener");
     receiver
 }
