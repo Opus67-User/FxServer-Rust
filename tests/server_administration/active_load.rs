@@ -1,5 +1,7 @@
 mod movement_acks;
 mod network;
+mod vehicle_replay;
+use vehicle_replay::Replay;
 mod streaming;
 use movement_acks::{MovementAcks, PeerFrames};
 use network::{Network, Profile};
@@ -172,6 +174,8 @@ struct Stats {
 
 struct Bot {
     p: LoadPeer,
+    replay: Option<Replay>,
+    vehicle_owner: bool,
     frames: PeerFrames,
     object_id: u64,
     sequence: u64,
@@ -199,6 +203,11 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
             bot.object_id = u16::from_le_bytes(b[6..8].try_into()?) as u64 + 1;
         }
         if kind == rage_hash("msgPackedAcks") {
+            if bot.vehicle_owner
+                && (10..=17).contains(&(u64::from_le_bytes(b[4..12].try_into()?) >> 8))
+            {
+                continue;
+            }
             bot.frames
                 .receive(&b[4..], bot.object_id, &mut stats.acks)?;
         }
@@ -258,10 +267,25 @@ fn service(bot: &mut Bot, stats: &mut Stats, start: Instant) -> Result<()> {
                         }
                         read(96);
                         let size = read(12);
-                        read(8 * size as usize);
+                        let mut remaining = 8 * size as usize;
+                        if let Some(replay) = &mut bot.replay {
+                            replay.observe(object_id, uniqifier, v == 1, &mut |width| {
+                                remaining -= width;
+                                read(width)
+                            })?;
+                        }
+                        read(remaining);
                     }
                     3 => {
-                        read(33);
+                        let culled = read(1) != 0;
+                        let id = read(16);
+                        let generation = read(16);
+                        if let Some(replay) = &mut bot.replay
+                            && !replay.remove(id, generation, culled)?
+                        {
+                            continue;
+                        }
+                        acks.extend([(3, 3), (16, id), (16, generation)]);
                     }
                     5 => {
                         read(64);
@@ -478,6 +502,8 @@ fn drive(stream_assets: bool) -> Result<()> {
         bots.push(Bot {
             p,
             object_id: 0,
+            replay: None,
+            vehicle_owner: false,
             frames: PeerFrames::new(numbered),
             k: 0,
             sequence: 0,
@@ -602,6 +628,11 @@ fn drive(stream_assets: bool) -> Result<()> {
     } else {
         None
     };
+    if std::env::var_os("LOAD_VEHICLES").is_some() {
+        ensure!(!numbered, "vehicle frames require unnumbered movement");
+        bots[0].vehicle_owner = true;
+        bots[1].replay = Some(Replay::new(bots[0].object_id + 1));
+    }
     let mut sample = 0;
     let mut rejoin = None;
     let mut joins = 0;
@@ -645,6 +676,10 @@ fn drive(stream_assets: bool) -> Result<()> {
             );
         }
         cycles += 1;
+        let (owner, observers) = bots.split_at_mut(1);
+        if let Some(replay) = &mut observers[0].replay {
+            replay.advance(&mut owner[0].p)?;
+        }
         for (i, bot) in bots.iter_mut().enumerate() {
             service(bot, &mut stats, start).with_context(|| {
                 format!(
@@ -767,6 +802,9 @@ fn drive(stream_assets: bool) -> Result<()> {
             .rfind(|l| l.contains("TOTAL"))
             .unwrap_or("missing")
     );
+    if let Some(replay) = &bots[1].replay {
+        replay.verify()?;
+    }
     ensure!(count["clients"] == n);
     ensure!(
         bots.iter()
