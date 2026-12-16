@@ -329,3 +329,7 @@ impl Replication {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "mixed_frames.rs"]
+mod mixed_frames;
