@@ -14,6 +14,7 @@ from pathlib import Path
 
 import startup_stream_benchmark
 import timer_benchmark
+from server_benchmark import PROBES
 from startup_stream_benchmark import listening, request
 from timer_benchmark import process_cycles
 
@@ -53,6 +54,40 @@ assert(fired==0)
 }
 
 
+REGISTRY_PROBES = {
+    "registry_metadata_count": ("GetNumResourceMetadata(resource, 'description')", 1),
+    "registry_metadata": ("#GetResourceMetadata(resource, 'description', 0)", len("Benchmark")),
+    "registry_path": ("#GetResourcePath(resource):match('[^/\\\\]+$')", len("probe000")),
+    "registry_game": ("#GetGameName()", len("fxserver")),
+    "registry_count": ("(GetNumResources() > 0 and 1 or 0)", 1),
+    "registry_index": ("(GetResourceByFindIndex(-1) == nil and 1 or 0)", 1),
+}
+REGISTRY_PROBES["registry_combined"] = (
+    PROBES["registry"].operation, sum(expected for _, expected in REGISTRY_PROBES.values())
+)
+REGISTRY_PROBES["registry_cached_path"] = ("#path:match('[^/\\\\]+$')", len("probe000"))
+
+
+def registry_script(case):
+    operation, expected = REGISTRY_PROBES[case]
+    iterations = PROBES["registry"].iterations if case == "registry_combined" else 25000
+    return f"""
+local resource = GetCurrentResourceName()
+local path = GetResourcePath(resource)
+local sum = 0
+local start = GetGameTimer()
+for i = 1, {iterations} do
+    sum = (sum + {operation}) % 2147483647
+end
+local elapsed = GetGameTimer() - start
+assert(sum == {iterations * expected}, sum)
+print('SAMPLE=' .. elapsed)
+"""
+
+
+SCRIPTS.update({case: registry_script(case) for case in REGISTRY_PROBES})
+
+
 def fixture(root, case):
     count = {"empty": 128, "idle": 128, "registry": 512, "events": 16}.get(case, 1)
     names = [f"probe{i:03}" for i in range(count)]
@@ -71,6 +106,8 @@ def fixture(root, case):
     extra = ""
     if case in SCRIPTS:
         extra = "server_script 'run.lua'\n"
+        if case in REGISTRY_PROBES:
+            extra += "description 'Benchmark'\n"
         (probe / "run.lua").write_text("CreateThread(function() Wait(100)\nfor batch=1,8 do\n"
                                       + SCRIPTS[case] + "\nWait(0) end print('AUDIT_OK') end)")
     if case in PATTERNS:
@@ -310,7 +347,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--rounds", type=int, default=7)
-    parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
+    parser.add_argument("--cases", nargs="+", choices=(*CASES, *REGISTRY_PROBES), default=CASES)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--controls", action="store_true", help="Repeat timer and startup controls in an output directory")
     group.add_argument("--downloads", action="store_true", help="Compare warm downloads using the same packs")
