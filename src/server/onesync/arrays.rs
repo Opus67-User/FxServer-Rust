@@ -122,6 +122,30 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "Check bucket re-entry delivery against stock 38781 before changing slot tracking"]
+    fn returning_slot_receives_original_bucket_value() {
+        let mut arrays = Arrays::default();
+        arrays.receive(10, 1, 7, 0, &[4, 49, 0, 1, 0, b'A']);
+        arrays.receive(20, 2, 8, 0, &[4, 49, 0, 1, 0, b'B']);
+
+        for (bucket, owner, value) in [(7, 10, b'A'), (8, 20, b'B'), (7, 10, b'A')] {
+            let mut packets = Vec::new();
+            arrays.send(3, bucket, |packet| {
+                packets.push(packet.to_vec());
+                true
+            });
+            assert_eq!(
+                packets,
+                [[4, owner, 0, 49, 0, 0, 0, 1, 0, 0, 0, value]],
+                "delivery in bucket {bucket}"
+            );
+            arrays.send(3, bucket, |_| {
+                panic!("duplicate delivery in bucket {bucket}")
+            });
+        }
+    }
+
+    #[test]
     fn reused_slot_only_receives_writes_after_departure() {
         let mut arrays = Arrays::default();
         arrays.receive(10, 4, 0, 0, &[4, 1, 0, 1, 0, 3]);
