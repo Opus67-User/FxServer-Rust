@@ -496,3 +496,6 @@ async fn p2_profile_bound_udp() {
         assert_eq!(member.lease.received_udp(), 105);
     }
 }
+
+#[cfg(test)]
+mod invalid_channel_probe;
