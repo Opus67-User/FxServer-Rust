@@ -478,7 +478,7 @@ fn removal_backlog_retries_in_full_sort_order_until_acknowledged() {
         let player = sync.players.get_mut(&1).unwrap();
         for _ in 0..MAX_REMOVALS_PER_FRAME.min(backlog - queued) {
             let id = (queued * 997 % backlog + 1) as u16;
-            player.queue_removal(id, id + 1, (id % 2 == 0).then_some(0));
+            player.queue_removal(id, id + 1, id.is_multiple_of(2).then_some(0));
             queued += 1;
         }
         let mut due: Vec<_> = player
