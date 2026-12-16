@@ -4,6 +4,9 @@ use super::{
     StreamScope, SyncTree, TRAIN_TYPE, Visibility, codec, control, is_vehicle, ped_state,
 };
 
+#[cfg(test)]
+mod tests;
+
 impl Replication {
     pub(in crate::server::onesync) fn remove_peer(&mut self, net_id: u16) -> Vec<(u16, u16)> {
         self.apply_script_removals();
@@ -443,13 +446,14 @@ impl Replication {
             population,
             occupied,
         };
-        let peers: BTreeMap<_, _> = self
+        let mut peers: BTreeMap<_, _> = self
             .players
             .iter()
             .filter(|(_, player)| player.entity_id.is_some())
-            .map(|(&id, _)| {
+            .map(|(&id, player)| {
                 let bucket = world.as_ref().and_then(|world| world.player_bucket(id));
-                (id, self.recipient(id, bucket.unwrap_or_default()))
+                let recipient = self.recipient(id, bucket.unwrap_or_default());
+                (id, (recipient, player.owned.len()))
             })
             .collect();
         let mut assignments = Vec::new();
@@ -466,7 +470,7 @@ impl Replication {
             };
             let owner_relevant = peers
                 .get(&entity.owner)
-                .is_some_and(|&recipient| relevant(recipient, true));
+                .is_some_and(|&(recipient, _)| relevant(recipient, true));
             let stale = (self.settings.force_migration || self.big)
                 && entity.owner != 0
                 && now.saturating_sub(entity.last_received) > STALE_OWNER_MILLIS;
@@ -479,22 +483,26 @@ impl Replication {
             if entity.entity_type == 8 && position.is_some_and(|[x, y, _]| x == 0.0 && y == 0.0) {
                 continue;
             }
-            let mut candidates = peers.iter().filter(|&(&peer, &recipient)| {
+            let mut candidates = peers.values().filter_map(|&(recipient, planned_count)| {
+                let peer = recipient.id;
                 let player = &self.players[&peer];
-                (peer == entity.owner || player.owned.len() < MAX_OWNED_ENTITIES)
+                ((peer == entity.owner || planned_count < MAX_OWNED_ENTITIES)
                     && !player.has_pending_removal(id)
                     && relevant(
                         recipient,
                         peer == entity.owner || player.visible.contains_key(&id),
-                    )
+                    ))
+                .then_some(recipient)
             });
             let target = if stale {
-                self.closest_candidate(position, candidates.map(|(_, &recipient)| recipient))
+                self.closest_candidate(position, candidates)
             } else {
-                candidates.next().map(|(&id, _)| id)
+                candidates.next().map(|recipient| recipient.id)
             };
             if let Some(target) = target {
                 if target != entity.owner {
+                    let (_, planned_count) = peers.get_mut(&target).expect("selected peer");
+                    *planned_count += 1;
                     assignments.push((id, entity.owner, target));
                 }
             } else if entity.owner != 0
