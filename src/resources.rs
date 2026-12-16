@@ -1,6 +1,9 @@
 mod registry_order;
 mod startup;
 
+#[cfg(test)]
+mod cold_manifest_tests;
+
 use std::{
     collections::{BTreeMap, VecDeque, btree_map::Entry},
     fs, io,
