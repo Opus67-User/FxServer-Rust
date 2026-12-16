@@ -295,7 +295,7 @@ impl ScriptCall {
         let data = STANDARD.decode(encoded)?;
         let function = |name: &str| lua.globals().raw_get::<Function>(name);
         let id = || -> Result<i32> { Ok(std::str::from_utf8(&data)?.parse()?) };
-        let key = lua.create_string(&data)?;
+        let key = || lua.create_string(&data);
         let response = match kind {
             "native" => native(lua, std::str::from_utf8(&data)?)?,
             "save" => {
@@ -311,7 +311,7 @@ impl ScriptCall {
             }
             "kvp_start" => Some(
                 function("StartFindKvp")?
-                    .call::<i32>(key)?
+                    .call::<i32>(key()?)?
                     .to_le_bytes()
                     .to_vec(),
             ),
@@ -323,7 +323,7 @@ impl ScriptCall {
                 None
             }
             "kvp_get" => function("GetResourceKvpString")?
-                .call::<Option<mlua::LuaString>>(key)?
+                .call::<Option<mlua::LuaString>>(key()?)?
                 .map(|s| s.as_bytes().to_vec()),
             "kvp_set" => {
                 let mut parts = data.splitn(2, |b| *b == 0);
@@ -334,12 +334,79 @@ impl ScriptCall {
                 None
             }
             "kvp_delete" => {
-                function("DeleteResourceKvp")?.call::<()>(key)?;
+                function("DeleteResourceKvp")?.call::<()>(key()?)?;
                 None
             }
             _ => anyhow::bail!("unknown managed KVP request"),
         };
         self.reply.send(response)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::ServerConfig, resources::ResourceCatalog, scripting::ScriptRuntime};
+    use std::{fs, sync::mpsc::sync_channel};
+
+    fn resolve(lua: &Lua, query: &str) -> Result<Option<Vec<u8>>> {
+        let (reply, result) = sync_channel(1);
+        ScriptCall {
+            query: query.to_owned(),
+            reply,
+        }
+        .resolve(lua)?;
+        Ok(result.try_recv()?)
+    }
+
+    #[test]
+    fn managed_script_calls() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("probe");
+        fs::create_dir(&root)?;
+        fs::write(
+            root.join("fxmanifest.lua"),
+            "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'probe.lua'\nserver_only 'yes'",
+        )?;
+        fs::write(root.join("probe.lua"), "")?;
+        let mut config = ServerConfig::default();
+        config.start_resources.push("probe".into());
+        let catalog = ResourceCatalog::discover(directory.path())?;
+        let runtime = ScriptRuntime::start(&catalog, &config)?;
+        let resources = runtime.lifecycle.resources.borrow();
+        let lua = resources[0].test_lua();
+        let body = "a\0bé".repeat(8192);
+        let save = format!(
+            "save {}",
+            STANDARD.encode(format!("{}\0probe.txt\0{body}!", body.len()))
+        );
+        let native = format!(
+            "native {}",
+            STANDARD.encode("GetResourceMetadata\0probe\0server_script\0\x30")
+        );
+        let rounds = if std::env::var_os("PROFILE_MANAGED_CALLS").is_some() {
+            500
+        } else {
+            1
+        };
+        for (query, expected, count) in [
+            (&save, Vec::new(), rounds),
+            (&native, b"probe.lua".to_vec(), rounds * 20),
+        ] {
+            lua.gc_collect()?;
+            let start = Instant::now();
+            let mut peak = lua.used_memory();
+            for _ in 0..count {
+                assert_eq!(resolve(lua, query)?.as_ref(), Some(&expected));
+                peak = peak.max(lua.used_memory());
+            }
+            eprintln!(
+                "{count} calls {:?} peak sampled Lua bytes {peak}",
+                start.elapsed()
+            );
+        }
+        assert_eq!(fs::read(root.join("probe.txt"))?, body.as_bytes());
         Ok(())
     }
 }
