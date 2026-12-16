@@ -14,6 +14,8 @@ use super::{InstructionBudget, MAX_INSTRUCTIONS, instruction_hook, instruction_t
 
 #[derive(Default)]
 struct Pending {
+    #[cfg(test)]
+    merge: bool,
     registration: std::rc::Weak<super::tick_queue::Registration>,
     batching: bool,
     last_sequence: i64,
@@ -137,6 +139,10 @@ impl Pending {
     }
 
     fn due(&self, now: Instant) -> Vec<(i64, i64)> {
+        #[cfg(test)]
+        if self.merge {
+            return self.merged_due(now);
+        }
         let mut due: Vec<_> = self
             .next_tick
             .iter()
@@ -158,6 +164,33 @@ impl Pending {
             due.sort_unstable();
         }
         due
+    }
+
+    #[cfg(test)]
+    fn merged_due(&self, now: Instant) -> Vec<(i64, i64)> {
+        let mut expired: Vec<_> = self
+            .deadlines
+            .iter()
+            .take_while(|(deadline, ..)| *deadline <= now)
+            .map(|&(_, sequence, id)| (sequence, id))
+            .collect();
+        expired.sort_unstable();
+        let mut ready = Vec::with_capacity(self.next_tick.len() + expired.len());
+        let mut timers = expired.into_iter().peekable();
+        for &(_, sequence, id) in self
+            .next_tick
+            .iter()
+            .take_while(|(deadline, ..)| *deadline <= now)
+        {
+            if id != 0 {
+                while let Some(timer) = timers.next_if(|timer| timer.0 < sequence) {
+                    ready.push(timer);
+                }
+                ready.push((sequence, id));
+            }
+        }
+        ready.extend(timers);
+        ready
     }
 }
 
@@ -460,6 +493,85 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    #[ignore = "release scheduler profile"]
+    fn profile_mixed_wakeups() -> Result<()> {
+        unsafe extern "C" {
+            fn fxserver_thread_cpu_ns() -> u64;
+        }
+        for merge in [
+            false, true, true, false, false, true, true, false, false, true,
+        ] {
+            let lua = super::super::new_vm()?;
+            lua.globals().set("Citizen", lua.create_table()?)?;
+            register(&lua)?;
+            let pending = lua.app_data_ref::<RefCell<Pending>>().unwrap();
+            pending.borrow_mut().merge = merge;
+            lua.load(
+                r#"
+                count, timers = 0, 0
+                for i = 1, 320 do
+                    SetTimeout(i * 10000, function()
+                        assert(timers == i-1 and count == (i-1)*10000)
+                        timers = i
+                    end)
+                end
+                for i = 1, 10000 do
+                    CreateThread(function()
+                        for _ = 1, i % 900 do end
+                        while true do
+                            Wait(0)
+                            count = count + 1
+                            assert(count == (timers-1)*10000+i)
+                        end
+                    end)
+                end
+            "#,
+            )
+            .exec()?;
+            let base = Instant::now();
+            run_tick(&lua, "profile", base);
+            assert_eq!(pending.borrow().next_tick.len(), 10000);
+            let first = base + Duration::from_secs(10);
+            let mut due_samples = Vec::with_capacity(2000);
+            let due_cpu = unsafe { fxserver_thread_cpu_ns() };
+            for _ in 0..2000 {
+                let start = Instant::now();
+                let due = std::hint::black_box(pending.borrow().due(first));
+                due_samples.push(start.elapsed().as_nanos());
+                assert_eq!(due.len(), 10001);
+            }
+            let due_cpu = unsafe { fxserver_thread_cpu_ns() } - due_cpu;
+            due_samples.sort_unstable();
+            println!("due_p95_ns={} due_cpu_ns={due_cpu}", due_samples[1899]);
+            let mut samples = Vec::with_capacity(300);
+            let mut cpu = 0;
+            for step in 1..=320 {
+                let now = base + Duration::from_secs(step * 10);
+                if step == 21 {
+                    cpu = unsafe { fxserver_thread_cpu_ns() };
+                }
+                let start = Instant::now();
+                run_tick(&lua, "profile", now);
+                if step > 20 {
+                    samples.push(start.elapsed().as_nanos());
+                }
+            }
+            cpu = unsafe { fxserver_thread_cpu_ns() } - cpu;
+            samples.sort_unstable();
+            assert_eq!(lua.globals().get::<usize>("count")?, 3200000);
+            assert_eq!(lua.globals().get::<usize>("timers")?, 320);
+            assert_eq!(pending.borrow().next_tick.len(), 10000);
+            println!(
+                "merge={merge} p95_ns={} cpu_ns={} lua_bytes={}",
+                samples[284],
+                cpu,
+                lua.used_memory()
+            );
+        }
+        Ok(())
+    }
+
     fn run_tick(lua: &Lua, resource: &str, now: Instant) {
         reset_budget(lua);
         tick(lua, resource, now);
@@ -571,11 +683,16 @@ victim = SetTimeout(0, function() ran = true end)
 
     #[test]
     fn interleaves_repeated_wakes_with_delayed_and_cancelled_tasks() -> Result<()> {
-        let lua = super::super::new_vm()?;
-        lua.globals().set("Citizen", lua.create_table()?)?;
-        register(&lua)?;
-        lua.load(
-            r#"
+        for merge in [false, true] {
+            let lua = super::super::new_vm()?;
+            lua.globals().set("Citizen", lua.create_table()?)?;
+            register(&lua)?;
+            lua.app_data_ref::<RefCell<Pending>>()
+                .unwrap()
+                .borrow_mut()
+                .merge = merge;
+            lua.load(
+                r#"
 steps = {}
 local cancel
 CreateThread(function()
@@ -598,22 +715,23 @@ cancel = CreateThread(function()
     steps[#steps + 1] = 'cancelled'
 end)
 "#,
-        )
-        .exec()?;
-        let now = Instant::now() + Duration::from_secs(5);
-        run_tick(&lua, "probe", now);
-        assert_eq!(next_deadline(&lua), Some(now));
-        run_tick(&lua, "probe", now + Duration::from_millis(25));
-        assert_eq!(
-            lua.globals().get::<Vec<String>>("steps")?,
-            ["first", "delayed", "second"]
-        );
-        run_tick(&lua, "probe", now + Duration::from_secs(1));
-        assert_eq!(
-            lua.globals().get::<Vec<String>>("steps")?,
-            ["first", "delayed", "second", "last"]
-        );
-        assert!(next_deadline(&lua).is_none());
+            )
+            .exec()?;
+            let now = Instant::now() + Duration::from_secs(5);
+            run_tick(&lua, "probe", now);
+            assert_eq!(next_deadline(&lua), Some(now));
+            run_tick(&lua, "probe", now + Duration::from_millis(25));
+            assert_eq!(
+                lua.globals().get::<Vec<String>>("steps")?,
+                ["first", "delayed", "second"]
+            );
+            run_tick(&lua, "probe", now + Duration::from_secs(1));
+            assert_eq!(
+                lua.globals().get::<Vec<String>>("steps")?,
+                ["first", "delayed", "second", "last"]
+            );
+            assert!(next_deadline(&lua).is_none());
+        }
         Ok(())
     }
 
