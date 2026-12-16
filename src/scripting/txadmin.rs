@@ -167,21 +167,31 @@ impl Intercom {
         name: &str,
         identifiers: &[String],
         tokens: &[String],
+        progress: impl FnMut(String),
     ) -> Result<(), String> {
         if !identifiers.iter().any(|id| !id.starts_with("ip:")) {
             return Err("\n[txAdmin] Bans or whitelisting require a player identifier. Check sv_lan and signed admission.".into());
         }
         let payload = self.join_payload(name, identifiers, tokens);
-        let panel = self.clone();
-        let response = tokio::task::spawn_blocking(move || {
-            panel.request(
-                "/player/checkJoin",
-                List::new(),
-                Some(&serde_json::to_vec(&payload)?),
-            )
+        let body = join_attempts(Duration::from_secs(30), progress, || {
+            let panel = self.clone();
+            let payload = payload.clone();
+            async move {
+                let (status, body) = tokio::task::spawn_blocking(move || {
+                    panel.request(
+                        "/player/checkJoin",
+                        List::new(),
+                        Some(&serde_json::to_vec(&payload)?),
+                    )
+                })
+                .await
+                .ok()?
+                .ok()?;
+                (status == 200).then_some(body)
+            }
         })
         .await;
-        if let Ok(Ok((200, body))) = response
+        if let Some(body) = body
             && body["error"].is_null()
         {
             match body["allow"].as_bool() {
@@ -237,7 +247,11 @@ impl Intercom {
         handle.url(&format!("http://{}{path}", self.0.destination))?;
         handle.proxy("")?;
         handle.follow_location(false)?;
-        handle.timeout(Duration::from_secs(2))?;
+        handle.timeout(Duration::from_secs(if path == "/player/checkJoin" {
+            30
+        } else {
+            2
+        }))?;
         headers.append("Content-Type: application/json")?;
         headers.append("Expect:")?;
         handle.http_headers(headers)?;
@@ -258,6 +272,24 @@ impl Intercom {
         }
         Ok((handle.response_code()?, response))
     }
+}
+
+async fn join_attempts<F: Future<Output = Option<Value>>>(
+    interval: Duration,
+    mut progress: impl FnMut(String),
+    mut request: impl FnMut() -> F,
+) -> Option<Value> {
+    let update = |n| format!("[txAdmin] Checking bans and whitelist ({n}/5)");
+    progress(update(0));
+    for attempt in 1..=5 {
+        progress(update(attempt));
+        let next = tokio::time::Instant::now() + interval;
+        if let Some(body) = request().await {
+            return Some(body);
+        }
+        tokio::time::sleep_until(next).await;
+    }
+    None
 }
 
 fn resource_list(resources: &ScriptResources) -> Value {
@@ -293,6 +325,33 @@ fn resource_list(resources: &ScriptResources) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn validation_retries_transport_failures_but_stops_at_a_decision() {
+        for (answers, count) in [(Some(true), 2), (Some(false), 2), (None, 5)] {
+            let mut messages = Vec::new();
+            let mut calls = 0;
+            let result = join_attempts(
+                Duration::ZERO,
+                |message| messages.push(message),
+                || {
+                    calls += 1;
+                    std::future::ready(
+                        answers
+                            .filter(|_| calls == 2)
+                            .map(|allow| json!({"allow": allow})),
+                    )
+                },
+            )
+            .await;
+            assert_eq!(calls, count);
+            assert_eq!(result, answers.map(|allow| json!({"allow": allow})));
+            assert_eq!(messages.len(), count + 1);
+            for (n, message) in messages.iter().enumerate() {
+                assert!(message.ends_with(&format!("({n}/5)")));
+            }
+        }
+    }
 
     #[test]
     fn monitor_handles_moderation_and_scheduled_shutdown() -> mlua::Result<()> {

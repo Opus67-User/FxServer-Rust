@@ -651,18 +651,31 @@ fn panel_assets(runtime: &Path, destination: &Path, installing: bool) -> Result<
     Ok(())
 }
 
-fn upgrade_monitor_server(path: &Path, backup: &Path, data: &[u8]) -> Result<()> {
+fn upgrade_monitor_script(path: &Path, backup: &Path, data: &[u8], expected: &str) -> Result<()> {
     let original = fs::read(path)?;
     ensure!(
         hex(&Sha256::digest(
             std::str::from_utf8(&original)?.replace("\r\n", "\n")
-        )) == "1f8a1a0f4d53f2b9509446154f2905c2ea024e9002d0ec6650c17a72e68f6e95",
-        "Unexpected dashboard resource server.lua"
+        )) == expected,
+        "Unexpected dashboard resource {}",
+        path.display()
     );
     let mut staged =
         tempfile::NamedTempFile::new_in(path.parent().context("Missing monitor directory")?)?;
     staged.write_all(data)?;
-    install(backup, &original)?;
+    if backup.try_exists()? {
+        let metadata = backup.symlink_metadata()?;
+        ensure!(
+            metadata.is_file()
+                && backup.canonicalize()? == backup
+                && metadata.len() == original.len() as u64
+                && fs::read(backup)? == original,
+            "Conflicting monitor backup {}",
+            backup.display()
+        );
+    } else {
+        install(backup, &original)?;
+    }
     staged.persist(path)?;
     Ok(())
 }
@@ -857,10 +870,26 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
             {
                 let path = monitor.join(name);
                 ensure!(
-                    name == "server.lua" && path.canonicalize()? == path,
+                    path.canonicalize()? == path,
                     "Unexpected dashboard resource {name}"
                 );
-                upgrade_monitor_server(&path, &runtime.join("monitor-before-beta4.lua"), data)?;
+                let (backup, expected) = match name {
+                    "server.lua" => (
+                        "monitor-before-beta4.lua",
+                        "1f8a1a0f4d53f2b9509446154f2905c2ea024e9002d0ec6650c17a72e68f6e95",
+                    ),
+                    "menu.lua" => (
+                        "menu-before-latent.lua",
+                        "2b0dfccda15f7004a63dad94102eb2eae8aea86bb2943313de6cef0e57012d60",
+                    ),
+                    _ => anyhow::bail!("Unexpected dashboard resource {name}"),
+                };
+                upgrade_monitor_script(
+                    &path,
+                    &runtime.canonicalize()?.join(backup),
+                    data,
+                    expected,
+                )?;
             }
         } else {
             install(&stage.path().join("monitor").join(name), data)?;
@@ -1132,12 +1161,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn monitor_upgrade_reuses_only_an_identical_backup() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let backup = root.join("before.lua");
+        let path = root.join("menu.lua");
+        let old = b"old\r\n";
+        let expected = hex(&Sha256::digest(b"old\n"));
+        fs::write(&path, old)?;
+        fs::write(&backup, b"other")?;
+        assert!(upgrade_monitor_script(&path, &backup, b"new", &expected).is_err());
+        assert_eq!(fs::read(&path)?, old);
+        assert_eq!(fs::read(&backup)?, b"other");
+        fs::write(&backup, old)?;
+        upgrade_monitor_script(&path, &backup, b"new", &expected)?;
+        assert_eq!(fs::read(&path)?, b"new");
+        assert_eq!(fs::read(&backup)?, old);
+        Ok(())
+    }
+
+    #[test]
     fn monitor_upgrade_preserves_custom_scripts() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("server.lua");
         let backup = directory.path().join("backup.lua");
         fs::write(&path, b"custom")?;
-        assert!(upgrade_monitor_server(&path, &backup, b"updated").is_err());
+        assert!(upgrade_monitor_script(&path, &backup, b"updated", "unrecognized").is_err());
         assert_eq!(fs::read(path)?, b"custom");
         assert!(!backup.exists());
         Ok(())

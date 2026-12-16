@@ -258,40 +258,47 @@ async fn init_connect(
         console_bool(&settings.text_convar("txAdminServerMode"))
             && console_bool(&settings.text_convar("txAdmin-checkPlayerJoin"))
     };
-    if check_join {
-        let Some(panel) = &state.txadmin else {
+    let panel = if check_join {
+        let Some(panel) = state.txadmin.clone() else {
             return connect_line(error("[txAdmin] Player validation is unavailable."))
                 .into_response();
         };
-        if let Err(reason) = panel
-            .check_join(
-                &admission.name,
-                &admission.identity.identifiers,
-                &admission.identity.tokens,
-            )
-            .await
-        {
-            return connect_line(error(reason)).into_response();
-        }
-    }
-    let Some(events) = events else {
-        return connect_line(admission.complete(Ok(Map::new()), Some(&reservation)))
-            .into_response();
+        Some(panel)
+    } else {
+        None
     };
     let (notices, receiver) = mpsc::channel(16);
     let finish = notices
         .clone()
         .try_reserve_owned()
         .expect("new admission channel");
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_secs(if check_join { 270 } else { 120 });
     let request = ConnectionRequest {
         source: reservation.id,
         name: admission.name.clone(),
         notices,
         finish,
     };
-    if events.try_send(IncomingEvent::Connecting(request)).is_err() {
-        return connect_line(error("The server is busy. Please retry.")).into_response();
+    if let Some(panel) = panel {
+        let identity = admission.identity.clone();
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                () = request.notices.closed() => return,
+                result = panel.check_join(&request.name, &identity.identifiers, &identity.tokens, |message| {
+                    let _ = request.notices.try_send(ConnectionNotice::Frame(
+                        json!({"defer": true, "deferVersion": 2, "message": message}),
+                    ));
+                }) => result,
+            };
+            match result {
+                Ok(()) => dispatch_connection(events, request),
+                Err(reason) => {
+                    request.finish.send(ConnectionNotice::Finished(Err(reason)));
+                }
+            }
+        });
+    } else {
+        dispatch_connection(events, request);
     }
     let mut pending = PendingAdmission {
         admission,
@@ -327,6 +334,23 @@ async fn init_connect(
                 .complete(outcome, Some(&pending.reservation)),
         )
         .into_response(),
+    }
+}
+
+fn dispatch_connection(events: Option<mpsc::Sender<IncomingEvent>>, request: ConnectionRequest) {
+    let Some(events) = events else {
+        request
+            .finish
+            .send(ConnectionNotice::Finished(Ok(Map::new())));
+        return;
+    };
+    match events.try_reserve() {
+        Ok(permit) => permit.send(IncomingEvent::Connecting(request)),
+        Err(_) => {
+            request.finish.send(ConnectionNotice::Finished(Err(
+                "The server is busy. Please retry.".into(),
+            )));
+        }
     }
 }
 

@@ -471,6 +471,22 @@ fn txadmin_and_framework_must_both_allow_a_signed_join() -> Result<()> {
         assert!(!ids.contains(&Value::from("steam:forged")));
         assert!(ids.contains(&Value::from("ip:127.0.0.1")));
         assert!(!reply.contains("test-only-private"));
+        let progress: Vec<Value> = reply
+            .lines()
+            .take(2)
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(progress.len(), 2);
+        for (attempt, frame) in progress.iter().enumerate() {
+            assert_eq!(frame["deferVersion"], 2);
+            assert!(frame["token"].is_null());
+            assert!(
+                frame["message"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("({attempt}/5)"))
+            );
+        }
         let last: Value = serde_json::from_str(reply.lines().last().context("missing outcome")?)?;
         if let Some(reason) = rejection {
             assert!(
