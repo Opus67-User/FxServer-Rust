@@ -91,6 +91,14 @@ namespace CitizenFX.Core
     }
 
     [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+    public class CommandAttribute : Attribute
+    {
+        public string Command;
+        public bool Restricted;
+        public CommandAttribute(string command) { Command = command; }
+    }
+
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
     public sealed class EventHandlerAttribute : Attribute
     {
         public readonly string Name;
@@ -221,19 +229,40 @@ namespace CitizenFX.Core
 
         public void RegisterHandlers()
         {
-            foreach (var method in GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public))
+            foreach (var method in GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.Static))
             {
+                var target = method.IsStatic ? null : this;
                 if (method.IsDefined(typeof(TickAttribute), true))
-                    Tick += (Func<Task>)Delegate.CreateDelegate(typeof(Func<Task>), this, method);
+                    Tick += (Func<Task>)Delegate.CreateDelegate(typeof(Func<Task>), target, method);
                 foreach (EventHandlerAttribute attribute in method.GetCustomAttributes(typeof(EventHandlerAttribute), true))
                 {
                     var signature = new List<Type>();
                     foreach (var parameter in method.GetParameters()) signature.Add(parameter.ParameterType);
                     signature.Add(method.ReturnType);
                     var type = Expression.GetDelegateType(signature.ToArray());
-                    EventHandlers.Add(attribute.Name, Delegate.CreateDelegate(type, this, method));
+                    EventHandlers.Add(attribute.Name, Delegate.CreateDelegate(type, target, method));
                 }
+                foreach (CommandAttribute command in method.GetCustomAttributes(typeof(CommandAttribute), true))
+                    RegisterCommand(method, target, command);
             }
+        }
+
+        private static void RegisterCommand(MethodInfo method, object target, CommandAttribute command)
+        {
+            var parameters = method.GetParameters();
+            Native.API.RegisterCommand(command.Command, new Action<int, List<object>, string>((source, args, raw) =>
+            {
+                object[] values;
+                if (parameters.Length == 0) values = null;
+                else if (parameters.Length == 1 && parameters[0].ParameterType == typeof(Player))
+                    values = new object[] { new Player(source.ToString()) };
+                else if (parameters.Length == 1)
+                    values = new object[] { args.ConvertAll(x => (string)x).ToArray() };
+                else if (parameters.Length == 2 && Array.Exists(parameters, p => p.ParameterType == typeof(Player)))
+                    values = new object[] { new Player(source.ToString()), args.ConvertAll(x => (string)x).ToArray() };
+                else values = new object[] { source, args, raw };
+                method.Invoke(target, values);
+            }), command.Restricted);
         }
 
         private static readonly List<Tuple<Task, bool>> pendingEvents = new List<Tuple<Task, bool>>();
