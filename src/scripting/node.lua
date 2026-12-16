@@ -179,6 +179,7 @@ local function bytes(hex)
     return (hex:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end))
 end
 local emitting
+local listenerHandles = {}
 request = function(input)
     local args = decode(input, 1, nil)
     local op, key, value = args[1], args[2], args[3]
@@ -206,7 +207,7 @@ request = function(input)
     elseif op == "listen" then
         if value then RegisterNetEvent(key) end
         if args[4] then
-            AddEventHandler(key, function(...)
+            listenerHandles[key] = AddEventHandler(key, function(...)
                 if emitting and emitting.event == key and source == "" then
                     local packet = emitting
                     emitting = nil
@@ -217,6 +218,9 @@ request = function(input)
                 dispatch(encode({{event = key}, source or "", values, refs}), request)
             end)
         end
+    elseif op == "unlisten" then
+        RemoveEventHandler(listenerHandles[key])
+        listenerHandles[key] = nil
     elseif op == "export" then
         if waitingExports >= 64 then error("Node pending export limit exceeded") end
         local resource = exports[key]

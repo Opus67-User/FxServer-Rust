@@ -169,7 +169,8 @@ async function main() {
             function listen(event, handler, net) {
                 if (typeof event !== 'string' || typeof handler !== 'function') throw Error('Invalid event registration');
                 const first = !listeners.has(event);
-                if (first && listeners.size >= 256) throw Error('Node listener limit exceeded');
+                if ((first && listeners.size >= 256) || (net && !remote.has(event) && remote.size >= 256))
+                    throw Error('Node listener limit exceeded');
                 if (!localOnly && (first || (net && !remote.has(event)))) call('listen', event, net, first);
                 if (net) remote.add(event);
                 if (first) listeners.set(event, []);
@@ -188,6 +189,23 @@ async function main() {
                     return this;
                 }
                 getMaxListeners() { return this.#max; }
+                removeListener(event, handler) {
+                    super.removeListener(event, handler);
+                    if (!this.listenerCount(event)) {
+                        this.#warned.delete(event);
+                        releaseListener(event);
+                    }
+                    return this;
+                }
+                removeAllListeners(...args) {
+                    const names = args.length ? [args[0]] : this.eventNames();
+                    super.removeAllListeners(...args);
+                    for (const event of names) {
+                        this.#warned.delete(event);
+                        releaseListener(event);
+                    }
+                    return this;
+                }
                 on(event, handler) {
                     listen(event, handler, false);
                     super.on(event, handler);
@@ -209,10 +227,18 @@ async function main() {
                 if (!localOnly) call('listen', event, true, false);
                 remote.add(event);
             }
+            function releaseListener(event) {
+                if (listeners.get(event)?.length !== 0 || rawEmitter.listenerCount(event)) return;
+                if (!localOnly) call('unlisten', event);
+                listeners.delete(event);
+            }
             function removeEventListener(event, handler) {
                 const list = listeners.get(event);
                 const index = list?.indexOf(handler);
-                if (index >= 0) list.splice(index, 1);
+                if (index >= 0) {
+                    list.splice(index, 1);
+                    releaseListener(event);
+                }
             }
             function deliver(event, source, args, payload) {
                 const previous = globalThis.source;
