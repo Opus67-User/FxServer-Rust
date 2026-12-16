@@ -21,6 +21,10 @@ def import_store(source, destination):
             if journal.exists() and journal.stat().st_size:
                 raise ValueError("pending journal: open the store with Rust and stop it cleanly first")
             db.execute("CREATE TABLE IF NOT EXISTS kvp (key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL) WITHOUT ROWID")
+            if db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'kvp' COLLATE NOCASE"
+            ).fetchone():
+                raise ValueError("destination kvp table has a trigger")
             rows = stock.iter()
             rows.seek(b"res:")
             inserted = unchanged = 0

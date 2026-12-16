@@ -1,3 +1,4 @@
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -24,6 +25,7 @@ class StockKvpImport(unittest.TestCase):
             for key, value in self.values.items():
                 store[key] = value
             store.flush()
+        self.source = shutil.copytree(self.source, self.source.parent / "copy")
 
     def contents(self):
         with closing(sqlite3.connect(self.destination / "kvp.sqlite3")) as db:
@@ -42,6 +44,33 @@ class StockKvpImport(unittest.TestCase):
             store[b"res:beta:key"] = b"different"
             store.flush()
         with self.assertRaisesRegex(ValueError, "conflicting"):
+            import_store(self.source, self.destination)
+        self.assertEqual(self.contents(), self.values)
+
+    def test_resource_prefix_enumeration_preserves_byte_order(self):
+        with closing(Rdict(str(self.source), Options(raw_mode=True))) as store:
+            store[b"res:alpha:z"] = b"\x00"
+            store[b"res:alpha:\xff"] = b"\xff"
+            store[b"res:alpha2:key"] = b"other"
+            store.flush()
+        self.assertEqual(import_store(self.source, self.destination), (5, 0))
+        with closing(sqlite3.connect(self.destination / "kvp.sqlite3")) as db:
+            prefix = b"res:alpha:"
+            rows = db.execute("SELECT key FROM kvp WHERE key >= ? ORDER BY key", (prefix,))
+            keys = [key[len(prefix):] for key, in rows if key.startswith(prefix)]
+            self.assertEqual(keys, [b"key", b"z", b"\xff"])
+
+    def test_trigger_cannot_overwrite_an_already_checked_value(self):
+        import_store(self.source, self.destination)
+        with closing(sqlite3.connect(self.destination / "kvp.sqlite3")) as db, db:
+            db.execute(
+                "CREATE TRIGGER rewrite AFTER INSERT ON kvp BEGIN "
+                "UPDATE kvp SET value = X'00' WHERE key = CAST('res:alpha:key' AS BLOB); END"
+            )
+        with closing(Rdict(str(self.source), Options(raw_mode=True))) as store:
+            store[b"res:z:key"] = b"new"
+            store.flush()
+        with self.assertRaisesRegex(ValueError, "trigger"):
             import_store(self.source, self.destination)
         self.assertEqual(self.contents(), self.values)
 
