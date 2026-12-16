@@ -184,3 +184,6 @@ mod tests {
         assert!(!listing.has_udp());
     }
 }
+
+#[cfg(test)]
+mod master_delivery;
