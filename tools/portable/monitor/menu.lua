@@ -82,8 +82,10 @@ AddEventHandler('playerDropped', function()
 end)
 
 AddEventHandler('playerJoining', function()
+    if not next(TX_ADMINS) then return end
+    local id, name = tonumber(source), GetPlayerName(source)
     for admin in pairs(TX_ADMINS) do
-        TriggerClientEvent('txcl:plist:updatePlayer', tonumber(admin), tonumber(source), GetPlayerName(source))
+        TriggerClientEvent('txcl:plist:updatePlayer', tonumber(admin), id, name)
     end
 end)
 

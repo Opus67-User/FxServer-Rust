@@ -882,11 +882,16 @@ pub(crate) fn dashboard_resources(runtime: &Path) -> Result<()> {
                     path.canonicalize()? == path,
                     "Unexpected dashboard resource {name}"
                 );
+                const PREVIOUS_MENU: &str =
+                    "fb61f857e71698725f5e2fdb93b84d32f776f06168ea7db9d3d338afb899dd73";
                 let (backup, expected) = match name {
                     "server.lua" => (
                         "monitor-before-beta4.lua",
                         "1f8a1a0f4d53f2b9509446154f2905c2ea024e9002d0ec6650c17a72e68f6e95",
                     ),
+                    "menu.lua" if hash == PREVIOUS_MENU => {
+                        ("menu-before-join-lookup.lua", PREVIOUS_MENU)
+                    }
                     "menu.lua" => (
                         "menu-before-latent.lua",
                         "2b0dfccda15f7004a63dad94102eb2eae8aea86bb2943313de6cef0e57012d60",

@@ -106,11 +106,11 @@ def main():
     menu = (Path(__file__).resolve().parents[1] / "tools/portable/monitor/menu.lua").read_text(
         encoding="utf-8"
     )
-    if menu.count(ORIGINAL) != 1:
+    if menu.count(CANDIDATE) != 1:
         raise ValueError("Review the playerJoining handler before comparing variants")
     scripts = {
-        "original": SETUP + menu + CHECK.replace("EXPECTED", "n"),
-        "candidate": SETUP + menu.replace(ORIGINAL, CANDIDATE) + CHECK.replace("EXPECTED", "math.min(n, 1)"),
+        "original": SETUP + menu.replace(CANDIDATE, ORIGINAL) + CHECK.replace("EXPECTED", "n"),
+        "candidate": SETUP + menu + CHECK.replace("EXPECTED", "math.min(n, 1)"),
     }
     results = {name: [] for name in scripts}
     with tempfile.TemporaryDirectory() as directory:

@@ -7,10 +7,11 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = {
-    "menu.lua": ("cc4651438", "menu-before-latent.lua"),
-    "server.lua": ("c96d8527b", "monitor-before-beta4.lua"),
-}
+SCRIPTS = [
+    ("menu.lua", "cc4651438", "menu-before-latent.lua"),
+    ("menu.lua", "6ee1fdb9a", "menu-before-join-lookup.lua"),
+    ("server.lua", "c96d8527b", "monitor-before-beta4.lua"),
+]
 
 
 def snapshot(path):
@@ -37,7 +38,7 @@ def check(package, resources):
 
         setup().check_returncode()
         tracked = []
-        for name, (revision, backup_name) in SCRIPTS.items():
+        for name, revision, backup_name in SCRIPTS:
             path = monitor / name
             backup = runtime / backup_name
             original = subprocess.check_output(
@@ -61,7 +62,7 @@ def check(package, resources):
             setup().check_returncode()
             if list(map(snapshot, tracked)) != stable:
                 raise RuntimeError(f"Repeated setup changed files after upgrading {name}")
-            print(f"{name} interruption, recovery and repeat passed")
+            print(f"{name} at {revision} interruption, recovery and repeat passed")
 
 
 if __name__ == "__main__":
