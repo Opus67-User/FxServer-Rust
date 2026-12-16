@@ -78,12 +78,15 @@ impl Acl {
         let object = object.to_ascii_lowercase();
         let mut allowed = false;
         let mut seen = BTreeSet::new();
-        let mut pending = vec![principal.as_str(), EVERYONE];
+        let query = principal.as_str();
+        let mut pending = vec![query, EVERYONE];
         while let Some(principal) = pending.pop() {
             if !seen.insert(principal) {
                 continue;
             }
-            if let Some(parents) = self.parents.get(principal) {
+            if (principal != EVERYONE || query == EVERYONE)
+                && let Some(parents) = self.parents.get(principal)
+            {
                 pending.extend(parents.iter().map(String::as_str));
             }
             if let Some(grants) = self.entries.get(principal) {
@@ -121,5 +124,32 @@ impl Acl {
                 write(&format!("{child} <- {parent}\n"));
             }
         }
+    }
+}
+
+#[test]
+fn everyone_parent_scope() {
+    let mut acl = Acl::default();
+    acl.inherit(EVERYONE, "group.p", true);
+    acl.inherit("group.link", EVERYONE, true);
+    acl.inherit("group.child", "group.p", true);
+    for (who, key, access) in [
+        (EVERYONE, "da", Access::Allow),
+        (EVERYONE, "dd", Access::Deny),
+        ("group.p", "ia", Access::Allow),
+        ("group.p", "id", Access::Deny),
+        (EVERYONE, "id", Access::Allow),
+        ("group.u", "dd", Access::Allow),
+        ("group.p", "dd", Access::Allow),
+    ] {
+        acl.entry(who, key, access, true);
+    }
+    for who in ["group.u", "group.link", "group.p", EVERYONE, "group.child"] {
+        let inherits = matches!(who, "group.p" | EVERYONE | "group.child");
+        assert_eq!(
+            ["da", "dd", "ia", "id"].map(|key| acl.allowed(who, key)),
+            [true, false, inherits, !inherits],
+            "{who}"
+        );
     }
 }
