@@ -591,7 +591,12 @@ impl ResourceLifecycle {
             | ResourceCommand::Stop(name)
             | ResourceCommand::Restart(name) => name,
         };
-        if name.is_empty() {
+        if name.is_empty()
+            && matches!(
+                command,
+                ResourceCommand::Start(_) | ResourceCommand::Stop(_)
+            )
+        {
             return Ok(());
         }
         if name.starts_with('[')
