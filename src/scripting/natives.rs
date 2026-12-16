@@ -226,7 +226,7 @@ owner = GetCurrentResourceName()
         assert_eq!(resources.len(), 2);
         for resource in resources.iter() {
             let globals = resource.test_lua().globals();
-            assert_eq!(globals.raw_get::<String>("owner")?, resource.name);
+            assert_eq!(globals.raw_get::<String>("owner")?, resource.name.as_ref());
             for name in ["GetPlayerPing", "GetPlayerGuid", "GetPlayerEndpoint"] {
                 let info = globals.raw_get::<Function>(name)?.info();
                 assert_eq!(info.source.as_deref(), Some(name));

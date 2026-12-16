@@ -41,7 +41,7 @@ file = assert(io.open("@" .. owner .. "/owner.txt"))
         let (owner, content, key): (String, String, i64) = lua
             .load("return read_owner(), file:read('*a'), event_key")
             .eval()?;
-        assert_eq!(owner, resource.name);
+        assert_eq!(owner, resource.name.as_ref());
         assert_eq!(content, owner);
         keys.push(key);
     }

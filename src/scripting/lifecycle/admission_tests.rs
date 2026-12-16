@@ -183,7 +183,10 @@ fn plain_assetpacks_start_but_protected_files_require_entitlement() -> Result<()
     }
     runtime.lifecycle.start_one("consumer", 0)?;
     let resources = runtime.lifecycle.resources.borrow();
-    let consumer = resources.iter().find(|r| r.name == "consumer").unwrap();
+    let consumer = resources
+        .iter()
+        .find(|r| r.name.as_ref() == "consumer")
+        .unwrap();
     consumer
         .test_lua()
         .load(

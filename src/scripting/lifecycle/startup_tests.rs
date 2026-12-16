@@ -148,7 +148,7 @@ fn tick_queue_tracks_nested_timers_budgets_and_restart_order() -> Result<()> {
             .borrow()
             .ready(Instant::now())
             .into_iter()
-            .map(|r| r.name.clone())
+            .map(|r| r.name.to_string())
             .collect::<Vec<_>>()
     };
     assert_eq!(ready(), ["first", "second"]);

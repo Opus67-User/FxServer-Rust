@@ -58,7 +58,7 @@ mod watchdog {
             for _ in 0..rounds {
                 for name in &names {
                     let scope = if shared {
-                        label(|| Label::Tick(Arc::clone(name)))
+                        tick(name)
                     } else {
                         resource(name, || "tick".into())
                     };

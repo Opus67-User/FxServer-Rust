@@ -275,7 +275,7 @@ fn managed_resource_lifecycle() -> Result<()> {
             .ticks
             .borrow()
             .managed()
-            .map(|r| r.name.clone())
+            .map(|r| r.name.to_string())
             .collect::<Vec<_>>()
     };
     assert_eq!(recipients(), ["demo", "peer"]);

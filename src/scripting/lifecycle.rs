@@ -223,7 +223,7 @@ impl ScriptRuntime {
         let resources = self.lifecycle.resources.borrow();
         let started: HashSet<_> = resources
             .iter()
-            .map(|resource| resource.name.as_str())
+            .map(|resource| resource.name.as_ref())
             .collect();
         self.registry
             .registry
@@ -566,7 +566,7 @@ impl ResourceLifecycle {
         {
             return;
         }
-        let _watch = crate::watchdog::resource(&resource.name, || "tick".into());
+        let _watch = crate::watchdog::tick(&resource.name);
         let _span = crate::profiler::resource(&self.state, &resource.name, "tick");
         let cpu = self.monitor.get().map(|_| dashboard::cpu_ns());
         let started = Instant::now();
@@ -893,7 +893,7 @@ impl ResourceLifecycle {
             protected: RefCell::new(protected),
             managed: RefCell::new(managed),
             active: Cell::new(true),
-            name: name.to_owned(),
+            name: name.into(),
             lua,
             node: RefCell::new(node),
             status: Rc::clone(&resource.status),
@@ -978,7 +978,7 @@ impl ResourceLifecycle {
             let mut resources = self.resources.borrow_mut();
             resources
                 .iter()
-                .position(|resource| resource.name == name)
+                .position(|resource| resource.name.as_ref() == name)
                 .map(|index| resources.remove(index))
         };
         if let Some(stopped) = stopped {
@@ -1114,7 +1114,7 @@ fn failed_cycle_leaves_new_dependant_running_alongside_existing_dependency() -> 
     let resources = lifecycle.resources.borrow();
     assert_eq!(resources.len(), 2);
     assert!(Rc::ptr_eq(&watch, &resources[0]));
-    assert_eq!(resources[1].name, "b");
+    assert_eq!(resources[1].name.as_ref(), "b");
     for (resource, expected) in [
         (
             &watch,

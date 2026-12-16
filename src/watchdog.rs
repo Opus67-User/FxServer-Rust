@@ -64,11 +64,7 @@ struct Activity {
 #[derive(Clone)]
 enum Label {
     Sync,
-    Resource {
-        resource: String,
-        callback: String,
-    },
-    #[cfg(test)]
+    Resource { resource: String, callback: String },
     Tick(Arc<str>),
 }
 
@@ -196,6 +192,10 @@ pub(crate) fn resource(resource: &str, callback: impl FnOnce() -> String) -> Opt
     })
 }
 
+pub(crate) fn tick(resource: &Arc<str>) -> Option<Scope> {
+    label(|| Label::Tick(Arc::clone(resource)))
+}
+
 pub(crate) fn check_in() {
     ACTIVE.with_borrow(|slot| {
         if let Some(active) = slot
@@ -232,7 +232,6 @@ fn lock(lanes: &Mutex<Lanes>) -> MutexGuard<'_, Lanes> {
 
 fn report(default_loop: &str, elapsed: Duration, label: Option<&Label>, fatal: bool) {
     let (loop_name, context) = match label {
-        #[cfg(test)]
         Some(Label::Tick(resource)) => (
             default_loop,
             format!("resource {resource:?}, callback \"tick\""),
@@ -286,7 +285,7 @@ mod tests {
             let name: Arc<str> = "outer\n\"é".into();
             monitor.run(Lane::Main, || {
                 let _tick = if mode == "shared" {
-                    label(|| Label::Tick(Arc::clone(&name)))
+                    tick(&name)
                 } else {
                     resource(&name, || "tick".into())
                 }

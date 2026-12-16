@@ -39,7 +39,7 @@ impl Routes {
 
     pub(in crate::scripting) fn unregister(&self, resource: &str) {
         self.subscribers.borrow_mut().retain(|_, entries| {
-            entries.retain(|entry| entry.upgrade().is_some_and(|r| r.name != resource));
+            entries.retain(|entry| entry.upgrade().is_some_and(|r| r.name.as_ref() != resource));
             !entries.is_empty()
         });
     }
