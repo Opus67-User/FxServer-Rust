@@ -125,6 +125,39 @@ assert(t[a] == 4 and t[b] == 2 and t[' '] == 3)
 }
 
 #[test]
+fn keeps_rust_json_pretty_precedence_in_both_insertion_orders() -> Result<()> {
+    for _ in 0..8 {
+        let lua = new_vm()?;
+        json::register(&lua)?;
+        lua.load(
+            r#"
+local input = {1, 2}
+local compact = "[1,2]"
+local formatted = "[\n    1,\n    2\n]"
+for _, first in ipairs({"pretty", "indent"}) do
+    for _, pretty in ipairs({true, false}) do
+        local options = {}
+        if first == "pretty" then
+            options.pretty = pretty
+            options.indent = not pretty
+        else
+            options.indent = not pretty
+            options.pretty = pretty
+        end
+        local result = table.pack(json.encode(input, options))
+        assert(result.n == 1)
+        assert(result[1] == (pretty and formatted or compact), first .. " first, pretty=" .. tostring(pretty))
+        assert(json.encode(input) == compact)
+    end
+end
+"#,
+        )
+        .exec()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn keeps_resource_json_options_local_to_the_vm() -> Result<()> {
     let configured = new_vm()?;
     let independent = new_vm()?;
