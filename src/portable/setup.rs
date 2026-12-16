@@ -308,35 +308,44 @@ fn transfer(url: &str, path: &Path, name: &str) -> Result<()> {
 }
 
 fn unpack_runtime(target: &Path) -> Result<()> {
+    unpack_cached_runtime(target, ARCHIVE_HASH, 256 * 1024 * 1024, |path| {
+        download(ARCHIVE_URL, path)
+    })
+}
+
+fn unpack_cached_runtime(
+    target: &Path,
+    expected: &str,
+    limit: u64,
+    fetch: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let parent = target.parent().context("Missing runtime parent")?;
     let cache = parent.join(".fxserver-runtime.7z");
     if let Ok(mut file) = fs::File::open(&cache)
+        && file.metadata().is_ok_and(|info| info.len() <= limit)
         && phase("Verify cached runtime", || {
             file_digest(&mut file, "cached runtime")
         })
-        .is_ok_and(|hash| hash == ARCHIVE_HASH)
+        .is_ok_and(|hash| hash == expected)
     {
         return extract_verified(file, target);
     }
     let archive = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
-    download(ARCHIVE_URL, &archive)?;
-    extract_runtime(&archive, ARCHIVE_HASH, target)?;
-    if archive.persist(&cache).is_err() {
-        setup_status("Runtime installed without a cached archive");
-    }
-    Ok(())
-}
-
-fn extract_runtime(archive: &Path, hash: &str, target: &Path) -> Result<()> {
-    let mut file = fs::File::open(archive)?;
+    fetch(&archive)?;
+    let mut file = fs::File::open(&archive)?;
     ensure!(
         phase("Verify Cfx runtime", || file_digest(
             &mut file,
             "Cfx runtime"
-        ))? == hash,
+        ))? == expected,
         "server.7z SHA-256 mismatch"
     );
-    extract_verified(file, target)
+    let size = file.metadata()?.len();
+    let result = extract_verified(file, target);
+    if size <= limit && archive.persist(&cache).is_err() {
+        setup_status("Could not cache the verified runtime archive");
+    }
+    result
 }
 
 struct ExtractReader<'a, 'b> {
@@ -1500,22 +1509,126 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn extracts_verified_solid_lzma2_bcj_runtime_without_windows_tar() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let archive = temp.path().join("download");
-        let stage = temp.path().join("server files");
+    fn runtime_fixture() -> Result<Vec<u8>> {
         let bytes = STANDARD.decode(concat!(
             "N3q8ryccAARESVETsAAAAAAAAAAhAAAAAAAAALlom/TgIAYAN10AORlKzbZp7lJAwvfOXZ517bcobCBV",
             "Zgsq4v/BziCQccZfj5ImD2dC5ZBJfid8ntfiUvl1kN5TAAAAAIEzB64P0ePZhKCKabC54T1dE4nG+Low",
             "C1NdBHE9eUnVKLV8foNt7e9vGHkwpyezBSFUEh4tNlo2p0locnyLu292OPHH/V3F/g9KSKqX25XjA0WI",
             "1kESS4gJmleYIZljwzx5JUMTZf6yqWF7qvYHABcGPwEJcQAHCwEAASMDAQEFXQAQAAAMgJIKAWler1wAAA=="
         ))?;
-        fs::write(&archive, &bytes)?;
-        let error = extract_runtime(&archive, ARCHIVE_HASH, &stage).unwrap_err();
+        Ok(bytes)
+    }
+
+    #[test]
+    fn runtime_cache_replaces_stale_data_only_after_verification() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let cache = root.join(".fxserver-runtime.7z");
+        let stage = root.join("stage");
+        let bytes = runtime_fixture()?;
+        let hash = hex(&Sha256::digest(&bytes));
+        let limit = bytes.len() as u64;
+        fs::write(&cache, b"old")?;
+        let error = unpack_cached_runtime(&stage, &hash, limit, |path| {
+            fs::write(path, b"partial")?;
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into())
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::StorageFull
+        );
+        assert_eq!(fs::read_dir(root)?.count(), 1);
+        let error = unpack_cached_runtime(&stage, &hash, limit, |path| {
+            fs::write(path, b"bad")?;
+            Ok(())
+        })
+        .unwrap_err();
         assert!(error.to_string().contains("SHA-256 mismatch"));
         assert!(!stage.exists());
-        extract_runtime(&archive, &hex(&Sha256::digest(&bytes)), &stage)?;
+        assert_eq!(fs::read(&cache)?, b"old");
+        unpack_cached_runtime(&stage, &hash, limit, |path| {
+            fs::write(path, &bytes)?;
+            Ok(())
+        })?;
+        assert_eq!(fs::read(&cache)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_cache_is_optional_when_over_budget_or_unwritable() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let bytes = runtime_fixture()?;
+        let hash = hex(&Sha256::digest(&bytes));
+        let cache = root.join(".fxserver-runtime.7z");
+        let limit = bytes.len() as u64;
+        for budget in [limit - 1, limit] {
+            let stage = tempfile::tempdir_in(root)?;
+            unpack_cached_runtime(stage.path(), &hash, budget, |path| {
+                fs::write(path, &bytes)?;
+                Ok(())
+            })?;
+            assert_eq!(fs::read(stage.path().join("monitor.txt"))?, b"monitor");
+            if budget < limit {
+                assert!(!cache.exists());
+                fs::create_dir(&cache)?;
+            }
+        }
+        assert!(cache.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_cache_repairs_missing_dashboard_without_touching_configuration() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let config = root.join("server.cfg");
+        fs::write(&config, b"custom")?;
+        let bytes = runtime_fixture()?;
+        let hash = hex(&Sha256::digest(&bytes));
+        fs::write(root.join(".fxserver-runtime.7z"), &bytes)?;
+        let runtime = root.join("txRuntime");
+        dashboard_base(
+            root,
+            &runtime,
+            &hex(&Sha256::digest(b"monitor")),
+            |stage| {
+                unpack_cached_runtime(stage, &hash, bytes.len() as u64, |_| {
+                    panic!("unexpected download")
+                })?;
+                fs::rename(stage.join("monitor.txt"), stage.join("FXServer.exe"))?;
+                Ok(())
+            },
+            || Ok(()),
+        )?;
+        assert_eq!(fs::read(runtime.join("txAdmin.exe"))?, b"monitor");
+        assert_eq!(fs::read(config)?, b"custom");
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_cache_retries_failed_extraction() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let bytes = runtime_fixture()?;
+        let hash = hex(&Sha256::digest(&bytes));
+        let blocked = root.join("blocked");
+        fs::create_dir(&blocked)?;
+        fs::write(blocked.join("citizen"), b"occupied")?;
+        let mut downloads = 0;
+        let mut unpack = |target: &Path| {
+            unpack_cached_runtime(target, &hash, bytes.len() as u64, |path| {
+                downloads += 1;
+                fs::write(path, &bytes)?;
+                Ok(())
+            })
+        };
+        let error = unpack(&blocked).unwrap_err();
+        assert!(error.to_string().contains("Cannot extract"));
+        let stage = root.join("repair");
+        unpack(&stage)?;
+        assert_eq!(downloads, 1);
         assert_eq!(fs::read(stage.join("monitor.txt"))?, b"monitor");
         assert_eq!(
             fs::read(stage.join("citizen/resource.txt"))?,
