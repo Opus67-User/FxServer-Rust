@@ -19,7 +19,16 @@ pub(super) struct Location {
 }
 
 #[derive(Deserialize, PartialEq, Serialize)]
-pub(super) struct Snapshot(Vec<(PathBuf, u64, SystemTime)>);
+pub(super) struct Snapshot(Vec<Entry>);
+
+pub(super) type Entry = (PathBuf, u64, Stamp);
+
+#[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(untagged)]
+pub(super) enum Stamp {
+    Modified(SystemTime),
+    Header(Vec<u8>),
+}
 
 #[derive(Deserialize, Serialize)]
 struct Index<T> {
@@ -122,11 +131,7 @@ impl Snapshot {
         let mut groups = std::array::from_fn(|_| Self(Vec::new()));
         for entry in &self.0 {
             let path = &entry.0;
-            if super::stream_extension(path)
-                || path
-                    .extension()
-                    .is_some_and(|ext| ext.as_encoded_bytes().eq_ignore_ascii_case(b"stream_raw"))
-            {
+            if super::stream_extension(path) || super::is_sidecar(path) {
                 groups[super::packed::bucket(path)].0.push(entry.clone());
             }
         }
@@ -149,7 +154,7 @@ impl Snapshot {
             })
     }
 
-    pub(super) fn from_entries(entries: Vec<(PathBuf, u64, SystemTime)>) -> Self {
+    pub(super) fn from_entries(entries: Vec<Entry>) -> Self {
         Self(entries)
     }
 }
@@ -164,19 +169,15 @@ mod tests {
         let asset = PathBuf::from("stream/a/clothes.v1.ytd");
         let sidecar = PathBuf::from("stream/a/clothes.v1.ytd.stream_raw");
         let other = PathBuf::from("stream/b/boots.ydd");
-        let make = |sidecar_secs, preview_secs| {
+        let make = |version, preview_secs| {
             Snapshot::from_entries(vec![
-                (asset.clone(), 32, SystemTime::UNIX_EPOCH),
-                (
-                    sidecar.clone(),
-                    16,
-                    SystemTime::UNIX_EPOCH + Duration::from_secs(sidecar_secs),
-                ),
-                (other.clone(), 32, SystemTime::UNIX_EPOCH),
+                (asset.clone(), 32, Stamp::Modified(SystemTime::UNIX_EPOCH)),
+                (sidecar.clone(), 16, Stamp::Header(vec![version; 16])),
+                (other.clone(), 32, Stamp::Modified(SystemTime::UNIX_EPOCH)),
                 (
                     "stream/preview.png".into(),
                     64,
-                    SystemTime::UNIX_EPOCH + Duration::from_secs(preview_secs),
+                    Stamp::Modified(SystemTime::UNIX_EPOCH + Duration::from_secs(preview_secs)),
                 ),
             ])
             .buckets()
