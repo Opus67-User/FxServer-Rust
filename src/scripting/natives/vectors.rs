@@ -122,27 +122,38 @@ impl Vector {
             Ok(result)
         });
         methods.add_meta_method(MetaMethod::ToString, |_, value, ()| {
-            let component = |index: usize| {
-                let v = value.components[index];
+            use std::fmt::Write;
+
+            let mut output = String::with_capacity(64);
+            let append = |output: &mut String, v: f32| {
                 if v.is_nan() {
-                    if v.is_sign_negative() {
-                        "-nan(ind)".to_owned()
+                    output.push_str(if v.is_sign_negative() {
+                        "-nan(ind)"
                     } else {
-                        "nan".to_owned()
-                    }
+                        "nan"
+                    });
                 } else {
-                    format!("{v:.6}")
+                    write!(output, "{v:.6}").unwrap();
                 }
             };
-            let parts = (0..value.dimensions()).map(component).collect::<Vec<_>>();
-            if value.tag == 23 {
-                Ok(format!(
-                    "quat({}, {{{}, {}, {}}})",
-                    parts[3], parts[0], parts[1], parts[2]
-                ))
+            let quaternion = value.tag == 23;
+            let dimensions = if quaternion {
+                output.push_str("quat(");
+                append(&mut output, value.components[3]);
+                output.push_str(", {");
+                3
             } else {
-                Ok(format!("vec{}({})", value.dimensions(), parts.join(", ")))
+                write!(output, "vec{}(", value.dimensions()).unwrap();
+                value.dimensions()
+            };
+            for (index, &component) in value.components[..dimensions].iter().enumerate() {
+                if index != 0 {
+                    output.push_str(", ");
+                }
+                append(&mut output, component);
             }
+            output.push_str(if quaternion { "})" } else { ")" });
+            Ok(output)
         });
         arithmetic::register(methods);
     }
@@ -192,6 +203,53 @@ pub(super) fn register(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore]
+    fn measure_vector_tostring() {
+        let lua = mlua::Lua::new();
+        super::register(&lua).unwrap();
+        let run = lua
+            .load(
+                r#"
+            local a, b = vec2(-0.0, math.huge), vec3(36, -3, -19)
+            local c, d = vec4(0.707107, 0.707107, 0, 0), quat(-12, 6, 24, 12)
+            local tostring = tostring
+            return function(n)
+                local sum = 0
+                for i = 1, n do
+                    sum = sum + #tostring(a) + #tostring(b) + #tostring(c) + #tostring(d)
+                end
+                return sum
+            end, tostring(a), tostring(b), tostring(c), tostring(d)
+        "#,
+            )
+            .eval::<(mlua::Function, String, String, String, String)>()
+            .unwrap();
+        let reference = include_str!("../../../tests/fixtures/cfx_vector_math/stock.records");
+        let mut bytes = 0;
+        for (case, actual) in [
+            ("negative-zero", run.1),
+            ("v3-cross", run.2),
+            ("slerp-v4", run.3),
+            ("quat-cross", run.4),
+        ] {
+            let expected = reference
+                .lines()
+                .find(|line| line.split_whitespace().nth(1) == Some(case))
+                .unwrap()
+                .splitn(4, ' ')
+                .nth(3)
+                .unwrap();
+            assert_eq!(actual, expected);
+            bytes += actual.len();
+        }
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            assert_eq!(run.0.call::<usize>(5000).unwrap(), bytes * 5000);
+        }
+        println!("elapsed={:?} bytes={}", start.elapsed(), bytes * 500000);
+    }
+
     #[test]
     fn matches_pinned_cfxlua_vector_probe() {
         let lua = crate::scripting::new_vm().unwrap();
