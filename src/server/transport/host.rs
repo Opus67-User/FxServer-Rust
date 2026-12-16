@@ -276,10 +276,14 @@ impl GameHost {
         commands: Option<mpsc::Sender<CommandRequest>>,
         convars: Option<ReplicatedConvars>,
     ) -> Result<Self> {
+        let peer_limit = usize::from(sessions.capacity())
+            .max(64)
+            .saturating_mul(sockets.len())
+            .min(rusty_enet::consts::PROTOCOL_MAXIMUM_PEER_ID as usize);
         let host = Host::new(
             GameSocket::new(sockets, discovery, sessions.clone()),
             HostSettings {
-                peer_limit: usize::from(sessions.capacity()).max(64),
+                peer_limit,
                 channel_limit: 2,
                 time: Box::new(|| SERVER_START.elapsed()),
                 ..HostSettings::default()

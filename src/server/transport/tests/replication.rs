@@ -449,3 +449,114 @@ async fn uses_the_advertised_clone_width_in_admitted_onesync_sessions() -> Resul
     }
     Ok(())
 }
+
+async fn pending_peer(server_address: SocketAddr, token: &str) -> (Host<StdUdpSocket>, PeerID) {
+    let socket = StdUdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut client = Host::new(
+        socket,
+        HostSettings {
+            channel_limit: 2,
+            peer_limit: 1,
+            ..HostSettings::default()
+        },
+    )
+    .unwrap();
+    let peer = client
+        .connect(server_address, 2, token_hash(token))
+        .unwrap()
+        .id();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if matches!(
+                client.service().unwrap().map(rusty_enet::Event::no_ref),
+                Some(EventNoRef::Connect { .. })
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    (client, peer)
+}
+
+#[tokio::test]
+async fn udp_endpoints_share_player_slots_across_reconnects() {
+    let local = Ipv4Addr::LOCALHOST;
+    let a = UdpSocket::bind((local, 0)).await.unwrap();
+    let b = UdpSocket::bind((local, 0)).await.unwrap();
+    let left = a.local_addr().unwrap();
+    let right = b.local_addr().unwrap();
+    let sessions = Sessions::new(2);
+    let reserve = |guid| sessions.admit(local.into(), guid, format!("P{guid}"));
+    let first = reserve(1).unwrap();
+    let second = reserve(2).unwrap();
+    let full = || assert_eq!(reserve(3).unwrap_err(), "The local game server is full.");
+    full();
+    let (_tx, rx) = watch::channel(None);
+    let task = tokio::spawn(
+        Transport::new(sessions.clone())
+            .with_onesync(Some(OneSync::for_test(2)))
+            .run_many(
+                vec![a, b],
+                Discovery::new("OneSync", "", "", "2".into(), 0),
+                rx,
+                || {},
+            ),
+    );
+    let (mut original, id) = connect_client(left, &first, 1).await;
+    next_kind(&mut original, HANDSHAKE).await;
+    assert_eq!(sessions.connected_count(), 1);
+    full();
+    let (mut other, _) = connect_client(right, &second, 2).await;
+    next_kind(&mut other, HANDSHAKE).await;
+    assert_eq!(sessions.connected_count(), 2);
+    full();
+    original.peer_mut(id).disconnect_now(0);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while sessions.connected_count() != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (mut reconnected, _) = connect_client(right, &reserve(1).unwrap(), 1).await;
+    next_kind(&mut reconnected, HANDSHAKE).await;
+    assert_eq!(sessions.connected_count(), 2);
+    full();
+    task.abort();
+}
+
+#[tokio::test]
+async fn udp_endpoints_allow_admission_after_64_pending_peers_on_one_port() {
+    let local = Ipv4Addr::LOCALHOST;
+    let a = UdpSocket::bind((local, 0)).await.unwrap();
+    let b = UdpSocket::bind((local, 0)).await.unwrap();
+    let left = a.local_addr().unwrap();
+    let right = b.local_addr().unwrap();
+    let sessions = Sessions::new(2);
+    let first = sessions.admit(local.into(), 1, "First".into()).unwrap();
+    let second = sessions.admit(local.into(), 2, "Second".into()).unwrap();
+    let (_tx, rx) = watch::channel(None);
+    let task = tokio::spawn(
+        Transport::new(sessions.clone())
+            .with_onesync(Some(OneSync::for_test(2)))
+            .run_many(
+                vec![a, b],
+                Discovery::new("OneSync", "", "", "2".into(), 0),
+                rx,
+                || {},
+            ),
+    );
+    let mut pending = Vec::new();
+    for _ in 0..64 {
+        pending.push(pending_peer(left, &first).await);
+    }
+    assert_eq!(sessions.connected_count(), 0);
+    let (mut other, _) = connect_client(right, &second, 2).await;
+    next_kind(&mut other, HANDSHAKE).await;
+    assert_eq!(sessions.connected_count(), 1);
+    task.abort();
+}
