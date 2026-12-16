@@ -901,6 +901,12 @@ fn streams_connection_deferrals_and_releases_abandoned_requests() -> Result<()> 
         denied,
         [serde_json::json!({"error": "Fixture refused this connection."})]
     );
+    let repeated = post("RepeatedDenied", 40)?;
+    assert_eq!(
+        repeated.last().unwrap()["error"],
+        "Repeated fixture refusal."
+    );
+    assert!(repeated.iter().all(|record| record["token"].is_null()));
     let deferred = post("DeferredDenied", 42)?;
     assert_eq!(
         deferred.last().unwrap()["error"],
