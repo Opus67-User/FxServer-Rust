@@ -340,8 +340,38 @@ pub(crate) fn serve(state: &SharedStartupState, peer: IpAddr, headers: &HeaderMa
 }
 
 #[cfg(test)]
+#[path = "peer_eviction_probe.rs"]
+pub(crate) mod peer_eviction_probe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use peer_eviction_probe::{Probe, address};
+
+    #[test]
+    #[ignore = "release performance probe"]
+    fn profile_peer_eviction_metrics() {
+        let state = StartupState::new(&crate::config::ServerConfig::default());
+        let metrics = StartupState::read(&state).metrics.clone();
+        let mut probe = Probe::new();
+        for (ip, now) in probe.requests() {
+            let mut samples = metrics.lock();
+            let start = Instant::now();
+            probe.prepare(&mut samples.peers, ip, |rate| rate.updated);
+            let decision = samples.check_peer(ip, now, PUBLIC);
+            probe.record(ip, now);
+            let elapsed = start.elapsed();
+            drop(samples);
+            assert_eq!(decision, Decision::Allow);
+            probe.measure(elapsed);
+        }
+        probe.verify("metrics", &metrics.lock().peers);
+        StartupState::write(&state).set_convar(b"rateLimiter_http_perf_rate", b"0.02");
+        let headers = HeaderMap::new();
+        for expected in [200, 200, 200, 429] {
+            assert_eq!(serve(&state, address(0), &headers).status(), expected);
+        }
+    }
 
     #[test]
     fn publishes_the_first_resource_sample_with_the_completed_main_tick() {
