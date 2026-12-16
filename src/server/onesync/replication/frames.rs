@@ -258,8 +258,11 @@ impl Replication {
                 ))
             })
             .collect();
+        if removals.len() > MAX_REMOVALS_PER_FRAME {
+            removals.select_nth_unstable(MAX_REMOVALS_PER_FRAME);
+            removals.truncate(MAX_REMOVALS_PER_FRAME);
+        }
         removals.sort_unstable();
-        removals.truncate(MAX_REMOVALS_PER_FRAME);
         for &(_, (object_id, uniqifier), still_alive) in &removals {
             records.push(ServerClone::Remove {
                 object_id,
@@ -454,4 +457,66 @@ impl Replication {
         }
         Some(fragments)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn removal_backlog_retries_in_full_sort_order_until_acknowledged() {
+    use super::{Ack, ClientPacket};
+    use std::time::{Duration, Instant};
+
+    let mut sync = Replication::new(false);
+    sync.settings.arq = true;
+    sync.add_peer(1);
+    let mut elapsed = Duration::ZERO;
+    let mut queued = 0;
+    let mut acknowledged = 0;
+    let backlog: usize = 4097;
+    let rounds = backlog.div_ceil(MAX_REMOVALS_PER_FRAME);
+    for frame in 1..=3 * rounds {
+        let now = frame as u64 * ARQ_RETRY_MILLIS;
+        let player = sync.players.get_mut(&1).unwrap();
+        for _ in 0..MAX_REMOVALS_PER_FRAME.min(backlog - queued) {
+            let id = (queued * 997 % backlog + 1) as u16;
+            player.queue_removal(id, id + 1, (id % 2 == 0).then_some(0));
+            queued += 1;
+        }
+        let mut due: Vec<_> = player
+            .pending_removals
+            .iter()
+            .map(|(&key, pending)| (pending.last_sent, key, pending.culled_type.is_some()))
+            .collect();
+        due.sort_unstable();
+        due.truncate(MAX_REMOVALS_PER_FRAME);
+        let mut records = vec![ServerClone::Timestamp(now)];
+        let mut acks = Vec::new();
+        for (sent, (object_id, uniqifier), still_alive) in due {
+            records.push(ServerClone::Remove {
+                object_id,
+                uniqifier,
+                still_alive,
+            });
+            if frame > 2 * rounds {
+                assert!(sent.is_some());
+                acks.push(Ack::Remove {
+                    object_id,
+                    uniqifier,
+                });
+            }
+        }
+        let start = Instant::now();
+        let packets = sync.frame(1, now).unwrap();
+        elapsed += start.elapsed();
+        assert_eq!(
+            packets,
+            codec::encode_clones(frame as u64, &records, false).unwrap()
+        );
+        if !acks.is_empty() {
+            acknowledged += acks.len();
+            sync.handle(1, ClientPacket::Acks(acks), |_| false);
+        }
+    }
+    assert_eq!(acknowledged, backlog);
+    assert!(sync.players[&1].pending_removals.is_empty());
+    eprintln!("removal backlog frame time {elapsed:?}");
 }
