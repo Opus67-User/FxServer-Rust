@@ -324,3 +324,28 @@ fn stale_frame_cannot_advance_a_migrating_owners_timestamp() {
     .unwrap();
     assert!(!sync.replication.entities[&2].needs_owner_update());
 }
+
+#[test]
+fn ack_index_tracks_last_field_per_peer() {
+    use ClientClone::{Frame, Timestamp};
+    let mut sync = wire_pair(None);
+    let mut header = |peer, records: &[ClientClone]| {
+        let ack = sync.route(peer, &clone_wire(records)).unwrap();
+        u64::from_le_bytes(ack[4..12].try_into().unwrap())
+    };
+    let max = u32::MAX;
+    let actual = [
+        header(1, &[Frame(100), Frame(101), Timestamp(1)]),
+        header(1, &[Timestamp(2)]),
+        header(2, &[Timestamp(1)]),
+        header(1, &[Frame(99), Timestamp(3)]),
+        header(1, &[Timestamp(4)]),
+        header(2, &[Frame(max), Timestamp(2)]),
+        header(2, &[Frame(max), Frame(0), Timestamp(3)]),
+        header(2, &[Timestamp(4)]),
+        header(2, &[Frame(0), Frame(1), Timestamp(5)]),
+        header(2, &[Timestamp(6)]),
+    ];
+    let expected = [101, 101, 0, 99, 99, max, 0, 0, 1, 1];
+    assert_eq!(actual, expected.map(|n| u64::from(n) << 8));
+}
