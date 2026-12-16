@@ -233,6 +233,7 @@ pub(super) fn configure_with_license(
             && let [name, value, tail @ ..] = remaining
         {
             let name = name.to_ascii_lowercase();
+            remaining = tail;
             if name == "mysql_connection_string" {
                 config.database_url.0 = Some((*value).to_owned());
             } else if name == "sv_playerstoken" {
@@ -246,8 +247,10 @@ pub(super) fn configure_with_license(
             } else if !private_convar(&name) {
                 set_early(config, &name, value);
                 known.insert(name);
+                if value.starts_with('+') {
+                    remaining = &rest[1..];
+                }
             }
-            remaining = tail;
             continue;
         }
         let lower = command.to_ascii_lowercase();

@@ -3,6 +3,36 @@ use std::fs;
 use super::*;
 
 #[test]
+fn set_value_can_also_start_an_exec_command() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path().join("first file.cfg"),
+        "set first_marker loaded",
+    )?;
+    fs::write(root.path().join("end.cfg"), "set last_marker loaded")?;
+    let arguments = [
+        "+set",
+        "probe",
+        "+exec",
+        "first file.cfg",
+        "+exec",
+        "end.cfg",
+    ]
+    .map(OsString::from);
+    let mut config = ServerConfig::default();
+    configure(&mut config, &arguments, root.path())?;
+    let state = StartupState::new(&config);
+    for command in &config.startup_commands {
+        assert!(command.apply(&state).is_none());
+    }
+    let state = StartupState::read(&state);
+    assert_eq!(state.text_convar("probe"), "+exec");
+    assert_eq!(state.text_convar("first_marker"), "loaded");
+    assert_eq!(state.text_convar("last_marker"), "loaded");
+    Ok(())
+}
+
+#[test]
 fn nested_cfg_keeps_multiline_json_as_one_convar_argument() -> Result<()> {
     let root = tempfile::tempdir()?;
     let items = "[\r\n  [\"cola\", 1, 1],\r\n  [\"money # // ;\", 1, 50]\r\n]";
