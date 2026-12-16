@@ -445,23 +445,27 @@ async fn run_discovery(
 
 fn read_resource_console() -> Result<(mpsc::Sender<CommandRequest>, mpsc::Receiver<CommandRequest>)>
 {
+    static ACTIVE: std::sync::Mutex<Option<mpsc::Sender<CommandRequest>>> =
+        std::sync::Mutex::new(None);
+
     let (sender, receiver) = mpsc::channel(32);
-    let console = sender.clone();
-    thread::Builder::new()
-        .name("resource-console".to_owned())
-        .spawn(move || {
-            for line in io::stdin().lock().lines() {
-                let Ok(line) = line else {
-                    break;
-                };
-                if console
-                    .blocking_send(CommandRequest::Terminal(line))
-                    .is_err()
-                {
-                    break;
+    let mut active = ACTIVE.lock().unwrap();
+    if active.is_none() {
+        thread::Builder::new()
+            .name("resource-console".to_owned())
+            .spawn(|| {
+                for line in io::stdin().lock().lines().map_while(Result::ok) {
+                    let console = ACTIVE.lock().unwrap().clone();
+                    if let Some(console) = console {
+                        let _ = console.blocking_send(CommandRequest::Terminal(line));
+                    }
                 }
-            }
-        })
-        .context("could not start resource console")?;
+            })
+            .context("could not start resource console")?;
+    }
+    *active = Some(sender.clone());
     Ok((sender, receiver))
 }
+
+#[cfg(test)]
+mod console_restart_tests;
