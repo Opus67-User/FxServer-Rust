@@ -1,6 +1,6 @@
 # FxServer-Rust roadmap
 
-Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · [Native inventory](docs/server-native-inventory.csv)
+Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · [Native inventory](docs/server-native-inventory.csv) · [Windows integration checks](docs/windows-integration.md)
 
 ## FXServer 38781 comparison priorities
 
@@ -37,9 +37,6 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 ### First priority — portable setup
 
-- [ ] Exercise the packaged Windows [monitor upgrade](src/portable/setup.rs) after stopping setup between backup and replacement. Check both server.lua and menu.lua, then verify a second startup leaves both scripts and backups unchanged.
-- [ ] Check an existing `txRuntime` before [dashboard](src/portable/setup.rs) starts dependency downloads. Pair an unexpected host hash or invalid directory with a missing Node installation. Use a counting download stub to verify early failure with zero requests and successful repair of missing dependencies on a valid installation.
-- [ ] Report concurrent setup failures together in `dashboard_base` and `runtime_dependencies`. Simulate failures in both workers, collect both results before returning and check that each failed component appears once without leaking credentials. Retest a single failure and a successful retry.
 - [ ] Measure [portable setup](src/portable/setup.rs) from launch to the first successful txAdmin HTTP response, then separately to game readiness. Exclude time waiting for user choices. Record per-download bytes, retries, verification, extraction, dashboard preparation and host installation. Compare fresh installs, restarts and upgrades on the same Windows machine. Use `FXSERVER_STARTUP_PROFILE=1` for the game process.
 - [ ] Benchmark fetching the OneSync dictionary and Node independently alongside the existing runtime installer. Compare total time and peak CPU, disk and network use on slow and fast connections. Keep concurrency bounded.
 - [ ] Evaluate a size-limited cache of verified runtime archives shared by txAdmin and standalone Escrow setup. Test reuse after failed extraction, stale versions, low disk space and repair without overwriting user configuration.
@@ -52,7 +49,7 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 ### Asset downloads and cache correctness
 
-- [ ] Check sidecar invalidation in [find_streams](src/server/client_resources/custom.rs) and `StreamMetadata::header`. Point a `.stream_raw` link at a file inside the resource but outside `stream/`. Edit only the target and compare cached and clean restarts. If metadata diverges, track the canonical target or bypass caching for that case. Keep external targets inaccessible.
+- [ ] Run the [linked sidecar regression](docs/windows-integration.md) with symbolic link privileges. Verify cached and clean restarts agree for a target outside stream/ but inside the resource and reject redirection outside the resource. Windows hard link coverage passed.
 - [ ] Compare authenticated built-in and custom RPF downloads against 38781. [download](src/server/client.rs) asks the custom package list for the hash even when [the built-in archive](src/server/client_resources.rs) supplied the bytes. Check ETag, matching and stale If-Range, 200/206 responses and exact body bytes. Use the selected archive's hash where required.
 - [ ] Measure repeated package searches in [download and file_hash](src/server/client_resources/custom.rs). Request the first and last archives among hundreds of resources. Try returning content and validator from one lookup. Compare release CPU and p95 latency across repeated runs while preserving resource precedence, hashes and range responses.
 
@@ -60,7 +57,6 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 ### Node and Lua lifecycle
 
-- [ ] Reclaim empty listener registrations across [removeEventListener](src/scripting/node.js) and [the Lua bridge](src/scripting/node.lua). Register and remove 1,000 distinct event names one at a time, crossing the 256-name limit. Release the bridge handler only after the last listener leaves. Verify shared listeners, re-registration and exactly one delivery after restart.
 - [ ] Check callback lifetime in `outgoing` and `remember`. Save an exported callback, pass 512 more in separate calls, then invoke the first in both bridge directions. Compare with 38781 before changing eviction. If live references expire early, use bounded lifetime tracking and verify cleanup, memory and stale handles after restart.
 - [ ] Profile [scheduler due](src/scripting/scheduler.rs) with 10,000 `Wait(0)` threads and one delayed timer expiring per tick. Compare sorting the entire ready list with merging ordered next-tick entries and sorted expired timers. Measure release tick p95 and CPU, checking callback order and cancellation against the baseline.
 
@@ -79,8 +75,6 @@ See the [client-free integration results](docs/fxserver-38781-audit.md#client-fr
 
 - [ ] Test mixed frame numbering in [handle_clones](src/server/onesync/replication/clones.rs). Send frame 100, an unnumbered sync, frame 102 for another entity and delayed frame 101 for the first. Compare final state with 38781. Check whether preserving the last numbered frame avoids losing valid updates without rolling back newer unnumbered state.
 - [ ] Check the previous owner's grace period after [set_owner](src/server/onesync/replication/ownership.rs). Transfer A to B, apply B's first valid position, then deliver A's older position within one second. Compare both clients and server coordinates with 38781. If B should win, close the grace period on B's first valid update and retain coverage for A's earlier in-flight updates.
-- [ ] Exercise simultaneous migrations in `update_ownership`. Let two entities leave scope together with one free slot on B and another eligible player C. Check whether the second planned assignment is skipped when B fills. Try reserving capacity during selection or retrying C. Verify both transfers in one tick, ownership limits and tick duration during mass migration.
-- [ ] Add numbered traffic to [the mixed load driver](tests/server_administration/active_load.rs). Keep the unnumbered run as a control. In `movement` and `route`, preserve unreliable delivery when adding a frame record. In `service`, match each ACK to a peer and frame instead of counting every `msgPackedAcks` packet. Exercise duplicate, missing and wrapped frames, including the [special frame-zero encoding](src/server/onesync/codec.rs). Report unique ACKs, duplicates and gaps separately.
 - [ ] Check the state observers actually receive. Replay [the reordered vehicle cases](src/server/onesync/replication/tests/reordering.rs) during the [256-peer workload](docs/benchmarks.md#reproduce-the-mixed-load). Decode removals in `service` instead of skipping 33 bits. Acknowledge the correct generation and deliberately drop one removal ACK. After retries, verify the old vehicle is gone, its replacement survives and pending removals drain. Check final positions as well as packet counts.
 
 ## FiveM compatibility investigations
@@ -114,24 +108,15 @@ Reproduce each case on Windows FXServer 38781 and Rust with the same inputs befo
 - [ ] Call [resourceFiles.readdirSync](src/scripting/node.js) with buffer encoding and non-ASCII names. Compare returned types and filename bytes, including directory entries, before adding encoding handling.
 - [ ] Send the same parameter table containing byte 0xFF twice through [databaseStrings](src/scripting/node.lua). Compare both bound binary values. Try mapping each visited table to its converted copy and test nested references.
 - [ ] Execute a 950 KiB file through nine relative aliases in [load_files](src/config/startup.rs). Measure reads and command order. Consider canonical cache keys while preserving path containment, repeated execution, cycle detection and the byte budget.
-- [ ] Nest 1,025 scopes in [Profiler::enter and exit](src/profiler.rs). Inspect JSON nesting at the depth limit. Track rejected depth if an unmatched exit closes a valid outer scope.
-- [ ] In an isolated process, make [report](src/diagnostics.rs) fail its first file write, restore the directory and retry. Check whether the reporting guard needs resetting after failure. Verify exactly one valid JSON report and no recursive reporting.
 
 ### Shutdown, diagnostics and resource startup
 
-- [ ] Inject HTTP listener and game transport failures separately in [server run](src/server/mod.rs). Check whether early error returns bypass `stop_all`. Route failures through shared cleanup if needed. Preserve the original error, release ports and deliver exactly one stop event to each running resource.
 - [ ] Run the server twice in one test process with idle piped stdin. Check whether the first [console reader](src/server/mod.rs) keeps the lock or consumes the next command. If confirmed, give one reader explicit ownership and verify commands reach only the active run.
-- [ ] Fill an unread stderr pipe in a child process with a stalled script. Check whether [watchdog report](src/watchdog.rs) can still exit with code 70 by the configured deadline. Isolate termination from blocked output if necessary. Retest diagnostics with a working reader.
-- [ ] Emit 32 [structured trace records](src/structured_trace.rs) then quit immediately. Compare descriptor 3 output, ordering and exit time with a fast reader and a blocked reader. Try a bounded drain on normal shutdown if records are lost.
-- [ ] Compare colored and plain warning output in [render](src/console.rs) using `^3Warning: próba` on stderr. Check classification and ANSI resets. If needed, classify the message before ANSI conversion while skipping leading color codes.
-- [ ] Make `shouldBuild` always return true and invoke `finish(true)` after `Wait(0)`. Count calls across [BuildTasks::poll](src/scripting/natives/build_tasks.rs) and [start_one](src/scripting/lifecycle.rs) with a bounded test timeout. If successful completion starts another build, consume readiness once for that start attempt. Verify subsequent restarts still build.
 
 ### Lua callbacks and world events
 
-- [ ] Return a large local HTTP response near the Lua memory ceiling. [complete](src/scripting/natives/outbound_http.rs) removes the pending entry before converting values. Check callbacks and awaiting coroutines for unresolved requests. Test a bounded error path and verify exactly one completion and no retained request.
 - [ ] Resolve a Lua export, replace its implementation in the same running resource and resolve it again. Compare new lookups with retained function references. Check [generation tracking](src/scripting/natives/references.rs) and invalidate [cached lookups](src/scripting/natives/exports.lua) if stock exposes the replacement.
 - [ ] Compare `#vector4(3000, 0, 0.7, 0.7)` and nearby inputs on both runtimes. Check accumulation order in [Len](src/scripting/natives/vectors.rs) against [dot](src/scripting/natives/vectors/math.rs). Change rounding only if it improves the reference match across vector sizes.
-- [ ] Sustain 4,096 membership changes per sample and trigger a later shape in [Shapes::sample](src/scripting/natives/colshapes.rs). Check delivery and event order across ticks. Test a rotating cursor if the last shape starves, keeping the per-sample cap.
 - [ ] Fill the server event queue before [RemoveBlip](src/scripting/natives/blips.rs), then drain it. Verify disappearance on a connected client and after reconnect. Test a bounded retry for failed sends without removing a replacement blip.
 
 ## FiveM performance experiments
