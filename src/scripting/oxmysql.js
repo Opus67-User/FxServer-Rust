@@ -112,25 +112,28 @@ function encodeResult(result, method) {
 function complete(ticket, result) {
     try {
         const encoded = JSON.stringify({ ticket, ...result });
-        if (Buffer.byteLength(encoded) <= 512 * 1024) {
-            completed.push(encoded);
+        const bytes = Buffer.byteLength(encoded);
+        if (bytes <= 512 * 1024) {
+            completed.push({ encoded, bytes, opened: result.opened === true });
             return;
         }
     } catch {}
-    completed.push(JSON.stringify({ ticket, error: 'Invalid or oversized database result' }));
+    const encoded = JSON.stringify({ ticket, error: 'Invalid or oversized database result' });
+    completed.push({ encoded, bytes: Buffer.byteLength(encoded), opened: false });
+}
+
+function pollResults() {
+    const batch = [];
+    let size = 0;
+    while (completed.length && (size += completed[0].bytes + 1) < 768 * 1024) {
+        const entry = completed.shift();
+        batch.push(entry.encoded);
+        if (!entry.opened) pending--;
+    }
+    return '[' + batch.join(',') + ']';
 }
 
 function dispatch(api, input) {
-    if (input === null) {
-        const batch = [];
-        let size = 0;
-        while (completed.length && (size += Buffer.byteLength(completed[0]) + 1) < 768 * 1024) {
-            const entry = JSON.parse(completed.shift());
-            batch.push(entry);
-            if (!entry.opened) pending--;
-        }
-        return batch;
-    }
     const [method, args] = input;
     if (method === 'isReady') return { value: api.get(method)() };
     if (method === 'finishTransaction') {
@@ -171,14 +174,15 @@ process.on('uncaughtException', fail);
 process.on('unhandledRejection', fail);
 lines.on('line', line => {
     const input = JSON.parse(line);
-    let response;
+    let encoded;
     if (!api) {
         api = start(bundle, ...input);
         bundle = null;
-        response = { database: true, commands: [], events: [], exports: ['isReady', 'awaitConnection', 'startTransaction', ...methods.keys()] };
-    } else response = dispatch(api, input);
+        encoded = JSON.stringify({ database: true, commands: [], events: [], exports: ['isReady', 'awaitConnection', 'startTransaction', ...methods.keys()] });
+    } else if (input === null) encoded = pollResults();
+    else encoded = JSON.stringify(dispatch(api, input));
     const messages = connected ? [['info', 'OxMySQL connected']] : [];
     connected = false;
-    process.stdout.write(JSON.stringify(['ready', response, pending > 0, messages]) + '\n');
+    process.stdout.write(`["ready",${encoded},${pending > 0},${JSON.stringify(messages)}]\n`);
 });
 lines.on('close', () => process.exit(0));
