@@ -403,6 +403,10 @@ impl KvpStore {
     }
 
     fn start_find(&self, resource: &str, prefix: &[u8]) -> Result<i32> {
+        let mut handles = self.handles.borrow_mut();
+        let Some(index) = handles.iter().position(Option::is_none) else {
+            return Ok(-1);
+        };
         let full_prefix = Self::full_key(resource, prefix);
         let mut snapshot = self.find_snapshot.borrow_mut();
         let keys = match snapshot.as_ref() {
@@ -420,10 +424,6 @@ impl KvpStore {
                 }
                 keys
             }
-        };
-        let mut handles = self.handles.borrow_mut();
-        let Some(index) = handles.iter().position(Option::is_none) else {
-            return Ok(-1);
         };
         handles[index] = Some(FindHandle { keys, next: 0 });
         Ok(index as i32)
@@ -838,3 +838,6 @@ return wrap(set_string, "0000000021c7a35b", native_string, true),
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod search_capacity;
