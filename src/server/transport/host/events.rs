@@ -178,12 +178,20 @@ impl GameHost {
         self.next_latent_event = id.wrapping_add(1);
         let bytes = outgoing_payload(name, payload);
         let now = Instant::now();
-        for state in self.peers.values_mut() {
-            if state
-                .player
-                .as_ref()
-                .is_some_and(|player| target.is_none_or(|target| target == player.id))
+        if let Some(target) = target {
+            if let Some(peer) = self.player_peers.get(&target)
+                && let Some(state) = self.peers.get_mut(peer)
+                && state
+                    .player
+                    .as_ref()
+                    .is_some_and(|player| player.id == target)
             {
+                state.latent.enqueue(id, bytes, bps, now);
+            }
+            return;
+        }
+        for state in self.peers.values_mut() {
+            if state.player.is_some() {
                 state.latent.enqueue(id, Arc::clone(&bytes), bps, now);
             }
         }
@@ -349,3 +357,7 @@ impl GameHost {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "latent_routing.rs"]
+mod latent_routing;
