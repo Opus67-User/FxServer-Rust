@@ -244,9 +244,14 @@ impl Requests {
         if let Some(pending) = pending
             && let Some(lua) = pending.lua.try_upgrade()
         {
-            let values = reply.response.values(&lua, reply.token)?;
             scheduler::reset_budget(&lua);
-            events.trigger_owned(EVENT, &pending.owner, values)?;
+            let deliver = |response: Response| {
+                let values = response.values(&lua, reply.token)?;
+                events.trigger_owned(EVENT, &pending.owner, values)
+            };
+            if deliver(reply.response).is_err() {
+                deliver(Response::error(0, "Failure handling HTTP response"))?;
+            }
         }
         Ok(())
     }
@@ -443,6 +448,9 @@ pub(super) fn register(
         .call::<()>(())?;
     Ok([(JSON_HASH, json), (OBJECT_HASH, object)])
 }
+
+#[cfg(test)]
+mod completion_tests;
 
 #[cfg(test)]
 mod tests {
