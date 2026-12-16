@@ -4,6 +4,36 @@ use super::{
     player_sync, player_wanted, train_state, vehicle_state,
 };
 
+struct SectorPosition {
+    sector: [Option<f32>; 3],
+    offset: [Option<f32>; 3],
+}
+
+impl SectorPosition {
+    fn coordinates(&self, horizontal_origin: f32) -> [f32; 3] {
+        let offset = |index: usize, scale| self.offset[index].unwrap_or_default() / 4095.0 * scale;
+        let horizontal = |index: usize| {
+            (self.sector[index].unwrap_or(horizontal_origin) - 512.0) * 54.0 + offset(index, 54.0)
+        };
+        [
+            horizontal(0),
+            horizontal(1),
+            self.sector[2].unwrap_or_default() * 69.0 + offset(2, 69.0) - 1700.0,
+        ]
+    }
+
+    fn decoded_position(&self) -> Option<[f32; 3]> {
+        let horizontal = |index: usize| {
+            Some((self.sector[index]? - 512.0) * 54.0 + self.offset[index]? * (54.0 / 4095.0))
+        };
+        Some([
+            horizontal(0)?,
+            horizontal(1)?,
+            self.sector[2]? * 69.0 + self.offset[2]? * (69.0 / 4095.0) - 1700.0,
+        ])
+    }
+}
+
 impl SyncTree {
     pub(super) fn entity_data(&mut self, net_type: u8) -> EntityData {
         self.update_flags(net_type);
@@ -94,9 +124,21 @@ impl SyncTree {
         });
         let exiting_vehicle =
             ped_vehicle.and_then(|(vehicle, index)| index.is_none().then_some(vehicle));
-        let position = self.decoded_position(net_type);
+        let (position, has_position) = if net_type == PLAYER_TYPE {
+            let fields = self.player_position();
+            self.player_sync.position = fields.coordinates(0.0);
+            match fields.decoded_position() {
+                Some(position) => (position, true),
+                None => (fields.coordinates(512.0), false),
+            }
+        } else {
+            let position = self.decoded_position(net_type);
+            (
+                position.unwrap_or_else(|| self.coordinates(net_type, 512.0)),
+                position.is_some(),
+            )
+        };
         if net_type == PLAYER_TYPE {
-            self.player_sync.position = self.coordinates(net_type, 0.0);
             self.player_sync.vehicle = ped_vehicle.map(|(vehicle, _)| vehicle);
             if let Some(camera) = self.nodes[30]
                 .as_ref()
@@ -118,8 +160,8 @@ impl SyncTree {
         }
         EntityData {
             coordinates: Coordinates {
-                has_position: position.is_some(),
-                position: position.unwrap_or_else(|| self.coordinates(net_type, 512.0)),
+                has_position,
+                position,
                 seat,
             },
             exiting_vehicle,
@@ -345,32 +387,28 @@ impl SyncTree {
     }
 
     pub(super) fn coordinates(&self, net_type: u8, horizontal_origin: f32) -> [f32; 3] {
-        let (sector_node, offset_node, player) = match net_type {
-            vehicle if is_vehicle(vehicle) => (16, Some(17), false),
-            6 => (27, Some(28), false),
-            7 => (16, None, false),
-            PLAYER_TYPE => (28, Some(29), true),
+        let fields = match net_type {
+            vehicle if is_vehicle(vehicle) => {
+                self.sector_position(16, self.sector_offset(17, false))
+            }
+            6 => self.sector_position(27, self.sector_offset(28, false)),
+            7 => self.sector_position(16, None),
+            PLAYER_TYPE => self.player_position(),
             _ => return [0.0; 3],
         };
-        let mut sector = self.nodes[sector_node].as_ref().map(NodeData::reader);
-        let mut offset = offset_node.and_then(|index| self.sector_offset(index, player));
-        let mut sector = |width, default| {
-            sector
-                .as_mut()
-                .and_then(|bits| bits.read(width))
-                .map_or(default, |value| value as f32)
-        };
-        let mut offset = |divisor: f32| {
-            offset
-                .as_mut()
-                .and_then(|bits| bits.read(12))
-                .map_or(0.0, |value| (value as f32 / 4095.0) * divisor)
-        };
-        [
-            (sector(10, horizontal_origin) - 512.0) * 54.0 + offset(54.0),
-            (sector(10, horizontal_origin) - 512.0) * 54.0 + offset(54.0),
-            sector(6, 0.0) * 69.0 + offset(69.0) - 1700.0,
-        ]
+        fields.coordinates(horizontal_origin)
+    }
+
+    fn player_position(&self) -> SectorPosition {
+        self.sector_position(28, self.sector_offset(29, true))
+    }
+
+    fn sector_position(&self, index: usize, mut offset: Option<Bits<'_>>) -> SectorPosition {
+        let mut sector = self.nodes[index].as_ref().map(NodeData::reader);
+        SectorPosition {
+            sector: [10, 10, 6].map(|width| Some(sector.as_mut()?.read(width)? as f32)),
+            offset: std::array::from_fn(|_| Some(offset.as_mut()?.read(12)? as f32)),
+        }
     }
 
     pub(super) fn decoded_position(&self, net_type: u8) -> Option<[f32; 3]> {
@@ -379,16 +417,16 @@ impl SyncTree {
             let z = raw.read(19)? as f32 * (4416.0 / 524287.0) - 1700.0;
             return Some([x, y, z]);
         }
-        let (sector_node, offset_node, player) = match net_type {
-            5 => (16, 17, false),
-            vehicle if is_vehicle(vehicle) => (16, 17, false),
-            6 => (27, 28, false),
+        let (sector_node, offset_node) = match net_type {
+            5 => (16, 17),
+            vehicle if is_vehicle(vehicle) => (16, 17),
+            6 => (27, 28),
             7 => return Some(self.coordinates(net_type, 512.0)),
             8 => return self.pickup_placement_position(),
-            PLAYER_TYPE => (28, 29, true),
+            PLAYER_TYPE => return self.player_position().decoded_position(),
             _ => return None,
         };
-        let (mut sector, mut offset) = self.position_bits(sector_node, offset_node, player)?;
+        let (mut sector, mut offset) = self.position_bits(sector_node, offset_node, false)?;
         let resolution = if net_type == 5 && offset.read(1)? != 0 {
             20
         } else {
@@ -530,4 +568,63 @@ pub(super) fn decode_rotation(mut reader: Bits<'_>) -> Option<[f32; 3]> {
     let (sine, cosine) = yaw.sin_cos();
     let roll = (cosine * up[0] + sine * up[1]).atan2(cosine * right[0] + sine * right[1]);
     Some([pitch, roll, yaw].map(f32::to_degrees))
+}
+
+#[cfg(test)]
+mod player_position_tests {
+    use super::super::{BitOutput, PLAYER_TREE};
+    use super::*;
+
+    fn node(fields: &[(usize, usize)]) -> NodeData {
+        let mut bits = BitOutput::default();
+        for &(width, value) in fields {
+            bits.write(width, value);
+        }
+        NodeData {
+            bits: bits.bytes,
+            len: bits.offset,
+        }
+    }
+
+    fn player() -> SyncTree {
+        let mut tree = SyncTree::empty(&PLAYER_TREE);
+        tree.nodes[28] = Some(node(&[(10, 512), (10, 513), (6, 25)]));
+        tree.nodes[29] = Some(node(&[(1, 0), (12, 1), (12, 4095), (12, 0)]));
+        tree
+    }
+
+    #[test]
+    fn player_position_rounding_and_partial_defaults() {
+        let mut tree = player();
+        let data = tree.entity_data(PLAYER_TYPE);
+        assert!(data.coordinates.has_position);
+        assert_eq!(data.coordinates.position, [0.013186813, 108.0, 25.0]);
+        assert_eq!(data.player_sync.position, [0.013186814, 108.0, 25.0]);
+        tree.nodes[29].as_mut().unwrap().len = 25;
+        let data = tree.entity_data(PLAYER_TYPE);
+        assert!(!data.coordinates.has_position);
+        assert_eq!(data.coordinates.position, [0.013186814, 108.0, 25.0]);
+        assert_eq!(data.player_sync.position, data.coordinates.position);
+        tree.nodes[28] = None;
+        let data = tree.entity_data(PLAYER_TYPE);
+        assert!(!data.coordinates.has_position);
+        assert_eq!(data.coordinates.position, [0.013186814, 54.0, -1700.0]);
+        assert_eq!(data.player_sync.position, [-27647.986, -27594.0, -1700.0]);
+    }
+
+    #[test]
+    #[ignore]
+    fn player_position_measure() {
+        let mut tree = player();
+        for len in [37, 25] {
+            tree.nodes[29].as_mut().unwrap().len = len;
+            let start = std::time::Instant::now();
+            let mut sum = 0u64;
+            for _ in 0..2000000 {
+                let data = std::hint::black_box(tree.entity_data(PLAYER_TYPE));
+                sum += u64::from(data.coordinates.position[0].to_bits());
+            }
+            println!("{len} {:?} {sum}", start.elapsed());
+        }
+    }
 }
