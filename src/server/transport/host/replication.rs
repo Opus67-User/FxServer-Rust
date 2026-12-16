@@ -212,20 +212,16 @@ impl GameHost {
                 }
             }
             let index = onesync.spatial_index();
-            self.replica_order.clear();
-            self.replica_order.extend(
+            let order = replica_schedule(
+                &mut self.replica_order,
                 self.peers
                     .iter()
                     .filter_map(|(&peer, state)| state.player.as_ref().map(|_| peer)),
+                self.next_replica,
             );
-            self.replica_order.sort_unstable();
-            let start = self
-                .replica_order
-                .partition_point(|&peer| peer < self.next_replica);
-            self.replica_order.rotate_left(start);
             let frame_start = Instant::now();
             let mut deferred = false;
-            for (position, &peer) in self.replica_order.iter().enumerate() {
+            for (position, &peer) in order.enumerate() {
                 let state = self.peers.get_mut(&peer).unwrap();
                 let player = state.player.as_ref().unwrap();
                 let connection = self.host.peer_mut(peer);
@@ -289,6 +285,115 @@ impl GameHost {
             if let Some(rpc) = self.deferred_entity_rpcs.pop_front() {
                 self.send_entity_rpc(rpc);
             }
+        }
+    }
+}
+
+fn replica_schedule(
+    cache: &mut Vec<PeerID>,
+    members: impl Iterator<Item = PeerID> + Clone,
+    next: PeerID,
+) -> std::iter::Chain<std::slice::Iter<'_, PeerID>, std::slice::Iter<'_, PeerID>> {
+    let count = cache.len() / 2;
+    let observed = &cache[..count];
+    if !members.clone().eq(observed.iter().copied()) {
+        cache.clear();
+        cache.extend(members);
+        cache.extend_from_within(..);
+        let count = cache.len() / 2;
+        cache[count..].sort_unstable();
+    }
+    let sorted = &cache[cache.len() / 2..];
+    let (before, after) = sorted.split_at(sorted.partition_point(|&peer| peer < next));
+    after.iter().chain(before)
+}
+
+#[cfg(test)]
+mod replica_order_tests {
+    use super::*;
+    use std::{collections::HashMap, hint::black_box};
+
+    fn baseline(order: &mut Vec<PeerID>, members: impl Iterator<Item = PeerID>, next: PeerID) {
+        order.clear();
+        order.extend(members);
+        order.sort_unstable();
+        let start = order.partition_point(|&peer| peer < next);
+        order.rotate_left(start);
+    }
+
+    #[test]
+    fn fair_rotation_and_reconnects() {
+        let mut members: Vec<_> = (0..1000).rev().map(PeerID).collect();
+        let mut cache = Vec::new();
+        let mut expected = Vec::new();
+        let mut visits = [0; 1000];
+        let mut next = PeerID(997);
+        for _ in 0..125 {
+            baseline(&mut expected, members.iter().copied(), next);
+            let order = replica_schedule(&mut cache, members.iter().copied(), next);
+            assert!(order.eq(&expected));
+            for peer in &expected[..8] {
+                visits[peer.0] += 1;
+            }
+            next = expected[8];
+        }
+        assert_eq!(visits, [1; 1000]);
+        for replacement in [1001, 997] {
+            members[2] = PeerID(replacement);
+            baseline(&mut expected, members.iter().copied(), next);
+            assert!(replica_schedule(&mut cache, members.iter().copied(), next).eq(&expected));
+        }
+        members.reverse();
+        for size in [997, 1, 0, 1000] {
+            let peers = members[..size].iter().copied();
+            baseline(&mut expected, peers.clone(), next);
+            assert!(replica_schedule(&mut cache, peers, next).eq(&expected));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_sort() {
+        benchmark_stable_peers(false);
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_cache() {
+        benchmark_stable_peers(true);
+    }
+
+    fn benchmark_stable_peers(cached: bool) {
+        let peers: HashMap<_, _> = (0..1000).map(|id| (PeerID(id), Some(id))).collect();
+        let mut order = Vec::new();
+        let mut cache = Vec::new();
+        for _ in 0..6 {
+            let started = Instant::now();
+            let mut checksum = 0u64;
+            for tick in 0..20000 {
+                let members = black_box(&peers)
+                    .iter()
+                    .filter_map(|(&peer, player)| player.map(|_| peer));
+                let next = PeerID(tick * 8 % 1000);
+                let mut visit = |peer: &PeerID| {
+                    checksum = checksum.rotate_left(3).wrapping_add(peer.0 as u64);
+                };
+                if cached {
+                    replica_schedule(&mut cache, members, next).for_each(visit);
+                } else {
+                    baseline(&mut order, members, next);
+                    order.iter().for_each(&mut visit);
+                }
+            }
+            let bytes = if cached {
+                cache.capacity()
+            } else {
+                order.capacity()
+            } * size_of::<PeerID>();
+            println!(
+                "cached={cached} elapsed={:?} bytes={bytes} checksum={checksum}",
+                started.elapsed()
+            );
         }
     }
 }
