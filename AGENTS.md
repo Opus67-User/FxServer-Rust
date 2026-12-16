@@ -141,6 +141,9 @@ Compare `dev` with `origin/dev` and `origin/main`. Fast-forward where possible.
 Merge divergent published history into `dev` and verify the combined result.
 Never rewrite published history without explicit approval.
 
+When creating a new Codex chat in this project, set reasoning effort to
+Low (Light) unless the user explicitly requests a different level.
+
 When the user requests subagents, open separate Codex chats in this project
 for the assignments. The main chat coordinates non-overlapping file ownership
 on `dev`, records the starting commit and reserves shared files for integration.
