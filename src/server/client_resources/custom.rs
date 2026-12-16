@@ -15,13 +15,14 @@ use serde_json::{Value, json};
 use crate::{resources::ResourceDefinition, scripting::manifest};
 
 use super::{
-    ARCHIVE_NAME, BLIP_RESOURCE, PISTOL_RESOURCE, SECTOR_SIZE, SPAWN_RESOURCE, rpf2_header,
-    sha1_hex,
+    ARCHIVE_NAME, BLIP_RESOURCE, PISTOL_RESOURCE, SECTOR_SIZE, SPAWN_RESOURCE, StreamHash,
+    rpf2_header, sha1_hex,
 };
 
 mod index;
 mod packed;
 pub(crate) use packed::Content;
+pub(super) use packed::snapshot_bytes;
 
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 512 * 1024 * 1024;
@@ -29,6 +30,7 @@ const MAX_ARCHIVE_FILES: usize = 4096;
 const MAX_OPEN_ARCHIVE_FILES: usize = 64;
 const MAX_BUFFERED_ARCHIVE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_BUFFERED_FILE_BYTES: usize = 64 * 1024;
+const ARCHIVE_MAPPING_THRESHOLD: usize = 128 * 1024;
 const MAX_STREAM_FILES: usize = 65_536;
 const MAX_DEPTH: usize = 32;
 
@@ -50,7 +52,7 @@ struct Resource {
 
 #[derive(Clone, Default)]
 struct Streams {
-    entries: BTreeMap<String, StreamFile>,
+    entries: BTreeMap<Box<str>, StreamFile>,
     pending_paths: BTreeMap<String, PathBuf>,
     file_bytes: usize,
 }
@@ -63,7 +65,7 @@ struct StreamFile {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct StreamMetadata {
-    hash: String,
+    hash: StreamHash,
     size: usize,
     header: Option<ResourceHeader>,
 }
@@ -153,7 +155,7 @@ impl CustomResources {
         streams
             .pending_paths
             .insert(file_name.to_owned(), relative_path.to_owned());
-        streams.entries.insert(file_name.to_owned(), file);
+        streams.entries.insert(file_name.into(), file);
         self.stream_revision = self.stream_revision.wrapping_add(1);
         Ok(cache)
     }
@@ -177,7 +179,15 @@ impl CustomResources {
                 .get(ARCHIVE_NAME)
                 .map(String::as_str);
         }
-        Some(&self.streams.get(name)?.entries.get(file)?.metadata.hash)
+        Some(
+            self.streams
+                .get(name)?
+                .entries
+                .get(file)?
+                .metadata
+                .hash
+                .as_str(),
+        )
     }
 
     pub(super) fn download(&self, name: &str, file: &str) -> Option<Content> {
@@ -268,7 +278,7 @@ fn build(
             let name = stream_name(&path)?;
             let count = streams.entries.len();
             if let std::collections::btree_map::Entry::Vacant(slot) =
-                streams.entries.entry(name.to_owned())
+                streams.entries.entry(name.into())
             {
                 check_stream_capacity(count)?;
                 let size = file.bytes.resident_bytes();
@@ -296,7 +306,7 @@ fn build(
         let assets = (save_index && index.is_some() && snapshot.is_some()).then(|| {
             std::mem::take(&mut streams.pending_paths)
                 .into_iter()
-                .map(|(name, path)| (path, streams.entries[&name].metadata.clone()))
+                .map(|(name, path)| (path, streams.entries[name.as_str()].metadata.clone()))
                 .collect()
         });
         (Some(configuration), assets)
@@ -362,7 +372,7 @@ fn build(
 
     Ok((
         Resource {
-            archive: packed::snapshot_bytes(archive),
+            archive: packed::snapshot_large(archive, ARCHIVE_MAPPING_THRESHOLD),
             configuration: super::Package::new(
                 name,
                 archive_hash,
@@ -473,7 +483,7 @@ fn restore_streams(
                     .pending_paths
                     .insert(name.to_owned(), relative_path.clone());
             }
-            streams.entries.insert(name.to_owned(), file);
+            streams.entries.insert(name.into(), file);
             metadata
         };
         configuration.insert(name.to_owned());
@@ -498,7 +508,7 @@ fn stream_entry<'a>(
     packed: &packed::Packed,
 ) -> Result<&'a StreamFile> {
     let count = streams.entries.len();
-    match streams.entries.entry(name.to_owned()) {
+    match streams.entries.entry(name.into()) {
         std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
         std::collections::btree_map::Entry::Vacant(entry) => {
             check_stream_capacity(count)?;
@@ -638,7 +648,7 @@ impl StreamFile {
 impl StreamMetadata {
     fn read(root: &Path, path: &Path, bytes: &[u8]) -> Result<Self> {
         Ok(Self {
-            hash: sha1_hex(bytes),
+            hash: StreamHash::of(bytes),
             size: bytes.len(),
             header: Self::header(root, path, bytes)?,
         })
@@ -683,7 +693,7 @@ impl Serialize for StreamConfiguration<'_> {
             serializer.serialize_map(Some(self.1.map_or(entries.len(), BTreeSet::len)))?;
         if let Some(names) = self.1 {
             for name in names {
-                map.serialize_entry(name, &StreamDescription(&entries[name].metadata))?;
+                map.serialize_entry(name, &StreamDescription(&entries[name.as_str()].metadata))?;
             }
         } else {
             for (name, file) in entries {
@@ -825,11 +835,11 @@ mod tests {
         let migrated = restored.migration.unwrap();
         assert_eq!(migrated.len(), 2);
         assert_eq!(migrated[0].0, first);
-        assert_eq!(migrated[0].1.hash, sha1_hex(b"registered"));
+        assert_eq!(migrated[0].1.hash.as_str(), sha1_hex(b"registered"));
         assert_eq!(migrated[1].0, second);
-        assert_eq!(migrated[1].1.hash, sha1_hex(b"discovered"));
+        assert_eq!(migrated[1].1.hash.as_str(), sha1_hex(b"discovered"));
         assert_eq!(
-            restored.streams.entries["model.ydr"].metadata.hash,
+            restored.streams.entries["model.ydr"].metadata.hash.as_str(),
             sha1_hex(b"registered")
         );
         Ok(())

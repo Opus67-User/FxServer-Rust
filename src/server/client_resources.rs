@@ -1,10 +1,6 @@
 mod custom;
 
-use std::{
-    collections::BTreeMap,
-    fmt::Write,
-    sync::{Arc, LazyLock},
-};
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use axum::body::Bytes;
 use serde::Serialize;
@@ -82,15 +78,47 @@ fn package<K: AsRef<str>, V: AsRef<[u8]>>(files: BTreeMap<K, V>) -> (Bytes, Stri
 }
 
 fn sha1_hex(bytes: &[u8]) -> String {
-    digest_hex(&Sha1::digest(bytes))
+    StreamHash::of(bytes).as_str().to_owned()
 }
 
-fn digest_hex(digest: &[u8]) -> String {
-    let mut hash = String::with_capacity(40);
-    for byte in digest {
-        write!(&mut hash, "{byte:02x}").expect("writing to a String never fails");
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct StreamHash([u8; 40]);
+
+impl StreamHash {
+    fn of(bytes: &[u8]) -> Self {
+        Self::from_digest(Sha1::digest(bytes).into())
     }
-    hash
+
+    fn from_digest(digest: [u8; 20]) -> Self {
+        const HEX: &[u8] = b"0123456789abcdef";
+        let mut bytes = [0; 40];
+        for (pair, byte) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
+            *pair = [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]];
+        }
+        Self(bytes)
+    }
+
+    fn as_str(&self) -> &str {
+        str::from_utf8(&self.0).expect("ASCII SHA-1")
+    }
+}
+
+impl Serialize for StreamHash {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for StreamHash {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let hash = <&str>::deserialize(deserializer)?;
+        hash.as_bytes()
+            .try_into()
+            .ok()
+            .filter(|value: &[u8; 40]| value.iter().all(u8::is_ascii_hexdigit))
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom("invalid stream SHA-1"))
+    }
 }
 
 #[derive(Serialize)]
@@ -107,16 +135,66 @@ struct Package {
     file_server: Option<String>,
     files: BTreeMap<&'static str, String>,
     name: String,
-    stream_files: Arc<RawValue>,
+    #[serde(serialize_with = "serialize_stream_files")]
+    stream_files: Bytes,
+}
+
+fn serialize_stream_files<S: serde::Serializer>(
+    bytes: &[u8],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serde_json::from_slice::<&RawValue>(bytes)
+        .map_err(serde::ser::Error::custom)?
+        .serialize(serializer)
+}
+
+impl Configuration {
+    fn encode(&self) -> serde_json::Result<Bytes> {
+        let capacity = self
+            .resources
+            .iter()
+            .map(|p| {
+                p.stream_files.len()
+                    + p.name.len()
+                    + p.file_server.as_ref().map_or(0, String::len)
+                    + 128
+            })
+            .sum::<usize>();
+        let mut body = Vec::with_capacity(capacity + self.file_server.len() + 64);
+        body.extend_from_slice(br#"{"fileServer":"#);
+        serde_json::to_writer(&mut body, &self.file_server)?;
+        body.extend_from_slice(br#","resources":["#);
+        for (index, package) in self.resources.iter().enumerate() {
+            if index != 0 {
+                body.push(b',');
+            }
+            body.push(b'{');
+            if let Some(server) = &package.file_server {
+                body.extend_from_slice(br#""fileServer":"#);
+                serde_json::to_writer(&mut body, server)?;
+                body.push(b',');
+            }
+            body.extend_from_slice(br#""files":"#);
+            serde_json::to_writer(&mut body, &package.files)?;
+            body.extend_from_slice(br#","name":"#);
+            serde_json::to_writer(&mut body, &package.name)?;
+            body.extend_from_slice(br#","streamFiles":"#);
+            body.extend_from_slice(&package.stream_files);
+            body.push(b'}');
+        }
+        body.extend_from_slice(b"]}\r\n");
+        Ok(body.into())
+    }
 }
 
 impl Package {
     fn new(name: &str, hash: String, streams: Box<RawValue>) -> Self {
+        let text: Box<str> = streams.into();
         Self {
             file_server: None,
             files: BTreeMap::from([(ARCHIVE_NAME, hash)]),
             name: name.to_owned(),
-            stream_files: streams.into(),
+            stream_files: custom::snapshot_bytes(Bytes::from(String::from(text))),
         }
     }
 }
@@ -159,9 +237,9 @@ pub(super) fn configuration_body(
         }
     }
     let document = configuration(file_server, filter, onesync, custom, mappings);
-    let mut body = serde_json::to_vec(&document).expect("serializable resource configuration");
-    body.extend_from_slice(b"\r\n");
-    let body = Bytes::from(body);
+    let body = document
+        .encode()
+        .expect("serializable resource configuration");
     if cacheable && !document.resources.is_empty() && body.len() <= 8 * 1024 * 1024 {
         let mut responses = custom.responses.lock().unwrap_or_else(|e| e.into_inner());
         let slot = if name.is_empty() {
@@ -353,6 +431,54 @@ fn rpf2_header<'a>(files: impl Iterator<Item = (&'a str, usize)>) -> Vec<u8> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn stream_hashes_keep_the_cache_format_and_validate_digests() {
+        let expected = "a9993e364706816aba3e25717850c26c9cd0d89d";
+        let hash = StreamHash::of(b"abc");
+        assert_eq!(hash.as_str(), expected);
+        let encoded = serde_json::to_string(&hash).unwrap();
+        assert_eq!(encoded, format!("\"{expected}\""));
+        assert_eq!(serde_json::from_str::<StreamHash>(&encoded).unwrap(), hash);
+        for invalid in [expected[..39].to_owned(), "x".repeat(40), "é".repeat(20)] {
+            let encoded = serde_json::to_string(&invalid).unwrap();
+            assert!(serde_json::from_str::<StreamHash>(&encoded).is_err());
+        }
+    }
+
+    #[test]
+    fn large_stream_lists_match_serde_after_resource_release() {
+        let filename = "衣服\"\\\n.ytd";
+        let stream = json!({ filename: { "hash": "a".repeat(1024 * 1024) } });
+        let mut package = Package::new(
+            "clothes\n\"",
+            "abc".into(),
+            serde_json::value::to_raw_value(&stream).unwrap(),
+        );
+        assert!(package.stream_files.len() > 1024 * 1024);
+        package.file_server = Some("https://cdn.invalid/\"models\\".into());
+        let mut document = Configuration {
+            file_server: "http://localhost/\"test\"".into(),
+            resources: Vec::new(),
+        };
+        assert_eq!(
+            document.encode().unwrap(),
+            format!("{}\r\n", serde_json::to_string(&document).unwrap())
+        );
+        document.resources.push(Package::new(
+            "empty",
+            "abc".into(),
+            RawValue::from_string("{}".into()).unwrap(),
+        ));
+        document.resources.push(package.clone());
+        drop(package);
+        let body = document.encode().unwrap();
+        let expected = serde_json::to_string(&document).unwrap();
+        drop(document);
+        assert_eq!(body, format!("{expected}\r\n"));
+        let decoded: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(decoded["resources"][1]["streamFiles"], stream);
+    }
 
     fn configuration(
         file_server: &str,
