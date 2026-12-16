@@ -16,12 +16,14 @@ pub(super) struct Population {
 
 #[derive(Default)]
 struct Grid {
-    bucket: Option<i32>,
+    pending: Option<Coverage>,
+    coverage: Option<Coverage>,
     entries: [Option<Tile>; ENTRIES],
     waiting: BTreeMap<Tile, u64>,
     snapshot_pending: bool,
 }
 
+#[derive(PartialEq)]
 struct Coverage {
     bucket: i32,
     xs: RangeInclusive<u8>,
@@ -42,7 +44,7 @@ impl Coverage {
 
 impl Grid {
     fn clear(&mut self, sectors: &mut BTreeMap<Sector, u16>) {
-        if let Some(bucket) = self.bucket.take() {
+        if let Some(Coverage { bucket, .. }) = self.coverage.take() {
             for tile in self.entries.iter_mut().filter_map(Option::take) {
                 sectors.remove(&(bucket, tile));
             }
@@ -60,7 +62,11 @@ impl Population {
     pub(super) fn owned_tiles(&self, player: u16, bucket: i32) -> impl Iterator<Item = Tile> + '_ {
         self.players
             .get(&player)
-            .filter(move |grid| grid.bucket == Some(bucket))
+            .filter(move |grid| {
+                grid.coverage
+                    .as_ref()
+                    .is_some_and(|area| area.bucket == bucket)
+            })
             .into_iter()
             .flat_map(|grid| grid.entries.iter().flatten().copied())
     }
@@ -93,32 +99,26 @@ impl Population {
         now: u64,
         positions: impl Iterator<Item = (u16, i32, [f32; 2])>,
     ) -> Vec<(u16, Vec<u8>)> {
-        let coverage: BTreeMap<_, _> = positions
-            .filter_map(|(player, bucket, [x, y])| {
-                Some((
-                    player,
-                    Coverage {
-                        bucket,
-                        xs: sector_range(x)?,
-                        ys: sector_range(y)?,
-                    },
-                ))
-            })
-            .collect();
-        let mut updates = Vec::new();
-        for &player in coverage.keys() {
-            self.players.entry(player).or_default();
+        for (player, bucket, [x, y]) in positions {
+            if let (Some(xs), Some(ys)) = (sector_range(x), sector_range(y)) {
+                self.players.entry(player).or_default().pending = Some(Coverage { bucket, xs, ys });
+            }
         }
 
+        let mut updates = Vec::new();
         for (&player, grid) in &mut self.players {
-            let area = coverage.get(&player);
-            let bucket = area.map(|area| area.bucket);
-            if grid.bucket != bucket {
+            let next = grid.pending.take();
+            if grid.coverage == next {
+                continue;
+            }
+            if grid.coverage.as_ref().map(|area| area.bucket)
+                != next.as_ref().map(|area| area.bucket)
+            {
                 grid.clear(&mut self.sectors);
-                grid.bucket = bucket;
                 grid.snapshot_pending = true;
             }
-            if let Some(area) = area {
+            grid.coverage = next;
+            if let Some(area) = &grid.coverage {
                 grid.waiting.retain(|&tile, _| area.contains(tile));
                 for (index, tile) in grid.entries.iter_mut().enumerate() {
                     if let Some(old) = *tile
@@ -134,11 +134,10 @@ impl Population {
             }
         }
 
-        for (player, area) in coverage {
-            let grid = self
-                .players
-                .get_mut(&player)
-                .expect("known population peer");
+        for (&player, grid) in &mut self.players {
+            let Some(area) = &grid.coverage else {
+                continue;
+            };
             for tile in area.tiles() {
                 let sector = (area.bucket, tile);
                 if self.sectors.contains_key(&sector) {
@@ -275,6 +274,26 @@ mod tests {
                 .is_empty()
         );
         assert!(population.sectors.keys().all(|(bucket, _)| *bucket == 0));
+    }
+
+    #[test]
+    fn coverage_expires_when_focus_is_missing_or_invalid() {
+        let mut population = Population::default();
+        let point = [195.17, -933.77];
+        let both = || [(2, 0, point), (1, 0, point)].into_iter();
+        population.update(0, both());
+        population.update(100, both());
+        assert_eq!(population.owned_tiles(1, 0).count(), 25);
+        let remaining = || [(2, 0, point)].into_iter();
+        let empty = packet(0, [NO_OWNER; ENTRIES].as_flattened());
+        assert_eq!(population.update(101, remaining()), [(1, empty.clone())]);
+        assert!(population.sectors.is_empty());
+        assert!(population.update(200, remaining()).is_empty());
+        assert_eq!(population.update(201, remaining()).len(), 25);
+        assert_eq!(population.owned_tiles(2, 0).count(), 25);
+        let invalid = [(2, 0, [f32::NAN, 0.0])];
+        assert_eq!(population.update(202, invalid.into_iter()), [(2, empty)]);
+        assert!(population.sectors.is_empty());
     }
 
     #[test]
