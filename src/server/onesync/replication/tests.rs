@@ -7,6 +7,7 @@ mod pickups;
 mod players;
 mod recovery;
 mod reordering;
+mod seat_conflict;
 mod slots;
 mod spawns;
 mod streaming;
