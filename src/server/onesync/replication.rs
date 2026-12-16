@@ -140,6 +140,7 @@ struct Player {
     entity_id: Option<u16>,
     owned: BTreeSet<u16>,
     culled_owned: BTreeSet<u16>,
+    removed_clones: BTreeMap<u16, (u32, u16)>,
     visible: BTreeMap<u16, Visibility>,
     pending_removals: BTreeMap<(u16, u16), PendingRemoval>,
     traced: BTreeSet<(u8, &'static str)>,
@@ -293,6 +294,22 @@ impl PendingRemoval {
 }
 
 impl Player {
+    fn can_receive_entities(&self, count: usize) -> bool {
+        self.entity_id.is_some() && self.owned.len() + count <= MAX_OWNED_ENTITIES
+    }
+
+    fn already_removed(&self, id: u16, generation: u16, frame: Option<u32>) -> bool {
+        let (Some(frame), Some(&(removed, previous))) = (frame, self.removed_clones.get(&id))
+        else {
+            return false;
+        };
+        if frame == removed {
+            generation == previous
+        } else {
+            !is_newer(frame, removed)
+        }
+    }
+
     fn leave_scope(&mut self, object: u16, owner: u16, names: &BTreeMap<u16, Arc<str>>) -> bool {
         let Some(known) = self.visible.remove(&object) else {
             return false;

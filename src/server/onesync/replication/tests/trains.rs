@@ -118,6 +118,28 @@ fn linked_train_rejects_partial_visibility_capacity_and_cycles_before_moving_any
 }
 
 #[test]
+fn bucket_migration_waits_for_a_live_player_clone_before_moving_the_train() {
+    let (mut sync, world) = linked_train();
+    sync.frame(20, 42).unwrap();
+    sync.handle(
+        20,
+        ClientPacket::Clones(vec![ClientClone::Remove {
+            object_id: 27,
+            uniqifier: 14,
+        }]),
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(world.set_player_bucket(10, 5), Some(0));
+    assert!(sync.process_world_with_population(100, None).is_empty());
+    near_player(&mut sync, &world, 20, 28);
+    assert_eq!(
+        sync.process_world_with_population(120, None),
+        [(25, 10, 20), (26, 10, 20)]
+    );
+}
+
+#[test]
 fn reassigns_linked_train_after_its_owner_leaves_the_bucket() {
     let (mut sync, world) = linked_train();
     assert!(sync.process_world_with_population(100, None).is_empty());
