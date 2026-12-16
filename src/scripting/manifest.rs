@@ -281,8 +281,12 @@ fn manifest_pattern(name: &str) -> &str {
 }
 
 pub(super) fn script_paths(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
-    script_path(name)?;
-    file_paths(root, name)
+    let path = script_path(name)?;
+    if cfg!(windows) || name.contains(['*', '?']) {
+        globs::expand(root, manifest_pattern(name))
+    } else {
+        Ok(vec![path])
+    }
 }
 
 pub(super) fn script_path(name: &str) -> mlua::Result<PathBuf> {
@@ -420,6 +424,23 @@ is_cfxv2('forged')
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn literal_and_glob_script_names_match_directory_entry_case() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("Main.lua"), "print('HIT')")?;
+        for pattern in ["Main.lua", "M*.lua"] {
+            assert_eq!(
+                script_paths(root.path(), pattern)?,
+                [PathBuf::from("Main.lua")]
+            );
+        }
+        for pattern in ["main.lua", "m*.lua", "missing.lua"] {
+            assert!(script_paths(root.path(), pattern)?.is_empty(), "{pattern}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn expands_sorted_byte_wildcards_and_recursive_globs() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -432,7 +453,7 @@ is_cfxv2('forged')
             "top/.hidden.lua",
             "top/nested/c.lua",
             "top/nested.lua",
-            "Top/A.lua",
+            "Other/A.lua",
         ] {
             let file = root.path().join(path);
             std::fs::create_dir_all(file.parent().unwrap())?;
@@ -471,8 +492,8 @@ is_cfxv2('forged')
             [PathBuf::from("top/xy.lua"), PathBuf::from("top/é.lua")]
         );
         assert_eq!(
-            script_paths(root.path(), "Top/A.lua")?,
-            [PathBuf::from("Top").join("A.lua")]
+            script_paths(root.path(), "Other/A.lua")?,
+            [PathBuf::from("Other").join("A.lua")]
         );
         assert_eq!(
             script_paths(root.path(), "top/**/*.lua")?,
