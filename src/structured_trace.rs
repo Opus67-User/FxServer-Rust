@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 const QUEUE_CAPACITY: usize = 32;
 const MAX_RECORD_BYTES: usize = 1024 * 1024;
@@ -76,11 +76,11 @@ pub(crate) fn script_event(resource: &str, payload: Value) {
         emit(
             output,
             "script_event",
-            json!({
-                "type": "script_structured_trace",
-                "payload": payload,
-                "resource": resource,
-            }),
+            ScriptEvent {
+                payload: &payload,
+                resource,
+                r#type: "script_structured_trace",
+            },
         );
     }
 }
@@ -90,24 +90,46 @@ pub(crate) fn nucleus_connected(url: &str) {
         emit(
             output,
             "nucleus_connected",
-            json!({
-                "type": "nucleus_connected",
-                "url": url,
-            }),
+            NucleusConnected {
+                r#type: "nucleus_connected",
+                url,
+            },
         );
     }
 }
 
+#[derive(serde::Serialize)]
+struct ScriptEvent<'a> {
+    payload: &'a Value,
+    resource: &'a str,
+    r#type: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct NucleusConnected<'a> {
+    r#type: &'static str,
+    url: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct Record<'a, T> {
+    channel: &'static str,
+    data: T,
+    file: &'static str,
+    func: &'a str,
+    line: u32,
+}
+
 #[track_caller]
-fn emit(output: &Mutex<Option<Output>>, function: &str, data: Value) {
+fn emit(output: &Mutex<Option<Output>>, function: &str, data: impl serde::Serialize) {
     let source = std::panic::Location::caller();
-    let record = json!({
-        "channel": "citizen-server-impl",
-        "func": function,
-        "file": source.file(),
-        "line": source.line(),
-        "data": data,
-    });
+    let record = Record {
+        channel: "citizen-server-impl",
+        data,
+        file: source.file(),
+        func: function,
+        line: source.line(),
+    };
     if let Ok(bytes) = serde_json::to_vec(&record)
         && bytes.len() <= MAX_RECORD_BYTES
         && let Some(output) = output.lock().unwrap().as_ref()
