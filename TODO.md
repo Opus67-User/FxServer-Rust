@@ -2,6 +2,37 @@
 
 Target Windows FXServer 38781. [Compatibility](docs/native-compatibility.md) · [Native inventory](docs/server-native-inventory.csv)
 
+## FXServer 38781 comparison priorities
+
+The [30-area audit](docs/fxserver-38781-audit.md#comparison-by-area) links the pinned source and Rust implementation for each numbered case. Confirm source differences with matching fixtures before changing behavior. Record counts and remaining differences in the compatibility notes.
+
+### Admission, permissions and existing server data
+
+- [ ] 16 — Hold one resource's deferral open while a second calls `done("denied")` then `done()`. Compare the final decision, reason and player events. Include a second success-only control. Preserve the rejection if stock does.
+- [ ] 3 — In a disposable ACL, give `builtin.everyone` a parent with a synthetic permission. Compare an unrelated principal, the parent and everyone under allow and deny. Check both console and Lua results before changing inheritance traversal.
+- [ ] 9 — Test migration from an existing stock KVP store to SQLite. Use a copy and verify resource isolation, binary bytes, enumeration, retry and rollback. Preserve original data and never silently overwrite an existing target.
+- [ ] 1, 2, 30 — Compare CLI and runtime command parsing for empty or plus-prefixed values, empty resource names and runtime `exec`. Check command permissions, nested file limits and missing-file errors.
+
+### Scripting and resource compatibility
+
+- [ ] 6 — Add paired fixtures for `promise.new` initializers, `all`, `map` and `first`. Implement missing helpers with matching ordering, rejection and callback errors.
+- [ ] 7 — Test custom `Citizen.ResultAsObject2` decoders across VMs, including binary input and a failing decoder. Preserve default object results.
+- [ ] 11 — Compare and implement raw Node event listener registration, aliases and listener limits. Verify sender identity, binary payloads, decoded listener coexistence and cleanup after restart.
+- [ ] 12 — Extend the trusted classic C# fixture with static and private event handlers and attributed commands. Check registration, restricted access, invocation and removal on restart.
+- [ ] 4, 5, 10 — Compare literal path casing, filename selection and failed dependency constraints. Record the scripts actually loaded, all diagnostics and which dependencies started.
+- [ ] 8, 14 — Capture conflicting JSON layout options across fresh VMs and HTTP defaults against a loopback responder. Preserve observed variation separately from deterministic differences.
+- [ ] 15 — Compare particle assets and dot directories in stock and Rust stream listings. Verify download bytes and resource containment before changing the extension filter.
+
+### Network and administration
+
+- [ ] 13, 17, 18 — Check status throttling and snapshot cadence, DNS-SD timing and peer allocation across two UDP endpoints. Keep loopback-only configurations private.
+- [ ] 19, 20 — Deliver 17 concurrent latent events and compare clone acknowledgements with repeated and absent frame indices. Record per-peer delivery, queue drain and frame headers.
+- [ ] 21–23 — Compare retained client entities with server spawns, scope transitions at 424 and 450 m and late-join state after a local overwrite. Verify both client views before changing ownership or replication rules.
+- [ ] 25, 26 — Capture Mumble permission replies, txAdmin authentication retries and large WebPipe responses with event reassembly enabled and disabled.
+- [ ] 27 — Check whether the documented Escrow bridge can distinguish entitlement denial from invalid package data. Preserve rejection and avoid guessing the failure reason.
+- [ ] 28 — Test stock profiler MessagePack save and view commands. Verify file exchange in both directions, invalid inputs and existing JSON export.
+- [ ] 29 — Review stock commerce queue and connection event coverage against the package-only path using offline fixtures. Keep live store actions out of this audit.
+
 ## Windows startup and performance
 
 ### First priority — portable setup
