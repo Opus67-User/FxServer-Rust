@@ -738,12 +738,17 @@ impl ResourceLifecycle {
         }
         let state = Arc::clone(&self.state);
         let admission = Admission::new(self.local_onesync, &state, natives::supports_hash);
-        for dependency in metadata.dependencies() {
-            let Some(dependency) = admission
-                .dependency(dependency)
-                .map_err(anyhow::Error::msg)?
-            else {
-                continue;
+        let mut constraint_errors = Vec::new();
+        for entry in metadata.dependencies() {
+            let dependency = match admission.dependency(entry) {
+                Ok(Some(dependency)) => dependency,
+                Ok(None) => continue,
+                Err(error) if entry.starts_with(b"/") => {
+                    let index = constraint_errors.len() + 1;
+                    constraint_errors.push(format!("{index:3}. {error}"));
+                    continue;
+                }
+                Err(error) => return Err(anyhow::Error::msg(error)),
             };
             let (provider, _) = self.registry.find(dependency).with_context(|| {
                 format!("Could not find dependency {dependency} for resource {name}.")
@@ -760,6 +765,11 @@ impl ResourceLifecycle {
                 }
             }
         }
+        ensure!(
+            constraint_errors.is_empty(),
+            "Resource '{name}' can't run:\n{}",
+            constraint_errors.join("\n")
+        );
         let errors = admission.manifest_errors(name, metadata);
         ensure!(errors.is_empty(), "{}", errors.join("\n"));
         if matches!(

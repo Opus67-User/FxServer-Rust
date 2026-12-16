@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn failed_constraints_start_intervening_dependency_once_across_retries() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for (name, declarations) in [
+        ("watch", "server_script 'probe.lua'"),
+        ("mid", ""),
+        (
+            "parent",
+            "dependencies {'/server:38782', 'mid', '/server:38783'}",
+        ),
+    ] {
+        let resource = root.join(name);
+        std::fs::create_dir(&resource)?;
+        std::fs::write(
+            resource.join("fxmanifest.lua"),
+            format!("fx_version 'cerulean'\ngame 'gta5'\n{declarations}"),
+        )?;
+    }
+    std::fs::write(
+        root.join("watch/probe.lua"),
+        r#"
+        observed = {}
+        for _, event in ipairs({'onResourceStarting', 'onResourceStart', 'onResourceStop'}) do
+            AddEventHandler(event, function(name)
+                if name == 'mid' or name == 'parent' then
+                    observed[#observed + 1] = event .. ':' .. name
+                end
+            end)
+        end
+        "#,
+    )?;
+    let runtime =
+        ScriptRuntime::start(&ResourceCatalog::discover(root)?, &ServerConfig::default())?;
+    runtime.lifecycle.start_one("watch", 0)?;
+    let watch = Rc::clone(&runtime.lifecycle.resources.borrow()[0]);
+    let lua = watch.test_lua();
+    lua.load("assert(GetResourceState('mid') == 'stopped')")
+        .exec()?;
+    for expected in [
+        "onResourceStarting:parent,onResourceStarting:mid,onResourceStart:mid",
+        "onResourceStarting:parent,onResourceStarting:mid,onResourceStart:mid,onResourceStarting:parent",
+    ] {
+        let error = runtime
+            .lifecycle
+            .start_one("parent", 0)
+            .err()
+            .context("unexpected parent start")?;
+        assert_eq!(
+            error.to_string(),
+            "Resource 'parent' can't run:\n  1. server needs to be 38782 or higher\n  2. server needs to be 38783 or higher"
+        );
+        lua.load("assert(GetResourceState('mid') == 'started' and GetResourceState('parent') == 'stopped')").exec()?;
+        assert_eq!(
+            lua.load("return table.concat(observed, ',')")
+                .eval::<String>()?,
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires NODE_EXECUTABLE pointing to Node with --permission"]
 fn node_bundled_pool_uses_authorized_schema_without_exposing_credentials() -> Result<()> {
     let directory = tempfile::tempdir()?;
